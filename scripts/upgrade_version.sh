@@ -889,7 +889,6 @@ LAYER2_SOURCE_CHANGED=false
 # the install is marked halted. While <daemon>/untracked/auto-upgrade/halted
 # exists, no version is tried unattended (scripts/upgrade.sh and the version
 # check's pre-check both refuse) until a person checks the install and removes it.
-# shellcheck disable=SC2317  # Invoked from the EXIT trap
 _write_unattended_halt() {
     local reason="$1" dir="$DAEMON_DIR/untracked/auto-upgrade"
     if mkdir -p "$dir" \
