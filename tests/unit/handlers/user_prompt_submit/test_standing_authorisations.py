@@ -244,6 +244,7 @@ class TestScratchExpiredCleanupConfig:
 
 
 _AUTO_UPGRADE_ON: dict[str, Any] = {"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": True}
+_ON_CONFIG: dict[str, Any] = {"options": {"authorisations": [_AUTO_UPGRADE_ON]}}
 
 
 class TestAutoUpgradeIsInertUntilPhase9:
@@ -257,7 +258,10 @@ class TestAutoUpgradeIsInertUntilPhase9:
 
     def test_the_other_entries_are_unaffected(self) -> None:
         handler = StandingAuthorisationsHandler()
-        handler._authorisations = [dict(_AUTO_UPGRADE_ON), {"id": AUTHORISATION_WORKFLOWS, "enabled": True}]
+        handler._authorisations = [
+            dict(_AUTO_UPGRADE_ON),
+            {"id": AUTHORISATION_WORKFLOWS, "enabled": True},
+        ]
         assert len(handler.handle(_hook_input()).context) == 1
 
     def test_claude_md_says_it_is_inert(self) -> None:
@@ -357,7 +361,6 @@ class TestDaemonAutoUpgrade:
 class TestAutoUpgradeAuthorised:
     """The installed pre-check's reader: authorised only by an explicit opt-in."""
 
-    _ON_CONFIG: dict[str, Any] = {"options": {"authorisations": [_AUTO_UPGRADE_ON]}}
 
     def test_no_config_is_not_authorised(self) -> None:
         assert auto_upgrade_authorised(None) is False
@@ -370,10 +373,10 @@ class TestAutoUpgradeAuthorised:
         assert auto_upgrade_authorised(config) is False
 
     def test_explicit_true_is_authorised(self) -> None:
-        assert auto_upgrade_authorised(self._ON_CONFIG) is True
+        assert auto_upgrade_authorised(_ON_CONFIG) is True
 
     def test_explicit_true_with_handler_enabled_true_is_authorised(self) -> None:
-        assert auto_upgrade_authorised({"enabled": True, **self._ON_CONFIG}) is True
+        assert auto_upgrade_authorised({"enabled": True, **_ON_CONFIG}) is True
 
     @pytest.mark.parametrize("value", [False, "false", "true", 1, "no", None])
     def test_listed_entry_not_exactly_true_is_not_authorised(self, value: Any) -> None:
@@ -382,7 +385,7 @@ class TestAutoUpgradeAuthorised:
 
     @pytest.mark.parametrize("value", [False, "false", "true", 0, None])
     def test_handler_enabled_not_exactly_true_is_not_authorised(self, value: Any) -> None:
-        assert auto_upgrade_authorised({"enabled": value, **self._ON_CONFIG}) is False
+        assert auto_upgrade_authorised({"enabled": value, **_ON_CONFIG}) is False
 
     def test_a_conflicting_second_entry_is_not_authorised(self) -> None:
         config = {

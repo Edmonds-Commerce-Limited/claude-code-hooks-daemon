@@ -24,6 +24,8 @@ import pytest
 _LAYER2: Final[Path] = Path(__file__).resolve().parents[2] / "scripts" / "upgrade_version.sh"
 # No PYTHONPATH and no HOOKS_DAEMON_* variables reach the fake install.
 _PATH: Final[str] = os.environ.get("PATH", "/usr/bin:/bin")
+#: Upper bound for every child here (a venv build is the slowest).
+_TIMEOUT_SECONDS: Final[int] = 300
 _STEP_15: Final[str] = 'log_step "15"'
 _STEP_15_END: Final[str] = "# The install has succeeded"
 _STEP_16: Final[str] = 'log_step "16"'
@@ -84,7 +86,11 @@ def _run(step: str, *, unattended: bool, fail_step: str) -> subprocess.Completed
         'echo "REACHED_END"\n'
     )
     return subprocess.run(
-        ["bash", "-c", harness], capture_output=True, text=True, check=False, timeout=60
+        ["bash", "-c", harness],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=_TIMEOUT_SECONDS,
     )
 
 
@@ -174,13 +180,27 @@ class TestARealFailedRollbackHalts:
         env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": _PATH}
         for args in (
             ["init", "-q", "-b", "main"],
-            ["-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-q", "--allow-empty", "-m", "v1"],
+            [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@x.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "v1",
+            ],
             ["tag", "v1.0.0"],
         ):
-            subprocess.run(["git", "-C", str(daemon), *args], check=True, env=env, timeout=60)
+            subprocess.run(
+                ["git", "-C", str(daemon), *args], check=True, env=env, timeout=_TIMEOUT_SECONDS
+            )
         venv = daemon / "untracked" / "venv-fake"
         subprocess.run(
-            [sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=120
+            [sys.executable, "-m", "venv", "--without-pip", str(venv)],
+            check=True,
+            timeout=_TIMEOUT_SECONDS,
         )
         return project, daemon, venv / "bin" / "python"
 
@@ -215,7 +235,7 @@ class TestARealFailedRollbackHalts:
             capture_output=True,
             text=True,
             check=False,
-            timeout=300,
+            timeout=_TIMEOUT_SECONDS,
             cwd=project,
             env={"PATH": _PATH, "HOME": str(tmp_path)},
         )

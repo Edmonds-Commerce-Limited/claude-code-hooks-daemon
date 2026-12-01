@@ -28,7 +28,6 @@ from claude_code_hooks_daemon.install.auto_upgrade import (
     Eligibility,
     check_eligibility,
     project_authorises_auto_upgrade,
-    read_attempt_record,
 )
 from claude_code_hooks_daemon.install.background_sync import (
     SyncStatus,
@@ -337,10 +336,10 @@ class VersionCheckHandler(SessionStartHandlerBase):
             return AdvisoryResult(decision=Decision.ALLOW, reason=None, context=[])
 
     def _auto_upgrade_eligibility(self, current: str, latest: str) -> Eligibility | None:
-        """The pre-check verdict, or None when automatic upgrades are not authorised.
+        """The pre-check verdict, or None when the project has not opted in.
 
-        None also covers "cannot tell" (no project context, a config that cannot
-        be read): those keep today's wording, which invites nothing unattended.
+        "Cannot tell" (no project context) is a refusal that says so: it never
+        invites an unattended upgrade, and the reader sees why.
         """
         try:
             if not project_authorises_auto_upgrade(ProjectContext.config_path()):
@@ -360,11 +359,14 @@ class VersionCheckHandler(SessionStartHandlerBase):
                 exc,
                 reason=(
                     "without a project context there is nothing to judge an automatic "
-                    "upgrade against, so the advisory keeps its manual wording"
+                    "upgrade against, so it is refused with that reason"
                 ),
                 level=logging.DEBUG,
             )
-            return None
+            return Eligibility(
+                eligible=False,
+                reasons=[f"the project's context or config cannot be read ({exc})"],
+            )
 
     def _outdated_context(self, current: str, latest: str) -> list[str]:
         """The advisory for a daemon older than the latest release (Plan 00625).
@@ -402,7 +404,7 @@ class VersionCheckHandler(SessionStartHandlerBase):
         ]
         if verdict is not None:
             context += ["", f"Not automatic: {'; '.join(verdict.reasons)}."]
-            if read_attempt_record(ProjectContext.daemon_untracked_dir(), latest) is not None:
+            if verdict.attempted:
                 context.append(
                     f"It is not retried until a newer release than v{latest} is published; "
                     "a person can still upgrade to it with the command above."

@@ -5,6 +5,101 @@ Branch `agent-a5947fd1e83f03452-ba288018`, worktree
 come the plan-ruling commit and a formatter-only commit. All three are pushed.
 No PR was opened.
 
+## Round 2: fixes for the independent review of `3ebe0b318`
+
+The review asked for changes; it is at
+`untracked/agent-reports/auto/261201-191453-code-reviewer-ad8de0fef9ea926c6.md`.
+Each change below was made test-first.
+
+### Blocker 1: release-note number
+
+My first round claimed 108 was "the next free number after 107". That was
+wrong: main already had a 108 and runs to 129.
+
+- Merged `origin/main` again (`a1c4c6fcc`, clean).
+- Renamed the note to `130-...`.
+- Fixed PLAN Tasks 7.2 and 9.20, the Success Criteria and DESIGN section 2.
+
+### Blocker 2: inert until Phase 9
+
+The switch is `UNATTENDED_SIGNATURE_GATE_WIRED: Final[bool] = False` in
+`standing_authorisations.py`. While it is False:
+
+- the handler injects no auto-upgrade text;
+- `check_eligibility` refuses with `SIGNATURE_GATE_REFUSAL` whatever the
+  config says.
+
+Pins:
+
+- `TestTheSignatureGateIsNotBuilt` covers eight config spellings and asserts
+  the flag is False.
+- `TestAutoUpgradeIsInertUntilPhase9` covers the handler.
+- The version_check test asserts that a project which opted in is refused and
+  that the refusal names signature verification.
+- Tests that exercise the other refusals monkeypatch the flag to True.
+
+Documented in PLAN (new section "Inert Until Phase 9", follow-ups 10.1 to
+10.4), DESIGN (header), release note 130, the config-changes entry,
+HANDLER_REFERENCE and LLM-UPDATE. Commits `e8e43c811` (code) and `606476c81` (docs).
+Layer 1 refusals: `949400955`. Rollback: `bad4e03db`.
+
+### Blocker 3: rollback
+
+- The rollback re-resolves the restored code's venv before restarting, and
+  restarts there instead of on the target's venv.
+- Any failed restore, git fallback or restart in an unattended run writes
+  `untracked/auto-upgrade/halted` with the reason.
+- While that file exists, Layer 1 refuses every version unattended with
+  exit 5, and so does `check_eligibility`.
+- New test `TestARealFailedRollbackHalts` runs Layer 2's real
+  `cleanup_on_failure` on a fake install tree. The tree has the real
+  libraries, a real git clone, a real `create_state_snapshot` and a real
+  `python -m venv` with no daemon package, so `restart_daemon_quick` really
+  fails. Three cases:
+  - a failed restart halts;
+  - a failed snapshot restore halts;
+  - an attended failure writes no halt file.
+
+### Minors
+
+01. **Strict boolean.** Done in the pre-check. `install/auto_upgrade.py` parses
+    with a SafeLoader in which only a plain `true` or `false` is a boolean, so
+    `yes`, `on`, `True` and `!!bool yes` do not authorise.
+    - The advisory handler still reads the daemon's YAML 1.1 parse. That is
+      harmless while the entry is inert, and is recorded as follow-up 10.2.
+02. **`disable_tags`.** Done. The pre-check uses the registry's own
+    `handler_is_enabled` with the handler's tags.
+03. **Self-install.** Done. Layer 1 refuses an unattended run in self-install
+    mode (exit 5) before any other step.
+    - RED was seen only as "refused for another reason": the fixture first had
+      to commit the self-install config.
+04. **Same version and MAJOR baseline.** Done.
+    - Only a strictly newer release is installed unattended (exit 1).
+    - `_CLONE_VERSION` is the baseline for MAJOR, newer and downgrade. A
+      tracked stamp above the clone no longer changes it.
+05. **Step 16.5.** Done. An unattended project-handler load failure now rolls
+    back, and the unattended stale-venv cleanup moved after Step 16.5.
+06. **Unreadable git status.** Test added.
+07. **Takeover wording.** Fixed in LLM-UPDATE and in both lockstep copies of
+    the lock header. `TestLockstep` passes.
+08. **Task 9.20.** Fixed.
+09. **Duplicate-entry rule.** Now stated in release note 130 and the
+    config-changes entry.
+10. **Transition gap.** Stated in release note 130, the config-changes entry
+    and LLM-UPDATE.
+
+Nothing was skipped.
+
+### Canary
+
+Recorded in PLAN (Owner Ruling section and Task 8.3). The canary is a
+client-mode seat pinned at release N-1 with a committed signers key, run only
+after Phase 9, and never this self-install checkout.
+
+### Verification (round 2)
+
+QA_PLACEHOLDER
+
 ## Owner ruling applied
 
 The ruling is recorded verbatim in PLAN.md ("Owner Ruling: Progressive

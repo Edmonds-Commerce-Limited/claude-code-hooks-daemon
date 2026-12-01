@@ -129,6 +129,8 @@ class TestAutoUpgradeAdvisory:
             text = _handle(VersionCheckHandler(), new_session_input, tmp_path)
         assert "AUTO-UPGRADE" not in text
         assert "To upgrade, use the hooks-daemon skill to upgrade" in text
+        # Fail closed AND say so, rather than silently treating it as "not opted in".
+        assert "cannot be read" in text
 
     def test_major_bump_is_refused_with_the_reason(
         self, new_session_input: dict[str, Any], tmp_path: Path

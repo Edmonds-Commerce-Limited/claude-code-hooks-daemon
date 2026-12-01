@@ -717,7 +717,7 @@ def _unshare_pidns_available() -> bool:
     if unshare is None:
         return False
     probe = subprocess.run(
-        [unshare, "-U", "-r", "-p", "-f", "true"], capture_output=True, check=False, timeout=30
+        [unshare, "-U", "-r", "-p", "-f", "true"], capture_output=True, check=False, timeout=_TIMEOUT_SECONDS
     )
     return probe.returncode == 0
 

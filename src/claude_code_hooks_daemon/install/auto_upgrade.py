@@ -81,9 +81,7 @@ _StrictBoolLoader.yaml_implicit_resolvers = {
     first: [(tag, regexp) for tag, regexp in resolvers if tag != _YAML_BOOL_TAG]
     for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
-_StrictBoolLoader.add_implicit_resolver(
-    _YAML_BOOL_TAG, re.compile(r"^(?:true|false)$"), list("tf")
-)
+_StrictBoolLoader.add_implicit_resolver(_YAML_BOOL_TAG, re.compile(r"^(?:true|false)$"), list("tf"))
 
 
 def _construct_strict_bool(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> bool | str:
@@ -183,6 +181,8 @@ class Eligibility:
 
     eligible: bool
     reasons: list[str]
+    #: An attempt record exists for the latest release, so it is not retried.
+    attempted: bool = False
 
 
 def attempt_state_path(untracked_dir: Path, version: str) -> Path:
@@ -336,4 +336,4 @@ def check_eligibility(
         )
     if daemon_dir is not None and not self_install:
         reasons.extend(_uncommitted_work_reasons(project_root, daemon_dir))
-    return Eligibility(eligible=not reasons, reasons=reasons)
+    return Eligibility(eligible=not reasons, reasons=reasons, attempted=record is not None)

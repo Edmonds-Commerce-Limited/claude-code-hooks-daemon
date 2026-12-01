@@ -271,6 +271,7 @@ class TestEligibility:
         _write_attempt(tmp_path / "untracked", "3.76.0", "status=failed\ndetail=x\n")
         result = self._check(tmp_path)
         assert result.eligible is False
+        assert result.attempted is True
         assert any("already attempted" in r and "failed" in r for r in result.reasons)
 
     def test_attempt_for_older_version_does_not_block_newer(self, tmp_path: Path) -> None:
