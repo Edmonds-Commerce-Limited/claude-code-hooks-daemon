@@ -1130,6 +1130,11 @@ except Exception:
         DAEMON_DIR="$PROJECT_ROOT"
     fi
 fi
+# Here the "clone" is the developer's own repository: an unattended checkout
+# of a tag would move their working tree. Refused before anything else runs.
+if [ "$_UNATTENDED" = "true" ] && [ "$SELF_INSTALL" = "true" ]; then
+    _needs_human "this is the daemon's own repository (self-install mode); --unattended never runs here"
+fi
 
 # The daemon dir must be the TOPLEVEL of its OWN git repository.
 #
@@ -1175,6 +1180,9 @@ _ok "Daemon directory: $DAEMON_DIR"
 # already-reconciled history instead of the true 5.
 #
 FROM_VERSION=""
+# The version the clone itself carries. --unattended judges MAJOR and
+# "strictly newer" against this alone, never against the tracked stamp.
+_CLONE_VERSION=""
 _TRACKED_VERSION=""
 _DOCS_STAMP_FILE="$PROJECT_ROOT/.claude/HOOKS-DAEMON.md"
 if [ -f "$_DOCS_STAMP_FILE" ]; then
@@ -1193,6 +1201,7 @@ elif [ -f "$DAEMON_DIR/pyproject.toml" ]; then
     if [ -n "$FROM_VERSION" ] && [[ ! "$FROM_VERSION" =~ ^v ]]; then
         FROM_VERSION="v$FROM_VERSION"
     fi
+    _CLONE_VERSION="$FROM_VERSION"
     #
     # Prefer the marker ONLY when it is NEWER than the clone. FROM_VERSION
     # decides which truth-changes and config-migrations the PROJECT still owes,
@@ -1456,18 +1465,24 @@ if [ "$_UNATTENDED" = "true" ]; then
     if [[ ! "$TARGET_VERSION" =~ $_SEMVER_RE ]]; then
         _needs_human "the target $TARGET_DISPLAY is not a plain X.Y.Z release"
     fi
-    if [[ ! "$FROM_VERSION" =~ $_SEMVER_RE ]]; then
-        _needs_human "the installed version (${FROM_VERSION:-unknown}) cannot be read, so the size of the jump cannot be judged"
+    if [ -e "$_ATTEMPT_DIR/halted" ]; then
+        _needs_human "an earlier unattended rollback failed and left $_ATTEMPT_DIR/halted; a person must check the install and remove that file"
     fi
-    if _version_lt "${TARGET_VERSION#v}" "${FROM_VERSION#v}"; then
-        _fail "--unattended never downgrades: $TARGET_VERSION is older than the installed $FROM_VERSION, refusing."
+    if [[ ! "$_CLONE_VERSION" =~ $_SEMVER_RE ]]; then
+        _needs_human "the installed clone's version (${_CLONE_VERSION:-unknown}) cannot be read, so the size of the jump cannot be judged"
     fi
-    _FROM_MAJOR="${FROM_VERSION#v}"
+    if _version_lt "${TARGET_VERSION#v}" "${_CLONE_VERSION#v}"; then
+        _fail "--unattended never downgrades: $TARGET_VERSION is older than the installed $_CLONE_VERSION, refusing."
+    fi
+    if ! _version_lt "${_CLONE_VERSION#v}" "${TARGET_VERSION#v}"; then
+        _fail "--unattended installs only a strictly newer release: $TARGET_VERSION is the installed $_CLONE_VERSION, refusing."
+    fi
+    _FROM_MAJOR="${_CLONE_VERSION#v}"
     _FROM_MAJOR="${_FROM_MAJOR%%.*}"
     _TARGET_MAJOR="${TARGET_VERSION#v}"
     _TARGET_MAJOR="${_TARGET_MAJOR%%.*}"
     if [ "$_TARGET_MAJOR" -gt "$_FROM_MAJOR" ]; then
-        _needs_human "$FROM_VERSION -> $TARGET_VERSION is a MAJOR version bump"
+        _needs_human "$_CLONE_VERSION -> $TARGET_VERSION is a MAJOR version bump"
     fi
     if [ -f "$_ATTEMPT_FILE" ]; then
         _needs_human "an earlier unattended attempt to reach $TARGET_VERSION ended badly (record: $_ATTEMPT_FILE)"

@@ -10,6 +10,7 @@ import pytest
 from claude_code_hooks_daemon.handlers.user_prompt_submit import standing_authorisations
 from claude_code_hooks_daemon.install.auto_upgrade import (
     ATTEMPT_DIR_NAME,
+    HALT_FILE_NAME,
     SIGNATURE_GATE_REFUSAL,
     UPGRADE_OWNED_PATHS,
     AttemptStatus,
@@ -275,6 +276,15 @@ class TestEligibility:
     def test_attempt_for_older_version_does_not_block_newer(self, tmp_path: Path) -> None:
         _write_attempt(tmp_path / "untracked", "3.76.0", "status=failed\n")
         assert self._check(tmp_path, latest="3.77.0").eligible is True
+
+    def test_a_halt_file_refuses_every_version(self, tmp_path: Path) -> None:
+        # Review blocker 3 / R6t.3: a failed unattended rollback stops all of them.
+        halt = tmp_path / "untracked" / ATTEMPT_DIR_NAME / HALT_FILE_NAME
+        halt.parent.mkdir(parents=True)
+        halt.write_text("reason=restart failed\n")
+        result = self._check(tmp_path, latest="3.77.0")
+        assert result.eligible is False
+        assert any("halted" in r and "rollback failed" in r for r in result.reasons)
 
     def test_reasons_accumulate(self, tmp_path: Path) -> None:
         result = self._check(tmp_path, authorised=False, self_install=True, latest="4.0.0")

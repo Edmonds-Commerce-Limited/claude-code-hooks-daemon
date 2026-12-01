@@ -424,6 +424,70 @@ class TestUnattendedArgumentRefusals:
         assert fixture.head() == head
         assert not fixture.flags_out.exists()
 
+    def test_the_installed_version_itself(self, tmp_path: Path) -> None:
+        """Review minor 4 (R1.3): only a strictly newer release is installed unattended."""
+        fixture = _build(tmp_path, installed="1.1.0")
+        head = fixture.head()
+
+        result = fixture.run("--unattended", "v1.1.0")
+
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "strictly newer" in result.stderr
+        assert fixture.head() == head
+        assert not fixture.flags_out.exists()
+
+
+class TestUnattendedReviewRefusals:
+    """Review minors 3 and 4 and blocker 3: refusals that need a person (exit 5)."""
+
+    def _assert_needs_human(
+        self, fixture: Fixture, result: subprocess.CompletedProcess[str], head: str
+    ) -> None:
+        assert result.returncode == 5, result.stdout + result.stderr
+        assert "NEEDS-HUMAN" in result.stderr
+        assert fixture.head() == head
+        assert not fixture.flags_out.exists()
+
+    def test_self_install_is_refused_before_anything_runs(self, tmp_path: Path) -> None:
+        fixture = _build(tmp_path)
+        config = fixture.project / ".claude" / "hooks-daemon.yaml"
+        config.write_text("daemon:\n  self_install_mode: true\n", encoding="utf-8")
+        _git(fixture.project, "add", ".claude/hooks-daemon.yaml")
+        _git(fixture.project, "commit", "-q", "-m", "self-install config")
+        project_head = _git(fixture.project, "rev-parse", "HEAD")
+
+        result = fixture.run("--unattended", "v1.1.0")
+
+        self._assert_needs_human(fixture, result, fixture.head())
+        assert "self-install" in result.stderr
+        assert _git(fixture.project, "rev-parse", "HEAD") == project_head
+
+    def test_the_major_baseline_is_the_clone_not_the_tracked_stamp(self, tmp_path: Path) -> None:
+        # A stamp claiming v2.0.0 over a v1.0.0 clone must not turn 1.x -> 2.0 into "minor".
+        fixture = _build(tmp_path)
+        stamp = fixture.project / ".claude" / "HOOKS-DAEMON.md"
+        stamp.write_text("Generated on 2026-11-30 (v2.0.0)\n", encoding="utf-8")
+        _git(fixture.project, "add", "-f", ".claude/HOOKS-DAEMON.md")
+        _git(fixture.project, "commit", "-q", "-m", "stamp")
+        head = fixture.head()
+
+        result = fixture.run("--unattended", "v2.0.0")
+
+        self._assert_needs_human(fixture, result, head)
+        assert "MAJOR" in result.stderr
+
+    def test_a_halt_file_refuses_every_version(self, tmp_path: Path) -> None:
+        fixture = _build(tmp_path)
+        halt = fixture.daemon / "untracked" / "auto-upgrade" / "halted"
+        halt.parent.mkdir(parents=True)
+        halt.write_text("reason=rollback failed\n", encoding="utf-8")
+        head = fixture.head()
+
+        result = fixture.run("--unattended", "v1.1.0")
+
+        self._assert_needs_human(fixture, result, head)
+        assert "halted" in result.stderr
+
 
 class TestTheAttemptRecord:
     """What Layer 2's exit leaves behind, read back by the Python reader."""

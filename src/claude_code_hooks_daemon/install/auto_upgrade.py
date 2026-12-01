@@ -43,6 +43,11 @@ ATTEMPT_DIR_NAME: Final[str] = "auto-upgrade"
 
 _STATE_SUFFIX: Final[str] = ".state"
 
+#: In the attempt directory. Written by Layer 2 when an unattended rollback
+#: itself fails (R6t.3); while it exists no version is tried unattended.
+#: Spelled in ``scripts/upgrade_version.sh`` and ``scripts/upgrade.sh`` too.
+HALT_FILE_NAME: Final[str] = "halted"
+
 #: Relative to the project root; exists only while a release is in flight.
 _RELEASE_STATE_RELATIVE: Final[Path] = Path("untracked") / "release-state.json"
 
@@ -317,6 +322,12 @@ def check_eligibility(
         elif target[0] > current[0]:
             reasons.append(f"v{latest} is a MAJOR version bump from v{installed}")
 
+    halt = untracked_dir / ATTEMPT_DIR_NAME / HALT_FILE_NAME
+    if halt.exists():
+        reasons.append(
+            f"an earlier unattended rollback failed and left {halt}; "
+            "a person must check the install and remove it"
+        )
     record = read_attempt_record(untracked_dir, latest)
     if record is not None:
         reasons.append(
