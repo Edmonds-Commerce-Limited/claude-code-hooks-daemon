@@ -361,7 +361,6 @@ class TestDaemonAutoUpgrade:
 class TestAutoUpgradeAuthorised:
     """The installed pre-check's reader: authorised only by an explicit opt-in."""
 
-
     def test_no_config_is_not_authorised(self) -> None:
         assert auto_upgrade_authorised(None) is False
 
