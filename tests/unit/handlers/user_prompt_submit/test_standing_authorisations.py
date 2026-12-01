@@ -312,7 +312,9 @@ class TestDaemonAutoUpgrade:
         assert "Every entry ships disabled" in guidance
 
     def test_the_shipped_example_lists_it_disabled(self) -> None:
-        configured = _configured_authorisations(_REPO_ROOT / ".claude" / "hooks-daemon.yaml.example")
+        configured = _configured_authorisations(
+            _REPO_ROOT / ".claude" / "hooks-daemon.yaml.example"
+        )
         assert configured[AUTHORISATION_DAEMON_AUTO_UPGRADE] is False
 
     def test_this_repo_does_not_enable_it_yet(self) -> None:

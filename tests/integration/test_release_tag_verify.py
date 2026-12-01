@@ -74,7 +74,16 @@ class Fixture:
         if path is not None:
             env["PATH"] = path
         result = subprocess.run(
-            [_BASH, "-c", script, "verify", str(_LIB), str(self.daemon), tag, str(signers or self.signers)],
+            [
+                _BASH,
+                "-c",
+                script,
+                "verify",
+                str(_LIB),
+                str(self.daemon),
+                tag,
+                str(signers or self.signers),
+            ],
             capture_output=True,
             text=True,
             check=True,
@@ -99,7 +108,14 @@ def fixture(tmp_path: Path) -> Fixture:
     _git(work, "tag", "v1.2.0")  # lightweight
     _git(work, "tag", "-a", "-m", "unsigned", "v1.3.0")
     _signed_tag(work, bad, "v1.4.0")
-    _git(work, "tag", "-a", "-m", "m\n-----BEGIN PGP SIGNATURE-----\nx\n-----END PGP SIGNATURE-----", "v1.6.0")
+    _git(
+        work,
+        "tag",
+        "-a",
+        "-m",
+        "m\n-----BEGIN PGP SIGNATURE-----\nx\n-----END PGP SIGNATURE-----",
+        "v1.6.0",
+    )
     origin = tmp_path / "origin.git"
     _git(tmp_path, "clone", "-q", "--bare", str(work), str(origin))
     # Replay: the signed v1.1.0 tag object published under another name.

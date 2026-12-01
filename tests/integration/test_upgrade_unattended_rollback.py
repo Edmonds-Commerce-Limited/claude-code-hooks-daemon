@@ -66,7 +66,7 @@ def _run(step: str, *, unattended: bool, fail_step: str) -> subprocess.Completed
         f'UNATTENDED={"true" if unattended else "false"}\n'
         "UPGRADE_STARTED=true\n"
         'SNAPSHOT_ID="snap-1"\nROLLBACK_REF=""\nCONFIG_BACKUP=""\nTARGET_CONFIG=/x\n'
-        'DAEMON_DIR=/d\nPROJECT_ROOT=/p\nVENV_PYTHON=/v/bin/python\nVENV_PATH=/v\n'
+        "DAEMON_DIR=/d\nPROJECT_ROOT=/p\nVENV_PYTHON=/v/bin/python\nVENV_PATH=/v\n"
         'OLD_DEFAULT_CONFIG=""\nPREVIOUS_TRACKED_REF=""\nPREVIOUS_TRACKED_SHA=""\n'
         'PREVIOUS_RECORDED_RELEASE=""\n'
         f"{trap}\n"

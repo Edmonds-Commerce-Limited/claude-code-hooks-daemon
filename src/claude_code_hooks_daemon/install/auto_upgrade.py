@@ -75,9 +75,7 @@ def _status_paths(root: Path, pathspecs: tuple[str, ...] = ()) -> list[str] | No
     """Paths ``git status`` reports dirty under ``root`` (limited to ``pathspecs``
     when given, which keeps a session-start check cheap); None when unreadable,
     because a status that cannot be read cannot be shown clean."""
-    result = run_git(
-        root, "status", "--porcelain", "-z", "--untracked-files=all", "--", *pathspecs
-    )
+    result = run_git(root, "status", "--porcelain", "-z", "--untracked-files=all", "--", *pathspecs)
     if result.returncode != 0:
         logger.debug("git status in %s failed (%s): %s", root, result.returncode, result.stderr)
         return None

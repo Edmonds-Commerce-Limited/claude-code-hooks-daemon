@@ -135,9 +135,7 @@ class TestLockPath:
         git = ["git", "-C", str(project)]
         subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
         identity = ["-c", "user.name=t", "-c", "user.email=t@x.invalid"]
-        subprocess.run(
-            [*git, *identity, "commit", "-q", "--allow-empty", "-m", "x"], check=True
-        )
+        subprocess.run([*git, *identity, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
         worktree = tmp_path / "wt"
         subprocess.run([*git, "worktree", "add", "-q", str(worktree)], check=True)
 
@@ -217,8 +215,11 @@ class TestAcquireAndRelease:
         lock = tmp_path / "x.lock"
         _record(lock)
         waiter = subprocess.Popen(
-            [_BASH, "-c", "\n".join(["set -euo pipefail", _block(_UPGRADE_SH),
-                                     _acquire_body(lock, wait=20)])],
+            [
+                _BASH,
+                "-c",
+                "\n".join(["set -euo pipefail", _block(_UPGRADE_SH), _acquire_body(lock, wait=20)]),
+            ],
             stdout=subprocess.PIPE,
             text=True,
         )

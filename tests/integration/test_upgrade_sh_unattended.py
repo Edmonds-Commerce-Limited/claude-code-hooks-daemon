@@ -146,7 +146,11 @@ def _write_record(fixture: Fixture, version: str) -> Path:
 class TestLockHeldByAnotherUpgrade:
     def _hold(self, fixture: Fixture) -> None:
         proc = subprocess.run(
-            [_BASH, "-c", "echo $$; cat /proc/sys/kernel/random/boot_id; readlink /proc/self/ns/pid"],
+            [
+                _BASH,
+                "-c",
+                "echo $$; cat /proc/sys/kernel/random/boot_id; readlink /proc/self/ns/pid",
+            ],
             capture_output=True,
             text=True,
             check=True,
@@ -162,7 +166,9 @@ class TestLockHeldByAnotherUpgrade:
         )
 
     @pytest.mark.parametrize("flags", [[], ["--unattended"]])
-    def test_a_held_lock_exits_75_and_changes_nothing(self, tmp_path: Path, flags: list[str]) -> None:
+    def test_a_held_lock_exits_75_and_changes_nothing(
+        self, tmp_path: Path, flags: list[str]
+    ) -> None:
         fixture = _build(tmp_path)
         self._hold(fixture)
         head = fixture.head()
@@ -255,9 +261,7 @@ class TestAttendedRun:
         assert not fixture.lock_file().exists()
         assert not fixture.record("1.1.0").exists(), "an attended run leaves no attempt record"
 
-    def test_a_success_clears_the_records_of_the_versions_it_reached(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_success_clears_the_records_of_the_versions_it_reached(self, tmp_path: Path) -> None:
         fixture = _build(tmp_path)
         reached = _write_record(fixture, "1.0.5")
         later = _write_record(fixture, "3.0.0")
@@ -283,9 +287,7 @@ class TestUnattendedSuccess:
         assert later.exists()
         assert not fixture.lock_file().exists()
 
-    def test_unrelated_uncommitted_work_in_the_project_does_not_block(
-        self, tmp_path: Path
-    ) -> None:
+    def test_unrelated_uncommitted_work_in_the_project_does_not_block(self, tmp_path: Path) -> None:
         """Ruling item 5: the upgrade never stages this file, so it proceeds."""
         fixture = _build(tmp_path)
         (fixture.project / "work-in-progress.txt").write_text("x", encoding="utf-8")
@@ -300,7 +302,9 @@ class TestUnattendedSuccess:
 class TestUnattendedRefusals:
     """Exit 5: needs a human. The clone is untouched and Layer 2 never runs."""
 
-    def _assert_refused(self, fixture: Fixture, result: subprocess.CompletedProcess[str], head: str) -> None:
+    def _assert_refused(
+        self, fixture: Fixture, result: subprocess.CompletedProcess[str], head: str
+    ) -> None:
         assert result.returncode == 5, result.stdout + result.stderr
         assert "NEEDS-HUMAN" in result.stderr
         assert fixture.head() == head
@@ -367,9 +371,7 @@ class TestUnattendedRefusals:
 
         self._assert_refused(fixture, fixture.run("--unattended", "v1.1.0"), head)
 
-    def test_a_target_whose_layer_2_lacks_the_unattended_support_line(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_target_whose_layer_2_lacks_the_unattended_support_line(self, tmp_path: Path) -> None:
         fixture = _build(tmp_path)
         head = fixture.head()
 

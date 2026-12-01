@@ -1227,7 +1227,11 @@ def _hold_the_lock(
     """Write another holder's lock record; ``foreign`` puts it in another boot and PID namespace."""
     lock = _upgrade_lock(p)
     lock.parent.mkdir(parents=True, exist_ok=True)
-    boot = "foreign-boot-id" if foreign else Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    boot = (
+        "foreign-boot-id"
+        if foreign
+        else Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    )
     pidns = "pid:[foreign]" if foreign else str(Path("/proc/self/ns/pid").readlink())
     pid = 4242 if foreign else (os.getpid() if live else _a_dead_pid())
     pid_start = "1"
