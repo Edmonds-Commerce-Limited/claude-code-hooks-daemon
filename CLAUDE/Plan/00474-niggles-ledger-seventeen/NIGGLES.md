@@ -9083,3 +9083,33 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: MEDIUM: the route is unusable on a common setup, and the gate failed open on the same setup.
 
 **Status**: ✅ Fixed and merged (PR 300, `2f4ced34c`), test first. One helper, `utils/github_ssh_alias.resolve_ssh_host_alias`, maps `github.com-<suffix>` (suffix of letters, digits, `.`, `-`, `_`, non-empty) to `github.com`; any other host is returned unchanged. `repository_slug` applies it to the scp and `ssh://` forms only (an `https://github.com-x/...` host is not an ssh alias and passes through, so gh fails closed on it); `_HOST` now admits `_` so an alias such as `github.com-my_key` parses. Port refusal, owner/repo validation and the never-echoed credentials are unchanged and pinned by new alias tests. `issue_filing_gate._repo_slug` applies the same helper to its `git@` and `ssh://git@` spellings, for `--repo`, `GH_REPO` and the cwd remotes alike. `core/project_context.py` derives only the repository NAME from the URL, never a host for gh, so it needs no change. Tests: `tests/unit/utils/test_github_ssh_alias.py`, alias cases in `tests/unit/core/test_branch_reject_remote.py` (including the real `git@github.com-lts:Owner/repo.git` regression) and `tests/unit/handlers/pre_tool_use/test_issue_filing_gate.py`; release note 127. The independent review APPROVED it with four minors, all fixed on the same branch, test first. (1) The gate now drops any `[user@]` in ssh, scp and https spellings, not only `git@`. (2) Hosts are matched lowercased, in the helper and the gate, and the slug's host is lowercased. (3) The limit is stated in the helper's docstring and release note 127: other ssh config aliases (`github-work`, `work`) stay unresolved, and nothing reads ssh config. (4) `ssh.github.com` names `github.com`. The gate drops any port, as gh does. `repository_slug` accepts port 443 only for `ssh://ssh.github.com`, GitHub's documented ssh-over-443 pair, and still refuses every other non-default port. Every gate change only gates more.
+
+### N773 — a remote-only unmerged branch with no pull request has no agent deletion route
+
+**Source**: this seat, 2026-12-01, parked branch `agent-a1feef6afbe418af7-5a658292`.
+
+**Evidence**: `delete-branch --remote-only` refused it (not merged; 6 files on no surviving ref), `delete-branch` without the flag refused it (no local branch), `branch-reject request --remote-only` needs a pull request closed unmerged at the tip, and a plain `git push --delete` of an unmerged branch is denied (R-GIT-PUSH-DELETE-REMOTE). The branch had no pull request, so no agent route existed and the work was held for a human, which the owner ruled is not acceptable: a branch either has value and is merged, or has none and is removed. The workaround, opening and closing a throwaway pull request so the N763 route applies, is a ceremony the daemon should not need.
+
+**Severity**: MEDIUM: it is the pile-up the owner ruled against, and it costs an owner turn per branch.
+
+**Status**: ⬜ Open. Fix, test first: `branch-reject request <name> --remote-only` should also accept a remote branch with NO pull request at all (no PR ever opened for that head), with the same reviewer gate, daemon-composed prompt, recovery bundle, leased delete and re-read at delete time; an open PR or a PR merged at the tip still refuses. Until then: open a draft PR for the branch and close it unmerged, then run the route.
+
+### N774 — `worktree-reap` needs a typed confirmation at a terminal, so an agent can never reap a worktree that holds scratch
+
+**Source**: this seat, 2026-12-01, `fix-ccy-dockerfile-arm64-dart` and `plan-00635-host-seat-lane-guard`.
+
+**Evidence**: `worktree-reap --reap --only agent-a51a42205f81671e6-b4d05bf1` -> "evacuation refused: no typed confirmation at a terminal (stdin and stdout both a TTY)". The other worktree (`agent-ae03fdea2d995acb1-74f150fe`) refuses because two of its scratch files are reported REFERENCED, "named by 45 tracked line(s)" (the first at `.claude/project-handlers/pre_tool_use/test_enforce_llm_qa.py:478`). The check matches on the full scratch path, not the bare name (`core/scratch_references.py`), so those lines name the path as a string; whether a test fixture string should keep a throwaway log alive is the open question. Both branches are merged into main; only their worktree scratch holds them, for days.
+
+**Severity**: MEDIUM: merged branches stay in the pool for ever and the stop guard names them on every stop.
+
+**Status**: ⬜ Open. Two fixes, test first: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
+
+### N775 — a perf-sweep timing assertion fails a ledger-only pull request by 4 percent
+
+**Source**: this seat, 2026-12-01, PR 308 (a one-file ledger change).
+
+**Evidence**: the `Performance sweeps` job failed on `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py:4253`: `assert (106.209558526 - 104.645953606) < 1.5` (1.56 s against a 1.5 s budget, `scaled_cpu_seconds(1.5)`), and the `QA gate` failed with it. A rerun of the failed jobs passed with no code change. A change that touches no source cannot move that number, so the margin is below the runner's noise.
+
+**Severity**: LOW to MEDIUM: a red gate on a green change costs a rerun and trains people to rerun red.
+
+**Status**: ⬜ Open. Fix, test first: measure the test's spread on the CI runner, then give it a budget with real headroom, or assert the work done (calls made, no quadratic growth) instead of a wall-clock bound.
