@@ -14,6 +14,7 @@ record what was called, so the wiring under test is the script's own.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -165,15 +166,33 @@ _LIBS_START: Final[str] = 'source "$INSTALL_LIB_DIR/env_sanitise.sh"'
 _LIBS_END: Final[str] = 'source "$SCRIPT_DIR/lib/python_discovery.sh"'
 
 
-class TestARealFailedRollbackHalts:
+#: A stand-in for the daemon CLI: records its arguments and exits 0, so the
+#: previous daemon's restart succeeds and only the rollback itself can fail.
+_STUB_CLI: Final[str] = """import os, sys
+with open(os.path.join(os.getcwd(), "stub-cli-calls.txt"), "a", encoding="utf-8") as calls:
+    calls.write(" ".join(sys.argv[1:]) + "\\n")
+"""
+
+_REASON_SNAPSHOT: Final[str] = "reason=the snapshot no-such-snapshot could not be restored"
+_REASON_GIT: Final[str] = "reason=git could not check out the previous ref no-such-ref"
+_REASON_NEITHER: Final[str] = (
+    "reason=there was neither a snapshot nor a previous ref to roll back to"
+)
+_REASON_NO_VENV: Final[str] = "reason=no usable venv to restart the previous daemon"
+_REASON_RESTART: Final[str] = "reason=the previous daemon did not restart"
+
+
+class _RollbackTree:
     """Review blocker 3 (R6t.3, V27) on a fake install tree with the real libraries.
 
     The daemon clone is a real git repository with a real state snapshot and a
-    real venv (``python -m venv``) that has no daemon package, so the previous
-    daemon's restart really fails, as it does when the restored code cannot run.
+    real venv (``python -m venv``). Without a daemon package in that venv the
+    previous daemon's restart really fails, as it does when the restored code
+    cannot run; with ``restart_ok`` a stub CLI makes it succeed, so each rollback
+    route's own reason is what the halt file has to name (review round 3 Minor 2).
     """
 
-    def _tree(self, tmp_path: Path) -> tuple[Path, Path, Path]:
+    def _tree(self, tmp_path: Path, *, restart_ok: bool) -> tuple[Path, Path, Path]:
         project = tmp_path / "project"
         daemon = project / ".claude" / "hooks-daemon"
         daemon.mkdir(parents=True)
@@ -202,20 +221,39 @@ class TestARealFailedRollbackHalts:
             check=True,
             timeout=_TIMEOUT_SECONDS,
         )
+        if restart_ok:
+            site = venv / "lib" / f"python{sys.version_info[0]}.{sys.version_info[1]}"
+            package = site / "site-packages" / "claude_code_hooks_daemon"
+            (package / "daemon").mkdir(parents=True)
+            (package / "__init__.py").write_text("", encoding="utf-8")
+            (package / "daemon" / "__init__.py").write_text("", encoding="utf-8")
+            (package / "daemon" / "cli.py").write_text(_STUB_CLI, encoding="utf-8")
         return project, daemon, venv / "bin" / "python"
 
     def _run(
-        self, tmp_path: Path, *, unattended: bool, snapshot_ok: bool
+        self,
+        tmp_path: Path,
+        *,
+        unattended: bool,
+        snapshot: str = "bad",
+        rollback_ref: str = "v1.0.0",
+        restart_ok: bool = False,
+        venv_usable: bool = True,
     ) -> tuple[subprocess.CompletedProcess[str], Path]:
-        project, daemon, python = self._tree(tmp_path)
+        """``snapshot``: ``ok`` (a real one), ``bad`` (an id that does not exist), ``none``."""
+        project, daemon, python = self._tree(tmp_path, restart_ok=restart_ok)
+        if not venv_usable:
+            # Gone outright: the rollback re-resolves the clone's venv, so a
+            # merely wrong VENV_PYTHON would be repaired.
+            shutil.rmtree(python.parent.parent)
         text = _LAYER2.read_text(encoding="utf-8")
         libs = _slice(text, _LIBS_START, _LIBS_END) + _LIBS_END
         trap = _slice(text, _HALT_START, _TRAP_END) + _TRAP_END
-        snapshot = (
-            'SNAPSHOT_ID="$(create_state_snapshot "$PROJECT_ROOT" "$DAEMON_DIR" normal)"\n'
-            if snapshot_ok
-            else 'SNAPSHOT_ID="no-such-snapshot"\n'
-        )
+        snapshot_line = {
+            "ok": 'SNAPSHOT_ID="$(create_state_snapshot "$PROJECT_ROOT" "$DAEMON_DIR" normal)"\n',
+            "bad": 'SNAPSHOT_ID="no-such-snapshot"\n',
+            "none": 'SNAPSHOT_ID=""\n',
+        }[snapshot]
         harness = (
             "set -euo pipefail\n"
             f'SCRIPT_DIR="{_LAYER2.parent}"\nINSTALL_LIB_DIR="$SCRIPT_DIR/install"\n'
@@ -223,9 +261,9 @@ class TestARealFailedRollbackHalts:
             f'PROJECT_ROOT="{project}"\nDAEMON_DIR="{daemon}"\n'
             f'VENV_PYTHON="{python}"\nVENV_PATH="{python.parent.parent}"\n'
             f'UNATTENDED={"true" if unattended else "false"}\nTARGET_VERSION=v1.1.0\n'
-            'ROLLBACK_REF="v1.0.0"\nOLD_DEFAULT_CONFIG=""\nPREVIOUS_TRACKED_REF=""\n'
+            f'ROLLBACK_REF="{rollback_ref}"\nOLD_DEFAULT_CONFIG=""\nPREVIOUS_TRACKED_REF=""\n'
             'PREVIOUS_TRACKED_SHA=""\nPREVIOUS_RECORDED_RELEASE=""\n'
-            f"{snapshot}"
+            f"{snapshot_line}"
             "UPGRADE_STARTED=true\n"
             f"{trap}\n"
             "exit 1\n"
@@ -241,21 +279,99 @@ class TestARealFailedRollbackHalts:
         )
         return result, daemon / "untracked" / "auto-upgrade" / "halted"
 
+    @staticmethod
+    def _reason(halt: Path, result: subprocess.CompletedProcess[str]) -> str:
+        assert halt.is_file(), result.stdout + result.stderr
+        return next(
+            line
+            for line in halt.read_text(encoding="utf-8").splitlines()
+            if line.startswith("reason=")
+        )
+
+    @staticmethod
+    def _restarted(tmp_path: Path) -> bool:
+        calls = tmp_path / "project" / "stub-cli-calls.txt"
+        return calls.is_file() and "restart" in calls.read_text(encoding="utf-8").split()
+
+
+class TestARealFailedRollbackHalts(_RollbackTree):
+    """With no daemon package in the venv, the previous daemon's restart fails."""
+
     def test_a_failed_restart_of_the_previous_daemon_halts(self, tmp_path: Path) -> None:
-        result, halt = self._run(tmp_path, unattended=True, snapshot_ok=True)
+        result, halt = self._run(tmp_path, unattended=True, snapshot="ok")
         assert result.returncode == 1, result.stdout + result.stderr
         assert "Rolled back to pre-upgrade state" in result.stdout + result.stderr
-        assert halt.is_file(), result.stdout + result.stderr
-        assert "did not restart" in halt.read_text(encoding="utf-8")
+        assert self._reason(halt, result).startswith(_REASON_RESTART)
 
     def test_a_failed_snapshot_restore_halts(self, tmp_path: Path) -> None:
-        result, halt = self._run(tmp_path, unattended=True, snapshot_ok=False)
+        """The reason line, not the ``snapshot=`` line every halt file carries."""
+        result, halt = self._run(tmp_path, unattended=True, snapshot="bad")
         assert result.returncode == 1, result.stdout + result.stderr
-        assert halt.is_file(), result.stdout + result.stderr
-        assert "no-such-snapshot" in halt.read_text(encoding="utf-8")
+        assert self._reason(halt, result) == _REASON_SNAPSHOT
 
     def test_an_attended_failed_rollback_writes_no_halt_file(self, tmp_path: Path) -> None:
-        result, halt = self._run(tmp_path, unattended=False, snapshot_ok=False)
+        result, halt = self._run(tmp_path, unattended=False, snapshot="bad")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert not halt.exists()
+
+
+class TestEachRollbackRouteHaltsOnItsOwn(_RollbackTree):
+    """The previous daemon's restart SUCCEEDS here, so a halt file can only come
+    from the rollback route itself (review round 3 Minor 2)."""
+
+    def test_a_clean_rollback_with_a_working_restart_writes_no_halt_file(
+        self, tmp_path: Path
+    ) -> None:
+        result, halt = self._run(tmp_path, unattended=True, snapshot="ok", restart_ok=True)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert self._restarted(tmp_path), result.stdout + result.stderr
+        assert not halt.exists(), halt.read_text(encoding="utf-8")
+
+    def test_a_git_fallback_that_works_writes_no_halt_file(self, tmp_path: Path) -> None:
+        result, halt = self._run(tmp_path, unattended=True, snapshot="none", restart_ok=True)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "Rolled back git to: v1.0.0" in result.stdout + result.stderr
+        assert not halt.exists(), halt.read_text(encoding="utf-8")
+
+    def test_a_failed_snapshot_restore(self, tmp_path: Path) -> None:
+        result, halt = self._run(tmp_path, unattended=True, snapshot="bad", restart_ok=True)
+        assert self._restarted(tmp_path), result.stdout + result.stderr
+        assert self._reason(halt, result) == _REASON_SNAPSHOT
+
+    def test_a_failed_git_fallback(self, tmp_path: Path) -> None:
+        result, halt = self._run(
+            tmp_path, unattended=True, snapshot="none", rollback_ref="no-such-ref", restart_ok=True
+        )
+        assert self._restarted(tmp_path), result.stdout + result.stderr
+        assert self._reason(halt, result) == _REASON_GIT
+
+    def test_neither_a_snapshot_nor_a_ref(self, tmp_path: Path) -> None:
+        result, halt = self._run(
+            tmp_path, unattended=True, snapshot="none", rollback_ref="", restart_ok=True
+        )
+        assert self._restarted(tmp_path), result.stdout + result.stderr
+        assert self._reason(halt, result) == _REASON_NEITHER
+
+    def test_no_usable_venv_after_a_clean_rollback(self, tmp_path: Path) -> None:
+        result, halt = self._run(
+            tmp_path, unattended=True, snapshot="ok", restart_ok=True, venv_usable=False
+        )
+        assert not self._restarted(tmp_path)
+        assert self._reason(halt, result).startswith(_REASON_NO_VENV)
+
+    @pytest.mark.parametrize(
+        ("snapshot", "rollback_ref"), [("bad", "v1.0.0"), ("none", "no-such-ref"), ("none", "")]
+    )
+    def test_attended_writes_no_halt_file_on_any_route(
+        self, tmp_path: Path, snapshot: str, rollback_ref: str
+    ) -> None:
+        result, halt = self._run(
+            tmp_path,
+            unattended=False,
+            snapshot=snapshot,
+            rollback_ref=rollback_ref,
+            restart_ok=True,
+        )
         assert result.returncode == 1, result.stdout + result.stderr
         assert not halt.exists()
 
