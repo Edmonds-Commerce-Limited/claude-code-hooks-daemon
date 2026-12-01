@@ -9103,3 +9103,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: MEDIUM: merged branches stay in the pool for ever and the stop guard names them on every stop.
 
 **Status**: ⬜ Open. Two fixes, test first: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
+
+### N775 — a perf-sweep timing assertion fails a ledger-only pull request by 4 percent
+
+**Source**: this seat, 2026-12-01, PR 308 (a one-file ledger change).
+
+**Evidence**: the `Performance sweeps` job failed on `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py:4253`: `assert (106.209558526 - 104.645953606) < 1.5` (1.56 s against a 1.5 s budget, `scaled_cpu_seconds(1.5)`), and the `QA gate` failed with it. A rerun of the failed jobs passed with no code change. A change that touches no source cannot move that number, so the margin is below the runner's noise.
+
+**Severity**: LOW to MEDIUM: a red gate on a green change costs a rerun and trains people to rerun red.
+
+**Status**: ⬜ Open. Fix, test first: measure the test's spread on the CI runner, then give it a budget with real headroom, or assert the work done (calls made, no quadratic growth) instead of a wall-clock bound.
