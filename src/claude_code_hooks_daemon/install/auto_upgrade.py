@@ -26,7 +26,10 @@ from typing import Any, Final
 
 import yaml
 
+from claude_code_hooks_daemon.handlers.registry import handler_is_enabled
+from claude_code_hooks_daemon.handlers.user_prompt_submit import standing_authorisations
 from claude_code_hooks_daemon.handlers.user_prompt_submit.standing_authorisations import (
+    StandingAuthorisationsHandler,
     auto_upgrade_authorised,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -48,6 +51,42 @@ _EVENT_KEY: Final[str] = "user_prompt_submit"
 _HANDLER_KEY: Final[str] = "standing_authorisations"
 
 _VERSION_RE: Final[re.Pattern[str]] = re.compile(r"\A(\d+)\.(\d+)\.(\d+)\Z")
+
+#: The refusal while ``standing_authorisations.UNATTENDED_SIGNATURE_GATE_WIRED``
+#: is False (review Blocker 2): no unattended install of an unverified tag.
+SIGNATURE_GATE_REFUSAL: Final[str] = (
+    "unattended upgrades need release tag signature verification "
+    "(Plan 00625 Phase 9), not yet built"
+)
+
+_YAML_BOOL_TAG: Final[str] = "tag:yaml.org,2002:bool"
+_PLAIN_BOOLEANS: Final[dict[str, bool]] = {"true": True, "false": False}
+
+
+class _StrictBoolLoader(yaml.SafeLoader):
+    """A SafeLoader where only plain ``true``/``false`` are booleans.
+
+    PyYAML follows YAML 1.1, so ``yes``, ``on``, ``True`` and ``!!bool yes``
+    load as True. For an opt-in to unattended installs only the plain YAML 1.2
+    ``true`` counts; every other spelling loads as a string and is not consent.
+    """
+
+
+_StrictBoolLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != _YAML_BOOL_TAG]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_StrictBoolLoader.add_implicit_resolver(
+    _YAML_BOOL_TAG, re.compile(r"^(?:true|false)$"), list("tf")
+)
+
+
+def _construct_strict_bool(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> bool | str:
+    value = loader.construct_scalar(node)
+    return _PLAIN_BOOLEANS.get(value, value)
+
+
+_StrictBoolLoader.add_constructor(_YAML_BOOL_TAG, _construct_strict_bool)
 
 #: Project-relative paths the upgrade rewrites and the skill's commit step
 #: stages (skill step 7). A trailing slash is a directory prefix. Uncommitted
@@ -198,7 +237,7 @@ def project_authorises_auto_upgrade(config_path: Path) -> bool:
     config that is missing, empty, unreadable or not a mapping is NOT authorised.
     """
     try:
-        document: Any = yaml.safe_load(config_path.read_text())
+        document = _load_strict(config_path.read_text())
     except (OSError, yaml.YAMLError) as exc:
         log_and_continue(
             logger,
@@ -214,8 +253,23 @@ def project_authorises_auto_upgrade(config_path: Path) -> bool:
         return False
     handlers = document.get(_HANDLERS_KEY)
     event = handlers.get(_EVENT_KEY) if isinstance(handlers, dict) else None
-    block = event.get(_HANDLER_KEY) if isinstance(event, dict) else None
+    if not isinstance(event, dict):
+        return False
+    if not handler_is_enabled(
+        event, _HANDLER_KEY, StandingAuthorisationsHandler().tags, default_enabled=True
+    ):
+        return False
+    block = event.get(_HANDLER_KEY)
     return auto_upgrade_authorised(block if isinstance(block, dict) else None)
+
+
+def _load_strict(text: str) -> Any:
+    """Parse ``text`` with :class:`_StrictBoolLoader` (``yaml.safe_load``'s own steps)."""
+    loader = _StrictBoolLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
 
 
 def _parse_version(version: str) -> tuple[int, int, int] | None:
@@ -244,6 +298,8 @@ def check_eligibility(
     for uncommitted work the upgrade would collide with; no network.
     """
     reasons: list[str] = []
+    if not standing_authorisations.UNATTENDED_SIGNATURE_GATE_WIRED:
+        reasons.append(SIGNATURE_GATE_REFUSAL)
     if not authorised:
         reasons.append("automatic upgrades are not authorised in this project's config")
     if self_install:

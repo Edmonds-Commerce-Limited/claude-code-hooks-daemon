@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from claude_code_hooks_daemon.handlers.session_start.version_check import VersionCheckHandler
+from claude_code_hooks_daemon.handlers.user_prompt_submit import standing_authorisations
 from claude_code_hooks_daemon.install.auto_upgrade import ATTEMPT_DIR_NAME
 
 _MODULE = "claude_code_hooks_daemon.handlers.session_start.version_check"
@@ -38,13 +39,21 @@ def new_session_input(tmp_path: Path) -> dict[str, Any]:
 
 
 def _patched(
-    tmp_path: Path, *, config_text: str = _OPT_IN, self_install: bool = False
+    tmp_path: Path,
+    *,
+    config_text: str = _OPT_IN,
+    self_install: bool = False,
+    gate_wired: bool = True,
 ) -> ExitStack:
+    """``gate_wired`` simulates Phase 9 so the wording of each refusal can be tested."""
     project = tmp_path / "project"
     config = project / ".claude" / "hooks-daemon.yaml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(config_text)
     stack = ExitStack()
+    stack.enter_context(
+        patch.object(standing_authorisations, "UNATTENDED_SIGNATURE_GATE_WIRED", gate_wired)
+    )
     stack.enter_context(patch(f"{_MODULE}.ProjectContext.config_path", return_value=config))
     stack.enter_context(patch(f"{_MODULE}.ProjectContext.project_root", return_value=project))
     stack.enter_context(
@@ -91,6 +100,15 @@ class TestAutoUpgradeAdvisory:
         assert "not automatic" not in text
         assert "To upgrade, use the hooks-daemon skill to upgrade" in text
         assert "args=upgrade)" in text
+
+    def test_shipped_code_never_invites_and_names_phase_9(
+        self, new_session_input: dict[str, Any], tmp_path: Path
+    ) -> None:
+        # Review Blocker 2: an opted-in project is refused until signatures are verified.
+        with _patched(tmp_path, gate_wired=False):
+            text = _handle(VersionCheckHandler(), new_session_input, tmp_path)
+        assert "AUTO-UPGRADE AUTHORISED" not in text
+        assert "signature verification" in text
 
     @pytest.mark.parametrize("config_text", ["", "version: '1'\n"])
     def test_a_project_that_never_opted_in_keeps_todays_wording(

@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.handlers.user_prompt_submit import standing_authorisations
 from claude_code_hooks_daemon.install.auto_upgrade import (
     ATTEMPT_DIR_NAME,
+    SIGNATURE_GATE_REFUSAL,
     UPGRADE_OWNED_PATHS,
     AttemptStatus,
     Eligibility,
@@ -16,6 +18,21 @@ from claude_code_hooks_daemon.install.auto_upgrade import (
     check_eligibility,
     project_authorises_auto_upgrade,
     read_attempt_record,
+)
+
+_GATE_FLAG = "UNATTENDED_SIGNATURE_GATE_WIRED"
+
+
+@pytest.fixture
+def signature_gate_wired(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate Phase 9 being wired, to test the refusals that remain after it."""
+    monkeypatch.setattr(standing_authorisations, _GATE_FLAG, True)
+
+
+_OPT_IN_HEAD = (
+    "handlers:\n  user_prompt_submit:\n    standing_authorisations:\n"
+    "      options:\n        authorisations:\n"
+    "          - id: daemon-auto-upgrade\n            enabled: "
 )
 
 
@@ -133,7 +150,61 @@ class TestProjectAuthorises:
     def test_non_mapping_document_is_not_authorised(self, tmp_path: Path) -> None:
         assert project_authorises_auto_upgrade(self._config(tmp_path, "- a\n- b\n")) is False
 
+    @pytest.mark.parametrize(
+        "spelling", ["yes", "on", "y", "True", "TRUE", "Yes", "ON", "'true'", "1", "!!bool yes"]
+    )
+    def test_only_a_plain_yaml_true_authorises(self, tmp_path: Path, spelling: str) -> None:
+        # Review minor 1: YAML 1.1 spellings PyYAML reads as booleans are not consent.
+        config = self._config(tmp_path, _OPT_IN_HEAD + spelling + "\n")
+        assert project_authorises_auto_upgrade(config) is False
 
+    def test_a_plain_true_authorises(self, tmp_path: Path) -> None:
+        assert project_authorises_auto_upgrade(self._config(tmp_path, _OPT_IN_HEAD + "true\n"))
+
+    @pytest.mark.parametrize("tag", ["advisory", "non-terminal"])
+    def test_a_disable_tag_of_the_handler_switches_it_off(self, tmp_path: Path, tag: str) -> None:
+        # Review minor 2: the pre-check follows the registry's own enable rule.
+        text = _OPT_IN_HEAD.replace(
+            "  user_prompt_submit:\n", f"  user_prompt_submit:\n    disable_tags: [{tag}]\n"
+        )
+        assert project_authorises_auto_upgrade(self._config(tmp_path, text + "true\n")) is False
+
+    def test_an_unrelated_disable_tag_leaves_it_on(self, tmp_path: Path) -> None:
+        text = _OPT_IN_HEAD.replace(
+            "  user_prompt_submit:\n", "  user_prompt_submit:\n    disable_tags: [workflow]\n"
+        )
+        assert project_authorises_auto_upgrade(self._config(tmp_path, text + "true\n")) is True
+
+
+class TestTheSignatureGateIsNotBuilt:
+    """Review Blocker 2: no unattended upgrade is invited before Phase 9 is wired."""
+
+    def test_the_shipped_gate_flag_is_off(self) -> None:
+        assert getattr(standing_authorisations, _GATE_FLAG) is False
+
+    @pytest.mark.parametrize(
+        "spelling", ["true", "yes", "on", "True", "'true'", "1", "!!bool true", "false"]
+    )
+    def test_every_config_spelling_is_refused(self, tmp_path: Path, spelling: str) -> None:
+        config = tmp_path / "hooks-daemon.yaml"
+        config.write_text(_OPT_IN_HEAD + spelling + "\n")
+        result = check_eligibility(
+            installed="3.75.0",
+            latest="3.76.0",
+            authorised=project_authorises_auto_upgrade(config),
+            self_install=False,
+            project_root=tmp_path / "project",
+            untracked_dir=tmp_path / "untracked",
+        )
+        assert result.eligible is False
+        assert SIGNATURE_GATE_REFUSAL in result.reasons
+
+    def test_the_refusal_names_phase_9(self) -> None:
+        assert "signature verification" in SIGNATURE_GATE_REFUSAL
+        assert "Phase 9" in SIGNATURE_GATE_REFUSAL
+
+
+@pytest.mark.usefixtures("signature_gate_wired")
 class TestEligibility:
     def _check(
         self,
@@ -225,8 +296,18 @@ def _git(cwd: Path, *args: str) -> None:
     )
 
 
+@pytest.mark.usefixtures("signature_gate_wired")
 class TestUncommittedWork:
     """Ruling item 5: only the paths the upgrade rewrites, and the clone itself."""
+
+    def test_an_unreadable_project_status_refuses(self, tmp_path: Path) -> None:
+        # Review minor 6: a status that cannot be read cannot be shown clean.
+        project, daemon = self._project(tmp_path)
+        (project / ".git").rename(project / "git-moved")
+        (project / ".git").write_text("gitdir: /nonexistent/never\n")
+        result = self._check(project, daemon)
+        assert result.eligible is False
+        assert any("project's git status cannot be read" in r for r in result.reasons)
 
     def _project(self, tmp_path: Path) -> tuple[Path, Path]:
         project = tmp_path / "project"

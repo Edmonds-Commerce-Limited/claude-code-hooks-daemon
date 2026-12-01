@@ -21,6 +21,7 @@ import pytest
 
 from claude_code_hooks_daemon.constants import HandlerID, Priority
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.user_prompt_submit import standing_authorisations
 from claude_code_hooks_daemon.handlers.user_prompt_submit.standing_authorisations import (
     _SIGNAL_SUBDIR,
     _SIGNAL_SUFFIX,
@@ -167,6 +168,7 @@ class TestEnablingAnAuthorisation:
         assert handler.handle(_hook_input()).context == []
 
 
+@pytest.mark.usefixtures("signature_gate_wired")
 class TestTextIsARecordedRequestNeverACountermand:
     """Decision 2 — the single most important property of this handler."""
 
@@ -244,6 +246,34 @@ class TestScratchExpiredCleanupConfig:
 _AUTO_UPGRADE_ON: dict[str, Any] = {"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": True}
 
 
+class TestAutoUpgradeIsInertUntilPhase9:
+    """Review Blocker 2: without release tag signature verification the entry does nothing."""
+
+    def test_an_opted_in_project_hears_nothing(self) -> None:
+        handler = StandingAuthorisationsHandler()
+        handler._authorisations = [dict(_AUTO_UPGRADE_ON)]
+        assert handler.handle(_hook_input()).context == []
+        assert AUTHORISATION_DAEMON_AUTO_UPGRADE not in handler._enabled_ids()
+
+    def test_the_other_entries_are_unaffected(self) -> None:
+        handler = StandingAuthorisationsHandler()
+        handler._authorisations = [dict(_AUTO_UPGRADE_ON), {"id": AUTHORISATION_WORKFLOWS, "enabled": True}]
+        assert len(handler.handle(_hook_input()).context) == 1
+
+    def test_claude_md_says_it_is_inert(self) -> None:
+        guidance = StandingAuthorisationsHandler().get_claude_md()
+        assert guidance is not None
+        assert "inert" in guidance
+        assert "Phase 9" in guidance
+
+
+@pytest.fixture
+def signature_gate_wired(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate Plan 00625 Phase 9 being wired."""
+    monkeypatch.setattr(standing_authorisations, "UNATTENDED_SIGNATURE_GATE_WIRED", True)
+
+
+@pytest.mark.usefixtures("signature_gate_wired")
 class TestDaemonAutoUpgrade:
     """Plan 00625: off by default; a project opts in with one config line.
 

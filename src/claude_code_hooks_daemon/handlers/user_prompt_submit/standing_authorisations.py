@@ -99,6 +99,13 @@ AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: Final[str] = "scratch-expired-cleanup"
 # Plan 00625: upgrading the daemon to the latest published release unattended.
 AUTHORISATION_DAEMON_AUTO_UPGRADE: Final[str] = "daemon-auto-upgrade"
 
+# Plan 00625 Phase 9: True only once the unattended route calls
+# `scripts/lib/release_tag_verify.sh` and requires the project's signers file.
+# Until then `daemon-auto-upgrade` is inert whatever the config says: no text is
+# injected and the upgrade pre-check (`install/auto_upgrade.py`) refuses, because
+# one config line must never buy an unsigned unattended install.
+UNATTENDED_SIGNATURE_GATE_WIRED: Final[bool] = False
+
 # The one invocation the scratch entry authorises (see daemon/housekeeping.py).
 _SCRATCH_STEP_COMMAND: Final[str] = "hooks-daemon housekeeping --run scratch-sweep-apply"
 
@@ -471,6 +478,7 @@ class StandingAuthorisationsHandler(UserPromptSubmitHandlerBase):
             entry_id
             for entry_id in _BUILTIN_TEXTS
             if _entry_enabled(self._authorisations, entry_id)
+            and (entry_id != AUTHORISATION_DAEMON_AUTO_UPGRADE or UNATTENDED_SIGNATURE_GATE_WIRED)
         }
 
     def _resolve_entries(self, *, short: bool = False) -> list[str]:
@@ -620,6 +628,10 @@ class StandingAuthorisationsHandler(UserPromptSubmitHandlerBase):
             "project turns it on — the daemon must never assert consent that "
             "was not given. Enabling one is a deliberate act by whoever owns "
             "the repository, and removing it withdraws the authorisation.\n\n"
+            f"**`{AUTHORISATION_DAEMON_AUTO_UPGRADE}` is inert for now**: until Plan "
+            "00625 Phase 9 wires release tag signature verification into the "
+            "unattended route, enabling it injects nothing and the session-start "
+            "version check never invites an unattended upgrade.\n\n"
             "**Tuning the cadence**: `prompt_interval` (default 5) and "
             "`interval_minutes` (default 15) set when a reinforcement is due. "
             "**Supervisor channel** (`supervisor_channel_enabled`, default "
