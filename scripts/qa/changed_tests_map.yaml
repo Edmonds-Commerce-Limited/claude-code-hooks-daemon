@@ -127,6 +127,7 @@ rules:
       - tests/integration/test_acceptance_contract.py
       - tests/integration/test_acceptance_negative_case_requirement.py
       - tests/integration/test_acceptance_test_coverage.py
+      - tests/integration/test_bare_claude_code_environment.py
       - tests/integration/test_bash_write_blindness_coverage.py
       - tests/integration/test_claude_md_guidance_coverage.py
       - tests/integration/test_declared_behaviour_matches_source.py
@@ -209,6 +210,9 @@ rules:
       - tests/unit/install/test_truth_changes.py
       - tests/unit/install/test_truth_changes_template_guard.py
     why: the released truth-changes manifests, loaded by the truth-change report
+  - glob: "CLAUDE/UPGRADES/*/truth-changes/*.yaml"
+    tests: [tests/integration/test_unreleased_truth_changes_manifests.py]
+    why: the staged truth-changes manifests, loaded by a branch install's report
   - glob: "CLAUDE/UPGRADES/*/release-notes/*.md"
     tests: [tests/integration/test_pending_release_notes_holding_area.py]
     why: the release-notes holding area
@@ -289,3 +293,32 @@ rules:
     why: the session-start forwarder; test_provision_sh deploys it and runs the
       background sync it starts end to end, test_background_sync pins the flag it
       passes, and test_init_sh_needs_provision runs it in a fresh clone
+  # test_client_owned_asset_lint.py lints every source in the CLIENT_OWNED_ASSETS
+  # manifest under the tool's own defaults, reading them through that manifest, so no
+  # import or name links a shipped asset to it (Plan 00586 Task 1.7, G). One rule per
+  # manifest source; test_every_client_owned_asset_selects_the_asset_lint_test reads the
+  # manifest and fails when a source here is missing.
+  - path_glob: "init.sh"
+    tests: [tests/integration/test_client_owned_asset_lint.py]
+    why: a shipped asset, linted under the tool's own defaults rather than this repository's config
+  - path_glob: "provision.sh"
+    tests: [tests/integration/test_client_owned_asset_lint.py]
+    why: a shipped asset, linted under the tool's own defaults rather than this repository's config
+  - path_glob: ".claude/hooks/*"
+    tests: [tests/integration/test_client_owned_asset_lint.py]
+    why: the shipped hook wrappers, linted under the tool's own defaults
+  - path_glob: "src/claude_code_hooks_daemon/skills/hooks-daemon/scripts/*.sh"
+    tests: [tests/integration/test_client_owned_asset_lint.py]
+    why: the shipped skill scripts, linted under the tool's own defaults
+  - path_glob: "src/claude_code_hooks_daemon/install/templates/mkplan.bash"
+    tests: [tests/integration/test_client_owned_asset_lint.py]
+    why: the shipped plan scaffolder, linted under the tool's own defaults
+  - path_glob: "src/claude_code_hooks_daemon/install/templates/agents/*.md"
+    tests: [tests/integration/test_client_owned_asset_lint.py]
+    why: the shipped agent definitions, which the asset lint requires to be a fixed point of the markdown formatter
+  - path_glob: ".claude/ccy/claude-supervise"
+    tests: [tests/integration/test_client_owned_asset_lint.py]
+    why: the shipped supervisor wrapper, linted under the tool's own defaults
+  - path_glob: ".claude/ccy/claude-supervise.py"
+    tests: [tests/integration/test_client_owned_asset_lint.py]
+    why: the shipped supervisor, linted under ruff's own defaults

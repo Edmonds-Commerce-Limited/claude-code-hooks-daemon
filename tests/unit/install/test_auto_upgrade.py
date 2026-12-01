@@ -78,11 +78,28 @@ class TestProjectAuthorises:
         path.write_text(text)
         return path
 
-    def test_no_handler_block_is_authorised(self, tmp_path: Path) -> None:
-        assert project_authorises_auto_upgrade(self._config(tmp_path, "version: '1'\n")) is True
+    # Owner ruling (Plan 00625): off by default, each project opts in.
+    def test_no_handler_block_is_not_authorised(self, tmp_path: Path) -> None:
+        assert project_authorises_auto_upgrade(self._config(tmp_path, "version: '1'\n")) is False
 
-    def test_empty_file_is_authorised(self, tmp_path: Path) -> None:
-        assert project_authorises_auto_upgrade(self._config(tmp_path, "")) is True
+    def test_empty_file_is_not_authorised(self, tmp_path: Path) -> None:
+        assert project_authorises_auto_upgrade(self._config(tmp_path, "")) is False
+
+    def test_explicit_opt_in(self, tmp_path: Path) -> None:
+        text = (
+            "handlers:\n  user_prompt_submit:\n    standing_authorisations:\n"
+            "      options:\n        authorisations:\n"
+            "          - id: daemon-auto-upgrade\n            enabled: true\n"
+        )
+        assert project_authorises_auto_upgrade(self._config(tmp_path, text)) is True
+
+    def test_quoted_true_is_not_an_opt_in(self, tmp_path: Path) -> None:
+        text = (
+            "handlers:\n  user_prompt_submit:\n    standing_authorisations:\n"
+            "      options:\n        authorisations:\n"
+            "          - id: daemon-auto-upgrade\n            enabled: 'true'\n"
+        )
+        assert project_authorises_auto_upgrade(self._config(tmp_path, text)) is False
 
     def test_explicit_opt_out(self, tmp_path: Path) -> None:
         text = (
@@ -99,13 +116,13 @@ class TestProjectAuthorises:
         )
         assert project_authorises_auto_upgrade(self._config(tmp_path, text)) is False
 
-    def test_other_entries_leave_the_default(self, tmp_path: Path) -> None:
+    def test_other_entries_do_not_authorise_it(self, tmp_path: Path) -> None:
         text = (
             "handlers:\n  user_prompt_submit:\n    standing_authorisations:\n"
             "      options:\n        authorisations:\n"
             "          - id: subagent-delegation\n            enabled: true\n"
         )
-        assert project_authorises_auto_upgrade(self._config(tmp_path, text)) is True
+        assert project_authorises_auto_upgrade(self._config(tmp_path, text)) is False
 
     def test_missing_config_is_not_authorised(self, tmp_path: Path) -> None:
         assert project_authorises_auto_upgrade(tmp_path / "absent.yaml") is False

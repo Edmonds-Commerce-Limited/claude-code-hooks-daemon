@@ -80,8 +80,17 @@ _EARNS_GUIDANCE: dict[str, str] = {
     "ProjectContainmentHandler": "T1 denies a write named outside the repo root",
     "PlanJournalGuardHandler": "T1 denies a journal entry written by hand",
     "SubagentCronDeleteBlockerHandler": "T1 denies CronDelete inside a subagent",
+    "BranchRejectDispatchGateHandler": (
+        "T1 denies a branch-reject reviewer dispatch not made on the daemon's exact prompt"
+    ),
     "LongRunningCommandGuardHandler": "T1 denies a long foreground Bash call in the main thread",
     "GithubIssueAssignmentGuardHandler": "T1 denies issue-tied work on an unclaimed or foreign issue",
+    "ScratchCapGuardHandler": "T1 denies a directory tree into scratch at the block cap",
+    "ScratchKeepMarkerGuardHandler": "T1 denies an agent writing the .scratch-keep marker",
+    "ScratchUnownedEntryHandler": (
+        "T3 standing policy: entries go in the session directory via `scratch new`, "
+        "which governs every scratch write; block mode denies under a rule"
+    ),
     "WriteProtectedPathsHandler": "T1 denies a write, move onto or deletion of a read-only path",
     "ResumeGuardHandler": "T1 denies a cold resume of a large stopped agent under mode: deny",
     "SubagentContextBudgetHandler": (
@@ -99,6 +108,10 @@ _EARNS_GUIDANCE: dict[str, str] = {
     ),
     "IdleWorkableIssueStopGateHandler": (
         "T1 denies a main-thread idle stop while a workable issue is cached and nothing is in flight"
+    ),
+    "OwnerWaitStopGuardHandler": (
+        "T1 denies a coordinator seat's waiting stop until each open owner thread got a "
+        "notifying bus post, and the agent must know the reply commands"
     ),
     "SubagentFullQaBlockerHandler": "T1 denies a full-suite QA run inside a subagent",
     "SubagentWorktreeWriteGuardHandler": (
@@ -134,6 +147,16 @@ _EARNS_GUIDANCE: dict[str, str] = {
         "the guidance carries what the deny cannot: that the route is the "
         "human's, so the agent reports the branch ready and stops rather "
         "than polls -- same shape as plan_close_approval's reason"
+    ),
+    "HumanApprovalCheckHandler": (
+        "T1 denies a coordinator seat's uncited push, delete, chmod or merge into "
+        "main under mode: block, and the guidance carries the cite syntax the "
+        "agent must type before the act, which a deny can only teach after it"
+    ),
+    "HostSeatLaneGuardHandler": (
+        "T1 denies a host-duty seat's test, build, lint or QA command under mode: "
+        "block, and the guidance tells the agent before it reaches for pytest that "
+        "the work belongs in a worker seat, which a deny can only teach after it"
     ),
     "PipBreakSystemHandler": "T1 denies --break-system-packages",
     "PipeBlockerHandler": "T1 denies expensive pipes to head/tail",
@@ -264,6 +287,11 @@ _EARNS_GUIDANCE: dict[str, str] = {
         "every later decision to start or remove a branch, long after the one "
         "session-start summary"
     ),
+    "ScratchSweepHandler": (
+        "T3 standing policy: where throwaway work goes (the session directory, "
+        "`scratch new`) governs every later write, long after the one "
+        "session-start announcement"
+    ),
     "BudgetExhaustionDetectorHandler": (
         "T3 standing policy: every future detection must lead with the same "
         "bold banner and never silently retry/degrade -- the fire-time line "
@@ -367,6 +395,12 @@ _EARNS_GUIDANCE: dict[str, str] = {
         "makes destructive_git deny a later removal in the same turn: the agent must "
         "know before acting that exporting a patch protects the worktree and branch "
         "from removal until its next prompt"
+    ),
+    "CiStateReadingHandler": (
+        "T3 the ask-the-seat rule governs what a coordinator says about another "
+        "seat's code at any time, not only after a gh CI command; and the agent "
+        "needs to know before reporting a run stuck that queued under the "
+        "threshold is normal waiting"
     ),
     "CleanupAfterMergeHandler": (
         "T3 the deletion happens after the merge the agent already ran, so the "
@@ -495,6 +529,7 @@ _DORMANT_IN_THIS_PROJECT: dict[str, _DormancyExemption] = {
 _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
     # -- Emit nothing an agent acts on -----------------------------------
     "AccountDisplayHandler": "status-line renderer, no agent-facing action",
+    "ScratchInventoryRefresherHandler": "silent background inventory refresh, never a result",
     "ContextSidecarHandler": "status-line renderer, no agent-facing action",
     "CurrentTimeHandler": "status-line renderer, no agent-facing action",
     "PromptCacheIndicatorHandler": "status-line renderer, no agent-facing action",
@@ -520,7 +555,13 @@ _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
         "T4: branch_stop_guard's section states the shared guard, its three-block "
         "limit and the sub-agent scope; a second section would bill the same fact twice"
     ),
+    "OwnerDirectivesRegisterHandler": (
+        "T4: the replay IS the whole message, delivered on the first prompt and re-delivered "
+        "on a cadence; it never denies, so a resident section would bill the same fact twice"
+    ),
     "DispatchModelRecorderHandler": "observe-only sensor, no agent-facing action",
+    "BranchRejectAgentBinderHandler": "observe-only sensor, no agent-facing action",
+    "BranchRejectVerdictRecorderHandler": "observe-only sensor, no agent-facing action",
     "SubagentTierAdvisorHandler": (
         "T2: the advice arrives with the dispatch it is about and governs the NEXT one; "
         "it never denies, and the tier: token it names is in the message itself"
@@ -621,6 +662,11 @@ _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
         "instructions and the agent clears it in one command per venv, so nothing "
         "needs to stay resident once it has been read"
     ),
+    "WorkflowLinterAdvisorHandler": (
+        "T4 fires once at a new session naming the workflow linter, what it checks "
+        "and its release page; it never denies anything, so there is no block to "
+        "avoid and nothing needs to stay resident once it has been read"
+    ),
     "GuardConfigDriftHandler": (
         "T4 fires once at session start naming each weakened guard and both "
         "remedies. Deliberately NOT grouped with ProjectHandlerLoadCheckerHandler, "
@@ -646,6 +692,16 @@ _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
     "SuggestStatusLineHandler": "T4 fires once at session start with the full remedy",
     "VersionCheckHandler": "T4 fires once at session start with the full remedy",
     "ContractStalenessHandler": "T4 fires once at session start with the full remedy",
+    "CoordinatorBoardHandler": (
+        "T4 the session-start note IS the content, repeated on every new, resumed "
+        "or compacted session of a coordinator seat; resident text would reach "
+        "every non-team project for nothing"
+    ),
+    "CoordinatorConductHandler": (
+        "T4 the session-start conduct and return notes ARE the content, given on "
+        "every new, resumed or compacted session of a coordinator seat; resident "
+        "text would reach every non-team project for nothing"
+    ),
     "RemoteDocsCommitGateHandler": (
         "T4 the deny names every offending staged file, its specific problem "
         "and the capture command. The standing policy — that the tree is "

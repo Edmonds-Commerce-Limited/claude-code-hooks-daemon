@@ -1,7 +1,7 @@
 """Eligibility pre-check for an automatic (unattended) daemon upgrade (Plan 00625).
 
-The SessionStart ``version_check`` asks this module whether the project's
-shipped-default authorisation (``daemon-auto-upgrade``) is in force and whether
+The SessionStart ``version_check`` asks this module whether the project has
+opted in to the ``daemon-auto-upgrade`` standing authorisation and whether
 the cheap, LOCAL facts allow an unattended upgrade at all. It starts nothing and
 touches no network: the scripts (``upgrade.sh --unattended`` and the target's
 Layer 2) enforce the same rules again, so this is only what lets the advisory
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import logging
 import re
-import subprocess
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -31,6 +30,7 @@ from claude_code_hooks_daemon.handlers.user_prompt_submit.standing_authorisation
     auto_upgrade_authorised,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import run_git
 
 logger = logging.getLogger(__name__)
 
@@ -63,8 +63,6 @@ UPGRADE_OWNED_PATHS: Final[tuple[str, ...]] = (
     ".claude/settings.json",
 )
 
-_GIT_STATUS_TIMEOUT_SECONDS: Final[float] = 10.0
-
 
 def _is_upgrade_owned(path: str) -> bool:
     return any(
@@ -75,34 +73,13 @@ def _is_upgrade_owned(path: str) -> bool:
 
 def _status_paths(root: Path, pathspecs: tuple[str, ...] = ()) -> list[str] | None:
     """Paths ``git status`` reports dirty under ``root`` (limited to ``pathspecs``
-    when given, which keeps a session-start check cheap); None when unreadable."""
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "status",
-                "--porcelain",
-                "-z",
-                "--untracked-files=all",
-                "--",
-                *pathspecs,
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_GIT_STATUS_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason="an unreadable git status cannot be shown clean, so it refuses",
-            level=logging.DEBUG,
-        )
-        return None
+    when given, which keeps a session-start check cheap); None when unreadable,
+    because a status that cannot be read cannot be shown clean."""
+    result = run_git(
+        root, "status", "--porcelain", "-z", "--untracked-files=all", "--", *pathspecs
+    )
     if result.returncode != 0:
+        logger.debug("git status in %s failed (%s): %s", root, result.returncode, result.stderr)
         return None
     paths: list[str] = []
     rename_source = False
@@ -216,11 +193,11 @@ def read_attempt_record(untracked_dir: Path, version: str) -> AttemptRecord | No
 
 
 def project_authorises_auto_upgrade(config_path: Path) -> bool:
-    """Whether the project's config leaves ``daemon-auto-upgrade`` in force.
+    """Whether the project's config opts in to ``daemon-auto-upgrade``.
 
-    An absent handler block or entry is the shipped default (authorised). A
-    config that is missing, unreadable or not a mapping is NOT authorised: an
-    opt-out may be written in it, and that cannot be ruled out.
+    The entry ships off (owner ruling, Plan 00625: rolled out one project at a
+    time), so only an entry reading exactly ``enabled: true`` authorises it. A
+    config that is missing, empty, unreadable or not a mapping is NOT authorised.
     """
     try:
         document: Any = yaml.safe_load(config_path.read_text())
@@ -235,8 +212,6 @@ def project_authorises_auto_upgrade(config_path: Path) -> bool:
             level=logging.DEBUG,
         )
         return False
-    if document is None:
-        return True
     if not isinstance(document, dict):
         return False
     handlers = document.get(_HANDLERS_KEY)

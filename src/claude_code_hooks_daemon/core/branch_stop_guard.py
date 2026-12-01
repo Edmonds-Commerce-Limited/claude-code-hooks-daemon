@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import logging
 import re
+import shlex
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
@@ -33,12 +34,16 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     Pool,
     pool_of,
 )
-from claude_code_hooks_daemon.core.branch_park import BranchParkError, read_park_record
+from claude_code_hooks_daemon.core.branch_park import (
+    BranchParkError,
+    park_covers_tip,
+    read_park_record,
+)
 from claude_code_hooks_daemon.core.branch_records import touched_by_session
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import SEE_SUBMODULES, run_git
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +78,8 @@ class StopFinding:
     advisory: bool = False
     #: True when the remote holds a copy of the branch (names ``--clean --remote``).
     on_remote: bool = False
+    #: The worktree a ``DIRTY`` finding is about, so its remedies can be rewritten.
+    worktree: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +92,9 @@ class StopJudgement:
     #: The branches judged in full: those the stopping thread itself touched. Carried
     #: so the gate hands one over only on a queue record or a git lock, from this read.
     own: frozenset[str] = frozenset()
+    #: Each judged branch with the agent ids that touched it (``""`` is the main
+    #: thread), from the same touch-record read, so the gate can name a live author.
+    touched_by: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 class _GitResult(Protocol):
@@ -129,12 +139,14 @@ def _judgeable(record: BranchRecord | None, config: BranchesConfig) -> bool:
 
 
 def _merged_commands(record: BranchRecord, remote: str) -> tuple[str, ...]:
+    """Pasteable commands: every path and name is shell-quoted."""
+    name = shlex.quote(record.name)
     commands: list[str] = []
     if record.worktree is not None:
-        commands.append(f"git worktree remove {record.worktree}")
-    commands.append(f"git branch -d {record.name}")
+        commands.append(f"git worktree remove {shlex.quote(str(record.worktree))}")
+    commands.append(f"git branch -d {name}")
     if record.remote_tip is not None:
-        commands.append(f"git push {remote} --delete {record.name}")
+        commands.append(f"git push {shlex.quote(remote)} --delete {name}")
     return tuple(commands)
 
 
@@ -143,7 +155,7 @@ def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
     if record.worktree is None:
         # A failed worktree listing says nothing about whether one exists.
         return False if record.worktree_known else None
-    result = budget.git(record.worktree, "status", "--porcelain")
+    result = budget.git(record.worktree, "status", "--porcelain", SEE_SUBMODULES)
     if result is None or result.returncode != 0:
         return None
     return bool(result.stdout.strip())
@@ -179,13 +191,18 @@ def _unpushed(
     return None if handed is None else not handed
 
 
-def _handed_over_by_park(repo: Path, record: BranchRecord) -> bool:
-    """Whether the tip is the branch's recorded, uncleared park.
+def _handed_over_by_park(
+    repo: Path, record: BranchRecord, config: BranchesConfig, budget: _Budget
+) -> bool:
+    """Whether the branch is parked and its tip is the parked commit or builds on it.
 
     A parked branch has been handed over with a reason, so its tip being on no
-    remote (a sub-agent cannot push, or the park was made with no push) is not
-    abandonment. New work after the park moves the tip off the record, so the
-    branch is judged again. An unreadable record is not a park.
+    remote (a sub-agent cannot push, or the push is refused) is not abandonment.
+    The park follows the branch while later commits land on top of the recorded
+    tip (Plan 00640): the recorded commit must be an ancestor of the current tip.
+    A tip that does not descend from it (rewritten or unrelated history), a park
+    older than the parked pool's ``max_age_days``, an unreadable record and a
+    failed ancestry check are all not a park: the branch is judged again.
     """
     try:
         park = read_park_record(repo, record.name)
@@ -197,14 +214,26 @@ def _handed_over_by_park(repo: Path, record: BranchRecord) -> bool:
             "as if unparked rather than waved through on a git failure",
         )
         return False
-    return park is not None and park.sha == record.local_tip
+    if park is None:
+        return False
+
+    def is_ancestor(ancestor: str, descendant: str) -> bool:
+        result = budget.git(repo, "merge-base", "--is-ancestor", ancestor, descendant)
+        return result is not None and result.returncode == 0
+
+    return park_covers_tip(
+        park,
+        record.local_tip or "",
+        max_age_days=config.effective_pool_max_age(Pool.PARKED),
+        is_ancestor=is_ancestor,
+    )
 
 
 def _park_commands(record: BranchRecord) -> tuple[str, ...]:
     """Finish it, or park it with a reason; never a rename or someone else's branch."""
     return (
         f"merge {record.name} when its work is done",
-        f"{daemon_cli_command_for_docs('branch-park')} {record.name} --reason ...",
+        f"{daemon_cli_command_for_docs('branch-park', shlex.quote(record.name))} --reason ...",
     )
 
 
@@ -295,7 +324,13 @@ def judge_stop(
         )
         findings.extend(found)
         incomplete = incomplete or not finished
-    return StopJudgement(tuple(findings), tips, incomplete, own=frozenset(own))
+    return StopJudgement(
+        tuple(findings),
+        tips,
+        incomplete,
+        own=frozenset(own),
+        touched_by={name: frozenset(touches[name]) for name in tips},
+    )
 
 
 #: Reflog subjects that move a branch without adding work of its own: its
@@ -346,12 +381,14 @@ def _judge_branch(
         dirty = _is_dirty(record, budget)
         finished = finished and dirty is not None
         if dirty:
+            tree = shlex.quote(str(record.worktree))
             findings.append(
                 StopFinding(
                     record.name,
                     StopCheck.DIRTY,
                     tip,
-                    (f"git -C {record.worktree} add -A", f"git -C {record.worktree} commit"),
+                    (f"git -C {tree} add -A", f"git -C {tree} commit"),
+                    worktree=record.worktree,
                 )
             )
     if merged:
@@ -367,7 +404,7 @@ def _judge_branch(
             )
         return findings, finished
     mode = config.stop_guard.unpushed_subagent if subagent and full else "block"
-    if mode == "off" or _handed_over_by_park(repo, record):
+    if mode == "off" or _handed_over_by_park(repo, record, config, budget):
         return findings, finished
     unpushed = _unpushed(repo, record, inventory, budget)
     finished = finished and unpushed is not None
@@ -377,7 +414,7 @@ def _judge_branch(
                 record.name,
                 StopCheck.UNPUSHED,
                 tip,
-                (f"git push -u {config.remote} {record.name}",),
+                (f"git push -u {shlex.quote(config.remote)} {shlex.quote(record.name)}",),
                 advisory=mode == "advise",
             )
         )

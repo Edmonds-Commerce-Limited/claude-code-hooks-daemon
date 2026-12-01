@@ -36,17 +36,18 @@ UserPromptSubmit events too. None is a human prompt, so none advances the
 prompt counter or earns a reinforcement: that both removes the every-cron-tick
 spam and gives the supervisor-channel loop-guard for free.
 
-**Almost nothing is authorised by default** (Decision 3). The handler ships
-enabled so the options are discoverable; every built-in entry ships disabled
-EXCEPT ``daemon-auto-upgrade``, which ships enabled at the owner's request
-(Plan 00625). Every other default-on handler in this codebase ADDS a
-restriction — this one removes one, and shipping that active would have the
-daemon fabricate the very consent the injected text claims. So the one
-default-on entry says so: while a project has not listed it, its text states
-that it is the daemon's shipped default, not a request the project recorded,
-and names the line that switches it off. Listing it with anything but
-``enabled: true`` turns it off (an opt-out never fails open). ``config-changes/`` with ``recommended: true`` is what carries
-the other options to existing installs.
+**Nothing is authorised by default** (Decision 3). The handler ships enabled
+so the options are discoverable; every built-in entry ships disabled. Every
+other default-on handler in this codebase ADDS a restriction — this one
+removes one, and shipping that active would have the daemon fabricate the very
+consent the injected text claims. ``config-changes/`` with ``recommended:
+true`` is what carries the option to existing installs.
+
+**An entry is on only when it says exactly** ``enabled: true``, and every
+entry naming the same id must say so: a quoted ``"true"``, ``1``, a missing
+key or a second entry saying otherwise leaves it off. ``daemon-auto-upgrade``
+(Plan 00625) is read the same way by the installed upgrade pre-check through
+``auto_upgrade_authorised``, so the advisory and the pre-check never disagree.
 
 **The text is a recorded request, never a countermand** (Decision 2). Each
 entry states that the PROJECT has authorised the behaviour and names the
@@ -61,7 +62,6 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
@@ -71,7 +71,7 @@ from claude_code_hooks_daemon.core.handler_bases import UserPromptSubmitHandlerB
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.handlers.utils.bounded_fifo_map import BoundedFifoMap
 from claude_code_hooks_daemon.utils import ccy_supervisor
-from claude_code_hooks_daemon.utils.cron_tick import classify_tick
+from claude_code_hooks_daemon.utils.automated_prompt import is_automated_prompt
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
@@ -80,6 +80,8 @@ logger = logging.getLogger(__name__)
 # ── Config keys (mirrors command_hints' `_KEY_*` style) ────────────────────
 _KEY_ID: Final[str] = "id"
 _KEY_ENABLED: Final[str] = "enabled"
+_KEY_OPTIONS: Final[str] = "options"
+_KEY_AUTHORISATIONS: Final[str] = "authorisations"
 
 # ── Built-in authorisation ids ─────────────────────────────────────────────
 # One id per distinct restriction: Phase 1 found the system prompt carries
@@ -90,16 +92,15 @@ _KEY_ENABLED: Final[str] = "enabled"
 AUTHORISATION_SUBAGENT_DELEGATION: Final[str] = "subagent-delegation"
 AUTHORISATION_WORKFLOWS: Final[str] = "workflow-orchestration"
 AUTHORISATION_COMMIT_PUSH_CADENCE: Final[str] = "commit-push-cadence"
+# Plan 00627 R13: running the unconfirmed scratch-apply housekeeping step
+# without asking first. Bounded to that one step: the step is the route that
+# archives every removal and never acts on a kept, in-use or in-TTL entry.
+AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: Final[str] = "scratch-expired-cleanup"
+# Plan 00625: upgrading the daemon to the latest published release unattended.
 AUTHORISATION_DAEMON_AUTO_UPGRADE: Final[str] = "daemon-auto-upgrade"
 
-# Per-entry default (Plan 00625). The ONLY id that ships enabled; reverse the
-# owner's decision by emptying this set. Listing a default-on entry with
-# anything but `enabled: true` in the project's config turns it off.
-_DEFAULT_ON_IDS: Final[frozenset[str]] = frozenset({AUTHORISATION_DAEMON_AUTO_UPGRADE})
-
-# Config keys of the handler block, for `auto_upgrade_authorised`.
-_KEY_OPTIONS: Final[str] = "options"
-_KEY_AUTHORISATIONS: Final[str] = "authorisations"
+# The one invocation the scratch entry authorises (see daemon/housekeeping.py).
+_SCRATCH_STEP_COMMAND: Final[str] = "hooks-daemon housekeeping --run scratch-sweep-apply"
 
 # Where a reader can audit and revoke any of this. Named in every entry's
 # text: an authorisation that cannot be found is not auditable, and one that
@@ -145,49 +146,41 @@ _WORKFLOWS_TEXT: Final[str] = (
     "and withdrawn."
 )
 
-# ── daemon-auto-upgrade (Plan 00625) ───────────────────────────────────────
-# What the authorisation covers and, as much, what it does not. The scripts
-# enforce every exclusion; the text exists so the agent does not try.
-_AUTO_UPGRADE_BODY: Final[str] = (
-    "Automatic hooks-daemon upgrades are pre-requested here: when the "
-    "session-start notice says a newer PUBLISHED release exists, this project "
-    "asks that you upgrade without waiting to be asked, by running the "
-    "hooks-daemon skill's upgrade with --unattended (Skill tool: "
-    "skill=hooks-daemon, args=upgrade --unattended) and finishing the skill's "
-    "steps (truth changes, post-upgrade tasks, commit). It does not cover a "
-    "MAJOR version bump, anything the pre-deploy gate lists under READ THIS "
-    "FIRST, a release in progress, a tree with uncommitted changes, or a "
-    "version whose unattended attempt already failed: those need a human."
-)
-_AUTO_UPGRADE_OPT_OUT: Final[str] = "{id: daemon-auto-upgrade, enabled: false}"
-
-_AUTO_UPGRADE_TEXT: Final[str] = (
-    "STANDING AUTHORISATION (on file for this project). "
-    f"{_AUTO_UPGRADE_BODY} "
+_SCRATCH_EXPIRED_CLEANUP_TEXT: Final[str] = (
+    "STANDING AUTHORISATION (on file for this project). Cleaning up expired "
+    "scratch is pre-requested here: you may run `"
+    f"{_SCRATCH_STEP_COMMAND}` to remove the scratch entries the sweep finds "
+    "due, without asking each time. That housekeeping step is the only route "
+    "this covers: do not use `rm` or any other command to remove scratch. The "
+    "step archives every entry it removes (restorable with `hooks-daemon "
+    "scratch-sweep restore <archive id>` until the archive's retention ends), "
+    "and, as `scratch-sweep --apply` does, it permanently deletes archives "
+    "already past their retention. It never acts on an entry holding a "
+    ".scratch-keep marker, an entry inside its TTL, or an entry in use. In use "
+    "means a process has its working directory inside it or a recorded "
+    "background command names it, so an old, quiet session directory can be "
+    "archived even while its owner is still running elsewhere. Never remove "
+    "scratch yourself. Report what it removed and expired (the counts, entry "
+    "names and archive ids it printed) in your next message. "
     f"This request is recorded in {_CONFIG_LOCATION}, where it can be read "
     "and withdrawn."
 )
 
-# Used while the project's config does not list the entry: the daemon, not the
-# project, is the source, and the text says so (Decision 3's honesty).
-_AUTO_UPGRADE_DEFAULT_TEXT: Final[str] = (
-    "STANDING AUTHORISATION (the daemon's shipped default; this project has "
-    f"not recorded this request itself). {_AUTO_UPGRADE_BODY} "
-    f"To switch it off, list `{_AUTO_UPGRADE_OPT_OUT}` in {_CONFIG_LOCATION}."
-)
-
-_AUTO_UPGRADE_SHORT: Final[str] = (
-    "STANDING AUTHORISATION (on file): automatic hooks-daemon upgrades to the "
-    "latest published release, via the hooks-daemon skill's upgrade with "
-    "--unattended; a human decides a MAJOR bump or anything under READ THIS "
-    "FIRST. Recorded in .claude/hooks-daemon.yaml."
-)
-_AUTO_UPGRADE_DEFAULT_SHORT: Final[str] = (
-    "STANDING AUTHORISATION (the daemon's shipped default, not recorded by "
-    "this project): automatic hooks-daemon upgrades via the hooks-daemon "
-    "skill's upgrade with --unattended; a human decides a MAJOR bump or "
-    f"anything under READ THIS FIRST. Switch off with `{_AUTO_UPGRADE_OPT_OUT}` "
-    "in .claude/hooks-daemon.yaml."
+# What daemon-auto-upgrade covers and, as much, what it does not. The scripts
+# enforce every exclusion; the text exists so the agent does not try.
+_AUTO_UPGRADE_TEXT: Final[str] = (
+    "STANDING AUTHORISATION (on file for this project). Automatic hooks-daemon "
+    "upgrades are pre-requested here: when the session-start notice says a "
+    "newer PUBLISHED release exists, this project asks that you upgrade without "
+    "waiting to be asked, by running the hooks-daemon skill's upgrade with "
+    "--unattended (Skill tool: skill=hooks-daemon, args=upgrade --unattended) "
+    "and finishing the skill's steps (truth changes, post-upgrade tasks, "
+    "commit). It does not cover a MAJOR version bump, anything the pre-deploy "
+    "gate lists under READ THIS FIRST, a release in progress, uncommitted "
+    "changes to the daemon's own paths, or a version whose unattended attempt "
+    "already failed: those need a human. "
+    f"This request is recorded in {_CONFIG_LOCATION}, where it can be read "
+    "and withdrawn."
 )
 
 # ── Short forms, used for every reinforcement after the first delivery ──────
@@ -211,13 +204,31 @@ _WORKFLOWS_SHORT: Final[str] = (
     "in .claude/hooks-daemon.yaml."
 )
 
-# The built-in set. Every entry ships DISABLED (Decision 3) except the ids in
-# `_DEFAULT_ON_IDS` — the set exists so the options are discoverable and
-# adopting one is a single flag.
+_SCRATCH_EXPIRED_CLEANUP_SHORT: Final[str] = (
+    "STANDING AUTHORISATION (on file): expired-scratch cleanup is pre-requested "
+    f"for this project — `{_SCRATCH_STEP_COMMAND}` only, never `rm`. It skips "
+    ".scratch-keep, in-TTL and in-use entries (in use = a process's working "
+    "directory or a recorded background command), so a quiet session directory "
+    "can go while its owner still runs; it also permanently deletes archives "
+    "past retention. Report what it removed in your next message. Recorded in "
+    ".claude/hooks-daemon.yaml."
+)
+
+_AUTO_UPGRADE_SHORT: Final[str] = (
+    "STANDING AUTHORISATION (on file): automatic hooks-daemon upgrades to the "
+    "latest published release, via the hooks-daemon skill's upgrade with "
+    "--unattended; a human decides a MAJOR bump or anything under READ THIS "
+    "FIRST. Recorded in .claude/hooks-daemon.yaml."
+)
+
+# The built-in set. Every entry ships DISABLED (Decision 3) — the set exists so
+# the options are discoverable and adopting one is a single flag, not so that
+# anything is authorised on a fresh install.
 _BUILTIN_TEXTS: Final[dict[str, str]] = {
     AUTHORISATION_SUBAGENT_DELEGATION: _SUBAGENT_DELEGATION_TEXT,
     AUTHORISATION_WORKFLOWS: _WORKFLOWS_TEXT,
     AUTHORISATION_COMMIT_PUSH_CADENCE: _COMMIT_PUSH_CADENCE_TEXT,
+    AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: _SCRATCH_EXPIRED_CLEANUP_TEXT,
     AUTHORISATION_DAEMON_AUTO_UPGRADE: _AUTO_UPGRADE_TEXT,
 }
 
@@ -225,15 +236,8 @@ _BUILTIN_SHORT_TEXTS: Final[dict[str, str]] = {
     AUTHORISATION_SUBAGENT_DELEGATION: _SUBAGENT_DELEGATION_SHORT,
     AUTHORISATION_WORKFLOWS: _WORKFLOWS_SHORT,
     AUTHORISATION_COMMIT_PUSH_CADENCE: _COMMIT_PUSH_CADENCE_SHORT,
+    AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: _SCRATCH_EXPIRED_CLEANUP_SHORT,
     AUTHORISATION_DAEMON_AUTO_UPGRADE: _AUTO_UPGRADE_SHORT,
-}
-
-# Wording for a default-on entry the project's config does not list.
-_SHIPPED_DEFAULT_TEXTS: Final[dict[str, str]] = {
-    AUTHORISATION_DAEMON_AUTO_UPGRADE: _AUTO_UPGRADE_DEFAULT_TEXT,
-}
-_SHIPPED_DEFAULT_SHORT_TEXTS: Final[dict[str, str]] = {
-    AUTHORISATION_DAEMON_AUTO_UPGRADE: _AUTO_UPGRADE_DEFAULT_SHORT,
 }
 
 # ── Cadence defaults (Plan 00283) ──────────────────────────────────────────
@@ -255,14 +259,8 @@ _SECONDS_PER_MINUTE: Final[int] = 60
 # the Plan 00283 Phase 2/3 loop-guard for free — the supervisor-typed
 # reinforcement this handler emits carries it, so it can never re-trigger
 # itself.
-_FAILSAFE_RECOVERY_MARKER: Final[str] = "FAILSAFE RECOVERY CHECK"
-# The supervisor's provenance prefix (see `ccy_supervisor.CCY_SUPERVISOR_MARKER`
-# for why it has no closing bracket): a bracketed literal would miss every
-# timestamped nudge, letting compact/continue turns count as human prompts.
-_AUTOMATED_PROMPT_MARKERS: Final[tuple[str, ...]] = (
-    _FAILSAFE_RECOVERY_MARKER,
-    ccy_supervisor.CCY_SUPERVISOR_MARKER,
-)
+# The marker list and the test live in ``utils.automated_prompt`` (shared with
+# the owner directives register).
 
 # Bound the per-session state map so a long-lived daemon cannot leak memory
 # across many sessions. Same BoundedFifoMap as command_hints._fire_state.
@@ -319,6 +317,7 @@ _SUPERVISOR_CHANNEL_NAMES: Final[dict[str, str]] = {
     AUTHORISATION_SUBAGENT_DELEGATION: "sub-agent delegation",
     AUTHORISATION_WORKFLOWS: "multi-agent workflow orchestration",
     AUTHORISATION_COMMIT_PUSH_CADENCE: "frequent commit-and-push",
+    AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: "expired-scratch cleanup via the housekeeping step",
     AUTHORISATION_DAEMON_AUTO_UPGRADE: "automatic daemon upgrades",
 }
 _SUPERVISOR_CHANNEL_BODY: Final[str] = (
@@ -326,63 +325,42 @@ _SUPERVISOR_CHANNEL_BODY: Final[str] = (
 )
 
 
-class _EntryState(StrEnum):
-    """How one built-in id stands in a project's config."""
+def _entry_enabled(authorisations: Sequence[Any] | None, entry_id: str) -> bool:
+    """Whether a project's ``authorisations`` list turns ``entry_id`` on.
 
-    OFF = "off"
-    RECORDED = "recorded"
-    SHIPPED_DEFAULT = "shipped-default"
-
-
-def _entry_state(authorisations: Sequence[Any] | None, entry_id: str) -> _EntryState:
-    """Resolve one id against the project's ``authorisations`` list.
-
-    An entry that names the id is a recorded request only when every such
-    entry says exactly ``enabled: true``; any other value (``false``, a quoted
-    ``"false"``, ``0``, a missing key) is OFF, because a project that lists the
-    id was saying something about it and an opt-out must never fail open. With
-    no entry the id keeps its shipped default: on for ``_DEFAULT_ON_IDS``, off
-    otherwise.
+    On only when at least one entry names the id and EVERY entry naming it says
+    exactly ``enabled: true``. Anything else (``"true"``, ``1``, a missing key,
+    a second entry saying ``false``) is off: the daemon must never read consent
+    into a value nobody wrote as consent.
     """
     values = [
         entry.get(_KEY_ENABLED)
         for entry in (authorisations or [])
         if isinstance(entry, dict) and str(entry.get(_KEY_ID)) == entry_id
     ]
-    if values:
-        if all(value is True for value in values):
-            return _EntryState.RECORDED
-        return _EntryState.OFF
-    if entry_id in _DEFAULT_ON_IDS:
-        return _EntryState.SHIPPED_DEFAULT
-    return _EntryState.OFF
+    return bool(values) and all(value is True for value in values)
 
 
 def auto_upgrade_authorised(handler_config: Mapping[str, Any] | None) -> bool:
-    """Whether a project's config leaves automatic daemon upgrades authorised.
+    """Whether a project's config authorises automatic daemon upgrades.
 
     ``handler_config`` is the ``handlers.user_prompt_submit.standing_authorisations``
-    block (None when absent). It fails closed: a handler ``enabled`` that is
-    present and not exactly ``true``, an ``options`` or ``authorisations``
-    value of the wrong shape, or an entry naming ``daemon-auto-upgrade`` with
-    anything but ``enabled: true`` all mean NOT authorised, because an opt-out
-    may be written there in a form this reader does not understand.
+    block (None when absent). Off unless the project opted in: an absent block,
+    a handler ``enabled`` that is present and not exactly ``true``, an
+    ``options`` or ``authorisations`` value of the wrong shape, or no entry
+    reading exactly ``enabled: true`` all mean NOT authorised.
     """
     if handler_config is None:
-        return True
+        return False
     if _KEY_ENABLED in handler_config and handler_config.get(_KEY_ENABLED) is not True:
         return False
     options = handler_config.get(_KEY_OPTIONS)
-    if options is None:
-        return True
     if not isinstance(options, Mapping):
         return False
     authorisations = options.get(_KEY_AUTHORISATIONS)
-    if authorisations is not None and not isinstance(authorisations, list):
+    if not isinstance(authorisations, list):
         return False
-    return (
-        _entry_state(authorisations, AUTHORISATION_DAEMON_AUTO_UPGRADE) is not _EntryState.OFF
-    )
+    return _entry_enabled(authorisations, AUTHORISATION_DAEMON_AUTO_UPGRADE)
 
 
 def write_standing_auth_signal(
@@ -483,7 +461,7 @@ class StandingAuthorisationsHandler(UserPromptSubmitHandlerBase):
         self._clock: Callable[[], float] = time.time
 
     def _enabled_ids(self) -> set[str]:
-        """Return the ids in force: explicitly enabled, plus shipped defaults.
+        """Return the built-in ids a project has explicitly enabled.
 
         An entry naming an id with no built-in text is ignored rather than
         raising: a config typo must not take the daemon down, and a silently
@@ -492,25 +470,14 @@ class StandingAuthorisationsHandler(UserPromptSubmitHandlerBase):
         return {
             entry_id
             for entry_id in _BUILTIN_TEXTS
-            if _entry_state(self._authorisations, entry_id) is not _EntryState.OFF
+            if _entry_enabled(self._authorisations, entry_id)
         }
 
     def _resolve_entries(self, *, short: bool = False) -> list[str]:
-        """Return the text of every authorisation in force, in built-in order.
-
-        A default-on entry the project's config does not list gets the
-        shipped-default wording, which says it is not a recorded request.
-        """
+        """Return the text of every ENABLED authorisation, in built-in order."""
+        enabled = self._enabled_ids()
         texts = _BUILTIN_SHORT_TEXTS if short else _BUILTIN_TEXTS
-        defaults = _SHIPPED_DEFAULT_SHORT_TEXTS if short else _SHIPPED_DEFAULT_TEXTS
-        resolved: list[str] = []
-        for entry_id, text in texts.items():
-            state = _entry_state(self._authorisations, entry_id)
-            if state is _EntryState.RECORDED:
-                resolved.append(text)
-            elif state is _EntryState.SHIPPED_DEFAULT:
-                resolved.append(defaults.get(entry_id, text))
-        return resolved
+        return [text for entry_id, text in texts.items() if entry_id in enabled]
 
     @staticmethod
     def _is_automated_prompt(prompt: str) -> bool:
@@ -520,9 +487,7 @@ class StandingAuthorisationsHandler(UserPromptSubmitHandlerBase):
         and every declared ``persistent_crons`` job carry a tick sentinel too
         (Plan 00388).
         """
-        if classify_tick(prompt) is not None:
-            return True
-        return any(marker in prompt for marker in _AUTOMATED_PROMPT_MARKERS)
+        return is_automated_prompt(prompt)
 
     def _state_for(self, session_id: str) -> _SessionState:
         """Return this session's cadence state, creating it (bounded, FIFO)."""
@@ -648,19 +613,13 @@ class StandingAuthorisationsHandler(UserPromptSubmitHandlerBase):
             "as a list of `{id, enabled}` entries. Built-in ids: "
             f"`{AUTHORISATION_SUBAGENT_DELEGATION}`, `{AUTHORISATION_WORKFLOWS}`, "
             f"`{AUTHORISATION_COMMIT_PUSH_CADENCE}`, "
+            f"`{AUTHORISATION_SCRATCH_EXPIRED_CLEANUP}`, "
             f"`{AUTHORISATION_DAEMON_AUTO_UPGRADE}`.\n\n"
-            "**One entry ships enabled: "
-            f"`{AUTHORISATION_DAEMON_AUTO_UPGRADE}`** (at the owner's request, "
-            "Plan 00625): the agent may upgrade the daemon to the latest "
-            "published release via the hooks-daemon skill's `--unattended` "
-            "upgrade. While the project's config does not list it, its text "
-            "says it is the daemon's shipped default, not a request the "
-            "project recorded; `{id: daemon-auto-upgrade, enabled: false}` "
-            "switches it off. The other entries ship disabled: nothing else "
-            "is authorised until the project turns it on — the daemon must "
-            "never assert consent that was not given. Enabling one is a "
-            "deliberate act by whoever owns the repository, and removing it "
-            "withdraws the authorisation.\n\n"
+            "**Every entry ships disabled.** The handler is enabled so the "
+            "options are discoverable, but nothing is authorised until the "
+            "project turns it on — the daemon must never assert consent that "
+            "was not given. Enabling one is a deliberate act by whoever owns "
+            "the repository, and removing it withdraws the authorisation.\n\n"
             "**Tuning the cadence**: `prompt_interval` (default 5) and "
             "`interval_minutes` (default 15) set when a reinforcement is due. "
             "**Supervisor channel** (`supervisor_channel_enabled`, default "
@@ -679,23 +638,23 @@ class StandingAuthorisationsHandler(UserPromptSubmitHandlerBase):
 
         return [
             AcceptanceTest(
-                title="Only the shipped-default auto-upgrade authorisation is injected",
+                title="Standing authorisations are silent until a project enables one",
                 command='echo "test"',
                 description=(
-                    "Default state check. With no authorisations listed in"
-                    " config (the shipped default), submitting a prompt must"
-                    " inject ONLY the daemon-auto-upgrade text, marked as the"
-                    " daemon's shipped default. Verify the first prompt's"
-                    " system-reminders carry 'STANDING AUTHORISATION' once,"
-                    " mention 'shipped default', and carry no sub-agent,"
-                    " workflow or commit-push text."
+                    "Default state check. With no authorisations enabled (the"
+                    " shipped default), submitting a prompt must inject NO"
+                    " standing-authorisation context. Verify by submitting a"
+                    " prompt and confirming no 'STANDING AUTHORISATION' text"
+                    " appears in the system-reminders."
                 ),
                 expected_decision=Decision.ALLOW,
-                expected_message_patterns=[r"STANDING AUTHORISATION", r"shipped default"],
+                # Deliberately empty: this test asserts that NOTHING is
+                # injected in the shipped default state.
+                expected_message_patterns=[],
                 safety_notes=(
-                    "Advisory only - never blocks. This test fails loudly if the"
-                    " daemon starts asserting any authorisation other than the"
-                    " one default-on entry, or asserts it as a recorded request."
+                    "Advisory only - never blocks. This test asserts ABSENCE, so"
+                    " it fails loudly if the daemon ever starts asserting an"
+                    " authorisation the project did not record."
                 ),
                 test_type=TestType.CONTEXT,
                 requires_event="UserPromptSubmit event (cannot be triggered by subagent)",

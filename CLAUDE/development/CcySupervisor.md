@@ -360,6 +360,19 @@ up.
   CLI and exit codes are ours and sit behind a two-method `Screen` boundary.
 - Binary lookup: `CCY_HOOKS_SCREEN`, then `untracked/bin/hooks-screen`, then
   the built path.
+- Operator install (client seat): the release publishes the binary.
+  `.github/workflows/release-assets.yml` builds `hooks-screen-<triple>` for
+  x86_64 and aarch64 musl, smoke-tests `--dump`, and uploads each with
+  `SHA256SUMS` and provenance. Run
+  `gh release download vX.Y.Z --pattern 'hooks-screen-<triple>' --pattern SHA256SUMS`,
+  verify with `sha256sum -c` against only that file's line, install it as
+  `<project>/untracked/bin/hooks-screen` with mode 0755, then relaunch ccy. The
+  lookup order is `$CCY_HOOKS_SCREEN`, `untracked/bin/hooks-screen`, then
+  `untracked/screen-build/hooks-screen-<triple>`
+  (`resolve_screen_binary` in `.claude/ccy/claude-supervise.py`). A missing
+  binary currently fails open and is logged once per reason in `decision.log`;
+  whether it surfaces anywhere else is unverified. Plan 00638 automates the
+  install and surfaces the miss.
 - `CCY_SCREEN_CAPTURE=1` (with `CCY_FOCUS_HOLD=1`) writes each render's raw
   buffer, `--dump` rendering and verdict to `untracked/supervise/screen-capture/`
   (newest 20 kept). Open a sub-agent transcript once with it on to give the
@@ -383,24 +396,29 @@ up.
   tell this apart from a split `ESC b`, so the model holds, and the banner asks
   for one more Esc.
 
-## Idle compaction at a percentage (Plan 00603)
+## Idle compaction at a context tier (Plan 00603)
 
 Supplements Claude Code's own `idleCompaction` (about an hour idle, one-hour
 prompt cache, 200k-token default threshold; the daemon's optimal-config check
-and SessionStart sync keep it on). When the session is in a TRUE idle and the
-context is at or above `CCY_IDLE_COMPACT_PCT`, the supervisor injects ONE armed
-`/compact` and then the existing post-compaction `continue`. The RED and
+and SessionStart sync keep it on). When the session has been in a TRUE idle for
+the settle period (default 600 s) and the sidecar's context tier is at or above
+`CCY_IDLE_COMPACT_TIER` (default `orange`), the supervisor injects ONE armed
+`/compact` and then the existing post-compaction `continue`. The tier is the
+daemon's own classification (`context_tiers.py`), so the gate follows the window
+size: orange starts at 30% of a 1M window and 51% of a 200k one. Setting
+`CCY_IDLE_COMPACT_PCT` replaces the tier gate with a plain percentage. The RED and
 CRITICAL tiers and the status-line colours are untouched. The one place this
 lives is `CompactStateMachine.idle_compact_due` and the idle-compaction block in
 `decide_once` in `.claude/ccy/claude-supervise.py`.
 
-| Variable                            | Default   | Meaning                                                                    |
-| ----------------------------------- | --------- | -------------------------------------------------------------------------- |
-| `CCY_IDLE_COMPACT`                  | `dry-run` | `off`, `dry-run` (log only, nothing typed) or `on`; anything else is `off` |
-| `CCY_IDLE_COMPACT_PCT`              | `30`      | context percentage, exclusive of 0 and 100                                 |
-| `CCY_IDLE_COMPACT_SETTLE_SECONDS`   | `60`      | how long the true idle must hold unbroken                                  |
-| `CCY_IDLE_COMPACT_COOLDOWN_SECONDS` | `1800`    | after ANY compaction (this feature's, RED's, a human's)                    |
-| `CCY_IDLE_COMPACT_MIN_TOKENS`       | `100000`  | absolute floor: `pct * window_size`, so a small window is left alone       |
+| Variable                            | Default   | Meaning                                                                             |
+| ----------------------------------- | --------- | ----------------------------------------------------------------------------------- |
+| `CCY_IDLE_COMPACT`                  | `dry-run` | `off`, `dry-run` (log only, nothing typed) or `on`; anything else is `off`          |
+| `CCY_IDLE_COMPACT_TIER`             | `orange`  | `yellow`, `orange` or `red`; that tier or higher counts; anything else is `orange`  |
+| `CCY_IDLE_COMPACT_PCT`              | unset     | a percentage, exclusive of 0 and 100, that REPLACES the tier gate; invalid is unset |
+| `CCY_IDLE_COMPACT_SETTLE_SECONDS`   | `600`     | how long the true idle must hold unbroken                                           |
+| `CCY_IDLE_COMPACT_COOLDOWN_SECONDS` | `1800`    | after ANY compaction (this feature's, RED's, a human's)                             |
+| `CCY_IDLE_COMPACT_MIN_TOKENS`       | `100000`  | absolute floor: `pct * window_size`, so a small window is left alone                |
 
 A bad number falls back to its default. `dry-run` (and the supervisor's own
 dry-run, i.e. no `--arm`) writes a `would idle-compact` line to `decision.log`
@@ -413,7 +431,18 @@ task, sub-agent, shell, monitor or running turn; the input box is empty and the
 focus hold is clear (`can_inject`); the child has been quiet (`work_idle`); Claude Code's own records say idle (below); no
 compaction signal, goal or other injection is pending; the sidecar is fresh,
 not compacting, and the session is not BLOCKED; and all of that has held for
-the settle period, tracked by `note_true_idle` (any break restarts it).
+the settle period, tracked by `note_true_idle` (any break restarts it). An
+unknown sidecar tier (an older sidecar, or one this script does not rank)
+never fires.
+
+**Pending work goes first** (`_idle_compact_yields_to`). The standing-auth
+reminder, the session-actions directive and the cron-expiry reconcile prompt
+sit BELOW idle compaction in `decide_once`. On a tick where the compaction is
+due and any of them has work (an in-scope fresh signal, or the cron watchdog
+wanting to prompt with injections left), the compaction waits and that family
+goes. A cron tick Claude Code itself delivers turns the session busy (its
+`status`, the footer, `work_idle`), which restarts the settle clock; one that
+comes due while a compaction runs is queued by Claude Code and delivered after.
 
 **What can and cannot be detected.** The context sidecar carries `pct`,
 `window_size` and `tier` only; no sidecar field or daemon file reports a
@@ -449,6 +478,148 @@ still apply and are the only part that sees the input box.
 (`true_idle` on `TickFacts`) is host-side, so it takes effect on the next ccy
 relaunch; a worker newer than its host receives `true_idle` False and does
 nothing.
+
+## The rate-limit dialog: answer it, then resume after the reset (Plan 00523)
+
+When Claude Code hits a usage limit it shows a `What do you want to do?` menu.
+Left alone, the session sits on it. The supervisor answers it with
+`Stop and wait for limit to reset`. After the reset time it sends one
+bot-prefixed `continue`. All of this lives in `_rate_limit_dialog_step`,
+`_rate_limit_resume_step` and `_rate_limit_prefill_blocks` in
+`.claude/ccy/claude-supervise.py`.
+
+| Variable                | Default | Meaning                                                                                     |
+| ----------------------- | ------- | ------------------------------------------------------------------------------------------- |
+| `CCY_RATE_LIMIT_DIALOG` | on      | `off`, `0`, `false` or `no` disable the answer and the resume; any other value leaves it on |
+
+**What the screen must show.** The decision reads the host's
+`TickFacts.screen_dump`: the bottom 40 rows of `hooks-screen --dump`. The host
+sends it only when the screen check exists, the switch is on, and output has
+been quiet for 2 s; otherwise the field is `""` and the feature does nothing.
+The recogniser is strict: it needs the title, exactly one pointer, numbered
+rows, the target label, and a `You've hit your ... limit` row above the title.
+Anything less is left alone. A screen that only looks like the dialog is logged
+as a near miss by a sha256 prefix and its row count. Its text is never logged
+or saved, because the screen may show secrets.
+
+**Answering.** The supervisor presses one arrow per tick. It presses Enter only
+when the pointer has stayed on the target row for two ticks with the same
+rendering. It also needs an idle session, an empty box, confirmed main focus
+and 3 s of quiet output. Keys are capped per occurrence and per reset window. A
+reset window is answered once. If the human presses any key except a terminal
+focus or mouse report, the window is left to them. That includes keys pressed
+before the supervisor first sees the dialog: the host sends a dump only after
+2 s of quiet, so a latch (`_RATE_LIMIT_KEYS_SINCE_DUMP`) remembers keys since
+the last dialog-free dump (a near miss does not count as dialog-free). A dialog
+first seen with keys pending opens as
+`abandoned`. While the dialog is on the screen it decides the whole tick, so
+nothing else is typed into it.
+
+**The host re-checks at apply time** (`_rate_limit_host_veto`). Pending
+stdin or pending child output vetoes every rate-limit send. An Enter is also
+vetoed unless the dump the host shipped shows the pointer on the target row. A
+veto takes back the phase the worker recorded for an Enter, a clear or the
+continue, so the next tick decides afresh: a dialog still shown is answered
+again within the caps, one closed some other way leaves no pending resume, and
+a vetoed continue is sent on a later tick. A vetoed arrow only spends its
+key-cap slot. Three refinements (Plan 00523 F1-F4):
+
+- An Enter the host's focus model holds (`_rate_limit_host_held`) is taken back
+  the same way, so a never-typed Enter does not leave `answered` behind.
+- Enters taken back (vetoed or held) are counted per window; after
+  `_RATE_LIMIT_TAKEBACK_CAP` (2) the dialog is left alone, once, with a status
+  line notice. The host writes the count and `resume_vetoed_at`, so these
+  three refinements need a ccy relaunch, not just the worker reload.
+- Output within 5 s of a vetoed resume send is the redraw that caused the
+  veto, so it does not open the post-reset re-check (which would abandon an
+  empty box at its deadline): the send is retried.
+
+The sweep of old state files keeps an open dialog's taken-over or key-capped
+state, as the load does, but only while that state's Claude process still runs
+(a session quit with the dialog open ages out like any other).
+
+**Armed state.** `rate_limit_session_status` gives one line (`ARMED`, `dry-run`,
+`INERT` when no hooks-screen binary resolves by the usual lookup, or `OFF` with
+the `CCY_RATE_LIMIT_DIALOG` key). It is in the startup banner and the second
+decision-log line of the session (after `supervisor active`), for Plan 00632's
+readiness check.
+
+**The resume.** Once the dialog is answered, Claude Code leaves `continue`
+pre-filled in the box. After `reset + 120 s` the supervisor clears it with
+backspaces (at most two tries) and then sends its own `continue`. It does this
+only when the session is idle and
+settled, the box is visible and no busy footer is shown. The reset time is the
+one STORED when the dialog was answered. If no reset time was parsed, no
+continue is ever sent. A parsed reset counts only when it lies between 300 s in
+the past and 8 days ahead (a weekly limit plus a day). An impossible date, a
+past date, or one further ahead counts as unparsed.
+
+If output appears after the reset, the supervisor re-checks for at most
+`_RATE_LIMIT_RECHECK_SECONDS` (600 s). The output may be an idle redraw or the
+session moving on. Once the screen settles:
+
+- a box that still shows the pre-fill proves nothing was submitted, so the
+  resume goes ahead;
+- an empty box is ambiguous, because the human may already have continued. The
+  supervisor waits, and abandons the window at the deadline.
+
+Claude Code's dim suggestion in an empty box (`Try "…"`, straight or curly
+quotes, and nothing else on the row) counts as an empty box in the resume step
+only. Any other text in the box abandons the window. Both rules are guesses
+about live screens that nobody has checked.
+
+The resume needs the same gates as every other prompt. It does not run under a
+usage pause, while the session is BLOCKED, or while the supervisor's own line
+is unconfirmed. Once the continue is sent, the phase is `done`, so the resume
+happens once per window.
+
+**Nothing else is typed onto the pre-fill.** The host's `input_line_empty`
+counts typed keys only, so it cannot see Claude Code's pre-fill.
+`_rate_limit_prefill_blocks` folds into `can_inject` and into the usage-pause
+`/compact`. It blocks every family while a resume is pending (phase `answered`
+or `cleared`). This holds from the Enter onward, while the dialog is still
+closing, and even when no screen is sent. In a later phase (`done` or
+`abandoned`) it blocks only while the screen still shows the pre-fill. A model
+restore therefore waits until after the continue.
+
+**State.** The state file is
+`supervise-rate-limit-dialog.<child_pid>-<start_ticks>.json` in the status
+directory. The start ticks are field 22 of `/proc/<pid>/stat`, so a reused pid
+does not inherit another session's state. An unreadable start time turns the
+feature off for the tick. A state older than the child is ignored. One left a
+day past its window (its stored reset, else when it opened) is ignored too.
+A state in `answered` or `cleared` expires then even while its dialog still
+counts as open; any other open state (taken over, key-capped) holds while its
+dialog shows. A state file is swept once its
+stored window is more than 48 h past, never on its mtime, because an answered
+state waiting for a weekly reset is not rewritten; only a file with no
+readable window falls back to its mtime.
+
+**Building the binary and relaunching.** The worker hot-reloads the decision
+code. The screen read is HOST code, however, so it takes effect only on the
+next ccy relaunch. Until then the worker receives `screen_dump=""` and the
+feature stays inert. The host also needs the `hooks-screen` binary, built
+without competing for the CPU:
+
+```bash
+nice -n 19 bash screen/build.sh
+```
+
+**Known limits.**
+
+- The in-process fallback (`_poll_once`, used while the worker is down) is
+  sent no dump, so the dialog is not answered then.
+- The screen fixtures in `tests/unit/supervise/test_rate_limit_dialog.py` were
+  reconstructed from Claude Code 2.1.330 strings, not captured live. Nothing
+  has been verified against a real dialog. A near miss is logged only by its
+  hash, so a real capture (Plan 00523 Task 1.1) must be taken by hand.
+- An answered dialog still counted as on screen a day past its reset (dumps
+  stopped after the Enter) is read as a new window if it shows again.
+- An Enter held by the host's focus model never reaches the veto, so it keeps
+  `answered` even if the dialog then closes some other way.
+- Claude Code has its own auto-continue. Whether choosing Stop leaves it armed
+  is unknown. If it does, the supervisor's `continue` could duplicate Claude
+  Code's own.
 
 ## Own-session identity: the child's process tree
 

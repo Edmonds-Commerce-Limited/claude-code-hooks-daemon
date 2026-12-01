@@ -39,10 +39,12 @@ RESEARCH-read-routes.md for the class-(b)/(c)/(d) route classification.
 
 import ast
 import logging
+import os
 import re
 import textwrap
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, ClassVar, Final
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
@@ -55,6 +57,7 @@ from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import grep_input_for, grep_targets
 from claude_code_hooks_daemon.utils import (
     encrypted_at_rest,
+    link_index,
     protected_file_index,
     recursive_search,
     shell_expansion,
@@ -68,7 +71,15 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
-from claude_code_hooks_daemon.utils.shell_segmentation import strip_quoted_heredoc_bodies
+from claude_code_hooks_daemon.utils.resolution_failure import (
+    ResolutionFailedError,
+    fail_closed_finding,
+    refuse_process_view,
+)
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    strip_never_run_heredoc_bodies,
+    strip_quoted_heredoc_bodies,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -111,9 +122,18 @@ _VERBOSE_TEMPLATE: Final[str] = (
     # line -- repeating one of those in Bash is itself denied.
     "To see which globs are actually in force, run "
     f"`{_EXPLAIN_HANDLER_PLACEHOLDER} secret_file_guard` — it prints the "
-    "effective list. Do NOT grep for the glob above: repeating it in a Bash "
-    "command is itself a mention, and is denied."
+    "effective list. This message names only the CLASS of path that matched, "
+    "never its glob: a glob repeated as a command argument is itself a mention, "
+    "though one inside a quoted message (echo, teamchat, a commit message) is not."
 )
+_CLASS_LINE: Final[str] = (
+    "Matched protected-path class: {cls} (entry {number} of {total} in the effective list)"
+)
+_TOKEN_LINE: Final[str] = "Matched on this token from your input, at {where}: `{token}`"
+_CAUSED_TOKEN_LINE: Final[str] = (
+    "No protected name matched; the word denied for the reason above, at {where}: `{token}`"
+)
+_UNPLACED_TOKEN: Final[str] = "a decoded form of a word"
 
 
 def _wrapper(subcommand: str) -> str:
@@ -146,7 +166,9 @@ _SEARCH_REMEDY: Final[str] = (
     "This recursive search would read a protected file under its roots. Search a "
     "narrower subdirectory, or exclude the directory that holds it "
     "(`grep -r --exclude-dir=<dir>`, `rg -g '!<dir>'`). `rg` and `ag` already skip "
-    "hidden and gitignored files; `--hidden`, `-u` and `--no-ignore` make them read those."
+    "hidden and gitignored files; `--hidden`, `-u` and `--no-ignore` make them read those. "
+    "A reader that follows links (`grep -R`, `find -L`, `zip`) is also judged on what each "
+    "link below its root leads to; `grep -r` and `rg` follow none."
 )
 
 # The route of a call the guard could not judge (Plan 00483 A1). It is NOT a
@@ -154,13 +176,113 @@ _SEARCH_REMEDY: Final[str] = (
 # told, loudly, that this call got no protection from the guard.
 _ADVISORY_ROUTE: Final[str] = "advisory"
 _NOT_JUDGED_PATTERN: Final[str] = "<not-judged>"
+#: The token of a finding whose words could not be placed (review 614b).
+_UNRESOLVED_TOKEN: Final[str] = "<unresolved>"
+_UNRESOLVED_CAUSE: Final[str] = (
+    "Denied because where this command's paths lead could not be worked out: placing "
+    "a directory it moves to, a link or a glob raised an error. A read that cannot be "
+    "checked is denied rather than allowed. Rewrite the command with plain paths, or "
+    "split it into smaller commands."
+)
+#: The token of a finding for a scan that gave up beside a search or glob (review 614c P2).
+_GAVE_UP_TOKEN: Final[str] = "<gave-up>"
+_GAVE_UP_CAUSE: Final[str] = (
+    "Denied because the scan of this command stopped before it finished (it reached a "
+    "size limit or its deadline, met a word it could not read, or failed internally), "
+    "and the command holds a recursive search or a glob. "
+    "Only the full scan can tell which files those read, so they are denied rather than "
+    "allowed unchecked. Split the command into smaller ones, or drop the large brace "
+    "expansion or wide pattern beside the search. In a program given inline or as a "
+    "heredoc, `*`, `?` and `[` count as glob characters wherever they appear, code "
+    "included: write the program to a file and run the file."
+)
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the "
     "index of protected files is not available yet (the daemon has just started, or the "
     "project is not a git repository)"
 )
+#: The deny cause of each finding that names no protected word.
+_CAUSE_BY_TOKEN: Final[dict[str, str]] = {
+    _UNRESOLVED_TOKEN: _UNRESOLVED_CAUSE,
+    _GAVE_UP_TOKEN: _GAVE_UP_CAUSE,
+}
 #: A command with none of these has no glob for the index to judge.
 _MAY_GLOB: Final[re.Pattern[str]] = re.compile(r"[*?\[]")
+#: Where a search is placed from when the hook gave no cwd: only whether one exists is asked.
+_PLACEHOLDER_CWD: Final[str] = "/"
+
+
+def _holds_search_or_glob(hook_input: dict[str, Any]) -> bool:
+    """Does this call hold a recursive search or a glob? True when that cannot be told.
+
+    Asked only after the full scan gave up (review 614c P2). The Grep tool is a
+    recursive search. In a Bash call, a glob character or an extglob opener
+    (``@(``, ``+(``, ``!(``: Ledger 00474 N720 item 4) anywhere outside a quoted
+    text-fed heredoc counts, and so does any search
+    :func:`recursive_search.search_reads` finds, which has no deadline or cap.
+    """
+    tool_name = hook_input.get(HookInputField.TOOL_NAME)
+    if tool_name == ToolName.GREP:
+        return True
+    tool_input = hook_input.get(HookInputField.TOOL_INPUT)
+    command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
+    if tool_name != ToolName.BASH or not isinstance(command, str):
+        return False
+    raw_cwd = hook_input.get(HookInputField.CWD)
+    cwd = raw_cwd if isinstance(raw_cwd, str) and Path(raw_cwd).is_absolute() else _PLACEHOLDER_CWD
+    try:
+        stripped = strip_quoted_heredoc_bodies(command, text_readers_only=True)
+        return (
+            bool(_MAY_GLOB.search(stripped))
+            or sfm.holds_extglob_opener(stripped)
+            or bool(recursive_search.search_reads(stripped, cwd))
+        )
+    except Exception as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a scan that already gave up cannot rule a search or glob out, so the command is judged as holding one (fail closed)",
+            level=logging.ERROR,
+        )
+        return True
+
+
+def _judged_bash_command(command: str) -> str:
+    """The Bash command text the guard judges: quoted bodies only a text reader reads, blanked.
+
+    One source for the decision and for the deny reason's cause (review 2 F4 c).
+    """
+    return strip_quoted_heredoc_bodies(command, text_readers_only=True)
+
+
+def _class_line(pattern: str, patterns: tuple[str, ...]) -> str:
+    """The deny line naming ``pattern``'s class and its place in the list, never the glob (N757 c)."""
+    cls = sfm.DEFAULT_PATTERN_CLASSES.get(pattern, sfm.CONFIGURED_PATTERN_CLASS)
+    number = patterns.index(pattern) + 1 if pattern in patterns else len(patterns)
+    return _CLASS_LINE.format(cls=cls, number=number, total=len(patterns))
+
+
+def _token_position(haystack: str, token: str) -> str:
+    """``line L, column C`` of ``token``'s first occurrence in ``haystack`` (1-based).
+
+    A token the scan decoded (quotes removed, an escape resolved) may not occur
+    as written; that is said instead of a position that would be wrong.
+    """
+    at = haystack.find(token)
+    if at < 0:
+        return _UNPLACED_TOKEN
+    line = haystack.count("\n", 0, at) + 1
+    column = at - (haystack.rfind("\n", 0, at) + 1) + 1
+    return f"line {line}, column {column}"
+
+
+def _linked_cwd(cwd: str | None) -> str:
+    """``cwd`` when it is absolute and passes through a link, else ``""``."""
+    if not cwd or not Path(cwd).is_absolute():
+        return ""
+    return cwd if os.path.realpath(cwd) != os.path.normpath(cwd) else ""
+
+
 _ADVISORY_HEADLINE: Final[str] = (
     "secret_file_guard could NOT fully judge this call, so it was ALLOWED. "
     "No protected path was found by the checks that did run."
@@ -1337,31 +1459,38 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """``(pattern, token, route)`` for this tool call, or ``None``. NEVER raises.
 
         The single dispatch point shared by ``matches()`` and ``handle()``. It
-        denies only on a positive finding (Plan 00483 A1). A cap, the deadline,
-        a command the reader cannot parse or an internal error ends the full
-        scan; the call is then judged on the literal paths in its text alone, and
-        if none is found it is allowed with an advisory (the ``advisory`` route).
+        denies on a positive finding (Plan 00483 A1). A cap, the deadline, a
+        command the reader cannot parse or an internal error ends the full scan;
+        the call is then judged on the literal paths in its text alone, and if
+        none is found it is allowed with an advisory (the ``advisory`` route).
+        Any of those beside a recursive search or a glob is denied instead
+        (review 614c P2): only the full scan can judge what those read.
         """
         try:
-            return self._evaluate(hook_input)
+            # The project's link scan is reused within this call only (review D5).
+            with sfm.link_scan_scope():
+                return self._evaluate(hook_input)
+        except ResolutionFailedError:
+            logger.exception("secret_file_guard: placing the command's words raised; denying")
+            return self._unresolved_finding(hook_input)
         except shell_expansion.UnresolvableBraceQuotingError as exc:
             logger.info("secret_file_guard: command not fully readable (%s)", type(exc).__name__)
-            return self._literal_finding_or_advisory(hook_input, "the command could not be parsed")
+            return self._gave_up_finding_or_advisory(hook_input, "the command could not be parsed")
         except TimeoutError:
             logger.info("secret_file_guard: scan deadline passed")
-            return self._literal_finding_or_advisory(hook_input, "the scan deadline passed")
+            return self._gave_up_finding_or_advisory(hook_input, "the scan deadline passed")
         except shell_expansion.TooManyToEnumerateError:
             logger.info("secret_file_guard: scan hit a size limit")
-            return self._literal_finding_or_advisory(hook_input, "the scan reached a size limit")
+            return self._gave_up_finding_or_advisory(hook_input, "the scan reached a size limit")
         except Exception as exc:
             logger.exception("secret_file_guard: evaluation raised; allowing with an advisory")
-            return self._literal_finding_or_advisory(
+            return self._gave_up_finding_or_advisory(
                 hook_input, f"an internal error ({type(exc).__name__})"
             )
 
     def _literal_finding_or_advisory(
         self, hook_input: dict[str, Any], reason: str
-    ) -> tuple[str, str, str]:
+    ) -> tuple[str, str, str] | None:
         """The literal protected path in a Bash command whose full scan gave up, else an advisory."""
         tool_input = hook_input.get(HookInputField.TOOL_INPUT)
         command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
@@ -1371,6 +1500,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 literal = sfm.find_protected_mention_strict(
                     command, self._patterns(), raw_cwd if isinstance(raw_cwd, str) else None
                 )
+            except ResolutionFailedError:
+                logger.exception("secret_file_guard: the literal re-check could not place a word")
+                return self._unresolved_finding(hook_input)
             except Exception as exc:
                 log_and_continue(
                     logger,
@@ -1383,9 +1515,45 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return (literal, literal, "bash")
         return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
 
+    def _gave_up_finding_or_advisory(
+        self, hook_input: dict[str, Any], reason: str
+    ) -> tuple[str, str, str] | None:
+        """The literal fallback, then a finding when a search or glob was left unjudged (review 614c P2).
+
+        With no protected pattern nothing is protected, so a scan that gave up
+        has nothing it could have found (``fail_closed_finding``'s contract).
+        """
+        patterns = self._patterns()
+        if not patterns:
+            return None
+        found = self._literal_finding_or_advisory(hook_input, reason)
+        if found is None or found[2] != _ADVISORY_ROUTE or not _holds_search_or_glob(hook_input):
+            return found
+        route = "bash" if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH else "read"
+        return (patterns[0], _GAVE_UP_TOKEN, route)
+
+    def _unresolved_finding(self, hook_input: dict[str, Any]) -> tuple[str, str, str] | None:
+        """A finding for a call whose words could not be placed (review 614b): it is denied.
+
+        None when no pattern is protected: there is nothing a placement could reach.
+        """
+        patterns = self._patterns()
+        tool_name = hook_input.get(HookInputField.TOOL_NAME)
+        if tool_name == ToolName.BASH:
+            route = "bash"
+        elif tool_name in (ToolName.WRITE, ToolName.EDIT):
+            route = "script"
+        else:
+            route = "read"
+        finding = fail_closed_finding(patterns, _UNRESOLVED_TOKEN)
+        return None if finding is None else (*finding, route)
+
     def prewarm_index(self) -> None:
-        """Start building the protected-file index now; never waits for it."""
+        """Start building the protected-file and link indexes now; never waits for them."""
         self._index(self._patterns())
+        root = resolve_project_root()
+        if root is not None:
+            link_index.prewarm(root)
 
     def _index(self, patterns: tuple[str, ...]) -> ProtectedFileIndex | None:
         """The protected-file index for this project, or None while there is none."""
@@ -1432,31 +1600,138 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # expands none of it and nothing opens its words as paths, so it
             # is neither judged nor glob-walked (Plan 00474 N256). Only the
             # body is blanked; the command part of the line is still judged.
-            command = strip_quoted_heredoc_bodies(
-                str(tool_input.get(_FIELD_COMMAND, "")), text_readers_only=True
+            command = _judged_bash_command(str(tool_input.get(_FIELD_COMMAND, "")))
+            return self._judge_bash_with_views(hook_input, command, patterns, cwd)
+
+        path_field = _PATH_FIELD_BY_TOOL.get(str(tool_name or ""))
+        if path_field is None:
+            return None
+        path = str(tool_input.get(path_field, ""))
+        # A relative path is judged from the hook's cwd too: the daemon's own
+        # cwd is `/`, so a link resolved only from there leads nowhere (Plan 00614).
+        placed = sfm.resolve_against_cwd(path, cwd) if path else None
+        # N668: through /proc/self the daemon would resolve its own cwd, not the agent's.
+        for spelled in (path, placed):
+            if spelled:
+                refuse_process_view(spelled)
+        protecting = sfm.protecting_pattern(path, patterns)
+        if protecting is None and placed is not None and placed != path:
+            protecting = sfm.protecting_pattern(placed, patterns)
+        if protecting is not None:
+            # Ciphertext is not the secret (Plan 00459). Checked on EVERY
+            # call, so a file decrypted in place is denied at the next one.
+            absolute = sfm.resolve_against_cwd(path, cwd)
+            if absolute is None or not self._is_encrypted(absolute):
+                return (protecting, path, "read")
+
+        if tool_name == ToolName.GREP:
+            # A Grep rooted at an ancestor of a protected file reads its
+            # content without naming it. Every indexed file under the root
+            # counts (the Grep tool's own ignore handling is not relied on).
+            # With no path it searches the hook cwd. That is judged only when
+            # the cwd passes through a link (review D6): a session inside a
+            # link out of the project. A plain cwd is left as before.
+            root = placed or path or _linked_cwd(cwd)
+            if root:
+                return self._directory_reach(root, patterns)
+
+        if tool_name in (ToolName.WRITE, ToolName.EDIT):
+            script_mention = self._script_content_mention(path, tool_input, patterns, cwd)
+            if script_mention is None:
+                return None
+            return (script_mention[0], script_mention[1], "script")
+        return None
+
+    def _judge_bash_with_views(
+        self,
+        hook_input: dict[str, Any],
+        command: str,
+        patterns: tuple[str, ...],
+        cwd: str | None,
+    ) -> tuple[str, str, str] | None:
+        """The Bash verdict, with a process-view word judged where a protected name is.
+
+        Release review F2: a word through the calling process's own view
+        (N668) is a mention, so the grep-PATTERN exemption that clears a
+        protected name clears it too, while every position that opens it still
+        denies. A quoted heredoc body written only to ``.md`` files that the
+        command never names again (nor reaches by a glob) is prose no command
+        opens, so process-view words there are not judged: the names pass reads
+        the whole command with such words naming nothing, and the views pass
+        reads only the command with those bodies blanked. A body the command
+        may then run (``bash n.md``) stays in the views pass. A process-view
+        finding is reported as the unresolved finding it was.
+        """
+        prose_blanked = strip_never_run_heredoc_bodies(command)
+        if prose_blanked == command:
+            with sfm.process_view_mode(sfm.ProcessViewMode.MENTION):
+                found = self._judge_bash(command, patterns, cwd)
+        else:
+            with sfm.process_view_mode(sfm.ProcessViewMode.NAMES_ONLY):
+                found = self._judge_bash(command, patterns, cwd)
+            if found is None or found[2] == _ADVISORY_ROUTE:
+                with sfm.process_view_mode(sfm.ProcessViewMode.VIEWS_ONLY):
+                    views = self._judge_bash(prose_blanked, patterns, cwd)
+                if views is not None:
+                    found = views
+        if found is not None and found[0] == sfm.PROCESS_VIEW_PATTERN:
+            return self._unresolved_finding(hook_input)
+        return found
+
+    def _judge_bash(
+        self, command: str, patterns: tuple[str, ...], cwd: str | None
+    ) -> tuple[str, str, str] | None:
+        """The Bash route's mention scan and exemptions, under the active process-view mode."""
+        deadline = time.monotonic() + sfm.SCAN_DEADLINE_SECONDS
+        # review 7 follow-up (team-lead's double-scan finding): decode
+        # ONCE, up front, when it is provably safe to share with BOTH
+        # the ordinary scan below and the one-liner fallback further
+        # down -- true whenever import-module-path stripping would not
+        # change `command` at all (the overwhelming majority of
+        # commands: anything with no `import <module>` positioned where
+        # the stripper looks). `None` means stripping WOULD change the
+        # text -- sharing would corrupt a `-c "import ...` argument's
+        # own syntax before the one-liner scan's AST-based literal
+        # extraction runs (proven RED by a real inline-import one-liner
+        # that stopped matching once fed stripped words) -- so each
+        # consumer decodes separately for correctness, same as before.
+        shared_words = sfm.bash_route_word_stream(command, deadline=deadline)
+        # A bare dotted word is a mention only when it names an existing or
+        # indexed file, so such a command needs the index too.
+        needs_index = _MAY_GLOB.search(command) or sfm.has_bare_dotted_word(command)
+        index = self._index(patterns) if needs_index else None
+        # A glob is expanded against the index of protected files; with none
+        # it goes unjudged, and the agent is told so (never a silent allow).
+        glob_unjudged = index is None and sfm.has_name_agnostic_glob(command)
+        mention = sfm.find_protected_mention_detail(
+            command,
+            patterns,
+            deadline=deadline,
+            cwd=cwd,
+            normalised_words=shared_words,
+            bash_tool_command=True,
+            index=index,
+            whole_command=True,
+        )
+        if mention is None:
+            # review 6 minor-2: an interpreter one-liner's own
+            # shell-exec call can hide a protected mention the ordinary
+            # text scan above never sees (the AST-folded/adjacent-
+            # literal cases especially) -- checked only when the plain
+            # scan found nothing, since a match there already answers
+            # the question more cheaply.
+            one_liner_mention = _bash_interpreter_one_liner_mention(
+                command, patterns, deadline=deadline, cwd=cwd, words=shared_words
             )
-            deadline = time.monotonic() + sfm.SCAN_DEADLINE_SECONDS
-            # review 7 follow-up (team-lead's double-scan finding): decode
-            # ONCE, up front, when it is provably safe to share with BOTH
-            # the ordinary scan below and the one-liner fallback further
-            # down -- true whenever import-module-path stripping would not
-            # change `command` at all (the overwhelming majority of
-            # commands: anything with no `import <module>` positioned where
-            # the stripper looks). `None` means stripping WOULD change the
-            # text -- sharing would corrupt a `-c "import ...` argument's
-            # own syntax before the one-liner scan's AST-based literal
-            # extraction runs (proven RED by a real inline-import one-liner
-            # that stopped matching once fed stripped words) -- so each
-            # consumer decodes separately for correctness, same as before.
-            shared_words = sfm.bash_route_word_stream(command, deadline=deadline)
-            # A bare dotted word is a mention only when it names an existing or
-            # indexed file, so such a command needs the index too.
-            needs_index = _MAY_GLOB.search(command) or sfm.has_bare_dotted_word(command)
-            index = self._index(patterns) if needs_index else None
-            # A glob is expanded against the index of protected files; with none
-            # it goes unjudged, and the agent is told so (never a silent allow).
-            glob_unjudged = index is None and sfm.has_name_agnostic_glob(command)
-            mention = sfm.find_protected_mention_detail(
+            if one_liner_mention is None:
+                return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+            return (*one_liner_mention, "bash")
+        # The consumer and encrypted-target exemptions vouch for a file the
+        # command OPENS; a process-view word is one the daemon cannot place,
+        # so neither may clear a command holding one (release review F2).
+        opens_a_view = mention[0] == sfm.PROCESS_VIEW_PATTERN or any(
+            pattern == sfm.PROCESS_VIEW_PATTERN
+            for pattern, _token in sfm.iter_protected_mentions(
                 command,
                 patterns,
                 deadline=deadline,
@@ -1465,62 +1740,27 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 bash_tool_command=True,
                 index=index,
             )
-            if mention is None:
-                # review 6 minor-2: an interpreter one-liner's own
-                # shell-exec call can hide a protected mention the ordinary
-                # text scan above never sees (the AST-folded/adjacent-
-                # literal cases especially) -- checked only when the plain
-                # scan found nothing, since a match there already answers
-                # the question more cheaply.
-                one_liner_mention = _bash_interpreter_one_liner_mention(
-                    command, patterns, deadline=deadline, cwd=cwd, words=shared_words
-                )
-                if one_liner_mention is None:
-                    return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
-                return (*one_liner_mention, "bash")
-            # The EFFECTIVE patterns are passed through (review finding 1):
-            # the flag-position check re-tests bare consumer arguments, and
-            # testing the shipped defaults there would blind it to every
-            # project-configured pattern — all of them under mode: replace.
-            if sfm.is_exempt_invocation(command, self._consumers(), patterns, deadline=deadline):
-                return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
-            if sfm.is_encrypted_target_invocation(
-                command, patterns, cwd=cwd, is_encrypted=self._is_encrypted, deadline=deadline
-            ):
-                return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
-            # Plan 00466 niggle (gd5_fp): a grep-family search PATTERN that
-            # happens to spell a protected name is not a read of that file
-            # -- only a FILE-TARGET argument is (see the function's own
-            # docstring for the position-based distinction and every shape
-            # this must NOT unlock).
-            if sfm.is_grep_pattern_only_mention(command, patterns, deadline=deadline):
-                return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
-            return (mention[0], mention[1], "bash")
-
-        path_field = _PATH_FIELD_BY_TOOL.get(str(tool_name or ""))
-        if path_field is None:
-            return None
-        path = str(tool_input.get(path_field, ""))
-        protecting = sfm.protecting_pattern(path, patterns)
-        if protecting is not None:
-            # Ciphertext is not the secret (Plan 00459). Checked on EVERY
-            # call, so a file decrypted in place is denied at the next one.
-            absolute = sfm.resolve_against_cwd(path, cwd)
-            if absolute is None or not self._is_encrypted(absolute):
-                return (protecting, path, "read")
-
-        if tool_name == ToolName.GREP and path:
-            # A Grep rooted at an ancestor of a protected file reads its
-            # content without naming it. Every indexed file under the root
-            # counts (the Grep tool's own ignore handling is not relied on).
-            return self._directory_reach(path, patterns)
-
-        if tool_name in (ToolName.WRITE, ToolName.EDIT):
-            script_mention = self._script_content_mention(path, tool_input, patterns, cwd)
-            if script_mention is None:
-                return None
-            return (script_mention[0], script_mention[1], "script")
-        return None
+        )
+        # The EFFECTIVE patterns are passed through (review finding 1):
+        # the flag-position check re-tests bare consumer arguments, and
+        # testing the shipped defaults there would blind it to every
+        # project-configured pattern — all of them under mode: replace.
+        if not opens_a_view and sfm.is_exempt_invocation(
+            command, self._consumers(), patterns, deadline=deadline, cwd=cwd
+        ):
+            return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+        if not opens_a_view and sfm.is_encrypted_target_invocation(
+            command, patterns, cwd=cwd, is_encrypted=self._is_encrypted, deadline=deadline
+        ):
+            return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+        # Plan 00466 niggle (gd5_fp): a grep-family search PATTERN that
+        # happens to spell a protected name is not a read of that file
+        # -- only a FILE-TARGET argument is (see the function's own
+        # docstring for the position-based distinction and every shape
+        # this must NOT unlock).
+        if sfm.is_grep_pattern_only_mention(command, patterns, deadline=deadline, cwd=cwd):
+            return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
+        return (mention[0], mention[1], "bash")
 
     def _search_reach(
         self,
@@ -1699,7 +1939,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
 
         The deny is verbose-first/terse-after, decided per (transcript_path,
         rule_id) via the shared DisclosureTracker (Plan 00116, Decision G). The
-        matched glob is appended on every fire — it changes per invocation, so
+        matched class is appended on every fire — it changes per invocation, so
         it is not part of the static teaching content. A finding is never lost to
         a defect in building its message: that falls back to the short form.
         """
@@ -1720,7 +1960,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             rule = _rules_by_route()["read" if route == _SEARCH_ROUTE else route]
             return GatingResult(
                 decision=Decision.DENY,
-                reason=f"BLOCKED [{rule.rule_id}]: {rule.blocked}\n\nMatched protected glob: `{pattern}`",
+                reason=f"BLOCKED [{rule.rule_id}]: {rule.blocked}\n\n{_class_line(pattern, self._patterns())}",
                 rule=rule.rule_id,
             )
 
@@ -1732,8 +1972,20 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         rule_route = "read" if route == _SEARCH_ROUTE else route
         rule = _rules_by_route()[rule_route]
         message = self._disclosed(hook_input, rule)
-        message += f"\n\nMatched protected glob: `{pattern}`"
-        if route == _SEARCH_ROUTE:
+        if token in _CAUSE_BY_TOKEN:
+            return GatingResult(
+                decision=Decision.DENY,
+                reason=f"{message}\n\n{_CAUSE_BY_TOKEN[token]}",
+                rule=rule.rule_id,
+            )
+        cause = self._link_cause(hook_input, token)
+        if cause is not None:
+            # N759: a link or the directory cap denied it, not a protected name,
+            # so no class is claimed for the word.
+            message += f"\n\n{cause}"
+        else:
+            message += f"\n\n{_class_line(pattern, self._patterns())}"
+        if route == _SEARCH_ROUTE and cause is None:
             message += f"\n{_SEARCH_REMEDY}"
         # Naming the TOKEN turns a bisection hunt into a read (Plan 00356):
         # the glob alone does not say which of a command's -- or a whole
@@ -1745,9 +1997,59 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         # Grep case reaches that route having DISCOVERED a protected filename
         # in the index, which the caller never typed and must not learn.
         if route in _TOKEN_ECHO_ROUTES and token and token != pattern:
-            message += f"\nMatched on this token from your input: `{token}`"
+            tool_input = hook_input.get(HookInputField.TOOL_INPUT) or {}
+            haystack = str(
+                tool_input.get(_FIELD_COMMAND)
+                or tool_input.get(_FIELD_CONTENT)
+                or tool_input.get(_FIELD_NEW_STRING)
+                or ""
+            )
+            line = _TOKEN_LINE if cause is None else _CAUSED_TOKEN_LINE
+            message += "\n" + line.format(where=_token_position(haystack, token), token=token)
 
         return GatingResult(decision=Decision.DENY, reason=message, rule=rule.rule_id)
+
+    def _link_cause(self, hook_input: dict[str, Any], token: str) -> str | None:
+        """Why a deny that no protected NAME caused was given: a link out, or too many cds.
+
+        Review F4, message only: the decision was already taken. A token that
+        spells a protected path needs no other cause. The link is found by the
+        same index test the decision used (:meth:`ProtectedFileIndex.link_out_of`).
+        The way out offered is the checkout that holds the target, never the real
+        path: a path outside the project is judged by its name alone.
+        """
+        patterns = self._patterns()
+        if not token or sfm.protecting_pattern(token, patterns) is not None:
+            return None
+        index = self._index(patterns)
+        if index is None:
+            return None
+        cwd = hook_input.get(HookInputField.CWD)
+        cwd = cwd if isinstance(cwd, str) and Path(cwd).is_absolute() else None
+        tool_input = hook_input.get(HookInputField.TOOL_INPUT) or {}
+        raw_command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
+        # Review 2 F4 (c): the cause is computed from the text the decision judged.
+        command = _judged_bash_command(raw_command) if isinstance(raw_command, str) else None
+        bases = sfm.effective_cwds(command, cwd) if command is not None else (cwd or "",)
+        link = index.link_out_of(token, [base for base in bases if base])
+        if link is not None:
+            shown = link
+            if command is not None and cwd is not None and link.startswith(cwd.rstrip("/") + "/"):
+                shown = os.path.relpath(link, cwd)
+            return (
+                f"Denied because `{shown}` is a link to a directory outside the project. "
+                "The protected-file index lists only this "
+                "project, so a glob or search through that link cannot be checked, and it is "
+                "denied whether or not the target holds a protected file. To read it, run the "
+                "command from the checkout that holds the target."
+            )
+        if isinstance(bases, sfm.CwdSet) and bases.overflowed and not token.startswith("/"):
+            return (
+                f"Denied because the command moves into more than {sfm.LINK_DIRECTORY_CAP} "
+                "existing directories, so a relative word that could pass through a link is "
+                "denied rather than resolved from each. Split the command into smaller ones."
+            )
+        return None
 
     @staticmethod
     def _disclosed(hook_input: dict[str, Any], rule: Rule) -> str:
@@ -1836,7 +2138,13 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "against an INDEX of the protected files that exist, built at "
             "session start and refreshed in the background, so a protected "
             "file created since the last build is not seen until the next "
-            "one. A glob of only wildcards (`ls */*/*`) names no place and is "
+            "one. A recursive read that FOLLOWS links below its root "
+            "(`grep -R`, `rg -L`, `find -L`, `find -exec`, `zip`, `tar`, `cp`) "
+            "is also judged on what lies behind each link, so a seeded "
+            "worktree link to a protected file or directory denies it; use "
+            "`grep -r` or `rg` on a named directory (not a glob, whose "
+            "expansion they follow), which follow no link below their root. "
+            "A glob of only wildcards (`ls */*/*`) names no place and is "
             "not judged. NOT covered: "
             "string-assembled paths, shell state carried across invocations, "
             "pre-existing hard links or copies made before the guard was "
@@ -1863,6 +2171,17 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "is allowed. To work around a false positive: ask the "
             "user, scope the search to exclude the protected file, or have a "
             "human narrow the config (`mode: replace` with a tighter list).\n\n"
+            "**A quoted message is not a mention, narrowly (Bash commands "
+            "only; authored script content never).** When the WHOLE Bash "
+            "command is ONE statement, a GLOB inside its literal-quoted text is "
+            "not judged (a literal protected name still is): `echo` with no "
+            "option, `git commit` with one `-m` message (beside `-a`/`-s`/`-q`/"
+            "`-n`/`--allow-empty` only), or `gh issue|pr create` with one `--body` "
+            "and/or `--title`. A pipe, chain, redirect, substitution, backslash, "
+            "any other word or option, or a non-ASCII character outside the "
+            "quotes voids it. `printf` and `teamchat` are not covered (teamchat "
+            "reads its message from stdin). A deny names the CLASS of path matched and the token's line and "
+            "column, never the glob.\n\n"
             "**Authoring a script that references a protected path is also "
             "denied** (the write-then-execute route). Markdown/prose naming a "
             "protected file stays writable.\n\n"

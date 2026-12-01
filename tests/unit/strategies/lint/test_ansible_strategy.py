@@ -198,12 +198,37 @@ class TestRegistryIntegration:
 
     def test_registry_declines_a_workflow_rather_than_claiming_it(self, tmp_path: Path) -> None:
         """Without the registry honouring the narrowing, an extension match
-        would hand this to ansible-playbook."""
+        would hand this to ansible-playbook. (Plan 00621: a workflow now has
+        its own strategy, so the registry answers -- just never with Ansible.)"""
         from claude_code_hooks_daemon.strategies.lint.registry import LintStrategyRegistry
 
         path = _write(tmp_path, ".github/workflows/ci.yml", _WORKFLOW)
+        strategy = LintStrategyRegistry.create_default().get_strategy(path)
 
-        assert LintStrategyRegistry.create_default().get_strategy(path) is None
+        assert strategy is None or strategy.language_name != "Ansible"
+
+    def test_workflow_probe_content_is_the_clean_workflow_sample(self) -> None:
+        """Plan 00621 Task 1.1: the "not claimed" probe also reaches the workflow
+        strategy, and actions-qa v0.2.0 found three findings in its old content
+        (`on: push` with `jobs: {}`), so on a host with the linter it would have
+        DENIED for a reason unrelated to Ansible. It now carries the one sample
+        measured clean, so its ALLOW holds whether or not the linter is installed.
+        """
+        from claude_code_hooks_daemon.strategies.lint.github_workflow_strategy import (
+            CLEAN_WORKFLOW_SAMPLE,
+        )
+
+        workflow_probes = [
+            test
+            for test in AnsibleLintStrategy().get_acceptance_tests()
+            if test.tool_payload is not None
+            and "/.github/workflows/" in test.tool_payload.tool_input["file_path"]
+        ]
+
+        assert workflow_probes
+        for test in workflow_probes:
+            assert test.tool_payload is not None
+            assert test.tool_payload.tool_input["content"] == CLEAN_WORKFLOW_SAMPLE
 
     def test_a_non_narrowing_strategy_is_unaffected(self) -> None:
         """Eight strategies do not implement the capability and must keep
@@ -397,3 +422,54 @@ class TestSyntaxCheckAgainstRealAnsible:
         path = _write(tmp_path, "playbooks/broken.yml", _BROKEN_PLAYBOOK)
         result = self._check(path, tmp_path)
         assert result.returncode != 0
+
+
+class TestMissingVaultKeyFileIsAnEnvironmentGap:
+    """N748: Ansible stops on a missing vault key file BEFORE it parses the play.
+
+    The whole output is that one line, so it says nothing about the edited
+    file. It must degrade to an advisory allow (as `go vet` outside a module
+    does), while a real syntax error still denies.
+    """
+
+    @pytest.fixture()
+    def strategy(self) -> AnsibleLintStrategy:
+        return AnsibleLintStrategy()
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "ERROR! The vault password file /etc/ansible/pw.txt was not found\n",
+            "[WARNING]: x\nERROR! The vault password file ./pw.txt was not found\n",
+            "[ERROR]: The vault password file /etc/ansible/pw.txt was not found\n",
+            "\x1b[0;31mERROR! The vault password file ./pw.txt was not found\x1b[0m\n",
+        ],
+    )
+    def test_a_missing_key_file_is_tool_unavailable(
+        self, strategy: AnsibleLintStrategy, output: str
+    ) -> None:
+        assert strategy.is_tool_unavailable_output(output) is True
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "ERROR! We were unable to read either as JSON nor YAML, these are the errors:\n",
+            "ERROR! 'foo' is not a valid attribute for a Play\n",
+            "ERROR! Syntax Error while loading YAML.\n  found unexpected end of stream\n",
+            "",
+        ],
+    )
+    def test_a_real_syntax_error_is_not_tool_unavailable(
+        self, strategy: AnsibleLintStrategy, output: str
+    ) -> None:
+        assert strategy.is_tool_unavailable_output(output) is False
+
+    def test_a_syntax_error_alongside_the_key_line_still_denies(
+        self, strategy: AnsibleLintStrategy
+    ) -> None:
+        """Both in one output: the play DID get parsed, so the finding is real."""
+        output = (
+            "ERROR! The vault password file /etc/ansible/pw.txt was not found\n"
+            "ERROR! Syntax Error while loading YAML.\n"
+        )
+        assert strategy.is_tool_unavailable_output(output) is False

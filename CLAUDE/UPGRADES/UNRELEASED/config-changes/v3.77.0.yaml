@@ -1,0 +1,534 @@
+# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard) and Plan 00625 (daemon-auto-upgrade).
+version: "3.77.0"
+date: "UNRELEASED"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: branches.reject
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00620). The no-value removal route of delete-branch: how long
+        a reviewer verdict stays valid, the rolling window removals are counted
+        over, the counts after which two reviewers are required and after which
+        the route refuses, and where the removal ledger, recovery bundles and
+        review state live. The defaults need no change.
+      example_yaml: |
+        branches:
+          reject:
+            verdict_lifetime_hours: 24
+            window_days: 7
+            two_reviewer_after: 3
+            refuse_after: 10
+            ledger_path: .claude/branch-removals.jsonl
+            bundle_dir: untracked/branch-rejects
+            state_dir: untracked/branch-reject-state
+    - key: handlers.user_prompt_submit.standing_authorisations.options.authorisations.scratch-expired-cleanup
+      recommended: false
+      dormant: true
+      description: >-
+        NEW built-in standing-authorisation id `scratch-expired-cleanup` (Plan
+        00627 R13, Plan 00474). When a project enables it, the agent is told it
+        may run `hooks-daemon housekeeping --run scratch-sweep-apply` to remove
+        expired scratch without asking each time, by that step only (never
+        `rm`), never touching a `.scratch-keep`, in-TTL or in-use entry, and
+        reporting what it removed. In use means a process's working directory
+        or a recorded background command, so an old, quiet session directory
+        can be archived while its owner still runs elsewhere. The step also
+        permanently deletes archives past retention, as `scratch-sweep --apply`
+        does. Ships disabled like every standing authorisation: the daemon must
+        never assert consent nobody gave.
+      migration_note: >-
+        Opt in by adding `{id: scratch-expired-cleanup, enabled: true}` to the
+        authorisations list, and only where the owner has asked for unconfirmed
+        scratch cleanup. Every removal is archived and restorable with
+        `scratch-sweep restore` until its retention ends; the
+        `scratch-sweep --apply` verb keeps its terminal confirmation either way.
+    - key: handlers.user_prompt_submit.standing_authorisations.options.authorisations.daemon-auto-upgrade
+      recommended: false
+      dormant: true
+      description: >-
+        NEW built-in standing-authorisation id `daemon-auto-upgrade` (Plan
+        00625). When a project enables it, the session-start version check
+        tells the agent to upgrade the hooks daemon to the latest published
+        release without asking, by running the hooks-daemon skill's upgrade
+        with --unattended. Unattended mode only adds refusals: never across a
+        MAJOR version, past READ THIS FIRST, while untracked/release-state.json
+        exists, with uncommitted changes to the paths the upgrade rewrites, or
+        to a version whose unattended attempt failed; it rolls back when the
+        new daemon does not start or fails validation. Tag signatures are not
+        verified. Ships disabled like every standing authorisation; only an
+        exact `enabled: true` turns it on.
+      migration_note: >-
+        Nothing changes unless you opt in by adding `{id: daemon-auto-upgrade,
+        enabled: true}` to the authorisations list. It is being rolled out one
+        project at a time. Every upgrade and provision sync now takes an
+        upgrade lock at <git common dir>/hooks-daemon-upgrade.lock whether or
+        not you opt in; nothing to configure.
+      example_yaml: |
+        handlers:
+          user_prompt_submit:
+            standing_authorisations:
+              options:
+                authorisations:
+                  - id: daemon-auto-upgrade
+                    enabled: true
+    - key: handlers.pre_tool_use.branch_reject_dispatch_gate
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00620). Admits a dispatch of the branch-reject reviewer agent
+        only with the exact prompt `hooks-daemon branch-reject request` printed,
+        once per nonce, on Opus or above, as a fresh agent of the shipped
+        definition, and records the dispatch. Denies the reviewer type with any
+        other prompt and a review prompt under any other type. Enabled by
+        default; disabling it fails closed (no reviewer verdict can then unlock
+        a removal).
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            branch_reject_dispatch_gate:
+              enabled: true
+              priority: 59
+      migration_note: >-
+        Keep it at priority 59, after every handler that can deny an Agent call:
+        its allow records the dispatch, so a later deny would burn the nonce.
+    - key: handlers.post_tool_use.branch_reject_agent_binder
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00620). Silent PostToolUse sensor: fills the agent id of a
+        branch-reject reviewer dispatch record from the Agent call's agentId,
+        only when the record is unbound and the session and tool_use_id match.
+        Never blocks. Disabling it fails closed (an unbound dispatch chains no
+        verdict, so no removal can be unlocked).
+      example_yaml: |
+        handlers:
+          post_tool_use:
+            branch_reject_agent_binder:
+              enabled: true
+              priority: 33
+    - key: handlers.subagent_stop.branch_reject_verdict_recorder
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00620). Silent SubagentStop sensor: turns the branch-reject
+        reviewer's final, clean stop into a verdict (and a keep record on keep).
+        A second stop of the same review, or a stop-hook re-entry, withdraws the
+        verdict. Never blocks. Disabling it fails closed (no verdict is recorded,
+        so no removal can be unlocked).
+      example_yaml: |
+        handlers:
+          subagent_stop:
+            branch_reject_verdict_recorder:
+              enabled: true
+              priority: 13
+      migration_note: >-
+        Keep it below the terminal subagent_report_size_blocker (15); a handler
+        after a terminal one never runs.
+    - key: branches.wip.stack_max_depth
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00594 Task 4.6). A stack of dependent branches (each tip a
+        strict ancestor of the next, local or remote-tracking) counts 1 against
+        branches.wip.cap up to this many links; each link past it counts 1
+        more. Default 5, minimum 1. A fork ends the chain; parked, merged,
+        park-carried and foreign branches never join a stack.
+      example_yaml: |
+        branches:
+          wip:
+            stack_max_depth: 5
+    - key: scratch
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00627). The scratch management block: TTLs, the sweep's
+        listing bound, archive retention, the keep bound, the filing size
+        limit and the caps. `hooks-daemon scratch-sweep` reports by default
+        and, with --apply behind a human's typed confirmation at a terminal,
+        archives then removes due entries; the caps guard writes into
+        scratch. Each sub-key has its own entry below.
+      example_yaml: |
+        scratch:
+          untracked_ttl:
+            repos: "*"
+            scratch: 24h
+          untracked_default_ttl: "*"
+          max_ttl_hours: 72
+          max_lifetime_hours: 168
+          min_age_minutes: 30
+          sweep: {max_listed: 50, unowned_entry: advise}
+    - key: scratch.untracked_ttl
+      recommended: false
+      dormant: false
+      description: >-
+        TTL per directory directly under untracked/: "<N>h", "<N>d" or "*"
+        (never cleared; quote it, unquoted * is YAML alias syntax). Merged over
+        the built-ins repos: "*" and scratch: 24h. A malformed value never
+        stops the config loading and is never read as "*": it falls back to
+        that key's built-in default with a logged warning. untracked/repos,
+        every reference_repos root and the archive store are never swept,
+        whatever this map says.
+      example_yaml: |
+        scratch:
+          untracked_ttl:
+            scratch: 7d
+            briefs: 36h
+    - key: scratch.untracked_default_ttl
+      recommended: false
+      dormant: false
+      description: >-
+        TTL of an untracked/ directory the map does not name. Default "*"
+        (never swept): in self-install mode the daemon's own runtime stores
+        (venvs, logs, worktrees) live directly under untracked/, so a finite
+        default would make each of them a sweep root. Set it only when every
+        unnamed untracked/ directory is agent-written and disposable.
+      example_yaml: |
+        scratch:
+          untracked_default_ttl: 36h
+    - key: scratch.caps
+      recommended: false
+      dormant: false
+      description: >-
+        Size limits on untracked/scratch/ that warn, then block, before the
+        link index overflows: directories (10000/25000), bytes (1 GiB/4 GiB),
+        entries (500/2000), project_directories as a percentage of the link
+        index's directory cap (50/75), pressure_idle_minutes (30) and mode
+        (block, advise or off; default block). warn must be below block.
+        Past a block figure, a command creating a directory tree under
+        scratch is denied as R-SCRATCH-CAP; a file write never is.
+      example_yaml: |
+        scratch:
+          caps:
+            entries:
+              warn: 300
+              block: 1000
+            mode: advise
+    - key: scratch.sweep.unowned_entry
+      recommended: false
+      dormant: false
+      description: >-
+        What happens when a new file or directory is made directly in a
+        scratch root rather than inside a session directory: advise
+        (default), block or off.
+      example_yaml: |
+        scratch:
+          sweep:
+            unowned_entry: block
+    - key: scratch.archive
+      recommended: false
+      dormant: false
+      description: >-
+        How long `scratch-sweep --apply` holds a packed entry in the archive
+        store before it expires, by verdict: disposable_hours (12) and
+        uncertain_hours (168). `scratch-sweep restore ID` brings one back
+        while it is held.
+      example_yaml: |
+        scratch:
+          archive:
+            uncertain_hours: 336
+    - key: scratch.keep
+      recommended: false
+      dormant: false
+      description: >-
+        Bounds on `scratch-sweep keep ID --reason R`: max_hours (168), the
+        longest one keep may last, and max_keeps (4), how many keeps one
+        archive may carry.
+      example_yaml: |
+        scratch:
+          keep:
+            max_hours: 72
+    - key: scratch.filing
+      recommended: false
+      dormant: false
+      description: >-
+        max_bytes (262144): the largest file the sweep proposes filing into
+        tracked history; a larger one is never proposed.
+      example_yaml: |
+        scratch:
+          filing:
+            max_bytes: 65536
+    - key: team_seat
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00631). The teamchat role probe: detection (auto runs the
+        kit's whoami when the session carries TEAMCHAT_RUNTIME; off never runs
+        it and reads every session as in no team) and resolve_ttl_seconds
+        (60, 1 to 3600; a role change takes effect within one TTL). A session
+        outside a teamchat team is unaffected either way; the defaults need no
+        change.
+      example_yaml: |
+        team_seat:
+          detection: auto
+          resolve_ttl_seconds: 60
+          teams_in_use: false
+    - key: team_seat.teams_in_use
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00474). Whether this project holds teamchat seats. Read only
+        by the generated CLAUDE.md guidance and the optimise review: with the
+        default false the team-only handlers' rules (host seat lane, human
+        approval, owner wait, CI state reading) are left out of the block and
+        the review calls those handlers not applicable. The handlers stay
+        enabled either way and are silent in any session that resolves no team
+        seat. Set it true in a project that runs teamchat teams.
+      example_yaml: |
+        team_seat:
+          teams_in_use: true
+    - key: handlers.stop.owner_wait_stop_guard
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00636). Refuses a coordinator seat's stop that waits on a
+        human until every open owner-facing thread the seat asked or owns got
+        a notifying bus post from it, with a real body, within window_minutes.
+        Applies only per team where the role probe says this seat is
+        coordinator; a worker, an unknown role or no team is untouched. A
+        re-entered stop is always allowed. Never terminal.
+      example_yaml: |
+        handlers:
+          stop:
+            owner_wait_stop_guard:
+              enabled: true
+              priority: 3
+      migration_note: >-
+        Keep it at priority 3, before auto_continue_stop (the terminal Stop
+        handler) so it is not shadowed.
+    - key: handlers.stop.owner_wait_stop_guard.options.window_minutes
+      recommended: false
+      dormant: false
+      description: >-
+        window_minutes (30, integer 1 to 1440): a notifying post older than
+        this does not count. An invalid value falls back to 30 with a WARNING.
+      example_yaml: |
+        handlers:
+          stop:
+            owner_wait_stop_guard:
+              options:
+                window_minutes: 30
+    - key: handlers.stop.owner_wait_stop_guard.options.on_unreadable_bus
+      recommended: false
+      dormant: false
+      description: >-
+        on_unreadable_bus (auto | refuse | allow, default auto): what a
+        waiting coordinator stop gets when the bus cannot confirm the
+        notifying posts. auto refuses once (saying why) where the adapter
+        reports the notify flag and thread relation readable, and otherwise
+        allows with an advisory naming the team and the unchecked thread
+        classes. On pingbus v1 the adapter cannot read the notify flag, so
+        auto allows with the advisory, which costs one extra continue turn
+        per waiting coordinator stop. refuse always refuses an unconfirmed
+        wait once (on v1, every waiting coordinator stop); allow fails open
+        with a WARNING. An invalid value fails closed to refuse (not to the
+        default auto), with a WARNING.
+      example_yaml: |
+        handlers:
+          stop:
+            owner_wait_stop_guard:
+              options:
+                on_unreadable_bus: auto
+    - key: handlers.stop.owner_wait_stop_guard.options.owner_names
+      recommended: false
+      dormant: false
+      description: >-
+        owner_names (list of names, default empty): the team humans a stop
+        may name as what it waits on ("waiting on Joseph", "need Joseph to
+        pick"). Without it only an owner, human, user or operator noun, or an
+        @handle, is a waiting target; a bare capitalised word is never one.
+        An invalid value names nobody, with a WARNING.
+      example_yaml: |
+        handlers:
+          stop:
+            owner_wait_stop_guard:
+              options:
+                owner_names: [Joseph]
+    - key: handlers.pre_tool_use.human_approval_check
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00634). A coordinator teamchat seat's git push, branch, ref or
+        worktree delete, world-writable chmod or merge into main needs a cited
+        questions-room line a declared human of the team sent, as a trailing
+        `# human-approval team=<team> id=<$event-id>` comment on the command's
+        last line. mode: off | advise (default, allow with the refusal as
+        context) | block (deny). coordinator_seats_only (default true) arms only
+        coordinator seats and unreadable roles. A session with no team seat is
+        never affected.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            human_approval_check:
+              enabled: true
+              priority: 21
+              options:
+                mode: advise
+                coordinator_seats_only: true
+                require_question: false
+                max_line_age_seconds: null
+                single_use_cites: false
+      migration_note: >-
+        Keep mode: advise. advise is annotation only (it allows every
+        refusal). Cites are checked with `teamchat verify <id> --room
+        questions`, coded against the fedora-desktop issue 369 contract as its
+        peer relayed it and not yet checked against a live teamchat; a
+        declared coordinator seat's sub-agents are judged as the seat.
+    - key: handlers.pre_tool_use.human_approval_check.options.require_question
+      recommended: false
+      dormant: false
+      description: >-
+        require_question (default false, owner question O4): a cited line must
+        answer a Q<n> question (teamchat verify's `question`); `none` or null
+        refuses. An invalid value is refused by validation and stays off.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            human_approval_check:
+              options:
+                require_question: false
+    - key: handlers.pre_tool_use.human_approval_check.options.max_line_age_seconds
+      recommended: false
+      dormant: false
+      description: >-
+        max_line_age_seconds (default null = off, integer 1 to 2592000, owner
+        question O4): a cited line older than this, by verify's `sent_ms`, or
+        dated more than a minute in the future, refuses.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            human_approval_check:
+              options:
+                max_line_age_seconds: null
+    - key: handlers.pre_tool_use.human_approval_check.options.single_use_cites
+      recommended: false
+      dormant: false
+      description: >-
+        single_use_cites (default false, owner question O4): each cite passes
+        once per act class, recorded (ids and act classes only, never text) in
+        human-approval-used-cites.json under the daemon's untracked directory.
+        An unreadable or unwritable ledger refuses; deleting it re-allows
+        every recorded cite. The file is bounded at 256 KiB: past that the
+        oldest entries are evicted and those cites become usable again, so
+        pair it with max_line_age_seconds for a hard bound.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            human_approval_check:
+              options:
+                single_use_cites: false
+    - key: handlers.pre_tool_use.host_seat_lane_guard
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00635). A session holding a teamchat seat whose duty is host
+        in any team (or whose teamchat probe gives no answer) has its test, build, lint and
+        QA commands refused with a message naming the lane: run it in a worker
+        seat. Deployment and triage commands are untouched. mode: off | advise
+        (default, allow with the refusal as context) | block (deny).
+        extra_lane_patterns adds regexes for project-specific lane commands. A
+        session with no team seat is never affected.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            host_seat_lane_guard:
+              enabled: true
+              priority: 21
+              options:
+                mode: advise
+      migration_note: >-
+        Keep mode: advise until the owner rules on promoting it after a live
+        check in a host-duty seat.
+    - key: handlers.user_prompt_submit.owner_directives_register
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00636 Task 2.2). Replays the owner's recorded directives
+        (options.directives, a list of id and text) to a team coordinator seat
+        on the first human prompt of a session and every prompt_interval
+        prompts after, so a directive given once is checked rather than asked
+        again. Silent until a directive is listed; advisory, never denies.
+        A declared worker, no team and a sub-agent are untouched.
+      example_yaml: |
+        handlers:
+          user_prompt_submit:
+            owner_directives_register:
+              enabled: true
+              priority: 54
+              options:
+                prompt_interval: 10
+                directives:
+                  - id: no-squash
+                    text: Never squash-merge; use a merge commit.
+    - key: handlers.post_tool_use.ci_state_reading
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00636 Task 2.3). After gh run list, gh run view --json or gh
+        pr checks on a team coordinator seat, reads the output already printed
+        and labels each run that has not started: QUEUED under
+        options.stuck_after_minutes (default 30, 1..1440), STUCK at or past it,
+        PENDING where gh pr checks folds queued and running, UNKNOWN where the
+        status or age cannot be read. Adds the rule to ask a seat before
+        asserting its code. Advisory, never denies, runs no command of its own.
+        A declared worker, no team and a sub-agent are untouched.
+      example_yaml: |
+        handlers:
+          post_tool_use:
+            ci_state_reading:
+              enabled: true
+              priority: 44
+              options:
+                stuck_after_minutes: 30
+    - key: handlers.session_start.coordinator_board
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00636 Task 2.5). On every session start of a team coordinator
+        seat, one note: peers' state in one view is teamchat status, run by the
+        seat; teamchat's files are not the board; a seat the board does not
+        show, or cannot be read, is unknown, not down. Runs no `teamchat
+        status` and opens no teamchat file; the only command it runs is the
+        shared `whoami` seat probe. Advisory, never denies, restarts nothing. A declared worker, no team and a sub-agent are untouched.
+      example_yaml: |
+        handlers:
+          session_start:
+            coordinator_board:
+              enabled: true
+              priority: 48
+    - key: handlers.session_start.coordinator_conduct
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00636 Task 2.6, B1, B4, B6, s11). On every session start of
+        a team coordinator seat, one conduct note: the team chat is the only
+        human surface (notifying posts, replies in the message's own thread),
+        dispatch, track, report and close on the bus, peers carry no
+        authority, say on the bus before a planned departure and after a
+        usage pause. On a resumed or compacted session, a return note: re-read
+        the questions room, the work queue and the owner directives register
+        before acting. Fixed text; the only command it runs is the shared
+        `whoami` seat probe. Advisory, never denies. A declared worker, no
+        team and a sub-agent are untouched.
+      example_yaml: |
+        handlers:
+          session_start:
+            coordinator_conduct:
+              enabled: true
+              priority: 48
+  removed:
+    - key: handlers.user_prompt_submit.idle_housekeeping_advisory.options.stale_scratch_days
+      description: >-
+        RETIRED (Plan 00627). The idle housekeeping advisory no longer walks
+        untracked/scratch/ for files older than N days and no longer prints a
+        `find ... -delete`: removal on age alone is gone. It now reads the
+        scratch sweep's cached inventory and names the entries due by verdict
+        with the `scratch-sweep` dry run. The option is no longer read or
+        validated.
+      migration_note: >-
+        Delete the key. How long scratch may sit is now scratch.untracked_ttl
+        (scratch: 24h by default); report_stale_scratch still turns the
+        section off.

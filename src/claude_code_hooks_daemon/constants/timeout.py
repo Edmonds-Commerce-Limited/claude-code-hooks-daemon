@@ -169,6 +169,13 @@ class Timeout:
     # Short on purpose: a lookup that cannot answer in this time degrades to an
     # advisory, never a denial, so waiting longer buys nothing.
     GH_LOOKUP = 8
+    # Plan 00631: one `teamchat whoami --json` call. It can sit on a hook's hot
+    # path, and a probe that cannot answer in time degrades to "role unknown"
+    # (guards stay armed), so a longer wait buys nothing.
+    TEAMCHAT_WHOAMI = 2
+    # Plan 00634: one `teamchat verify` call before a destructive act. A verify
+    # that cannot answer in time is a deny, so a longer wait buys nothing.
+    TEAMCHAT_VERIFY = 3
     GIT_STATUS_SHORT = 0.5  # 0.5 seconds (quick git status check)
     GIT_CONTEXT = 5  # 5 seconds (git context gathering)
     GIT_FETCH_BACKGROUND = 30  # 30 seconds (background git fetch in status line)
@@ -246,6 +253,23 @@ class Timeout:
     # the stop is allowed. Held under CHAIN_DEADLINE_DEFAULT, which also has to
     # cover the inventory pass and every other Stop handler.
     GIT_STOP_GUARD_BUDGET = 8.0
+    # Plan 00474 N758: the stop guard keeps a branch "in flight" for a live
+    # sub-agent only while that agent's transcript moved within this many
+    # seconds. A tool call writes nothing to the transcript until it returns, so
+    # the bound is the longest foreground Bash call plus a turn around it; an
+    # agent silent for longer has died or been killed, and its branch is judged.
+    STOP_GUARD_AGENT_SILENCE = BASH_MAX // MILLISECONDS_PER_SECOND + REQUEST_LONG
+    # N758: the wall-clock seconds the stop guard spends reading sub-agent
+    # transcripts; an agent left unread is not live, so the stop is judged.
+    STOP_GUARD_LIVE_AGENT_READ_BUDGET = 2.0
+    # N758: a transcript written up to this many seconds "in the future" is
+    # clock skew; further ahead, a strict liveness reading does not trust it.
+    TRANSCRIPT_CLOCK_SKEW = 5
+
+    # Plan 00474 N753: one wall-clock bound on every git call of the proof that a
+    # `git checkout <commit> -- <paths>` has nothing local to lose. Past it the
+    # checkout is denied (fails closed), so a wedged git cannot stall the guard.
+    GIT_CHECKOUT_RESTORE_PROOF = GIT_CONTEXT
 
     # Plan 00512 (issue #82): WorktreeCreate and WorktreeRemove are not guards.
     # They run git and report a path, and their git call (GIT_WORKTREE) is longer
@@ -311,6 +335,13 @@ class Timeout:
     # tree. Killed at GIT_CONTEXT's five seconds it leaves a half-deleted,
     # `prunable` worktree that git then refuses to remove (Plan 00474 N464).
     GIT_WORKTREE_REMOVE = 300
+    # 30 seconds (`tar --version` probe before a scratch-archive pack). A local
+    # exec that answers in milliseconds; the ceiling only stops a wedged binary.
+    TAR_VERSION_PROBE = 30
+    # 10 seconds (privileged setup/teardown subprocesses in tests: `mount`,
+    # `umount`, `chattr`). Local kernel calls; bounded so a wedged mount cannot
+    # hang the suite.
+    TEST_PRIVILEGED_SETUP = 10
     VALIDATION_CHECK = 5  # 5 seconds (installation validation subprocess)
     VERSION_CHECK = 5  # 5 seconds (git ls-remote for version check)
     # 10 seconds (`ps -eo ...` for the background harvester). A local process

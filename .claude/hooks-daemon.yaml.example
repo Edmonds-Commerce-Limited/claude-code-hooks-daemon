@@ -204,9 +204,34 @@ handlers:
       enabled: false         # worktree.merge_to_main_requires_human_approval is true (Plan 00367)
       priority: 20            # Enable for worktree-based projects; inert until the key is true
 
+    human_approval_check:   # A coordinator team seat's push, delete, world-writable chmod or
+      enabled: true          # merge into main needs a cited questions-room line a human sent.
+      priority: 21            # Silent with no team seat (a never-answering probe is none). block denies EVERY coordinator
+      options:                # push until fedora-desktop issue 369 lands: the default verifier refuses every cite.
+        mode: advise           # off | advise | block
+        coordinator_seats_only: true   # arm only coordinator seats (and unreadable roles)
+
+    host_seat_lane_guard:   # A teamchat seat with duty host runs no test, build, lint or QA
+      enabled: true          # command: host seats are for deployment and triage.
+      priority: 21            # Silent with no team seat, a never-answering probe or a null duty; only duty host arms it.
+      options:
+        mode: advise           # off | advise | block
+
     lock_file_edit_blocker: # Prevents editing package lock files
       enabled: true
       priority: 19
+
+    scratch_keep_marker_guard: # `.scratch-keep` pins a scratch entry for ever: only a human writes it
+      enabled: true
+      priority: 18
+
+    scratch_cap_guard:         # Deny new directory trees in scratch at the block cap (scratch.caps)
+      enabled: true
+      priority: 19
+
+    scratch_unowned_entry:     # A new entry directly in a scratch root: advise|block|off via scratch.sweep.unowned_entry
+      enabled: true
+      priority: 46
 
     pip_break_system:      # Blocks pip commands that break system packages
       enabled: true
@@ -425,6 +450,10 @@ handlers:
       enabled: true
       priority: 42
 
+    branch_reject_dispatch_gate:  # Admits a branch-reject reviewer only on the daemon's exact prompt
+      enabled: true          # Off fails closed: no reviewer verdict can unlock a removal
+      priority: 59           # After every handler that can deny an Agent call
+
     dispatch_declaration:  # Advises/enforces a file-handoff declaration on Task dispatch
       enabled: true          # On by default (Plan 00307 Task 4.3); set false to opt out
       priority: 48
@@ -570,6 +599,10 @@ handlers:
 
   # PostToolUse handlers (run after tool execution)
   post_tool_use:
+    scratch_inventory_refresher:  # Plan 00627 Task 5.1: background scratch inventory refresh after a directory-creating command into scratch
+      enabled: true
+      priority: 42
+
     branch_touch_recorder:  # Plan 00558: creator and touch records in git config, read by WorktreeRemove and the stop guard
       enabled: true
       priority: 40
@@ -581,6 +614,12 @@ handlers:
     cleanup_after_merge:  # Delete a branch once merged into main (Plan 00558); mode is branches.cleanup_after_merge.mode
       enabled: true
       priority: 39
+
+    ci_state_reading:  # Read a coordinator seat's gh CI output as queued, stuck, pending or unknown (Plan 00636 Task 2.3)
+      enabled: true
+      priority: 44
+      # options:
+      #   stuck_after_minutes: 30  # a run queued this long (1..1440) reads as STUCK
 
     lint_on_edit:            # Language-aware lint validation after Write/Edit
       enabled: false           # Enable for automatic lint validation (Shell, Python, Go, Rust, etc.)
@@ -649,6 +688,10 @@ handlers:
       enabled: true
       priority: 33
 
+    branch_reject_agent_binder:  # Binds a branch-reject reviewer dispatch to the agent it started; silent, never blocks
+      enabled: true
+      priority: 33
+
     merge_qa_report:  # Post-hoc plan/docs QA report on what a git merge/pull/rebase introduced (Plan 00373)
       enabled: true   # On by default; silent unless plan/docs QA sweeps are active AND the operation introduced attributable drift.
       priority: 34
@@ -697,6 +740,14 @@ handlers:
       enabled: true   # Advisory only; silent wherever the top-level `autonomy:` block allows autonomy
       priority: 47
 
+    coordinator_board:  # Tell a coordinator seat that peers' state is `teamchat status`, never teamchat's files (Plan 00636 Task 2.5)
+      enabled: true   # Advisory only; silent off a team coordinator seat
+      priority: 48
+
+    coordinator_conduct:  # A coordinator seat's bus conduct each session; on resume/compact, what to re-read (Plan 00636 Task 2.6)
+      enabled: true   # Advisory only; silent off a team coordinator seat
+      priority: 48
+
     work_queue_rebrief:  # On resume/compact, list the agents the durable work queue records as running (Plan 00470 Task 3.3)
       enabled: true      # Advisory only; silent unless a queue exists and something is running
       priority: 48
@@ -740,6 +791,10 @@ handlers:
 
     branch_sweep:          # Branch inventory summary: contained nowhere, merged, dormant, count vs branches.wip.cap (Plan 00558)
       enabled: true        # Contained-nowhere on every source, the rest on new sessions; silent when clean
+      priority: 56
+
+    scratch_sweep:         # Creates and announces this session's scratch directory (Plan 00627)
+      enabled: true        # Every source; idempotent per session id
       priority: 56
 
     reference_repo_sweep:  # Freshness of reference clones under untracked/repos (Plan 00401)
@@ -835,6 +890,10 @@ handlers:
       enabled: true  # Advisory only, never removes; silent when there are none
       priority: 72
 
+    workflow_linter_advisor:  # Suggest the actions-qa-ci workflow linter when workflows exist and none uses it (Plan 00621)
+      enabled: true  # Advisory only, new sessions only; links the release page, prints no install command
+      priority: 72
+
     relay_binary_checker:  # Warn when the relay is enabled but its binary is missing or not executable (Plan 00474 N523)
       enabled: true  # Advisory only, never builds; silent when the relay is off or the binary is usable
       priority: 72
@@ -918,22 +977,27 @@ handlers:
         stale_worktree_days: 7        # a worktree whose branch has no commit for this many days is stale
         # Plan 00470 Task 4.1 follow-ups: report-only, nothing is ever deleted. Each
         # finding prints the command a human may choose to run.
-        report_stale_scratch: true    # false drops the old untracked/scratch/ files section
-        stale_scratch_days: 14        # a scratch file not modified for this many days is old (integer >= 1)
+        report_stale_scratch: true    # false drops the scratch-sweep due-entries section (read from its inventory)
         report_gone_branch_refs: true # false drops the refs/integration/changed-green/* of deleted branches
 
     focus_mode_trigger:  # `hooks-daemon focus <task>` / `focus off` at the start of a prompt turns the session's focus mode on or off (Plan 00501)
       enabled: true  # Never denies; never terminal
       priority: 41
 
+    owner_directives_register:  # Replay the owner's recorded directives to a coordinator seat (Plan 00636 Task 2.2)
+      enabled: true  # Silent until options.directives lists one; advisory, never denies, never terminal
+      priority: 54
+      # options:
+      #   prompt_interval: 10  # replay on the first human prompt, then every N human prompts (1..1000)
+      #   directives:          # each directive once; a repeated id or wording is recorded once
+      #     - id: no-squash
+      #       text: Never squash-merge; use a merge commit.
+
     standing_authorisations:  # Replay a standing request THIS project recorded (Plan 00223)
       # The HANDLER ships on so the options are discoverable; every
-      # AUTHORISATION below ships off EXCEPT daemon-auto-upgrade, which ships
-      # ON at the owner's request (Plan 00625): the agent may upgrade the
-      # daemon to the latest published release via the hooks-daemon skill's
-      # `upgrade --unattended`. Its text says it is the daemon's shipped
-      # default until you list it here. Every other default-on handler ADDS a
-      # restriction; this one relaxes one, so it is honest about its source.
+      # AUTHORISATION below ships off, so this is inert until you opt in.
+      # Deliberate: every other default-on handler ADDS a restriction, this
+      # one relaxes one, and the daemon must never assert consent nobody gave.
       enabled: true
       priority: 57
       options:
@@ -946,14 +1010,17 @@ handlers:
             enabled: false
           - id: commit-push-cadence
             enabled: false
-          # daemon-auto-upgrade is deliberately NOT listed: unlisted, it is the
-          # daemon's shipped default (ON) and its text says so. Listing it
-          # with enabled: true records it as this project's own request; any
-          # other value switches it off. Never covers a MAJOR bump, a READ
-          # THIS FIRST gate escalation, a release in progress, a dirty tree,
-          # or a version whose attempt failed. To switch it off:
-          # - id: daemon-auto-upgrade
-          #   enabled: false
+          # Unconfirmed expired-scratch cleanup through the archiving
+          # housekeeping step only (`housekeeping --run scratch-sweep-apply`).
+          - id: scratch-expired-cleanup
+            enabled: false
+          # Automatic upgrades to the latest published release, via the
+          # hooks-daemon skill's `upgrade --unattended` (Plan 00625). Only an
+          # exact `enabled: true` turns it on. Never covers a MAJOR bump, a
+          # READ THIS FIRST gate escalation, a release in progress, uncommitted
+          # changes to the daemon's own paths, or a version whose attempt failed.
+          - id: daemon-auto-upgrade
+            enabled: false
 
     daemon_upgrade_detector:  # Notice the INSTALLED daemon version changing underneath a running process (Plan 00395)
       # Compares what this process loaded against `.daemon-metadata.json` in
@@ -980,6 +1047,13 @@ handlers:
     branch_stop_guard:  # Denies (three times at most) a stop leaving a dirty worktree, unpushed commits or a merged branch (Plan 00558 Task 4.4)
       enabled: true
       priority: 9
+
+    owner_wait_stop_guard:  # Refuses a coordinator seat's waiting stop until each open owner thread got a notifying bus post (Plan 00636 Task 2.1a)
+      enabled: true         # Inert unless the session holds a team where this seat probes as coordinator; never terminal
+      priority: 3
+      # options:
+      #   window_minutes: 30          # A notifying post older than this does not count (1..1440)
+      #   on_unreadable_bus: auto     # `auto` (default) refuses an unconfirmable wait only where the bus adapter can read notify flags, else allows with an advisory; `refuse` always denies it; `allow` fails open with a WARNING
 
     idle_workable_issue_stop_gate:  # Refuses an idle stop while a workable issue is cached and nothing is in flight (Plan 00470 Phase 7)
       enabled: true         # Inert unless the project declares an `issue-sdlc` persistent cron job; never terminal
@@ -1024,6 +1098,10 @@ handlers:
     branch_subagent_stop_guard:  # SubagentStop twin of branch_stop_guard (Plan 00558 Task 4.4)
       enabled: true
       priority: 12
+
+    branch_reject_verdict_recorder:  # Records a branch-reject reviewer's verdict from its final stop; silent, never blocks
+      enabled: true  # Disabling it fails closed: no verdict is recorded, so no removal is unlocked
+      priority: 13   # Below the terminal size blocker (15)
 
     cron_subagent_stop_enforcer:  # SubagentStop twin of cron_stop_enforcer above (Plan 00416)
       enabled: true                 # Silent unless persistent_crons.enabled AND a job is declared
@@ -1199,17 +1277,23 @@ handlers:
       #     #   symlink — shared with the main checkout. One source of truth,
       #     #             but a write from INSIDE a worktree flows back.
       #     #   copy    — isolated. Safe to overwrite; may drift from the
-      #     #             canonical file after creation.
+      #     #             canonical file after creation. REFUSED for a path
+      #     #             the secret_file_guard protects (creation aborts):
+      #     #             seed such a file with symlink; the guard judges a
+      #     #             read through the link as a read of the file.
       #     default_mode: symlink
       #     entries:
       #       # Repository-root-relative. Files or directories; no globs.
       #       - .env.local
-      #       - path: .secrets       # anything an agent may WRITE to
+      #       - path: .claude/settings.local.json   # anything an agent may WRITE to
       #         mode: copy
       #
       #   # Seeding happens once, at creation. A re-fired event never re-seeds
       #   # over an agent's own edits, and a listed path that does not exist
       #   # ABORTS creation rather than yielding a quietly under-seeded worktree.
+      #   # A worktree made by hand (`git worktree add`) skips this hook; run
+      #   #   bin/hooks-daemon seed-worktree <worktree>
+      #   # to apply this same list to it.
 
   worktree_remove:  # WorktreeRemove event (worktree teardown)
     worktree_remove:  # Prunes stale worktree registrations; removes a named worktree
@@ -1309,6 +1393,14 @@ pseudo_events:
 #       max_used_percent: 80   # 0 < x <= 100, applies to both windows
 #       five_hour: 85          # optional per-window override
 #       seven_day: 70          # optional per-window override
+
+# Teamchat seats (Plans 00631, 00474). The team-only handlers stay enabled
+# and are silent in any session that resolves no team seat; this block only
+# says whether their guidance is written into CLAUDE.md for this project.
+# team_seat:
+#   teams_in_use: true        # default false: no team rules in the CLAUDE.md block
+#   detection: auto           # auto | off (off: every session reads as in no team)
+#   resolve_ttl_seconds: 60   # 1..3600, how long one role answer is reused
 
 # Documentation SSoT enforcement (Plan 00284): one canonical home per fact,
 # everything else points. OPT-IN: disabled by default. Enabling this feeds

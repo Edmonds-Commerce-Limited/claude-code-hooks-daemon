@@ -233,7 +233,17 @@ and denies the write.
 test for a fixture under `pkg/x/testdata/src/a/a.go`. Check whether other languages' strategies have an equivalent
 never-built fixture convention.
 
-**Status**: ⬜ open.
+**Recurrence (fedora-desktop.1, bus `$zYs4vfhRHAEMK72DILdeDGu_eGoDGPn5ojtqs6_uhe8`)**: reported again on GOPATH-style
+analysistest trees (`testdata/<rule>/src/...`), where `go vet` says "package ... is not in std" and the hook reports a
+lint failure. Cause confirmed by reading: `GoLintStrategy.skip_paths` (`strategies/lint/go_strategy.py:85-86`) returns
+`COMMON_SKIP_PATHS` alone, which holds no `testdata/`, and `lint_on_edit` gates only on it (`lint_on_edit.py:258`,
+`:318`); the TDD Go strategy already skips it (`strategies/tdd/go_strategy.py:20`). No test pins the behaviour
+(`tests/unit/strategies/lint/test_go_strategy.py` checks only that `skip_paths` is a tuple). Same root as N601
+(`staged_lint_gate`), so one fix in the strategy should close both. Severity: Medium (a correct write is reported as a
+lint failure on every fixture edit).
+
+**Status**: ✅ Fixed 2026-11-26 with N745 (same defect, reported again by the fedora-desktop seat): `testdata/` is now in
+`GoLintStrategy.skip_paths`; tests in `test_go_strategy.py`; release note 116.
 
 ### N594 — `lint_on_edit` reports "ruff not found" while ruff is on the session's PATH
 
@@ -7245,8 +7255,11 @@ go tool ignores every `testdata/` directory, and analysistest loads those fixtur
 GOPATH, so their imports never resolve as module code. The commit still went through, but a
 message that says FAILED on a correct commit teaches the reader to ignore the gate.
 
-**Status**: ⬜ Open. The Go tier skips any path with a `testdata` component, as `go build` does,
-with a test using a GOPATH-layout fixture.
+**Status**: ✅ Fixed 2026-11-26 with N745 (same defect): the Go lint strategy skips any path with a `testdata`
+directory segment, as the Go tool does; tests in `test_go_strategy.py`; release note 116. Residual, from the review of
+the fix: matching runs on the absolute path, so a repository checked out under a folder named `testdata` gets no Go
+lint (the common `build/` entries behave the same way), and the literal `testdata/` is also held by
+`strategies/tdd/go_strategy.py`.
 
 ### N602 — review_round_advisor counts any dispatch that says "review" and names a plan, fact-checks included
 
@@ -7833,13 +7846,43 @@ smaller than the add's, but at a load average near 70 they time out too.
 
 **Status**: ⬜ Open, medium priority. Make `patch-equivalent` stand only with the net-change proof (as the remote path does), or refuse it when there is no merge base. Write the tests first, using the three corpus shapes.
 
+### N661 — secret-guard link residuals left by Plan 00614
+
+**Source**: the Plan 00614 review 614c fix round (`../00614-secret-guard-resolves-links-against-hook-cwd/subagent-reports/261118-finish-opus.md`), measured with the review probe over synthetic fixtures. Each shape below is allowed on main, on the round-start tip and on the Plan 00614 tip alike: none is a regression. (Filed on the branch as N650; renumbered on merging main, whose close-out of Plan 00618 took N650 to N659; N660 is taken by Plan 00622.)
+
+**Evidence**:
+
+- A physical `..` through a directory link (`cat dlink/../*`, `head -n1 dlink/../i*`, `cd -P dlink/.. && cat *`, `grep -r x deep/idlink/..`). Paths are normalised lexically, and main's `_physical_root` resolves the search form to a target outside the project, where the index does not reach.
+- A glob matching a file link (`cat lin[k]1.txt`): the "wildcard names the link" rule covers directory links only.
+- An absolute glob outside the project (`cat /other/checkout/sub/*`).
+- `CDPATH` inherited from the environment rather than named in the command.
+- Plan 00613 F-BYPS re-review R3 (`/workspace/untracked/agent-reports/00613-F-BYPS-re-review.md`, probe `h4.out`): Plan 00613's F4 fix makes a `link/..` OPERAND root physical, but the cwd walker (`_directory_change` in `recursive_search.py`) still places a physical move lexically. Allowed under both daemon roots, and confirmed in a real bash to land in the main checkout: `cd -P conf/.. && grep -r fixture .`, `cd -P conf && cd .. && grep -r fixture .`, `cd conf && cd -P .. && grep -r fixture .`, `cd -P conf/.. && rg fixture`, `set -P; cd conf/..; grep -r fixture .`. The same shape needs no seeded link (any directory link out of the project), so the coordinator ruled it a generic gap kept here, not a Plan 00613 blocker. Detector: a pin row per daemon root for `cd -P <link>/.. && grep -r x .`; in code, treat `cd -P`/`pushd -P`/`set -P`/`set -o physical` with a link component as the F4 operand is treated.
+
+**Status**: ⬜ Open. Apply the link-out rule to a physical root and honour `cd -P` in the text walker; judge a glob's matches that are file links; decide whether an absolute glob outside the project is in scope.
+
+### N662 — "stopped early, so allowed" routes left in and beside the secret guard after Plan 00614 round 6
+
+**Source**: the Plan 00614 round-6 fix of the independent review (`../00614-secret-guard-resolves-links-against-hook-cwd/subagent-reports/261118-fix-round-6.md`, class sweep). Every allow below is allowed on main and on the round-start tip too: none is a regression. (The quarantine guard's advisory route for a `ResolutionFailedError` was one, and was fixed in the same round.)
+
+**Evidence**:
+
+- A `..`-led relative word after a computed `cd` (`cd $(printf q/sub/a/x); cat ../late`, `cat ../../a/late`) is not resolved from the directories above the scanned link, unlike a deeper word without `..`.
+- A chdir hidden more than `_MAX_DIRECTORY_CHANGE_DEPTH` (4) nested `bash -c` bodies deep (`env -C inner cat rel` wrapped 5 or 7 times) is not followed; the walk stops silently.
+- A pathless Grep tool call whose hook `cwd` passes through no link is judged as on main (not at all), so from a directory holding a protected file it is allowed where `path=<that dir>` is denied.
+- The secret guard's Plan 00483 A1 route still allows with an advisory when the full scan gives up on a command holding no search or glob (a cap, the deadline, an unreadable word or an internal error).
+- A hook payload with no `cwd` or a relative one: relative words, globs, searches and a pathless Grep tool call are not placed and are allowed.
+- In a project past the link-scan cap, `cd "$D" && make test` and any other computed `cd` before a relative word is denied (accepted over-deny, release note 002); only the `git rev-parse --show-toplevel` idiom is placed without a scan. The unquoted `$( )` form before a recursive search is still denied. The text walker's segment split is not quote-aware, so a quoted body holding an operator (`bash -c 'cd sub && cat f'`) is read loosely as a computed move, and is denied in such a project too.
+- Suspected, not probed: `_DirectoryWalk.change` and `_expand` follow a relative or globbed `cd` from the first `LINK_DIRECTORY_CAP + 1` existing directories only (a `[:CAP]` slice with no incomplete signal).
+
+**Status**: ⬜ Open. Resolve a `..`-led word from above the scanned links; make the nested-body depth limit an incomplete signal that denies. Decide (owner) whether the A1 no-search advisory and a missing `cwd` should deny. Consider an off-hot-path link index, built like the protected-file index and denying until built, so a large project's computed `cd` is judged instead of denied; make the text walker's segment split quote-aware.
+
 ### N663 — a relative word that fits PATH_MAX only relative to the hook cwd is never resolved, and is allowed
 
 **Source**: Plan 00614 second independent review, defect D-A (`subagent-reports/261118-independent-review-2.md`).
 
 **Evidence**: `_link_targets` places a relative word as `Path(cwd) / token`, and `_realpath_if_resolvable` calls `os.path.lexists` on it, which returns False on ENAMETOOLONG. Bash opens the word relative to its own cwd, so there is a window of `len(project_root) + 1` characters where the kernel resolves the path, the guard cannot place it, and the guard allows. `cat $(plain/../ x 449)flink` allows on the branch and on main; at 448 repeats it denies. No test uses a word near `PATH_MAX`.
 
-**Status**: ⬜ Open, low priority. Treat an `OSError` other than ENOENT from the placement stat as unresolvable so it denies, or resolve the word with `dir_fd` / `openat` semantics. Covered by Plan 00623.
+**Status**: ✅ Fixed on the Plan 00623 branch (merges with Plan 00614). The placement stat is an `lstat`; ENOENT, ENOTDIR and ELOOP are "no such path", and any other `OSError` raises `ResolutionFailedError` (deny) when the raw word fits PATH_MAX and every component of the placed path fits NAME_MAX. Pinned by `TestPlacementStat` in `test_secret_file_guard_bounded_walks.py`.
 
 ### N664 — a recursive search nested 5 or more `bash -c` levels deep is not seen
 
@@ -7847,7 +7890,7 @@ smaller than the add's, but at a load average near 70 they time out too.
 
 **Evidence**: the branch denies `grep -r x olink` at nesting depths 3 and 4 and allows it at depths 5 and 6; main allows it at every depth. `cat flink` and `cat olink/i*` deny at every depth from 3 to 6. N662 records the depth limit only for a hidden chdir (`_MAX_DIRECTORY_CHANGE_DEPTH`); the same silent stop on the search side is not recorded.
 
-**Status**: ⬜ Open, low priority. Make the depth limit an incomplete signal that denies, in the same change as the N662 item. Covered by Plan 00623.
+**Status**: ✅ Fixed on the Plan 00623 branch. Past either depth limit a body that could read (`recursive_search`) or move (`secret_file_matching`) raises `IncompleteScanError`; a harmless body still allows at any depth. Pinned by `TestNestingDepth`.
 
 ### N665 — a hand-forged loose commit object makes a branch with content look empty to the delete proofs
 
@@ -7871,7 +7914,7 @@ smaller than the add's, but at a load average near 70 they time out too.
 
 **Evidence**: the round-6 branch excuses the top-level idiom from the incomplete-scan deny and places it at the ancestors of the command's directory. It demotes the idiom only when the same command sets `core.worktree`, names a `GIT_` variable, defines a function or alias, or changes `PATH`. Repository config persisted by an EARLIER call (`core.worktree`) makes `git rev-parse --show-toplevel` print a non-ancestor, and `cd "$(git rev-parse --show-toplevel)" && cat late` (also `grep -r` and a glob form) is then allowed past the cap; under the cap the same commands deny. Main allows them too.
 
-**Status**: ⬜ Open, belongs to Plan 00623 (it must land before the Plan 00614 branch merges). Read `core.worktree` and `GIT_WORK_TREE` at decision time, or keep the exemption only when the computed top level equals the project root or a checkout nested in it.
+**Status**: ✅ Fixed on the Plan 00623 branch. `toplevel_relocated` reads the repository, user and system git config (and their includes) at decision time and demotes the idiom to a plain computed move when any sets a `worktree` key, holds more than 16 included files, cannot be read, or a `GIT_` relocating variable is set for the daemon. With the link index complete the computed judgement finds every link anyway. Pinned by `TestPersistedWorktreeConfig` (cold index). Residual: the SHELL's environment is not visible (N669).
 
 ### N668 — a path through `/proc/self/cwd` or `/dev/fd/..` is judged from the daemon's working directory
 
@@ -7879,7 +7922,37 @@ smaller than the add's, but at a load average near 70 they time out too.
 
 **Evidence**: `cat /proc/self/cwd/flink`, `cat /proc/self/cwd/olink/i*`, `grep -r x /proc/self/cwd/olink` and `cat /dev/fd/../cwd/flink` are allowed on main and on the branch: the daemon's `/proc/self/cwd` is `/`, while the shell's is the project. `cd /proc/self/cwd && cat flink` denies on the branch.
 
-**Status**: ⬜ Open, low priority; belongs to Plan 00623. Treat a `/proc/self/`, `/proc/thread-self/` or `/dev/fd/` prefix as unplaceable (fail closed).
+**Status**: ✅ Fixed on the Plan 00623 branch. `refuse_process_view` raises for adjacent `proc/self`, `proc/thread-self` or `dev/fd` components (`//` and `.` collapsed, `..` not) in Bash words, glob and search roots, and the Read/Grep tool path. Accepted cost: ordinary `cat /proc/self/status`, `ls /dev/fd` and `2>/dev/fd/N` words now deny. Residual: a project link whose TARGET is `/proc/self/cwd` (N669).
+
+### N669 — Plan 00623 residuals: placement trusts the daemon's environment, and the index has its own bounds
+
+**Source**: Plan 00623 build (`CLAUDE/Plan/00623-secret-guard-structural-fail-closed-walks-and-link-index/subagent-reports/261118-build-opus.md`).
+
+**Evidence**:
+
+- A move to `~`, `$HOME` or `$TMPDIR`, and the N667 check, use the DAEMON's values; a shell whose profile sets them differently lands elsewhere. Same class as D-C.
+- The link index is verified per call but bounded (200,000 directories, 4,096 re-lists, 2 s): past a bound the computed move denies, so very large or very busy trees still over-deny. Before the first background build finishes, the 512-directory per-call scan is used.
+- More than 512 link-holding directories in the index (a pnpm-style tree) still denies a computed move. **Addressed on the branch** (`subagent-reports/261119-many-link-directories.md`): past 512, words are judged by link name (`LinkNames`). Still denied: more than 512 directory links (pnpm's `node_modules/<pkg>` links are directory links, so a pnpm tree usually still denies) or more than 65,536 links.
+- A project link whose target is `/proc/self/cwd` is classified by the daemon (its own cwd), not refused as N668 is.
+- The quarantine guard's Read-tool route does not call `refuse_process_view`.
+- The `~`/`$HOME`/`$TMPDIR` placement trusts the command text: it refuses a quoted or escaped spelling, a second mention of the variable, and any `source`, `.`, `eval`, `declare`, `typeset`, `export`, `local`, `readonly`, `read`, `mapfile`, `readarray`, `unset` or `printf -v` in command position, but an alias or function named `cd` defined in an earlier call is not seen.
+- A wildcard word whose placed parent is longer than PATH_MAX (each component short) is now denied as unresolvable rather than read as matching nothing: over-deny for words over 4,096 bytes only.
+- `_could_read` (the depth-limit check) follows the same nesting forms as the search walk (`-c` as its own word, `eval`, substitutions); `bash -ec '...'` is not looked into at any depth by either, a gap that predates this plan.
+
+**Status**: ⬜ Open, low priority; recorded for the merge review. The >512 link-holding-directory bullet is addressed on the branch (pending independent review); the rest stay open.
+
+### N670 — Plan 00623 adversarial review leftovers: this repository's link index always overflows, and the flaggable guard lets an expansion limit escape
+
+**Source**: Plan 00623 adversarial review (`CLAUDE/Plan/00623-secret-guard-structural-fail-closed-walks-and-link-index/subagent-reports/261119-adversarial-review.md`).
+
+**Evidence**:
+
+- `build_link_index('/workspace')` overflows the 200,000-directory cap in about 5 s, because the tree holds `.claude/worktrees/*` (about 69,000 directories each) and `untracked/scratch` fixtures. In this repository every computed move followed by a reader is therefore denied. Since the review's F1 and F3 fixes (a placed `~`/`$TMPDIR` move and the top-level idiom now fail closed on a stopped scan), that includes `cd ~/x && cat f` and `cd "$(git rev-parse --show-toplevel)" && cat f`. A candidate fix is to exclude other checkouts and scratch from the index; that needs its own fail-closed argument.
+- More than 512 link-holding directories (for example `node_modules/.bin`) still stop `_scan_from_index`. This one repeats N669. **Addressed on the branch**, see N669.
+- `flaggable_content_channel_guard` lets `TooManyToEnumerateError` escape `handle` for commands nested 5 or more `bash -c` deep. It does so on main and on the branch alike.
+- An unlistable directory anywhere in the project now stops the link scan (fix F2), so it denies every computed move followed by a reader.
+
+**Status**: ⬜ Open; recorded for the Plan 00623 merge. The >512 bullet is addressed on the branch (pending independent review); the 200,000-directory overflow needs an owner decision (scratch size or the cap), and the flaggable escape and the F2 cost are open.
 
 ### N671 — `issue-report`'s version-currency check reads only the locally installed release notes, so it calls an old install the newest release
 
@@ -7896,3 +7969,1117 @@ smaller than the add's, but at a load average near 70 they time out too.
 **Evidence**: a plain `printf` piped to `pingbus say` was denied because the message TEXT, a quoted argument, held the words for stopping a systemd unit. This repository has no handler named for Ansible enforcement (a search of `src/` finds only mentions), so the guard is most likely a project-level handler in that seat's own repository, not a shipped one. Unverified from here.
 
 **Status**: ⬜ Open, low priority; needs the reporting seat to name the handler. If it is a shipped handler, it must judge only command words, never the contents of a quoted argument to another program. If it is a project handler, the shared command-word parsing helpers already exist for the same purpose and it should use them.
+
+### N673 — existing code and plans contradict the scratch TTL design (fourteen places)
+
+**Source**: Plan 00627 design pass, by a sub-agent under the owner's delegation.
+
+**Evidence**: the full table, with file and line for each, is `CLAUDE/Plan/00627-scratch-management-ttl-and-filing/DESIGN.md` section 15 (X1 to X14). The ones that can lose work or keep the sprawl going: `utils/stale_litter.py:193` prints `find ... -type f -mmin +N -delete`, removal on age alone that leaves every directory behind; that report rides `idle_housekeeping_advisory`, which is off by default; `project_containment` still calls scratch the place for durable work; `NEVER_REGENERABLE` makes a worktree with scratch content refuse removal with no sanctioned way to empty it; `DEFAULT_HANDOFF_GLOBS` accepts scratch as a handoff home; each agent worktree's own `untracked/scratch/` is read by nothing; the link index on the Plan 00623 branch fails whole at its cap with no warning below it. The Plan 00623 branch also uses the number N673 (for the playbook probe #125 niggle); that branch renumbers its own entries when it merges.
+
+**Status**: ⬜ Open; each row is closed by the Plan 00627 task named beside it (Task 8.4 closes this entry).
+
+### N674 — a stale `refs/remotes/<remote>/HEAD` after a remote default rename misleads the remote-delete proof's default detection
+
+**Source**: Plan 00626 close-out (follow-up of its `auto` default detection, which reads only `refs/remotes/<remote>/HEAD`).
+
+**Evidence**: after the remote renames its default branch, the local `refs/remotes/<remote>/HEAD` keeps pointing at the old name until someone runs `git remote set-head`. The proof then names the old branch as the default; the live-tip confirmation fails closed, so no unsafe delete results, but the refusal is the wrong reason and the owner cannot tell why.
+
+**Status**: ⬜ Open, low priority. Confirm the default with a live `git ls-remote --symref <remote> HEAD` and report a stale tracking HEAD by name, still failing closed.
+
+### N675 — playbook probe #125 (rsync from a worktree) fails whenever the acceptance harness runs inside a worktree
+
+**Source**: Plan 00623 acceptance-harness diagnosis (`tests/acceptance/test_playbook_harness.py`).
+
+**Evidence**: the probe's event `cwd` is `$MAIN_CHECKOUT_DIR` (the main checkout), but a worktree's daemon has the WORKTREE as its project root. The rsync target `src/` then resolves to the main checkout's `src`, outside that root, so `project_containment` (priority 14) denies with R-WRITE-OUTSIDE-PROJECT-ROOT before `worktree_file_copy` (priority 15) gives the expected reason. Main's own code makes the same call: run in-process with the worktree as project root, main's `project_containment` matches the #125 event exactly as the branch's does. It passes only from the main checkout, where the cwd and the root are the same directory. #124 (`cp` to a file under `src/`) is not matched by containment in either tree.
+
+**Status**: ⬜ Open, low priority. The fix belongs to the harness or the probe, not to either handler: give the probe a cwd that is the daemon's project root, or have the harness skip or report this probe when it runs in a worktree.
+
+### N676 — the skill wrappers self-update from unsigned release assets in every session
+
+**Source**: Plan 00625's threat-model review (a Fable sub-agent, 2026-11-19), recorded in its DESIGN ruling 3. The numbering skips N675, which the Plan 00623 branch takes when it merges.
+
+**Evidence**: the skill wrappers refresh themselves from release assets fetched at the start of a session, and nothing verifies a signature on what they fetch. That is a trust gap on every install, whether or not automatic upgrades are on, and it sits outside Plan 00625's scope.
+
+**Status**: ⬜ Open, security-relevant, medium priority. Apply the Plan 00625 trust model (a human-added signers file, a verified tag, the script byte-identical to the verified copy) to the wrapper self-update path, or stop the self-update.
+
+### N677 — secret_file_guard: a `/proc` path that reaches the shell's own view without spelling `/proc/self` is placed as the daemon's
+
+**Source**: Plan 00623 review 3 (`CLAUDE/Plan/00623-secret-guard-structural-fail-closed-walks-and-link-index/subagent-reports/261119-review3-loosenings.md`).
+
+**Evidence**: with a project link `flink` to a protected dummy, these print the dummy in real bash and are allowed on main, on Plan 00623's earlier tip and after it: `cat /proc/$$/cwd/flink`, `cat /proc/$BASHPID/cwd/flink`, `cat /proc/[0-9]*/cwd/flink` (an expansion or glob as the pid), and, when the daemon's cwd is not the project root, `cat /proc/sys/../self/cwd/flink` and `cat /proc/1/../self/cwd/flink` (a `..` between `proc` and `self`, so `refuse_process_view`'s adjacent-pair test never sees `proc`,`self`). Not introduced by the plain-file carve-out (6c16ce510): the same rows are allowed before it.
+
+**Status**: ⬜ Open. Candidate fix in `refuse_process_view`: refuse any absolute `/proc/<x>/...` whose `<x>` is not a literal number, and any `/proc` path holding a `..`.
+
+### N678 — secret_file_guard: a scan of a Python heredoc holding braces that runs past its deadline is denied on the Plan 00623 branch, and allowed on main
+
+**Source**: Plan 00623 final full gate, py3.13 leg (`test_a_utf8_declaration_keeps_the_exemption` denied with R-SECRET-BASH-MENTION).
+
+**Evidence**: with `SCAN_DEADLINE_SECONDS` forced to 0 or 0.3, `python3 - <<'EOF'` followed by a 600-line program of set displays (`{0,1}`) is denied on the branch and allowed on main. On the branch, a given-up scan is denied when the command holds a glob character (review 614c P2, `_holds_search_or_glob`). The body of a quoted heredoc fed to python is not stripped there, so its code braces count as glob characters. The scan is also slower: profiled in one process it takes 2.8s against 2.3s on main, and `_search_reach` takes 0.44s against 0.15s. On a loaded host the 5s wall-clock deadline is crossed, so a command that names no protected path is denied. The tests now judge on the CPU clock with a generous deadline. Production is unchanged.
+
+**Correction to the evidence**: braces are not the trigger. `_MAY_GLOB` is `*`, `?` and `[`; with the deadline forced, a program of set displays alone stays an advisory. The failing test's program opens with `# -*- coding: utf-8 -*-`, whose `*` is the glob character. Any `x[0]`, `a * b` or `*args` in an inline or heredoc program does the same.
+
+**Status**: ⬜ Open for the speed half only. The deny is ruled KEPT (Plan 00623 JOURNAL, decision "N678 ruling"): a program can read its own text back (`/proc/self/cmdline` for a `-c` program, `/proc/$PPID/cmdline` for the whole Bash command) and hand it to a shell, the completed scan does judge a glob spelled in code (`print(own/id_rs[a])` is denied), and no test on the word tells a subscript from a glob, so an exemption would let a padded program carry a glob past the guard. The deny message now names the remedy (write the program to a file and run it); `TestAGivenUpScanOfAPythonProgram` pins the ruling. Still to do: make the scan fast enough that an ordinary program does not reach the deadline, starting with whether `_search_reach` should walk a body that the shell never expands (0.44s against 0.15s on main).
+
+### N679 — `test_every_checkout_of_the_repository_is_protected` fails when another agent removes a worktree during a long run
+
+**Source**: Plan 00623 final full gate, py3.13 leg (`tests/unit/test_doc_write_jail.py::TestSessionWiring`).
+
+**Evidence**: the protected-path set is put into the environment once, at session start. The test compares it with a fresh `checkout_roots()` read. The py3.13 leg ran for about 80 minutes. During that run, `untracked/worktrees/plan-00613-00594-rulings` was merged and removed (main reflog, 2026-11-19 21:54). The snapshot still held its two paths, so the comparison failed. It passes on a rerun in the same worktree. The branch does not touch the jail code.
+
+**Status**: ⬜ Open, low priority. Compare the snapshot against the roots that existed when the session started, or assert only that every root still present is protected.
+
+### N680 — two remote-branch delete routes carry no proof at all: `gh pr close N --delete-branch` and `gh api -X DELETE .../git/refs/heads/<name>`
+
+**Source**: Plan 00594 F-BYPS review (`CLAUDE/Plan/Completed/00594-branch-lifecycle-and-branch-tip-channel/subagent-reports/f-byps-remote-delete-surviving-content-review.md`), on branch `agent-a20c91c23eca4e56e-43e33957`.
+
+**Evidence**: both commands delete a remote branch. No handler reads them and the loosening corpus has no row for them, so the remote-delete proof of Plan 00626 (remote default only, cherry route) is never asked. The gap is on main, not introduced by Plan 00594.
+
+**Status**: ⬜ Open, medium priority. Add the two shapes to the destructive-git remote-delete handler so they run the same proof as `git push --delete`, with corpus rows for each.
+
+### N681 — Plan 00628 rough edges left after the merge (long socket path)
+
+**Source**: Plan 00628 close-out.
+
+**Evidence**: (1) `status`/`stop`/`restart` print a traceback, not a clean message, when the fallback directory is unsafe. (2) `init.sh` keeps polling after a failed daemon start. (3) A discovery-file delete can race a restart. (4) On a host whose `XDG_RUNTIME_DIR` is not private, an upgrade can leave the old daemon running beside the new one; stop it by hand once. (5) The `/tmp` fallback has no sticky-bit check. (6) Other length checks in `daemon/paths.py` still count characters, not bytes. (7) `init.sh` prints "started successfully" for a daemon that died while binding.
+
+**Status**: ⬜ Open, low to medium priority. One item per fix, test first; (7) and (1) are the ones a user sees first.
+
+### N682 — FACTS G5-01: note that auto-compaction rebuilds the system prompt like /compact (Claude Code 2.1.328)
+
+**Source**: the Claude Code changelog review for release 3.76.0 (`subagent-reports/261120-claude-code-review-v3.76.0.md`), adopt row 2 (optional).
+
+**Evidence**: 2.1.328 "Fixed automatic compaction reusing the session's earlier system prompt instead of rebuilding it the way `/compact` does". `contracts/claude-code-instructions/FACTS.json` G5-01 says project-root CLAUDE.md survives `/compact` (re-read from disk and re-injected) and says nothing about automatic compaction. The fact is extended, not contradicted. Adopt row 1 of the same review (Stop/SubagentStop `background_tasks` list a Monitor's script as `monitor`) was applied in the release commit to `contracts/claude-code-hooks/Stop.json` and `SubagentStop.json`, so it has no entry here.
+
+**Status**: ⬜ Open, low priority. Reread the vendored memory page first; extend G5-01 (statement, and anchor only if the page now says it) to cover automatic compaction, with `min_claude_code_version` 2.1.328 if the page names it, then run `tests/unit/docs_qa/test_instructions_contract.py`.
+
+### N683 — secret guard: an interpreter one-liner that walks or copies a tree with a literal root dereferences a seeded link unjudged
+
+**Source**: Plan 00613, F-BYPS review finding F2 (`/workspace/untracked/agent-reports/00613-F-BYPS-seeded-link-review.md`); not fixed by the Plan 00613 security-review fixes (`subagent-reports/261120-security-review-fixes.md`).
+
+**Evidence**: an interpreter one-liner is judged only on the literal file operands the one-liner scan extracts (`_bash_interpreter_one_liner_mention` in `secret_file_guard.py`), never as a recursive read. These are allowed with the daemon rooted at the main checkout or at a worktree whose `conf` is a seeded link to a protected directory, while every shell equivalent (`cp -r`, `find -L -exec cat`, `grep -R`) is denied: `python3 -c "import shutil; shutil.copytree('.', '../c3')"` (default `symlinks=False` copies the bytes behind every link), `node -e "require('fs').cpSync('.', '../c4', {recursive:true, dereference:true})"`, and `python3 -c "import os; [print(open(os.path.join(d, f)).read()) for d, _, fs in os.walk('.', followlinks=True) for f in fs]"`. A later `cat ../c3/conf/vault.txt` IS denied by spelling, so the copy's content is reached only by a route that is itself a gap. Not extended cheaply: the one-liner route extracts string literals and does not model a library call's root, so a rule over `copytree`/`cpSync`/`os.walk`/`rglob` names would be noisy (`copytree` is common in tests and build scripts) and would need to be a rule over the literal root reaching a seeded link or a protected path, which is a new interpreter model, not an extension.
+
+**Status**: ⬜ Open, medium priority (the `os.walk` form is borderline under the guard's own "string-assembled is not covered" guidance; copytree and cpSync with a literal `'.'` are in scope). Candidate remedy: an interpreter-walker table (library call, root argument, follows-links default) feeding `recursive_search` the literal root as a `Read` with `follows=ALL`, plus dangerous-invocation corpus rows for each shape, each either denied or accepted by the owner.
+
+**Re-review** (`/workspace/untracked/agent-reports/00613-F-BYPS-re-review.md`): F2 is still open, unchanged. Interpreter link-MAKERS are now covered by the made-link tracker without modelling them: a one-liner of a known interpreter whose text names a link call (`symlink`, `link_to`, `link(`, `linkSync`, `ln`) is judged as a link leading anywhere and landing anywhere, so a later reader in the same command is denied (an over-deny on the word, accepted). Interpreter RELOCATION of an existing link (`os.rename`, `shutil.move`, `fs.renameSync`) is not covered and belongs here.
+
+### N684 — secret guard: `fd`/`fdfind` feeding `xargs` is not a feeder, so xargs judges its cwd instead of fd's roots
+
+**Source**: Plan 00613 F-BYPS re-review R1 (`/workspace/untracked/agent-reports/00613-F-BYPS-re-review.md`, probes `h3.out`, `cmp.out` under `/workspace/untracked/scratch/fbyps-probe/r2/`). Same class as N661 (a path-handing walker modelled at one site and not its sibling). Allowed at the Plan 00613 base too: not a regression.
+
+**Evidence**: `_segment_state` in `recursive_search.py` records a feeder only for `head in _FIND_COMMANDS`; `fd`/`fdfind` never are, so a downstream `xargs` falls back to `fed_by or (".",)`, the CWD. From cwd `wt/docs`, under both daemon roots: `fd . ../conf | xargs cat`, `fd -0 . ../conf | xargs -0 cat`, `fd -L . .. | xargs cat`, `fdfind . ../conf | xargs cat`, and with no link at all `fd . <main>/conf | xargs cat` (a direct-path bypass under a main-root daemon). `find ../conf -type f | xargs cat` is denied. The coordinator ruled it a generic long-tail shape (it exists identically on the direct path), not a Plan 00613 blocker.
+
+**Status**: ⬜ Open. Make `_segment_state` record `_fd_exec_roots`-style roots for any fd stage (exec or not), and pin a declared pair: `_FIND_COMMANDS ∪ _FD_COMMANDS` equals the feeder set. Corpus rows for `fd . <dir> | xargs cat`.
+
+### N685 — secret guard: `parallel` is not a reader runner, and two fd options are parsed as taking a separate value
+
+**Source**: Plan 00613 F-BYPS re-review R2 (`/workspace/untracked/agent-reports/00613-F-BYPS-re-review.md`, probes `h1.out`, `fdgram.out`, `cmp.out`). Same class as N661 and N684. `parallel` is allowed at the Plan 00613 base too; the fd grammar arrived with the F1 fix but only ever under-denies.
+
+**Evidence**:
+
+- Only `xargs` runs a fed reader (`_segment_reads` in `recursive_search.py`); `parallel` appears only in `_SUBSTITUTING_RUNNERS` (git placement). Allowed under both daemon roots: `find conf/ -type f | parallel cat` (worktree cwd), `find ../conf -type f | parallel cat` (docs cwd), and the direct-path `find <main>/conf -type f | parallel cat`. `parallel cat ::: conf/*` is denied.
+- `_FD_VALUE_OPTIONS` lists `--hyperlink` and `--strip-cwd-prefix` as taking the next word. In current fd both take an OPTIONAL value with a required `=` (unverified: fd is not installed here), so `fd --strip-cwd-prefix fixture ../conf -x cat` is parsed with `../conf` as the pattern and root `.`, and is allowed from `wt/docs` under both roots.
+
+**Status**: ⬜ Open. Model `parallel` (and `parallel --pipe`/`:::` forms) as a runner of a fed command like `xargs`; check `_FD_VALUE_OPTIONS` against `fd --help` for the pinned fd versions and drop the optional-value options. Corpus rows for `find d | parallel cat` and `fd --strip-cwd-prefix x d -x cat`.
+
+### N686 — owner decision: should a raw `git push --delete` of a surviving-content branch be denied in favour of the leased `delete-branch --remote-only`?
+
+**Source**: Plan 00594 Task 3.8, F-BYPS review Finding 4 (`CLAUDE/Plan/Completed/00594-branch-lifecycle-and-branch-tip-channel/subagent-reports/f-byps-remote-delete-surviving-content-review.md`), recorded as an owner decision in `subagent-reports/261120-task-3-8-merge-ready.md`.
+
+**Evidence**: the surviving-content tier (on main since `69e375788`) lets an agent's raw `git push --delete` of a branch whose tip content every holder already has go through. The hook can allow or deny that command but cannot add a lease to it, so a holder or the branch can move between the proof and the push. `delete-branch --remote-only` deletes with a per-ref `--force-with-lease` and closes that race for the deleted ref. Denying the raw form would change the contract of a command allowed today. Holder leases are not possible in git (a lease only constrains a ref the push updates), so that part stays residue whatever is chosen.
+
+**Status**: ⬜ Open, owner decision. Options: keep the raw route allowed (today), or deny it for the surviving-content tier only and point at `delete-branch --remote-only`, with corpus rows for both.
+
+### N687 — a branch cut from a work branch joins that branch's stack, so the open cap can stretch up to `stack_max_depth` times
+
+**Source**: Plan 00594 Task 4.6, F-BYPS review F1 (`CLAUDE/Plan/Completed/00594-branch-lifecycle-and-branch-tip-channel/subagent-reports/261121-task-4-6-f-byps-review.md`). Low, design limit; the review said safe to merge.
+
+**Evidence**: `branch_stacks.py:113-121` treats "tip is a strict ancestor of" as "depends on". An agent that runs `git checkout -b new` while on a work branch (the default) makes unrelated new work a link of that branch's stack, so up to `branches.wip.stack_max_depth` (default 5) links count as 1 against `branches.wip.cap`. The tests build stacks only from intended dependencies, so they do not show it.
+
+**Status**: ⬜ Open. Candidate remedies: lower the default `stack_max_depth` to 2 or 3; or a detector for a link whose commits touch files the link below did not (expected to be noisy).
+
+### N688 — the no-value delete route: a non-UTF-8 rebase/bisect state file leaves a removal ledger line with no refusal line; `is_dir` on EACCES under Python 3.14 is unverified
+
+**Source**: Plan 00620, F-BYPS review of 8260463ff and 09e744603 (`CLAUDE/Plan/Completed/00620-agent-no-value-branch-removal-verdict/subagent-reports/261121-f-byps-review-8260463ff-09e744603.md`), items 1 and 2; the D-EXEC review noted item 1 too. Both fail closed: no branch is deleted.
+
+**Evidence**: `_read_state_file` in `daemon/branch_safety.py` catches `OSError` only. A state file that is not valid UTF-8 raises `UnicodeDecodeError` (a `ValueError`), which escapes `_operation_holding_branch` after `record_removal` has written the ledger's removal line, so the ledger shows a removal with no matching git-refused line and the refusal surfaces as an exception rather than a reason. Separately, `_operation_holding_branch` relies on `Path.is_dir` raising on EACCES (true on 3.13.5); on 3.14, which `>=3.11` allows, it may return False and skip a linked worktree's admin dir. Only 3.13 is installed here.
+
+**Status**: ⬜ Open. Treat `UnicodeDecodeError` as a refusal reason in `_read_state_file`, with a test that the ledger then records a git-refused line; pin the EACCES behaviour with a test that fails if `is_dir` stops raising.
+
+### N689 — `docs-qa --lint` crashes with a traceback when `--project-root` is relative
+
+**Source**: post-merge housekeeping of gate-261121, running targeted docs QA from a linked worktree.
+
+**Evidence**: `hooks-daemon docs-qa --project-root . --lint CLAUDE/Plan/README.md` raises `ValueError: '<abs path>' is not in the subpath of '.'` from `path_relative_to` in `cmd_docs_qa` (`daemon/cli.py`, the `lint_rel_path` line): the lint target is resolved to an absolute path but the project root is not. `plan-qa` given the same arguments does not crash but refuses with "Lint target is not a plan document". Both work with an absolute `--project-root`.
+
+**Status**: ⬜ Open. Resolve `--project-root` to an absolute path once at argument parsing for every QA verb, with a test that runs `--lint` under a relative root.
+
+### N690 — the branch-tip moved-ref report omits the commit count DESIGN specified
+
+**Source**: post-merge archival check of Plan 00594 Task 5.1 against DESIGN §3 and §7.1 (`CLAUDE/Plan/Completed/00594-branch-lifecycle-and-branch-tip-channel/`).
+
+**Evidence**: DESIGN §3 specifies "tracked ref moved <old>..<new> (N commits)" and §7.1 asks the fixture proof to show "the moved-ref report with the commit count". `version_check._tracked_ref_lines` prints `tracked ref <ref> moved <old>..<new>; re-run the guarded install ...` with no count, and the fixture proof (`subagent-reports/261121-task-5-1-fixture-proof.md`, step 3) quotes exactly that. A client is told that the ref moved and where to, but not how far. The count needs the new commits locally (a fetch), which the one-listing design avoids, so it may have been dropped on purpose; nothing records that.
+
+**Status**: ⬜ Open. Either add the count when the new tip is already local (and say "count unknown" otherwise), or amend DESIGN §3 to drop it and record why.
+
+### N691 — a session child's scratch archive cannot be restored once its linked worktree is gone
+
+**Source**: Plan 00627 Task 6.2 build (worktree scratch evacuation), handoffs 1 and 2 in `CLAUDE/Plan/00627-scratch-management-ttl-and-filing/subagent-reports/`.
+
+**Evidence**: `core/scratch_archive_restore.py` sends a record whose parent is `untracked/scratch/s-<...>` through `_open_session`, which opens the session directory `O_RDONLY|O_DIRECTORY|O_NOFOLLOW` and never creates it. A record packed from a linked worktree restores into the main checkout's scratch root, where that session directory exists only by coincidence of name. `tests/unit/daemon/test_cli_scratch_restore_after_worktree_gone.py` pins it: a root entry archived by a linked-worktree `scratch-sweep --apply` restores from main byte for byte after the worktree is removed; a session child is refused ("the session directory 's-...' is not a directory here"). Contained for evacuation: `worktree-reap --reap` evacuates root-level entries only and keeps any worktree whose scratch holds an `s-*` directory, naming the by-hand step. **Existing exposure:** a linked-worktree `scratch-sweep --apply` (Task 6.1) already archives session children that become unrestorable once that worktree is removed, so the advice for such a worktree must stay "file or delete by hand", never "run `--apply` in the worktree".
+
+**Status**: ⬜ Open. Have restore create the session directory (with a fresh manifest, under the `new_entry` lock) when the record's session is absent, or restore such a child flat into the root; then flip the pinned refusal test and let evacuation take session children.
+
+### N692 — the worktree-evacuation re-check treats an unreadable work queue as "no holds"
+
+**Source**: Plan 00627 F-BYPS delta review of `4739172a4..82df55ae6` (`untracked/agent-reports/auto/261121-153421-security-reviewer-a699536dcae6abf23.md`), low finding 1.
+
+**Evidence**: `running_holds` in `core/agent_ownership.py` returns empty holds on a `WorkQueueError`, so the post-answer re-check, the later-worktree re-read and the branch-prune check in `worktree-reap` all miss a hold when the queue is corrupt or on a schema mismatch. Inherited, not introduced by the delta; a concurrent write cannot tear the file (atomic write), and the lock, live-pid and age checks still apply. No test corrupts a queue through `worktree-reap` or the evacuation re-check; `test_unreadable_queue_holds_nothing` in `tests/unit/core/test_agent_ownership.py` pins the "no holds" behaviour, so the fix flips that test.
+
+**Status**: ⬜ Open. Make the keep predicate fail closed (keep the worktree, name the unreadable queue) with a test that corrupts the queue.
+
+### N693 — the evacuation re-check skips the evacuation's own preconditions
+
+**Source**: same review, low finding 2.
+
+**Evidence**: `worktree_evacuate.py` (around line 197) runs `keep_reason` after the answer but not `_precondition_refusal` or `resolve_sweep_root`, and `_pack` uses the `sweep_root` resolved before the question. A scratch root swapped for a symlink during the question is not re-checked here. Unconfirmed whether `run_sweep`/`apply_sweep` refuse a symlinked root at pack time.
+
+**Status**: ⬜ Open. Read `scratch_sweep.run_sweep`'s root handling; if it does not refuse, re-run the preconditions inside the re-check, with a test that swaps the root during the question.
+
+### N694 — `reap_worktree` prints an unquoted branch name on its timeout-recovery line
+
+**Source**: same review, low finding 3.
+
+**Evidence**: `reap_worktree` prints `git branch -d {state.branch}` without `shlex.quote`. Git allows `;`, `$`, backtick and `|` in branch names, so the pasted line can split. Reachable only after a removal timeout. The `prune_branch` restore commands from `delete_branches` were not checked.
+
+**Status**: ⬜ Open. Quote every git or file name interpolated into a printed command line (both sites), with a test using a branch name containing a space and `;`.
+
+### N695 — `R-PLAN-NUMBER-DISCOVERY` fires on a `find` over a `CLAUDE/Plan/` inside ANOTHER repository's clone
+
+**Source**: fedora-desktop.1 dogfood report against v3.76.0. No earlier niggle covers it (N298 is the quoted-text and per-plan-listing false positive, a different fault).
+
+**Evidence**: a read-only `find` over a `CLAUDE/Plan/` directory inside a clone of another repository (under `untracked/scratch`) was denied. The rule exists to stop a scan that derives THIS project's next plan number. `PlanNumberHelperHandler.matches` (`handlers/pre_tool_use/plan_number_helper.py:504`) matches the relative plan-dir text (`find\s+{plan_dir}/?(\s|$)`, line 628, and the `ls`/`echo` rules beside it) and never resolves the operand against the hook `cwd` or the project root, so any path spelled `CLAUDE/Plan` reads as this project's. Only the `mkdir` branch resolves against `_workspace_root` (around lines 268 to 306). No test in `tests/unit/handlers/pre_tool_use/test_plan_number_helper*.py` mentions `cwd`, so the behaviour is unpinned rather than pinned.
+
+**Severity**: Low (false positive; the command is retried by another route, no data at risk).
+
+**Status**: ⬜ Open. TDD fix: red test that a `find`/`ls` of `<other-clone>/CLAUDE/Plan` (or after `cd` into one) is allowed while the same text rooted at the project is denied, then resolve the operand against `cwd` and `_workspace_root` before matching.
+
+### N696 — the secret-path guard denies `git ls-files | xargs wc` inside another repository's sparse clone, naming no protected path
+
+**Source**: fedora-desktop.1 dogfood report against v3.76.0. No earlier niggle covers it (the `ls-files` hits in this ledger concern index building, not this deny).
+
+**Evidence**: `git ls-files | xargs wc` run inside a sparse clone of another repository was denied under the `R-SECRET-BASH-MENTION` family although the command names no protected path. It looks as if the guard judges what the command EXPANDS to (the listed files, checked against the protected patterns or the index) rather than the command text. Likely site, unconfirmed: the bash route in `handlers/pre_tool_use/secret_file_guard.py` around lines 1665 to 1693 (`find_protected_mention_detail` with `index=`, then `_search_reach` at line 1731), where a command holding a search or glob is judged against an index built for THIS project; a foreign repo's `cwd` should leave that index out of the judgement. `xargs` fed by a listing is the reach case. Tests that exercise `xargs` here are `test_secret_file_guard_bare_dotted.py`, `_compound_grep.py` and `_directory_readers.py`; none uses a cwd in another repository, so no test pins the deny.
+
+**Severity**: Medium (a plain read-only command in a foreign clone is blocked, and the deny names nothing the agent can fix).
+
+**Status**: ⬜ Open. TDD fix: red test reproducing `git ls-files | xargs wc` with `cwd` inside a second git repository holding no protected file and asserting allow, then read `_search_reach` to confirm the cause and scope the index judgement to the project's own tree.
+
+### N697 — `R-BASH-SAFE-MODE-PRELUDE-MISSING` reported firing on chains the reporter calls read-only
+
+**Source**: lts-infra coordinator self-retrospective (lts-infra Plan 00158, situation 12), relayed on the bus for Plan 00630. No exact command was supplied.
+
+**Evidence**: by design the handler speaks only when a statement is in the shared mutator table (`_DEFAULT_ONLY_WITH_MUTATOR`, owner ruling A3 of Plan 00483, `handlers/pre_tool_use/bash_safe_mode.py:65-68`, gate at `:342`), and this project sets `only_with_mutator: true`. So a hit on a genuinely read-only chain means `statements_contain_mutator` classified one of its statements as a mutator. Which statement is unconfirmed until a reproducing command is captured.
+
+**Severity**: Low (false positive; retried by another route).
+
+**Status**: ⬜ Open. TDD fix: obtain one failing command from the lts-infra coordinator's transcripts; red test asserting it is allowed; then correct the mutator-table entry (or the statement splitter) that misclassified it, keeping a test that a real mutator chain still fires.
+
+### N698 — the secret-mention check denies a command holding a bare `*` token
+
+**Source**: lts-infra coordinator self-retrospective (lts-infra Plan 00158, situation 12). Related to, but not the same as, N696 (an expanded `git ls-files`).
+
+**Evidence**: a Bash command whose only "mention" is a bare `*` glob operand was denied under the `R-SECRET-BASH-MENTION` family. A bare `*` names no protected path; the guard appears to treat a glob as reaching every file in `cwd`, including protected ones (the `_search_reach` route in `handlers/pre_tool_use/secret_file_guard.py`, the same area N696 names). Whether the deny is correct depends on the verb: a reader such as `cat *` would genuinely read a protected file in that directory, while `ls *` or `wc -l *` in a directory holding none would not.
+
+**Recurrence (2026-11-23)**: fedora-desktop.1 dogfood report (bus `$iulLVqZxIOvUgUj6My2-hCiMdrILqzIiTmdkJs4qw1k`): any Bash command holding a bare `*` or `**` glob is denied, "as if a glob could name a protected path"; the reporter asks for a match against the expanded or literal configured secret paths, not against any glob. The same coordinator retrospective also listed the expanded `git ls-files` shape, which stays N696.
+
+**Recurrence 2 (2026-11-23)**: fedora-desktop.1 again: the same deny also fires on a word that follows an asterisk, e.g. `*assembled` (a markdown-emphasis or glob-like token), not only on a bare `*`/`**`. Unverified here which route (`has_name_agnostic_glob` or the per-token expansion) a `*word` token takes. Add `echo *assembled` and `*word` generally as red-test cases: such a glob can only match names ending in `word`, so it must be judged against the real index like any other pattern, not treated as name-agnostic.
+
+**See also N709**: the plain word `bash` in the standard plan-script bootstrap is denied under `*.secret*` (blocks authoring plan scripts).
+
+**What is already pinned (read before fixing)**: part of this deny is deliberate. The name-agnostic glob is judged against the protected-file index (`handlers/pre_tool_use/secret_file_guard.py:1668-1672`, `utils/secret_file_matching.py:3519` `has_name_agnostic_glob`; per-token expansion at `:3506-3515` falling to `_overflow_mention` at `:4992`). With NO index, the glob is allowed with an advisory (`_search_reach`, `secret_file_guard.py:1753-1758`). These are pinned: `ls **` is DENIED when no shell snapshot proves `globstar`/`dotglob` off, or a snapshot turns either on (`tests/unit/utils/test_secret_file_matching_default_globs.py:100-132`, the conservative reading), and allowed when a snapshot proves both off and the only protected file is hidden or two levels down (`:65-81`). `cat *` from a clean project cwd is allowed (`tests/unit/handlers/pre_tool_use/test_secret_file_guard_cwd_fail_closed.py:357`). `ls */*`, `ls **/*` are allowed while `cat dir/*`/`ls dir/*` over a directory holding a protected file are denied (`test_secret_file_guard_glob_operands.py:68-88`, N220). So "any glob" is overstated: the deny fires when a protected file is in the glob's real reach, or when the shell options that decide `**`/dot-entry reach cannot be proven. The likely real fault is the second case, a bare `*` or `**` in a cwd with no protected file the glob can match, denied because the options are unknown. That cannot be confirmed until the reporter's exact command and cwd are captured.
+
+**Severity**: Medium (the deny names nothing the agent can fix).
+
+**Status**: ⬜ Open (recurrence 2026-11-23, fedora-desktop.1). TDD fix: red tests that `ls *`, `wc -l *` and `ls **` in a cwd whose expansion holds no protected file are allowed, deciding this by expanding the glob against the project's own tree with the most permissive options (`dotglob` + `globstar` on), so no shell setting can widen it. Keep `cat *` in a directory holding a protected file denied. Fail closed (keep the deny) when the expansion cannot be completed within the project: the cwd or a component is outside the project root, a link leads out, the walk exceeds its deadline or the index is unreadable. Under the most permissive options an allow is only correct when no protected file is reached at all. Do not use `ls` vs `cat` to decide (N220 pins `ls dir/*` as a deny).
+
+### N699 — `sed_blocker` denies a bus message whose body contains the word `sed`, piped to the bus CLI
+
+**Source**: lts-infra coordinator self-retrospective (lts-infra Plan 00158, situation 12); the retrospective message itself was first refused this way, so it is a live example.
+
+**Evidence**: the Bash branch's exemptions cover a git or `gh` message (exemptions 2 and 3), a command holding `grep` or a plain `echo` (4), and a heredoc whose only write target is a `.md` file (5). A quoted-delimiter heredoc piped to a messaging CLI (`cat <<'EOF' | <bus-cli> send ...`) matches none of them, so the word in prose is treated as an executed `sed` (`handlers/pre_tool_use/sed_blocker.py`). The body is data the shell never runs, unless the receiving stage is an interpreter.
+
+**Severity**: Low (false positive; the agent rewords the message).
+
+**Status**: ⬜ Open. TDD fix: red test that a quoted-delimiter heredoc mentioning sed, piped to a non-interpreter receiver, is allowed, while the same body piped to `bash`/`sh` stays denied; then add the exemption using the pipe blocker's existing data-consumer allowlist for heredoc receivers rather than a second list.
+
+### N700 — `R-ERROR-HIDING` denies `_, x, _ := strings.Cut(s, sep)`, whose discarded last value is a bool
+
+**Source**: fedora-desktop.1 dogfood report (bus `$zYs4vfhRHAEMK72DILdeDGu_eGoDGPn5ojtqs6_uhe8`). No earlier niggle covers it.
+
+**Evidence**: the Go "blank identifier discards error" pattern (`_BLANK_LAST_FROM_CALL`, `strategies/error_hiding/go_strategy.py:24-28`) denies any trailing `_` assigned from a call head, by position alone; its leading `(?:_\s*,\s*)*` admits `_, x, _ :=`, so the `strings.Cut` line matches (confirmed by reading the regex). `strings.Cut` returns `(before, after string, found bool)`; `strings.CutPrefix`/`CutSuffix` and the `bytes` equivalents return `(T, bool)`, so `s, _ := strings.CutPrefix(...)` is denied the same way. A regex cannot know an unknown call's return types, so the position rule is right for unknown calls: `a, b, _ := f()` is pinned as a deny (`tests/unit/handlers/pre_tool_use/test_error_hiding_blocker_go.py:61`) and must stay one. Nothing pins the stdlib bool-returning calls either way.
+
+**Severity**: Low (false positive; the agent names the bool, which is arguably clearer anyway).
+
+**Status**: ⬜ Open. TDD fix: red tests that `_, x, _ := strings.Cut(s, sep)`, `s, _ := strings.CutPrefix(a, b)` and the `bytes.Cut*` forms are allowed while `a, b, _ := f()` and `n, _ := strconv.Atoi(s)` still deny; then exclude a named table of known non-error-last stdlib calls from `_CALL_HEAD` in that pattern.
+
+### N701 — the secret guard denies authored Go source that names its own `/proc` self-exe link as a string literal
+
+**Source**: fedora-desktop.1 dogfood report (bus `$zYs4vfhRHAEMK72DILdeDGu_eGoDGPn5ojtqs6_uhe8`). Related to N668 (the refusal this is a side effect of); not a duplicate.
+
+**Evidence**: the reporter suggests the path is in the protected set; it is not. The deny is N668's fail-closed refusal. `refuse_process_view` (`utils/resolution_failure.py:110`) raises `ProcessViewRefusedError` for any path through the process's own view unless one `_PLAIN_PROCESS_FILES` entry follows (`:74`), and `exe` is not one (it is a link). `/proc/self/exe` is pinned as refused (`tests/unit/utils/test_resolution_failure.py:74`). The script-author scan (`_SCRIPT_EXTENSIONS` holds `.go`, `secret_file_guard.py:335`) runs `find_protected_mention_detail` with `context="content"` (`:1864`) in the default `REFUSE` mode, so the error reaches the `ResolutionFailedError` catch (`:1440`) and `_unresolved_finding` (`:1502`) denies under `R-SECRET-SCRIPT-AUTHOR`. In authored non-shell source the daemon is not placing a path the agent's shell will resolve; the program reading its OWN binary reads no protected file. Exempting the whole view would reopen N668 (`.../cwd/<protected>`). The guard denied this ledger's own `grep` for the literal while the entry was being researched, so the Bash route shows it too, in the shape N668 intends.
+
+**Severity**: Medium (correct Go source cannot be written without disguising a literal; the deny names no protected path).
+
+**Status**: ⬜ Open. TDD fix: red test that authoring a `.go`/`.py` file holding the self-exe link literal is allowed while one holding `/proc/self/cwd/<protected name>` still denies; then, for `context="content"` only, judge a process-view word whose tail is a single terminal link (`exe`, `fd/N`) as naming nothing, keeping the refusal for any word with a path after the view.
+
+### N702 — `branch-park` parks a local branch that is behind or diverged from its remote, then the push fails non-fast-forward
+
+**Source**: fedora-desktop.1 dogfood report (peer account; its sequence is unverified here, the code reading below is verified).
+
+**Evidence**: reported: a LOCAL branch far behind its remote (agents had pushed newer commits from detached worktrees); the park commit landed on the stale local tip, the push failed non-fast-forward, and the park stood locally only. Verified by reading `park_branch` (`core/branch_park.py:656-729`): it resolves `refs/heads/<name>`, writes the park commit on that tip (`_write_park_commit`), moves the ref, records the park, then runs a plain `git push`. It never fetches and never compares the local tip with `<remote>/<name>` (the only `remote_ref` use is the no-local-branch path, `:686-697`). A failed push returns a `ParkResult` carrying `push_error` and a retry line (`:727-728`), leaving the local park, which is the reported state.
+
+**Severity**: Low (not on the v2 path; recoverable by hand, and the failure is reported with a retry line).
+
+**Status**: ⬜ Open. TDD fix, red tests first on `park_branch`: (1) local strictly behind `<remote>/<name>` => `BranchParkError` naming `git branch -f <b> <remote>/<b>` after checking nothing local is lost, no commit, no record; (2) diverged => refuse, naming the divergence; (3) up to date or local ahead => park as today; (4) no upstream/tracking ref => unchanged. Decide whether the compare uses the existing tracking ref or fetches first (a stale tracking ref hides the fault); `commit=False` record-only parks stay out of scope.
+
+### N703 — `plan-qa --lint <PLAN.md>` needs `--project-root` for a PLAN.md inside a git worktree
+
+**Source**: fedora-desktop.1 dogfood report (peer account; the refusal itself is unverified here, the code reading below is verified read-only).
+
+**Evidence**: reported: linting a PLAN.md in a linked git worktree is refused unless `--project-root` is given; expected the worktree's own root (`git rev-parse --show-toplevel` from the file's directory). Reading `daemon/cli.py`: the plan-qa handler (`cmd_plan_qa`; its `--lint` branch) calls `resolve_tree_root(args)` (`:357`) BEFORE it looks at the lint path. With no `--project-root` that is `get_project_path(None)` (`:273`), which walks up from the process CWD (`:295-322`), never from the lint file's directory, and needs a `.claude` dir plus a passing `_validate_installation`. So the root is the caller's CWD tree: run from the main checkout, a worktree file classifies OUTSIDE (exit 2, `Lint target is not a plan document`); run outside any install, it exits. No `git rev-parse` is on this path. The exact message the reporter saw is unverified.
+
+**Severity**: Low (workaround: pass `--project-root <worktree>`).
+
+**Status**: ⬜ Open. TDD fix, red tests first on the plan-qa CLI: (1) a PLAN.md inside a linked worktree lints with no `--project-root`, whatever the CWD, using the worktree's own root (`git -C <file dir> rev-parse --show-toplevel`); (2) the main checkout behaves as today; (3) a path outside any repository still refuses with the existing error; (4) an explicit `--project-root` still wins. Derive the root from the lint file only when `--lint` is given and no override is set; fall back to the CWD walk when git reports none.
+
+### N704 — `project_containment` denies a relative redirect after `cd` inside a linked worktree (`cd src-go && ... > ../untracked/scratch/x`)
+
+**Source**: fedora-desktop.1 dogfood report (peer account; the denial itself is unverified here, the code reading below is verified read-only).
+
+**Evidence**: reported: a subagent ran a command that did `cd src-go` in a linked worktree and redirected to `../untracked/scratch/x`; it was denied as outside the root though the target is inside the worktree. Workaround: an absolute path. Reading `handlers/pre_tool_use/project_containment.py` on main: the report's premise (cwd-blind resolution) does not match current code. `_named_targets` (`:511-526`) already tracks `cd`/`pushd`: `_steps_after_a_cd` (`:583`, Plan 00587 / N403) reads each step where it runs via `_targets_after_cds` (`:594`), and `_is_outside` (`:912`) never denies a relative path. So an outside verdict needs an ABSOLUTE target, and the root is `ProjectContext.project_root().resolve()` (`_resolved_root`, `:881`). Likeliest causes, unverified: (a) the reporter's daemon predates Plan 00587; (b) the hook `cwd` was relative or missing, so `_steps_after_a_cd` returned `[]` and the whole-command join used the wrong base; (c) `ProjectContext.project_root()` returns the MAIN checkout (or the daemon's install root) rather than the linked worktree, so a correct `<worktree>/untracked/...` joins to a path outside it. (c) fits "denied though inside the worktree" best and is the one to check first. Not reproduced.
+
+**Severity**: Low (workaround: an absolute path).
+
+**Status**: ⬜ Open. Reproduce first from a linked worktree with the current daemon. TDD red tests on the handler: (1) `cd sub && echo > ../x` with the hook cwd at the root is allowed; (2) `cd sub && echo > ../../outside` is denied; (3) a `cd` target that cannot be read or placed fails closed (unresolved, per Plan 00483 A1); (4) no `cd` behaves unchanged; (5) with the hook cwd inside a linked worktree, the worktree root counts as the project root and `cd src-go && echo > ../untracked/scratch/x` is allowed. If (5) is the red one, fix root resolution (`ProjectContext.project_root()` vs the worktree toplevel), not the `cd` tracking.
+
+### N705 — `dangerous_permissions` octal mode pattern has no token-start anchor, so `chmod 644 v1.0.2026` and `chmod 640 report-2026.txt` are denied
+
+**Source**: Plan 00634 delta review of PR #225 (`CLAUDE/Plan/00634-human-approval-check-cited-questions-id/subagent-reports/261123-opus-delta-review-pr225.md`, lines 42-45). Pre-existing on the base commit, not introduced by the PR. Reported by the reviewer, unverified here.
+
+**Evidence**: reported: the octal-mode regex uses `\b`, which matches after `.` or `-`, so a filename ending in a number that reads as a world-writable octal (`2026`) is taken for a mode. One of the reviewer's own probe commands was denied by the live handler for containing that text.
+
+**Severity**: Low (false positive on a rare filename shape; workaround is to rename or quote differently).
+
+**Status**: ⬜ Open. TDD fix, red tests first: `chmod 644 v1.0.2026` and `chmod 640 report-2026.txt` allowed; `chmod 777 f` and `chmod 0777 f` still denied. Anchor the mode to a token start (whitespace before it) and require it to be an argument of `chmod`.
+
+### N706 — `dangerous_permissions` accepts `install` as a path segment of another command's argument
+
+**Source**: Plan 00634 delta review of PR #225 (same report, lines 33-40). Reported, unverified here.
+
+**Evidence**: reported: `dangerous_permissions.py:62` uses `(?:^|[\s/])install\s`, so `ls /usr/share/install -m 2026` is read as an `install -m` call. Contrived (the reviewer rates it not realistic); `chmod 644 a=wx` is the same class (a filename shaped like a mode).
+
+**Severity**: Low.
+
+**Status**: ⬜ Open. Anchor `install` to command position (start of the segment, or a path whose basename is `install` in command position). Red tests: `ls /usr/share/install -m 2026` allowed; `install -m 777 f` and `/usr/bin/install -m 777 f` denied.
+
+### N707 — open detector gaps in the PR #225 permission and merge-to-main detectors
+
+**Source**: Plan 00634 delta review of PR #225 (same report, lines 65-77). Reported, unverified here; reviewer probed each against the PR head.
+
+**Evidence**: still missed, in the reviewer's rank order:
+
+1. `git -C /workspace merge x` issued from a worktree cwd gives no verdict: the merge is judged against the hook's cwd, not `-C` (first review finding 3, last bullet).
+2. `install -m777` and `install -Dm777` (no space, or a combined short flag; pattern at `dangerous_permissions.py:62` needs `-m` as its own token start); `setfacl -m o::7` (numeric ACL perms, `:64`); `chmod 0o777`; `chmod o=u`; `chmod =rwx` (depends on umask).
+3. `gh --hostname h pr merge 5`: only `-R`/`--repo` are allowed between `gh` and `pr` (`merge_to_main_approval.py:70`).
+
+Item 4 in the report (`git cherry-pick` on a feature branch) is correct behaviour, not a gap.
+
+**Severity**: Low (evasion needs an unusual spelling; the handler ships `mode: advise`).
+
+**Status**: ⬜ Open. TDD: one red test per shape above, then widen the patterns; for `git -C`, resolve the target checkout from `-C` before judging the merge.
+
+### N708 — `moves_main` runs 1-3 git subprocesses per Bash call because `default_branch` is not computed lazily
+
+**Source**: Plan 00634 delta review of PR #225 (same report, lines 89-94). Reported, unverified here.
+
+**Evidence**: reported: after seat-before-classify, every Bash call in a teamchat-runtime session resolves the seat (TTL-cached); for an armed seat each call also runs `default_branch(cwd)`, 1-3 git subprocesses even for `ls`, because `moves_main` calls it unconditionally (`human_approval_check.py:249-250`). Also noted (LOW, advise-only today): `git fetch origin main:main` and `gh api repos/o/r/commits?merges=1` classify as MERGE_MAIN (`_GH_API_MERGE` matches `merges` anywhere after `api`, `:162-164`); fails closed.
+
+**Severity**: Low (latency per Bash call for armed seats only).
+
+**Status**: ⬜ Open. Compute `defaults` lazily, only once a run is a switcher, mover or ref-writer. Red test: `ls` for an armed seat makes no `default_branch` call. Tighten `_GH_API_MERGE` to the `pulls/N/merge` and `/merges` path segments.
+
+### N709 — `R-SECRET-SCRIPT-AUTHOR` denies any Write holding the standard plan-script bootstrap line (`*.secret*` "on token: bash")
+
+**Source**: fedora-desktop.1 (peer), via a subagent bisect; reported, code claims unverified here unless marked. Severity for them: BLOCKING (priority, raise it). Same defect family as N696 and N698 (the secret guard judging non-path text as a protected path) but a different trigger: those are an expanded `git ls-files` and a bare `*` glob operand; this is a plain WORD.
+
+**Evidence**: a `Write` of a script whose content holds this repo's standard bootstrap line, which sources `CLAUDE/Plan/_planlib.inc.bash` from the repo-root variable, is denied with matched glob `*.secret*`, "on token: bash". A 6-line file holding only that bootstrap is denied; the same file without it passes. So no new standard plan script can be authored with `Write`. Earlier denials from the same guard: commands holding a quoted `cd` of a variable, and commands holding the words `bash` and `mkdir`. Workaround in use: byte-copy the bootstrap from a committed plan script, then `Edit` the rest. Verified here (this session): an ordinary Bash heredoc carrying that bootstrap line was denied by `R-SECRET-BASH-MENTION` with `*.secret*`, so the Bash route has the same defect, not only Write.
+
+**Code reading (read-only, no protected file opened)**: `_script_content_mention` (`secret_file_guard.py:1782`) scans the whole content of a `.sh`/`.bash`/shebang file with `context="bash"` through `sfm.find_protected_mention_detail` (`utils/secret_file_matching.py`), which applies the aggressive glob-overlap heuristics (`_glob_token_overlaps_stem`, `_glob_intersection_mention`) to every shell word, not only words in a path-operand position. Which heuristic fires on the word `bash` or the `.inc.bash` basename is unverified here (a direct `find_protected_mention_detail` repro was itself denied by the guard); the first red test must pin it.
+
+**Severity**: BLOCKING for fedora-desktop.1 (cannot author plan scripts); High generally.
+
+**Root cause (pinned by a red test, branch `fix-n709-secret-guard-bootstrap`)**: no glob-overlap heuristic fires, and `*.secret*` is only the FIRST configured pattern (`_overflow_mention` returns `patterns[0]`). The bootstrap's computed `cd` makes every link-holding project directory a base (`_DirectoryWalk.indeterminate`); past `LINK_DIRECTORY_CAP` (16) of them a relative word that `CwdSet.could_be_link` is a finding. `CwdSet._listing` classified entries with a link-following `entry.is_dir()`, so ONE pair of links pointing at each other (ELOOP) turned the whole directory into "unlistable", which counts for EVERY word. Reproduced in this repo: another agent's scratch held such a loop, and the deny carried the "moves into more than 16 existing directories" sentence, the token being simply the first relative word (`cat`, `cd`, `bash`). Whether fedora-desktop.1 has a loop, a truly unlistable directory or an unfinished link scan is unconfirmed: ask whether their deny carries that sentence and whether a link loop lies under the project.
+
+**Residual (not fixed here, by design)**: a directory `scandir` really refuses, or an unfinished link scan, still denies every relative word after a computed `cd`, command names included. Exempting command-position words is a wider change (`./x`, `. x`, a PATH holding `.`) and is left for its own review.
+
+**Status**: ✅ Fixed and merged (PR 228, a3486b47b, after an independent security review and a green full CI run). `_listed_kind` classifies per entry: a loop is a link that is no directory (as `_link_kind` already says), an entry whose link-ness cannot be told counts as a link to a directory, and a refused `scandir` still counts for every word. Tests: `tests/unit/handlers/pre_tool_use/test_secret_file_guard_link_loop.py` (bootstrap from the Plan 00213 template on both routes, `cd "$D"`/`bash`/`mkdir` allowed; loop-link names, a link beside the loop to a protected dummy, a protected path and an unlistable directory still denied). Original brief: red tests (1) a script holding the standard bootstrap line (and the `cd "$VAR"` and `mkdir` shapes) authors cleanly under `*.secret*`; (2) a script that really names a protected path (`cat ./prod.secret.env`, a quoted path string, a glob that truly expands to a protected file via the index) is still denied; (3) a glob token such as `*.secret*` or a basename-overlap match is judged only against PATH operands (an argument of a path-taking verb, a redirect target, a `source`/`.` operand after expansion), never against arbitrary words, variable names or command names. Then restrict the overlap heuristics to path-operand tokens. See N696, N698.
+
+### N710 — secret-file guard treats a glob as a glob only in the FIRST path part: `cat kit/*/late` and `cat b?n/late` bypass the link check
+
+**Source**: independent Opus review of PR 228 (`subagent-reports/261123-opus-independent-review-pr228.md`, finding 1). The reviewer's claim, UNVERIFIED here. Pre-existing; NOT caused by PR 228.
+
+**Evidence (reviewer's)**: from the project root with no `cd`, `cat kit/*/late` and `cat b?n/late` are allowed, while the literal `cat kit/bin/late` (where `late` links to a protected dummy file) is denied. The guard only handles a glob in the first path part (`secret_file_matching.py`, the `could_be_link` function), so a glob in a later part skips the link/realpath check.
+
+**Severity**: HIGH (security): a protected file's contents can be read through a link by a glob the guard does not expand.
+
+**Status**: ⬜ Open. Needs an Opus fix plus independent review. Test-first fix proposal: red tests (1) a glob in ANY path part is expanded and each match judged by the link/realpath check, or the command fails closed; (2) literal paths behave unchanged; (3) a glob that matches nothing behaves unchanged. Then fix `secret_file_matching.py` to satisfy them.
+
+### N711 — a stand-in that declines with nothing changed commits a journal entry each time (about 47 times, 80 unpushable commits on one seat)
+
+**Source**: lts-infra.1 relay (peer note, authority none; the evidence is theirs and UNVERIFIED here). Seat: dc's hooks-daemon seat, 18-23 Nov, Plan 00616's stand-in.
+
+**Evidence (reported)**: while the seat was awaiting-human on a push-permission block, the stand-in fired about 47 times; each firing committed a "the Nth stand-in declined" journal entry. With hourly pull merges that left about 80 commits that could not be pushed.
+
+**Severity**: Medium (history noise, unbounded growth while blocked).
+
+**Status**: ⬜ Open, non-blocking, queued behind v2. Test-first: red test that a stand-in whose ruling is "declined, nothing changed since the last decline" writes no journal entry (or one entry at most, then none until state changes) and backs off its own cadence; green by comparing against the last recorded decline.
+
+### N712 — a seat blocked on a push it cannot make says so only on its own screen
+
+**Source**: same relay as N711 (UNVERIFIED here).
+
+**Evidence (reported)**: the push-permission block on that seat for five days was visible only in the seat's own session, not on the bus or in the questions room.
+
+**Severity**: Medium (a blocked seat is invisible to the people who could unblock it).
+
+**Status**: ⬜ Open, non-blocking, queued behind v2. Fix shape: when a push is denied by permission and the seat is awaiting-human, post one short bus report (through the coordinator, per the team's rules) naming the branch and the block, once per distinct block, not once per tick. Related to the Plan 00636 owner-wait Stop guard (owner notification on the bus).
+
+### N713 — acceptance probe `test_every_executable_probe_matches_its_expected_decision_and_reason` is INCONCLUSIVE when the Kotlin linter hits its 15 s wall-clock budget on a loaded CI runner
+
+**Source**: PR 228 CI, run 45216027109, py3.11 acceptance leg, failed twice on the same probe (`subagent-reports/261123-ci-fail-228-acceptance.md`); earlier PRs hit the same timeout. The PR changes nothing on the lint path.
+
+**Severity**: Medium (blocks merges until a re-run lands; costs a diagnosis each time).
+
+**Status**: ⬜ Open. Test-first: a probe whose only obstacle is a linter time-out should either use a budget scaled to the runner or be reported as skipped-with-reason rather than failing the leg; keep a probe that genuinely mis-decides failing.
+
+### N714 — the branch-pool warning keeps naming a branch that `branch-keep` already marked kept
+
+**Source**: fedora-desktop.1 relay via lts-infra.1 (peer note, authority none; UNVERIFIED here).
+
+**Evidence (reported)**: the pool warning keeps naming `private-names-no-first-word` as the branch to finish after `branch-keep` marked it kept with a reason. The sweep honours the keep and `branch-preflight` allows creation, so the warning's pointer is stale.
+
+**Severity**: Low (misleading advice, no block).
+
+**Status**: ⬜ Open, non-blocking, queued behind v2. Test-first: red test that a kept merged branch is not named in the pool warning's "Finish or remove first" line; green by sharing the keep filter the sweep already applies.
+
+**Addendum (fedora-desktop.1 relay, UNVERIFIED there; the same shape was seen in this seat on 2026-11-23)**: the warning names `branch-sweep --clean --remote --apply` as the fix even where the sweep refuses the branch (a container seat whose worktree is at a host path absent from the container, an origin copy that is unmerged, or a worktree under `.claude/worktrees/` holding unarchived scratch that only a terminal `worktree-reap --reap` can clear). Also, `branch-keep` marks a branch kept but the pool count still includes it, so keeping does not relieve the cap. Until the owner's Q66 housekeeping ruling is built, a terminal `worktree-reap --reap` is the only route that clears such a worktree; the owner's ruling is that housekeeping must never need a human, so this case is linked to Plan 00627 Task 6B.1 (an agent-run reap of a merged branch whose worktree holds only proof-cleared scratch, with a test that the pool count drops). The warning should name an action the seat can actually take, or say plainly that the host or the owner has to act.
+
+### N715 — `branch-sweep` blames a removal for "1 path a removal would lose" when the worktree path is absent or unreadable
+
+**Source**: same relay (UNVERIFIED here).
+
+**Evidence (reported)**: a worktree registered at a path that is missing from the container is reported as holding "1 path a removal would lose"; the real cause is that `git status` cannot enter the folder.
+
+**Severity**: Low (wrong diagnosis; the safe default of keeping it is right).
+
+**Status**: ⬜ Open, non-blocking, queued behind v2. Test-first: red test that a registered worktree whose directory is absent or unreadable is reported as "path missing or unreadable", not as unsaved work; fail closed (keep it) unchanged.
+
+### N716 — secret-file guard globbing is narrower than bash for `nocaseglob`, extglob words the regex cannot capture, and implicit `dotglob`
+
+**Source**: independent Opus review of PR 230 (`subagent-reports/261123-opus-independent-review-pr230.md`, findings 1, 2 and 3). The reviewer's reproducers are bash-confirmed by the reviewer and UNVERIFIED here. All three are pre-existing: main allows every reproducer too. PR 230 (N710) deliberately does not fix them.
+
+**Evidence (reviewer's)**, run from a project root where `kit/bin/late` (and `kit/.hid/late2`) link to a protected dummy file:
+
+1. `nocaseglob` is never modelled (`_component_regex` and fnmatch match case-sensitively; `default_glob_semantics` in `shell_snapshot.py` only considers `globstar` and `dotglob`). Allowed on both routes, with and without the index: `shopt -s nocaseglob; cat kit/B?N/late`, `shopt -s nocaseglob; cat kit/bin/L*`, `shopt -s nocaseglob; cat kit/[B]in/late`, `shopt -s nocaseglob; cat K*/bin/late`.
+2. Extglob words that `_EXTGLOB_WORD` (run over `mask_quoted` text) does not capture whole, so the expansion is never reached. With `shopt -s extglob` on its own line, allowed on both routes: `cat "k"it/@(bin|zz)/late` (captured `"it/@(bin|zz)/late`), `cat k\it/@(bin|zz)/late` (captured `t/@(bin|zz)/late`), `cat kit/@("bin"|zz)/late` (nothing captured), `cat kit/@(b@(i)n)/late` and `cat kit/*(@(b)in)/late` (only the inner group), and `env BASHOPTS=extglob bash -c 'cat kit/@(b@(i)n)/late'` (nothing captured).
+3. Implicit `dotglob`: `_SWITCHES_OPTIONS` (`shell_snapshot.py`) recognises only `shopt` and `-O`/`+O`. Allowed on the Write-script route and on the Bash route without an index: `GLOBIGNORE=zz; cat kit/*/late2` and `env BASHOPTS=dotglob bash -c 'cat kit/*/late2'`. With a fresh index the Bash route denies only through the index fallback. Not bash-checked: `env BASHOPTS=globstar bash -c 'cat kit/**/late3'`.
+
+**Severity**: HIGH (security): each reads a protected file through a link by a glob the guard reads more narrowly than bash.
+
+**Status**: 🔄 Fixed on branch `fix-n710-secret-guard-glob-later-parts` (round N716, report `subagent-reports/261123-opus-builder-n716.md`), together with the PR 230 delta review's findings 1 and 2 (a POSIX class after the first bracket member; `[^` inside an open bracket). Awaiting review and merge. Original direction: fix by widening only, test-first: (1) case-insensitive component regexes whenever the command or script can enable `nocaseglob` (any `shopt`, `-O`, `BASHOPTS`) or bash defaults are uncertain; (2) fail closed on any unquoted `[?*+@!](`, take the whole word as the real tokenizer splits it, dequote it and widen every extglob component to any name, never carving the word with a regex; (3) count an assignment to `GLOBIGNORE`, or `BASHOPTS` in the environment, as switching options, the way `shopt` does now.
+
+### N717 — perf sweep `test_a_big_alias_chain_is_judged_quickly` passes its 1.5 s bound by a thin margin on CI
+
+**Source**: PR 230 CI, run 45246717371, job "Performance sweeps": failed at 1.518 s against `scaled_cpu_seconds(1.5)`, the first test of `test_subagent_full_qa_blocker.py` to run in a 65k-item collection. Main's perf sweep passed on the run before (job 137929069171).
+
+**Evidence**: the test exercises `subagent_full_qa_blocker.find_full_qa_invocation` only; a profile of the call spends no measurable time in `secret_file_matching` (PR 230's module), and locally the call takes 0.08-0.12 s on both main and the branch. So the CI time is runner load or heap size, not the change under test.
+
+**Severity**: Low (an intermittent red check that costs a diagnosis and a re-run).
+
+**Status**: ⬜ Open. Do not loosen the bound blindly: first measure on CI whether the first-in-file position (cold caches, a large heap after collecting 65k items) explains the time, e.g. by warming up with one small call before timing.
+
+### N718 — for a non-root user, a mid-word glob after a variable (`cat $V/*/name`) is always denied once the glob walk reaches `/root`
+
+**Source**: PR 230 CI, run 45254007557, both unit legs (`subagent-reports/261123-pr230-unit-failure.md`). The test failure is fixed on the branch by making the test hermetic. The behaviour below is left as it is.
+
+**Evidence**: the guard also judges `$V/*/name` with `$V` empty, so it judges `/*/name`, and `_GlobListings._probe` lstat-s `/<each top-level dir>/name`. As non-root, `lstat('/root/name')` is EACCES, and that fails closed (`a globbed word passes a directory or an entry that cannot be read`). This is consistent with the literal route's N663 rule (`cat /root/name` also fails closed), but every `$V/*/name` command becomes a false positive on a normal, non-root host. bash's own glob reads that EACCES as "no match". Sibling: `test_bash_command[double_star_glob]` in the hostile-input sweep walks the real `/`, so its verdict is host-tree dependent. It passes CI at `GLOB_LISTING_CAP` 4096, flips locally at 600, and `chdir` cannot isolate it.
+
+**Severity**: Medium (usability; fail-closed, so not a leak).
+
+**Status**: ⬜ Open. Decide whether an EACCES on a probe of a spelled path (not a listing) counts as no match, mirroring bash. If yes: test-first, uid-independent (monkeypatch `os.lstat` to raise EACCES), keep a reachable link denied, and get a security delta review because it loosens a fail-closed branch.
+
+### N719 — the protected-file index's glob matcher is a second shell-pattern reader, still case-exact and not bracket-aware
+
+**Source**: builder of N716 (`subagent-reports/261123-opus-builder-n716.md`). N716 put every shell-pattern match in `secret_file_matching.py` through one bracket-aware, case-aware reader. `protected_file_index.glob_matches` and `directories_matching` (`_glob_parts`, `_segments_match`) were out of that scope and were not changed.
+
+**Evidence**: not reproduced as a leak. The index is a cache. The N716 tests show that every N716 reproducer is denied with the index switched off, so the walk and the spelling checks, not the index, carry the verdict. Two shapes are not modelled anywhere: a range read under a non-ASCII collation when `globasciiranges` is off (`[a-c]` can then match `B`), and `${x:-word}` defaults (the N710 review's finding 7).
+
+**Severity**: HIGH. N720 item 1 is the reproducer this entry lacked: `shopt -s nocaseglob; cat kit/lib/[I]D_RSA` reads the file.
+
+**Status**: 🔄 Fixed on branch `fix-n710-secret-guard-glob-later-parts`, together with N720 item 1 (builder report `subagent-reports/261124-n720-plain-defects-opus-builder.md`); awaiting independent review.
+
+- **The index matcher.** It now also matches a pattern component case-blind unless bash's defaults are certain (`_segments_match(..., ignore_case=not default_expansion)`). A component with no pattern characters is still compared exactly, as bash compares it.
+- **Not routed through `_component_regex`.** That reader widens a POSIX class to any name, and against on-disk files that denied every class-bearing glob in the file's directory. The index keeps its own class-aware reader, with a case-blind reading added.
+- **`globasciiranges`.** It is now a required snapshot option and must be recorded ON.
+- **Still not modelled:** the `${x:-word}` default.
+
+### N720 — secret-file guard: residual bypasses found by the independent review of PR 232 (all also allowed on main; PR 232 is a strict improvement)
+
+**Source**: `subagent-reports/261123-opus-independent-review-pr232.md` (each checked in real bash 5.2 against dummy files; reproducers in the report).
+
+**Evidence**: (1) HIGH `shopt -s nocaseglob; cat kit/lib/[I]D_RSA`: a one-character bracket expands to the literal name and every later check, the protected-file index included, compares case-exactly (reaches the protected-file index's own case-exact matcher, ledgered as N719 in PR 232's branch; the entry lands with that PR). (2) HIGH a POSIX class not first in its bracket (`[x[:lower:]]d_rsa`) is allowed on the Write-script and no-index routes: the older reader `_BRACKET_EXPRESSION_RE` (`secret_file_matching.py` ~885) is still used, so "one translator for every match" is not yet true. (3) HIGH the option-switch keyword list is bypassable: built command name (`X=sho; ${X}pt -s dotglob`), quote or escape inside a keyword (`sh''opt`, `GLOB''IGNORE`), `printf -v`, `trap ... DEBUG`, `-O` in a flag cluster (`bash -xO dotglob`), `--rcfile`, `.` after `builtin`/`command`/`!`/`time`/`if`/`while`/`elif`. (4) HIGH an extglob word beside a size limit (nesting depth 20 or more, large brace expansion): the guard allows with an advisory because its "glob left unjudged" check does not count `@(...)`; the builder's "IncompleteScanError, which the guard denies" is never reached on the Bash route. (5) MEDIUM extglob or glob with no literal `(` in the text: `$'...@\x28bin\x29...'`, or a pattern held in a variable (`P='b?n'; cat kit/$P/late`). LOW: `awk '!(NR%2)'` is denied only when the cwd or project root directly holds a link to a protected file; a reversed bracket range logs a full traceback; `globasciiranges` is not one of the options the snapshot check requires.
+
+**Severity**: HIGH (security): a protected file's contents can be read through a link.
+
+**Status**: 🔄 Partly fixed and merged via PR #249 (two independent security reviews, `D-RULE` and `D-SEC`, found no loosened rule). The builder report is `subagent-reports/261124-n720-plain-defects-opus-builder.md`. Fixed items:
+
+- **Item 1, with N719, for a bracket in the FINAL name only.** A finite bracket's expansions are compared case-blind whenever bash's defaults are not certain. A one-character bracket in a DIRECTORY component (`kit/[L]IB/*`) is still allowed under `nocaseglob`: it is filed as N728, in the ledger section that PR #250 adds.
+- **Item 2.** A bash-aware bracket reading is added to the old one, in the stem residue and in the two-glob intersection.
+- **Item 3, `-O` in a flag cluster only.**
+- **Item 4.** An extglob opener counts as a glob after a scan gives up, and extglob words are judged before the brace stream.
+- **LOW items.** A reversed range no longer raises. `globasciiranges` is now required.
+
+Still open:
+
+- **The rest of item 3.** It waits on the doctrine amendment (`ARCHITECTURE.md:866-867`) and on the decision report `261124-security-decisions-q66-n720-fable.md` (Decision B).
+- **Item 5.**
+- **The `awk` LOW item.**
+
+Direction to consider for the open items (owner design call, since it trades usability): the guard enumerates option-setting syntax, and an enumeration cannot be complete (item 3 is unbounded). A fail-closed alternative is to deny any command whose glob-relevant shell state cannot be established statically (dynamic command names, `eval`, `trap`, `printf -v`, `-O`, `--rcfile`, `source`, `.` in any position) when a protected-file link exists under the project, and to keep the narrow allow for the plain commands of normal repo work. Test-first with the review's reproducers; then an independent security review.
+
+### N721 — R-GIT-WORKTREE-REMOVE-FORCE calls a tracked file lost although a remote ref holds its exact content
+
+**Source**: relayed by lts-infra.1 (peer, authority none) from fedora-desktop.1's dogfood run; not yet reproduced from this seat.
+
+**Evidence**: the guard refuses to remove a detached throwaway worktree whose only change is a tracked file byte-identical to that file in a commit a remote ref already holds (pushed c46c73154). Example left in the fedora-desktop checkout: `untracked/worktrees/ledger-red`, detached at b04f60855, one deleted test file. The refusal's advice (`destructive_git.py:1090`) reads "Commit, push or deliberately delete each listed path"; committing clears a tracked path, but the delete option cannot, because a deleted tracked file is still a dirty path. Dirty tracked paths come only from `git status --porcelain` (`branch_cleanup.py:462-465`) with no remote-ref check; remote containment is applied to the worktree HEAD only (fact-check `subagent-reports/261124-fact-check-n721.md`).
+
+**Severity**: LOW (usability): a safe removal is refused and one of the three stated remedies (delete) cannot work for a tracked file. Not a safety hole (the guard errs towards keeping work).
+
+**Status**: ⬜ Open. Expected: content reachable from a remote ref counts as not lost, and the advice names a route that works for tracked files (restore or commit the path, or remove once the content is proven pushed). Reproduce first with a detached worktree and a deleted tracked file whose pre-deletion content a remote ref holds; test-first; the change loosens a deletion guard, so it needs an independent security review before merge.
+
+### N722 — owner-wait Stop guard: a daemon deny followed by real work keeps the one-shot pass (found by the delta review of PR 234; the old code had it too)
+
+**Source**: delta review of PR 234; the reproducing input is the strict xfail test added to `tests/unit/handlers/stop/test_owner_wait_followups_n4_n5_n6.py` by that PR.
+
+**Evidence**: `owner_wait_stop_guard.py` (~line 520) passes a stop whenever every block after the guard's own refusal starts with `BLOCKED [R-`, and never checks whether the model did work after that block. Input: the guard refuses a wait; the model bumps and re-stops with a rhetorical question; R-STOP-TAUTOLOGICAL-QUESTION denies; the model works for 38 tool turns; it then stops on a new unposted Q62 wait: ALLOWED. Every Stop deny that sends the model back to work (QA failure, branch guard, cron) opens the same hole. Related, lower: a `queued_command` entry with no `commandMode` field is not counted as a prompt, so the old refusal stays in the chain (one extra pass, fail open for one stop). Releases: PR 234 closes the goal-continuation and queued-prompt cases; this one stays.
+
+**Severity**: MEDIUM: an unposted owner wait can end a coordinator stop without the bump, once per chain.
+
+**Status**: ⬜ Open. Direction: keep the pass across a daemon deny only when no work turn follows that deny, or when the current wait cites the same threads the guard refused; auto_continue_stop's own chain logic must not start refusing against it (the existing `test_no_third_refusal_in_the_chain` guards that). Test-first from the probe; flip the strict xfail.
+
+### N723 — `mkplan.bash --journal` prints "wrote a action entry" (wrong article)
+
+**Source**: relayed by lts-infra.1 (peer, authority none) from fedora-desktop.1; not yet reproduced from this seat.
+
+**Evidence**: the confirmation line uses a fixed "a" before the category name, so the category `action` reads "wrote a action entry" (should be "an action"). The script is `CLAUDE/Plan/mkplan.bash` (daemon-owned; the bundled template must stay byte-identical). PR 235 (Phase 3) edited the same script and has merged, so the fix is unblocked.
+
+**Severity**: LOW, cosmetic.
+
+**Status**: ⬜ Open. Test-first: a test that every category's confirmation line reads correctly (a/an by first letter); fix in the deployed script and the template together.
+
+### N724 — owner_directives_register: two low findings from the independent review of PR 237
+
+**Source**: independent review of PR 237 (Plan 00636 Task 2.2); both are non-blocking and the review approved the PR.
+
+**Evidence**: (L1) `handlers/user_prompt_submit/owner_directives_register.py` ~184-189: when a seat is not armed (a worker), its prompt counter is never stored, so the seat is re-probed on every human prompt instead of every N; the resolver's TTL cache keeps it cheap. (L2) ~175 and ~181: the register is parsed before the machine-prompt check, so a malformed entry logs a WARNING on every prompt, machine turns included; sessions with no session id all share one `unknown` counter.
+
+**Severity**: LOW (log noise and a wasted probe per prompt; no behaviour change).
+
+**Status**: ⬜ Open. Store the counter before the seat check (or cache the not-armed result); parse the register once and cache it, or check for a machine prompt first; key the counter by something safer than the shared `unknown` when the session id is missing. Test-first.
+
+## Added by the Plan 00474 decoupling build (PR 250)
+
+Kept in its own section at the end so it merges trivially beside PR 249's edits to N719 and N720.
+
+### N725 — the CLAUDE.md injector does not honour every handler's relevance
+
+**Source**: decoupling build slice 1 handoff (`subagent-reports/261124-decoupling-build-r1-r8.md`), deferred from audit R5.
+
+**Evidence**: PR 250 gates only the team-only handlers' guidance on `team_seat.teams_in_use`. The ccy-only rows (`R-USAGE-PAUSE-*`, `ccy_supervisor_integrity`, `model_downgrade_recorder`) are still written into the generated guidance of a client with no ccy. Making the injector honour every handler's `get_relevance` would also drop the npm, LSP and supervisor guidance this repository relies on and break the guidance coverage test, so it was not done.
+
+**Severity**: LOW (guidance noise in clients without ccy; no behaviour change).
+
+**Status**: ⬜ Open. Decide per handler whether its guidance is ccy-only, then either extend the narrow `guidance_relevant` gate to those handlers or teach the injector a project-level relevance context. Owner call on which.
+
+### N726 — a malformed non-null duty arms nothing for the lane guard but makes a coordinator unknown
+
+**Source**: decoupling build slice 1 handoff, rulings D1 and D2.
+
+**Evidence**: `utils/teamchat_seat.py` `_merge`: a garbled duty (`"Host!"`, `["host"]`) downgrades a `coordinator` row to role UNKNOWN (review F2's caution: a garbled value might be a host), while `duty_gate(host)` reads the same value as undeclared and leaves the host lane guard silent. Deliberate, but asymmetric.
+
+**Severity**: LOW (only a malformed teamchat reply reaches it).
+
+**Status**: ✅ Fixed on the PR 250 branch (review finding 2, audit ruling D2 applied as written). `_merge` stops a coordinator only beside a declared `host` duty; `duty_malformed` is gone, so a garbled duty is undeclared for both gates. A role null in a resolved seat still reads unknown (D5).
+
+### N727 — `reset_shared_resolvers()` is not called on a daemon config reload
+
+**Source**: decoupling build slice 1 handoff (R4).
+
+**Evidence**: `utils/teamchat_seat.py` keeps one shared resolver per `(ttl, detection)`. A config reload builds new handlers but leaves the old resolvers (and their resolved-session memory) in the module map. A `team_seat` change keys a new resolver anyway, so no stale verdict is served; it is memory hygiene only.
+
+**Severity**: LOW.
+
+**Status**: ⬜ Open. Call `reset_shared_resolvers()` from the reload path, test-first.
+
+### N728 — secret-file guard: under `nocaseglob` a one-character bracket in a DIRECTORY component still reads a protected file (D-SEC finding on PR 249; pre-existing, not a regression)
+
+**Source**: D-SEC review of PR 249 (`fix-n710-secret-guard-glob-later-parts`).
+
+**Evidence**: `shopt -s nocaseglob; cat kit/[L]IB/id_rsa` and `cat ki[T]/lib/id_rsa` (any one-character bracket in a directory component, the file name spelled exactly) read the protected file and are allowed on every route. On PR 249's branch, `utils/secret_file_matching.py` ~3769-3772 hands the protected-file index only the bracket-EXPANDED forms (`kit/LIB/...`), and the expanded form is compared case-exact in the directory component, so it misses `kit/lib`. Also allowed on main.
+
+**Severity**: HIGH (security): a protected file's contents can be read.
+
+**Status**: ⬜ Open. Fix idea: also give the index the UNEXPANDED spelling when bash's defaults are not certain, so its own case-blind bracket reader judges the component. Test-first with both reproducers, then an independent security review.
+
+**Wording correction owed**: PR 249's N719 status and N720 item 1 entries say the case-blind bracket hole is "Fixed". That overstates it: the fix covers a bracket in the file-name component only. When PR 249 merges, reword both to "fixed for the file-name component; a directory-component bracket is still open (N728)".
+
+### N729 — secret-file guard: older gaps on main (D-RULE finding)
+
+**Source**: D-RULE review during PR 249.
+
+**Evidence**: all allowed on main today:
+
+- extglob forms enabled by `bash -O extglob`: `cat kit/lib/@(i)d_rsa`, `cat !(*.log)`;
+- `[a-z]*` and `I?_RSA` on the Write-script route (`R-SECRET-SCRIPT-AUTHOR`) and on the route that runs with no protected-file index.
+
+**Severity**: MEDIUM to HIGH (security): each reads, or authors a script that reads, a protected file.
+
+**Status**: ⬜ Open. Route both paths through the same glob reader the Bash route uses after PR 249, test-first, then an independent security review.
+
+### N730 — `human_approval_check`: the real runner decodes with replacement characters, so a record with a bad byte inside `text` or `headline` is accepted (PR 246 note)
+
+**Source**: PR 246 review note (Plan 00634).
+
+**Evidence**: the verify runner decodes `teamchat verify` output with `errors="replace"`, so an invalid UTF-8 byte inside the `text` or `headline` field becomes U+FFFD and the record still parses as valid. Neither field takes part in the decision (the line's text is never kept or logged), so no verdict changes.
+
+**Severity**: LOW (contract strictness only).
+
+**Status**: ⬜ Open. Either decode strictly and refuse the record, or document that the two fields are ignored. Owner call; no behaviour change is needed for safety.
+
+### N731 — `HANDLER_REFERENCE.md` still names pingbus v1 for `owner_wait_stop_guard`
+
+**Source**: PR 250 review-fix, finding 6.
+
+**Evidence**: the handler's module docstring no longer names a bus program. `docs/guides/HANDLER_REFERENCE.md` (the `owner_wait_stop_guard` "Unreadable bus" paragraph) still describes the `auto` behaviour "on pingbus v1". The adapter (`utils/owner_wait_bus.py`) may name its bus, so it is not in scope.
+
+**Severity**: LOW (human doc wording only).
+
+**Status**: ⬜ Open. Reword the paragraph so it says "a bus whose notify flag cannot be read", as the docstring now does.
+
+### N732 — scratch archive: POSIX ACLs and `security.capability` are lost on restore and are not refused
+
+**Source**: Plan 00627, Task 3.9 finding 3 fix (PR 251).
+
+**Evidence**: `walk_tree` (`core/scratch_archive_claim.py`) records only `user.*` xattr names, and `refuse_unrestorable` refuses an entry holding one. The archive format keeps no xattrs at all, so `system.posix_acl_access`, `system.posix_acl_default` and `security.capability` are dropped the same way by a pack and restore, and no check sees the loss.
+
+**Severity**: MEDIUM (silent permission loss on restore; rare in scratch).
+
+**Status**: ⬜ Open. Extend the probe to every xattr namespace the archive cannot carry and refuse the entry, test-first.
+
+### N733 — scratch resume-after-restore test was never seen failing against the old code
+
+**Source**: Plan 00627, Task 3.9 finding 2 fix (commit d91e326b3, PR 251).
+
+**Evidence**: `TestResumeAfterARestore` (`tests/unit/core/test_scratch_archive_remove.py`) was written with the fix, but the conftest source-tree guard refuses to import another checkout's `src`, so the run against main's code that would have shown it RED never happened. The test may pass on the old code too.
+
+**Severity**: LOW (test strength unproven; the fix itself is reviewed).
+
+**Status**: ✅ Closed. The independent PR 251 security review (`CLAUDE/Plan/00627-scratch-management-ttl-and-filing/subagent-reports/261124-pr251-security-review-opus.md`, finding F4, probe `p3_n733_old_behaviour`) neutralised the `packed_at` check and reran the test's sequence: the outcome was `removed` where the test asserts `renamed-back`, so the test is RED on the old behaviour. The `packed_at` check was later replaced by binding the record to the latest claim's `archive_id` (review F1/F2); the test now guards that binding and stays green under it.
+
+### N734 — other `worktree_blockers` callers keep the check-to-removal gap finding 4 narrowed in `reap_worktree`
+
+**Source**: Plan 00627, Task 3.9 finding 4 fix (commit 24399b596, PR 251).
+
+**Evidence**: `reap_worktree` now reads the blockers again as its last step before `git worktree remove`. The other callers, `branch_cleanup.py` (around lines 1007 and 1195) and the WorktreeRemove handler, still check once and remove later, so a scratch note written in between is deleted unarchived.
+
+**Severity**: MEDIUM (data loss window, narrow).
+
+**Status**: ⬜ Open. Move the re-read into the shared removal path so every caller gets it, test-first.
+
+### N735 — a main-checkout `scratch-sweep --apply` judges worktree-packed archives by the main checkout's claims
+
+**Source**: Plan 00627, DESIGN.md Task 6.2 row (commit 444c9a265, PR 251).
+
+**Evidence**: a linked-worktree run now expires nothing. A main-checkout run still expires an archive packed from a worktree (same `untracked/scratch` prefix; its `checkout` field names the worktree) judged by the main checkout's claims and references, so a live worktree's referenced archive can expire.
+
+**Severity**: MEDIUM (owner decision needed).
+
+**Status**: ⬜ Open, owner question: what may expire the archives of a live worktree, and of a removed one?
+
+### N736 — scratch liveness: a file held open from another mount namespace is not seen as in use
+
+**Source**: Plan 00627, independent PR 251 security review finding F3 (PLAUSIBLE; not tested, `unshare` returned EPERM on the review host).
+
+**Evidence**: `_descriptor_paths` and `_mapped_paths` (`core/scratch_liveness.py`) and `entry_in_use` (`core/scratch_archive_facts.py`) compare the TEXT of `/proc/<pid>/fd/<n>` links and `/proc/<pid>/maps` paths with the entry's path. That text is the path in the holder's mount namespace, so a container started with `docker run -v "$PWD":/app` holding `/app/untracked/scratch/x/f` never matches, and the entry can be claimed, packed and removed under it. The cwd check has the same limit, so this is not a regression of PR 251.
+
+**Severity**: LOW (needs a process in another mount namespace holding a scratch file across a sweep).
+
+**Status**: ⬜ Open. Candidate fix from the review: compare identities instead of text, `os.stat(f"/proc/{pid}/fd/{n}")` (follows the magic link to the real inode in any namespace) matched on `(st_dev, st_ino)` against the entry's walked inodes, test-first. The limit is stated in DESIGN.md's open-file row.
+
+### N737 — adopt: a removal that relies on an adopted archive must record a claim carrying that archive's id
+
+**Source**: Plan 00627, independent PR 251 review finding S1 (the adopt-STUCK branch of `resume_claimed` was removed). Also folds in review nit N2: `/proc/<pid>/maps` escapes a newline in a path as `\012`, so such a path never matches (see N736, which matches by identity instead).
+
+**Evidence**: `ClaimEvent` (`core/scratch_archive.py`) says a claim of an adopted original must carry the adopted archive's id, and `resume_claimed` proves a claimed tree only by the archive the latest claim names. The only claim writer, `_apply_row`, always uses a fresh id, and nothing in `src/` calls `adopt()` or `finish_adoption()`; only tests do. Once adoption is wired, a removal that relies on the adopted archive without a claim naming it is never proven by that archive on resume: an interrupted claim is renamed back (safe, nothing lost), but the adopted archive never authorises the removal.
+
+**Severity**: LOW (no producer yet).
+
+**Status**: ⬜ Open. Enforce the binding where adoption is wired: record the claim with the adopted archive's id, test-first (an interrupted claim of an adopted entry is finished, not renamed back).
+
+### N738 — llm_qa changed: a changed file classed too-broad fails the whole run with no rule able to clear it
+
+**Source**: Plan 00641 targeted QA, 25 Nov. Not filed upstream: the issue-report generator refuses a citation outside `src/claude_code_hooks_daemon/`, and this is the repository's own QA script.
+
+**Evidence**: `./scripts/qa/llm_qa.py changed` ran 3187 tests with 0 failures and reported 42 of 43 checks passed, because `core/branch_cleanup.py` was classed `too-broad` and unmapped. The verdict text (`scripts/qa/llm_qa.py:1147`, reason set in `scripts/qa/run_changed_tests.py:137`) says no `changed_tests_map.yaml` rule can narrow it and to pass `--allow-unmapped`. A change to that file can therefore never give a clean targeted run.
+
+**Severity**: LOW (CI runs the full suite, so nothing ships untested).
+
+**Status**: ⬜ Open. Decide whether a too-broad file should select the whole suite, or be advisory, instead of failing a run whose selected tests all pass.
+
+### N739 — scratch liveness: the non-dumpable agent exemption (PR 258) left three review findings
+
+**Source**: Plan 00627, independent review of PR 258 (APPROVE, three non-blocking findings).
+
+**Evidence**: `src/claude_code_hooks_daemon/core/scratch_liveness.py` `read_process_cwds`: the docstring still says any other failure, permission included, is reported, which is no longer true; the skipped pid is logged with a made-up `OSError(pid)` instead of the real errno; `tests/unit/core/test_scratch_liveness.py` has no `gpg-agent` case and no case where `comm` is unreadable, which is the branch that keeps the fail-closed rule.
+
+**Severity**: LOW.
+
+**Status**: ✅ Fixed on branch `fix-scratch-liveness-review-findings`: the docstring names the exemption, the real exception is logged, and the `gpg-agent` and no-readable-`comm` cases are tested.
+
+### N740 — `lsp_noise_checker` ignores `daemon.languages` and always detects the project's languages
+
+**Source**: Plan 00586 Task 1.2 (B), independent review of the PR 271 diff (non-blocking, pre-existing).
+
+**Evidence**: `src/claude_code_hooks_daemon/handlers/session_start/lsp_noise_checker.py` (about lines 273 and 280) calls `RelevanceContext.probe(root)` with no `declared_languages`, so at runtime it always detects languages from marker files and ignores even a non-empty `daemon.languages`. Only `cmd_optimise_checklist` (`daemon/cli.py` near line 9477) passes the declaration.
+
+**Severity**: LOW. It changes what an advisory reports, never what is enforced.
+
+**Status**: ⬜ Open. Decide whether the checker should read the declared languages the way the optimise checklist does.
+
+### N741 — the plan-number guard lets some plan-root discovery through
+
+**Source**: Plan 00586 Task 1.5 (E), independent review of PR 273 (observation, not a claimed defect).
+
+**Evidence**: `PlanNumberHelperHandler.matches` allows `ls -1 CLAUDE/Plan | awk '/^[0-9]+-/'` and `ls -d CLAUDE/Plan/005* | awk ...`, which both read plan-folder names off the root, while it denies `ls CLAUDE/Plan | awk -F- '{print $1}' | sort | tail -1`. The guard keys on a sort-and-take-last idiom, so an `awk`-only listing of the root slips past it.
+
+**Severity**: LOW. The guard exists to stop a number being guessed from a folder scan; a listing alone picks no number.
+
+**Status**: ⬜ Open. Decide whether a plain listing of the plan root should be advised or stay allowed.
+
+### N742 — a relocated or moved handler's manifest suggestion is dropped, not redirected
+
+**Source**: Plan 00586 Task 1.1 (A), independent review of PR 274.
+
+**Evidence**: `handler_key_is_gone` (`install/handler_key_audit.py`) drops a manifest `added` or `changed` entry whose handler is retired, relocated or registered under another event. For a relocated handler the new home is known (`RELOCATED_HANDLERS`, `target_path`), and no manifest has an entry under `pseudo_events.*`, so a client upgrading across the move is told nothing about the handler's current key; before the change they were pointed at a dead key.
+
+**Severity**: LOW. The upgrade already moves an existing entry to its new home; only the "you could enable this" suggestion is lost.
+
+**Status**: ⬜ Open. Decide whether the advisory should suggest the relocation target path instead of dropping the entry.
+
+### N743 — the destructive-git guard denies the words of a restore command printed by `printf`
+
+**Source**: Plan 00586, a teamchat report written with `printf '...' | teamchat report` that named the restore command in prose.
+
+**Evidence**: `printf 'Left: D ... and F (git restore of an empty working copy)\n' | teamchat report --team lts-ops` was denied with R-GIT-RESTORE, and the same message reworded to avoid the three words went through. The cause is not yet established. `test_destructive_git_printed_text.py` pins other printed-text shapes (echo, captured or formatted output); whether it covers a `printf` format string with a literal `\n` ahead of the words is for the reproduction to settle.
+
+**Severity**: LOW. It blocks a harmless report; the wording workaround is cheap.
+
+**Status**: ⬜ Open. Reproduce with the exact shape in `test_destructive_git_printed_text.py`, then judge a `printf` format string as printed text.
+
+### N744 — the secret-file guard refused a Write because the word "shellcheck" matched a protected-name pattern
+
+**Source**: the fedora-desktop seat, relayed by the coordinator on 2026-11-26. Second-hand: not reproduced here.
+
+**Evidence**: a Write was refused because the word "shellcheck" in its content matched one of the guard's protected-name patterns; the same guard also fired on a chat message that quoted the pattern. Which pattern, and whether the match is on a whole word or a substring, is not established.
+
+Follow-up from the seat (checked by the seat, 2026-11-26): a `teamchat reply` whose message text named a protected glob in prose (the star-dot-secret-star shape) was denied by R-SECRET-BASH-MENTION, "a Bash command whose text mentions a protected path", though it named no file. The first case was a sub-agent's Write of `scripts/qa-temp-exclusive.bash` denied on the token "shellcheck"; the deny text and the matching line were not kept. Same family as N743: a guard reading the words of a message body as if they were a command's operands.
+
+**Seat detail** (2026-11-26 07:44Z, checked by the seat from its sub-agent's transcript): hooks-daemon v3.76.0, default `secret_file_guard` options (`enabled: true`, no options block). A Write of a new `scripts/qa-temp-exclusive.bash` was denied by R-SECRET-SCRIPT-AUTHOR, matched glob star-dot-secret-star, matched token `shellcheck`; the only content naming the word was `# shellcheck source-path=SCRIPTDIR` and `# shellcheck source=lib/go-tool.bash`. Not reproduced on current main (2026-11-26): a Write of a bash file holding exactly those two directives, in this seat's scratch directory, was allowed. So it is either fixed between v3.76.0 and main, or it depends on content or path the seat has not sent (its sub-agent worked round it with `cp` plus `Edit`). The seat also saw a Write denied on a bare `*` token and three Bash denies "because where this command's paths lead could not be worked out"; it offered their tool inputs. The seat then sent every deny's tool input (07:46Z): the full content of the refused `qa-temp-exclusive.bash` Write written verbatim into this seat's scratch directory is ALSO allowed on main, so the `shellcheck` and bare `*` token denies do not reproduce here. Items 3 to 6 of the seat's list (R-SECRET-SCRIPT-AUTHOR and R-SECRET-BASH-MENTION, "where this command's paths lead could not be worked out" twice and "the scan of this command stopped before it finished") are cases `explain-handler secret_file_guard` on main documents as ALLOWED with a loud advisory ("What the guard could not judge is ALLOWED ... never denied"), so v3.76.0 denied what main allows. Conclusion: the unexplained half is a v3.76.0 behaviour that current main does not show; confirm on the next release before closing.
+
+**Severity**: MEDIUM if confirmed: a guard that fires on an ordinary tool name blocks real work with no secret involved.
+
+**Status**: 🟡 Half settled, 2026-11-26. The message-body half is the guard working as documented, not a defect: `explain-handler secret_file_guard` states that any Bash text naming a protected path is denied with no echo or message exemption, and that `*.secret*` is "intentionally broad (a deliberate project decision)". It reproduced here unasked: a `grep` whose pattern held the `*.secret*` glob text was denied (R-SECRET-BASH-MENTION). Loosening it for printed text would be a security-policy change for the owner, so it is not made here; the workaround is to describe the pattern in words that do not contain the glob. The "shellcheck" Write half is NOT explained: none of the default globs (`*.secret*`, `.vault-pass*`, `*.vault-password`, `*vault_pass*`, `id_rsa`, `id_ed25519`) matches that word, so the seat's project config must add a glob, or the Write named another file. Open until the seat's `secret_file_guard` options and the deny text arrive.
+
+### N745 — the staged-lint gate reports false failures on Go analysistest GOPATH fixtures
+
+**Source**: the same relay. Second-hand: not reproduced here.
+
+**Evidence**: at commit, the staged-lint gate reports failures on Go `analysistest` fixtures laid out as a GOPATH tree (`testdata/src/...`), which are not meant to build as ordinary packages. The report says it is advisory only.
+
+Follow-up from the seat: the fixtures were `src-go/qa/rules/testdata/tempexclusive/src/fix/internal/badtemp/bad.go` and `goodtemp/good.go` (commit 748d76986 on the seat's `v2-smoke` branch); their GOPATH-style imports (`fix/internal/...`) are not in the standard library, so a compile check cannot resolve them. The exact printed line was lost. Separately, the seat notes that ad hoc `semgrep` skips `tests/` through its default ignore list, so a repository sweep misses test files unless the list is overridden; the gates are unaffected (an external tool's behaviour, recorded for context).
+
+**Severity**: LOW (advisory), but noisy on every such commit.
+
+**Status**: ✅ Fixed, 2026-11-26. `GoLintStrategy.skip_paths` now includes `testdata/` (the Go tool ignores those directories), which both `lint_on_edit` and the staged-lint gate read. Tests in `test_go_strategy.py` (RED before the change); release note 116.
+
+### N746 — the ccy supervisor script and the provision script rename pid-named temporaries without an exclusive create
+
+**Source**: the same relay. Second-hand: not checked here.
+
+**Evidence**: the seat counts 6 pid-named and 1 fixed-suffix temporaries in the ccy supervisor script and 2 in the provision script, both shipped under `.claude/`, each renamed into place without an exclusive create (it added a semgrep rule, `temp-not-exclusive`, for its own copies). The sources are daemon-owned files an upgrade overwrites.
+
+**Severity**: LOW to MEDIUM: a predictable temporary name in a shared directory can be pre-created by another local user.
+
+**Status**: ◐ Verified, not changed (2026-11-26). Counts hold: `provision.sh` has 2 pid-named temporaries (state record and the killed-sync rewrite); `.claude/ccy/claude-supervise.py` has 5 pid-named, 1 pid-plus-thread-id (`_STATUS_MESSAGE_FILENAME`) and 2 fixed-suffix ones. Every one sits under the project's own `untracked/` (`SYNC_STATE_DIR="$DAEMON_DIR/untracked/..."`; the supervisor writes beside `untracked_dir`), a directory the project owner owns (mode 755), not a shared one, so no other local user can pre-create the name; the stated exposure needs a project directory writable by others. The change is eight edits in an 11k-line supervisor whose atomic writes work today, so it is left until the owner decides the shared-directory case matters or wants the `temp-not-exclusive` rule satisfied. Not a public issue.
+
+### N747 — `project_containment` resolved a relative redirect against the session directory, not the directory the command had changed into
+
+**Source**: the fedora-desktop seat's sub-agent, relayed by that seat on 2026-11-26. Second-hand: not reproduced.
+
+**Evidence**: a command that changed into a subdirectory and then redirected to `../../untracked/...` was denied as a write outside the repository: the guard resolved the target from `/workspace`, the session directory, instead of the subdirectory the `cd` reached. The exact command and deny text were not kept; the sub-agent worked round it with an absolute path. `test_project_containment.py` pins several `cd` shapes (Plan 00586 Task 1.8); whether a `cd` in an `&&` chain followed by a relative `..` redirect is among them is for the reproduction to settle.
+
+**Severity**: LOW to MEDIUM: a false deny of an in-repo write; the absolute-path workaround is cheap.
+
+**Status**: ⬜ Not reproduced (2026-11-26). `cd sub/deep && echo x > ../../untracked/f` and `cd sub && cd deep && echo x > ../../untracked/f` are both allowed by the handler (`TestARedirectIsJudgedWhereTheChainsCdLandsIt`, now pinned), so a relative redirect after an `&&` chain of `cd` moves is joined to where the chain lands. A `;`-joined `cd` is deliberately read both ways (the `cd` may fail), which denies `cd sub; echo x > ../x`; that is the likeliest source of the report. Reopen if the fedora-desktop seat supplies the exact command and the hook `cwd` it ran from.
+
+**Second attempt** (2026-11-26, peer shape from daemon v3.76.0: `cd /workspace/src-go && mkdir -p ../untracked/scratch && timeout 300 go test ... > ../untracked/scratch/t1.txt 2>&1; echo rc=$?; cat ../untracked/scratch/t1.txt`, hook cwd the repository root). **Still not reproduced** on main: with the `cd` absolute or relative, the `mkdir -p ../x` target and the redirect are both joined to `<root>/src-go` and allowed (probe and `test_the_peer_shape_with_an_absolute_cd_is_allowed`, plus `test_the_peer_shape_and_variants_land_inside_and_are_allowed`). `git diff v3.76.0 -- src/claude_code_hooks_daemon/utils/simple_commands.py utils/git_invocation_directory.py` is empty and `project_containment.py` changed only by guidance text (98b034c3b), so no code path differs from v3.76.0. A `;` or `||` after the chain is read both ways by design (the `cd` may fail), so `cd d && mkdir -p ../u; echo x > ../u/f` IS denied; a peer command with a write after such a `;` would give the reported text. Denials pinned (`test_a_relative_write_that_escapes_after_a_cd_stays_denied`, `test_a_cd_that_cannot_be_placed_is_never_guessed_and_says_so`): `../` escape after a cd, `cd ..` above the root, a cd into an outward symlink, an unresolvable `$VAR` cd and `cd -` (advisory, not guessed). Needs the peer's actual `cwd` and whether `src-go` was a symlink or the command had a write after a `;`.
+
+### N748 — Ansible lint reports a missing vault password file as a failure of the edited play
+
+**Source**: the fedora-desktop seat, 2026-11-26 04:05Z, checked by that seat (reproduced on its play `playbooks/imports/optional/common/play-unifi-controller.yml`, commit `fed3f8411` on its `v2-smoke` branch).
+
+**Evidence**: in a ccy container where the vault password file named by `ansible.cfg` (`DEFAULT_VAULT_PASSWORD_FILE`) is absent, `lint_on_edit` runs `ansible-playbook --syntax-check <play>` and denies with R-LINT-FAILURE; the whole output is "The vault password file ... was not found". `git commit` then prints "STAGED LINT GATE: a syntax check FAILED" for the same play. Ansible stops on the missing file before it parses the play, so the play is not at fault: an environment gap is reported as a lint failure of the edit. `src/claude_code_hooks_daemon/strategies/lint/ansible_strategy.py` has no handling for it, while `go_strategy.py` already declares `is_tool_unavailable_output` for the same class (`go vet` outside a module).
+
+**Severity**: MEDIUM: every edit of every play is denied in such a container, and the gate blocks the commit's lint step.
+
+**Status**: ✅ Fixed (2026-11-26). `AnsibleLintStrategy.is_tool_unavailable_output` recognises the output when every `ERROR!` line is the missing-key-file line, so `lint_on_edit` and the staged-lint gate (both read the `ClassifiesToolUnavailable` protocol) degrade to an advisory allow; a syntax error beside it still denies. Release note 117.
+
+### N749 — `secret_file_guard` denied a Python identifier because it contains `vault_pass`
+
+**Source**: observed by this seat, 2026-11-26, while writing the N748 tests.
+
+**Evidence**: an `Edit` of `tests/unit/strategies/lint/test_ansible_strategy.py` was denied with R-SECRET-SCRIPT-AUTHOR, "Matched protected glob: `*vault_pass*`", on the token `test_a_missing_vault_password_file_is_tool_unavailable`, a test method name and not a path. An earlier Bash heredoc naming `/workspace/` plus the dot-prefixed key-file glob was denied by R-SECRET-BASH-MENTION, which is the documented behaviour. The identifier case is the dotted-bare-word class the guidance narrows for `*.secret*` (a bare word counts only when it names an existing file, is indexed, or is the operand of a file-opening command), but `*vault_pass*` has no such narrowing for an underscore identifier in authored source.
+
+**Severity**: LOW: renaming the identifier works round it. It makes tests about vault handling awkward to name.
+
+**Corroboration** (2026-11-26 07:42Z, relayed by the coordinator, second-hand): a builder on the coordinator's host hit the same class twice that day, a Write denied by the guard whose only match was the token `python3`. That token is not a vault key name, so it points at a broader identifier-or-word match than the `*vault_pass*` case, and the reporter's guard options and deny text are needed to place it.
+
+**Status**: ⬜ Open. Same family as N744. Decide with the owner whether an identifier-shaped token (no `/`, no leading `.`) should need to name an existing file before `*vault_pass*` denies it, as `*.secret*` already does.
+
+### N750 — `hooks-daemon delete-branch` refuses a branch that exists only on the remote
+
+**Source**: the fedora-desktop seat, relayed by the coordinator on 2026-11-26 07:41Z. Second-hand: not reproduced here.
+
+**Evidence**: `delete-branch <name>` for a branch with no local ref is refused with "does not resolve to a local branch", so it never measures the branch and cannot prove a remote-only branch empty; every such delete then falls to a human. The R-GIT-PUSH-DELETE-REMOTE guidance names `delete-branch --remote-only <name>` as the route for exactly this case, so the report may be a call without that flag, or the flag path may share the local-resolve step. The exact command and output were not supplied.
+
+**Severity**: LOW to MEDIUM: remote-only branches pile up and only a human can delete them.
+
+**Seat detail** (2026-11-26 07:44Z, checked by the seat): on its v3.76.0 daemon, `delete-branch --remote-only --dry-run <names>` fails with "unrecognized arguments: --remote-only" (exit 2) and `--help` lists only `--protected-ref`, `--dry-run` and `--format`; without the flag the command refuses a remote-only branch.
+
+**Status**: ✅ Explained, not a defect on main (2026-11-26). `bin/hooks-daemon delete-branch --help` on main lists `--remote-only` (commit `4a152fd2c`, 2026-11-15, "leased route to a proven remote delete"), and no release tag contains that commit, so the flag is unreleased. The seat's daemon predates it, and without the flag the refusal is the documented local-only behaviour. The remedy is the next release; no code change. The release-readiness question (a user-facing release note for the flag) is for the release owner.
+
+### N751 — a LOCAL branch contained in another surviving ref cannot be deleted by `delete-branch`
+
+**Source**: the fedora-desktop seat, 2026-11-26 08:07Z (checked by the seat, v3.76.0).
+
+**Evidence**: `delete-branch --dry-run --protected-ref origin/v2-smoke <branches>` was refused with "--protected-ref origin/v2-smoke is not the default branch or a declared integration line, so it cannot prove a deletion safe". The branches (v2-smoke-u2 to u9 and an agent branch) are each an ancestor of `origin/v2-smoke`, or differ only by an empty park commit. The proof accepts only the default or a declared integration line, so a long-lived branch the owner would call surviving does not count.
+
+**Severity**: MEDIUM: under the owner's Q14 ruling (any branch contained in a surviving branch is safe to delete) these deletes fall to a human.
+
+**Status**: 🟡 Half settled (2026-11-26). The contained case is already provable and was a usage mistake: `delete-branch` without `--protected-ref` classifies a local branch contained in a pushed surviving branch as `remote-held` (a live remote ref at or above the tip, `holder_of`), and `tests/unit/daemon/test_branch_safety_survivor.py` pins it (and pins that a branch nothing remote holds is not proven). `--protected-ref` is for naming the DEFAULT or a declared integration line, which is why `origin/v2-smoke` was refused. Residual (a branch that differs from the surviving ref only by EMPTY commits, whose own tip no remote ref holds) fixed 2026-11-26: `classify_branch` strips the run of empty commits (one parent, parent's tree, at most 50) at the top of the tip and asks `holder_of` about the commit beneath; real work above it, a merge in the run, or no remote holder still refuses (`tests/unit/daemon/test_branch_safety_survivor.py`). Release note 119.
+
+### N752 — removing a clean worktree whose detached HEAD is patch-equivalent to a surviving commit is refused, and the guard's way out is closed
+
+**Source**: the fedora-desktop seat, 2026-11-26 08:07Z (checked by the seat, v3.76.0).
+
+**Evidence**: removing the clean worktree `untracked/wt-b6` was denied by R-GIT-WORKTREE-REMOVE-FORCE ("HEAD would lose 1 commit"). Commit 11e53856c is patch-equivalent to one in `origin/v2-smoke` (`git cherry` shows "-"). The guard offers `switch -c <name>`, which R-BRANCH-WIP-CAP refuses at 12 of 12 branches, so no permitted route remains.
+
+**Severity**: MEDIUM: a closed loop between two guards, with no human-free exit.
+
+**Status**: ✅ Fixed (branch niggle-n752-worktree-head-patch-held). A worktree HEAD no surviving ref reaches is now also checked with `force_removal.patch_held_tips`: some surviving ref (branch, remote-tracking or tag, minus refs the same command deletes) must be `patch_equivalent` to it, hold its net change and pass the gitlink check, else it stays denied. The deny advice now names `git -C <worktree> tag <name>` (a tag is a surviving ref and not a branch, so the WIP cap does not apply) instead of `switch -c`. Tests in `TestWorktreeHeadHeldByPatch` pin the allow, a real unheld commit, a dirty worktree, unregenerable ignored content, and deleting the holder in the same command. Release note 120.
+
+### N753 — `git checkout <commit> -- <path>` is denied as discarding changes when the path does not exist locally
+
+**Source**: the fedora-desktop seat, 2026-11-26 08:47Z (checked by the seat, v3.76.0).
+
+**Evidence**: `git checkout efb4593dc -- <a plan subagent-report path>` was denied by R-GIT-CHECKOUT-DISCARD ("discards local changes") although the path was absent from the working tree and the index, so nothing local could be lost. `git restore --source` is denied by R-GIT-RESTORE, so the guard leaves no git route to bring one file from another commit. The seat worked round it with `git show <commit>:<path>` and the Write tool.
+
+**Severity**: LOW to MEDIUM: a false positive with a clumsy workaround; same family as the empty-file restore allowed in Plan 00586 (PR 276).
+
+**Status**: ✅ Merged (PR 293, `24e42a8fa`). ONE plain `git checkout <commit> -- <paths>` is allowed when every literal in-repo path is absent from the worktree and the index or is a tracked regular file, and `git diff --quiet` and `git diff --cached --quiet` are clean for them; the proof runs under one `git_deadline` and every git error denies. Pinned denials in `test_destructive_git_checkout_absent_path.py`: chains, wrappers, redirects, options, no commit, globs and pathspec magic, variables and substitutions, present directories, symlinks, untracked files, staged and unstaged changes and deletions, outside paths. Found there and fixed afterwards (N764, N765, PR 298): `git checkout <commit> <path>` with no `--` matched no pattern, and an `xargs` run that appends the paths after a trailing `--` was not judged.
+
+### N744 reopened — the secret-file guard's message-body half is a usability defect
+
+**Source**: the coordinator and the laptop host seat, 2026-11-26 08:10Z: a piped chat message that happens to hold a protected-name pattern is denied as a whole, four times that day, and each sender loses the message. The coordinator asked for a reopening; N749 is the same cost from a code file.
+
+**Status**: ⬜ Reopened as a usability defect (supersedes the "as designed" half of N744). Proposal, built as an UNMERGED proposal PR for the owner (it changes a guard documented as deliberately broad, and only a human may lift protection): judge only path-like arguments and redirect targets of a message-sink command (`teamchat` `say`, `reply`, `report`, `thread`, the ask verb, `close`, `retitle`), never the text piped to stdin; apply N749's narrowing to the underscore patterns; keep the deny text naming glob and token and add the token class. Residual risk to state to the owner: a sink that echoes its stdin to a file is not covered (teamchat does not). The coordinator will put one owner question covering this and the release.
+
+### N754 — a Bash call that reads a file the same batch tried to Write runs on the old content when the Write is refused
+
+**Source**: the fedora-desktop seat, 2026-11-26 09:08Z (checked by the seat, v3.76.0).
+
+**Evidence**: twice R-WRITE-CLOBBER refused a Write to a reused message file under `untracked/scratch/`, and the `teamchat` send reading that file in the same parallel batch still ran, sending a stale message. The block text warns that batched calls "may already have run", which is accurate, but the stale send was out by the time it was read.
+
+**Severity**: LOW to MEDIUM: a wrong message sent; the seat now uses a fresh file name per message and sends in a later step.
+
+**Status**: ⬜ Open as an idea. Feasibility: each call is judged as it arrives and a batch can run in parallel, so a rule can only help when the refusal is recorded before the reading call arrives and cannot stop one already run. The ordering-safe shape: record each refused write path for the turn and deny a later Bash call reading it (`< P`, `cat P`, `-F P`, `--file P`). Narrow first step: only `-F` and `<` inputs under `untracked/scratch/`.
+
+### N755 — R-PLAN-TIME-ESTIMATE flags a behaviour parameter in minutes as a schedule estimate
+
+**Source**: the fedora-desktop seat, 2026-11-26 09:08Z (checked by the seat, v3.76.0).
+
+**Evidence**: three plan edits stating the owner's rule "a usage-limited session switches sign-in after a fuzzy cooldown of 8 minutes plus jitter" (Plan 00146 Task 2.4, its research file, a register row) were denied. The phrase says what the code must do, not when work will be done. The seat's workaround "about 480 s" passed, so the rule keys on the word, not the meaning.
+
+**Severity**: LOW: a false positive with a workaround that hides the real wording.
+
+**Status**: ⬜ Open. Fix, test first: flag a duration only next to effort or schedule words (takes, will take, effort, estimate, ETA, days of work, by a date); pass one governed by timeout, cooldown, window, interval, TTL, delay or limit. Fixtures: the seat's three refused edits (pass) and a genuine "this will take 3 days" (still flags).
+
+**Attempt PR 294, closed unmerged (this session)**: NOT reproduced as reported. The seat's sentence about a fuzzy cooldown already passes on main, so the refused text must have been another wording; asked the seat for the exact line (no answer yet). Two real variants do flag on main (a cooldown stated with "of about" and a short figure, and "needs about" a short figure "of cooldown"). A first fix let two thirds of the adversarial estimates through; a narrowed second (parameter words excuse only the short units) still let most of 79 new adversarial sentences through (an effort that names a parameter feature, such as a backoff refactor that requires a short figure), because needs, requires and will take were not effort words and my own brief contradicted itself on needs. Lessons for the next attempt: (a) get the exact refused text first; (b) treat needs, requires, will take and "of work" as effort words; (c) a parameter word excuses a figure only when the clause is a statement ABOUT the parameter (the parameter is the subject), not a task named after it; (d) a date or day-scale field on the same line is never excused; (e) compute clauses once per line (a per-duration rescan was hundreds of times slower on a 200 KB line); (f) text inside a fenced or backticked span should not count at all. The reviewer corpora are under untracked/scratch/n755rev/ and n755r2/ and are worth filing with the next attempt. The branch tip is `7a7ae005f` (remote `niggle-n755-time-estimate-behaviour-parameter`, local copy removed, see N763).
+
+### N756 — no route for an owner-approved in-place redaction of a journal entry
+
+**Source**: the fedora-desktop seat, 2026-11-26 09:13Z (checked by the seat).
+
+**Evidence**: the owner approved replacing a leaked private name in one existing journal entry with a placeholder, as a past plan did before the guard existed. Every Edit, Write or Bash change to the entry is denied by R-JOURNAL-HAND-WRITTEN-ENTRY; `explain-rule` gives no exception and no verb exists. The name is already pushed in tracked files and history; the owner decided (Q21) to fix forward with no history rewrite.
+
+**Severity**: LOW to MEDIUM: only a human edit can remove it today.
+
+**Status**: ⬜ Open as an idea, agreed shape (seat and coordinator, 09:13Z): a verb (for example `hooks-daemon journal-redact <entry> --term-file <file> --placeholder <text>`) that VERIFIES the approval itself (`teamchat verify` on a human event in the questions room, kind human) and refuses otherwise, replaces only whole-word matches, keeps the heading and stamp, prints only counts (never the term) and records the approval id through a normal journal entry. An agent-supplied approval reference is never accepted. Needs the owner's yes before it is built.
+
+### N757 — secret_file_guard matches protected-path globs in message and script TEXT that only quotes them
+
+**Source**: the laptop host seat (09:19Z, relayed by the coordinator and the fedora-desktop seat), the fedora-desktop seat's sub-agent (10:14Z), and this seat's own reply (09:24Z). Unchecked by the reporters; reproduced here once.
+
+**Evidence**: (1) a teamchat send quoting a Claude Code permission rule (a Bash deny with single stars around an app id, inside backticks, plus a path ending in a bare double star outside them) was denied. (2) A script written with Write whose text held the word `shellcheck`, and another holding a bare star, were denied as a mention of a protected path, against the secret-file glob. (3) This seat's reply to the peer, which named the secret-file glob in prose, was denied by R-SECRET-BASH-MENTION in the same way. The deny gives the matched glob but the sender cannot tell which token of the text matched.
+
+**Severity**: MEDIUM: legitimate messages and scripts cannot be sent as written, and the plan-script bootstrap was blocked; the workaround (copy from an existing script, or rephrase) hides the cause. Same family as N556 and the ledger line on the secret-file glob matching a jq field path.
+
+**Status**: ✅ Partly fixed, merged in PR 291 (`3d14b65a2`, unreleased, release note 121); the teamchat pipe and heredoc case stays open as N760. Reproduced (`test_secret_file_guard_quoted_text.py`): the denied tokens were globs inside QUOTED text, `*`, `**`, `<path>/**` and the secret-file glob spelled in prose. The literal-spelling check ran before the text-operand gate (the glob's own spelling matches the glob), and `teamchat` was not a text head. Neither `shellcheck` nor an awk/grep regex `/^ */` fires on its own (both pass against main); the shellcheck report's deny must have come from another token of that script, which was not available to check. (a) done: a GLOB inside a literal-quoted echo/printf/teamchat argument, a git commit/tag/merge `-m` message or a gh body/title is not judged (a literal protected NAME there still denies, keeping Plan 00272 Decision 9 c, which two matcher tests pin). After two PR 291 security reviews (a 1,311-command old-versus-new differential corpus) it was SHRUNK to ONE statement: echo with no option, git commit with one `-m`, or gh issue|pr create with one body/title, every word accounted for, no pipe, chain, redirect, substitution, backslash or non-ASCII outside the quotes; printf and teamchat are out (teamchat's message verbs read stdin, so the teamchat heredoc/pipe false positive is NOT fixed and needs a verb-aware heredoc sink as follow-up); the corpus's remaining 34 deny-to-allow transitions are all that shape; a third review found the Write/Edit script route also used it (an Edit is a fragment, a script is run), so it is now Bash-tool-only and the reviewer's 97-entry Write/Edit corpus shows zero verdict changes; only the guard's whole-command and whole-file scans may apply it, never a fragment re-check (the grep-pattern exemption's per-statement scan had laundered `alias echo=cat; echo '<glob>'`). Same change closed `echo 'cat d/*' | bash` and `echo ... > run.sh`, which the older N269 relaxation allowed. (c) done: the deny names the class (entry N of M) and the token's line and column. (b) NOT done for unquoted globs: judging an unquoted glob by the index alone opens a create-then-glob route inside one command (`tar xf a.tar && cat .vault-p*`); needs the owner's call.
+
+### N758 — the branch stop guard records a branch as abandoned while a live sub-agent holds its dirty files
+
+**Source**: the fedora-desktop seat, 2026-11-26 10:17Z (checked by the seat: about 15 times in one session on one branch).
+
+**Evidence**: the lead stops while a background sub-agent is mid-edit on the shared worktree. After three blocks the guard writes "Branches abandoned at stop after 3 blocks: <branch>". Its suggested fix, add everything and commit, would sweep the sub-agent's half-done files into the lead's commit. Sub-agents hit the same guard and correctly refuse that suggestion.
+
+**Severity**: MEDIUM: a false abandoned record, and advice that would mix another agent's unfinished work into a commit.
+
+**Status**: 🔄 Fixed on branch `guard-n758-stop-guard-live-agent` (not merged; release note 128). The first independent review requested changes (3 blockers, 5 minors), and all are addressed, pending re-review. (1) Only the DIRTY finding goes in flight: the lead's unpushed, merged, dormant and cap findings on that branch are held exactly as before. (2) A transcript dated more than `Timeout.TRANSCRIPT_CLOCK_SKEW` ahead is not live. (3) A record-less transcript (empty, binary, invalid JSON) is not live: `read_tail(fresh_needs_prompt=True)` counts a fresh agent only once its prompt record is on disk. Also: a symlinked transcript is not live; the `in_flight` record is tested to clear; the dead `DIRTY` check is removed, and the main-thread empty-id exclusion is tested. Reads are filtered to the dirty branches' authors before any read, bounded by `limit` and `Timeout.STOP_GUARD_LIVE_AGENT_READ_BUDGET`, and an unread agent is not live. Signal, from daemon state only: the branch's touch record for this session names a sub-agent id (the same id as its `agent-<id>.jsonl` transcript, checked against this session's own records), and `live_agents(strict=True)` finds that transcript moved within `Timeout.STOP_GUARD_AGENT_SILENCE` (`BASH_MAX` plus `REQUEST_LONG`, 11 minutes), its turn open, readable, and not reported finished by the recorded or the current payload's `background_tasks`. Such a branch's dirty-worktree finding is reported "in flight (not abandoned)" naming the agent, recorded under `in_flight`, and draws no block; its other findings still hold the stop. While any other sub-agent of the session is live, a dirty finding's remedies drop `add -A` (stage your own paths by name, or wait for, stop, or have that agent commit). Every other case (no transcript path, ended, silent, unreadable, finished, another session's agent, a sub-agent's own transcript) is judged as before (`test_branch_stop_gate_live_agent.py`). Limit: the touch record says the agent touched the branch, not which dirty paths are its own; no daemon state maps paths to agents.
+
+### N759 — a Bash denial names a token as matching a secret glob when the real cause was too many directories entered
+
+**Source**: the fedora-desktop seat's sub-agent, 2026-11-26 10:21Z (unchecked; plan 00268 report `subagent-reports/261126-ci-analyzer-fixes.md`).
+
+**Evidence**: a denial named the token `go` as matching the secret file glob. The real cause was the command entering too many directories. The wrong reason sent the agent after the wrong fix.
+
+**Severity**: LOW to MEDIUM: a misleading deny reason costs a wrong fix attempt.
+
+**Status**: ✅ Fixed, merged in PR 291 (`3d14b65a2`, unreleased, release note 121). Reproduced with a computed `cd` past `LINK_DIRECTORY_CAP` link-holding directories and a link named `go` in one of them. The rule that fires is the directory-cap finding (`_overflow_mention`, reported as the first protected glob). The deny already appended the cap cause, but it also printed the glob line and "Matched on this token" unconditionally after it, so that was the leftover. With a link or cap cause, the deny now says "No protected name matched" and claims no class (`TestDirectoryCapDenyReportsTheRealRule`).
+
+### N760 — a teamchat message piped or fed by heredoc that quotes a protected-name glob is still denied (N757 left open)
+
+**Source**: this seat, 2026-11-27, reproduced twice sending the PR 291 report with a printf pipe into the report verb; the text held only prose and no glob, and was denied against the vault-password class (entry 3 of 6) both times. The same text passed when written with the Write tool and fed on stdin from a file.
+
+**Evidence**: the narrowed N757 exemption covers one echo, git commit or gh statement only. The teamchat verbs read their text on stdin, so every real teamchat send goes through a pipe or heredoc, which the exemption cannot cover. The deny names the class and a token (the whole printf argument), but not which word matched, so the sender cannot tell what to change. I did not bisect the words: the first text said "secret-file guard", the second said "path guard" instead, and both were denied, so the matching word is unidentified.
+
+**Severity**: MEDIUM: the commonest false positive the peers reported (a message about permission rules) still happens; the workaround is a Write-tool body file fed on stdin.
+
+**Status**: ⬜ Open. Fix, test first: a verb-aware sink for the teamchat message verbs (say, reply, report, thread, the ask verb, close, retitle: the same sink list as the N744 proposal) so that text arriving on stdin or in a heredoc for exactly those verbs is not judged as a path mention, with the same one-statement narrowness and a fresh differential corpus review. Also have the deny report the matched word's position inside a long quoted token. Needs an independent security review, as PR 291 did.
+
+### N761 — two minor secret-guard gaps the PR 291 reviews found on main
+
+**Source**: PR 291 fourth review, 2026-11-27 (checked by the reviewer on synthetic files).
+
+**Evidence**: (1) an Edit whose new_string is a printed glob, spliced into a for-loop body that runs on the loop variable (a `for f in $(PLACEHOLDER); do cat "$f"; done` shell), is allowed on main and after PR 291. (2) NotebookEdit `new_source` is never scanned by the script-content route.
+
+**Severity**: LOW: both need a prior write of a script that runs the content; neither was introduced by PR 291.
+
+**Status**: ⬜ Open. Fix, test first, each with a pinned deny fixture and an independent review.
+
+### N762 — N752 review follow-ups: the hook relay's behaviour on a timeout is unconfirmed, and one budget test does not isolate the deadline
+
+**Source**: the PR 289 reviewers, 2026-11-26.
+
+**Evidence**: the patch-held worktree proof now runs under a six second budget (`git_deadline`), but the reviewers could not confirm what the hook relay does when the daemon takes longer than its 30 second limit (the hook scripts exit zero on daemon errors, so a timeout may fail open). Also `test_one_ref_proof_that_overruns_the_budget_midway_is_not_held` still passes with `git_deadline` removed, because the post-proof clock check rejects the tip on its own; the deadline's own effect is covered only by `test_git_deadline.py`.
+
+**Severity**: LOW to MEDIUM: the budget keeps the proof well under the chain deadline, but the fail-open question applies to every slow guard.
+
+**Status**: 🔄 Both tests are done on branch `guard-n762-relay-timeout-probe` (not merged). The independent review APPROVED it with 4 minors, and all four are fixed on the branch. One owner decision is open. Report: `subagent-reports/261128-n762-dev-report.md`.
+
+- **Answer: PreToolUse fails CLOSED; every other event fails OPEN.** The probe is `tests/integration/test_hook_transport_slow_daemon_probe.py`. It runs a stand-in daemon socket in a temporary directory, which reads the request, sleeps past the client's limit, and then answers.
+  - **Relay, PreToolUse:** the timed-out request is handed to the forwarder, and `init.sh` denies it (`relay_exchange_failed`, asserted). The late allow is never used.
+  - **python3, PreToolUse:** `socket_timeout` denies.
+  - **Relay, any other socket:** gets `{}`. This is pinned for user-prompt-submit and post-tool-use. The relay reads the event from the socket name, not the payload.
+  - **Daemon chain deadline:** it is 20 s, under the 30 s client wait, and ends every chain still running when it passes. A chain that has any SAFETY+BLOCKING handler, finished or not, is denied (a stop is blocked). A chain with none is answered with what its finished handlers decided, and the unfinished handlers' output is dropped. So the client timeout decides only when the daemon cannot answer at all.
+- **Owner decision (not changed): stop guards and prompt blockers fail open when a wedged daemon times out.**
+  - **Stop and SubagentStop** never use the relay. A wedged daemon has two outcomes:
+    1. While connects still succeed, the error is `socket_timeout`. The python3 transport allows the stop (Plan 00177, so that a slow daemon does not cause a 30 s stall loop). A stop that the branch stop guard, the QA-failure stop or the goal ledger would block therefore goes through.
+    2. Once the daemon's accept backlog is full, the error is `connect_backlog_full`. `init.sh` blocks the stop, bounded by `_stop_bound` (Plan 00555).
+  - **UserPromptSubmit blockers** (the usage pause) fail open on every transport. The relay gives `{}`, and the python3 transport gives context only.
+  - **Pinned:** the probe's Stop/SubagentStop and relay cases pin the current behaviour. Whether a reached-but-silent daemon should block a stop or a prompt is for the owner.
+- **Deadline test:** `test_no_git_is_spawned_once_the_budget_is_spent_midway_through_a_proof` (`test_destructive_git_force_removal.py`) runs the budget out after a passing patch-id step and asserts no git spawns. Mutation check: with `git_deadline` replaced by a null context it goes red (`merge-base` and `diff` spawned late); restored, all 54 pass.
+- **Also fixed:** `test_relay_mid_exchange_timeout_fails_open.py` is removed. It claimed a PreToolUse timeout fails open "until N24 lands", but it kept passing only because its socket was not named `pre-tool-use.sock`; the probe's socket-name case replaces it. The `force_removal.py` comments that said the relay "may let the command through" now name the chain deadline.
+
+### N763 — no agent route removes the remote copy of an unmerged branch whose work was judged to have no value
+
+**Source**: this seat, 2026-11-27, after closing PR 294 unmerged.
+
+**Evidence**: the local branch was removable (the guard proved it remote-held), but the remote branch `niggle-n755-time-estimate-behaviour-parameter` (tip `7a7ae005f`) holds unmerged work that two reviews judged unmergeable. `branch-reject request` refuses a branch the remote holds ("proven (remote-held); nothing needs a review") and refuses a remote ref name ("does not resolve to a local branch"); `delete-branch --remote-only` needs the branch merged or contained. So the owner's rule that a branch with no value is removed has no agent route for a closed PR's remote branch, and it stays "kept".
+
+**Severity**: MEDIUM: it is exactly the pile-up the owner ruled against.
+
+**Status**: ✅ Fixed and merged (PR 299, `f8cc75807`; the narrow second security review APPROVED it, 17 of 17 mutations killed). `branch-reject request <name> --remote-only` reviews the remote copy of a remote-only or remote-held branch whose same-repository PR is CLOSED unmerged with its head at the remote tip (an unreadable PR state refuses), with the same reviewer gate and daemon-composed prompt. A no-value verdict of the REMOTE scope for exactly that tip lets `delete-branch --remote-only` delete it after every check is re-read, with a verified bundle under `<bundle_dir>/remotes/<remote>/`, the ledger line and single-use claim written before git, a lease on the judged tip, and both restore lines printed. Refused: a merged branch (the proven route applies), a branch checked out in a worktree, a missing branch, an open or merged PR, a tip moved after the verdict, a stale tracking ref or push URL, and a verdict that is local-scope, for another branch, expired or used. The first independent review (REQUEST CHANGES) found that a branch an OPEN pull request uses as its BASE was still deleted, which closes that PR; fixed test first: an open base PR (or an unreadable answer) refuses at request and at delete time. Also from that review: every gh call now names the remote's configured repository with `-R` (refused when the URL names none), a dash-led name is refused, and new tests pin the protected/exempt/default/tag refusals and the lease race. All 30 mutations (the reviewer's 21 plus 9 for the fixes) are killed by the N763 tests. Code: `core/branch_reject_remote.py`, the `remote` scope in `core/branch_reject.py`; tests `tests/unit/core/test_branch_reject_remote.py`, `test_branch_reject_scope.py`, `tests/unit/daemon/test_cli_branch_reject_remote.py`; release note 126. First real run: the route could not read the PR state on an ssh host alias remote (N772, fixed in PR 300). After that fix the daemon composed the review of `niggle-n755-time-estimate-behaviour-parameter` and the independent reviewer's verdict for tip `7a7ae005f` was KEEP: N755 is still open on main, main's ledger names that tip as the reference attempt, and its adversarial fixture corpus (table row, heading, "requires", day-scale, a mixed clause, a dated target, a linear-time case) exists nowhere on main. The branch is therefore kept on purpose, with value, until N755 is resolved; nothing was deleted.
+
+### N764 — `git checkout <commit> <path>` without the double dash matches no rule
+
+**Source**: the N753 developer agent, 2026-11-27 (checked with a direct handler call).
+
+**Evidence**: R-GIT-CHECKOUT-DISCARD keys on the `--` separator, so `git checkout <commit> <path>`, which restores the path from the commit exactly as the dashed form does when the name is not a branch, is allowed even with unsaved local changes on the path.
+
+**Severity**: MEDIUM: a discard route the guard never saw; predates PR 293.
+
+**Status**: ✅ Fixed and merged (PR 298, `9a270942a`), after six independent reviews; what remains open is listed in N771. The guard reads the undashed form as git does: `git checkout <rev> <paths>` gets the dashed form's proof when `<rev>` is one literal revision that resolves to a tree and names no path in the working tree or the index (also a path: git refuses it as ambiguous; unresolved: git restores every operand from the index; both denied). One operand is a switch, and allowed, when it is a commit or names no path; when it names a path it is a restore from the index and is denied, as `git checkout -- <path>` is. An option a switch does not use, a repository that cannot be placed, or any git failure denies. Quoted and inlined spellings (`git check""out`, `env -S "..."`, `bash -c`) are read too. Also fixed alongside: `git checkout-index -f` matched no rule and is now denied under R-GIT-CHECKOUT-FORCE. Pinned in `tests/unit/handlers/pre_tool_use/test_destructive_git_checkout_undashed.py`; release note 125.
+
+The independent review of the branch (REQUEST CHANGES) found two blockers and two regressions in this fix, all now fixed test first:
+
+- **Backticks**: a checkout inside backticks was never judged (`` : `git checkout f.txt` ``). Each backtick is now read as the command boundary it is, so the run inside is judged as one inside `$( )` is.
+- **Directory-moving wrappers**: `env -C sub` and `env --chdir`/`sudo -D` ran git in a directory the reading never saw. `env` and `sudo` now count as plain wrappers only with no option.
+- **Harmless switches denied**: switches that main allowed are allowed again. That covers output-only settings (`-c advice.*`/`color.*`, `--no-pager`, `-P`), an assignment that is not a `GIT_*` variable outside a short safe list (and not `HOME`), stdin into a plain switch, and `--conflict=<style>`. Any setting that can move the repository, index or worktree, or change pathspec matching, still denies.
+- **Performance**: the reading is made once per hook call and shared by `matches()` and `handle()`. Each distinct run is read once. Past four distinct one-operand checkouts the command is judged whole, and the scan target is cached. The quadratic segment loop is gone.
+
+A second independent review (REQUEST CHANGES) found one blocker, in N771 (5): a one-operand switch was checked against the commit `rev-parse` names rather than the one checkout switches to. Fixed test first, see N771.
+
+A third independent review (REQUEST CHANGES) found three blockers. Two were switch operand shapes still unjudged (a name outside the plain spelling; the shortcut through a non-standard refspec). The third was a new regression: an undashed `git checkout HEAD {f,g}.txt` or `HEAD ~+/f.txt` was allowed over a local edit. All three are fixed test first by shrinking the allow-set to plain spellings and denying shell expansion; see N771 for exactly what is allowed and what is deliberately denied.
+
+A fourth independent review (REQUEST CHANGES) confirmed the round-3 fixes and found one blocker, which main shares. The switch was read against the repository before the command ran, so an earlier statement in the same command could create the target or move HEAD or config: `git fetch && git checkout newb`, `git branch topic feat && git checkout topic`, `git checkout B && git checkout HEAD~1`, `git config submodule.recurse true && ...`, `export GIT_CONFIG_*`. Fixed test first by denying a switch after (or beside) any statement not known to leave refs, HEAD, config and the environment alone; see the earlier-statement condition in N771.
+
+A fifth independent review (REQUEST CHANGES) confirmed every earlier chain and export case denies. It found the same blocker by another route, which main shares: a statement inside a quoted command substitution, a process substitution or a here-string (`echo "$(git branch topic feat)"; git checkout topic`, `cat <(git branch topic feat); ...`, `cat <<< "$(...)"`) stays one word of the step around it, or is lost by the parse, so it was never classified. Fixed test first by denying a switch in any command that holds one. Two minors are fixed in the same way. A backgrounded or piped compound now makes any other state-changing statement count. `--output`/`-O` on a read-only git command now counts as a change. The config-file alias item stays open.
+
+The review's harmless main gaps are recorded as N771.
+
+### N765 — an `xargs` run that adds paths after a trailing `--` reaches the checkout restore unjudged
+
+**Source**: the N753 developer agent, 2026-11-27.
+
+**Evidence**: `... | xargs git checkout <commit> --` supplies the paths on stdin, so the guard sees no path to judge and allows it, even with unsaved local changes on the named paths.
+
+**Severity**: LOW to MEDIUM: needs a pipe into xargs; predates PR 293.
+
+**Status**: ✅ Fixed and merged (PR 298, `9a270942a`), after six independent reviews; what remains open is listed in N771. A `git checkout` or `git restore` run by `xargs`, `parallel`, `find`/`fd`, or any prefix that is not a plain wrapper (`sudo`, `env`, `command`, `nice`, `nohup`, `time`, `timeout`, `stdbuf`, `exec`, `builtin`), is denied whatever its form: no git call can see the paths it will be given, so no proof is attempted. That includes a plain switch such as `echo main | xargs git checkout` (fail closed). A pipe or input redirect into git checkout itself is not a feed: git reads stdin only for `--pathspec-from-file=-` and `-p`, and both are options a switch never carries, so they are judged anyway. After review, a fed `git restore --staged` that touches only the index is allowed, as the unfed one is. Pinned in the same test file as N764.
+
+### N771 — destructive-git gaps on main that the N764/N765 work and its review found
+
+**Source**: the N764/N765 developer agent and the independent review of branch `guard-n761-n764-n765-gaps`, 2026-11-27. (First filed on that branch as N769; renumbered, as N769 and N770 are taken on `guard-n744-n760-teamchat-message-sink`.)
+
+**Evidence**: each of these predates the branch and loses local work, or over-denies, on main.
+
+- (1) Aliases. A git alias names a subcommand no rule pattern knows: `git -c alias.co=checkout co f.txt`, `git -c 'alias.co=!git checkout' co f.txt`, `GIT_CONFIG_KEY_n=alias.*`, or an alias in the repository or global config (`git co f.txt`). So every destructive-git rule is reached under another name.
+- (2) ANSI-C quoting. `git $'checkout' -- f.txt` passed every rule, because quote removal left `$checkout`.
+- (3) Abbreviations. git takes any unique prefix of a long option, and each of these is the destructive option under a shorter name: `git reset --ha`, `git clean --forc`, `git checkout --fo`, `git switch --di`, `git restore --staged --wor`, `git checkout-index --f`. Not yet checked for the same gap: `git branch --del --forc`, and the `git push` spellings.
+- (4) `git read-tree -u --reset <tree>` and `git read-tree -m -u` rewrite the working tree, and match no rule.
+- (5) A branch switch overwrites an ignored file that the target branch tracks. Examples: `git checkout feat` with a local ignored `ign.txt` that `feat` tracks; `nohup git checkout -qm HEAD~1`.
+- (6) Over-deny only: the `git checkout -f` pattern reads an `f` anywhere in a short cluster, so `git checkout -bfeature side` (attached branch name) is denied as a force.
+- (7) `git reset --merge` and `git reset --keep` (and every prefix, `--mer`, `--kee`) rewrite the working tree and match no rule: the second review's fuzz lost an ignored file to `--mer HEAD~1` and a staged edit to `--kee HEAD~1`.
+- (8) Shell expansion read as a literal name (third review): `git checkout HEAD -- {f,g}.txt` and `HEAD -- ~+/f.txt` were allowed on main over a local edit, because the brace or tilde word names no file as written.
+- (9) Submodule recursion (third review): `git checkout --recurse-submodules smA`, or a plain switch with `submodule.recurse=true`, writes over an ignored file inside the submodule.
+
+**Severity**:
+
+- MEDIUM: (1), (3), (4), (5), (7), (8) and (9), which are discard routes the guard never sees.
+- LOW: (6).
+
+**Status**: 🔄 Partly fixed by PR 298 (`9a270942a`). Closed there: (2) `$'checkout'` quoting, (1) the command-line forms (`git -c alias.*=...`), (3) the abbreviations of the options the guard names (`--ha`, `--forc`, `--fo`, `--di`, `--wor`, `--f`), (5) a one-operand switch is allowed only for a plain ASCII name and denied when it would overwrite an ignored file or staged edit, or after any earlier or concurrent statement that could change refs, HEAD, config or the environment, (7) `git reset --merge` (and prefixes) is denied while `--keep` stays allowed under owner ruling A6 (Plan 00483), (8) brace and tilde expansion words and (9) submodule recursion are denied. Still open, all present on main: aliases in a repository or global config file, `git switch`, `git read-tree -u`, `git restore -s X -S path`, CRLF bytes that git normalises on a switch, the `branch` and `push` abbreviations, and the `-bfeature` over-deny (6). Accepted over-denies: `git fetch && git checkout x`, a switch after a switch, and any command containing a command or process substitution beside a switch.
+
+- Fixed, test first:
+  - (2): `$'...'` is decoded as bash decodes it before every pattern runs.
+
+  - (3): for the six options listed. Every prefix is matched, and a prefix git finds ambiguous is refused by git anyway.
+
+  - The command-line half of (1): `-c alias.*`, `--config-env=alias.*` and `GIT_CONFIG_PARAMETERS`/`GIT_CONFIG_KEY_n=alias.*` deny under R-GIT-DESTRUCTIVE-UNREADABLE.
+
+  - (5), for a one-operand `git checkout` switch, `-` included. The paths the switch touches come from one `git diff --raw HEAD <target>` (added, modified, retyped, deleted; the modes show a moved submodule). The switch is denied when any of these holds:
+
+    - something not tracked (an untracked or ignored file, or a symlink in place of a tracked directory) sits where it writes; one batched `git ls-files --others` answers this;
+    - a touched path has a staged or unstaged change against `HEAD`;
+    - a touched path carries an index flag that hides a change.
+
+    The fuzz found two more ways a switch loses work, both closed by the same check: a tracked parent replaced by an untracked symlink, and a staged edit on a path the target removes.
+
+    The second review found that the target was the one `rev-parse` picks, which is not always the one checkout switches to (a branch over a same-named tag, the merge base for `A...B`, the remote-branch shortcut). The third review found three more operand shapes the check missed (names outside the plain spelling, refspecs that map anywhere, shell expansion). So the allow-set was SHRUNK rather than the check extended. A one-operand switch is allowed only when all of these hold:
+
+    - the operand is a plain ASCII revision spelling (`[A-Za-z0-9_@][A-Za-z0-9._/@~^{}+-]*`) with no shell expansion (`{a,b}`, `{1..3}`, a leading `~`);
+    - no two of git's readings of it exist at once (`refs/<n>`, `refs/tags/<n>`, `refs/heads/<n>`, `refs/remotes/<n>`);
+    - it resolves to a local branch (checked as the branch) or to a commit not reached through a ref outside `refs/heads`, `refs/tags` and `refs/remotes`. `A...B` resolves to its single merge base (none or several denies). Failing those, it names no path and goes through the remote-branch shortcut: every fetch refspec of every remote is `[+]refs/heads/*:refs/remotes/<remote>/*`, and exactly one ref outside `refs/heads`/`refs/tags` ends in `/<n>`, namely `refs/remotes/<remote>/<n>` of a configured remote. If no ref ends in `/<n>` in the repository as it is when the command starts, the command is allowed: git refuses the checkout, given the earlier-statement condition below (no earlier statement can create that ref);
+    - the switch check above passes against that target;
+    - the earlier-statement condition (fourth and fifth reviews): every statement that runs before it in the same command is known not to change refs, HEAD, config or the environment git reads. When the command runs anything at the same time (`&` or a pipe anywhere), so must EVERY other statement of the command be: the flattened parse does not say which statements share a backgrounded or piped compound. And the command text holds no command substitution (`$(...)` or a backtick, quoted or not), no process substitution (`<(...)`, `>(...)`) and no here-string (`<<<`). A statement inside one stays a single word of the step around it, or is lost by the parse, so it cannot be classified. Known: a read-only git command (`status`, `log`, `show`, `diff`, `rev-parse`, `ls-files`, `ls-tree`, `describe`, `cat-file`, `for-each-ref`, `show-ref`, `blame`, `grep`, `shortlog`, `merge-base`, `name-rev`, `rev-list`, `whatchanged`, `help`, `version`) carrying no `--output` (log, show, diff) and no `-O`/`--open-files-in-pager` (grep), in any abbreviation; `git branch` with listing options only; `cd`, `pushd`, `popd`, `echo`, `printf`, `true`, `:`, `pwd`, `ls`, `cat`, `test`, `[`, `grep`, `head`, `tail`, `wc` and `set` (added after the CI corpus row `a8-checkout-then-log-pathspec`, `set -euo pipefail; git checkout main && git log -- src/x.py`, was denied by the first version of this condition), with no file-writing redirect except to `/dev/null`; and an assignment or `export`/`declare` that names no `GIT_*`, `HOME` or `XDG_CONFIG_HOME` and carries no option. The guard reads the repository as it is BEFORE the command runs, so any other statement makes that reading stale;
+    - when the switch moves a gitlink, `submodule.recurse` is unset or false (git then leaves the submodule's working tree alone). `--recurse-submodules` is no longer a switch option, so it denies.
+
+    **Deliberately denied now (over-denies):**
+
+    - a branch or tag whose name falls outside the plain spelling (`fé`, `a,b`, `a=b`, `a%b`, `a#b`), even with nothing in the way;
+    - a name that is both a branch and a tag (`git checkout amb`), even with nothing in the way;
+    - a commit reached through `refs/<n>` outside the three namespaces (`refs/rem5`);
+    - any remote-branch shortcut while a remote has a non-standard fetch refspec, or for a ref under an unconfigured remote (`refs/remotes/stale/<n>`);
+    - any shell-expanded word in a checkout or restore operand, quoted or not: the guard sees words after quote removal, so a quoted `'{a,b}'` file name is refused too;
+    - a switch moving a submodule while `submodule.recurse` is on or unreadable;
+    - (fourth review) a switch after any statement not in the known list of the earlier-statement condition. That includes the common `git fetch && git checkout x`, `git pull && git checkout x`, `git checkout B && git checkout C` (and even `git checkout x && git checkout x`), `make && git checkout x`, a script, and `git log > out.log && git checkout x`. Run the switch as its own command, after the fetch;
+    - (fifth review) a switch in any command whose text holds `$(`, a backtick, `<(`, `>(` or `<<<`, even when the substitution is harmless or single-quoted text (`echo "$(date)"; git checkout x`, `git commit -m '$(x)' ...`). Also a switch in a command that backgrounds or pipes anything, when any other statement in it may change state (`git checkout x & git fetch`, `( ...; git checkout x ) & git branch x f`).
+
+    The brace and tilde rule also closes the dashed forms main allowed (`git checkout HEAD -- {f,g}.txt`, `HEAD -- ~+/f.txt`).
+
+  - Performance (third review, minor 2): the checkout path proof lists the index and hashes files in chunks, not once per path. A chunk holds up to 4,096 paths and 64 KiB of path text (it was 256 paths until the fourth review). The 2,000-path undashed restore went from about 1,860 git calls (about 5 s, where the proof budget ran out and the command was denied) to a handful of calls (well under 1 s; main 4 s). The fourth review's minor 1 was a switch across a 2,000-path difference, at 345 ms on 256-path chunks against 4.9 ms on main. Git matches every pathspec against every index entry, so past 64 touched paths the switch check now lists unstaged changes, staged changes and index flags once for the whole tree and matches them itself. The same switch now takes 57 ms in the reviewer's `perf2.py`. The switch check still runs under the five-second proof budget, so a difference large enough to exceed it is DENIED (a deliberate over-deny past the budget), never allowed unread. A plain switch costs three git calls (about 9 ms, main 5 ms). An unresolved name costs up to five: refs, commit, index, refspecs, and the diff when a shortcut resolves.
+
+  - (7), the `--merge` half: `git reset --merge` and every prefix (`--mer`) now deny under R-GIT-RESET-HARD with `--hard`, with no proof attempted (fail closed). A reset that touches nothing is rare enough that the over-deny is accepted. `--keep` is NOT denied: owner ruling A6 (Plan 00483, `OWNER-RULINGS-261005.md`) allows it, and only the owner can change that (see the open item below).
+
+  - Over-deny: `-c core.quotepath=<value>` only changes how paths are printed, and a switch carrying it is allowed again. `-c core.autocrlf=...` still denies (it changes what a checkout writes), as does `env -i` (the reading cannot see what the cleared environment does).
+- Open, fix test first:
+  - Config-file aliases: resolve an unknown subcommand through `git config --get alias.<name>`, or deny an unknown subcommand that names an alias.
+  - (3) for `branch` and `push`.
+  - A `read-tree -u` rule.
+  - (5) for `git switch`, which is not read at all: `git switch feat` and `git switch remote-only` lose an ignored file the target tracks, on main and on this branch (confirmed by the second review). `git checkout -b <new> <start>` is not open: it is read as a switch to `<start>` and gets the switch check (`git checkout -b nb feat` in a clean repository is allowed).
+  - Raw bytes a filter hides: a CRLF file that `core.autocrlf` normalises reads as clean to git, and a switch rewrites it. The restore proof hashes raw bytes; the switch check does not. Confirmed by the second review on main and this branch.
+  - (6): read `-b`/`-B` as taking the rest of the cluster.
+  - (7), the `--keep` half: OWNER DECISION NEEDED, not an agent fix. Ruling A6 allows `git reset --keep` on the understanding that git refuses a reset over local changes. That holds for unstaged edits on paths the reset changes, but the review's fuzz shows `--keep HEAD~1` dropping a staged edit (a version that exists only in the index; its blob survives only as a dangling object). Options for the owner: keep the ruling (accept that case), or let the guard deny `--keep` when the index differs from `HEAD` on a path the reset rewrites.
+  - Performance, backtick chains: `` : `git checkout main` `` repeated N times grows by about 3x per doubling of N (the second review measured 251 / 724 / 2321 / 7590 ms at N = 250 / 500 / 1000 / 2000, main 765 / 1669 / 3891 / 9982 ms; the third review 7602 ms at 2000). Faster than main at every size measured, but it scales worse. Fix: parse the backtick variant once rather than once per segment, or deny past a backtick count.
+  - `git restore --source=<commit> --staged <path>` (`-s HEAD~1 -S ign.txt`, `-S .`) replaces index entries and drops a version that exists only in the index (a staged edit, then edited again). It is allowed on main and on this branch, because R-GIT-RESTORE deliberately allows `--staged`; found by fuzz seed 6262 in the third round. A policy question (does `--staged` stay allowed when it discards an index-only version?) rather than a gap in this fix.
+  - (9), the rest: recursion through `git -c submodule.recurse=true` is already denied (an unknown `-c`), and a nested submodule moved by a recursing parent is covered by the same deny. Not checked: a switch that ADDS a submodule over an existing local directory.
+- Out of scope, recorded so nobody assumes it is covered: a quoted command word (`g''it checkout -- f.txt`, `xargs g''it checkout HEAD --`) escapes every destructive-git rule, on main as well. Quote removal on the command word is not done, and an agent is not expected to write it; the threat model is an agent's ordinary mistakes, not evasion.
+
+### N766 — a subcommand's own `--project-root` can stand in front of the wrapper's global root
+
+**Source**: the independent Opus review of PR 296, 2026-11-27, and the sweep its developer ran afterwards.
+
+**Evidence**: `bin/hooks-daemon` passes the global `--project-root` before the verb. argparse writes a subparser's defaults into the namespace whether or not the flag was given, so a subcommand that declares its own `--project-root` puts its default over that value. `main()` repairs this for every verb through `apply_global_project_root` (Plan 00374, a separate `global_project_root` dest), but only for a default of None or SUPPRESS, and only for a caller that goes through `main()`. A test that builds the parser and dispatches by hand skips the repair and gets the working directory, which is how N768 happened. The sweep found 45 top-level subcommands that declare `--project-root`: `check-config-migrations` and `check-truth-changes` with SUPPRESS, and every other one with None, so none overrides at the real entry: exceptions, write-venv-metadata, generate-docs, regenerate-docs, check-worktree-seed, check-post-upgrade-tasks, issue-report, reference-repos, find-plan, plan-qa, tool-report, block-report, explain-rule, explain-handler, defences, status-line-explained, explain-status-line, session-actions, run-routine, routine-qa, docs-qa, remote-docs, skill-scan, housekeeping, worktree-reap, inject-goal, clear-goal, signal, approve-plan-close, approve-merge, cron-pause, cron-resume, usage-pause, secret-meta, issue-validity, team-seat, probe, record-config-optimisation-run, transport-probe, repair-install, deploy-plan-workflow, deploy-core-docs, agents. No subcommand redefines `--pid-file` or `--socket`.
+
+**Severity**: MEDIUM as a class: harmless through `main()`, dangerous to any other caller, and nothing pinned it.
+
+**Status**: ✅ Fixed in PR 296 for this class's live risk. The reported override could not be reproduced through `main()`: a test runs the real `main()` with the global flag before the verb and a throwaway root, and the step receives that root. So the incident's dropped root (N768) came from the fallback to the working directory when no root reached the command, which `housekeeping --run` now refuses. Also: `housekeeping --project-root` defaults to SUPPRESS, and a test walks every subcommand, nested ones included, and fails on a `--project-root` default other than None or SUPPRESS. The other None defaults are left as they are, because `main()` handles them.
+
+### N767 — a symlinked `.scratch-keep` is honoured on a session directory but not on an entry root
+
+**Source**: the independent Opus review of PR 296, 2026-11-27.
+
+**Evidence**: the sweep archives an entry whose top-level `.scratch-keep` is a symlink, yet treats a symlinked marker on a session directory as kept. The two checks in the core disagree about the same marker (Plan 00627).
+
+**Severity**: LOW: predates PR 296; an agent cannot create the marker (R-SCRATCH-KEEP-MARKER), so only a human's symlinked marker is affected.
+
+**Status**: 🔄 Fixed on branch `guard-n767-scratch-keep-marker-predicate` (`5fb9cc78f`), test first; not merged yet. Confirmed worse than reported: on main, `scratch-sweep --apply` archived an entry whose top-level marker was a symlink, a dangling or looping symlink, or a directory, and the classification's session check (`os.path.lexists`) read an unreadable session marker as absent, so every child of that session was judged as if unpinned. `scratch_verdict.marker_keeps` is now the one rule: any node named `.scratch-keep` keeps, whatever its kind, and a name `lstat` cannot read (anything but `FileNotFoundError`) keeps too. `keep_marker_present` reads a directory by `lstat`, never following a link, through that rule; the classification's session check and the apply-time re-check (`_session_kept`) both call it, and `has_keep_marker` reads the walked entry node through the same rule. `scratch_walk.kind_of` is public, so both sides map a mode to a kind the same way. A symlinked marker's target is not read for the reason ("(no reason given)"). Tests: `TestOneKeepMarkerRule` in `tests/unit/core/test_scratch_verdict.py` and `tests/unit/core/test_scratch_sweep.py` (each shape, both checks, their agreement, a nested marker that does not keep, an unreadable session marker), and an end-to-end `--apply` test in `tests/unit/daemon/test_cli_scratch_apply.py`, RED on main for every non-regular shape. Release note 129; DESIGN.md's `.scratch-keep` bullet updated. The independent Opus review APPROVED it with five minors, all fixed on the same branch. (1, important) Because every kind now keeps, the agent guard's gap mattered: it allowed `mkdir .../.scratch-keep`, `mkdir -p .../.scratch-keep/a`, `mkfifo` and `mknod`, and a `Write` below a marker directory (Write makes missing parents), each of which now pinned an entry for ever. That made the LOW-severity reasoning above ("an agent cannot create the marker") untrue for those shapes until `c1b0f0164`. In that commit `scratch_keep_marker_guard` judges a path naming the marker in any component and denies `mkdir`/`mkfifo`/`mknod` naming it, test first: 24 RED cases covering quoting, clustered and long options, wrappers and a `sh -c` body, with new allow cases kept allowed. (2) Release note 129 and DESIGN.md now say a marker of any kind, a stray empty directory included, keeps the entry until a human removes it and is reported KEPT "(no reason given)". (3) The `NodeKind.UNREAD` docstring now covers an unreadable marker. (4) The equivalent-mutant DIRECTORY guard in `has_keep_marker` is dropped. (5) `keep_marker_present`'s docstring says why `os.lstat`, not `path_predicates`. Developer report: `subagent-reports/261128-n767-dev-report.md`.
+
+### N768 — a reviewer's parse test archived 54 real scratch entries through a dropped project root
+
+**Source**: the coordinator, from the independent Opus review of PR 296, 2026-11-27.
+
+**Evidence**: the reviewer's test built the CLI parser, parsed `--project-root <synthetic> housekeeping --run scratch-sweep-apply` without `main()`'s root reconciliation (N766), and dispatched. The step resolved the working directory, this repository, and archived 54 real entries of its `untracked/scratch`. All were restored and verified; the archive store `untracked/scratch-archive` was kept. The `scratch-expired-cleanup` standing-authorisation text was already live in the lead session, so an agent reading it could have run the step the same way.
+
+**Severity**: HIGH as an incident, though nothing was lost: the hold window and `scratch-sweep restore` are what made it recoverable.
+
+**Status**: ✅ Fixed in PR 296: `housekeeping --run` refuses unless a project root was named explicitly, and never acts on a project found from the working directory; the step also no longer uses pressure mode, so it never removes an entry inside its TTL.
+
+### N772 — the N763 remote route turns an ssh host alias remote into a host gh cannot reach
+
+**Source**: this seat, 2026-11-28, first real run of the merged N763 route (PR 299).
+
+**Evidence**: `bin/hooks-daemon branch-reject request niggle-n755-time-estimate-behaviour-parameter --remote-only` -> REFUSED: pull request state could not be read (gh exited 1: error connecting to github.com-lts). This repository's origin is scp-style with an ssh config HOST ALIAS (`git@github.com-<suffix>:Owner/repo.git`, the common multi-key idiom), and `repository_slug` in `core/branch_reject_remote.py` kept the alias as the host, so `gh -R` named `github.com-lts/Owner/repo`. The route failed closed, but never works for anyone using such an alias. The same defect sat in `issue_filing_gate`: a cwd remote spelled with the alias normalised to `github.com-lts:owner/name`, which never equals the upstream slug, so a bare `gh issue create` from such a clone of this repository was not gated (the fail-open direction).
+
+**Severity**: MEDIUM: the route is unusable on a common setup, and the gate failed open on the same setup.
+
+**Status**: ✅ Fixed and merged (PR 300, `2f4ced34c`), test first. One helper, `utils/github_ssh_alias.resolve_ssh_host_alias`, maps `github.com-<suffix>` (suffix of letters, digits, `.`, `-`, `_`, non-empty) to `github.com`; any other host is returned unchanged. `repository_slug` applies it to the scp and `ssh://` forms only (an `https://github.com-x/...` host is not an ssh alias and passes through, so gh fails closed on it); `_HOST` now admits `_` so an alias such as `github.com-my_key` parses. Port refusal, owner/repo validation and the never-echoed credentials are unchanged and pinned by new alias tests. `issue_filing_gate._repo_slug` applies the same helper to its `git@` and `ssh://git@` spellings, for `--repo`, `GH_REPO` and the cwd remotes alike. `core/project_context.py` derives only the repository NAME from the URL, never a host for gh, so it needs no change. Tests: `tests/unit/utils/test_github_ssh_alias.py`, alias cases in `tests/unit/core/test_branch_reject_remote.py` (including the real `git@github.com-lts:Owner/repo.git` regression) and `tests/unit/handlers/pre_tool_use/test_issue_filing_gate.py`; release note 127. The independent review APPROVED it with four minors, all fixed on the same branch, test first. (1) The gate now drops any `[user@]` in ssh, scp and https spellings, not only `git@`. (2) Hosts are matched lowercased, in the helper and the gate, and the slug's host is lowercased. (3) The limit is stated in the helper's docstring and release note 127: other ssh config aliases (`github-work`, `work`) stay unresolved, and nothing reads ssh config. (4) `ssh.github.com` names `github.com`. The gate drops any port, as gh does. `repository_slug` accepts port 443 only for `ssh://ssh.github.com`, GitHub's documented ssh-over-443 pair, and still refuses every other non-default port. Every gate change only gates more.

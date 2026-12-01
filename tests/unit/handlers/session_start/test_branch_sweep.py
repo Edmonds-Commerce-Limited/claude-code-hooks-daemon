@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.unit.core.test_branch_reject import _ledger_line
 
 from claude_code_hooks_daemon.config.models import (
     BranchesConfig,
@@ -23,7 +24,13 @@ from claude_code_hooks_daemon.config.models import (
     HandlersConfig,
     fold_handler_aliases,
 )
-from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
+from claude_code_hooks_daemon.constants import (
+    HandlerID,
+    HandlerTag,
+    HookInputField,
+    Priority,
+    Timeout,
+)
 from claude_code_hooks_daemon.core import Decision, branch_ladder
 from claude_code_hooks_daemon.core.branch_creation import LABELS_RELATIVE_PATH, read_labels
 from claude_code_hooks_daemon.core.branch_inventory import BranchInventoryError, build_inventory
@@ -32,10 +39,17 @@ from claude_code_hooks_daemon.core.branch_park import (
     park_branch,
     read_park_record,
 )
+from claude_code_hooks_daemon.core.branch_reject import (
+    RejectStore,
+    append_ledger,
+    build_digest,
+    mark_digest_read,
+)
 from claude_code_hooks_daemon.handlers.session_start.branch_sweep import BranchSweepHandler
 
 _ROOT = "claude_code_hooks_daemon.handlers.session_start.branch_sweep.ProjectContext.project_root"
 _BUILD = "claude_code_hooks_daemon.handlers.session_start.branch_sweep.build_inventory"
+_DIGEST = "claude_code_hooks_daemon.handlers.session_start.branch_sweep.build_digest"
 DAY = 86_400
 
 
@@ -136,9 +150,23 @@ class TestSummary:
         _commit(repo, "waits")
         _git(repo, "checkout", "-q", "main")
         park_branch(repo, "waits", reason="blocked on review", remote="origin")
-        _git(repo, "checkout", "-q", "waits")
-        _commit(repo, "more")
-        _git(repo, "checkout", "-q", "main")
+        # A tip that does not descend from the parked commit ends the park.
+        rewritten = subprocess.run(
+            ["git", "commit-tree", "main^{tree}", "-p", "main", "-m", "rewritten"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=Timeout.GIT_COMMIT,
+            env={
+                **os.environ,
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@example.com",
+            },
+        ).stdout.strip()
+        _git(repo, "update-ref", "refs/heads/waits", rewritten)
         handler = BranchSweepHandler()
         assert "Park cleared: waits (blocked on review)" in _run(handler, repo, _new())
         assert "Park cleared: waits (blocked on review)" not in _run(handler, repo, _new())
@@ -302,13 +330,13 @@ class TestPoolPressureReport:
         self._two_open(repo)
         text = "\n".join(_run(self._handler(wip={"cap": 1}), repo, _new()))
         assert "BRANCH POOLS" in text
-        assert "Open work branches: 2 (cap 1)" in text
+        assert "Open work branches: 2 (cap 1;" in text
         assert "branch-park" in text
 
     def test_a_new_session_states_the_open_work_cap_once(self, repo: Path) -> None:
         self._two_open(repo)
         text = "\n".join(_run(self._handler(wip={"cap": 1}), repo, _new()))
-        assert "Open work branches: 2 (cap 1)" in text
+        assert "Open work branches: 2 (cap 1;" in text
         assert "Open work: 2 of 1" not in text
 
     def test_lists_every_blocker_not_only_the_first(self, repo: Path) -> None:
@@ -362,7 +390,7 @@ class TestPoolLadderAtSessionStart:
         _git(repo, "checkout", "-q", "-b", "lost")
         _commit(repo, "lost", days_ago=10)
         _git(repo, "checkout", "-q", "main")
-        monkeypatch.setattr(branch_ladder, "work_pools", boom)
+        monkeypatch.setattr(branch_ladder, "read_pools", boom)
         text = "\n".join(_run(self._handler(wip={"cap": 3}), repo, _new()))
         assert "CONTAINED NOWHERE: lost" in text
         assert "BRANCH POOL" not in text
@@ -377,3 +405,88 @@ class TestPoolLadderAtSessionStart:
         self._two_open(repo)
         text = "\n".join(_run(self._handler(wip={"cap": 10}), repo, _new()))
         assert "BRANCH POOL" not in text
+
+
+class TestRejectDigestCount:
+    """Plan 00620 Task 2.3: the count of removals not yet digested, read-only, fail open."""
+
+    def _ledger(self, repo: Path) -> Path:
+        return repo / BranchesConfig().reject.ledger_path
+
+    def _store(self, repo: Path) -> RejectStore:
+        return RejectStore(repo / BranchesConfig().reject.state_dir)
+
+    def _record(self, repo: Path, *branches: str) -> None:
+        for branch in branches:
+            append_ledger(self._ledger(repo), _ledger_line(branch=branch))
+
+    def _count_lines(self, repo: Path) -> list[str]:
+        with patch(_BUILD, side_effect=BranchInventoryError("no inventory")):
+            return _run(BranchSweepHandler(), repo, _new())
+
+    def test_the_count_shows_even_when_the_inventory_fails(self, repo: Path) -> None:
+        self._record(repo, "gone-a", "gone-b")
+        text = "\n".join(self._count_lines(repo))
+        assert "2 removal(s)" in text
+        assert "branch-reject digest" in text
+
+    def test_nothing_undigested_is_silent(self, repo: Path) -> None:
+        assert self._count_lines(repo) == []
+
+    def test_entries_marked_read_are_not_counted(self, repo: Path) -> None:
+        self._record(repo, "gone")
+        config = BranchesConfig().reject
+        store = self._store(repo)
+        digest = build_digest(self._ledger(repo), store, now=time.time(), config=config)
+        mark_digest_read(store, digest, now=time.time())
+        assert self._count_lines(repo) == []
+
+    def test_a_damaged_ledger_is_loud(self, repo: Path) -> None:
+        ledger = self._ledger(repo)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text("not json\n", encoding="utf-8")
+        text = "\n".join(self._count_lines(repo))
+        assert "unreadable" in text
+        assert "branch-reject digest" in text
+
+    @pytest.mark.parametrize("target", ["ledger", "watermark"])
+    def test_bytes_that_are_not_utf8_are_loud(self, repo: Path, target: str) -> None:
+        self._record(repo, "gone")
+        path = self._ledger(repo) if target == "ledger" else self._store(repo).digest_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xff\xfe\n")
+        assert "unreadable" in "\n".join(self._count_lines(repo))
+
+    def test_an_unexpected_failure_is_loud_and_never_raises(self, repo: Path) -> None:
+        self._record(repo, "gone")
+        with patch(_DIGEST, side_effect=OSError("disk gone")):
+            text = "\n".join(self._count_lines(repo))
+        assert "unreadable" in text
+
+    def test_a_damaged_watermark_is_loud(self, repo: Path) -> None:
+        self._record(repo, "gone")
+        path = self._store(repo).digest_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{", encoding="utf-8")
+        assert "unreadable" in "\n".join(self._count_lines(repo))
+
+    def test_outside_a_repository_it_is_silent(self, tmp_path: Path) -> None:
+        ledger = self._ledger(tmp_path)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text("not json\n", encoding="utf-8")
+        assert self._count_lines(tmp_path) == []
+
+    def test_listing_writes_nothing(self, repo: Path) -> None:
+        self._record(repo, "gone")
+        self._count_lines(repo)
+        assert not self._store(repo).digest_path.exists()
+
+    def test_a_resumed_session_is_told_too(self, repo: Path, tmp_path: Path) -> None:
+        self._record(repo, "gone")
+        with patch(_BUILD, side_effect=BranchInventoryError("no inventory")):
+            text = "\n".join(_run(BranchSweepHandler(), repo, _resume(tmp_path)))
+        assert "1 removal(s)" in text
+
+    def test_claude_md_names_the_digest_count(self) -> None:
+        text = BranchSweepHandler().get_claude_md() or ""
+        assert "branch-reject digest" in text

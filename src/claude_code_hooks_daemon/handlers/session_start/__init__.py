@@ -6,6 +6,8 @@ from .branch_sweep import BranchSweepHandler
 from .ccy_supervisor_integrity import CcySupervisorIntegrityHandler
 from .config_optimisation_reminder import ConfigOptimisationReminderHandler
 from .contract_staleness import ContractStalenessHandler
+from .coordinator_board import CoordinatorBoardHandler
+from .coordinator_conduct import CoordinatorConductHandler
 from .disclosure_reset_session_start import DisclosureResetSessionStartHandler
 from .git_filemode_checker import GitFilemodeCheckerHandler
 from .git_upstream_checker import GitUpstreamCheckerHandler
@@ -25,6 +27,7 @@ from .suggest_statusline import SuggestStatusLineHandler
 from .tool_disable_advisor import ToolDisableAdvisorHandler
 from .unproven_venv_advisor import UnprovenVenvAdvisorHandler
 from .version_check import VersionCheckHandler
+from .workflow_linter_advisor import WorkflowLinterAdvisorHandler
 
 SecretFileHygieneCheckerHandler = (
     _secret_file_hygiene_checker_module.SecretFileHygieneCheckerHandler
@@ -36,6 +39,8 @@ __all__ = [
     "CcySupervisorIntegrityHandler",
     "ConfigOptimisationReminderHandler",
     "ContractStalenessHandler",
+    "CoordinatorBoardHandler",
+    "CoordinatorConductHandler",
     "DisclosureResetSessionStartHandler",
     "GitFilemodeCheckerHandler",
     "GitUpstreamCheckerHandler",
@@ -56,4 +61,5 @@ __all__ = [
     "ToolDisableAdvisorHandler",
     "UnprovenVenvAdvisorHandler",
     "VersionCheckHandler",
+    "WorkflowLinterAdvisorHandler",
 ]

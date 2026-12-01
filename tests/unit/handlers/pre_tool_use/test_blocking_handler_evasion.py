@@ -550,6 +550,13 @@ _MUST_NOT_MATCH: dict[str, tuple[str, ...]] = {
 # assumption that let the git bypasses survive.
 _NOT_COMMAND_ANCHORED: dict[str, str] = {
     "AbsolutePathHandler": "matches on the file_path parameter, not a command",
+    "BranchRejectDispatchGateHandler": (
+        "matches on tool_name in the subagent dispatch tools (Agent, Task) and on the "
+        "call's subagent_type or prompt prefix, not a shell command - there is no command "
+        "string to respell. Respelling the prompt (a leading space, another type) only "
+        "skips the gate's ALLOW too, so no dispatch record is written and the resulting "
+        "verdict never chains: the evasion fails closed"
+    ),
     "ReviewRoundAdvisorHandler": (
         "matches an Agent/Task dispatch's description and prompt text and never denies"
     ),
@@ -572,6 +579,16 @@ _NOT_COMMAND_ANCHORED: dict[str, str] = {
         "matches every subagent tool call on the agent's MEASURED context, not on a command "
         "name; its Bash rule is an ALLOWLIST (a respelling is denied, never let through), "
         "covered in test_subagent_context_budget.py"
+    ),
+    "ScratchKeepMarkerGuardHandler": (
+        "matches on the FILE NAME a file tool or a shell write names, read by the shared "
+        "write scan with mutations (redirects, tee, cp/mv/install, ln, touch, rm), not on "
+        "a command name; its respellings are covered in test_scratch_keep_marker_guard.py"
+    ),
+    "ScratchUnownedEntryHandler": (
+        "matches on the PATH a file tool or a shell write names (a new first-level entry "
+        "in a scratch root), not on a command name, and advises by default; covered in "
+        "test_scratch_unowned_entry.py"
     ),
     "WriteProtectedPathsHandler": (
         "matches on the PATH a file tool or a shell write names, read by the shared write "
@@ -723,6 +740,13 @@ _COMMAND_ANCHORED_NOT_UNIT_TESTABLE: dict[str, str] = {
     "DocsQaCommitGateHandler": "inspects the staged git tree; needs a real repository",
     "RemoteDocsCommitGateHandler": "inspects the staged git tree; needs a real repository",
     "NpmCommandHandler": "needs ProjectContext wiring",
+    "ScratchCapGuardHandler": (
+        "matches directory-creating commands (mkdir, git clone/init/worktree add, cp -r, "
+        "tar -x, mktemp -d) under a scratch root, but denies only when the CACHED scratch "
+        "inventory is at the block cap, so it needs ProjectContext and an inventory file; "
+        "respellings such as `git -C` are covered in tests/unit/utils/"
+        "test_scratch_dir_creation.py"
+    ),
     "PlanNumberHelperHandler": "needs ProjectContext wiring",
     "DaemonLocationGuardHandler": "matches a cd target path, evasion is path spelling",
     "PipeBlockerHandler": "matches the pipe target; covered by its own suite",
@@ -751,6 +775,25 @@ _COMMAND_ANCHORED_NOT_UNIT_TESTABLE: dict[str, str] = {
         "branch) that this harness's bare command payload cannot supply. Covered "
         "by its own dedicated unit suite with monkeypatched module functions: "
         "tests/unit/handlers/pre_tool_use/test_merge_to_main_approval.py"
+    ),
+    "HumanApprovalCheckHandler": (
+        "matches only once a live teamchat seat resolves as coordinator (a runtime "
+        "signal in the payload plus a seat probe), and its merge-into-main reading "
+        "needs real cwd/git-repo state, none of which this harness's bare command "
+        "payload supplies. Its act classification parses commands with "
+        "git_invocations and the shared deletion/chmod detectors, and its own suite "
+        "pins `git -C`, `--no-pager`, `/usr/bin/git`, `sudo`, `\\git` and `cd &&` "
+        "respellings: tests/unit/handlers/pre_tool_use/test_human_approval_check.py "
+        "(TestClassifyActs.test_respelled_command_still_classifies)"
+    ),
+    "HostSeatLaneGuardHandler": (
+        "matches only once a live teamchat seat resolves with duty host (a runtime "
+        "signal in the payload plus a seat probe), which this harness's bare "
+        "command payload cannot supply. Its classification is the shared "
+        "long_running_command one, and its own suite pins `sh -c`, `bash -c`, "
+        "`uv run`, `python3 -m`, `nice -n 19`, `timeout` and `&` respellings: "
+        "tests/unit/handlers/pre_tool_use/test_host_seat_lane_guard.py "
+        "(TestLaneCommands.test_refused_shapes)"
     ),
 }
 

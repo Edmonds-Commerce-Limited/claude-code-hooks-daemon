@@ -287,7 +287,7 @@ ownership rules.
 
 These handlers run **before** Claude Code executes a tool call. They can block dangerous operations or inject advisory context.
 
-### Safety Handlers (Priority 10-20)
+### Safety Handlers (Priority 10-21)
 
 Safety handlers protect against destructive or dangerous operations. Most are blocking.
 
@@ -304,7 +304,7 @@ Safety handlers protect against destructive or dangerous operations. Most are bl
 
 **Blocked commands:**
 
-- `git reset --hard` -- destroys all uncommitted changes
+- `git reset --hard` / `git reset --merge` -- destroys uncommitted changes (`git reset --keep` is allowed, owner ruling A6)
 - `git clean -f` -- permanently deletes untracked files
 - `git checkout .` -- discards all working tree changes
 - `git checkout -- <file>` -- discards local changes to specific files
@@ -313,7 +313,7 @@ Safety handlers protect against destructive or dangerous operations. Most are bl
 - `git push --force` / `git push <remote> +<refspec>` -- overwrites remote history (a leading `+` on a refspec forces the update exactly like `--force`)
 - `git branch -D` / `git update-ref -d refs/heads/<name>` -- force-deletes a branch without checking it is merged (lowercase `-d` is allowed; `update-ref` is the plumbing equivalent, scoped to `refs/heads/` targets)
 - `git commit --amend` -- rewrites the previous commit; create a new commit instead
-- `git push --delete <name>` / `git push -d <remote> <name>` / `git push <remote> :<name>` -- deletes a branch or tag on the **remote** (`R-GIT-PUSH-DELETE-REMOTE`). **Allowed when every named branch is already merged into the default branch** (its `refs/remotes/<remote>/<name>` is an ancestor of the default branch, or its patches are all upstream, or every file version survives AND a commit on the default branch's first-parent history holds the branch's net change; and `git ls-remote` shows the remote's live tip equal to it, so a stale tracking ref is denied until `git fetch`). Otherwise **human only**: an unmerged branch, a tag, the default branch, a missing remote-tracking ref or any check failure is denied, and the denial tells the agent to stop and ask the human to run it. Deleting a **local** ref (`git tag -d`, `git branch -d`) and `git reset --keep` are not blocked.
+- `git push --delete <name>` / `git push -d <remote> <name>` / `git push <remote> :<name>` -- deletes a branch or tag on the **remote** (`R-GIT-PUSH-DELETE-REMOTE`). **Allowed when every named branch is already merged into the default branch** (its `refs/remotes/<remote>/<name>` is an ancestor of the default branch, or its patches are all upstream, or every file version survives AND a commit on the default branch's first-parent history holds the branch's net change; and `git ls-remote` shows the remote's live tip equal to it, so a stale tracking ref is denied until `git fetch`). **Also allowed for an unmerged branch that holds nothing unique** (the `surviving-content` tier): every file it adds or changes, against its merge base with the remote default, has the same mode and blob at the same path on the remote default's tip or on an integration line's remote tip, and `git ls-remote` confirms each of those tips is live. A file the branch deletes is not content, a branch that adds or changes no file proves nothing, and a ref deleted by the same command (any of its `git push` calls) never counts as a surviving ref. The denial names the files whose content is found nowhere else. The proof is git's alone and never the agent's claim; it is judged afresh each time, never cached. Otherwise **human only**: a branch holding content found nowhere else, a tag, the default branch, a missing remote-tracking ref or any check failure is denied, and the denial tells the agent to stop and ask the human to run it. Deleting a **local** ref (`git tag -d`, `git branch -d`) and `git reset --keep` are not blocked.
 
 **To delete a branch, always try `git branch -d` first (v3.52.0).** It is
 allowed, battle-tested, and refuses unless the branch is genuinely merged.
@@ -374,6 +374,7 @@ would always refuse regardless.
 git branch -d <name>                          # ALWAYS TRY THIS FIRST
 hooks-daemon delete-branch --dry-run <name>   # only if -d refused
 hooks-daemon delete-branch <name>             # deletes only if provably safe
+hooks-daemon delete-branch --remote-only <name>  # the REMOTE copy, under a lease on the proven tip
 ```
 
 **Example trigger:**
@@ -1237,6 +1238,67 @@ handlers:
 
 ---
 
+#### human_approval_check
+
+| Property       | Value                  |
+| -------------- | ---------------------- |
+| **Config key** | `human_approval_check` |
+| **Priority**   | 21                     |
+| **Type**       | Blocking (terminal)    |
+| **Event**      | PreToolUse             |
+
+**Description:** In a session holding a teamchat seat as coordinator, a `git push`, a branch, ref or worktree delete, a world-writable `chmod` or a merge into main needs a cited questions-room line a declared human of the team sent (Plan 00634, `R-HUMAN-APPROVAL-MISSING`). The cite is a trailing comment on the command's last line: `git push origin x  # human-approval team=<team> id=<$event-id>`. A peer agent's line never counts. The cite is checked with `teamchat verify <id> --room questions`.
+
+**Fires when:** the mode is not `off`, the payload carries a teamchat runtime, the command names one of those acts, and the seat is armed: a main thread whose seat is coordinator in some team or whose role cannot be read (with `coordinator_seats_only: true`), or any main-thread seat (with it false). A sub-agent is armed only when a held seat is declared coordinator, and is judged as that seat. A session with no team seat never probes and never changes. A merge whose current branch cannot be read counts as a merge into main; `gh pr merge` always does. Only forced branch deletes are detected (`branch -D`, `update-ref -d`), and the permission act is the world-writable `chmod` only.
+
+**Options:** `mode` (`off` | `advise` | `block`, default `advise`): `advise` allows with the refusal as context, `block` denies. `coordinator_seats_only` (default `true`). Binding switches, all off by default (owner question O4): `require_question` (the line must answer a `Q<n>`), `max_line_age_seconds` (`null` or 1 to 2592000), `single_use_cites` (each cite passes once per act class, recorded in the daemon's untracked directory; the record is bounded at 256 KiB by evicting its oldest entries, which makes those cites usable again, so pair it with `max_line_age_seconds` for a hard bound).
+
+**`advise` is annotation only**: it allows every refusal, so it protects nothing. The `verify` contract is the one fedora-desktop's peer seat relayed for issue 369, not yet checked against a live teamchat; an answer off that contract refuses.
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    human_approval_check:
+      enabled: true
+      priority: 21
+      options:
+        mode: advise
+        coordinator_seats_only: true
+```
+
+---
+
+#### host_seat_lane_guard
+
+| Property       | Value                  |
+| -------------- | ---------------------- |
+| **Config key** | `host_seat_lane_guard` |
+| **Priority**   | 21                     |
+| **Type**       | Blocking (terminal)    |
+| **Event**      | PreToolUse             |
+
+**Description:** In a session holding a teamchat seat whose duty is `host` in any team, a test, build, lint or QA command is refused with a message naming the lane: host seats are for deployment and triage, so run it in a worker seat (Plan 00635, owner ruling Q64 D3, `R-HOST-SEAT-LANE`). The lane commands are a short per-language list (test runners, builds, linters, `make` test/build targets, `pre-commit run` and scripts named for tests, QA or lint; not installs, containers or watches) held by the `strategies/lane_commands/` Strategy Pattern domain, read through the shared long-running classifier's wrapper peel. The long tail of wrapper spellings is deliberately not chased.
+
+**Fires when:** the mode is not `off`, the payload carries a teamchat runtime, the main thread's seat has duty `host` in some team (a null or missing duty in another team does not disarm it), or the teamchat probe gave no answer at all (the guard stays armed; the first refusal in a session says so), and the command runs a lane command anywhere in it, including through `sh -c`, wrappers, `timeout` or a trailing `&`. A session with no team seat never probes and never changes; a seat whose duty is null or missing, sub-agents, worker and coordinator seats are untouched.
+
+**Options:** `mode` (`off` | `advise` | `block`, default `advise`): `advise` allows with the refusal as context, `block` denies. `extra_lane_patterns` (list of regexes matched against the peeled `<program> <arguments>`).
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    host_seat_lane_guard:
+      enabled: true
+      priority: 21
+      options:
+        mode: advise
+```
+
+---
+
 #### project_containment
 
 | Property       | Value                 |
@@ -1317,6 +1379,94 @@ handlers:
     lock_file_edit_blocker:
       enabled: true
       priority: 10
+```
+
+---
+
+#### scratch_keep_marker_guard
+
+| Property       | Value                       |
+| -------------- | --------------------------- |
+| **Config key** | `scratch_keep_marker_guard` |
+| **Priority**   | 18                          |
+| **Type**       | Blocking                    |
+| **Event**      | PreToolUse                  |
+| **Rule**       | `R-SCRATCH-KEEP-MARKER`     |
+
+**Description:** Denies an agent creating, changing or removing a `.scratch-keep` file. A scratch entry holding that marker is KEPT by `hooks-daemon scratch-sweep` for ever, so the marker is a human's decision. Judged on the file name across every write route: `Write`/`Edit`, and a Bash redirect, `tee`, `cp`/`mv`/`install`/`dd`, `ln`, `touch` or `rm`. A destination built from a variable, or command text the scanner cannot read, is denied when it names the marker. Not covered: a recursive copy of a directory that already holds a marker.
+
+**Example trigger:**
+
+```
+touch untracked/scratch/my-session/probe/.scratch-keep
+```
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    scratch_keep_marker_guard:
+      enabled: true
+      priority: 18
+```
+
+#### scratch_unowned_entry
+
+| Property       | Value                     |
+| -------------- | ------------------------- |
+| **Config key** | `scratch_unowned_entry`   |
+| **Priority**   | 46                        |
+| **Type**       | Advisory (configurable)   |
+| **Event**      | PreToolUse                |
+| **Rule**       | `R-SCRATCH-UNOWNED-ENTRY` |
+
+**Description:** A `Write`/`Edit` or Bash write that would create a new first-level entry directly in `untracked/scratch/` (outside the `s-*` session directory) gets an advisory naming `bin/hooks-daemon scratch new`, because such an entry has no recorded owner, birth or purpose. `scratch.sweep.unowned_entry` sets the answer: `advise` (default; never denies), `block` (denies under `R-SCRATCH-UNOWNED-ENTRY`) or `off`. An entry that already exists, a session directory and `.gitignore` never fire. Not seen: `mkdir` and `touch` (the Bash write scan does not report them), and a destination built from a variable.
+
+**Example trigger:**
+
+```
+echo notes > untracked/scratch/notes.txt
+```
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    scratch_unowned_entry:
+      enabled: true
+      priority: 46
+```
+
+---
+
+#### scratch_cap_guard
+
+| Property       | Value                   |
+| -------------- | ----------------------- |
+| **Config key** | `scratch_cap_guard`     |
+| **Priority**   | 19                      |
+| **Type**       | Blocking (configurable) |
+| **Event**      | PreToolUse              |
+| **Rule**       | `R-SCRATCH-CAP`         |
+
+**Description:** A Bash command that creates a directory under a scratch root (`untracked/scratch/` or the configured sweep root) is denied when the cached scratch inventory (`untracked/scratch-inventory.json`) is at the block cap. The deny names the over-cap measures, the five largest entries and `bin/hooks-daemon scratch-sweep --apply`. A file write never matches, and a missing or unreadable inventory allows. When only LIVE, KEPT or PROTECTED entries keep scratch over the block cap, the command is allowed with an advisory so nothing is stranded. `scratch.caps.mode: advise` turns the deny into an advisory.
+
+**Example trigger:**
+
+```
+mkdir -p untracked/scratch/s-abc/run-42
+```
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    scratch_cap_guard:
+      enabled: true
+      priority: 19
 ```
 
 ---
@@ -3054,6 +3204,12 @@ session, a merge, a commit of pre-existing changes) is never linted before it
 lands. This handler catches that at the one point guaranteed to see it -- the
 commit itself.
 
+**Staged workflows** (Plan 00621): a file directly in `.github/workflows/` has
+no syntax tier; it is run through the optional `actions-qa check --file` linter
+on the working-tree copy (15s budget). Only its findings exit (1) is a failure;
+any other exit, a missing linter or a timeout never affects the commit and is
+only logged.
+
 **Fires when:** a Bash command's command string contains a `git commit`
 invocation in any segment (evasion-resistant via `GIT_INVOCATION`/`ENV_PREFIX`
 -- `git -C <path> commit`, `env git commit`, and line-continued spellings are
@@ -3294,6 +3450,29 @@ handlers:
       options:
         strict: false
         fallback_report_dir: "untracked/agent-reports/"
+```
+
+---
+
+#### branch_reject_dispatch_gate
+
+| Property       | Value                         |
+| -------------- | ----------------------------- |
+| **Config key** | `branch_reject_dispatch_gate` |
+| **Priority**   | 59                            |
+| **Type**       | Blocking (terminal)           |
+| **Event**      | PreToolUse                    |
+
+**Description:** Guards the dispatch of the branch-reject reviewer agent (rule `R-BRANCH-REJECT-DISPATCH`, Plan 00620). It admits a reviewer dispatch only with the exact prompt `hooks-daemon branch-reject request` printed, once per nonce, on Opus or above, as a fresh (not resumed, not forked) agent of the current shipped definition. On admission it records the dispatch. It denies the reviewer type with any other prompt, and a review prompt sent under any other agent type. A failure to judge denies. It sits at 59, after every other handler that can deny an `Agent` call, because its allow records the dispatch and a later deny would burn the nonce. Disabling it fails closed: no dispatch is recorded, so no verdict can chain.
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    branch_reject_dispatch_gate:
+      enabled: true
+      priority: 59
 ```
 
 ---
@@ -3826,7 +4005,7 @@ handlers:
 | **Type**       | Advisory              |
 | **Event**      | PostToolUse           |
 
-**Description:** After a `git merge` concludes, names the merged branch's delete command (`branches.cleanup_after_merge.mode: advise`, the default) or deletes the branch and its worktree when each is proven merged and nothing is lost (`act`). `off` silences it. A branch not provably contained in the default branch is never deleted. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
+**Description:** After a `git merge` concludes, names the merged branch's delete command (`branches.cleanup_after_merge.mode: advise`, the default) or deletes the branch when it is proven merged and nothing is lost (`act`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` for a human at a terminal to archive the scratch and remove the worktree. This handler packs and removes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
 
 **Config example:**
 
@@ -3834,6 +4013,33 @@ handlers:
 branches:
   cleanup_after_merge:
     mode: act
+```
+
+#### ci_state_reading
+
+| Property       | Value              |
+| -------------- | ------------------ |
+| **Config key** | `ci_state_reading` |
+| **Priority**   | 44                 |
+| **Type**       | Advisory           |
+| **Event**      | PostToolUse        |
+
+**Description:** Tells a GitHub run that is queued from one that is stuck, on a team coordinator seat (Plan 00636 Task 2.3, s5). After `gh run list`, `gh run view --json` or `gh pr checks`, it reads the output already printed (no command or network call of its own) and labels each run that has not started: QUEUED under `stuck_after_minutes`, STUCK at or past it (with the `gh run view` check to make), PENDING where `gh pr checks` folds queued and running together (naming the `gh run list --json` command that can tell), UNKNOWN where the status or creation time cannot be read, or the output was reshaped by `--jq`/`--template`. The block ends with the rule never to assert another seat's code without asking that seat. Silent when nothing is waiting to start. Same seat gate as `owner_directives_register`: a declared worker, no team and a sub-agent are untouched. Never denies, never terminal. The text form of `gh run view` is not read.
+
+| Option                | Default | Description                                             |
+| --------------------- | ------- | ------------------------------------------------------- |
+| `stuck_after_minutes` | `30`    | A run queued this long reads as STUCK (integer 1..1440) |
+
+**Config example:**
+
+```yaml
+handlers:
+  post_tool_use:
+    ci_state_reading:
+      enabled: true   # default
+      priority: 44
+      options:
+        stuck_after_minutes: 30
 ```
 
 #### branch_touch_recorder
@@ -3981,7 +4187,7 @@ handlers:
 | **Type**       | Blocking       |
 | **Event**      | PostToolUse    |
 
-**Description:** Runs a language-aware lint check on source files after they are written, and DENIES on failure. Each language runs a cheap syntax check first (`python -m py_compile`, `bash -n`, `go vet`, `php -l`, …) then an optional deeper linter (`ruff`, `shellcheck`, `golangci-lint`, `rubocop`, …). Tools resolve from the daemon's venv before `PATH`. A linter that is not installed ALLOWs with an advisory — that message means the check was skipped, not that it passed. `.ts`/`.tsx` files are handled by `validate_eslint_on_write` instead, which is stricter.
+**Description:** Runs a language-aware lint check on source files after they are written, and DENIES on failure. Each language runs a cheap syntax check first (`python -m py_compile`, `bash -n`, `go vet`, `php -l`, …) then an optional deeper linter (`ruff`, `shellcheck`, `golangci-lint`, `rubocop`, …). Tools resolve from the daemon's venv before `PATH`. A linter that is not installed ALLOWs with an advisory — that message means the check was skipped, not that it passed (the optional workflow linter, below, is silent instead). `.ts`/`.tsx` files are handled by `validate_eslint_on_write` instead, which is stricter.
 
 **Bash-authored files**: as for `validate_eslint_on_write` above — authoring routes are linted, relocation routes are not. A command that authors several files (`tee a.py b.py`) has each linted, and the first failure is reported.
 
@@ -3989,13 +4195,21 @@ handlers:
 plausibly a playbook or role task file — by Ansible's own path conventions
 (`playbooks/`, `roles/`, `tasks/`, `handlers/`, `site.yml`, `play-*`,
 `playbook-*`) or by carrying a top-level `- hosts:` / `- import_playbook:`
-line wherever it sits. Everything else sharing the extension is left alone
-(`.github/workflows/`, `docker-compose*`, `group_vars/`, `host_vars/`,
-inventories, vault files — never read). The cheap tier is
+line wherever it sits. A file directly in `.github/workflows/` goes to the
+workflow linter below; everything else sharing the extension is not linted
+(`docker-compose*`, `group_vars/`, `host_vars/`, inventories, vault files —
+never read). The cheap tier is
 `ansible-playbook --syntax-check`, which catches a play that will not LOAD
 (e.g. an unbalanced quote inside a `shell:` block); full `ansible-lint` runs
 at the `extended` tier. The linter runs from the nearest directory containing
 `ansible.cfg`, because roles and collections resolve relative to it.
+
+**GitHub workflows** (Plan 00621): a file directly in `.github/workflows/` is
+run through the optional `actions-qa check --file` linter (the
+[actions-qa-ci](https://github.com/LongTermSupport/actions-qa-ci/releases)
+project). Only its findings exit (1) DENIES; any other exit ALLOWs with a "NOT
+checked" advisory, and a missing linter is silent (`workflow_linter_advisor`
+suggests it at session start). Budget: `options.timeouts."GitHub Workflow"`.
 
 **Rust** (GitHub #76): `rustc` runs from the nearest `Cargo.toml` with that
 crate's edition (`package.edition`, or `[workspace.package].edition` when the
@@ -4006,12 +4220,13 @@ means it cannot be resolved outside its crate (`E0432`, `E0433`, `E0463`,
 checked. Syntax errors and other compiler errors still DENY. A `command_overrides`
 template may use `{edition}` as a whole argument; one without it is run as written.
 
-| Option              | Values         | Default | Effect                                                                                          |
-| ------------------- | -------------- | ------- | ----------------------------------------------------------------------------------------------- |
-| `lint_bash_writes`  | `true`/`false` | `true`  | Lint files authored by a Bash command. `false` restricts the handler to `Write`/`Edit` only.    |
-| `languages`         | list           | all     | Restrict which languages are checked.                                                           |
-| `command_overrides` | map            | none    | Replace a language's `default`/`extended` command; `extended: null` runs only the syntax check. |
-| `exclude_paths`     | glob list      | none    | Exempt paths entirely; unions with `daemon.exclude_paths`.                                      |
+| Option              | Values         | Default | Effect                                                                                            |
+| ------------------- | -------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `lint_bash_writes`  | `true`/`false` | `true`  | Lint files authored by a Bash command. `false` restricts the handler to `Write`/`Edit` only.      |
+| `languages`         | list           | all     | Restrict which languages are checked.                                                             |
+| `command_overrides` | map            | none    | Replace a language's `default`/`extended` command; `extended: null` runs only the syntax check.   |
+| `exclude_paths`     | glob list      | none    | Exempt paths entirely; unions with `daemon.exclude_paths`.                                        |
+| `timeouts`          | map            | 15s     | Per-language budget in seconds (e.g. `"GitHub Workflow": 30`); a timeout ALLOWs with an advisory. |
 
 **Config example:**
 
@@ -4149,6 +4364,19 @@ handlers:
 
 ---
 
+#### scratch_inventory_refresher
+
+| Property       | Value                         |
+| -------------- | ----------------------------- |
+| **Config key** | `scratch_inventory_refresher` |
+| **Priority**   | 42                            |
+| **Type**       | Sensor (silent)               |
+| **Event**      | PostToolUse                   |
+
+**Description:** After a Bash command that creates a directory tree under a scratch root (`mkdir`, `git clone`, `git init`, `git worktree add`, `cp -r`, `tar -x`, `mktemp -d`), starts a background refresh of the cached scratch inventory (`untracked/scratch-inventory.json`), one at a time. That inventory is what `scratch_cap_guard` reads, so a new tree is counted before the next command. It never blocks and adds no context; the inventory is also refreshed at SessionStart and after `scratch-sweep --apply`.
+
+---
+
 #### dispatch_model_recorder
 
 | Property       | Value                     |
@@ -4166,6 +4394,29 @@ handlers:
 handlers:
   post_tool_use:
     dispatch_model_recorder:
+      enabled: true
+      priority: 33
+```
+
+---
+
+#### branch_reject_agent_binder
+
+| Property       | Value                        |
+| -------------- | ---------------------------- |
+| **Config key** | `branch_reject_agent_binder` |
+| **Priority**   | 33                           |
+| **Type**       | Sensor                       |
+| **Event**      | PostToolUse                  |
+
+**Description:** Fills the agent id of a branch-reject reviewer dispatch record from the `Agent` call's `tool_response.agentId` (Plan 00620). It binds only a record that is still unbound and whose session and `tool_use_id` match the call. Silent; never blocks. A failure leaves the record unbound, and disabling the handler has the same effect: an unbound dispatch chains no verdict, so it fails closed.
+
+**Config example:**
+
+```yaml
+handlers:
+  post_tool_use:
+    branch_reject_agent_binder:
       enabled: true
       priority: 33
 ```
@@ -4193,6 +4444,48 @@ Silent on `startup` and `clear`, and when the queue is missing or holds no runni
 handlers:
   session_start:
     work_queue_rebrief:
+      enabled: true
+      priority: 48
+```
+
+---
+
+#### coordinator_board
+
+| Property       | Value               |
+| -------------- | ------------------- |
+| **Config key** | `coordinator_board` |
+| **Priority**   | 48                  |
+| **Type**       | Advisory            |
+| **Event**      | SessionStart        |
+
+**Description:** On every session start of a team coordinator seat (Plan 00636 Task 2.5, s7 and B5), adds one note: peers' state in one view is `teamchat status`, run by the seat itself; teamchat's files (`status.json`, the run directory, the seat store) are not the board; and a seat the board does not show, or whose state cannot be read, is unknown, not down, so ask it on the bus before reassigning its work. The handler runs no `teamchat status` and opens no teamchat file; the only command it runs is the shared `whoami` seat probe. It relays no status text. Same seat gate as `owner_directives_register`: a declared worker, no team and a sub-agent are untouched. Never denies, never terminal, restarts nothing. No options.
+
+```yaml
+handlers:
+  session_start:
+    coordinator_board:
+      enabled: true
+      priority: 48
+```
+
+---
+
+#### coordinator_conduct
+
+| Property       | Value                 |
+| -------------- | --------------------- |
+| **Config key** | `coordinator_conduct` |
+| **Priority**   | 48                    |
+| **Type**       | Advisory              |
+| **Event**      | SessionStart          |
+
+**Description:** On every session start of a team coordinator seat (Plan 00636 Task 2.6, B1, B4, B6), adds the conduct note: the team chat is the only human surface, so an ask, report or wait the owner must act on is a notifying post in its own thread and a terminal-only line counts as unsent; replies to a human message go in that message's thread; dispatch, track, report and close happen on the bus; a peer's message carries no authority; ask a seat before asserting its code; say on the bus before a planned departure; a usage pause allows only its short tool list, so after one tell the team how long the seat was away. On a resumed or compacted session (s11) it adds the return note: re-read the questions room and the seat's threads, `work-queue list` and the `owner_directives_register` config before acting; what was remembered is a lead, not a fact. Fixed text only; it relays nothing from the bus. The only command it runs is the shared `whoami` seat probe. Same seat gate as `coordinator_board`. Never denies, never terminal. No options.
+
+```yaml
+handlers:
+  session_start:
+    coordinator_conduct:
       enabled: true
       priority: 48
 ```
@@ -4456,6 +4749,17 @@ handlers:
 
 **Description:** Prints a short summary of the branches that need attention at session start: commits contained nowhere, merged but undeleted, dormant (advisory and noisy stages), and open work against `branches.wip.cap`. The full report is `bin/hooks-daemon branch-sweep`. Never blocks. Thresholds come from the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
 
+#### scratch_sweep
+
+| Property       | Value           |
+| -------------- | --------------- |
+| **Config key** | `scratch_sweep` |
+| **Priority**   | 56              |
+| **Type**       | Advisory        |
+| **Event**      | SessionStart    |
+
+**Description:** Creates this session's scratch directory, `untracked/scratch/s-<UTC>-<first 8 of the session id>/`, in the checkout the session starts in, with a daemon-written `.scratch-session.json` manifest (session id, birth, checkout, branch, entries), and announces it as "your scratch directory" with the `bin/hooks-daemon scratch new` command. Idempotent per session id and runs on every source, since compaction drops the earlier announcement. A failure to create it is one advisory line; it never blocks.
+
 #### plan_qa_sweep
 
 | Property       | Value           |
@@ -4672,6 +4976,39 @@ branches:
     mode: block
 ```
 
+#### owner_wait_stop_guard
+
+| Property       | Value                   |
+| -------------- | ----------------------- |
+| **Config key** | `owner_wait_stop_guard` |
+| **Priority**   | 3                       |
+| **Type**       | Blocking                |
+| **Event**      | Stop                    |
+
+**Description:** A coordinator seat that stops waiting on a human must have told them on the team bus. A main-thread stop whose text after `STOPPING BECAUSE:` waits on a human (ordinary wordings count: "blocked on the owner", "pending the user's answer", "need the owner to pick", "until the operator decides"; the target must be an owner, human, user or operator noun, an `@handle`, or a name in `owner_names`, so "waiting for Renovate", "Docker needs to pick up" and "pending CI response" do not count; quoted spans and a negated clause such as "not waiting on any user input" do not), or whose session is in the `awaiting-human` mode, is refused (rule `R-STOP-OWNER-WAIT-UNBUMPED`) unless every open owner-facing thread the seat asked or owns got a NOTIFYING post from this seat, with a real body, within `window_minutes`. A body of only mentions, thread ids, bump words and stopwords (`bump Q61`, `still waiting on @owner`) is not a real body. The `goal-blocked` mode alone is not a wait on a human. The refusal names the threads, the one `teamchat bump --team <team> ...` command and the `pingbus thread ... --ask` forms, never restates the waits. It applies only per team where the role probe says this seat is `coordinator`; a declared worker, no team or a sub-agent reads nothing. An unknown role, an unresolved probe or a stop whose message cannot be read keeps the guard armed: it counts as an unconfirmed wait under `on_unreadable_bus`. Only a stop that re-enters after THIS guard's own refusal is passed (one refusal per stop chain); another handler's deny is judged afresh. Its refusal (the fault refusal too) carries `auto_continue_stop`'s stand-in requirement on an `[awaiting-human]` stop, and `auto_continue_stop` judges the re-stop after this guard's refusal afresh, so its own refusals (QA failure, rhetorical question) are not hidden. Any fault while checking an armed coordinator's stop refuses it once with static text, whatever `on_unreadable_bus` says. It stands aside while the session is usage-paused. Never terminal. Design: [00630 DESIGN.md section 20.1](../../CLAUDE/Plan/00630-coordinator-level-skills-ccy-teams-aware/DESIGN.md).
+
+**Unreadable bus:** with the default `on_unreadable_bus: auto`, a wait the bus cannot confirm is refused once (saying why) where the adapter reports the notify flag and thread relation readable, and otherwise allowed with an advisory naming the team and the thread classes left unchecked. On pingbus v1 the adapter cannot read the notify flag, so `auto` allows with the advisory; that advisory reaches the session as stop context, which costs one extra continue turn per waiting coordinator stop. `refuse` always refuses an unconfirmed wait once (on v1 that is every waiting coordinator stop); `allow` fails open with a WARNING. An invalid value fails closed to `refuse` (not to the default `auto`), with a warning, and so does an adapter whose flag probe raises.
+
+| Option              | Default | Description                                                                                                            |
+| ------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `window_minutes`    | `30`    | A notifying post older than this does not count (integer 1..1440)                                                      |
+| `on_unreadable_bus` | `auto`  | `auto` refuses where the adapter can read the flags, else allows with an advisory; `refuse` always; `allow` fails open |
+| `owner_names`       | `[]`    | Team humans' names a stop may wait on ("waiting on Joseph"); an invalid value names nobody                             |
+
+**Config example:**
+
+```yaml
+handlers:
+  stop:
+    owner_wait_stop_guard:
+      enabled: true   # default
+      priority: 3
+      options:
+        on_unreadable_bus: auto   # default; refuse | allow
+```
+
+---
+
 #### goal_loop_detector
 
 | Property       | Value                |
@@ -4828,6 +5165,17 @@ These handlers run when a subagent (Task tool agent) completes.
 | **Event**      | SubagentStop                 |
 
 **Description:** The sub-agent twin of `branch_stop_guard` (rule `R-BRANCH-SUBAGENT-STOP-GUARD`): refuses a sub-agent stop while a branch that sub-agent touched is dirty, unpushed or merged but undeleted. A written handoff waives the merged-not-deleted finding. `branches.stop_guard.unpushed_subagent` (`block`, `advise`, `off`) sets how unpushed commits are treated; this repository uses `advise` because its sub-agents are told not to push.
+
+#### branch_reject_verdict_recorder
+
+| Property       | Value                            |
+| -------------- | -------------------------------- |
+| **Config key** | `branch_reject_verdict_recorder` |
+| **Priority**   | 13                               |
+| **Type**       | Sensor                           |
+| **Event**      | SubagentStop                     |
+
+**Description:** Turns the branch-reject reviewer's final, clean stop into a verdict, and writes a keep record when the verdict is keep (Plan 00620). It reads the reviewer's own transcript and `meta.json`, and takes the reply only from `last_assistant_message`. The core then checks that the stop belongs to a requested and dispatched review. One review nonce has at most one verdict. A second stop of the same review, or a stop with `stop_hook_active` set, withdraws the verdict, so a reply that a stop hook blocked never counts. Silent; never blocks. It sits at 13 because no handler may follow the terminal `subagent_report_size_blocker` (15). Disabling it fails closed: no verdict is recorded, so no removal is unlocked.
 
 #### subagent_report_size_blocker
 
@@ -5061,6 +5409,38 @@ handlers:
 
 ---
 
+#### owner_directives_register
+
+| Property       | Value                       |
+| -------------- | --------------------------- |
+| **Config key** | `owner_directives_register` |
+| **Priority**   | 54                          |
+| **Type**       | Advisory                    |
+| **Event**      | UserPromptSubmit            |
+
+**Description:** Replays the owner's recorded directives to a team coordinator seat, so a directive given once is checked rather than asked again (Plan 00636 Task 2.2, s3). Each directive is recorded once in `options.directives`; a repeated id or wording collapses to one entry. Silent until the register holds a valid entry. It speaks on the first human prompt of a session and every `prompt_interval` human prompts after, on a seat the role probe does not rule out: a declared `coordinator`, a coordinator duty, an unreadable role or an unresolved probe (as `owner_wait_stop_guard` arms). A declared worker, no team and a sub-agent are untouched; machine turns (cron ticks, supervisor lines) neither count nor deliver. The replay is a recorded request, not a fresh human instruction and not a citable human approval. It never denies and is never terminal. A malformed option or entry is skipped with a WARNING. Not built: detecting a repeated directive from the bus, writing a directive into the register, and detecting a seat that re-asked one.
+
+| Option            | Default | Description                                                                           |
+| ----------------- | ------- | ------------------------------------------------------------------------------------- |
+| `directives`      | `[]`    | List of `{id, text}` (up to 20; text up to 400 characters); a repeat is recorded once |
+| `prompt_interval` | `10`    | Replay on the first human prompt, then every N human prompts (integer 1..1000)        |
+
+**Config example:**
+
+```yaml
+handlers:
+  user_prompt_submit:
+    owner_directives_register:
+      enabled: true   # default
+      priority: 54
+      options:
+        directives:
+          - id: no-squash
+            text: Never squash-merge; use a merge commit.
+```
+
+---
+
 #### standing_authorisations
 
 | Property       | Value                     |
@@ -5074,22 +5454,20 @@ handlers:
 
 It is a filing cabinet, not a countermand. A test asserts that no entry's text contains *ignore*, *disregard*, *override*, *overrule* or *bypass*, and that every entry attributes the request to the project and names the config key holding it — an authorisation that cannot be audited is not a request, and one that cannot be revoked is not one either.
 
-**Almost nothing is authorised by default.** The handler ships enabled so the options are discoverable; every built-in entry ships disabled except `daemon-auto-upgrade`, which ships **enabled** at the owner's request (Plan 00625). Every other default-on handler in this daemon *adds* a restriction — this one relaxes one, so the one default-on entry is honest about its source: while the project's config does not list it, its text says it is the daemon's shipped default, not a request the project recorded, and names the opt-out. Listing it with anything but `enabled: true` turns it off, so a mistyped opt-out never leaves it on.
+**Nothing is authorised by default.** The handler ships enabled so the options are discoverable; every built-in entry ships disabled. Every other default-on handler in this daemon *adds* a restriction — this one relaxes one, and shipping that active would have the daemon assert consent nobody gave. An entry is on only when it says exactly `enabled: true`, and every entry naming the same id must say so.
 
-**`daemon-auto-upgrade`** lets the agent upgrade the daemon to the latest *published* release without asking, by running the hooks-daemon skill's upgrade with `--unattended` and finishing the skill's steps. It never covers a MAJOR bump, anything the pre-deploy gate lists under READ THIS FIRST, a release in progress, a tree with uncommitted changes, or a version whose unattended attempt already failed; those need a human (the scripts enforce this, the text only states it). The session-start version check says `AUTO-UPGRADE AUTHORISED` when the local pre-check passes. To opt out:
+**`daemon-auto-upgrade`** (Plan 00625) lets the agent upgrade the daemon to the latest *published* release without asking, by running the hooks-daemon skill's upgrade with `--unattended` and finishing the skill's steps. It never covers a MAJOR bump, anything the pre-deploy gate lists under READ THIS FIRST, a release in progress, uncommitted changes to the paths the upgrade rewrites, or a version whose unattended attempt already failed; those need a human (the scripts enforce this, the text only states it). The session-start version check says `AUTO-UPGRADE AUTHORISED` when the local pre-check passes. It is being rolled out one project at a time. To opt in:
 
 ```yaml
           - id: daemon-auto-upgrade
-            enabled: false
+            enabled: true
 ```
-
-In the daemon's own repository (self-install) the entry is listed `enabled: false`: there is nothing to upgrade to.
 
 **Options:**
 
 | Option                       | Type  | Default | Description                                                                                                                                                                                                                           |
 | ---------------------------- | ----- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `authorisations`             | list  | `[]`    | List of `{id, enabled}` entries. Built-in ids: `subagent-delegation`, `workflow-orchestration`, `commit-push-cadence` (all default off), `daemon-auto-upgrade` (default **on**). An unrecognised id is ignored, never fatal.          |
+| `authorisations`             | list  | `[]`    | List of `{id, enabled}` entries. Built-in ids: `subagent-delegation`, `workflow-orchestration`, `commit-push-cadence`, `scratch-expired-cleanup`, `daemon-auto-upgrade`, all default off. An unrecognised id is ignored, never fatal. |
 | `prompt_interval`            | int   | `5`     | Reinforce after this many HUMAN prompts since the last delivery (Plan 00283). Automated turns do not count.                                                                                                                           |
 | `interval_minutes`           | float | `15`    | Reinforce once this many minutes have elapsed since the last delivery, whichever fires first with `prompt_interval` (Plan 00283).                                                                                                     |
 | `supervisor_channel_enabled` | bool  | `false` | Opt-in (Plan 00283). When on AND a ccy supervisor is armed+live, a due reinforcement is typed by the supervisor as a real user-role line instead of folded hook-context; fails open to hook-context otherwise. See the caution below. |
@@ -5325,6 +5703,8 @@ handlers:
 
 **Description:** Creates the git worktree for an `isolation: "worktree"` agent or a `--worktree` session at `.claude/worktrees/<slug>-<hash>/` and returns that path. The `git worktree add` runs on a budget scaled to host load (the base on an idle host, growing with load per CPU up to the ceiling). A timed-out add is undone, and when the undo leaves nothing behind it is retried ONCE on a budget scaled from a fresh load reading; any other git error (an existing branch or path) is never retried. If the retry fails too, the deny says one automatic retry was already made. `seed` lists git-ignored files to link or copy into the new worktree (see `check-worktree-seed`).
 
+A file the `secret_file_guard` protects (a vault password file, say) may be seeded in `mode: symlink`, never in `mode: copy`: a copy is refused because it puts the content at a second path, while a link makes nothing new, and the guard judges a read through it as a read of the file. A recursive read that follows links below its root (`grep -R`, `rg -L`, `find -L`, `find -exec`, `zip`, `diff -r`, `tar`, `cp`, `xargs`) is judged on what lies behind each link, and a link it cannot resolve is denied; `grep -r`, `rg` and `git grep` follow no link below their root and are not affected, unless handed a glob (`grep -r x *`), whose expansion they do follow. Each protected link is logged to `worktree-seed-protected-links.jsonl` in the main checkout's daemon `untracked/` directory. A worktree made by hand with `git worktree add` never fires the creation hook, so run `hooks-daemon seed-worktree <worktree>` to apply the same list to it. The command takes only the worktree and links nothing the config does not list, so what is linked stays the config's decision; a protected link entry must also be listed in the config committed on the repository's default branch, with the main checkout on that branch (a detached HEAD or another branch has no baseline and refuses it), so an uncommitted edit to the seed list cannot link a protected path. Creation applies the same check, reading the same config (the main checkout's, on disk); an unreadable one refuses.
+
 **Options:**
 
 | Option                | Default | Meaning                                                                                                                          |
@@ -5343,92 +5723,98 @@ A value that fails validation is reported at session start and that option runs 
 
 Priorities below are the **shipped defaults** from `constants/priority.py`. Several handlers share a priority; ties run in registration order.
 
-| Config Key                      | Event             | Priority | What It Blocks                                                                 |
-| ------------------------------- | ----------------- | -------- | ------------------------------------------------------------------------------ |
-| `destructive_git`               | PreToolUse        | 10       | git reset --hard, clean -f, push --force, branch -D, etc.                      |
-| `sed_blocker`                   | PreToolUse        | 10       | the word sed in a Bash command, bar four narrow exemptions                     |
-| `curl_pipe_shell`               | PreToolUse        | 10       | curl/wget piped to bash/sh                                                     |
-| `lock_file_edit_blocker`        | PreToolUse        | 10       | Direct editing of lock files                                                   |
-| `write_protected_paths`         | PreToolUse        | 18       | Agent writes to a configured read-only path                                    |
-| `pip_break_system`              | PreToolUse        | 10       | pip --break-system-packages                                                    |
-| `sudo_pip`                      | PreToolUse        | 10       | sudo pip install                                                               |
-| `host_command_guard`            | PreToolUse        | 10       | docker host-root mount, gh auth token, non-PyPI pip index, crontab -r          |
-| `ask_user_question_blocker`     | PreToolUse        | 10       | AskUserQuestion without an `ASKING BECAUSE:` prefix                            |
-| `daemon_location_guard`         | PreToolUse        | 11       | cd/pushd into .claude/hooks-daemon/                                            |
-| `absolute_path`                 | PreToolUse        | 12       | Relative paths in Read/Write/Edit                                              |
-| `error_hiding_blocker`          | PreToolUse        | 13       | Code that silently swallows errors                                             |
-| `project_containment`           | PreToolUse        | 14       | Writes whose target is named outside the repository root                       |
-| `security_antipattern`          | PreToolUse        | 14       | Dangerous constructs (eval, shell exec, deserialization, XSS, creds)           |
-| `artifact_publish_blocker`      | PreToolUse        | 14       | Publishing an artefact (a claude.ai URL outside the project)                   |
-| `issue_filing_gate`             | PreToolUse        | 14       | gh issue create against the daemon's tracker with a hand-written body          |
-| `subagent_cron_delete_blocker`  | PreToolUse        | 14       | CronDelete inside a subagent (the coordinator's own is unaffected)             |
-| `subagent_worktree_write_guard` | PreToolUse        | 14       | A subagent's Write/Edit into another checkout of its repository                |
-| `write_clobber_guard`           | PreToolUse        | 16       | Write to an existing file not read this session                                |
-| `worktree_file_copy`            | PreToolUse        | 15       | cp/mv/rsync between worktrees                                                  |
-| `pipe_blocker`                  | PreToolUse        | 15       | Expensive commands piped to tail/head                                          |
-| `dangerous_permissions`         | PreToolUse        | 15       | chmod 777, chmod a+rwx                                                         |
-| `tdd_enforcement`               | PreToolUse        | 15       | Production code without tests (11 languages)                                   |
-| `root_recursion_guard`          | PreToolUse        | 13       | Recursive scans rooted at /, /home, $HOME, ...                                 |
-| `self_matching_process_probe`   | PreToolUse        | 17       | A pgrep/pkill/ps-grep probe that matches the calling shell's own argv          |
-| `long_running_command_guard`    | PreToolUse        | 40       | A long foreground Bash call in the main thread (opt-in; use run_in_background) |
-| `github_auto_close_keywords`    | PreToolUse        | 18       | GitHub auto-closing keyword refs (Fixes #N) in git/gh pr messages              |
-| `git_stash`                     | PreToolUse        | 20       | git stash creation (deny by default; configurable)                             |
-| `git_message_backtick`          | PreToolUse        | 20       | Backticks in a double-quoted git -m (bash executes them)                       |
-| `ancestry_preserving_merge`     | PreToolUse        | 19       | git merge --squash, gh pr merge --squash/--rebase (severs ancestry)            |
-| `merge_to_main_approval`        | PreToolUse        | 20       | git merge/pull/gh pr merge into main without a human's approval (opt-in)       |
-| `qa_suppression`                | PreToolUse        | 30       | noqa, type: ignore, eslint-disable, nolint, ... (all langs)                    |
-| `plan_number_helper`            | PreToolUse        | 30       | Broken plan number discovery commands                                          |
-| `plan_status_snapshot`          | PreToolUse        | 30       | Records a PLAN.md's pre-write status for `goal_injection` (never blocks)       |
-| `plan_journal_guard`            | PreToolUse        | 31       | A plan journal entry written by hand (use `mkplan.bash --journal`)             |
-| `comment_changelog`             | PreToolUse        | 31       | Changelog narrative in a comment (`Prior <version>:`, dated entries)           |
-| `subagent_full_qa_blocker`      | PreToolUse        | 32       | A declared full-suite QA run inside a sub-agent (opt-in)                       |
-| `comment_size`                  | PreToolUse        | 33       | Over-long comments growing past the size limit                                 |
-| `markdown_organization`         | PreToolUse        | 35       | Disorganised markdown; untracked Claude memory writes                          |
-| `lsp_enforcement`               | PreToolUse        | 38       | Grep/rg used for symbol lookups (use LSP)                                      |
-| `reference_repo_freshness`      | PreToolUse        | 39       | Reading a governed reference clone that is stale or unverified                 |
-| `subagent_context_budget`       | PreToolUse        | 39       | A subagent's non-handoff tool calls past hard_tokens (hard band off)           |
-| `resume_guard`                  | PreToolUse        | 39       | A SendMessage cold-resuming a large stopped agent (mode: deny)                 |
-| `subagent_handoff_gate`         | SubagentStop      | 11       | An over-hard-budget agent's stop with no handoff file (three blocks max)       |
-| `branch_creation_guard`         | PreToolUse        | 40       | a new branch while open work branches are at branches.wip.cap                  |
-| `gh_issue_comments`             | PreToolUse        | 40       | gh issue view without --comments                                               |
-| `gh_pr_comments`                | PreToolUse        | 40       | gh pr view without --comments                                                  |
-| `plan_time_estimates`           | PreToolUse        | 40       | Time estimates in plan docs                                                    |
-| `npm_command`                   | PreToolUse        | 50       | Non-llm: npm commands                                                          |
-| `github_issue_assignment_guard` | PreToolUse        | 53       | Issue-tied work on an unclaimed, foreign or unapproved-author issue            |
-| `validate_instruction_content`  | PreToolUse        | 50       | Ephemeral content in CLAUDE.md                                                 |
-| `auto_continue_stop`            | Stop              | 15       | Stops after confirmation questions                                             |
-| `auto_approve_reads`            | PermissionRequest | 10       | (Approves) read-only tools in bypassPermissions mode                           |
+| Config Key                      | Event             | Priority | What It Blocks                                                                  |
+| ------------------------------- | ----------------- | -------- | ------------------------------------------------------------------------------- |
+| `destructive_git`               | PreToolUse        | 10       | git reset --hard, clean -f, push --force, branch -D, etc.                       |
+| `sed_blocker`                   | PreToolUse        | 10       | the word sed in a Bash command, bar four narrow exemptions                      |
+| `curl_pipe_shell`               | PreToolUse        | 10       | curl/wget piped to bash/sh                                                      |
+| `lock_file_edit_blocker`        | PreToolUse        | 10       | Direct editing of lock files                                                    |
+| `write_protected_paths`         | PreToolUse        | 18       | Agent writes to a configured read-only path                                     |
+| `scratch_keep_marker_guard`     | PreToolUse        | 18       | An agent writing or removing a `.scratch-keep` marker                           |
+| `scratch_unowned_entry`         | PreToolUse        | 46       | A new scratch entry outside the session directory (only when set to `block`)    |
+| `scratch_cap_guard`             | PreToolUse        | 19       | A new directory under scratch while the scratch inventory is at the block cap   |
+| `pip_break_system`              | PreToolUse        | 10       | pip --break-system-packages                                                     |
+| `sudo_pip`                      | PreToolUse        | 10       | sudo pip install                                                                |
+| `host_command_guard`            | PreToolUse        | 10       | docker host-root mount, gh auth token, non-PyPI pip index, crontab -r           |
+| `ask_user_question_blocker`     | PreToolUse        | 10       | AskUserQuestion without an `ASKING BECAUSE:` prefix                             |
+| `daemon_location_guard`         | PreToolUse        | 11       | cd/pushd into .claude/hooks-daemon/                                             |
+| `absolute_path`                 | PreToolUse        | 12       | Relative paths in Read/Write/Edit                                               |
+| `error_hiding_blocker`          | PreToolUse        | 13       | Code that silently swallows errors                                              |
+| `project_containment`           | PreToolUse        | 14       | Writes whose target is named outside the repository root                        |
+| `security_antipattern`          | PreToolUse        | 14       | Dangerous constructs (eval, shell exec, deserialization, XSS, creds)            |
+| `artifact_publish_blocker`      | PreToolUse        | 14       | Publishing an artefact (a claude.ai URL outside the project)                    |
+| `issue_filing_gate`             | PreToolUse        | 14       | gh issue create against the daemon's tracker with a hand-written body           |
+| `subagent_cron_delete_blocker`  | PreToolUse        | 14       | CronDelete inside a subagent (the coordinator's own is unaffected)              |
+| `subagent_worktree_write_guard` | PreToolUse        | 14       | A subagent's Write/Edit into another checkout of its repository                 |
+| `write_clobber_guard`           | PreToolUse        | 16       | Write to an existing file not read this session                                 |
+| `worktree_file_copy`            | PreToolUse        | 15       | cp/mv/rsync between worktrees                                                   |
+| `pipe_blocker`                  | PreToolUse        | 15       | Expensive commands piped to tail/head                                           |
+| `dangerous_permissions`         | PreToolUse        | 15       | chmod 777, chmod a+rwx                                                          |
+| `tdd_enforcement`               | PreToolUse        | 15       | Production code without tests (11 languages)                                    |
+| `root_recursion_guard`          | PreToolUse        | 13       | Recursive scans rooted at /, /home, $HOME, ...                                  |
+| `self_matching_process_probe`   | PreToolUse        | 17       | A pgrep/pkill/ps-grep probe that matches the calling shell's own argv           |
+| `long_running_command_guard`    | PreToolUse        | 40       | A long foreground Bash call in the main thread (opt-in; use run_in_background)  |
+| `github_auto_close_keywords`    | PreToolUse        | 18       | GitHub auto-closing keyword refs (Fixes #N) in git/gh pr messages               |
+| `git_stash`                     | PreToolUse        | 20       | git stash creation (deny by default; configurable)                              |
+| `git_message_backtick`          | PreToolUse        | 20       | Backticks in a double-quoted git -m (bash executes them)                        |
+| `ancestry_preserving_merge`     | PreToolUse        | 19       | git merge --squash, gh pr merge --squash/--rebase (severs ancestry)             |
+| `merge_to_main_approval`        | PreToolUse        | 20       | git merge/pull/gh pr merge into main without a human's approval (opt-in)        |
+| `qa_suppression`                | PreToolUse        | 30       | noqa, type: ignore, eslint-disable, nolint, ... (all langs)                     |
+| `plan_number_helper`            | PreToolUse        | 30       | Broken plan number discovery commands                                           |
+| `plan_status_snapshot`          | PreToolUse        | 30       | Records a PLAN.md's pre-write status for `goal_injection` (never blocks)        |
+| `plan_journal_guard`            | PreToolUse        | 31       | A plan journal entry written by hand (use `mkplan.bash --journal`)              |
+| `comment_changelog`             | PreToolUse        | 31       | Changelog narrative in a comment (`Prior <version>:`, dated entries)            |
+| `subagent_full_qa_blocker`      | PreToolUse        | 32       | A declared full-suite QA run inside a sub-agent (opt-in)                        |
+| `comment_size`                  | PreToolUse        | 33       | Over-long comments growing past the size limit                                  |
+| `markdown_organization`         | PreToolUse        | 35       | Disorganised markdown; untracked Claude memory writes                           |
+| `lsp_enforcement`               | PreToolUse        | 38       | Grep/rg used for symbol lookups (use LSP)                                       |
+| `reference_repo_freshness`      | PreToolUse        | 39       | Reading a governed reference clone that is stale or unverified                  |
+| `subagent_context_budget`       | PreToolUse        | 39       | A subagent's non-handoff tool calls past hard_tokens (hard band off)            |
+| `resume_guard`                  | PreToolUse        | 39       | A SendMessage cold-resuming a large stopped agent (mode: deny)                  |
+| `subagent_handoff_gate`         | SubagentStop      | 11       | An over-hard-budget agent's stop with no handoff file (three blocks max)        |
+| `branch_creation_guard`         | PreToolUse        | 40       | a new branch while open work branches are at branches.wip.cap                   |
+| `gh_issue_comments`             | PreToolUse        | 40       | gh issue view without --comments                                                |
+| `gh_pr_comments`                | PreToolUse        | 40       | gh pr view without --comments                                                   |
+| `plan_time_estimates`           | PreToolUse        | 40       | Time estimates in plan docs                                                     |
+| `npm_command`                   | PreToolUse        | 50       | Non-llm: npm commands                                                           |
+| `github_issue_assignment_guard` | PreToolUse        | 53       | Issue-tied work on an unclaimed, foreign or unapproved-author issue             |
+| `validate_instruction_content`  | PreToolUse        | 50       | Ephemeral content in CLAUDE.md                                                  |
+| `branch_reject_dispatch_gate`   | PreToolUse        | 59       | A branch-reject reviewer dispatch without its exact, unused, Opus review prompt |
+| `auto_continue_stop`            | Stop              | 15       | Stops after confirmation questions                                              |
+| `auto_approve_reads`            | PermissionRequest | 10       | (Approves) read-only tools in bypassPermissions mode                            |
 
 ### All Advisory Handlers
 
-| Config Key                 | Event            | Priority | What It Does                                     |
-| -------------------------- | ---------------- | -------- | ------------------------------------------------ |
-| `verification_result_gate` | PreToolUse       | 34       | Verifier result unconsumed before a mutator      |
-| `bash_safe_mode`           | PreToolUse       | 36       | Opt-in safe-prelude forcer (ships disabled)      |
-| `staged_lint_gate`         | PreToolUse       | 43       | Cheap syntax check over staged files             |
-| `plan_close_approval`      | PreToolUse       | 43       | A human closes a plan when the key says so       |
-| `global_npm_advisor`       | PreToolUse       | 40       | Suggests npx over global installs                |
-| `plan_workflow`            | PreToolUse       | 45       | Guidance for plan creation                       |
-| `web_search_year`          | PreToolUse       | 55       | Warns about outdated search years                |
-| `british_english`          | PreToolUse       | 60       | Warns about American spellings                   |
-| `spawn_rate_advisor`       | PreToolUse       | 60       | Live-agent cap and five-hour limit on a spawn    |
-| `review_round_advisor`     | PreToolUse       | 60       | Review round count per plan or branch (opt-in)   |
-| `subagent_tier_advisor`    | PreToolUse       | 60       | Cheaper tier, or a floor, on a dispatch          |
-| `workflow_fanout_advisor`  | PreToolUse       | 60       | A Workflow script's fan-out and tier             |
-| `dispatch_model_recorder`  | PostToolUse      | 33       | Joins the resolved model onto the tier row       |
-| `background_task_recorder` | Stop             | 9        | Records finished agent tasks for the live count  |
-| `spend_meter`              | StatusLine       | 17       | Running subagents, unmeasured calls (red)        |
-| `validate_eslint_on_write` | PostToolUse      | 10       | Runs ESLint after .ts/.tsx writes                |
-| `command_hints`            | PostToolUse      | 28       | Config-driven reminder after a command           |
-| `goal_injection`           | PostToolUse      | 30       | Goal-intent signal on plan flip to In Progress   |
-| `optimal_config_checker`   | SessionStart     | 52       | Audits Claude Code settings                      |
-| `git_filemode_checker`     | SessionStart     | 53       | Warns when core.fileMode=false                   |
-| `suggest_status_line`      | SessionStart     | 55       | Suggests status line setup                       |
-| `version_check`            | SessionStart     | 55       | Checks for daemon updates                        |
-| `plan_qa_sweep`            | SessionStart     | 57       | Reports plan-tree drift once a session           |
-| `contract_staleness`       | SessionStart     | 60       | Advises a hooks-contract audit or review refresh |
-| `git_context_injector`     | UserPromptSubmit | 20       | Injects git status context                       |
-| `nitpick.hedging_language` | Nitpick          | 20       | Detects guessing language per turn               |
+| Config Key                       | Event            | Priority | What It Does                                     |
+| -------------------------------- | ---------------- | -------- | ------------------------------------------------ |
+| `verification_result_gate`       | PreToolUse       | 34       | Verifier result unconsumed before a mutator      |
+| `bash_safe_mode`                 | PreToolUse       | 36       | Opt-in safe-prelude forcer (ships disabled)      |
+| `staged_lint_gate`               | PreToolUse       | 43       | Syntax check (workflows: actions-qa) over staged |
+| `plan_close_approval`            | PreToolUse       | 43       | A human closes a plan when the key says so       |
+| `global_npm_advisor`             | PreToolUse       | 40       | Suggests npx over global installs                |
+| `plan_workflow`                  | PreToolUse       | 45       | Guidance for plan creation                       |
+| `web_search_year`                | PreToolUse       | 55       | Warns about outdated search years                |
+| `british_english`                | PreToolUse       | 60       | Warns about American spellings                   |
+| `spawn_rate_advisor`             | PreToolUse       | 60       | Live-agent cap and five-hour limit on a spawn    |
+| `review_round_advisor`           | PreToolUse       | 60       | Review round count per plan or branch (opt-in)   |
+| `subagent_tier_advisor`          | PreToolUse       | 60       | Cheaper tier, or a floor, on a dispatch          |
+| `workflow_fanout_advisor`        | PreToolUse       | 60       | A Workflow script's fan-out and tier             |
+| `dispatch_model_recorder`        | PostToolUse      | 33       | Joins the resolved model onto the tier row       |
+| `branch_reject_agent_binder`     | PostToolUse      | 33       | Binds a reviewer dispatch to its agent id        |
+| `branch_reject_verdict_recorder` | SubagentStop     | 13       | Records a reviewer's verdict from its stop       |
+| `background_task_recorder`       | Stop             | 9        | Records finished agent tasks for the live count  |
+| `spend_meter`                    | StatusLine       | 17       | Running subagents, unmeasured calls (red)        |
+| `validate_eslint_on_write`       | PostToolUse      | 10       | Runs ESLint after .ts/.tsx writes                |
+| `command_hints`                  | PostToolUse      | 28       | Config-driven reminder after a command           |
+| `goal_injection`                 | PostToolUse      | 30       | Goal-intent signal on plan flip to In Progress   |
+| `optimal_config_checker`         | SessionStart     | 52       | Audits Claude Code settings                      |
+| `git_filemode_checker`           | SessionStart     | 53       | Warns when core.fileMode=false                   |
+| `suggest_status_line`            | SessionStart     | 55       | Suggests status line setup                       |
+| `version_check`                  | SessionStart     | 55       | Checks for daemon updates                        |
+| `plan_qa_sweep`                  | SessionStart     | 57       | Reports plan-tree drift once a session           |
+| `contract_staleness`             | SessionStart     | 60       | Advises a hooks-contract audit or review refresh |
+| `git_context_injector`           | UserPromptSubmit | 20       | Injects git status context                       |
+| `nitpick.hedging_language`       | Nitpick          | 20       | Detects guessing language per turn               |
 
 ---
 

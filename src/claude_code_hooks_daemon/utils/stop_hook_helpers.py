@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 _STOP_FEEDBACK_PREFIX = "Stop hook feedback:"
 _HOOK_BLOCKING_ERROR_TYPE = "hook_blocking_error"
 _STOP_EVENT = "Stop"
+_QUEUED_COMMAND_TYPE = "queued_command"
+_QUEUED_PROMPT_MODE = "prompt"
 _DEFAULT_BLOCK_LOOKBACK = 20
 
 # Byte offset representing the start of a file.
@@ -72,12 +74,18 @@ def reported_background_tasks(hook_input: dict[str, Any]) -> list[Any]:
     return tasks if isinstance(tasks, list) else []
 
 
+def running_background_tasks(hook_input: dict[str, Any]) -> list[dict[str, Any]]:
+    """The reported background tasks that are dicts carrying ``status == "running"``."""
+    return [
+        task
+        for task in reported_background_tasks(hook_input)
+        if isinstance(task, dict) and task.get(_TASK_STATUS_KEY) == _TASK_RUNNING
+    ]
+
+
 def has_running_background_task(hook_input: dict[str, Any]) -> bool:
     """True when a reported background task carries ``status == "running"``."""
-    return any(
-        isinstance(task, dict) and task.get(_TASK_STATUS_KEY) == _TASK_RUNNING
-        for task in reported_background_tasks(hook_input)
-    )
+    return bool(running_background_tasks(hook_input))
 
 
 def get_transcript_reader(hook_input: dict[str, Any]) -> TranscriptReader | None:
@@ -237,8 +245,106 @@ def has_recent_stop_hook_block(
     return False
 
 
-def _entry_has_block_marker(entry: dict[str, Any]) -> bool:
-    """Return True if a single transcript entry is a Stop-hook block marker."""
+def recent_stop_hook_block_texts(
+    transcript_path: str | None,
+    lookback: int = _DEFAULT_BLOCK_LOOKBACK,
+) -> tuple[str, ...]:
+    """The text of every Stop-hook block marker in the recent tail, oldest first.
+
+    Same markers and window as :func:`has_recent_stop_hook_block`, but returns
+    what each block SAID, so a handler can tell its own refusal (by rule id)
+    from another handler's (Plan 00636 F3). An attachment whose blocking error
+    carries no readable text yields ``""``.
+
+    Returns:
+        The texts, or ``()`` on a missing path or file. Other read errors raise
+        ``OSError``: a caller that must stand down on an unverifiable re-entry
+        checks :func:`transcript_is_readable` first and treats a raise the same.
+    """
+    return _block_texts(transcript_path, lookback, since_last_prompt=False)
+
+
+def recent_stop_hook_block_texts_this_chain(
+    transcript_path: str | None,
+    lookback: int = _DEFAULT_BLOCK_LOOKBACK,
+) -> tuple[str, ...]:
+    """Like :func:`recent_stop_hook_block_texts`, but only the CURRENT stop chain's blocks.
+
+    A stop chain is the run of turns since the last real user prompt: a prompt
+    (a cron tick or a human message) starts a new chain, while a Stop-hook
+    feedback entry and a tool result do not. Blocks before that prompt belong to
+    an earlier chain and are dropped (Plan 00636 N5). With no prompt in the
+    window the whole window is the chain.
+    """
+    return _block_texts(transcript_path, lookback, since_last_prompt=True)
+
+
+def _block_texts(
+    transcript_path: str | None, lookback: int, *, since_last_prompt: bool
+) -> tuple[str, ...]:
+    """The block marker texts in the tail, optionally only those after the last real prompt."""
+    if not transcript_path:
+        return ()
+    try:
+        tail = _read_tail_lines(transcript_path, lookback)
+    except (FileNotFoundError, IsADirectoryError):
+        return ()
+    texts: list[str] = []
+    for raw in tail:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a transcript line that is not JSON (a torn tail write) carries no block marker, so it is skipped",
+                level=logging.DEBUG,
+            )
+            continue
+        if isinstance(entry, dict):
+            text = _entry_block_text(entry)
+            if text is not None:
+                texts.append(text)
+            elif since_last_prompt and _entry_is_real_prompt(entry):
+                texts.clear()
+    return tuple(texts)
+
+
+def _entry_is_real_prompt(entry: dict[str, Any]) -> bool:
+    """Whether an entry starts a new stop chain.
+
+    Counted: any user message with text (a human message, a cron tick, a task
+    notification, a bus delivery, an ``isMeta`` notice) and a prompt the human
+    typed mid-continuation, which Claude Code records only as a
+    ``queued_command`` attachment. Not counted: a tool result, and an
+    auto-compaction summary (``isCompactSummary``). Over-counting costs at most
+    one extra refusal, bounded by Claude Code's consecutive-block override.
+    """
+    if entry.get("type") == "attachment":
+        attachment = entry.get("attachment")
+        return (
+            isinstance(attachment, dict)
+            and attachment.get("type") == _QUEUED_COMMAND_TYPE
+            and attachment.get("commandMode") == _QUEUED_PROMPT_MODE
+        )
+    if entry.get("type") != "user" or entry.get("isCompactSummary") is True:
+        return False
+    message = entry.get("message")
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    content = message.get("content")
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        return any(isinstance(b, dict) and b.get("type") == "text" for b in content)
+    return False
+
+
+def _entry_block_text(entry: dict[str, Any]) -> str | None:
+    """The text of a Stop-hook block marker entry, or None when it is not one."""
     entry_type = entry.get("type")
 
     if entry_type == "user":
@@ -246,15 +352,23 @@ def _entry_has_block_marker(entry: dict[str, Any]) -> bool:
         if isinstance(message, dict) and message.get("role") == "user":
             content = message.get("content")
             if isinstance(content, str) and content.startswith(_STOP_FEEDBACK_PREFIX):
-                return True
+                return content
 
     if entry_type == "attachment":
         attachment = entry.get("attachment")
-        if isinstance(attachment, dict):
-            if (
-                attachment.get("type") == _HOOK_BLOCKING_ERROR_TYPE
-                and attachment.get("hookEvent") == _STOP_EVENT
-            ):
-                return True
+        if (
+            isinstance(attachment, dict)
+            and attachment.get("type") == _HOOK_BLOCKING_ERROR_TYPE
+            and attachment.get("hookEvent") == _STOP_EVENT
+        ):
+            error = attachment.get("blockingError")
+            if isinstance(error, dict):
+                error = error.get("blockingError")
+            return error if isinstance(error, str) else ""
 
-    return False
+    return None
+
+
+def _entry_has_block_marker(entry: dict[str, Any]) -> bool:
+    """Return True if a single transcript entry is a Stop-hook block marker."""
+    return _entry_block_text(entry) is not None

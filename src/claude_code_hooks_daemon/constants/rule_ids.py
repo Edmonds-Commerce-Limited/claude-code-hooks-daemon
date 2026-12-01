@@ -223,6 +223,15 @@ class RuleID:
     #: recorded a one-shot approval for that branch.
     MERGE_TO_MAIN_APPROVAL: str = "R-MERGE-TO-MAIN-APPROVAL"
 
+    #: A coordinator team seat's push, delete, world-writable chmod or merge
+    #: into main with no cited questions-room line a declared human sent.
+    HUMAN_APPROVAL_MISSING: str = "R-HUMAN-APPROVAL-MISSING"
+
+    #: A test, build, lint or QA command in a session holding a teamchat seat
+    #: with duty host (or with a probe that stops answering in a session that
+    #: resolved a seat).
+    HOST_SEAT_LANE: str = "R-HOST-SEAT-LANE"
+
     # ------------------------------------------------------------------
     # docs_qa_edit / docs_qa_commit_gate handlers (gate-level granularity)
     # ------------------------------------------------------------------
@@ -237,7 +246,7 @@ class RuleID:
     # staged_lint_gate handler
     # ------------------------------------------------------------------
 
-    #: A staged file fails the cheap syntax check at commit time.
+    #: A staged file fails its cheap syntax check (a workflow: actions-qa) at commit time.
     STAGED_LINT_FAILURE: str = "R-STAGED-LINT-FAILURE"
 
     # ------------------------------------------------------------------
@@ -269,6 +278,9 @@ class RuleID:
 
     #: A main-thread stop that leaves workable issues for the next cron tick.
     STOP_IDLE_WITH_WORKABLE_ISSUE: str = "R-STOP-IDLE-WITH-WORKABLE-ISSUE"
+
+    #: A coordinator's waiting stop with an owner-facing thread not recently bumped, notifying.
+    STOP_OWNER_WAIT_UNBUMPED: str = "R-STOP-OWNER-WAIT-UNBUMPED"
 
     #: Stop attempted right after a QA tool's own output indicated failure.
     STOP_QA_FAILURE: str = "R-STOP-QA-FAILURE"
@@ -569,6 +581,28 @@ class RuleID:
     LOCK_FILE_EDIT: str = "R-LOCK-FILE-EDIT"
 
     # ------------------------------------------------------------------
+    # scratch_keep_marker_guard handler (Plan 00627)
+    # ------------------------------------------------------------------
+
+    #: An agent creating, changing or removing a `.scratch-keep` marker.
+    SCRATCH_KEEP_MARKER: str = "R-SCRATCH-KEEP-MARKER"
+
+    # ------------------------------------------------------------------
+    # scratch_cap_guard handler (Plan 00627 Task 5.4)
+    # ------------------------------------------------------------------
+
+    #: A directory-creating command into scratch while scratch is at its block cap.
+    SCRATCH_CAP: str = "R-SCRATCH-CAP"
+
+    # ------------------------------------------------------------------
+    # scratch_unowned_entry handler (Plan 00627 Task 4.5)
+    # ------------------------------------------------------------------
+
+    #: A new entry made directly in a scratch root, outside a session directory
+    #: (denied only when ``scratch.sweep.unowned_entry`` is ``block``).
+    SCRATCH_UNOWNED_ENTRY: str = "R-SCRATCH-UNOWNED-ENTRY"
+
+    # ------------------------------------------------------------------
     # subagent_context_budget / subagent_handoff_gate handlers (Plan 00471)
     # ------------------------------------------------------------------
 
@@ -622,6 +656,13 @@ class RuleID:
 
     #: CronDelete inside a subagent — a session cron belongs to the coordinator.
     SUBAGENT_CRON_DELETE: str = "R-SUBAGENT-CRON-DELETE"
+
+    # ------------------------------------------------------------------
+    # branch_reject_dispatch_gate handler (Plan 00620)
+    # ------------------------------------------------------------------
+
+    #: A branch-reject reviewer dispatch whose prompt, type, model or state fails the gate.
+    BRANCH_REJECT_DISPATCH: str = "R-BRANCH-REJECT-DISPATCH"
 
     # ------------------------------------------------------------------
     # subagent_worktree_write_guard handler

@@ -442,9 +442,37 @@ handlers:
       enabled: true          # worktree.merge_to_main_requires_human_approval is true (Plan 00367);
       priority: 20            # inert here since that key is false (default)
 
+    human_approval_check:   # A coordinator team seat's push, delete, world-writable chmod or
+      enabled: true          # merge into main needs a cited questions-room line a human sent (Plan 00634).
+      priority: 21            # Silent for a session with no team seat. Cites are checked with
+      options:                # teamchat verify; a declared coordinator seat's sub-agents are judged too.
+        mode: advise           # off | advise | block (owner ruling: advise only)
+        coordinator_seats_only: true   # Q5, proposed, owner ruling pending
+        require_question: false        # O4 binding switches, all OFF by owner ruling
+        max_line_age_seconds: null
+        single_use_cites: false
+
+    host_seat_lane_guard:   # A teamchat seat with duty host runs no test, build, lint or QA
+      enabled: true          # command: host seats deploy and triage (Plan 00635, ruling Q64 D3).
+      priority: 21            # Silent with no team seat or a null duty; only duty host arms it.
+      options:
+        mode: advise           # off | advise | block (promote to block when ruled)
+
     lock_file_edit_blocker: # Prevents editing package lock files
       enabled: true
       priority: 20
+
+    scratch_keep_marker_guard: # An agent may not create, change or remove `.scratch-keep` (Plan 00627)
+      enabled: true
+      priority: 18
+
+    scratch_cap_guard: # Deny new directory trees in scratch at the block cap; this repo runs caps.mode advise (Plan 00627)
+      enabled: true
+      priority: 19
+
+    scratch_unowned_entry:     # A new entry directly in a scratch root: advise|block|off via scratch.sweep.unowned_entry
+      enabled: true
+      priority: 46
 
     pip_break_system:      # Blocks pip commands that break system packages
       enabled: true
@@ -769,6 +797,10 @@ handlers:
       enabled: true
       priority: 42
 
+    branch_reject_dispatch_gate:  # Admits a branch-reject reviewer only on the daemon's exact prompt (Plan 00620)
+      enabled: true
+      priority: 59
+
     dispatch_declaration:  # Advises a file-handoff declaration on Task dispatch (Plan 00307)
       enabled: true
       priority: 48
@@ -1042,6 +1074,10 @@ handlers:
       enabled: true
       priority: 33
 
+    branch_reject_agent_binder:  # Binds a branch-reject reviewer dispatch to its agentId (Plan 00620); silent
+      enabled: true
+      priority: 33
+
     merge_qa_report:  # Dogfood: post-hoc plan/docs QA report on what a git merge/pull/rebase introduced (Plan 00373)
       enabled: true  # On by default; silent unless plan/docs QA sweeps are active AND the operation introduced attributable drift.
       priority: 34
@@ -1049,6 +1085,10 @@ handlers:
     daemon_sync_after_merge:  # Dogfood: a pull can bring in daemon config the running daemon never loads (Plan 00389)
       enabled: true  # Silent unless the operation actually changed daemon config or handler code.
       priority: 35
+
+    scratch_inventory_refresher:  # Plan 00627 Task 5.1: background scratch inventory refresh after a directory-creating command into scratch
+      enabled: true
+      priority: 42
 
     branch_touch_recorder:  # Plan 00558: creator and touch records in git config, read by WorktreeRemove and the stop guard
       enabled: true
@@ -1061,6 +1101,10 @@ handlers:
     cleanup_after_merge:  # Dogfood: delete a branch once merged into main (Plan 00558); mode is branches.cleanup_after_merge.mode
       enabled: true
       priority: 39
+
+    ci_state_reading:  # Plan 00636 Task 2.3: read a coordinator seat's gh CI output as queued, stuck, pending or unknown.
+      enabled: true
+      priority: 44
 
     cron_record_keeper:  # Dogfood: record each CronCreate/CronDelete so the stop enforcers refresh a job before the 7-day expiry (Plan 00470)
       enabled: true  # On by default; silent bookkeeping, never blocks.
@@ -1091,6 +1135,14 @@ handlers:
     autonomy_notice:  # Says once that autonomy is off in this environment, and why (Plan 00498)
       enabled: true   # Advisory only; silent wherever the top-level `autonomy:` block allows autonomy
       priority: 47
+
+    coordinator_board:  # Plan 00636 Task 2.5: tell a coordinator seat that peers' state is `teamchat status`, never teamchat's files.
+      enabled: true
+      priority: 48
+
+    coordinator_conduct:  # Plan 00636 Task 2.6: a coordinator seat's bus conduct each session; on resume/compact, what to re-read.
+      enabled: true
+      priority: 48
 
     work_queue_rebrief:  # On resume/compact, list the agents the durable work queue records as running (Plan 00470 Task 3.3)
       enabled: true      # Advisory only; silent unless a queue exists and something is running
@@ -1142,6 +1194,10 @@ handlers:
 
     branch_sweep:          # Branch inventory summary: contained nowhere, merged, dormant, count vs branches.wip.cap (Plan 00558)
       enabled: true        # Contained-nowhere on every source, the rest on new sessions; silent when clean
+      priority: 56
+
+    scratch_sweep:         # Creates and announces this session's scratch directory (Plan 00627)
+      enabled: true        # Every source; idempotent per session id
       priority: 56
 
     reference_repo_sweep:  # Freshness of reference clones under untracked/repos (Plan 00401)
@@ -1219,6 +1275,10 @@ handlers:
       enabled: true  # Advisory only, never removes; silent when there are none
       priority: 72
 
+    workflow_linter_advisor:  # Suggest the actions-qa-ci workflow linter when workflows exist and none uses it (Plan 00621)
+      enabled: true  # Advisory only, new sessions only; links the release page, prints no install command
+      priority: 72
+
     relay_binary_checker:  # Warn when the relay is enabled but its binary is missing or not executable (Plan 00474 N523)
       enabled: true  # Advisory only, never builds; silent when the relay is off or the binary is usable
       priority: 72
@@ -1269,6 +1329,10 @@ handlers:
     branch_subagent_stop_guard:  # SubagentStop twin of branch_stop_guard (Plan 00558 Task 4.4)
       enabled: true
       priority: 12
+
+    branch_reject_verdict_recorder:  # Records a branch-reject reviewer's verdict from its stop (Plan 00620); silent
+      enabled: true  # Never blocks; disabling it fails closed (no verdict, no removal)
+      priority: 13   # Below the terminal size blocker (15) -- see test_stop_chain_terminal_shadowing.py
 
     subagent_report_size_blocker:  # Blocks an oversized subagent final message
       enabled: true
@@ -1352,6 +1416,11 @@ handlers:
       enabled: true
       priority: 58
 
+    owner_directives_register:  # Plan 00636 Task 2.2: replay the owner's recorded directives to a coordinator seat.
+      # Silent until options.directives lists one; advisory, never denies.
+      enabled: true
+      priority: 54
+
     standing_authorisations:  # Plan 00223: replay authorisations THIS project recorded.
       # Delivered on UserPromptSubmit because Phase 1 measured it as the only
       # channel that keeps pace with a system prompt re-sent every request:
@@ -1371,10 +1440,13 @@ handlers:
           # push atomically and regularly. git is your primary backup".
           - id: commit-push-cadence
             enabled: true
-          # Self-install: this repository IS the daemon source, so there is
-          # nothing to upgrade to and Layer 2 refuses here. The shipped default
-          # (on) is switched off rather than left asserting something that
-          # cannot happen in this repo (Plan 00625).
+          # Owner ruling, verified human event $T1O7a8pMKCrwiKGvFfobDuWFxvcF8NsXhEFJN66jwUM
+          # (Plan 00627 R13, Plan 00474): "hell yes, lock that in" to unconfirmed
+          # expired-scratch cleanup via `housekeeping --run scratch-sweep-apply` only.
+          - id: scratch-expired-cleanup
+            enabled: true
+          # Plan 00625: ships off. This repo is the rollout canary and is
+          # switched on in its own later step, after the feature merges.
           - id: daemon-auto-upgrade
             enabled: false
 
@@ -1407,6 +1479,10 @@ handlers:
     branch_stop_guard:  # Denies (three times at most) a stop leaving a dirty worktree, unpushed commits or a merged branch; hourly noisy-dormancy line (Plan 00558 Task 4.4)
       enabled: true
       priority: 9
+
+    owner_wait_stop_guard:  # Refuses a coordinator seat's waiting stop until each open owner thread got a notifying bus post (Plan 00636 Task 2.1a)
+      enabled: true  # Inert unless the session holds a team where this seat probes as coordinator; never terminal
+      priority: 3
 
     idle_workable_issue_stop_gate:  # Refuses an idle stop while a workable issue is cached and nothing is in flight (Plan 00470 Phase 7)
       enabled: true  # Inert unless the project declares an `issue-sdlc` persistent cron job; never terminal
@@ -1932,6 +2008,17 @@ project_handlers:
 # so the deploy is a no-op — the flag is set true to dogfood the enabled path.
 ccy:
   deploy_supervisor: true
+
+# Plan 00627 DESIGN.md section 8 rollout: this repository's scratch is over the
+# block cap until Task 8.3 clears the backlog, so R-SCRATCH-CAP only advises.
+scratch:
+  caps:
+    mode: advise
+
+# Plan 00474 R5: this repository runs teamchat seats, so the team-only
+# handlers' guidance stays in the generated CLAUDE.md block.
+team_seat:
+  teams_in_use: true
 
 # Pseudo-events: synthetic events triggered by real events with frequency control
 pseudo_events:

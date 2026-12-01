@@ -19,6 +19,12 @@ _OPT_OUT = (
     "      options:\n        authorisations:\n"
     "          - id: daemon-auto-upgrade\n            enabled: false\n"
 )
+# The entry ships off (owner ruling, Plan 00625), so a project opts in.
+_OPT_IN = (
+    "handlers:\n  user_prompt_submit:\n    standing_authorisations:\n"
+    "      options:\n        authorisations:\n"
+    "          - id: daemon-auto-upgrade\n            enabled: true\n"
+)
 
 
 @pytest.fixture
@@ -31,7 +37,9 @@ def new_session_input(tmp_path: Path) -> dict[str, Any]:
     }
 
 
-def _patched(tmp_path: Path, *, config_text: str = "", self_install: bool = False) -> ExitStack:
+def _patched(
+    tmp_path: Path, *, config_text: str = _OPT_IN, self_install: bool = False
+) -> ExitStack:
     project = tmp_path / "project"
     config = project / ".claude" / "hooks-daemon.yaml"
     config.parent.mkdir(parents=True, exist_ok=True)
@@ -83,6 +91,15 @@ class TestAutoUpgradeAdvisory:
         assert "not automatic" not in text
         assert "To upgrade, use the hooks-daemon skill to upgrade" in text
         assert "args=upgrade)" in text
+
+    @pytest.mark.parametrize("config_text", ["", "version: '1'\n"])
+    def test_a_project_that_never_opted_in_keeps_todays_wording(
+        self, new_session_input: dict[str, Any], tmp_path: Path, config_text: str
+    ) -> None:
+        with _patched(tmp_path, config_text=config_text):
+            text = _handle(VersionCheckHandler(), new_session_input, tmp_path)
+        assert "AUTO-UPGRADE" not in text
+        assert "To upgrade, use the hooks-daemon skill to upgrade" in text
 
     def test_no_project_context_keeps_todays_wording(
         self, new_session_input: dict[str, Any], tmp_path: Path

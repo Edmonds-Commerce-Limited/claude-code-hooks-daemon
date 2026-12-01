@@ -53,6 +53,8 @@ class Priority:
     ASK_USER_QUESTION_BLOCKER = 10
     LOCK_FILE_EDIT_BLOCKER = 10
     WRITE_PROTECTED_PATHS = 18  # Safety band: a PreToolUse write blocker
+    SCRATCH_KEEP_MARKER_GUARD = 18  # Plan 00627: a write blocker on one file name
+    SCRATCH_CAP_GUARD = 19  # Plan 00627 Task 5.4: directory creation into scratch at the block cap
     AUTO_APPROVE_READS = 10
     VALIDATE_ESLINT_ON_WRITE = 10
     COMPACTION_SIGNAL = 20  # PreCompact: drop compaction signal for the PTY supervisor
@@ -158,6 +160,10 @@ class Priority:
     # non-terminal so auto_continue_stop still runs behind it.
     IDLE_WORKABLE_ISSUE_STOP_GATE = 4
 
+    # Plan 00636 Task 2.1a: ahead of the idle gate (4) and the terminal
+    # auto_continue_stop (10); non-terminal, so both still run behind it.
+    OWNER_WAIT_STOP_GUARD = 3
+
     # Plan 00501 Phase 6: an observer that must see every main-thread stop, so
     # it runs ahead of the terminal auto_continue_stop (10); non-terminal.
     GOAL_LOOP_DETECTOR = 5
@@ -218,6 +224,10 @@ class Priority:
     # Plan 00558 Task 4.4: non-terminal, so it sits below the terminal size
     # blocker (15) and the handoff gate (11) and one stop reports all of them.
     BRANCH_SUBAGENT_STOP_GUARD = 12
+    # Plan 00620: records a branch-reject reviewer's verdict; never blocks. 13,
+    # not after the terminal size blocker (15): test_stop_chain_terminal_shadowing.py
+    # forbids that. Order does not matter: a re-entry stop withdraws the verdict.
+    BRANCH_REJECT_VERDICT_RECORDER = 13
     # Plan 00558 Task 4.4: Stop twin; ahead of the terminal auto_continue_stop.
     BRANCH_STOP_GUARD = 9
     # Plan 00460 Task 1.6: runs ahead of the terminal size blocker (15) so a
@@ -253,6 +263,14 @@ class Priority:
     # Shares 20 with GIT_BRANCH/GIT_STASH the way those two share it: the
     # command sets are disjoint.
     MERGE_TO_MAIN_APPROVAL = 20
+    # Plan 00634: after the safety guards (destructive_git 10,
+    # dangerous_permissions 15) and the merge approval gate (20), so a
+    # coordinator seat's act reaches it only when nothing denied it first.
+    HUMAN_APPROVAL_CHECK = 21
+    # Plan 00635: in the Safety band and well before long_running_command_guard
+    # (40), so a host seat's test run is told its lane, not to background it.
+    # Shares 21 with human_approval_check: the command sets are disjoint.
+    HOST_SEAT_LANE_GUARD = 21
 
     # Plan 00275: safety-band guard on git messages, beside git_message_backtick
     # (20) and the git-workflow opinions at 19-20. Matches a disjoint hazard
@@ -317,6 +335,9 @@ class Priority:
     # Plan 00472 T1: a silent sensor of the same kind beside it, joining the
     # model an Agent dispatch resolved to onto its PreToolUse tier row.
     DISPATCH_MODEL_RECORDER = 33
+    # Plan 00620: another silent sensor on the same Agent result, filling a
+    # branch-reject dispatch record's agent id. It never denies.
+    BRANCH_REJECT_AGENT_BINDER = 33
 
     # Merge QA report (Priority: 34 - PostToolUse advisory; Plan 00373 Phase
     # 3, next free slot in the PostToolUse advisory band after
@@ -366,6 +387,13 @@ class Priority:
     # the slot after BRANCH_TOUCH_RECORDER. A silent ledger writer; nothing
     # depends on its order.)
     EVACUATION_RECORDER = 41
+
+    # Scratch inventory refresher (Priority: 42 - PostToolUse sensor; Plan 00627
+    # Task 5.1. Starts a background inventory refresh; nothing depends on its order.)
+    SCRATCH_INVENTORY_REFRESHER = 42
+    # CI state reading (Priority: 44 - PostToolUse advisory; Plan 00636 Task 2.3.
+    # Reads gh output already printed; no other PostToolUse handler reads it.)
+    CI_STATE_READING = 44
 
     # Evacuation turn marker (Priority: 43 - UserPromptSubmit bookkeeping; Plan
     # 00558 Task 4.5. Advances the main thread's turn counter; never terminal.)
@@ -462,8 +490,9 @@ class Priority:
     BRANCH_CREATION_GUARD = 40
 
     # Plan 00619: the branch pool warning ladder, said on every tool call. Context
-    # only and never terminal; it sits early so a later terminal allow cannot end
-    # the chain before the warning is gathered.
+    # only and never terminal; it sits early because a terminal DENY ends the
+    # chain, so a later slot would lose the warning on every denied call (an
+    # ALLOW never ends the chain).
     BRANCH_POOL_PRESSURE_ADVISOR = 20
 
     # Plan 00602: judges a foreground Bash call's length by shape. Same band
@@ -499,6 +528,8 @@ class Priority:
     PLAN_QA_COMMIT_GATE = 44
     PLAN_WORKFLOW = 45
     AGENT_ISOLATION_ADVISOR = 46
+    # Plan 00627 Task 4.5: workflow band; advises (or, configured, blocks) a write.
+    SCRATCH_UNOWNED_ENTRY = 46
     # Plan 00518: a silent sensor that never decides; its slot only orders it
     # among the workflow handlers that see the same dispatch.
     AGENT_DISPATCH_RECORDER = 46
@@ -529,6 +560,11 @@ class Priority:
     # npm_command (50), a sibling gate on a disjoint tool shape (Task).
     DISPATCH_DECLARATION = 48
 
+    # Plan 00620: its ALLOW records the nonce's dispatch, and an allow never ends
+    # the chain, so a later deny would burn the nonce. It runs after every handler
+    # that can deny an Agent call (39, 40, 48); only advisories (60) follow it.
+    BRANCH_REJECT_DISPATCH_GATE = 59
+
     # Plan 00412 class 2a: the guard-config half of the commit gate. Shares the
     # band with the other staged-tree gates and sits last among them -- it only
     # ever adds context, so a gate that can DENY should have had its say first.
@@ -551,6 +587,13 @@ class Priority:
     # session needs (it names the agents to re-brief), so it speaks ahead of the
     # guard-drift report, which only fires on a new session in practice.
     WORK_QUEUE_REBRIEF = 48
+    # Plan 00636 Task 2.5: shares the slot above. Both re-brief a coordinator
+    # on a new, resumed or compacted session; this one names where peers'
+    # state comes from. Cheap, and silent off a coordinator seat.
+    COORDINATOR_BOARD = 48
+    # Plan 00636 Task 2.6: same slot and reason; this one carries the conduct
+    # note and, on resume or compact, what to re-read before acting.
+    COORDINATOR_CONDUCT = 48
     # Plan 00498: the first SessionStart advisory. Every cron, goal and recovery
     # advisory below is silent where autonomy is off, so this one line is what
     # tells the session the quiet is deliberate; it must not be read last.
@@ -569,6 +612,8 @@ class Priority:
     GIT_UPSTREAM_CHECKER = 56
     # Same slot as git_upstream_checker: both read the repository's branches.
     BRANCH_SWEEP = 56
+    # Plan 00627 DESIGN.md section 10: printed directly after the branch sweep.
+    SCRATCH_SWEEP = 56
     PLAN_QA_SWEEP = 57
     CCY_SUPERVISOR_INTEGRITY = 58
     PLAN_WORKFLOW_ASSET_CHECKER = 59
@@ -628,6 +673,9 @@ class Priority:
     # Plan 00474 N523: enabled relay with an unusable binary. Shares slot 72 for
     # the same reason: cheap, silent when clean, and the band is full.
     RELAY_BINARY_CHECKER = 72
+    # Plan 00621 Task 2.2: suggest the workflow linter. Shares slot 72 for the
+    # same reason: cheap, silent when not applicable, and the band is full.
+    WORKFLOW_LINTER_ADVISOR = 72
     # Plan 00416 Task 2.3: the supervisor directive sensor -- so ADVISORY_MAX
     # widens by one again. Last is REQUIRED here, not merely tidy: it counts
     # what is still ACTION_REQUIRED after every other handler has run, and
@@ -643,6 +691,10 @@ class Priority:
     # the injected context block sits AFTER the user's prompt, so a higher
     # number is the recency position within it.
     STANDING_AUTHORISATIONS = 57
+    # Plan 00636 Task 2.2: just before the standing authorisations, so the
+    # owner's recorded directives sit next to them at the recency end of the
+    # injected block; silent unless a coordinator seat has a register.
+    OWNER_DIRECTIVES_REGISTER = 54
     # Plan 00395, placed after standing_authorisations even though Plan 00223
     # chose that recency slot deliberately. Safe because this handler is
     # SILENT whenever the versions match, so on almost every turn it adds
@@ -701,7 +753,9 @@ class PriorityRange:
     TEST_MAX = 9
 
     SAFETY_MIN = 10
-    SAFETY_MAX = 20
+    # Plan 00634: 21 so human_approval_check runs after the merge gate (20)
+    # and still sits in the Safety band; a tie at 20 would sort it first.
+    SAFETY_MAX = 21
 
     QUALITY_MIN = 25
     QUALITY_MAX = 35

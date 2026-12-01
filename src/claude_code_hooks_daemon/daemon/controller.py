@@ -67,6 +67,8 @@ if TYPE_CHECKING:
         PluginsConfig,
         ProjectHandlersConfig,
         ReferenceReposConfig,
+        ScratchConfig,
+        TeamSeatConfig,
         WorktreeConfig,
     )
     from claude_code_hooks_daemon.core.handler import Handler
@@ -256,6 +258,8 @@ class DaemonController:
         worktree: "WorktreeConfig | None" = None,
         reference_repos: "ReferenceReposConfig | None" = None,
         branches: "BranchesConfig | None" = None,
+        scratch: "ScratchConfig | None" = None,
+        team_seat: "TeamSeatConfig | None" = None,
         chain_deadline_problems: list[str] | None = None,
         config_fingerprint: str | None = None,
         config_problems: list[str] | None = None,
@@ -380,6 +384,8 @@ class DaemonController:
             worktree=worktree,
             reference_repos=reference_repos,
             branches=branches,
+            scratch=scratch,
+            team_seat=team_seat,
             config_problems=self._config_problems,
         )
 

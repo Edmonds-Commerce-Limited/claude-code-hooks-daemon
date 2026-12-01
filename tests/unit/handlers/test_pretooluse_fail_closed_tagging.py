@@ -178,6 +178,14 @@ _AUDITED_BLOCKING_ONLY_REASONS: dict[str, str] = {
         "issue to the cron. Fails open by design -- on a daemon fault a Stop must never trap "
         "the session, and the cron is the backstop. Not a dangerous-action guard."
     ),
+    "owner_wait_stop_guard": (
+        "Conduct Stop gate (Plan 00636 Task 2.1a): a coordinator's waiting stop must have "
+        "reached the owner on the team bus. Its unreadable-bus policy is its own option "
+        "(on_unreadable_bus, default auto), and it fails closed IN-HANDLER: any fault while "
+        "checking an armed coordinator's stop denies once (F5), so chain-level SAFETY "
+        "tagging adds nothing. The re-stop after its own deny is allowed, so it never traps "
+        "a session. Not a dangerous-action guard."
+    ),
     "gh_issue_comments": "Workflow completeness gate: forces --comments on gh issue view.",
     "branch_creation_guard": (
         "Plan 00558: a work-in-progress governance gate (finish a branch before "
@@ -197,6 +205,20 @@ _AUDITED_BLOCKING_ONLY_REASONS: dict[str, str] = {
         "already covered by the SAFETY-tagged destructive_git/ancestry_"
         "preserving_merge; this handler adds a review step, not a backstop "
         "against data loss."
+    ),
+    "human_approval_check": (
+        "Plan 00634: a human-approval workflow gate for a coordinator team seat. "
+        "A chain-level crash or saturation must fail OPEN, because a session "
+        "with no team seat must see no change; inside the handler every failure "
+        "after arming is already the mode's refusal (deny under block). The "
+        "data-loss backstop for the same commands is the SAFETY-tagged "
+        "destructive_git/dangerous_permissions, which run first."
+    ),
+    "host_seat_lane_guard": (
+        "Plan 00635: a lane rule for a host-duty team seat, not a data-loss "
+        "guard. A chain-level crash or saturation must fail OPEN, because a "
+        "session with no team seat must see no change; inside the handler a "
+        "failure after arming is already the mode's refusal (deny under block)."
     ),
     "plan_close_approval": "Approval workflow gate on closing a plan.",
     "plan_journal_guard": "Workflow integrity gate: only mkplan.bash --journal stamps a real timestamp.",

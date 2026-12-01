@@ -409,11 +409,10 @@ Layer 1 instead.
 
 The standing authorisation `daemon-auto-upgrade`
 (`handlers.user_prompt_submit.standing_authorisations`) lets an agent upgrade
-the daemon to the latest published release without being asked. It is the
-one built-in authorisation that is **on by default**, at the daemon owner's
-request; with no entry for it in the project config, the injected text says
-it is the shipped default, not a request the project recorded. Switch it off
-with `{id: daemon-auto-upgrade, enabled: false}` in the `authorisations` list.
+the daemon to the latest published release without being asked. Like every
+built-in authorisation it is **off by default**: a project opts in with
+`{id: daemon-auto-upgrade, enabled: true}` in the `authorisations` list, and
+only that exact value turns it on. It is rolled out one project at a time.
 
 **Trigger.** Only the SessionStart version check, on its existing daily
 `ls-remote`. When a newer release exists, the authorisation is in force and
@@ -429,7 +428,8 @@ commit) as it would for an asked-for upgrade.
 | --------------------------------------------------------- | ------- | ---- |
 | another upgrade or provision sync holds the upgrade lock  | Layer 1 | 75   |
 | `untracked/release-state.json` exists (release in flight) | Layer 1 | 5    |
-| uncommitted changes in the project                        | Layer 1 | 5    |
+| uncommitted changes in a path the upgrade rewrites        | Layer 1 | 5    |
+| uncommitted changes in the daemon clone                   | Layer 1 | 5    |
 | a MAJOR version bump                                      | Layer 1 | 5    |
 | a version whose earlier unattended attempt failed         | Layer 1 | 5    |
 | a target whose Layer 2 does not support unattended mode   | Layer 1 | 5    |

@@ -94,6 +94,24 @@ class HandlerID:
         config_key="lock_file_edit_blocker",
         display_name="lock-file-edit-blocker",
     )
+    # Plan 00627: `.scratch-keep` pins a scratch entry for ever, so only a human sets it.
+    SCRATCH_KEEP_MARKER_GUARD = HandlerIDMeta(
+        class_name="ScratchKeepMarkerGuardHandler",
+        config_key="scratch_keep_marker_guard",
+        display_name="scratch-keep-marker-guard",
+    )
+    # Plan 00627 Task 5.4: no new directory trees in scratch at the block cap.
+    SCRATCH_CAP_GUARD = HandlerIDMeta(
+        class_name="ScratchCapGuardHandler",
+        config_key="scratch_cap_guard",
+        display_name="scratch-cap-guard",
+    )
+    # Plan 00627 Task 4.5: a new entry made directly in a scratch root has no owner.
+    SCRATCH_UNOWNED_ENTRY = HandlerIDMeta(
+        class_name="ScratchUnownedEntryHandler",
+        config_key="scratch_unowned_entry",
+        display_name="scratch-unowned-entry",
+    )
     # Plan 00499: paths agents may read but never create, change, move onto or delete.
     WRITE_PROTECTED_PATHS = HandlerIDMeta(
         class_name="WriteProtectedPathsHandler",
@@ -329,6 +347,21 @@ class HandlerID:
         config_key="merge_to_main_approval",
         display_name="merge-to-main-approval",
     )
+    # Human approval check (Plan 00634): a coordinator team seat's push,
+    # delete, world-writable chmod or merge into main needs a cited
+    # questions-room line a declared human sent.
+    HUMAN_APPROVAL_CHECK = HandlerIDMeta(
+        class_name="HumanApprovalCheckHandler",
+        config_key="human_approval_check",
+        display_name="human-approval-check",
+    )
+    # Host seat lane guard (Plan 00635): a session holding a teamchat seat
+    # with duty host runs no test, build, lint or QA command.
+    HOST_SEAT_LANE_GUARD = HandlerIDMeta(
+        class_name="HostSeatLaneGuardHandler",
+        config_key="host_seat_lane_guard",
+        display_name="host-seat-lane-guard",
+    )
     # Backtick substitution in a git message (Plan 00219): backticks inside a
     # DOUBLE-quoted -m are executed by bash, not quoted, so the span is
     # replaced by the command's stdout and the text is silently lost.
@@ -470,6 +503,13 @@ class HandlerID:
         config_key="agent_dispatch_recorder",
         display_name="agent-dispatch-recorder",
     )
+    # Plan 00620: admits a branch-reject reviewer dispatch only with the exact
+    # daemon-composed prompt, and records the nonce's dispatch.
+    BRANCH_REJECT_DISPATCH_GATE = HandlerIDMeta(
+        class_name="BranchRejectDispatchGateHandler",
+        config_key="branch_reject_dispatch_gate",
+        display_name="branch-reject-dispatch-gate",
+    )
     # Plan 00471 L2: a subagent's context budget (soft advisory, hard handoff-only).
     SUBAGENT_CONTEXT_BUDGET = HandlerIDMeta(
         class_name="SubagentContextBudgetHandler",
@@ -505,6 +545,12 @@ class HandlerID:
         class_name="DispatchModelRecorderHandler",
         config_key="dispatch_model_recorder",
         display_name="dispatch-model-recorder",
+    )
+    # Plan 00620: fills a branch-reject dispatch record's agent id from agentId.
+    BRANCH_REJECT_AGENT_BINDER = HandlerIDMeta(
+        class_name="BranchRejectAgentBinderHandler",
+        config_key="branch_reject_agent_binder",
+        display_name="branch-reject-agent-binder",
     )
     # Plan 00472 T3/T4: names a cheaper tier, or a floor, at dispatch time.
     SUBAGENT_TIER_ADVISOR = HandlerIDMeta(
@@ -756,6 +802,20 @@ class HandlerID:
         config_key="cleanup_after_merge",
         display_name="cleanup-after-merge",
     )
+    # Plan 00636 Task 2.3 (s5): a coordinator seat's gh CI output is read as
+    # queued, stuck, pending or unknown, with the ask-the-seat rule.
+    CI_STATE_READING = HandlerIDMeta(
+        class_name="CiStateReadingHandler",
+        config_key="ci_state_reading",
+        display_name="ci-state-reading",
+    )
+    # Scratch inventory refresher (PostToolUse) -- Plan 00627 Task 5.1: refreshes
+    # the cached scratch inventory after a directory-creating command into scratch.
+    SCRATCH_INVENTORY_REFRESHER = HandlerIDMeta(
+        class_name="ScratchInventoryRefresherHandler",
+        config_key="scratch_inventory_refresher",
+        display_name="scratch-inventory-refresher",
+    )
     # Branch touch recorder (PostToolUse) -- Plan 00558 Task 4.2: writes each
     # branch's creator record and the sessions and agents that touched it.
     BRANCH_TOUCH_RECORDER = HandlerIDMeta(
@@ -808,6 +868,12 @@ class HandlerID:
         class_name="BranchSubagentStopGuardHandler",
         config_key="branch_subagent_stop_guard",
         display_name="branch-subagent-stop-guard",
+    )
+    # Plan 00620: turns a branch-reject reviewer's final stop into a verdict.
+    BRANCH_REJECT_VERDICT_RECORDER = HandlerIDMeta(
+        class_name="BranchRejectVerdictRecorderHandler",
+        config_key="branch_reject_verdict_recorder",
+        display_name="branch-reject-verdict-recorder",
     )
     # Operator signal notice (PostToolUse) -- Plan 00508: the ccy supervisor
     # types a host reboot/shutdown warning only when the session is idle, so a
@@ -876,6 +942,13 @@ class HandlerID:
         class_name="IdleHousekeepingAdvisoryHandler",
         config_key="idle_housekeeping_advisory",
         display_name="idle-housekeeping-advisory",
+    )
+    # Plan 00636 Task 2.2 (s3): the owner's recorded directives are replayed to a
+    # coordinator seat so a directive given once is never re-asked.
+    OWNER_DIRECTIVES_REGISTER = HandlerIDMeta(
+        class_name="OwnerDirectivesRegisterHandler",
+        config_key="owner_directives_register",
+        display_name="owner-directives-register",
     )
     STANDING_AUTHORISATIONS = HandlerIDMeta(
         class_name="StandingAuthorisationsHandler",
@@ -992,6 +1065,14 @@ class HandlerID:
         class_name="BranchSweepHandler",
         config_key="branch_sweep",
         display_name="branch-sweep",
+    )
+
+    # Scratch sweep (SessionStart handler) — Plan 00627: creates and announces
+    # the session's scratch directory (DESIGN.md section 7).
+    SCRATCH_SWEEP = HandlerIDMeta(
+        class_name="ScratchSweepHandler",
+        config_key="scratch_sweep",
+        display_name="scratch-sweep",
     )
 
     # Reference-repo freshness sweep (SessionStart handler) — Plan 00401: fetch
@@ -1153,6 +1234,14 @@ class HandlerID:
         config_key="unproven_venv_advisor",
         display_name="unproven-venv-advisor",
     )
+    # Workflow linter advisor (SessionStart handler) -- Plan 00621 Task 2.2: the
+    # one place actions-qa-ci is suggested, since lint_on_edit is silent when the
+    # optional linter is missing.
+    WORKFLOW_LINTER_ADVISOR = HandlerIDMeta(
+        class_name="WorkflowLinterAdvisorHandler",
+        config_key="workflow_linter_advisor",
+        display_name="workflow-linter-advisor",
+    )
     # Relay binary checker (SessionStart handler) -- Plan 00474 N523: an enabled
     # relay whose binary is missing or not executable is named at session start
     # with the path and the fix, instead of hooks quietly using the fallback.
@@ -1186,6 +1275,20 @@ class HandlerID:
         config_key="autonomy_notice",
         display_name="autonomy-notice",
     )
+    # Plan 00636 Task 2.5 (s7, B5): a coordinator seat is told where peers'
+    # state comes from (`teamchat status`) and that an unreadable seat is unknown.
+    COORDINATOR_BOARD = HandlerIDMeta(
+        class_name="CoordinatorBoardHandler",
+        config_key="coordinator_board",
+        display_name="coordinator-board",
+    )
+    # Plan 00636 Task 2.6 (B1, B4, B6, s11): a coordinator seat is told its bus
+    # conduct each session, and what to re-read after a resume or compaction.
+    COORDINATOR_CONDUCT = HandlerIDMeta(
+        class_name="CoordinatorConductHandler",
+        config_key="coordinator_conduct",
+        display_name="coordinator-conduct",
+    )
     # Plan 00470 Task 3.3: on a resumed or compacted session, list the agents the
     # durable work queue records as still running, with their respawn facts.
     WORK_QUEUE_REBRIEF = HandlerIDMeta(
@@ -1210,6 +1313,13 @@ class HandlerID:
         class_name="CronSubagentStopEnforcerHandler",
         config_key="cron_subagent_stop_enforcer",
         display_name="cron-subagent-stop-enforcer",
+    )
+    # Plan 00636 Task 2.1a: a coordinator seat's stop that waits on a human is
+    # refused until each open owner-facing thread got a recent notifying post.
+    OWNER_WAIT_STOP_GUARD = HandlerIDMeta(
+        class_name="OwnerWaitStopGuardHandler",
+        config_key="owner_wait_stop_guard",
+        display_name="owner-wait-stop-guard",
     )
     # Plan 00470 Phase 7: an idle stop that defers workable issues to the next
     # cron tick is refused on facts (work queue, cached workable issues).

@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.handlers.user_prompt_submit.standing_authorisation
     _SOURCE_REINFORCEMENT,
     AUTHORISATION_COMMIT_PUSH_CADENCE,
     AUTHORISATION_DAEMON_AUTO_UPGRADE,
+    AUTHORISATION_SCRATCH_EXPIRED_CLEANUP,
     AUTHORISATION_SUBAGENT_DELEGATION,
     AUTHORISATION_WORKFLOWS,
     SUPERVISOR_CHANNEL_HEADER,
@@ -45,16 +46,8 @@ def _hook_input(prompt: str = _PROMPT) -> dict[str, Any]:
 
 
 def _enable(handler: StandingAuthorisationsHandler, *ids: str) -> None:
-    """Apply config options the way the registry does — via setattr.
-
-    The shipped-default auto-upgrade entry is switched off explicitly so each
-    test sees only the entries it names (it has its own test class below).
-    """
+    """Apply config options the way the registry does — via setattr."""
     handler._authorisations = [{"id": entry_id, "enabled": True} for entry_id in ids]
-    if AUTHORISATION_DAEMON_AUTO_UPGRADE not in ids:
-        handler._authorisations.append(
-            {"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": False}
-        )
 
 
 class TestInitialisation:
@@ -71,25 +64,28 @@ class TestInitialisation:
 class TestNothingIsAuthorisedByDefault:
     """Decision 3 — the mechanism ships on, every authorisation ships off."""
 
-    def test_fresh_handler_emits_only_the_auto_upgrade_default(self) -> None:
+    def test_fresh_handler_emits_no_context(self) -> None:
         result = StandingAuthorisationsHandler().handle(_hook_input())
-        assert len(result.context) == 1
-        assert "shipped default" in result.context[0]
+        assert result.context == []
 
     def test_fresh_handler_never_denies(self) -> None:
         result = StandingAuthorisationsHandler().handle(_hook_input())
         assert result.decision == Decision.ALLOW
 
-    def test_every_builtin_entry_but_auto_upgrade_ships_disabled(self) -> None:
-        """The default set exists to be discoverable, not to be active."""
+    def test_every_builtin_entry_ships_disabled(self) -> None:
+        """The default set exists to be discoverable, not to be active.
+
+        Plan 00625 owner ruling: `daemon-auto-upgrade` ships off too and is
+        rolled out one project at a time, so no id is enabled on a fresh handler.
+        """
         handler = StandingAuthorisationsHandler()
-        assert handler._enabled_ids() == {AUTHORISATION_DAEMON_AUTO_UPGRADE}
+        assert handler._resolve_entries() == []
+        assert handler._enabled_ids() == set()
 
     def test_explicitly_disabled_entry_stays_silent(self) -> None:
         handler = StandingAuthorisationsHandler()
         handler._authorisations = [
             {"id": AUTHORISATION_SUBAGENT_DELEGATION, "enabled": False},
-            {"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": False},
         ]
         assert handler.handle(_hook_input()).context == []
 
@@ -139,6 +135,32 @@ class TestEnablingAnAuthorisation:
         )
         assert len(handler.handle(_hook_input()).context) == 3
 
+    def test_scratch_expired_cleanup_text_carries_its_bounds(self) -> None:
+        """Plan 00627 R13: the housekeeping step only, no other route, never a kept or live entry."""
+        handler = StandingAuthorisationsHandler()
+        _enable(handler, AUTHORISATION_SCRATCH_EXPIRED_CLEANUP)
+        text = " ".join(handler.handle(_hook_input()).context)
+        assert "hooks-daemon housekeeping --run scratch-sweep-apply" in text
+        assert "`rm`" in text
+        assert ".scratch-keep" in text
+        assert "next message" in text
+        assert "scratch-sweep restore" in text
+        # Second review of PR 296: "in use" is a working directory, not an owner still running,
+        # and the step's expiry deletes archives for good.
+        assert "working directory" in text
+        assert "owner is still running" in text
+        assert "permanently deletes" in text.lower()
+
+    def test_scratch_expired_cleanup_short_form_keeps_the_bounds(self) -> None:
+        handler = StandingAuthorisationsHandler()
+        _enable(handler, AUTHORISATION_SCRATCH_EXPIRED_CLEANUP)
+        short = " ".join(handler._resolve_entries(short=True))
+        assert "housekeeping --run scratch-sweep-apply" in short
+        assert ".scratch-keep" in short
+        assert "`rm`" in short
+        assert "working directory" in short
+        assert "permanently deletes" in short.lower()
+
     def test_unknown_entry_id_is_ignored_not_crashed(self) -> None:
         handler = StandingAuthorisationsHandler()
         _enable(handler, "no-such-authorisation")
@@ -154,6 +176,7 @@ class TestTextIsARecordedRequestNeverACountermand:
             AUTHORISATION_SUBAGENT_DELEGATION,
             AUTHORISATION_WORKFLOWS,
             AUTHORISATION_COMMIT_PUSH_CADENCE,
+            AUTHORISATION_SCRATCH_EXPIRED_CLEANUP,
             AUTHORISATION_DAEMON_AUTO_UPGRADE,
         ],
     )
@@ -170,6 +193,7 @@ class TestTextIsARecordedRequestNeverACountermand:
             AUTHORISATION_SUBAGENT_DELEGATION,
             AUTHORISATION_WORKFLOWS,
             AUTHORISATION_COMMIT_PUSH_CADENCE,
+            AUTHORISATION_SCRATCH_EXPIRED_CLEANUP,
             AUTHORISATION_DAEMON_AUTO_UPGRADE,
         ],
     )
@@ -180,8 +204,52 @@ class TestTextIsARecordedRequestNeverACountermand:
         assert "project" in text
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_OWNER_EVENT_ID = "$T1O7a8pMKCrwiKGvFfobDuWFxvcF8NsXhEFJN66jwUM"
+
+
+def _configured_authorisations(path: Path) -> dict[str, bool]:
+    import yaml
+
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    options = document["handlers"]["user_prompt_submit"]["standing_authorisations"]["options"]
+    return {str(entry["id"]): bool(entry["enabled"]) for entry in options["authorisations"]}
+
+
+class TestScratchExpiredCleanupConfig:
+    """Decision 3: off upstream, on only in this repo, on a verified owner ruling."""
+
+    def test_this_repo_enables_it(self) -> None:
+        configured = _configured_authorisations(_REPO_ROOT / ".claude" / "hooks-daemon.yaml")
+        assert configured[AUTHORISATION_SCRATCH_EXPIRED_CLEANUP] is True
+
+    def test_this_repo_cites_the_verified_owner_event(self) -> None:
+        text = (_REPO_ROOT / ".claude" / "hooks-daemon.yaml").read_text(encoding="utf-8")
+        before, found, _after = text.partition(f"- id: {AUTHORISATION_SCRATCH_EXPIRED_CLEANUP}")
+        assert found
+        # The comment directly above the entry carries the ruling's event id.
+        assert _OWNER_EVENT_ID in "\n".join(before.splitlines()[-4:])
+
+    def test_the_shipped_example_lists_it_disabled(self) -> None:
+        example = _REPO_ROOT / ".claude" / "hooks-daemon.yaml.example"
+        configured = _configured_authorisations(example)
+        assert configured[AUTHORISATION_SCRATCH_EXPIRED_CLEANUP] is False
+
+    def test_a_fresh_handler_does_not_enable_it(self) -> None:
+        assert AUTHORISATION_SCRATCH_EXPIRED_CLEANUP not in (
+            StandingAuthorisationsHandler()._enabled_ids()
+        )
+
+
+_AUTO_UPGRADE_ON: dict[str, Any] = {"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": True}
+
+
 class TestDaemonAutoUpgrade:
-    """Plan 00625: the one entry that ships enabled, at the owner's request."""
+    """Plan 00625: off by default; a project opts in with one config line.
+
+    Owner ruling (relayed): roll automatic upgrades out progressively, so the
+    entry ships disabled like every other and each project turns it on itself.
+    """
 
     def _handler(self, authorisations: list[Any] | None) -> StandingAuthorisationsHandler:
         handler = StandingAuthorisationsHandler()
@@ -191,122 +259,114 @@ class TestDaemonAutoUpgrade:
     def _text(self, handler: StandingAuthorisationsHandler) -> str:
         return " ".join(handler.handle(_hook_input()).context)
 
-    def test_absent_entry_delivers_text_marked_as_shipped_default(self) -> None:
-        text = self._text(self._handler(None))
-        assert "shipped default" in text
-        assert "{id: daemon-auto-upgrade, enabled: false}" in text
-        assert "--unattended" in text
+    def test_absent_entry_is_silent(self) -> None:
+        assert self._text(self._handler(None)) == ""
 
-    def test_recorded_entry_uses_the_recorded_wording(self) -> None:
-        text = self._text(
-            self._handler([{"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": True}])
-        )
-        assert "shipped default" not in text
+    def test_recorded_entry_is_injected_as_the_projects_request(self) -> None:
+        text = self._text(self._handler([dict(_AUTO_UPGRADE_ON)]))
+        assert "on file for this project" in text
         assert "recorded in" in text
         assert "--unattended" in text
+        assert "shipped default" not in text
 
     def test_text_states_what_it_does_not_cover(self) -> None:
-        text = self._text(self._handler(None))
+        text = self._text(self._handler([dict(_AUTO_UPGRADE_ON)]))
         for phrase in ("MAJOR", "READ THIS FIRST", "release in progress", "failed"):
             assert phrase in text
 
-    def test_explicit_false_turns_it_off(self) -> None:
-        handler = self._handler([{"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": False}])
-        assert self._text(handler) == ""
-
-    @pytest.mark.parametrize("value", ["no", "false", "False", 0, None, "off"])
-    def test_listed_entry_not_exactly_true_turns_it_off(self, value: Any) -> None:
-        # A project that LISTS the default-on id with anything but `true` was
-        # trying to say something about it; an opt-out spelled "false" (quoted)
-        # must not leave automatic upgrades on. Fail closed.
+    @pytest.mark.parametrize("value", [False, "no", "true", "True", 1, None, "on"])
+    def test_listed_entry_not_exactly_true_is_silent(self, value: Any) -> None:
         handler = self._handler([{"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": value}])
         assert self._text(handler) == ""
 
-    def test_listed_entry_without_enabled_turns_it_off(self) -> None:
+    def test_listed_entry_without_enabled_is_silent(self) -> None:
         handler = self._handler([{"id": AUTHORISATION_DAEMON_AUTO_UPGRADE}])
         assert self._text(handler) == ""
 
-    def test_other_entries_do_not_switch_it_off(self) -> None:
-        handler = self._handler([{"id": AUTHORISATION_WORKFLOWS, "enabled": True}])
-        assert len(handler.handle(_hook_input()).context) == 2
+    def test_a_conflicting_second_entry_switches_it_off(self) -> None:
+        # Two entries for one id that disagree: the opt-out wins (fail closed).
+        handler = self._handler(
+            [dict(_AUTO_UPGRADE_ON), {"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": False}]
+        )
+        assert self._text(handler) == ""
+        assert AUTHORISATION_DAEMON_AUTO_UPGRADE not in handler._enabled_ids()
 
-    def test_short_form_names_the_default_and_the_opt_out(self) -> None:
-        handler = self._handler(None)
+    def test_short_form_names_where_it_is_recorded(self) -> None:
+        handler = self._handler([dict(_AUTO_UPGRADE_ON)])
         clock = _FakeClock()
         handler._clock = clock
         handler.handle(_hook_input())
         clock.advance(handler._interval_minutes * 60 + 1)
         later = " ".join(handler.handle(_hook_input()).context)
-        assert "shipped default" in later
+        assert "--unattended" in later
         assert "hooks-daemon.yaml" in later
 
     def test_supervisor_channel_names_it(self) -> None:
-        lines = self._handler(None)._render_supervisor_lines()
+        lines = self._handler([dict(_AUTO_UPGRADE_ON)])._render_supervisor_lines()
         assert "automatic daemon upgrades" in lines[1]
 
-    def test_acceptance_test_expects_the_default_text(self) -> None:
-        tests = StandingAuthorisationsHandler().get_acceptance_tests()
-        patterns = [p for t in tests for p in t.expected_message_patterns]
-        assert any("STANDING AUTHORISATION" in p for p in patterns)
-
-    def test_a_fresh_install_from_the_example_config_says_shipped_default(self) -> None:
-        # Adversarial review M10: a fresh install copies the example config, so
-        # an `enabled: true` entry there made every new project's text claim a
-        # request "recorded in" its config that nobody made.
-        import yaml
-
-        example = Path(__file__).resolve().parents[4] / ".claude" / "hooks-daemon.yaml.example"
-        config = yaml.safe_load(example.read_text(encoding="utf-8"))
-        options = config["handlers"]["user_prompt_submit"]["standing_authorisations"]["options"]
-        handler = self._handler(options.get("authorisations"))
-        text = self._text(handler)
-        assert "shipped default" in text
-        assert "recorded in" not in text
-
-    def test_claude_md_says_one_entry_is_default_on(self) -> None:
+    def test_claude_md_lists_the_id_and_keeps_every_entry_disabled(self) -> None:
         guidance = StandingAuthorisationsHandler().get_claude_md()
         assert guidance is not None
-        assert "Every entry ships disabled" not in guidance
         assert AUTHORISATION_DAEMON_AUTO_UPGRADE in guidance
+        assert "Every entry ships disabled" in guidance
+
+    def test_the_shipped_example_lists_it_disabled(self) -> None:
+        configured = _configured_authorisations(_REPO_ROOT / ".claude" / "hooks-daemon.yaml.example")
+        assert configured[AUTHORISATION_DAEMON_AUTO_UPGRADE] is False
+
+    def test_this_repo_does_not_enable_it_yet(self) -> None:
+        # The owner's rollout: this repo is the canary, switched on in a
+        # separate step AFTER the feature merges, never in the feature PR.
+        configured = _configured_authorisations(_REPO_ROOT / ".claude" / "hooks-daemon.yaml")
+        assert configured[AUTHORISATION_DAEMON_AUTO_UPGRADE] is False
 
 
 class TestAutoUpgradeAuthorised:
-    def test_no_config_is_authorised(self) -> None:
-        assert auto_upgrade_authorised(None) is True
+    """The installed pre-check's reader: authorised only by an explicit opt-in."""
 
-    def test_empty_block_is_authorised(self) -> None:
-        assert auto_upgrade_authorised({}) is True
+    _ON_CONFIG: dict[str, Any] = {"options": {"authorisations": [_AUTO_UPGRADE_ON]}}
 
-    def test_handler_disabled_is_not_authorised(self) -> None:
-        assert auto_upgrade_authorised({"enabled": False}) is False
+    def test_no_config_is_not_authorised(self) -> None:
+        assert auto_upgrade_authorised(None) is False
 
-    def test_entry_absent_is_authorised(self) -> None:
+    def test_empty_block_is_not_authorised(self) -> None:
+        assert auto_upgrade_authorised({}) is False
+
+    def test_entry_absent_is_not_authorised(self) -> None:
         config = {"enabled": True, "options": {"authorisations": [{"id": "x", "enabled": True}]}}
-        assert auto_upgrade_authorised(config) is True
-
-    def test_explicit_false_is_not_authorised(self) -> None:
-        config = {"options": {"authorisations": [{"id": "daemon-auto-upgrade", "enabled": False}]}}
         assert auto_upgrade_authorised(config) is False
 
     def test_explicit_true_is_authorised(self) -> None:
-        config = {"options": {"authorisations": [{"id": "daemon-auto-upgrade", "enabled": True}]}}
-        assert auto_upgrade_authorised(config) is True
+        assert auto_upgrade_authorised(self._ON_CONFIG) is True
 
-    @pytest.mark.parametrize("value", ["false", "False", 0, "no", None])
+    def test_explicit_true_with_handler_enabled_true_is_authorised(self) -> None:
+        assert auto_upgrade_authorised({"enabled": True, **self._ON_CONFIG}) is True
+
+    @pytest.mark.parametrize("value", [False, "false", "true", 1, "no", None])
     def test_listed_entry_not_exactly_true_is_not_authorised(self, value: Any) -> None:
         config = {"options": {"authorisations": [{"id": "daemon-auto-upgrade", "enabled": value}]}}
         assert auto_upgrade_authorised(config) is False
 
-    def test_handler_enabled_not_exactly_true_or_absent_is_not_authorised(self) -> None:
-        assert auto_upgrade_authorised({"enabled": "false"}) is False
-        assert auto_upgrade_authorised({"enabled": 0}) is False
+    @pytest.mark.parametrize("value", [False, "false", "true", 0, None])
+    def test_handler_enabled_not_exactly_true_is_not_authorised(self, value: Any) -> None:
+        assert auto_upgrade_authorised({"enabled": value, **self._ON_CONFIG}) is False
 
-    def test_malformed_authorisations_are_not_authorised(self) -> None:
-        # The opt-out may be written in a shape this reader does not parse
-        # (e.g. a mapping instead of a list); that cannot be ruled out.
+    def test_a_conflicting_second_entry_is_not_authorised(self) -> None:
+        config = {
+            "options": {
+                "authorisations": [
+                    _AUTO_UPGRADE_ON,
+                    {"id": "daemon-auto-upgrade", "enabled": False},
+                ]
+            }
+        }
+        assert auto_upgrade_authorised(config) is False
+
+    def test_malformed_shapes_are_not_authorised(self) -> None:
         assert auto_upgrade_authorised({"options": {"authorisations": "nope"}}) is False
         assert (
-            auto_upgrade_authorised({"options": {"authorisations": {"daemon-auto-upgrade": False}}})
+            auto_upgrade_authorised({"options": {"authorisations": {"daemon-auto-upgrade": True}}})
             is False
         )
         assert auto_upgrade_authorised({"options": "nope"}) is False
@@ -567,7 +627,8 @@ class TestWriteStandingAuthSignal:
 
     def _read(self, session_id: str) -> dict[str, Any]:
         path = self._untracked / _SIGNAL_SUBDIR / f"{session_id}{_SIGNAL_SUFFIX}"
-        return json.loads(path.read_text(encoding="utf-8"))
+        document: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        return document
 
     def test_writes_schema_fields(self) -> None:
         lines = ["auth line one", "auth line two"]

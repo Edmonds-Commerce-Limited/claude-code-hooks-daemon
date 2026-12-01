@@ -24,22 +24,25 @@ level — see the plan's RESEARCH-read-routes.md class-(d) rows.
 
 import contextlib
 import contextvars
-import fnmatch
+import errno
 import functools
 import itertools
 import logging
 import os
 import re
+import stat
 import time
 import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import yaml
 
-from claude_code_hooks_daemon.utils import linear_shlex, shell_expansion
+from claude_code_hooks_daemon.utils import linear_shlex, link_index, shell_expansion
+from claude_code_hooks_daemon.utils.bounded_walk import Bounded, finished, stopped
 from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE,
     REGEX_PATTERN_ATTACHED_PREFIXES,
@@ -61,15 +64,26 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     literal_screen,
     resolve_project_root,
 )
+from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.realpath import resolve_checking_loop
+from claude_code_hooks_daemon.utils.resolution_failure import (
+    IncompleteScanError,
+    ProcessViewRefusedError,
+    ResolutionFailedError,
+    fails_closed,
+    refuse_process_view,
+)
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    COMMAND_WRAPPERS,
     UnplaceableSubstitutionError,
     mask_quoted,
+    peel_command_wrappers,
     segment_command_chain,
     segment_command_word,
     shell_word_spans,
     split_unquoted_spans,
     strip_inert_spans,
+    strip_never_run_heredoc_bodies,
     substitution_inner_spans,
 )
 from claude_code_hooks_daemon.utils.shell_snapshot import default_glob_semantics
@@ -80,6 +94,44 @@ if TYPE_CHECKING:
     from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex
 
 logger = logging.getLogger(__name__)
+
+
+# ── Process-view words in the Bash mention scan (release review F2) ──────────
+class ProcessViewMode(Enum):
+    """How the mention scan treats a word through the calling process's own view.
+
+    ``REFUSE`` (the default, and every caller but the guard's Bash route) lets
+    :class:`ProcessViewRefusedError` propagate, so the caller denies. Under
+    ``MENTION`` the word is a mention carrying :data:`PROCESS_VIEW_PATTERN`,
+    so the same position exemptions a protected name gets apply to it.
+    ``NAMES_ONLY`` judges such a word as naming nothing, and ``VIEWS_ONLY``
+    yields nothing BUT such words: the guard runs the two as a pair over
+    different spellings of one command, so between them every word is judged.
+    """
+
+    REFUSE = "refuse"
+    MENTION = "mention"
+    NAMES_ONLY = "names-only"
+    VIEWS_ONLY = "views-only"
+
+
+#: The pattern a process-view mention carries; it is no glob, and matches no file.
+PROCESS_VIEW_PATTERN: Final[str] = "<process-view>"
+
+_PROCESS_VIEW_MODE: contextvars.ContextVar[ProcessViewMode] = contextvars.ContextVar(
+    "secret_file_matching_process_view_mode", default=ProcessViewMode.REFUSE
+)
+
+
+@contextlib.contextmanager
+def process_view_mode(mode: ProcessViewMode) -> Iterator[None]:
+    """Judge process-view words by ``mode`` for the duration of the block."""
+    token = _PROCESS_VIEW_MODE.set(mode)
+    try:
+        yield
+    finally:
+        _PROCESS_VIEW_MODE.reset(token)
+
 
 # ── Config modes (additive/replace paradigm, mirrors command_hints) ──────────
 MODE_ADDITIVE: Final[str] = "additive"
@@ -100,6 +152,28 @@ DEFAULT_PROTECTED_PATTERNS: Final[tuple[str, ...]] = (
     "id_rsa",
     "id_ed25519",
 )
+
+#: What each shipped default protects, so a deny names the CLASS and never the
+#: glob itself (ledger 00474 N757 c): an echoed glob is repeated by the reader
+#: in their next message, which is a mention of its own.
+_SECRET_NAMED_CLASS: Final[str] = "a secret-named file"
+_VAULT_PASSWORD_CLASS: Final[str] = "a vault password file"
+_SSH_KEY_CLASS: Final[str] = "an SSH private key"
+DEFAULT_PATTERN_CLASSES: Final[dict[str, str]] = dict(
+    zip(
+        DEFAULT_PROTECTED_PATTERNS,
+        (
+            _SECRET_NAMED_CLASS,
+            _VAULT_PASSWORD_CLASS,
+            _VAULT_PASSWORD_CLASS,
+            _VAULT_PASSWORD_CLASS,
+            _SSH_KEY_CLASS,
+            _SSH_KEY_CLASS,
+        ),
+        strict=True,
+    )
+)
+CONFIGURED_PATTERN_CLASS: Final[str] = "a project-configured protected path"
 
 # Delimiters that end a shell WORD for mention-detection purposes. Quotes are
 # included so `open('.vault-pass')` and `"$HOME/.vault-pass"` both yield a
@@ -317,6 +391,72 @@ def reset_configured_patterns_cache() -> None:
     _CONFIGURED_PATTERNS = DEFAULT_PROTECTED_PATTERNS
 
 
+class ProtectedSetUnreadable(RuntimeError):
+    """The effective protected set could not be determined from config.
+
+    Raised by :func:`load_protected_patterns_strict`. The message names the
+    failure only, never config content, which may itself spell a protected name.
+    """
+
+
+def load_protected_patterns_strict() -> tuple[str, ...]:
+    """Effective protected globs from the live config, read freshly and STRICTLY.
+
+    :func:`resolve_configured_patterns` falls back to the shipped defaults, which
+    is right for a seam-closer that must still protect. A caller deciding
+    whether to CREATE a copy of a file needs the opposite: a config it cannot
+    read is an answer it cannot act on. Nothing is cached, and no file content
+    other than the config itself is read.
+
+    Raises:
+        ProtectedSetUnreadable: the daemon's project context is not
+            initialised, the config is missing, unreadable, malformed or
+            schema-invalid, or the guard's ``mode`` / ``protected_paths``
+            options have the wrong type.
+    """
+    from claude_code_hooks_daemon.config.models import Config, handler_options
+    from claude_code_hooks_daemon.core.project_context import ProjectContext
+
+    if not ProjectContext.is_initialized():
+        raise ProtectedSetUnreadable("the daemon's project context is not initialised")
+    try:
+        config = Config.load(ProjectContext.config_path())
+        options = handler_options(config.handlers.pre_tool_use.get("secret_file_guard"))
+    except (OSError, RuntimeError, ValueError, yaml.YAMLError) as exc:
+        raise ProtectedSetUnreadable(
+            f"the daemon config could not be loaded ({type(exc).__name__})"
+        ) from exc
+    return protected_patterns_from_options(options)
+
+
+def protected_patterns_from_options(options: object) -> tuple[str, ...]:
+    """Effective protected globs from a ``secret_file_guard`` options mapping, STRICTLY.
+
+    The type checks :func:`load_protected_patterns_strict` applies, for a caller
+    that already holds the options (``check-worktree-seed`` reads them from the
+    config file it was given). ``None`` means no options: the shipped defaults.
+
+    Raises:
+        ProtectedSetUnreadable: ``options`` is not a mapping, or its ``mode`` /
+            ``protected_paths`` have the wrong type.
+    """
+    if options is None:
+        options = {}
+    if not isinstance(options, dict):
+        raise ProtectedSetUnreadable("secret_file_guard options are not a mapping")
+    mode = options.get("mode")
+    project_patterns = options.get("protected_paths")
+    if mode is not None and not isinstance(mode, str):
+        raise ProtectedSetUnreadable("secret_file_guard option 'mode' is not a string")
+    if project_patterns is not None and not (
+        isinstance(project_patterns, list) and all(isinstance(p, str) for p in project_patterns)
+    ):
+        raise ProtectedSetUnreadable(
+            "secret_file_guard option 'protected_paths' is not a list of strings"
+        )
+    return resolve_protected_patterns(mode, project_patterns)
+
+
 def resolve_protected_patterns(
     mode: str | None, project_patterns: list[str] | None
 ) -> tuple[str, ...]:
@@ -374,6 +514,20 @@ def protecting_pattern(file_path: str, patterns: tuple[str, ...]) -> str | None:
     resolves the realpath ONCE for the whole list: asked one pattern at a
     time, each call walked every component of the path again, which for a
     90 KB-deep ``file_path`` cost seconds (Plan 00466 N40 review 2 nit 4).
+    Anchored globs are anchored at the daemon's own project root.
+    """
+    return protecting_pattern_under(file_path, patterns, resolve_project_root())
+
+
+def protecting_pattern_under(
+    file_path: str, patterns: tuple[str, ...], project_root: str | None
+) -> str | None:
+    """:func:`protecting_pattern`, with anchored globs anchored at ``project_root``.
+
+    For a caller judging paths of a checkout that may not be the daemon's own
+    project root (worktree seeding judges the MAIN checkout of whatever
+    repository the session stands in), so a project-anchored glob still
+    matches there. ``None`` matches unanchored globs only.
     """
     if not file_path or not patterns:
         return None
@@ -395,7 +549,7 @@ def protecting_pattern(file_path: str, patterns: tuple[str, ...]) -> str | None:
         # loop as protected by every pattern rather than let a version
         # difference decide whether a secret is guarded.
         return patterns[0]
-    return _pattern_for_spellings(file_path, real, patterns, resolve_project_root())
+    return _pattern_for_spellings(file_path, real, patterns, project_root)
 
 
 def _pattern_for_spellings(
@@ -476,7 +630,8 @@ def _list_directory(
             if above is not None and above.is_symlink.get(name) is False:
                 real = f"{above.real.rstrip('/')}/{name}"
     result: _ListedDirectory | None = None
-    if real is not None or Path(directory or "/").is_dir():
+    # One that cannot be stat-ed is not listed: its files are judged one by one.
+    if real is not None or path_is_dir(directory or "/", unreadable_means=False):
         # `is_dir` is true only for a directory that resolves, so the strict
         # and non-strict `realpath` agree here.
         result = _scan_directory(real or os.path.realpath(directory or "/"))
@@ -529,6 +684,19 @@ def _tokenise(command: str) -> list[str]:
     negatives are the enumerated class-(c)/(d) limits.
     """
     return [token for token, _start in _tokenise_with_offsets(command)]
+
+
+def path_mention_words(text: str) -> list[str]:
+    """Every path-shaped word the mention scan reads in ``text``, in each spelling it judges.
+
+    The same crude split the protected-name scan uses: quotes, ``=``, ``<``,
+    ``>``, parentheses and commas end a word, so a redirect operand, ``if=p``,
+    an interpreter one-liner's literal and a ``file://`` URL's path all
+    surface. A caller that PLACES paths (the made-link tracker in
+    ``recursive_search``, re-review R4) uses it so it reads the same words a
+    direct mention is judged on.
+    """
+    return [form for token in _tokenise(text) for form in _normalised_token_forms(token)]
 
 
 def _tokenise_with_offsets(command: str) -> list[tuple[str, int]]:
@@ -971,6 +1139,70 @@ def _token_literal_residue(token: str) -> str:
     return residue
 
 
+def _class_aware_literal_residue(token: str) -> str:
+    """:func:`_token_literal_residue` with each bracket removed as bash scans it.
+
+    Ledger 00474 N720 item 2: :data:`_BRACKET_EXPRESSION_RE` closes a bracket
+    at its first ``]``, so ``[x[:lower:]]d_rsa`` left ``]d_rsa``, which is no
+    part of any stem. Here a class (``[:lower:]``, ``[=a=]``, ``[.a.]``) is one
+    member, a ``]`` first is a member, and a backslash escapes the next
+    character, as :func:`_bracket_end` reads it.
+
+    A token past :func:`_bash_bracket_scan_fits` gets the old residue: it can
+    name no file, and the scan is quadratic in its brackets.
+    """
+    if not _bash_bracket_scan_fits(token):
+        return _token_literal_residue(token)
+    kept: list[str] = []
+    index = 0
+    while index < len(token):
+        if token[index] == "[":
+            end = _bracket_end(token, index)
+            if end is not None:
+                index = end
+                continue
+        if token[index] not in "*?":
+            kept.append(token[index])
+        index += 1
+    return "".join(kept)
+
+
+#: Longest token, and most ``[``, the bash-aware bracket scan reads. A file name
+#: is at most 255 bytes, so a longer token names none; the bounds keep the
+#: scan's worst case (one pass per unclosed ``[``) small.
+_BASH_BRACKET_SCAN_MAX_CHARS: Final[int] = 1024
+_BASH_BRACKET_SCAN_MAX_OPENERS: Final[int] = 64
+
+
+def _bash_bracket_scan_fits(token: str) -> bool:
+    """Is ``token`` within the bounds :func:`_bracket_end` is run on?"""
+    return (
+        len(token) <= _BASH_BRACKET_SCAN_MAX_CHARS
+        and token.count("[") <= _BASH_BRACKET_SCAN_MAX_OPENERS
+    )
+
+
+def _bracket_end(token: str, start: int) -> int | None:
+    """Index just past the bracket opening at ``token[start]``; None when it never closes."""
+    index = start + 1
+    if index < len(token) and token[index] in _BRACKET_NEGATION_CHARS:
+        index += 1
+    first = True
+    while index < len(token):
+        char = token[index]
+        if char == "]" and not first:
+            return index + 1
+        first = False
+        kind = token[index + 1] if index + 1 < len(token) else ""
+        if char == "[" and kind and kind in ":=.":
+            close = token.find(kind + "]", index + 2)
+            if close != -1:
+                index = close + 2
+                continue
+        index += 2 if char == "\\" else 1
+    return None
+
+
 def _suffix_prefix_overlap_length(a: str, b: str) -> int:
     """Longest ``k`` such that ``a``'s last ``k`` characters equal ``b``'s
     first ``k`` characters (0 when no such ``k`` exists).
@@ -1204,6 +1436,45 @@ def _wildcard_regex(glob: str) -> re.Pattern[str]:
 
 
 def _globs_can_intersect(a: str, b: str) -> bool:
+    """:func:`_globs_can_intersect_read` with brackets read by this module's reader, OR bash's.
+
+    Ledger 00474 N720 item 2: the module's bracket regex closes a bracket at
+    its first ``]``, so ``id[x[:punct:]]rsa`` left a stray ``]`` and never met
+    ``id_rsa``. Each bracket bash would close (:func:`_bracket_end`) is also
+    read as one ``?``; that reading is added, never put in place of the old.
+    Like the old reading's own gate, it is only trusted when the token keeps
+    :data:`_MIN_GLOB_OVERLAP_CHARS` literal characters once its brackets are
+    gone: ``[[:alnum:]_]*`` asserts no name, and text alone cannot judge it.
+    """
+    if ("[" in a or "[" in b) and len(_class_aware_literal_residue(a)) >= _MIN_GLOB_OVERLAP_CHARS:
+        bash_a, bash_b = _brackets_as_one_character(a), _brackets_as_one_character(b)
+        if (bash_a, bash_b) != (a, b) and _globs_can_intersect_read(bash_a, bash_b):
+            return True
+    return _globs_can_intersect_read(a, b)
+
+
+def _brackets_as_one_character(token: str) -> str:
+    """``token`` with each bracket bash would close (:func:`_bracket_end`) replaced by ``?``.
+
+    Unchanged past :func:`_bash_bracket_scan_fits`, which leaves the old reading alone.
+    """
+    if not _bash_bracket_scan_fits(token):
+        return token
+    kept: list[str] = []
+    index = 0
+    while index < len(token):
+        if token[index] == "[":
+            end = _bracket_end(token, index)
+            if end is not None:
+                kept.append("?")
+                index = end
+                continue
+        kept.append(token[index])
+        index += 1
+    return "".join(kept)
+
+
+def _globs_can_intersect_read(a: str, b: str) -> bool:
     """True when some single string could be matched by BOTH ``a`` and ``b``,
     each read as a ``*``/``?`` glob (N10, Plan 00466 review).
 
@@ -1547,8 +1818,11 @@ def find_protected_mention_detail(
     bash_tool_command: bool = False,
     cwds: tuple[str, ...] | None = None,
     index: "ProtectedFileIndex | None" = None,
+    whole_command: bool = False,
 ) -> tuple[str, str] | None:
     """``(pattern, token)`` for the first protected mention, else ``None``.
+
+    ``whole_command`` -- see :func:`iter_protected_mentions`.
 
     The TOKEN is reported so a deny message can name the span it objected to
     (Plan 00356). Without it the only route to a diagnosis is bisecting the
@@ -1567,20 +1841,24 @@ def find_protected_mention_detail(
     :func:`bash_route_word_stream`. ``bash_tool_command`` -- see
     :func:`_brace_expansion_tokens`.
     """
-    return next(
-        iter_protected_mentions(
-            command,
-            patterns,
-            deadline=deadline,
-            cwd=cwd,
-            context=context,
-            normalised_words=normalised_words,
-            bash_tool_command=bash_tool_command,
-            cwds=cwds,
-            index=index,
-        ),
-        None,
-    )
+    # Review finding 6: a caller outside any guard's scope still shares one set of
+    # glob reads across the command's words (a nested scope reuses the outer one).
+    with link_scan_scope():
+        return next(
+            iter_protected_mentions(
+                command,
+                patterns,
+                deadline=deadline,
+                cwd=cwd,
+                context=context,
+                normalised_words=normalised_words,
+                bash_tool_command=bash_tool_command,
+                cwds=cwds,
+                index=index,
+                whole_command=whole_command,
+            ),
+            None,
+        )
 
 
 #: Command heads whose quoted arguments are text they only READ or PRINT, by
@@ -1741,6 +2019,13 @@ def _text_operand_spans(text: str, offset: int, depth: int) -> set[tuple[int, in
             head, spans = _segment_text_operands(segment, offset + region_start + start)
             if head == _FIND_HEAD and not _only_text_consumers_follow(region, segments, position):
                 spans = []
+            # N757: echo/printf operands ARE their output, so piped to a shell or
+            # written to a script (`echo 'cat d/*' | bash`) they may still be run.
+            if head in _ECHO_HEADS and (
+                _redirects_to_a_file(region)
+                or not _only_sent_text_filters_follow(region, segments, position)
+            ):
+                spans = []
             operands.update(dict.fromkeys(spans, head))
             program = _shell_dash_c_program_span(segment, head)
             if program is not None:
@@ -1882,6 +2167,187 @@ def _segment_text_operands(segment: str, offset: int) -> tuple[str, list[tuple[i
     ]
 
 
+#: The N757 exemption, shrunk by the PR 291 reviews to the reported false
+#: positives: ONE statement that is ``echo`` with no option, ``git commit`` with
+#: one ``-m`` message, or ``gh issue|pr create`` with a body and/or title. Left
+#: out on purpose: ``printf`` (``-v`` assigns, and an array subscript in the
+#: name runs a command), ``teamchat`` (its message verbs read the text from
+#: stdin, so no argument of one is message text, and ``teamchat run`` runs a
+#: program), ``git tag|merge`` (each takes a positional), pipes and chains.
+_ECHO_HEAD: Final[str] = "echo"
+_GIT_COMMIT: Final[str] = "commit"
+_GH_CREATE: Final[str] = "create"
+_GH_CREATE_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"issue", "pr"})
+_GIT_MESSAGE_FLAG: Final[str] = "-m"
+_GH_BODY_FLAG: Final[str] = "--body"
+_GH_TITLE_FLAG: Final[str] = "--title"
+#: Each spelling of a text flag, to the one flag it is: a flag given twice voids.
+_GIT_COMMIT_TEXT_FLAGS: Final[dict[str, str]] = {
+    "-m": _GIT_MESSAGE_FLAG,
+    "--message": _GIT_MESSAGE_FLAG,
+    "-am": _GIT_MESSAGE_FLAG,
+}
+_GH_CREATE_TEXT_FLAGS: Final[dict[str, str]] = {
+    "--body": _GH_BODY_FLAG,
+    "-b": _GH_BODY_FLAG,
+    "--title": _GH_TITLE_FLAG,
+    "-t": _GH_TITLE_FLAG,
+}
+#: Value-less ``git commit`` options a sent message may sit beside; any other word voids.
+_GIT_COMMIT_PLAIN_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"-a", "--all", "-q", "--quiet", "-s", "--signoff", "-n", "--no-verify", "--allow-empty"}
+)
+#: Unquoted, any of these voids the exemption: a separator, pipe or background
+#: job, a redirection or process substitution, a subshell, group or definition,
+#: an expansion, an escape.
+_SENT_TEXT_VOIDING_CHARS: Final[frozenset[str]] = frozenset("<>(){}`$|;&\n\\")
+#: The printable ASCII range: an unquoted character outside it voids the exemption.
+_PRINTABLE_FIRST: Final[str] = " "
+_PRINTABLE_LAST: Final[str] = "~"
+#: Unquoted, any of these in an ``echo`` word that is not one literal quoted
+#: word voids it: a glob, a tilde, or quoting mixed with bare text.
+_ECHO_BARE_WORD_VOIDING_CHARS: Final[frozenset[str]] = frozenset("*?[~'\"")
+_QUOTE_REMOVAL: Final[dict[int, int | None]] = str.maketrans("", "", "'\"\\")
+#: Redirections that open no file: a descriptor duplicate and the null device.
+_INERT_REDIRECTION: Final[re.Pattern[str]] = re.compile(r"\d*[<>]&\d+|\d*>>?\s*/dev/null\b")
+_REDIRECTION_CHARS: Final[str] = "<>"
+#: Filters sent text may be piped through: none takes an output file or runs its input
+#: (not ``sort -o``, ``uniq IN OUT``, ``tee``, ``awk`` or ``rg --pre``).
+_SENT_TEXT_FILTERS: Final[frozenset[str]] = _GREP_HEADS | frozenset(
+    {"head", "tail", "cut", "tr", "wc"}
+)
+_SENT_TEXT_PLACEHOLDER: Final[str] = "SENT_TEXT"
+
+
+def _dequoted_word(word: str) -> str:
+    """``word`` with its quotes and backslashes removed, as an option parser reads it."""
+    return word.translate(_QUOTE_REMOVAL)
+
+
+def _is_sent_value(word: str) -> bool:
+    """A literal quoted word that is not an option once its quotes are removed."""
+    return _is_literal_quoted_word(word) and not _dequoted_word(word).startswith("-")
+
+
+def _echo_text_indexes(words: Sequence[str]) -> list[int] | None:
+    """Indexes of the literal quoted words of an option-less ``echo``, or None when it voids."""
+    found: list[int] = []
+    for index in range(1, len(words)):
+        word = words[index]
+        if _dequoted_word(word).startswith("-"):
+            return None
+        if _is_literal_quoted_word(word):
+            found.append(index)
+        elif any(char in word for char in _ECHO_BARE_WORD_VOIDING_CHARS):
+            return None
+    return found
+
+
+def _flag_value_indexes(
+    words: Sequence[str], first: int, flags: dict[str, str], plain: frozenset[str]
+) -> list[int] | None:
+    """Indexes of each text flag's value from ``first`` on, or None when the statement voids.
+
+    Every word must be a text flag followed by a :func:`_is_sent_value`, or a
+    value-less option in ``plain``. A flag given twice, a positional, an
+    attached ``--flag=value`` or any other option voids it.
+    """
+    found: list[int] = []
+    seen: set[str] = set()
+    index = first
+    while index < len(words):
+        option = _dequoted_word(words[index])
+        flag = flags.get(option)
+        if flag is None:
+            if option not in plain:
+                return None
+            index += 1
+            continue
+        if flag in seen or index + 1 >= len(words) or not _is_sent_value(words[index + 1]):
+            return None
+        seen.add(flag)
+        found.append(index + 1)
+        index += 2
+    return found or None
+
+
+def _redirects_to_a_file(text: str) -> bool:
+    """Whether ``text`` holds an unquoted redirection other than ``N>&M`` or /dev/null.
+
+    Read over the WHOLE text, never one segment: the segment splitter cuts at
+    ``&``, so ``2>&1 > run.sh`` would leave the file redirect in a later piece.
+    """
+    unquoted = _INERT_REDIRECTION.sub(" ", mask_quoted(text, keep_double=False))
+    return any(char in unquoted for char in _REDIRECTION_CHARS)
+
+
+def _only_sent_text_filters_follow(
+    region: str, segments: Sequence[tuple[int, int]], position: int
+) -> bool:
+    """Whether every pipe stage after ``segments[position]`` is a :data:`_SENT_TEXT_FILTERS` head."""
+    for later in range(position + 1, len(segments)):
+        separator = region[segments[later - 1][1] : segments[later][0]]
+        if "|" not in separator or "||" in separator:
+            return True
+        if segment_command_word(region[segments[later][0] : segments[later][1]]) not in (
+            _SENT_TEXT_FILTERS
+        ):
+            return False
+    return True
+
+
+def _sent_text_spans(command: str) -> list[tuple[int, int]]:
+    """Spans of the quoted text a SINGLE sender statement only prints or posts (N757).
+
+    Closed by construction (PR 291 reviews): the whole command must be one
+    statement holding none of :data:`_SENT_TEXT_VOIDING_CHARS` unquoted, whose
+    first word is its command word (no assignment, wrapper, ``eval`` or
+    ``command`` before it), and every word of which the statement's grammar
+    accounts for. Anything else relaxes nothing and is judged as before.
+    """
+    # A backslash anywhere, or an unquoted character outside printable ASCII
+    # (a tab, carriage return, NUL, a Unicode separator or look-alike), voids it:
+    # how a shell and this reader split such text is not proven to agree.
+    if "\\" in command or any(
+        char in _SENT_TEXT_VOIDING_CHARS or not _PRINTABLE_FIRST <= char <= _PRINTABLE_LAST
+        for char in mask_quoted(command, keep_double=False)
+    ):
+        return []
+    spans = shell_word_spans(command)
+    words = [command[start:end] for start, end in spans]
+    if not words or segment_command_word(command) != words[0]:
+        return []
+    indexes: list[int] | None = None
+    if words[0] == _ECHO_HEAD:
+        indexes = _echo_text_indexes(words)
+    elif words[0] == _GIT_HEAD and len(words) > 1 and words[1] == _GIT_COMMIT:
+        indexes = _flag_value_indexes(words, 2, _GIT_COMMIT_TEXT_FLAGS, _GIT_COMMIT_PLAIN_OPTIONS)
+    elif (
+        words[0] == _GH_HEAD
+        and len(words) > 2
+        and words[1] in _GH_CREATE_SUBCOMMANDS
+        and words[2] == _GH_CREATE
+    ):
+        indexes = _flag_value_indexes(words, 3, _GH_CREATE_TEXT_FLAGS, frozenset())
+    return [spans[index] for index in indexes or ()]
+
+
+def _without_sent_text(command: str) -> str:
+    """``command`` with every span :func:`_sent_text_spans` finds replaced by a placeholder."""
+    if "'" not in command and '"' not in command:
+        return command
+    pieces: list[str] = []
+    copied_to = 0
+    for span_start, span_end in sorted(_sent_text_spans(command)):
+        if span_start < copied_to:
+            continue
+        pieces.append(command[copied_to:span_start])
+        pieces.append(_SENT_TEXT_PLACEHOLDER)
+        copied_to = span_end
+    pieces.append(command[copied_to:])
+    return "".join(pieces)
+
+
 class _GlobExpansionGate:
     """Whether a token's text is something bash can glob-expand.
 
@@ -1898,6 +2364,21 @@ class _GlobExpansionGate:
         self._tokenise = tokenise
         self._expandable: set[str] | None = None
         self._resolved = False
+        self._unsent: set[str] | None = None
+        self._sent_resolved = False
+
+    def is_sent_text(self, token: str) -> bool:
+        """True only when ``token`` occurs solely inside text a sender prints or posts (N757).
+
+        Such text is not opened, expanded or run, so a glob's own spelling there
+        names no file. A token also present outside that text stays judged.
+        """
+        if not self._sent_resolved:
+            view = _without_sent_text(self._command)
+            if view != self._command:
+                self._unsent = set(self._tokenise(view))
+            self._sent_resolved = True
+        return self._unsent is not None and token not in self._unsent
 
     def expands(self, token: str) -> bool:
         """False only when ``token`` occurs solely inside text operands."""
@@ -2652,8 +3133,17 @@ def iter_protected_mentions(
     bash_tool_command: bool = False,
     cwds: tuple[str, ...] | None = None,
     index: "ProtectedFileIndex | None" = None,
+    whole_command: bool = False,
 ) -> Iterator[tuple[str, str]]:
     """``(pattern, token)`` for EVERY protected mention in ``command``, in order.
+
+    ``whole_command`` (PR 291 review) is True only when ``command`` is the WHOLE
+    Bash tool command the guard judges. Never for authored Write/Edit content: an
+    Edit is a fragment of a file, and a script is RUN, not sent. Only then is a glob inside text a
+    sender merely prints or posts relaxed (:func:`_sent_text_spans`). A caller
+    judging a FRAGMENT leaves it False: ``echo '<glob>'`` cut out of
+    ``alias echo=cat; echo '<glob>'`` would otherwise pass the whole-command
+    test it fails in place.
 
     ``index`` is the protected-file index (:mod:`protected_file_index`): a
     glob-shaped word is also a mention when it matches a protected file that
@@ -2790,9 +3280,19 @@ def iter_protected_mentions(
     mention_cache: dict[str, str | None] = {}
     yielded_tokens: set[str] = set()
     default_globs = _default_globs_for(command)
+    views_only = _PROCESS_VIEW_MODE.get() is ProcessViewMode.VIEWS_ONLY
 
     def judge(word: str) -> str | None:
         """The pattern ``word`` mentions once the bare-dotted gate has judged it."""
+        # N757: a GLOB in text a sender only prints or posts is not a mention.
+        # A literal name there still is (Plan 00272 Decision 9 c).
+        if (
+            whole_command
+            and context == "bash"
+            and _is_glob_shaped(word)
+            and glob_gate.is_sent_text(word)
+        ):
+            return None
         found = _token_mention(
             word,
             patterns,
@@ -2856,6 +3356,19 @@ def iter_protected_mentions(
             return None
         return found
 
+    if context == "bash":
+        # Ledger 00474 N720 item 4: judged BEFORE the token streams, whose brace
+        # stream can stop at a size limit first; a `b?n` word in the ordinary
+        # stream is judged before that limit, and an extglob word is too.
+        for word in _extglob_words(command):
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
+            pattern = _glob_link_mention(
+                word, effective, patterns, project_root, default_semantics=default_globs()
+            )
+            if pattern is not None and word not in yielded_tokens:
+                yielded_tokens.add(word)
+                yield (pattern, word)
     for token in tokens:
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
@@ -2869,9 +3382,168 @@ def iter_protected_mentions(
                 # file does not make the whole string a mention.
                 pattern = next((p for p in map(judge, token.split()) if p is not None), None)
             mention_cache[token] = pattern
+        if views_only and pattern != PROCESS_VIEW_PATTERN:
+            continue
         if pattern is not None and token not in yielded_tokens:
             yielded_tokens.add(token)
             yield (pattern, token)
+
+
+#: What ends an unquoted shell word outside an extglob group.
+_WORD_BREAKS: Final[frozenset[str]] = frozenset(" \t\n;&|<>()")
+#: Characters that open an extglob group when an unquoted ``(`` follows.
+_EXTGLOB_OPERATORS: Final[frozenset[str]] = frozenset("?*+@!")
+#: Backslash escapes bash removes inside double quotes.
+_DOUBLE_QUOTE_ESCAPABLE: Final[frozenset[str]] = frozenset('"\\$`\n')
+
+
+def _extglob_words(command: str) -> list[str]:
+    """Each word of ``command`` holding an extglob group, dequoted (Ledger 00474 N710, N716).
+
+    Bash reads ``kit/@(bin|zz)/late`` as one word once ``extglob`` is on; the
+    ordinary stream splits it at ``(`` and ``|``. The word is taken whole, as
+    bash splits it: a quote or escape earlier in it, a quoted alternative and a
+    nested group stay inside, and quotes are removed. Every quoted string and
+    command substitution is read again as a command of its own (a ``bash -c``
+    or ``eval`` body), since the guard cannot tell which one a shell runs. An
+    opener whose group never closes (a comment, a heredoc line) is read as a
+    literal and the scan goes on, so a later word is still taken.
+
+    The scan is linear in each text it reads. Rereading nested bodies is
+    bounded at :data:`EXTGLOB_SCAN_DEPTH` times the command's length; past
+    that it raises :class:`IncompleteScanError`, which the guard denies.
+    """
+    if "(" not in command:
+        return []
+    found: dict[str, None] = {}
+    pending = [command]
+    budget = len(command) * EXTGLOB_SCAN_DEPTH
+    scanned = 0
+    for text in pending:  # bodies are appended while iterating; each is shorter than its text
+        scanned += len(text)
+        if scanned > budget:
+            raise IncompleteScanError("the extglob scan of nested quoted bodies passed its bound")
+        for word in _scan_extglob_words(text, pending):
+            found[word] = None
+    return list(found)
+
+
+#: How many times over its own length a command's nested bodies may be reread for extglob words.
+EXTGLOB_SCAN_DEPTH: int = 16
+
+
+def _scan_extglob_words(text: str, bodies: list[str]) -> list[str]:
+    """The dequoted extglob words of ``text``; each quoted or substituted body holding ``(`` goes to ``bodies``."""
+    closes = _paren_closes(text)
+    words: list[str] = []
+    current: list[str] = []
+    grouped = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in _WORD_BREAKS:
+            if grouped and current:
+                words.append("".join(current))
+            current, grouped = [], False
+            index += 1
+            continue
+        end = closes.get(index + 1) if char in _EXTGLOB_OPERATORS else None
+        if end is not None:
+            current.append(_dequoted(text, index, end, closes))
+            grouped = True
+            index = end
+            continue
+        piece, body, index = _word_piece(text, index, closes)
+        current.append(piece)
+        if body is not None and "(" in body:
+            bodies.append(body)
+    if grouped and current:
+        words.append("".join(current))
+    return words
+
+
+def _paren_closes(text: str) -> dict[int, int]:
+    """For each ``(`` of ``text`` that closes, the index just past its ``)``; quotes honoured.
+
+    One pass, so finding every group of a text costs no more than reading it.
+    """
+    closes: dict[int, int] = {}
+    opened: list[int] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char in "'\"`":
+            index = _quote_end(text, index + 1, char, escapes=char != "'") + 1
+            continue
+        if char == "(":
+            opened.append(index)
+        elif char == ")" and opened:
+            closes[opened.pop()] = index + 1
+        index += 1
+    return closes
+
+
+def _word_piece(text: str, index: int, closes: dict[int, int]) -> tuple[str, str | None, int]:
+    """The dequoted piece of a word starting at ``text[index]``, any body it quotes, and where it ends."""
+    char = text[index]
+    if char == "\\":
+        return text[index + 1 : index + 2], None, index + 2
+    if char == "'" or text.startswith("$'", index):
+        start = text.index("'", index) + 1
+        close = _quote_end(text, start, "'", escapes=char == "$")
+        body = text[start:close]
+        return body, body, close + 1
+    if char == '"':
+        close = _quote_end(text, index + 1, '"', escapes=True)
+        body = _double_quoted(text[index + 1 : close])
+        return body, body, close + 1
+    if char == "`":
+        close = _quote_end(text, index + 1, "`", escapes=True) + 1
+        return text[index:close], text[index + 1 : close - 1], close
+    if text.startswith("$(", index):
+        close = closes.get(index + 1, len(text))
+        return text[index:close], text[index + 2 : close - 1], close
+    return char, None, index + 1
+
+
+def _quote_end(text: str, start: int, quote: str, *, escapes: bool) -> int:
+    """Index of the ``quote`` closing a string opened before ``start``; the end when none does."""
+    index = start
+    while index < len(text):
+        if escapes and text[index] == "\\":
+            index += 2
+            continue
+        if text[index] == quote:
+            return index
+        index += 1
+    return len(text)
+
+
+def _double_quoted(raw: str) -> str:
+    """The text a double-quoted string ``raw`` holds once bash removes its escapes."""
+    out: list[str] = []
+    index = 0
+    while index < len(raw):
+        if raw[index] == "\\" and raw[index + 1 : index + 2] in _DOUBLE_QUOTE_ESCAPABLE:
+            out.append(raw[index + 1])
+            index += 2
+            continue
+        out.append(raw[index])
+        index += 1
+    return "".join(out)
+
+
+def _dequoted(text: str, start: int, end: int, closes: dict[int, int]) -> str:
+    """The extglob group ``text[start:end]`` with its quotes and escapes removed, as bash matches it."""
+    out: list[str] = []
+    index = start
+    while index < end:
+        piece, _body, index = _word_piece(text, index, closes)
+        out.append(piece)
+    return "".join(out)
 
 
 def _with_option_value_forms(tokens: Iterable[str]) -> Iterator[str]:
@@ -3122,7 +3794,48 @@ def _token_mention(
     project_root: str | None,
     *,
     context: MentionContext = "bash",
-    realpath_cache: dict[str, str | None] | None = None,
+    realpath_cache: dict[str, tuple[str, ...]] | None = None,
+    expands_globs: Callable[[], bool] = lambda: True,
+    effective_cwds: tuple[str, ...] = (),
+    is_quoted_literal: Callable[[], bool] = lambda: False,
+    index: "ProtectedFileIndex | None" = None,
+    default_globs: Callable[[], bool] = lambda: False,
+) -> str | None:
+    """:func:`_token_mention_judged`, with a process-view word judged by the active mode.
+
+    Under :attr:`ProcessViewMode.REFUSE` the refusal propagates. Otherwise the
+    word is a mention carrying :data:`PROCESS_VIEW_PATTERN`, or, under
+    ``NAMES_ONLY``, names nothing.
+    """
+    mode = _PROCESS_VIEW_MODE.get()
+    try:
+        return _token_mention_judged(
+            token,
+            patterns,
+            stem_pairs,
+            project_root,
+            context=context,
+            realpath_cache=realpath_cache,
+            expands_globs=expands_globs,
+            effective_cwds=effective_cwds,
+            is_quoted_literal=is_quoted_literal,
+            index=index,
+            default_globs=default_globs,
+        )
+    except ProcessViewRefusedError:
+        if mode is ProcessViewMode.REFUSE:
+            raise
+        return None if mode is ProcessViewMode.NAMES_ONLY else PROCESS_VIEW_PATTERN
+
+
+def _token_mention_judged(
+    token: str,
+    patterns: tuple[str, ...],
+    stem_pairs: list[tuple[str, str]],
+    project_root: str | None,
+    *,
+    context: MentionContext = "bash",
+    realpath_cache: dict[str, tuple[str, ...]] | None = None,
     expands_globs: Callable[[], bool] = lambda: True,
     effective_cwds: tuple[str, ...] = (),
     is_quoted_literal: Callable[[], bool] = lambda: False,
@@ -3190,6 +3903,11 @@ def _token_mention(
                     return matched
         if context != "bash":
             continue
+        matched = _case_blind_expansion_mention(
+            raw_form, expansions, patterns, project_root, default_globs, expands_globs
+        )
+        if matched is not None:
+            return matched
         # Everything below judges a word bash would glob-expand. Text that a
         # pure text consumer takes quoted is literal to bash, so it is only
         # ever matched by the literal check above (ledger 00474 N269).
@@ -3200,7 +3918,10 @@ def _token_mention(
                 continue
             basename = form.rsplit("/", maxsplit=1)[-1]
             residue = _token_literal_residue(basename)
-            if not residue:
+            # Ledger 00474 N720 item 2: the bracket-aware residue is a second
+            # candidate, never a replacement, so no word judged before is lost.
+            residues = tuple(dict.fromkeys((residue, _class_aware_literal_residue(basename))))
+            if not any(residues):
                 continue
             # Where the token's wildcard sits decides which overlap
             # direction is a plausible truncation (see the helper).
@@ -3245,14 +3966,16 @@ def _token_mention(
                 # ``*.zzz-passwd`` stem) really does glob-expand to the
                 # protected file and must still deny -- see
                 # ``_both_edges_residue_is_near_total_stem_match``.
-                if (
-                    len(residue) >= _MIN_GLOB_OVERLAP_CHARS
-                    and residue in stem_basename
+                # Ledger 00474 N716: case-blind unless bash's defaults (no nocaseglob) are certain.
+                if any(
+                    len(candidate) >= _MIN_GLOB_OVERLAP_CHARS
+                    and _residue_in_stem(candidate, stem_basename, default_globs)
                     and (
                         not (has_leading_wildcard and has_trailing_wildcard)
-                        or _both_edges_residue_is_near_total_stem_match(residue, stem_basename)
+                        or _both_edges_residue_is_near_total_stem_match(candidate, stem_basename)
                     )
-                    and fnmatch.fnmatch(stem_basename, basename)
+                    and _component_spells(basename, stem_basename, ignore_case=not default_globs())
+                    for candidate in residues
                 ):
                     return pattern
                 # Plan 00272 gap fix (G2), GATED to leading-wildcard
@@ -3273,13 +3996,17 @@ def _token_mention(
                 # test adds nothing there but false positives (a token
                 # like "sample*" or "id*" sharing a coincidental 2-char
                 # edge with "id_rsa" was denied before this gate).
-                if pattern.startswith("*") and _glob_token_overlaps_stem(
-                    residue,
-                    stem_basename,
-                    leading_wildcard=has_leading_wildcard,
-                    trailing_wildcard=has_trailing_wildcard,
-                    pattern_has_trailing_wildcard=_has_trailing_wildcard(pattern),
-                    token_has_wildcard_after_leading=_has_wildcard_after_leading(basename),
+                if (
+                    residue
+                    and pattern.startswith("*")
+                    and _glob_token_overlaps_stem(
+                        residue,
+                        stem_basename,
+                        leading_wildcard=has_leading_wildcard,
+                        trailing_wildcard=has_trailing_wildcard,
+                        pattern_has_trailing_wildcard=_has_trailing_wildcard(pattern),
+                        token_has_wildcard_after_leading=_has_wildcard_after_leading(basename),
+                    )
                 ):
                     return pattern
         if _is_glob_shaped(raw_form):
@@ -3304,17 +4031,86 @@ def _token_mention(
     # shape any genuine alias uses, and skipping the `os.stat` syscall for
     # it is the single biggest per-token cost this scan pays at volume (a
     # 1 MB command built of ordinary glob-shaped tokens did one real
-    # syscall per token for no security benefit).
+    # syscall per token for no security benefit). A glob-shaped token is
+    # instead EXPANDED below, and each match that passes through a link is
+    # judged (Ledger 00474 N710): realpath-ing its spelling met "no such
+    # file" and judged a glob in a later part as no link at all.
     if not _is_glob_shaped(token):
         if realpath_cache is not None and token in realpath_cache:
-            real = realpath_cache[token]
+            reals = realpath_cache[token]
         else:
-            real = _realpath_if_resolvable(token)
+            reals = _link_targets(token, effective_cwds)
             if realpath_cache is not None:
-                realpath_cache[token] = real
-        if real is not None:
-            return first_matching_glob(real, patterns, project_root=project_root)
+                realpath_cache[token] = reals
+        found = _link_mention(token, effective_cwds, patterns, project_root, reals)
+        if (
+            found is None
+            and context == "bash"
+            and _EXTGLOB_OPENER.search(token) is not None
+            and not is_quoted_literal()
+        ):
+            # An extglob (`@(a|b)`) holds none of `*?[`, yet expands once extglob is on.
+            found = _glob_link_mention(
+                token, effective_cwds, patterns, project_root, default_semantics=default_globs()
+            )
+        return found
+    if expands_globs():
+        # Plan 00623 final review: a finite bracket glob (`zz/[l]ate`) is exactly its
+        # expansions, and bash reads each through any link on its path.
+        for raw_form in _normalised_token_forms(token):
+            for form in _expand_bracket_expressions(raw_form):
+                if form != raw_form and not _is_glob_shaped(form):
+                    found = _link_mention(form, effective_cwds, patterns, project_root)
+                    if found is not None:
+                        return found
+        if context == "bash" and not is_quoted_literal():
+            # Ledger 00474 N710: a glob in ANY part is expanded and each match
+            # judged like the literal word naming it; one that cannot be
+            # expanded in full raises, and is denied. A quoted glob is a
+            # literal, already judged by its spelling.
+            found = _glob_link_mention(
+                token,
+                effective_cwds,
+                patterns,
+                project_root,
+                default_semantics=default_globs(),
+            )
+            if found is not None:
+                return found
+        return _overflow_mention(token, effective_cwds, patterns)
     return None
+
+
+def _case_blind_expansion_mention(
+    raw_form: str,
+    expansions: list[str],
+    patterns: tuple[str, ...],
+    project_root: str | None,
+    default_globs: Callable[[], bool],
+    expands_globs: Callable[[], bool],
+) -> str | None:
+    """The protected glob a finite bracket's expansion names under ``nocaseglob``, else None.
+
+    Ledger 00474 N720 item 1: ``[I]D_RSA`` expands to a literal spelling that
+    the literal check compares case-exactly, while bash with ``nocaseglob``
+    matches the bracketed word case-blind. Unless bash's defaults are certain,
+    each expansion is compared with every pattern with both case-folded.
+    """
+    if expansions == [raw_form] or not expands_globs() or default_globs():
+        return None
+    folded = [pattern.casefold() for pattern in patterns]
+    for form in expansions:
+        matched = first_matching_glob(form.casefold(), folded, project_root=project_root)
+        if matched is not None:
+            return patterns[folded.index(matched)]
+    return None
+
+
+def _residue_in_stem(residue: str, stem: str, default_globs: Callable[[], bool]) -> bool:
+    """Does literal ``residue`` occur in ``stem``; in any case unless bash's defaults are certain."""
+    if residue in stem:
+        return True
+    return not default_globs() and residue.casefold() in stem.casefold()
 
 
 def has_name_agnostic_glob(command: str) -> bool:
@@ -3377,24 +4173,49 @@ def find_protected_mention_strict(
     if not command or not patterns:
         return None
     project_root = resolve_project_root()
-    unquoted = mask_quoted(command, keep_double=False)
-    bases = effective_cwds(command, cwd) if index is not None else ()
-    default_globs = _default_globs_for(command)
-    for token, start in _tokenise_with_offsets(command):
-        globbed = any(char in _GLOB_CHARACTERS for char in unquoted[start : start + len(token)])
+    tokens = _tokenise_with_offsets(command)
+    # Spelling first, over every word: this is the second opinion on a scan that
+    # gave up, so no filesystem failure it shares may hide a name (review 614b).
+    for token, _start in tokens:
         for form in _normalised_token_forms(token):
             matched = first_matching_glob(form, patterns, project_root=project_root)
             if matched is not None:
                 return matched
-            if index is not None and globbed and _is_glob_shaped(form):
+    # Review finding 6: this second opinion shares one set of reads across its words too.
+    with link_scan_scope():
+        return _strict_link_mention(command, tokens, patterns, project_root, cwd, index)
+
+
+def _strict_link_mention(
+    command: str,
+    tokens: list[tuple[str, int]],
+    patterns: tuple[str, ...],
+    project_root: str | None,
+    cwd: str | None,
+    index: "ProtectedFileIndex | None",
+) -> str | None:
+    """:func:`find_protected_mention_strict` past the spellings: what each word reaches."""
+    unquoted = mask_quoted(command, keep_double=False)
+    bases = effective_cwds(command, cwd)
+    default_globs = _default_globs_for(command)
+    for token, start in tokens:
+        word = unquoted[start : start + len(token)]
+        has_glob_character = any(char in _GLOB_CHARACTERS for char in word)
+        # Ledger 00474 N720 item 4: an extglob word holds none of `*?[` and still expands.
+        globbed = has_glob_character or holds_extglob_opener(word)
+        for form in _normalised_token_forms(token):
+            if index is not None and has_glob_character and _is_glob_shaped(form):
                 match = index.glob_matches(form, bases, default_expansion=default_globs())
                 if match is not None:
                     return match
-        real = _realpath_if_resolvable(token)
-        if real is not None:
-            matched = first_matching_glob(real, patterns, project_root=project_root)
-            if matched is not None:
-                return matched
+        matched = _link_mention(token, bases, patterns, project_root)
+        if matched is None and globbed:
+            # Ledger 00474 N710: a glob in any part reaches what each match reaches.
+            matched = _glob_link_mention(
+                token, bases, patterns, project_root, default_semantics=default_globs()
+            )
+        if matched is not None:
+            return matched
     return None
 
 
@@ -3407,103 +4228,1903 @@ _COMMAND_SEGMENT_SEPARATORS: Final[re.Pattern[str]] = re.compile(r"&&|\|\||[;|&\
 _SHLEX_REMOVED_CHARS: Final[dict[int, int | None]] = str.maketrans("", "", "'\"\\")
 
 
+#: Commands with an option that moves where they, or the command they run, work:
+#: ``name -> (short option, long option)``. Review 614b R3 added tar and sudo.
+_CHDIR_OPTIONS: Final[dict[str, tuple[str, str | None]]] = {
+    "env": ("-C", "--chdir"),
+    "git": ("-C", None),
+    "tar": ("-C", "--directory"),
+    "sudo": ("-D", "--chdir"),
+}
+#: A short-option cluster holding each command's chdir letter (``-iC``, ``-nD``).
+_CLUSTER_HOLDING: Final[dict[str, re.Pattern[str]]] = {
+    name: re.compile(rf"(?<!\S)-[^\s-]*{re.escape(short[1:])}")
+    for name, (short, _long) in _CHDIR_OPTIONS.items()
+}
+#: Words bash reads past to the command they run; ``command`` and ``exec`` may carry
+#: options (review D4: ``exec env -C d`` runs env).
+_BUILTIN_PREFIXES: Final[frozenset[str]] = frozenset({"builtin", "command", "exec"})
+#: Options of those words that take the next word as their value (``exec -a NAME``).
+_PREFIX_OPTIONS_WITH_VALUE: Final[frozenset[str]] = frozenset({"-a"})
+#: A move to the work tree's top level, an ancestor of where the command is: placed
+#: exactly, so the common idiom needs no project-wide link scan.
+_TOPLEVEL_MOVES: Final[frozenset[str]] = frozenset(
+    {
+        "$(git rev-parse --show-toplevel)",
+        "`git rev-parse --show-toplevel`",
+        # As the text walker splits it, operators apart.
+        "$ ( git rev-parse --show-toplevel )",
+        "` git rev-parse --show-toplevel `",
+    }
+)
+_TOPLEVEL_MOVE_LENGTHS: Final[tuple[int, ...]] = (1, 3, 5, 6)
+#: Text that may move git's top level away from the command's own directory, or
+#: make ``git`` another program: a ``GIT_`` variable, ``core.worktree``, a function,
+#: an alias or a ``PATH`` change.
+_TOPLEVEL_UNTRUSTED_MARKERS: Final[tuple[str, ...]] = (
+    "GIT_",
+    "core.worktree",
+    "()",
+    "function",
+    "alias",
+    "PATH",
+)
+
+
+def toplevel_move_length(words: Sequence[str], command: str) -> int:
+    """How many of ``words`` spell a move to git's top level (0: none).
+
+    Quoted, the substitution is one word; unquoted, it is split into several.
+    A command holding any of :data:`_TOPLEVEL_UNTRUSTED_MARKERS` may relocate
+    the top level or replace ``git``, so it is not read this way.
+    """
+    if any(marker in command for marker in _TOPLEVEL_UNTRUSTED_MARKERS):
+        return 0
+    for length in _TOPLEVEL_MOVE_LENGTHS:
+        if " ".join(words[:length]) in _TOPLEVEL_MOVES:
+            return length
+    return 0
+
+
+def directory_ancestors(directory: str, root: str | None) -> list[str]:
+    """``directory`` and every directory above it, nearest first, stopping at ``root``.
+
+    git's top level is the work tree holding the command's directory: inside
+    the project that is the project root or a checkout nested in it, so the
+    climb stops there. Outside the project it is not bounded.
+    """
+    path = Path(os.path.normpath(directory))
+    found = [str(path)]
+    stop = os.path.normpath(root) if root else None
+    if stop is not None and not (found[0] == stop or found[0].startswith(stop.rstrip("/") + "/")):
+        stop = None
+    for parent in path.parents:
+        if stop is not None and found[-1] == stop:
+            break
+        found.append(str(parent))
+    return found
+
+
+#: Environment variables that move where git's top level is (N667).
+_GIT_RELOCATING_ENVIRONMENT: Final[tuple[str, ...]] = ("GIT_WORK_TREE", "GIT_DIR", "GIT_CONFIG")
+#: Environment variables that carry config entries themselves (``-c``, ``GIT_CONFIG_KEY_n``).
+_GIT_INLINE_CONFIG_PREFIXES: Final[tuple[str, ...]] = (
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_KEY_",
+    "GIT_CONFIG_VALUE_",
+)
+#: Inline config text (``-c``, ``GIT_CONFIG_KEY_n``) that may move the top level.
+_GIT_RELOCATING_CONFIG: Final[str] = "worktree"
+#: A ``worktree`` key in a config file, in any section (a value such as a branch
+#: route named ``worktree_create`` is not one). A section header may share its line.
+_GIT_WORKTREE_KEY: Final[re.Pattern[str]] = re.compile(r"(?im)(?:^|\])\s*worktree\s*=")
+#: A ``path = ...`` line: in an ``[include]``/``[includeIf]`` section it names another config file.
+_GIT_INCLUDE_PATH: Final[re.Pattern[str]] = re.compile(r"(?im)^\s*path\s*=\s*(.+?)\s*$")
+#: How many config files (with includes) are read before the top level counts as relocated.
+_MAX_GIT_CONFIG_FILES: Final[int] = 16
+_GIT_FILE_PREFIX: Final[str] = "gitdir:"
+
+
+def _git_config_files(base: str) -> list[Path]:
+    """The repository config files git reads for ``base``, and the global and system ones."""
+    files: list[Path] = []
+    for directory in directory_ancestors(base, None):
+        dot_git = Path(directory) / _GIT_DIRECTORY
+        if not os.path.lexists(dot_git):
+            continue
+        git_dir = dot_git
+        if not dot_git.is_dir():
+            # A worktree or submodule: `.git` is a file naming the real git directory.
+            text = dot_git.read_text(errors="replace").strip()
+            git_dir = Path(directory) / text.removeprefix(_GIT_FILE_PREFIX).strip()
+            common = git_dir / "commondir"
+            if common.exists():
+                files.append(git_dir / common.read_text().strip() / "config")
+        files.extend([git_dir / "config", git_dir / "config.worktree"])
+        break
+    # The global and system files, redirected as git redirects them.
+    home = Path(os.environ.get("HOME", "/"))
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    global_file = os.environ.get("GIT_CONFIG_GLOBAL")
+    files.extend(
+        [Path(global_file)] if global_file else [home / ".gitconfig", xdg / "git" / "config"]
+    )
+    if not os.environ.get("GIT_CONFIG_NOSYSTEM"):
+        files.append(Path(os.environ.get("GIT_CONFIG_SYSTEM") or "/etc/gitconfig"))
+    return files
+
+
+def toplevel_relocated(bases: Sequence[str]) -> bool:
+    """Could git's top level from any of ``bases`` be somewhere other than an ancestor (N667)?
+
+    Read at decision time, not from the command: ``core.worktree`` persisted by an
+    earlier call, or a ``GIT_`` variable in the daemon's environment, moves it.
+    Included files (``path =`` lines) are read too, up to
+    :data:`_MAX_GIT_CONFIG_FILES`. Fail closed: any config that names a worktree,
+    more included files than that, or a file that exists and cannot be read,
+    counts. The shell's own environment is not visible here (ledger N669).
+    """
+    if any(name in os.environ for name in _GIT_RELOCATING_ENVIRONMENT):
+        return True
+    if any(
+        name.startswith(_GIT_INLINE_CONFIG_PREFIXES) and _GIT_RELOCATING_CONFIG in value.lower()
+        for name, value in os.environ.items()
+    ):
+        return True
+    for base in bases:
+        try:
+            queue = _git_config_files(base)
+            read = 0
+            while queue:
+                config = queue.pop(0)
+                # A `path =` that names a directory (not an include) is no config git reads.
+                if not config.exists() or config.is_dir():
+                    continue
+                read += 1
+                if read > _MAX_GIT_CONFIG_FILES:
+                    return True
+                text = config.read_text(errors="replace")
+                if _GIT_WORKTREE_KEY.search(text):
+                    return True
+                queue.extend(
+                    config.parent / Path(found.strip().strip('"')).expanduser()
+                    for found in _GIT_INCLUDE_PATH.findall(text)
+                )
+        except OSError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="git config that cannot be read may relocate the top level (fail closed)",
+                level=logging.DEBUG,
+            )
+            return True
+    return False
+
+
+#: Variables whose value the daemon shares with the shell, as a move may name them (Plan 00623).
+_PLACEABLE_MOVE: Final[re.Pattern[str]] = re.compile(
+    r"(?:~|\$(HOME|TMPDIR)|\$\{(HOME|TMPDIR)\})((?:/[^\s$`{}*?\[~\\\"']*)?)"
+)
+_HOME_VARIABLE: Final[str] = "HOME"
+_TILDE: Final[str] = "~"
+#: A builtin in command position that can set a variable it does not spell out.
+_INDIRECT_SETTER: Final[re.Pattern[str]] = re.compile(
+    r"(?:^|[;&|(){}\n!]|\b(?:then|do|else|elif|if|while|until)\b)\s*"
+    r"(?:(?:builtin|command)\s+)?"
+    r"(?:source|\.|eval|declare|typeset|export|local|readonly|read|mapfile|readarray|unset"
+    r"|printf\s+-v)(?=\s|$)"
+)
+#: The quoting state :func:`_quoting_at` reports.
+_UNQUOTED: Final[str] = "unquoted"
+_SINGLE_QUOTED: Final[str] = "single"
+_DOUBLE_QUOTED: Final[str] = "double"
+_ESCAPED: Final[str] = "escaped"
+
+
+def _quoting_at(command: str, index: int) -> str:
+    """How bash quotes the character at ``index`` of ``command``."""
+    single = double = escaped = False
+    for char in command[:index]:
+        if escaped:
+            escaped = False
+        elif char == "\\" and not single:
+            escaped = True
+        elif char == "'" and not double:
+            single = not single
+        elif char == '"' and not single:
+            double = not double
+    if escaped:
+        return _ESCAPED
+    if single:
+        return _SINGLE_QUOTED
+    return _DOUBLE_QUOTED if double else _UNQUOTED
+
+
+def _expanded_as_written(name: str, command: str) -> bool:
+    """Does bash expand the one spelling of ``~`` or ``$name`` in ``command``?
+
+    A quoted or escaped ``~`` and a single-quoted or escaped ``$`` are literal
+    text: ``cd "~"`` moves to a directory named ``~``.
+    """
+    if name == _TILDE:
+        return all(
+            _quoting_at(command, index) == _UNQUOTED
+            for index, char in enumerate(command)
+            if char == _TILDE
+        )
+    at = command.index(name)
+    if command[at - 1 : at] == "$":
+        dollar = at - 1
+    elif command[at - 2 : at] == "${":
+        dollar = at - 2
+    else:
+        return False
+    return _quoting_at(command, dollar) in (_UNQUOTED, _DOUBLE_QUOTED)
+
+
+def place_outside_project(target: str, command: str) -> tuple[str, ...]:
+    """Where a move to ``~``, ``$HOME`` or ``$TMPDIR`` lands, when that is outside the project.
+
+    Plan 00623: such a move is computed, and judging it as one denied it past
+    the link scan's cap. It is placed only when the daemon's value is absolute,
+    bash expands the spelling (it is not quoted), the command never names the
+    variable anywhere else and runs no builtin that sets one by an indirect name
+    (``source``, ``eval``, ``declare``, ``read``, ...), and the place is outside
+    the project however it is resolved: logically, physically from the spelled
+    path (``cd -P``), and through the project root's own links. Both the spelled
+    and the physical places are returned.
+    The shell's value can differ from the daemon's (``getopts``, ``let`` and
+    arithmetic set a computed name; a link can be made at the place by the same
+    command), so the place only ADDS bases: callers still judge the move as
+    computed and deny when the link scan stopped.
+    """
+    match = _PLACEABLE_MOVE.fullmatch(target)
+    if match is None:
+        return ()
+    name = match.group(1) or match.group(2) or _HOME_VARIABLE
+    named = command.count(name)
+    tilde = target.startswith(_TILDE)
+    if named != (0 if tilde else 1) or _INDIRECT_SETTER.search(command):
+        return ()
+    if not _expanded_as_written(_TILDE if tilde else name, command):
+        return ()
+    value = os.environ.get(name, "")
+    root = resolve_project_root()
+    if not value.startswith("/") or not root:
+        return ()
+    spelled = value + match.group(3)
+    lexical = os.path.normpath(spelled)
+    physical = os.path.realpath(lexical)
+    roots = {os.path.normpath(root), os.path.realpath(root)}
+    for place in (lexical, physical, os.path.realpath(spelled)):
+        if any(place == top or place.startswith(top.rstrip("/") + "/") for top in roots):
+            return ()
+    return tuple(dict.fromkeys((lexical, physical)))
+
+
+#: Words after which bash reads the next word as a command name (``eval cd x`` runs cd).
+_COMMAND_START_WORDS: Final[frozenset[str]] = frozenset(
+    {"(", "{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "eval"}
+)
+#: The openers of bash's extended globs: a ``cd`` operand holding one is computed (review 614c N3).
+EXTGLOB_OPENERS: Final[tuple[str, ...]] = ("@(", "+(", "!(", "*(", "?(")
+#: The variable that makes bash look a relative ``cd`` operand up in other directories.
+CDPATH_VARIABLE: Final[str] = "CDPATH"
+#: A command substitution's opener, glued to the word that starts its body.
+_SUBSTITUTION_OPENERS: Final[tuple[str, ...]] = ("$(", "`")
+#: The operator that opens a heredoc; a command without it has no body to blank.
+_HEREDOC_OPERATOR: Final[str] = "<<"
+#: Nested ``bash -c`` / quoted ``$( )`` bodies are walked this deep, no further.
+_MAX_DIRECTORY_CHANGE_DEPTH: Final[int] = 4
+#: How many existing directories a relative word is resolved from (review F5).
+LINK_DIRECTORY_CAP: Final[int] = 16
+#: Characters that make a ``cd`` target computed rather than literal or globbed.
+_COMPUTED_CHARACTERS: Final[frozenset[str]] = frozenset("$`{~")
+#: ``$NAME`` or ``${NAME}``, as a literal assignment in the command can supply.
+_VARIABLE_REFERENCE: Final[re.Pattern[str]] = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))"
+)
+#: A segment that only assigns: ``D=x``, ``export D="x"`` (quotes kept, removed later).
+_ASSIGNMENT_SEGMENT: Final[re.Pattern[str]] = re.compile(
+    r"\s*(?:(?:export|local|declare|readonly|typeset)\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s\"']*)\s*"
+)
+#: The project directories a computed ``cd`` is judged from are found by a scan this wide.
+LINK_SCAN_DIRECTORY_CAP: Final[int] = 512
+#: Past LINK_SCAN_DIRECTORY_CAP, the index's directory links stay real bases up to this many.
+INDEXED_DIRECTORY_LINK_CAP: Final[int] = 512
+#: Past LINK_SCAN_DIRECTORY_CAP, at most this many link paths are judged by name.
+INDEXED_LINK_CAP: Final[int] = 65_536
+#: Ledger 00474 N710: the most distinct directories one command's globbed words list or
+#: probe, shared by every word (a read already made is reused, not counted again).
+#: Measured: a listing costs about 40 us and a probe about 14 us warm, so the cap is
+#: about 0.2 s of reads; it is 8x the 527 plan folders an ordinary glob here walks.
+GLOB_LISTING_CAP: Final[int] = 4096
+#: Ledger 00474 N710: the most paths one step of one globbed word keeps (each is read next).
+GLOB_WORD_FRONTIER_CAP: Final[int] = 4096
+#: Ledger 00474 N710: the most matches of one globbed word that pass through a link.
+GLOB_WORD_MATCH_CAP: Final[int] = 4096
+_GIT_DIRECTORY: Final[str] = ".git"
+_PARENT: Final[str] = ".."
+#: A component holding one of these is matched as any name (extglob, brace, escape).
+_UNREADABLE_PATTERN_CHARACTERS: Final[frozenset[str]] = frozenset("({\\")
+
+
+class LinkNames:
+    """Every link path in the project, judged by name (Plan 00623, N669/N670).
+
+    Past :data:`LINK_SCAN_DIRECTORY_CAP` link-holding directories the walkers
+    cannot judge a word from each one. A computed move lands in some project
+    directory ``X``, and a word ``w`` read there passes through a link only if
+    some leading part ``p`` of ``w`` makes ``X/p`` a link path. Then ``p``'s
+    components are the trailing components of that path, whatever ``X`` is.
+    So a word reaches a link when any leading part of it spells the tail of
+    one; a ``..`` anywhere is not followed and counts as reaching.
+    """
+
+    def __init__(self, links: Iterable[str]) -> None:
+        self._tails: dict[str, list[tuple[str, ...]]] = {}
+        for link in links:
+            parts = tuple(part for part in link.split("/") if part)
+            if parts:
+                self._tails.setdefault(parts[-1], []).append(parts[:-1])
+
+    @staticmethod
+    def _component_matches(name: str, component: str) -> bool:
+        if component == name:
+            return True
+        if any(char in _UNREADABLE_PATTERN_CHARACTERS for char in component):
+            return True
+        # Read as bash reads it ([^z] negates, POSIX classes widen), not as fnmatch does.
+        return _component_is_pattern(component) and _component_spells(component, name)
+
+    def reaches(self, token: str) -> bool:
+        """Could relative ``token``, read from any project directory, pass through a link?"""
+        components = [part for part in token.split("/") if part not in ("", ".")]
+        if _PARENT in components:
+            return True
+        for depth, component in enumerate(components):
+            if any(
+                char in _GLOB_CHARACTERS or char in _UNREADABLE_PATTERN_CHARACTERS
+                for char in component
+            ):
+                names: Iterable[str] = [
+                    name for name in self._tails if self._component_matches(name, component)
+                ]
+            elif component in self._tails:
+                names = (component,)
+            else:
+                continue
+            leading = components[:depth]
+            for name in names:
+                for parents in self._tails[name]:
+                    if len(parents) >= len(leading) and all(
+                        self._component_matches(parent, spelled)
+                        for parent, spelled in zip(
+                            parents[len(parents) - len(leading) :], leading, strict=True
+                        )
+                    ):
+                        return True
+        return False
+
+
+@dataclass(frozen=True)
+class LinkScan:
+    """What :func:`scan_project_links` found.
+
+    Whether the scan looked everywhere is the :class:`Bounded` around it: what
+    an unfinished scan did not reach is unknown, never harmless.
+    """
+
+    directories: tuple[str, ...]
+    #: The links among ``directories`` that lead to a directory.
+    directory_links: tuple[str, ...] = ()
+    #: Past the cap: the index's link paths, judged by name instead of from each directory.
+    named: LinkNames | None = None
+
+
+#: The scans made during one tool call (:func:`link_scan_scope`); None outside one.
+_link_scan_scope: contextvars.ContextVar[dict[str, Bounded[LinkScan]] | None] = (
+    contextvars.ContextVar("link_scan_scope", default=None)
+)
+
+
+@contextlib.contextmanager
+def link_scan_scope() -> Iterator[None]:
+    """Reuse a project's link scan for the rest of one tool call, and no longer.
+
+    Independent review D5: a scan kept for a wall-clock window missed a link
+    made by the previous call. Inside the scope one command's many computed
+    moves cost one scan; outside any scope nothing is reused.
+    """
+    if _link_scan_scope.get() is not None:
+        # Already inside one call's scope: its scans are reused.
+        yield
+        return
+    token = _link_scan_scope.set({})
+    # Review finding 6: one listing per directory for all of this call's globbed words.
+    listings_token = _glob_listings_scope.set(_GlobListings())
+    try:
+        yield
+    finally:
+        _glob_listings_scope.reset(listings_token)
+        _link_scan_scope.reset(token)
+
+
+def reset_link_scans() -> None:
+    """Forget the scans and listings held by the current scope (for tests that change the tree)."""
+    held = _link_scan_scope.get()
+    if held is not None:
+        held.clear()
+    if _glob_listings_scope.get() is not None:
+        _glob_listings_scope.set(_GlobListings())
+
+
+class _LinkKind(Enum):
+    """Where a link leads, as far as a stat can tell."""
+
+    DIRECTORY = "directory"
+    OTHER = "other"
+    UNKNOWN = "unknown"
+
+
+def _link_kind(entry: os.DirEntry[str]) -> _LinkKind:
+    """Does link ``entry`` lead to a directory; UNKNOWN when that cannot be told.
+
+    A link loop leads nowhere a ``cd`` can land, so it is no directory. Any
+    other refusal (a target under an unsearchable directory) leaves it unknown.
+    """
+    try:
+        return _LinkKind.DIRECTORY if entry.is_dir() else _LinkKind.OTHER
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return _LinkKind.OTHER
+        log_and_continue(
+            logger,
+            exc,
+            reason="a link whose target cannot be stat-ed may lead to a directory, so the scan is incomplete (fail closed)",
+            level=logging.DEBUG,
+        )
+        return _LinkKind.UNKNOWN
+
+
+def _entry_may_be_directory(entry: os.DirEntry[str]) -> bool:
+    """Is non-link ``entry`` a directory: True when that cannot be told, so it is listed."""
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="an entry that cannot be classified may be a directory, so the scan lists it (fail closed)",
+            level=logging.DEBUG,
+        )
+        return True
+
+
+#: Why :func:`expand_directory_glob` stopped.
+_GLOB_TOO_WIDE: Final[str] = "a globbed directory change matches more than the walk follows"
+_GLOB_UNCLASSIFIED: Final[str] = (
+    "a globbed directory change matches an entry that cannot be classified"
+)
+
+
+def expand_directory_glob(base: str, pattern: str) -> Bounded[list[str]]:
+    """The directories ``pattern`` matches from ``base``, component by component.
+
+    Read as bash reads it by default: ``**`` is ``*``, and a wildcard skips dot
+    names unless the component starts with a dot. At most
+    :data:`LINK_SCAN_DIRECTORY_CAP` directories are listed, so a glob that
+    matches nothing is never followed through the whole tree, and more than
+    :data:`LINK_DIRECTORY_CAP` matches stops the walk too (review 614c X1):
+    bash refuses a ``cd`` with several, and every match kept costs each later
+    word. A stopped walk is never read as "no match": callers judge the move
+    as computed instead.
+    """
+    current = ["/"] if pattern.startswith("/") else [base]
+    listed = 0
+    components = [part for part in pattern.split("/") if part not in ("", ".")]
+    for depth, component in enumerate(components):
+        if component == "**":
+            component = "*"
+        last = depth == len(components) - 1
+        limit = LINK_DIRECTORY_CAP if last else LINK_SCAN_DIRECTORY_CAP - listed - len(current)
+        following: list[str] = []
+        for directory in current:
+            # Every listing and every probe counts, so the walk is bounded however deep.
+            listed += 1
+            if listed > LINK_SCAN_DIRECTORY_CAP:
+                return stopped([], _GLOB_TOO_WIDE)
+            if not any(char in _GLOB_CHARACTERS for char in component):
+                joined = f"{directory.rstrip('/')}/{component}"
+                if path_is_dir(joined, unreadable_means=True):
+                    following.append(os.path.normpath(joined))
+                continue
+            try:
+                with os.scandir(directory) as entries:
+                    # The listing's own type answers, so a match costs no further stat.
+                    candidates = [
+                        entry
+                        for entry in entries
+                        if (not entry.name.startswith(".") or component.startswith("."))
+                        and _component_spells(component, entry.name)
+                    ]
+            except OSError as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="a directory the shell cannot list expands no glob in it",
+                    level=logging.DEBUG,
+                )
+                continue
+            names: list[str] = []
+            for entry in candidates:
+                # Review D1: one entry that cannot be classified never drops its siblings.
+                kind = (
+                    _link_kind(entry)
+                    if entry.is_symlink()
+                    else (
+                        _LinkKind.DIRECTORY if _entry_may_be_directory(entry) else _LinkKind.OTHER
+                    )
+                )
+                if kind is _LinkKind.UNKNOWN:
+                    # A match that may be a directory cannot be placed: a computed move.
+                    return stopped([], _GLOB_UNCLASSIFIED)
+                if kind is _LinkKind.DIRECTORY:
+                    names.append(entry.name)
+            following.extend(os.path.normpath(f"{directory.rstrip('/')}/{name}") for name in names)
+            # Each directory kept is listed or probed next, or is a match: stop as soon as
+            # either cap is certain to be passed, before the list grows any further.
+            if len(following) > limit:
+                return stopped([], _GLOB_TOO_WIDE)
+        if len(following) > limit:
+            return stopped([], _GLOB_TOO_WIDE)
+        current = following
+        if not current:
+            return finished([])
+    return finished(current)
+
+
+#: Why :func:`expand_word_glob` stopped.
+_WORD_GLOB_TOO_WIDE: Final[str] = "a globbed word matches more than the guard follows"
+_WORD_GLOB_UNREADABLE: Final[str] = (
+    "a globbed word passes a directory or an entry that cannot be read"
+)
+#: What a stat or listing may answer for a path that is simply not there; a name
+#: past NAME_MAX or PATH_MAX names nothing the shell could open either (N117).
+_ABSENT_ERRNOS: Final[frozenset[int]] = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG})
+_GLOBSTAR: Final[str] = "**"
+_WORD_GLOB_UNREADABLE_PATTERN: Final[str] = "a globbed word holds a pattern the guard cannot read"
+#: An extglob operator (``?( *( +( @( !(``), live once ``shopt -s extglob`` is on.
+_EXTGLOB_OPENER: Final[re.Pattern[str]] = re.compile(r"[?*+@!]\(")
+
+
+class _WordGlobStopped(Exception):
+    """:func:`expand_word_glob` cannot finish; the message says why."""
+
+
+@dataclass(frozen=True)
+class _Reached:
+    """A path a globbed word reaches so far, and whether a link lies on it."""
+
+    path: str
+    via_link: bool
+
+
+@dataclass
+class _ListedEntry:
+    """One entry of a directory listing, its directory question answered at most once."""
+
+    name: str
+    is_link: bool
+    entry: os.DirEntry[str]
+    leads_to_directory: bool | None = None
+
+
+#: What a probe of a spelled path found: absent, or (is a link, is a directory or None if
+#: that could not be told).
+_Probe = tuple[bool, bool | None] | None
+#: A step's result, keyed by (path, via a link, component, last component, default semantics).
+_StepKey = tuple[str, bool, str, bool, bool]
+
+
+@dataclass
+class _GlobListings:
+    """The reads every globbed word of one command shares (review finding 6).
+
+    Each directory is listed, and each spelled path probed, once per command;
+    only those first reads count against :data:`GLOB_LISTING_CAP`, so the cap
+    counts distinct directories, not words. A read that failed is kept as its
+    failure, and every later word that meets it stops too, never reading it as
+    an empty listing. A spent budget stays spent for the rest of the command.
+    """
+
+    listings: dict[str, list[_ListedEntry] | _WordGlobStopped] = field(default_factory=dict)
+    probes: dict[str, _Probe | _WordGlobStopped] = field(default_factory=dict)
+    links: dict[str, list[_ListedEntry]] = field(default_factory=dict)
+    steps: dict[_StepKey, list[_Reached]] = field(default_factory=dict)
+    linked_starts: dict[str, bool] = field(default_factory=dict)
+    charged: int = 0
+    exhausted: bool = False
+
+    def charge(self) -> None:
+        """Count one more distinct listing or probe; stop past the cap, and for good."""
+        if not self.exhausted:
+            self.charged += 1
+            self.exhausted = self.charged > GLOB_LISTING_CAP
+        if self.exhausted:
+            raise _WordGlobStopped(_WORD_GLOB_TOO_WIDE)
+
+    def entries(self, directory: str) -> list[_ListedEntry]:
+        """The entries of ``directory``, listed once; none when it is not there."""
+        if directory not in self.listings:
+            self.listings[directory] = self._list(directory)
+        held = self.listings[directory]
+        if isinstance(held, _WordGlobStopped):
+            raise held
+        return held
+
+    def link_entries(self, directory: str) -> list[_ListedEntry]:
+        """The links among the entries of ``directory``, picked out once."""
+        held = self.links.get(directory)
+        if held is None:
+            held = [listed for listed in self.entries(directory) if listed.is_link]
+            self.links[directory] = held
+        return held
+
+    def _list(self, directory: str) -> list[_ListedEntry] | _WordGlobStopped:
+        self.charge()
+        try:
+            with os.scandir(directory) as listing:
+                return [_ListedEntry(entry.name, entry.is_symlink(), entry) for entry in listing]
+        except OSError as exc:
+            if exc.errno in _ABSENT_ERRNOS:
+                return []
+            log_and_continue(
+                logger,
+                exc,
+                reason="a directory a globbed word passes cannot be listed (fail closed)",
+                level=logging.DEBUG,
+            )
+            return _WordGlobStopped(_WORD_GLOB_UNREADABLE)
+
+    def probe(self, joined: str) -> _Probe:
+        """Is spelled path ``joined`` there, a link, a directory; probed once."""
+        if joined not in self.probes:
+            self.probes[joined] = self._probe(joined)
+        held = self.probes[joined]
+        if isinstance(held, _WordGlobStopped):
+            raise held
+        return held
+
+    def _probe(self, joined: str) -> _Probe | _WordGlobStopped:
+        self.charge()
+        try:
+            is_link = stat.S_ISLNK(os.lstat(joined).st_mode)
+        except OSError as exc:
+            if exc.errno in _ABSENT_ERRNOS or exc.errno == errno.ELOOP:
+                return None
+            log_and_continue(
+                logger,
+                exc,
+                reason="a path a globbed word spells cannot be read (fail closed)",
+                level=logging.DEBUG,
+            )
+            return _WordGlobStopped(_WORD_GLOB_UNREADABLE)
+        try:
+            is_directory: bool | None = stat.S_ISDIR(Path(joined).stat().st_mode)
+        except OSError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a spelled path whose target cannot be stat-ed is no directory when dangling, "
+                "else unknown, and a word that must pass through it stops (fail closed)",
+                level=logging.DEBUG,
+            )
+            is_directory = (
+                False if exc.errno in _ABSENT_ERRNOS or exc.errno == errno.ELOOP else None
+            )
+        return is_link, is_directory
+
+    def starts_through_link(self, start: str) -> bool:
+        """Is relative base ``start`` reached through a link; resolved once."""
+        held = self.linked_starts.get(start)
+        if held is None:
+            held = os.path.realpath(start) != os.path.normpath(start)
+            self.linked_starts[start] = held
+        return held
+
+
+#: The current tool call's shared glob reads (:func:`link_scan_scope`); None outside one.
+_glob_listings_scope: contextvars.ContextVar[_GlobListings | None] = contextvars.ContextVar(
+    "glob_listings_scope", default=None
+)
+
+
+def _glob_listings() -> _GlobListings:
+    """The current scope's shared reads; outside any scope, a fresh set for one expansion."""
+    held = _glob_listings_scope.get()
+    return held if held is not None else _GlobListings()
+
+
+def glob_listings_charged() -> int:
+    """How many distinct listings and probes the current scope's globbed words have made."""
+    held = _glob_listings_scope.get()
+    return held.charged if held is not None else 0
+
+
+@dataclass
+class _WordGlobWalk:
+    """One bounded expansion of a globbed word (Ledger 00474 N710)."""
+
+    default_semantics: bool
+    listings: _GlobListings = field(default_factory=_GlobListings)
+    linked_matches: int = 0
+    #: :meth:`_links_only` for the component last asked about (one word asks about one at a time).
+    _links_only_component: str = ""
+    _links_only_answer: bool = False
+
+    def count_match(self, reached: _Reached) -> None:
+        """Count a match on a link; plain matches resolve to their spelling and cost nothing."""
+        if reached.via_link:
+            self.linked_matches += 1
+            if self.linked_matches > GLOB_WORD_MATCH_CAP:
+                raise _WordGlobStopped(_WORD_GLOB_TOO_WIDE)
+
+    def step(self, reached: _Reached, component: str, last: bool) -> list[_Reached]:
+        """What ``component`` matches under ``reached``: every entry when ``last``, else directories.
+
+        The same step met again in this command (another word, another base)
+        reuses its answer; only a step that finished is kept. A last step
+        under a path reached through no link returns only the links it
+        matches: a plain match there resolves to its own spelling, which
+        :func:`expand_word_glob` never returns, so the rest are not matched.
+        """
+        if last and not reached.via_link and self._links_only(component):
+            return self._linked_matches(reached, component)
+        if last:
+            return self._step(reached, component, last)
+        key = (reached.path, reached.via_link, component, last, self.default_semantics)
+        held = self.listings.steps.get(key)
+        if held is None:
+            held = self._step(reached, component, last)
+            self.listings.steps[key] = held
+        return held
+
+    def _step(self, reached: _Reached, component: str, last: bool) -> list[_Reached]:
+        if component == _GLOBSTAR and not self.default_semantics:
+            return self._globstar(reached, last)
+        if not _component_is_pattern(component):
+            return self._literal(reached, component, last)
+        pattern = _component_regex(component, not self.default_semantics)
+        if pattern is None:
+            raise _WordGlobStopped(_WORD_GLOB_UNREADABLE_PATTERN)
+        hidden = component.startswith(".") or not self.default_semantics
+        return [
+            found
+            for listed in self.listings.entries(reached.path)
+            if (hidden or not listed.name.startswith("."))
+            and pattern.match(listed.name) is not None
+            for found in self._keep(reached, listed, last)
+        ]
+
+    def _links_only(self, component: str) -> bool:
+        """Can last ``component`` be matched against a directory's links alone (a non-globstar pattern)?"""
+        if component != self._links_only_component:
+            self._links_only_component = component
+            self._links_only_answer = _component_is_pattern(component) and not (
+                component == _GLOBSTAR and not self.default_semantics
+            )
+        return self._links_only_answer
+
+    def _linked_matches(self, reached: _Reached, component: str) -> list[_Reached]:
+        """The links in ``reached`` that last pattern ``component`` matches."""
+        links = self.listings.link_entries(reached.path)
+        if not links:
+            return []
+        pattern = _component_regex(component, not self.default_semantics)
+        if pattern is None:
+            raise _WordGlobStopped(_WORD_GLOB_UNREADABLE_PATTERN)
+        hidden = component.startswith(".") or not self.default_semantics
+        return [
+            _Reached(f"{reached.path.rstrip('/')}/{listed.name}", True)
+            for listed in links
+            if (hidden or not listed.name.startswith("."))
+            and pattern.match(listed.name) is not None
+        ]
+
+    def _literal(self, reached: _Reached, component: str, last: bool) -> list[_Reached]:
+        """``component`` spelled out: one probe, physical ``..`` kept as written."""
+        joined = f"{reached.path.rstrip('/')}/{component}"
+        probed = self.listings.probe(joined)
+        if probed is None:
+            return []
+        is_link, is_directory = probed
+        if not last:
+            if is_directory is None:
+                raise _WordGlobStopped(_WORD_GLOB_UNREADABLE)
+            if not is_directory:
+                return []
+        return [_Reached(joined, reached.via_link or (is_link and component != _PARENT))]
+
+    def _keep(self, reached: _Reached, listed: _ListedEntry, last: bool) -> list[_Reached]:
+        """The match ``listed`` makes: any entry when ``last``, else only a directory."""
+        found = _Reached(
+            f"{reached.path.rstrip('/')}/{listed.name}", reached.via_link or listed.is_link
+        )
+        if not last and not _leads_to_directory(listed):
+            return []
+        return [found]
+
+    def _globstar(self, reached: _Reached, last: bool) -> list[_Reached]:
+        """``**`` with globstar on: ``reached`` and everything below it, never through a link."""
+        found = [reached]
+        pending = [reached]
+        while pending:
+            directory = pending.pop()
+            for listed in self.listings.entries(directory.path):
+                child = _Reached(
+                    f"{directory.path.rstrip('/')}/{listed.name}",
+                    directory.via_link or listed.is_link,
+                )
+                is_directory = _leads_to_directory(listed)
+                if last or is_directory:
+                    found.append(child)
+                if is_directory and not listed.is_link:
+                    pending.append(child)
+            if len(found) > GLOB_WORD_FRONTIER_CAP:
+                raise _WordGlobStopped(_WORD_GLOB_TOO_WIDE)
+        return found
+
+
+def _leads_to_directory(listed: _ListedEntry) -> bool:
+    """Does ``listed`` lead to a directory (through a link too); a loop does not.
+
+    The answer is kept on the entry; an entry whose answer cannot be read is
+    asked again, and stops the expansion, each time it is met.
+    """
+    if listed.leads_to_directory is None:
+        try:
+            listed.leads_to_directory = listed.entry.is_dir()
+        except OSError as exc:
+            if exc.errno != errno.ELOOP and exc.errno not in _ABSENT_ERRNOS:
+                raise _WordGlobStopped(_WORD_GLOB_UNREADABLE) from exc
+            listed.leads_to_directory = False
+    return listed.leads_to_directory
+
+
+def holds_extglob_opener(text: str) -> bool:
+    """Does ``text`` hold an extglob opener (``@(``, ``!(``...), a glob with none of ``*?[``?"""
+    return _EXTGLOB_OPENER.search(text) is not None
+
+
+def _component_is_pattern(component: str) -> bool:
+    """Is ``component`` a pattern bash may expand: a wildcard, a bracket or an extglob."""
+    return (
+        any(char in _GLOB_CHARACTERS for char in component)
+        or _EXTGLOB_OPENER.search(component) is not None
+    )
+
+
+#: What each extglob operator makes of its (already translated) alternatives;
+#: ``!(...)`` is read as anything, the superset of what it matches.
+_EXTGLOB_REGEX: Final[dict[str, str]] = {
+    "?": "(?:{})?",
+    "*": "(?:{})*",
+    "+": "(?:{})+",
+    "@": "(?:{})",
+    "!": ".*",
+}
+_ANY_NAME_REGEX: Final[str] = ".*"
+
+
+def _extglob_regex(component: str) -> str | None:
+    """Regex for a component holding extglob groups; None when a group does not close.
+
+    A group that does not close here had its word split (at a ``|`` or a
+    paren) before it reached the guard, and a nested group is not read: the
+    first cannot be judged at all, the second is widened to anything.
+    """
+    if any(char in component for char in _UNTRANSLATED_IN_EXTGLOB):
+        # A bracket, an escape or a quote beside a group is not read here: anything.
+        return _ANY_NAME_REGEX
+    parts: list[str] = []
+    index = 0
+    while index < len(component):
+        opener = _EXTGLOB_OPENER.match(component, index)
+        if opener is None:
+            parts.append(_shell_glob_regex(component[index]))
+            index += 1
+            continue
+        close = component.find(")", opener.end())
+        if close == -1:
+            return None
+        body = component[opener.end() : close]
+        if "(" in body:
+            return _ANY_NAME_REGEX
+        alternatives = "|".join(_shell_glob_regex(alternative) for alternative in body.split("|"))
+        parts.append(_EXTGLOB_REGEX[component[index]].format(alternatives))
+        index = close + 1
+    return "".join(parts)
+
+
+#: Distinct word components whose translation is kept; a command repeats few of them.
+_COMPONENT_REGEX_CACHE_SIZE: Final[int] = 4096
+
+
+@functools.lru_cache(maxsize=_COMPONENT_REGEX_CACHE_SIZE)
+def _component_regex(component: str, ignore_case: bool = True) -> re.Pattern[str] | None:
+    """``component`` as a whole-name regex matching at least what bash would; None if unreadable.
+
+    Every shell pattern this module matches is read here (Ledger 00474 N716):
+    a plain glob by :func:`_shell_glob_regex`, an extglob (``@(a|b)``) by
+    :func:`_extglob_regex`; one whose group does not close in the component
+    cannot be read: None. ``ignore_case`` is for a caller that cannot rule
+    ``nocaseglob`` in or out: a name matches under EITHER reading, since a
+    case-blind negated bracket (``[!b]``) excludes ``B``, which bash's default matches.
+    """
+    if _EXTGLOB_OPENER.search(component) is not None:
+        translated = _extglob_regex(component)
+        if translated is None:
+            return None
+    else:
+        translated = _shell_glob_regex(component)
+    either = f"(?:{translated})|(?i:{translated})" if ignore_case else translated
+    try:
+        return re.compile(f"(?s:{either})\\Z")
+    except re.error as error:
+        # A bracket regex cannot spell (a reversed range): read as anything (fail closed).
+        log_and_continue(
+            logger, error, reason="a glob the regex engine refuses is read as any name"
+        )
+        return re.compile(f"(?s:{_ANY_NAME_REGEX})\\Z")
+
+
+def _shell_glob_regex(pattern: str) -> str:
+    """Regex source for plain glob ``pattern`` (``*``, ``?``, brackets), at least as wide as bash.
+
+    A backslash may be an escape or, in a word already dequoted, a literal
+    character: it becomes an optional literal backslash and the next character
+    keeps its glob meaning, which covers both readings. A bracket beside a
+    backslash, or holding a POSIX class, equivalence class or collating symbol,
+    makes the whole component anything; any other bracket is read exactly by
+    :func:`_bracket_regex`, and one that does not close is a literal ``[``.
+    """
+    if "\\" in pattern and "[" in pattern:
+        return _ANY_NAME_REGEX
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "[":
+            bracket = _bracket_regex(pattern, index)
+            if bracket is not None:
+                regex, index = bracket
+                if regex == _ANY_NAME_REGEX:
+                    return _ANY_NAME_REGEX
+                parts.append(regex)
+                continue
+        parts.append(_GLOB_CHARACTER_REGEX.get(char) or re.escape(char))
+        index += 1
+    return "".join(parts)
+
+
+#: What a glob character outside a bracket reads as.
+_GLOB_CHARACTER_REGEX: Final[dict[str, str]] = {"*": ".*", "?": ".", "\\": "\\\\?"}
+#: Openers of a POSIX class (``[:alpha:]``), equivalence class or collating symbol in a bracket.
+_BRACKET_CLASS_KINDS: Final[str] = ":=."
+#: Characters that negate a bracket when they come first: bash takes ``^`` as well as ``!``.
+_BRACKET_NEGATORS: Final[str] = "!^"
+#: Characters :func:`_extglob_regex` does not translate beside a group.
+_UNTRANSLATED_IN_EXTGLOB: Final[str] = "[\\\"'"
+
+
+def _bracket_regex(pattern: str, start: int) -> tuple[str, int] | None:
+    """The bracket opening at ``pattern[start]`` as regex source, and the index after it.
+
+    Read as bash reads it: ``!`` or ``^`` negates only right after the opening
+    ``[``; a ``]`` right after that (or after the negator) is a member; a ``[``
+    inside is a member; ``a-z`` is a range. A class of any kind answers
+    :data:`_ANY_NAME_REGEX` for the whole component. None when the bracket does
+    not close: bash reads its ``[`` literally.
+    """
+    index = start + 1
+    negated = index < len(pattern) and pattern[index] in _BRACKET_NEGATORS
+    if negated:
+        index += 1
+    members: list[str] = []
+    first = True
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "]" and not first:
+            prefix = "^" if negated else ""
+            return f"[{prefix}{''.join(members)}]", index + 1
+        first = False
+        following = pattern[index + 1] if index + 1 < len(pattern) else ""
+        if char == "[" and following and following in _BRACKET_CLASS_KINDS:
+            return _ANY_NAME_REGEX, len(pattern)
+        if following == "-" and index + 2 < len(pattern) and pattern[index + 2] != "]":
+            if pattern[index + 2] < char:
+                # A reversed range the regex engine refuses: anything (N720, fail closed).
+                return _ANY_NAME_REGEX, len(pattern)
+            members.append(f"{re.escape(char)}-{re.escape(pattern[index + 2])}")
+            index += 3
+            continue
+        members.append(re.escape(char))
+        index += 1
+    return None
+
+
+def _component_spells(spelling: str, name: str, *, ignore_case: bool = True) -> bool:
+    """Could word component ``spelling`` (a glob or not) name the entry ``name``?
+
+    A pattern is read case-blind unless the caller knows ``nocaseglob`` is off;
+    a literal component is compared exactly, as bash compares it.
+    """
+    if not _component_is_pattern(spelling):
+        return spelling == name
+    pattern = _component_regex(spelling, ignore_case)
+    return pattern is None or pattern.match(name) is not None
+
+
+def expand_word_glob(
+    base: str, pattern: str, *, default_semantics: bool = False
+) -> Bounded[list[str]]:
+    """Each path globbed word ``pattern`` matches from ``base`` that passes through a link.
+
+    Ledger 00474 N710: a glob in ANY part of a word is expanded, not only its
+    first, so a link it reaches is judged like the literal word reaching it.
+    A match on no link (and from a ``base`` reached through none) resolves to
+    its own spelling, which the spelling checks already judged, so it is
+    neither returned nor counted against :data:`GLOB_WORD_MATCH_CAP`.
+
+    ``default_semantics`` is bash's default globbing (no ``dotglob``, no
+    ``globstar``); anything else is read as the wider of the two, so a dot name
+    matches a wildcard and ``**`` descends. Reads are shared with every other
+    word of the command (:func:`link_scan_scope`): at most
+    :data:`GLOB_LISTING_CAP` distinct directories are listed or probed in all,
+    and one step keeps at most :data:`GLOB_WORD_FRONTIER_CAP` paths. An
+    expansion that cannot finish (past a cap, a directory that cannot be
+    listed, an entry that cannot be classified) is a stopped walk, never "no
+    match": callers fail closed on it.
+    """
+    absolute = pattern.startswith("/")
+    start = "/" if absolute else base
+    walk = _WordGlobWalk(default_semantics=default_semantics, listings=_glob_listings())
+    components = [part for part in pattern.split("/") if part not in ("", ".")]
+    try:
+        if walk.listings.exhausted:
+            # Spent is spent: a later word is not judged on what the budget happened to cover.
+            raise _WordGlobStopped(_WORD_GLOB_TOO_WIDE)
+        linked_base = not absolute and walk.listings.starts_through_link(start)
+        current = [_Reached(start, linked_base)]
+        for depth, component in enumerate(components):
+            last = depth == len(components) - 1
+            # One entry per path: a path met through a link on any route keeps that mark.
+            following: dict[str, bool] = {}
+            for reached in current:
+                for found in walk.step(reached, component, last):
+                    following[found.path] = following.get(found.path, False) or found.via_link
+                if not last and len(following) > GLOB_WORD_FRONTIER_CAP:
+                    raise _WordGlobStopped(_WORD_GLOB_TOO_WIDE)
+            current = [_Reached(path, via_link) for path, via_link in following.items()]
+            if not current:
+                return finished([])
+        for reached in current:
+            walk.count_match(reached)
+    except _WordGlobStopped as stop:
+        log_and_continue(
+            logger,
+            stop,
+            reason="a globbed word whose expansion cannot finish is judged as reaching a link (fail closed)",
+            level=logging.DEBUG,
+        )
+        return stopped([], str(stop))
+    return finished([reached.path for reached in current if reached.via_link])
+
+
+def _glob_bases(form: str, cwds: tuple[str, ...]) -> list[str]:
+    """Where relative globbed ``form`` is expanded from: the cwds a link can be met in."""
+    if form.startswith("/"):
+        return ["/"]
+    bases: list[str] = list(cwds)
+    if isinstance(cwds, CwdSet):
+        bases = [*cwds.link_dirs, *cwds.bases_above_scanned(form)]
+    if not bases:
+        bases = [str(Path.cwd())]
+    return list(dict.fromkeys(base for base in bases if base))
+
+
+def _glob_link_mention(
+    token: str,
+    cwds: tuple[str, ...],
+    patterns: tuple[str, ...],
+    project_root: str | None,
+    *,
+    default_semantics: bool,
+) -> str | None:
+    """The protected glob a match of globbed ``token`` reaches through a link (N710).
+
+    Each match is judged by :func:`_link_mention`, exactly as the literal word
+    naming it would be. An expansion that cannot finish raises
+    :class:`IncompleteScanError`, which the guard denies.
+    """
+    for form in _normalised_token_forms(token):
+        if "\0" in form or form.startswith("~"):
+            continue
+        if not _is_glob_shaped(form) and _EXTGLOB_OPENER.search(form) is None:
+            continue
+        for base in _glob_bases(form, cwds):
+            expanded = expand_word_glob(base, form, default_semantics=default_semantics)
+            for match in expanded.required():
+                found = _link_mention(match, cwds, patterns, project_root)
+                if found is not None:
+                    return found
+    return None
+
+
+#: Why :func:`scan_project_links` stopped.
+_SCAN_PAST_CAP: Final[str] = "the project link scan stopped at its directory cap"
+_SCAN_UNCLASSIFIED: Final[str] = "the project link scan met a link whose target cannot be told"
+_SCAN_UNLISTED: Final[str] = "the project link scan met a directory it cannot list"
+
+
+def scan_project_links(root: str) -> Bounded[LinkScan]:
+    """Where a computed ``cd`` could leave a relative word dangerous, and whether that is all.
+
+    Two kinds of directory under ``root``, breadth first:
+
+    - Review 614b R4: each directory that holds a link. A link is read through
+      only from the directory holding it.
+    - Review 614c N1: each link whose target is a directory. A computed ``cd``
+      can land INSIDE it, and a relative glob read there (``cat .e*``) is read
+      from the link's target, which may be outside the project.
+
+    ``.git`` is entered (bash can move into it) and links are not followed. A directory that cannot
+    be listed is counted as holding a link and stops the scan, since what lies
+    under it is unknown (fail closed). An entry the scan
+    cannot classify does not end the listing (independent review D1). The scan
+    is incomplete when it stops after :data:`LINK_SCAN_DIRECTORY_CAP`
+    directories, finds more directory links than that, or meets a link whose
+    target cannot be told (independent review D2): a caller then denies.
+    Reused only within one :func:`link_scan_scope`.
+    """
+    held_scans = _link_scan_scope.get()
+    if held_scans is not None and root in held_scans:
+        return held_scans[root]
+    scan = _scan_from_index(root)
+    if scan is None:
+        scan = _walk_project_links(root)
+    if held_scans is not None:
+        held_scans[root] = scan
+    return scan
+
+
+def _scan_from_index(root: str) -> Bounded[LinkScan] | None:
+    """The scan read from the verified link index (Plan 00623); None while it is not built.
+
+    Up to :data:`LINK_SCAN_DIRECTORY_CAP` directories, each is a real base the
+    walkers judge a word from. Past it (N669/N670: ``node_modules/.bin`` in
+    every package) only the directory links stay bases, bounded by
+    :data:`INDEXED_DIRECTORY_LINK_CAP` since each is a place a ``cd`` can land
+    outside the index; every link path, bounded by :data:`INDEXED_LINK_CAP`,
+    judges a word by name (:class:`LinkNames`). Past either bound the scan stops.
+    """
+    indexed = link_index.link_scan_for(root)
+    if indexed is None:
+        return None
+    links = indexed.value.directory_links
+    found = LinkScan(
+        directories=tuple(dict.fromkeys((*indexed.value.holding, *links))),
+        directory_links=links,
+    )
+    if not indexed.complete:
+        return stopped(found, indexed.reason)
+    if len(found.directories) <= LINK_SCAN_DIRECTORY_CAP:
+        return finished(found)
+    if len(links) > INDEXED_DIRECTORY_LINK_CAP or len(indexed.value.links) > INDEXED_LINK_CAP:
+        return stopped(found, _SCAN_PAST_CAP)
+    return finished(
+        LinkScan(directories=links, directory_links=links, named=LinkNames(indexed.value.links))
+    )
+
+
+def _walk_project_links(root: str) -> Bounded[LinkScan]:
+    """The bounded per-call walk, used until the link index is built."""
+    holding: list[str] = []
+    directory_links: list[str] = []
+    queue = [os.path.normpath(root)]
+    visited = 0
+    unclassified = False
+    unlisted = False
+    while queue and visited < LINK_SCAN_DIRECTORY_CAP:
+        directory = queue.pop(0)
+        visited += 1
+        has_link = False
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        has_link = True
+                        kind = _link_kind(entry)
+                        if kind is _LinkKind.UNKNOWN:
+                            unclassified = True
+                        elif kind is _LinkKind.DIRECTORY:
+                            directory_links.append(entry.path)
+                    elif _entry_may_be_directory(entry):
+                        queue.append(entry.path)
+        except OSError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a directory that cannot be listed may hold a link, so it is judged as one that does (fail closed)",
+                level=logging.DEBUG,
+            )
+            has_link = True
+            # What lies under it is unknown too: bash can move through a directory
+            # it cannot list, so the scan did not reach everything (Plan 00623 review).
+            unlisted = True
+        if has_link:
+            holding.append(directory)
+    kept_links = tuple(directory_links[:LINK_SCAN_DIRECTORY_CAP])
+    found = LinkScan(
+        directories=tuple(dict.fromkeys((*holding, *kept_links))),
+        directory_links=kept_links,
+    )
+    if queue or len(directory_links) > LINK_SCAN_DIRECTORY_CAP:
+        return stopped(found, _SCAN_PAST_CAP)
+    if unlisted:
+        return stopped(found, _SCAN_UNLISTED)
+    if unclassified:
+        return stopped(found, _SCAN_UNCLASSIFIED)
+    return finished(found)
+
+
 def _may_change_directory(segment: str) -> bool:
-    """Could ``segment``'s first shell word be ``cd``/``pushd``?
+    """Could ``segment`` change directory: ``cd``/``pushd``, or a :data:`_CHDIR_OPTIONS` option?
 
     The cheap, sound gate in front of :func:`_shell_words`: a False here is
-    a segment the tokeniser would also have found no directory change in.
+    a segment the walker would also have found no directory change in.
     """
     unquoted = segment.translate(_SHLEX_REMOVED_CHARS)
-    return any(name in unquoted for name in _DIRECTORY_CHANGE_COMMANDS)
+    if any(name in unquoted for name in _DIRECTORY_CHANGE_COMMANDS):
+        return True
+    # Review D3: the option may sit in a cluster (`-iC`) or be abbreviated (`--chd`).
+    return any(
+        name in unquoted
+        and (
+            short in unquoted
+            or (name != _GIT_EXECUTABLE and _CLUSTER_HOLDING[name].search(unquoted) is not None)
+            or (long is not None and long[: len("--") + 1] in unquoted)
+        )
+        for name, (short, long) in _CHDIR_OPTIONS.items()
+    )
 
 
-def effective_cwds(command: str, cwd: str | None) -> tuple[str, ...]:
-    """The directories ``command`` may run in: the hook's ``cwd``, then each literal ``cd`` target.
+def _may_be_relative_path(token: str) -> bool:
+    """Could ``token`` be a relative path a link could lie on (not absolute, an option or computed)?"""
+    if not token or token.startswith(("/", "~", "-")) or "\0" in token or "$" in token:
+        return False
+    return any(part not in ("", ".") for part in token.split("/"))
 
-    A literal ``git -C`` directory is included too (:func:`_git_dash_c_directories`),
-    read from where the shell is but without moving it.
+
+def _listed_kind(entry: os.DirEntry[str]) -> tuple[bool, bool]:
+    """``(is a link, is a directory)`` for one entry; an unclassifiable entry costs only itself.
+
+    Ledger 00474 N709: one pair of links pointing at each other made the whole
+    directory unlistable, and so every relative word after a computed move a
+    finding. A link loop leads nowhere a word can open (as in :func:`_link_kind`);
+    any other entry that cannot be classified is counted as a link to a
+    directory, so a word naming it is still a finding (fail closed).
+    """
+    try:
+        is_link = entry.is_symlink()
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="an entry that cannot be classified may be a link, so a word naming it is a finding (fail closed)",
+            level=logging.DEBUG,
+        )
+        return (True, True)
+    if not is_link:
+        return (False, _entry_may_be_directory(entry))
+    kind = _link_kind(entry)
+    return (True, kind is not _LinkKind.OTHER)
+
+
+class CwdSet(tuple[str, ...]):
+    """The directories a command may run in, and which of them really exist.
+
+    The tuple itself is every directory, placed lexically (Ledger 00474 N221),
+    and is what a spelling or glob is matched from. ``link_dirs`` are the first
+    :data:`LINK_DIRECTORY_CAP` that exist: a link can only be met in a directory
+    that exists, so only these cost a filesystem call per word. ``overflowed``
+    says more existed than that; a relative word that :meth:`could_be_link`
+    in one of the rest is then a finding rather than an unchecked word.
+    """
+
+    link_dirs: tuple[str, ...]
+    overflowed: bool
+    unscanned: bool
+    named: LinkNames | None
+    _by_name: dict[str, list[str]]
+    _existing: tuple[str, ...]
+    _listings: dict[str, dict[str, tuple[bool, bool]] | None]
+
+    def __new__(
+        cls,
+        lexical: Iterable[str],
+        existing: Sequence[str],
+        *,
+        unscanned: bool = False,
+        scanned: Sequence[str] = (),
+        named: LinkNames | None = None,
+    ) -> "CwdSet":
+        instance = super().__new__(cls, tuple(dict.fromkeys(lexical)))
+        instance.link_dirs = tuple(existing[:LINK_DIRECTORY_CAP])
+        # Past the scan cap the holding directories are judged by name, never one by
+        # one, so the set is past LINK_DIRECTORY_CAP whatever ``existing`` holds.
+        instance.overflowed = len(existing) > LINK_DIRECTORY_CAP or named is not None
+        instance.named = named
+        # A computed move's link scan did not finish (review D2).
+        instance.unscanned = unscanned
+        instance._by_name = {}
+        for directory in scanned:
+            instance._by_name.setdefault(Path(directory).name, []).append(directory)
+        instance._existing = tuple(existing)
+        instance._listings = {}
+        return instance
+
+    def bases_above_scanned(self, token: str) -> list[str]:
+        """Where a computed move could leave ``token`` passing through a scanned directory.
+
+        Round 6 class sweep: the scan names each directory holding a link, but
+        the shell may be ABOVE one, and ``a/late`` read there reaches the link
+        in ``a``. For each scanned ``.../x/a`` whose trailing components spell
+        the word's leading ones, the directory they hang from is a base.
+        """
+        if not self._by_name or not _may_be_relative_path(token):
+            return []
+        components = [part for part in token.split("/") if part not in ("", ".")]
+        if ".." in components:
+            # Plan 00623 final review: before the first `..` the spelled names are
+            # real directories the shell passes through, so a scanned one is met.
+            leading = components[: components.index("..")]
+            return self._bases_spelling(leading, len(leading))
+        return self._bases_spelling(components, len(components) - 1)
+
+    def _bases_spelling(self, spelled: list[str], deepest: int) -> list[str]:
+        """Each base from which ``spelled``'s first ``deepest`` components reach a scanned directory."""
+        bases: list[str] = []
+        for depth in range(1, deepest + 1):
+            # Ledger 00474 N710: a globbed component spells every scanned name it matches.
+            for directory in self._scanned_named(spelled[depth - 1]):
+                parts = directory.split("/")
+                if len(parts) > depth and all(
+                    _component_spells(spelling, name)
+                    for spelling, name in zip(spelled[:depth], parts[-depth:], strict=True)
+                ):
+                    bases.append("/".join(parts[:-depth]) or "/")
+        return list(dict.fromkeys(bases))
+
+    def _scanned_named(self, spelling: str) -> list[str]:
+        """The scanned directories whose own name ``spelling`` spells."""
+        if not _component_is_pattern(spelling):
+            return self._by_name.get(spelling, [])
+        return [
+            directory
+            for name, directories in self._by_name.items()
+            if _component_spells(spelling, name)
+            for directory in directories
+        ]
+
+    def collapsed_above_scanned(self, token: str) -> list[str]:
+        """Where a ``token`` holding ``..`` lands past a scanned directory, read after a computed move.
+
+        Plan 00623 final review: bash takes ``..`` physically, so once the
+        spelled names before it are real directories the word goes on from its
+        collapsed spelling, read from wherever a leading ``..`` lands: another
+        project directory a computed move could equally have reached.
+        """
+        if not self._by_name or not _may_be_relative_path(token):
+            return []
+        components = [part for part in token.split("/") if part not in ("", ".")]
+        if ".." not in components:
+            return []
+        collapsed = [part for part in os.path.normpath("/".join(components)).split("/") if part]
+        while collapsed and collapsed[0] == "..":
+            collapsed.pop(0)
+        word = "/".join(collapsed)
+        return [
+            f"{base.rstrip('/')}/{word}"
+            for base in self._bases_spelling(collapsed, len(collapsed) - 1)
+        ]
+
+    def _listing(self, directory: str) -> dict[str, tuple[bool, bool]] | None:
+        """``name -> (is a link, is a directory)`` for ``directory``; None when it cannot be listed."""
+        if directory not in self._listings:
+            try:
+                with os.scandir(directory) as entries:
+                    self._listings[directory] = {
+                        entry.name: _listed_kind(entry) for entry in entries
+                    }
+            except OSError as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="a directory the command moves to that cannot be listed may hold a link, so a relative word read there is a finding (fail closed)",
+                    level=logging.DEBUG,
+                )
+                self._listings[directory] = None
+        return self._listings[directory]
+
+    @fails_closed
+    def could_be_link(self, token: str) -> bool:
+        """Could relative ``token`` pass through a link in some existing directory?
+
+        One listing per directory, not one call per word per directory. A first
+        component that is ``..``, a link, or a glob matching a link counts; so does
+        a deeper path whose real location differs from its spelling, a glob in a
+        later part being expanded (:func:`expand_word_glob`). A directory
+        that cannot be listed counts for every word. Past the scan cap, a word
+        that :meth:`LinkNames.reaches` a link counts too.
+        """
+        if not _may_be_relative_path(token):
+            return False
+        if self.named is not None and self.named.reaches(token):
+            return True
+        components = [part for part in token.split("/") if part not in ("", ".")]
+        first = components[0]
+        if first == "..":
+            return True
+        globbed = _component_is_pattern(first)
+        # Ledger 00474 N710: a glob past the first part is expanded, never realpath-ed as text.
+        later_globbed = any(_component_is_pattern(part) for part in components[1:])
+        for directory in self._existing:
+            listing = self._listing(directory)
+            if listing is None:
+                return True
+            if globbed:
+                hits = [kind for name, kind in listing.items() if _component_spells(first, name)]
+            else:
+                hits = [listing[first]] if first in listing else []
+            for is_link, is_dir in hits:
+                if is_link:
+                    return True
+                if is_dir and len(components) > 1:
+                    if globbed:
+                        return True
+                    if later_globbed:
+                        expanded = expand_word_glob(directory, "/".join(components))
+                        if not expanded.complete or expanded.value:
+                            return True
+                    elif _realpath_if_resolvable(f"{directory}/{token}") is not None:
+                        return True
+        return False
+
+
+class _DirectoryWalk:
+    """The directories a command moves through, gathered word by word (review F1)."""
+
+    def __init__(self, cwd: str | None, *, cdpath: bool = False, command: str = "") -> None:
+        self.command = command
+        self.directories: list[str] = []
+        self.existing: dict[str, None] = {}
+        self.assigned: dict[str, str] = {}
+        # The command names CDPATH: a relative cd may land in any directory it lists.
+        self.cdpath = cdpath
+        # A computed move's link scan did not finish: where it lands is not known.
+        self.unscanned = False
+        # What a computed move's scan found: a deeper word may pass through one of them.
+        self.scanned: dict[str, None] = {}
+        # Past the scan cap: the project's link paths, judged by name (N669/N670).
+        self.named: LinkNames | None = None
+        if cwd is not None and Path(cwd).is_absolute():
+            self._add(cwd)
+
+    def _add(self, directory: str, *, exists: bool | None = None) -> None:
+        self.directories.append(directory)
+        if directory in self.existing:
+            return
+        # A directory that cannot be stat-ed (over-long, unreadable) may still
+        # be one: it is kept, and nothing read through it is resolved (review 614b).
+        if exists if exists is not None else path_is_dir(directory, unreadable_means=True):
+            self.existing[directory] = None
+
+    def indeterminate(self) -> None:
+        """A move bash computes: read from the project root and every place it could land badly.
+
+        Review 614b R4 and 614c N1: every project directory holding a link, and
+        every directory link, found by :func:`scan_project_links`, a bounded
+        scan. A scan that did not finish marks the walk ``unscanned``: a
+        relative word read after the move is then denied (review D2). A caller
+        that also placed the move (git's top level, ``~``) still fails closed:
+        its placement rests on state the command can change.
+        """
+        root = resolve_project_root()
+        if root:
+            self._add(os.path.normpath(root))
+            scan = scan_project_links(root)
+            self.unscanned = self.unscanned or not scan.complete
+            if scan.value.named is not None:
+                self.named = scan.value.named
+            for directory in scan.value.directories:
+                self._add(directory, exists=True)
+                self.scanned[directory] = None
+
+    def to_toplevel(self) -> None:
+        """A move to git's top level: an ancestor of where the command is, each one kept.
+
+        It only adds: the computed-move judgement is made too, and a scan that
+        did not finish still denies (Plan 00623 review: the top level can be
+        moved by config or environment the guard cannot read).
+        Past :data:`LINK_DIRECTORY_CAP` bases it is a plain computed move.
+        """
+        bases = list(dict.fromkeys([*self.directories[-1:], *self.existing]))
+        if not bases or len(bases) > LINK_DIRECTORY_CAP + 1 or toplevel_relocated(bases):
+            # N667: persisted git config or the environment may put the top level
+            # elsewhere, so the move is not placed at an ancestor.
+            self.indeterminate()
+            return
+        root = resolve_project_root()
+        for base in bases:
+            for ancestor in directory_ancestors(base, root):
+                self._add(ancestor)
+        # Still fails closed: config or environment the guard cannot read (a
+        # split-spelled GIT_WORK_TREE, a core.worktree this command writes) moves it.
+        self.indeterminate()
+
+    def assign(self, name: str, value: str) -> None:
+        """Record ``name=value``; a value bash would expand is not known, so it is forgotten."""
+        if any(char in _WORD_EXPANDING_CHARACTERS for char in value):
+            self.assigned.pop(name, None)
+        else:
+            self.assigned[name] = value
+
+    def _substituted(self, target: str) -> str:
+        """``target`` with each ``$NAME``/``${NAME}`` the command assigned literally put in."""
+        return _VARIABLE_REFERENCE.sub(
+            lambda found: self.assigned.get(found.group(1) or found.group(2), found.group(0)),
+            target,
+        )
+
+    def _expand(self, target: str) -> None:
+        """A globbed move: each directory it matches from where the command may be (review 614b R4)."""
+        if Path(target).is_absolute():
+            bases: list[str] = ["/"]
+        elif self.directories:
+            bases = list(dict.fromkeys([self.directories[-1], *self.existing]))
+        else:
+            bases = []
+        found: dict[str, None] = {}
+        if len(bases) > LINK_DIRECTORY_CAP + 1 or self.named is not None:
+            # Plan 00623 item 6: the bases past the slice are not looked at, so
+            # where the move lands from them is unknown (a later word denies).
+            self.unscanned = True
+        for base in bases[: LINK_DIRECTORY_CAP + 1]:
+            matches = expand_directory_glob(base, target)
+            if not matches.complete:
+                # Too wide to follow: judged as a computed move instead.
+                self.indeterminate()
+                return
+            found.update(dict.fromkeys(matches.value))
+            if len(found) > LINK_DIRECTORY_CAP:
+                # Review 614c X1: none of them is kept; bash refuses a cd with
+                # several matches, and every one kept costs each later word.
+                self.indeterminate()
+                return
+        if not found:
+            # No match leaves the word as written, which then names no directory.
+            self.indeterminate()
+        for match in found:
+            self._add(match, exists=True)
+
+    def change(self, target: str | None) -> None:
+        """Record a ``cd``-like move to ``target`` (None: no literal operand)."""
+        if target is not None:
+            target = target.rstrip("`)")
+            outside = place_outside_project(target, self.command)
+            if outside:
+                # Plan 00623: a move to ~, $HOME or $TMPDIR outside the project is
+                # placed there, and is still judged as computed, failing closed: the
+                # shell's value can differ (getopts, let, a link made by this command).
+                for directory in outside:
+                    self._add(directory)
+                self.indeterminate()
+                return
+            substituted = self._substituted(target)
+            if substituted != target:
+                # The literal value is the likely target, not a certain one: a
+                # reassignment this walk cannot read may have changed it.
+                self.indeterminate()
+                target = substituted
+        if (
+            not target
+            or target == "-"
+            or any(c in _COMPUTED_CHARACTERS for c in target)
+            or any(opener in target for opener in EXTGLOB_OPENERS)
+        ):
+            self.indeterminate()
+            return
+        if self.cdpath and not Path(target).is_absolute():
+            # Review 614c N3: bash may find the operand under a CDPATH entry instead.
+            self.indeterminate()
+        if any(char in _GLOB_CHARACTERS for char in target):
+            self._expand(target)
+            return
+        if Path(target).is_absolute():
+            self._add(os.path.normpath(target))
+            return
+        if not self.directories:
+            return
+        self._add(os.path.normpath(str(Path(self.directories[-1]) / target)))
+        # The chain's last directory is a guess once a group's cd is in it, so the
+        # step is joined to every existing directory too -- kept only where real,
+        # which bounds the set by what exists rather than by the number of cds.
+        if len(self.existing) > LINK_DIRECTORY_CAP + 1 or self.named is not None:
+            # Plan 00623 item 6: the directories past the slice (or judged by name
+            # only) are not joined.
+            self.unscanned = True
+        for base in list(self.existing)[: LINK_DIRECTORY_CAP + 1]:
+            joined = os.path.normpath(str(Path(base) / target))
+            if joined not in self.existing and path_is_dir(joined, unreadable_means=True):
+                self._add(joined, exists=True)
+
+    def result(self) -> CwdSet:
+        return CwdSet(
+            self.directories,
+            list(self.existing),
+            unscanned=self.unscanned,
+            scanned=tuple(self.scanned),
+            named=self.named,
+        )
+
+
+def _is_redirection(words: list[str], index: int) -> bool:
+    """Is ``words[index]`` a redirection operator, or the file descriptor glued before one?"""
+    word = words[index]
+    if word in _REDIRECTION_OPERATORS:
+        return True
+    return word.isdigit() and index + 1 < len(words) and words[index + 1] in _REDIRECTION_OPERATORS
+
+
+def _change_targets(words: list[str], start: int) -> list[str | None]:
+    """The operand of a ``cd``/``pushd`` whose name is ``words[start - 1]`` ([None]: none).
+
+    A redirection and its file are passed over wherever they sit (review 614b R3).
+    The split words cannot tell ``cd 2>f x`` from ``cd 2 >f x``, so a number before
+    a redirection is a candidate as well as the operand after it.
+    """
+    candidates: list[str | None] = []
+    index = start
+    while index < len(words):
+        word = words[index]
+        if word.isdigit() and _is_redirection(words, index):
+            candidates.append(word)
+            index += 1
+            continue
+        if word in _REDIRECTION_OPERATORS:
+            index += 2
+            continue
+        if word and all(char in _SHELL_OPERATOR_CHARS for char in word):
+            break
+        if word == "-" or not word.startswith("-"):
+            # The split words carry `@(x)` as `@`, `(`, `x`, `)`: the opener is put
+            # back so the move is judged as the extended glob it is (review 614c N3).
+            glued = index + 1 < len(words) and words[index + 1] == "("
+            candidates.append(f"{word}(" if glued else word)
+            return candidates
+        index += 1
+    return candidates or [None]
+
+
+def chdir_wrapper_targets(name: str, words: list[str], start: int) -> list[str]:
+    """The directories a :data:`_CHDIR_OPTIONS` command at ``words[start - 1]`` moves to."""
+    # Scanned to the next operator, not to the first operand: an option before
+    # `-C` takes a value (`env -u HOME -C x`, `git -c k=v -C x`). A later `-C`
+    # of the wrapped command is read as a move too, which only adds a directory.
+    # Review D3: getopt reads a short option inside a cluster (`env -iC d`, `sudo -nDd`)
+    # and a long one by any unambiguous prefix (`env --chd=d`). Every cluster holding
+    # the letter and every prefix is read as a move: a misreading only adds a directory.
+    short, long = _CHDIR_OPTIONS[name]
+    clustered = name != _GIT_EXECUTABLE
+    letter = short[1:]
+    targets: list[str] = []
+    index = start
+    while index < len(words) and not all(char in _SHELL_OPERATOR_CHARS for char in words[index]):
+        word = words[index]
+        following = words[index + 1] if index + 1 < len(words) else None
+        if word.startswith("--"):
+            option, equals, value = word.partition("=")
+            if long is not None and len(option) > len("--") and long.startswith(option):
+                if equals:
+                    targets.append(value)
+                elif following is not None:
+                    targets.append(following)
+                    index += 1
+        elif word == short or (clustered and word.startswith("-") and letter in word[1:]):
+            glued_value = word[word.index(letter, 1) + 1 :]
+            if glued_value:
+                targets.append(glued_value)
+            elif following is not None:
+                targets.append(following)
+                index += 1
+        index += 1
+    return targets
+
+
+def _walk_directory_changes(text: str, walk: _DirectoryWalk, depth: int) -> None:
+    """Feed every directory change in ``text`` to ``walk``, wherever bash runs it."""
+    for segment in _COMMAND_SEGMENT_SEPARATORS.split(text):
+        assignment = _ASSIGNMENT_SEGMENT.fullmatch(segment)
+        if assignment is not None:
+            # `D=inner; cd "$D"` moves to inner (review 614b R4).
+            value = assignment.group(2)
+            if value[:1] in ("'", '"'):
+                value = value[1:-1]
+            walk.assign(assignment.group(1), value)
+            # The value is still walked: `x="$(env -C d cat l)"` moves inside it.
+        if not _may_change_directory(segment):
+            continue
+        words = _shell_words(segment)
+        loose = words is None
+        restarts: frozenset[str] = frozenset()
+        if words is None:
+            # Unbalanced here (a quoted body split at an operator): read without
+            # quotes, count a change at a command start or just inside a quote,
+            # and read from the root too.
+            words = _shell_words(segment.translate(_SHLEX_REMOVED_CHARS)) or []
+            restarts = _quote_opened_words(segment)
+        _walk_words(words, walk, depth, loose=loose, restarts=restarts)
+
+
+#: The word just inside a quote: the leading run up to a blank or another quote.
+_QUOTE_OPENED_WORD: Final[re.Pattern[str]] = re.compile(r"""\s*([^\s'"]+)""")
+_QUOTE_CHARACTERS: Final[frozenset[str]] = frozenset("'\"")
+
+
+def _quote_opened_words(segment: str) -> frozenset[str]:
+    """The words a quote in an unbalanced ``segment`` may open a command with.
+
+    Release review 2 F4 (b): a segment split out of a quoted body
+    (``bash -c 'cd d``) has lost its quotes, so where its commands start is
+    unknown. A command can start just inside a quote, never in the middle of
+    prose (``it's sudo -D x``), so the first word after each quote character
+    is a command start. Matched by value, so every occurrence of that word
+    counts: a misreading only adds a move.
+    """
+    opened: set[str] = set()
+    for index, char in enumerate(segment):
+        if char not in _QUOTE_CHARACTERS:
+            continue
+        match = _QUOTE_OPENED_WORD.match(segment, index + 1)
+        if match is None:
+            continue
+        words = _shell_words(match.group(1).translate(_SHLEX_REMOVED_CHARS))
+        if words:
+            opened.add(words[0])
+    return frozenset(opened)
+
+
+def _walk_words(
+    words: list[str],
+    walk: _DirectoryWalk,
+    depth: int,
+    *,
+    loose: bool,
+    restarts: frozenset[str] = frozenset(),
+) -> None:
+    at_start = True
+    prefixed = False
+    redirect_file = False
+    prefix_value = False
+    wrapped_at = -1
+    for index, word in enumerate(words):
+        if " " in word and _may_change_directory(word):
+            if depth >= _MAX_DIRECTORY_CHANGE_DEPTH:
+                # N664 (Plan 00623): a move nested past the limit is not walked,
+                # so where the command runs is unknown, never "where it started".
+                raise IncompleteScanError(
+                    "a directory change is nested deeper than the walk follows"
+                )
+            _walk_directory_changes(word, walk, depth + 1)
+        # A redirection, its descriptor and its file leave the command position
+        # as it was: `>/dev/null cd x` still runs cd (review 614b R3).
+        if redirect_file:
+            redirect_file = False
+            continue
+        if _is_redirection(words, index):
+            redirect_file = word in _REDIRECTION_OPERATORS
+            continue
+        if word and all(char in _SHELL_OPERATOR_CHARS for char in word):
+            at_start, prefixed = True, False
+            continue
+        if word in restarts:
+            at_start, prefixed, prefix_value = True, False, False
+        if prefix_value:
+            # The value of `exec -a NAME`: the command is the word after it.
+            prefix_value = False
+            continue
+        if at_start and (word in _BUILTIN_PREFIXES or (prefixed and word.startswith("-"))):
+            prefix_value = prefixed and word in _PREFIX_OPTIONS_WITH_VALUE
+            prefixed = True
+            continue
+        prefixed = False
+        head, opened = word, False
+        for opener in _SUBSTITUTION_OPENERS:
+            if opener in head:
+                head, opened = head.rsplit(opener, 1)[1], True
+        if index == wrapped_at:
+            at_start = True
+        if at_start or opened:
+            moves: list[str | None] = []
+            # `/usr/bin/env -C d` is env: the command is named by its last component.
+            name = Path(head).name
+            if head in _DIRECTORY_CHANGE_COMMANDS:
+                operand = index + 1
+                while operand < len(words) and words[operand].startswith("-"):
+                    operand += 1
+                if toplevel_move_length(words[operand:], walk.command):
+                    walk.to_toplevel()
+                else:
+                    moves.extend(_change_targets(words, index + 1))
+            elif name in _CHDIR_OPTIONS:
+                moves.extend(chdir_wrapper_targets(name, words, index + 1))
+            for move in moves:
+                walk.change(move)
+                if loose:
+                    walk.indeterminate()
+            if name in COMMAND_WRAPPERS:
+                # `sudo tar -C d`, `nice git -C d`: the wrapped command is at start too.
+                _names, offset = peel_command_wrappers([name, *words[index + 1 :]])
+                wrapped_at = index + offset
+                # A chdir wrapper inside the chain (`nohup env -C d`) moves too.
+                for inner in range(index + 1, wrapped_at):
+                    inner_name = Path(words[inner]).name
+                    if inner_name in _CHDIR_OPTIONS and inner_name in COMMAND_WRAPPERS:
+                        for move in chdir_wrapper_targets(inner_name, words, inner + 1):
+                            walk.change(move)
+        if not (word in _COMMAND_START_WORDS or (at_start and _ASSIGNMENT_WORD.match(word))):
+            at_start = opened and not head
+
+
+@fails_closed
+def effective_cwds(command: str, cwd: str | None) -> CwdSet:
+    """The directories ``command`` may run in: the hook's ``cwd``, then each literal move.
 
     Ledger 00474 N221. A relative path in a command is read from where the
     command is, so ``cd vault && cat r.md`` reaches ``vault/r.md``. Every
-    ``cd``/``pushd`` is tracked cumulatively and ALL the resulting directories
-    are returned, because a word is judged against each: the over-approximation
-    errs towards denying and needs no per-word ordering. A target bash computes
-    (a variable, substitution, glob, brace list, tilde) or that cannot be
-    placed (``cd -``, a relative step with no absolute directory to start
-    from) is not tracked -- out of scope, as before.
+    ``cd``/``pushd``, ``env -C``/``--chdir`` and ``git -C`` is tracked
+    cumulatively and ALL the resulting directories are returned, because a word
+    is judged against each: the over-approximation errs towards denying and
+    needs no per-word ordering. Review F1: a move counts wherever bash runs it
+    -- in a subshell, a brace group, after ``if``/``while``/``then``, in a
+    command substitution or a quoted ``bash -c`` body, behind ``builtin``,
+    ``command`` or a redirection. Review 614b R4: a globbed target adds each
+    directory it matches; a variable the command assigned literally is put in;
+    any other computed target (substitution, unknown variable, brace list,
+    tilde, ``cd -``, no operand) adds the project root, every project
+    directory holding a link and every directory link
+    (:func:`scan_project_links`, a bounded scan; past its bound, a relative
+    word read after the move is denied).
 
-    Only a segment that could start with one of those commands is tokenised
+    Only a segment that could make such a move is tokenised
     (:func:`_may_change_directory`), not every line of a large authored script
     (ledger 00474 N465).
+
+    Release review 2 F4: a quoted heredoc body that nothing runs, now
+    or later (:func:`strip_never_run_heredoc_bodies`), is not walked. It is
+    data, so a ``cd`` in it moves nothing. A body that is executed, written to
+    a file that could be run later, or written to a ``.md`` file the command
+    names again (``bash n.md``) is still walked.
     """
-    directories: list[str] = [cwd] if cwd is not None and Path(cwd).is_absolute() else []
-    # Where the shell is: a `git -C` directory is judged too but never moves the shell.
-    here = directories[-1] if directories else None
-    for segment in _COMMAND_SEGMENT_SEPARATORS.split(command):
-        if not (_may_change_directory(segment) or _may_move_git(segment)):
-            continue
-        words = _shell_words(segment)
-        if words is None or len(words) < 2:
-            continue
-        if Path(words[0]).name == _GIT:
-            directories.extend(_git_dash_c_directories(words, here))
-            continue
-        if words[0] not in _DIRECTORY_CHANGE_COMMANDS:
-            continue
-        operands = [word for word in words[1:] if not word.startswith("-") or word == "-"]
-        if not operands:
-            continue
-        target = _placed_directory(operands[0], here)
-        if target is not None:
-            directories.append(target)
-            here = target
-    return tuple(dict.fromkeys(directories))
-
-
-_GIT_DASH_C: Final[str] = "-C"
-_GIT: Final[str] = "git"
-
-
-def _may_move_git(segment: str) -> bool:
-    """Could ``segment`` be a ``git -C`` command? Sound, as :func:`_may_change_directory` is."""
-    unquoted = segment.translate(_SHLEX_REMOVED_CHARS)
-    return _GIT in unquoted and _GIT_DASH_C in unquoted
-
-
-def _placed_directory(target: str, base: str | None) -> str | None:
-    """The absolute, normalised ``target`` read from ``base``; None when it cannot be placed."""
-    if target == "-" or any(char in _WORD_EXPANDING_CHARACTERS for char in target):
-        return None
-    if not Path(target).is_absolute():
-        if base is None:
-            return None
-        target = str(Path(base) / target)
-    return os.path.normpath(target)
-
-
-def _git_dash_c_directories(words: list[str], base: str | None) -> list[str]:
-    """Each directory a ``git -C`` chain moves git to, read cumulatively from ``base``.
-
-    Plan 00618 S-1: ``git -C vault show HEAD:x`` names ``x`` in ``vault`` exactly
-    as ``cd vault && git show HEAD:x`` does. An unplaceable step ends the chain.
-    """
-    directories: list[str] = []
-    position = 1
-    while position < len(words) and words[position].startswith("-"):
-        option = words[position]
-        if option not in _GIT_GLOBAL_OPTIONS_WITH_VALUE:
-            position += 1
-            continue
-        value = words[position + 1] if position + 1 < len(words) else ""
-        position += 2
-        if option != _GIT_DASH_C or not value:
-            continue
-        placed = _placed_directory(value, base)
-        if placed is None:
-            break
-        directories.append(placed)
-        base = placed
-    return directories
+    walk = _DirectoryWalk(cwd, cdpath=CDPATH_VARIABLE in command, command=command)
+    run_text = strip_never_run_heredoc_bodies(command) if _HEREDOC_OPERATOR in command else command
+    # One scan for the command's many computed moves, even outside a guard's scope.
+    with link_scan_scope():
+        _walk_directory_changes(run_text, walk, 0)
+    return walk.result()
 
 
 def _anchored_spellings(form: str, cwds: tuple[str, ...]) -> list[str]:
@@ -3528,17 +6149,143 @@ def _anchored_spellings(form: str, cwds: tuple[str, ...]) -> list[str]:
     return spellings
 
 
-def _realpath_if_resolvable(token: str) -> str | None:
-    """Realpath of ``token`` when it names an existing symlink, else None."""
+#: Linux's PATH_MAX and NAME_MAX, in bytes: past them the kernel resolves no word either.
+_PATH_MAX_BYTES: Final[int] = 4096
+_NAME_MAX_BYTES: Final[int] = 255
+#: What the placement stat may answer for a path that does not exist (or loops).
+_NO_SUCH_PATH_ERRNOS: Final[frozenset[int]] = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
+
+
+def components_fit_name_max(path: str) -> bool:
+    """Does every component of ``path`` fit NAME_MAX (one past it names nothing)?"""
+    return all(
+        len(part) <= _NAME_MAX_BYTES for part in path.encode(errors="surrogateescape").split(b"/")
+    )
+
+
+def _kernel_could_resolve(word: str) -> bool:
+    """Could the shell open ``word`` as written: it fits PATH_MAX and each component NAME_MAX."""
+    return len(word.encode(errors="surrogateescape")) < _PATH_MAX_BYTES and (
+        components_fit_name_max(word)
+    )
+
+
+#: The lone surrogates ``surrogateescape`` maps back to bytes; any other cannot be encoded.
+_ESCAPED_BYTE_SURROGATES: Final[tuple[str, str]] = ("\udc80", "\udcff")
+_SURROGATES: Final[tuple[str, str]] = ("\ud800", "\udfff")
+
+
+def _could_name_a_path(token: str) -> bool:
+    """Can ``token`` be handed to the kernel: no NUL, and every character encodable."""
+    low, high = _ESCAPED_BYTE_SURROGATES
+    first, last = _SURROGATES
+    return "\x00" not in token and all(
+        not first <= char <= last or low <= char <= high for char in token
+    )
+
+
+def _realpath_if_resolvable(token: str, word: str | None = None) -> str | None:
+    """Realpath of ``token`` when a link on its path leads elsewhere, else None.
+
+    Any component counts, not only the last: ``dlink/innocuous`` reaches what
+    ``dlink`` points at. A relative ``token`` is placed from the PROCESS cwd;
+    a caller holding the hook's cwd uses :func:`_link_targets` instead.
+
+    N663: ``token`` may be a relative ``word`` joined to a directory. A stat
+    that fails for any reason other than "no such path" is unresolvable when
+    the shell could still open ``word`` itself (it fits PATH_MAX and NAME_MAX
+    relative to the shell's own cwd), so it raises
+    :class:`ResolutionFailedError`. A word the kernel could not resolve either
+    (over-long prose, a NUL) is no path, and costs one call.
+    """
+    if not token or not _could_name_a_path(token):
+        return None
     try:
-        is_symlink = Path(token).is_symlink()
-    except OSError:
-        # A token that cannot be stat-ed (over-long path from prose text) is
-        # not a symlink to resolve; matching proceeds on the raw token, so
-        # nothing is hidden. Registered in error_hiding_exclusions.json.
-        is_symlink = False
-    if is_symlink:
-        return os.path.realpath(token)
+        os.lstat(token)
+    except OSError as exc:
+        if (
+            exc.errno in _NO_SUCH_PATH_ERRNOS
+            or not _kernel_could_resolve(word or token)
+            # A base whose own name is past NAME_MAX cannot be one the shell is in.
+            or not components_fit_name_max(token)
+        ):
+            return None
+        raise ResolutionFailedError(
+            f"a word could not be placed: its stat failed ({errno.errorcode.get(exc.errno or 0, exc.errno)})"
+        ) from exc
+    placed = Path.cwd() / token
+    # `..` after a link climbs from where the link LEADS, so the physical
+    # resolution starts from the path as spelled, never its normpath.
+    real = os.path.realpath(placed)
+    return real if real != os.path.normpath(placed) else None
+
+
+@fails_closed
+def _link_targets(token: str, cwds: tuple[str, ...]) -> tuple[str, ...]:
+    """Where ``token`` really leads, read from each of ``cwds`` and from the process cwd.
+
+    Plan 00614: the daemon runs from ``/``, so a relative word resolved only
+    against the process cwd judged ``cat link`` from the wrong directory. The
+    hook's cwds (:func:`effective_cwds`) are tried first; the process cwd is
+    kept, so nothing judged before is judged less.
+    """
+    if not token or "\0" in token:
+        return ()
+    candidates = [token]
+    if not token.startswith(("/", "~")):
+        # Only a directory that exists can hold a link (review F5).
+        bases: Sequence[str] = cwds
+        collapsed: list[str] = []
+        if isinstance(cwds, CwdSet):
+            bases = [*cwds.link_dirs, *cwds.bases_above_scanned(token)]
+            collapsed = cwds.collapsed_above_scanned(token)
+        candidates = [str(Path(cwd) / token) for cwd in bases if cwd] + collapsed + candidates
+    unique = list(dict.fromkeys(candidates))
+    for candidate in unique:
+        # N668: through /proc/self the daemon would read its own cwd, not the shell's.
+        refuse_process_view(candidate)
+    found = (_realpath_if_resolvable(candidate, token) for candidate in unique)
+    return tuple(dict.fromkeys(real for real in found if real is not None))
+
+
+def _overflow_mention(token: str, cwds: tuple[str, ...], patterns: tuple[str, ...]) -> str | None:
+    """A finding for a relative word past the directory cap that could be a link (review F5).
+
+    Only :data:`LINK_DIRECTORY_CAP` directories are resolved word by word; beyond
+    that a word which could pass through a link in any of the rest is denied,
+    never left unchecked. A positive finding, not an exception: an exception
+    ends in the guard's allow-with-advisory path.
+
+    Review D2: after a computed move whose link scan did not finish, any
+    relative word may lie on a link the scan never reached, so it raises
+    :class:`IncompleteScanError`, which the guard denies.
+    """
+    if not patterns or not isinstance(cwds, CwdSet):
+        return None
+    if cwds.unscanned and _may_be_relative_path(token):
+        raise IncompleteScanError(
+            "a computed directory change's link scan stopped before it finished"
+        )
+    if not cwds.overflowed:
+        return None
+    return patterns[0] if cwds.could_be_link(token) else None
+
+
+def _link_mention(
+    token: str,
+    cwds: tuple[str, ...],
+    patterns: tuple[str, ...],
+    project_root: str | None,
+    reals: tuple[str, ...] | None = None,
+) -> str | None:
+    """The protected glob ``token`` reaches through a link from one of ``cwds``, else None."""
+    overflow = _overflow_mention(token, cwds, patterns)
+    if overflow is not None:
+        return overflow
+    for real in _link_targets(token, cwds) if reals is None else reals:
+        matched = first_matching_glob(real, patterns, project_root=project_root)
+        if matched is not None:
+            return matched
     return None
 
 
@@ -3613,6 +6360,7 @@ def is_exempt_invocation(
     patterns: tuple[str, ...] = DEFAULT_PROTECTED_PATTERNS,
     *,
     deadline: float | None = None,
+    cwd: str | None = None,
 ) -> bool:
     """True when ``command`` is one of the two sanctioned path-mention shapes.
 
@@ -3641,7 +6389,9 @@ def is_exempt_invocation(
     command is never judged as the single command this exemption requires.
 
     ``deadline`` (Plan 00466 review 8 L1) is forwarded to
-    :func:`_paths_only_in_flag_position`'s per-word mention checks.
+    :func:`_paths_only_in_flag_position`'s per-word mention checks. ``cwd`` is
+    the hook's: a positional word that is a relative link to a protected file
+    is resolved from it (Plan 00614) and voids the exemption.
     """
     stripped = command.strip()
     if not stripped:
@@ -3673,7 +6423,9 @@ def is_exempt_invocation(
             continue
         if _denied_subcommand_used(words, consumer):
             return False
-        return _paths_only_in_flag_position(words, consumer, patterns, deadline=deadline)
+        return _paths_only_in_flag_position(
+            words, consumer, patterns, deadline=deadline, cwds=effective_cwds(command, cwd)
+        )
     return False
 
 
@@ -3816,6 +6568,7 @@ def _paths_only_in_flag_position(
     patterns: tuple[str, ...],
     *,
     deadline: float | None = None,
+    cwds: tuple[str, ...] = (),
 ) -> bool:
     """True when no bare word other than a flag VALUE looks path-mention-risky.
 
@@ -3828,8 +6581,10 @@ def _paths_only_in_flag_position(
     ``deadline`` (Plan 00466 review 8 L1) is forwarded to
     :func:`find_protected_mention` per word -- this loop's own total cost
     across many words is otherwise unbounded the same way B1 found for
-    :func:`iter_protected_mentions`.
+    :func:`iter_protected_mentions`. ``cwds`` place a relative word that is a
+    link (:func:`_link_targets`), which the text check alone cannot see through.
     """
+    project_root = resolve_project_root()
     flag_value_positions: set[int] = set()
     for index, word in enumerate(words):
         bare = word.strip("\"'")
@@ -3853,7 +6608,11 @@ def _paths_only_in_flag_position(
             if not bare.startswith("--"):
                 candidates.append(bare[2:])
         if any(
-            candidate and find_protected_mention(candidate, patterns, deadline=deadline) is not None
+            candidate
+            and (
+                find_protected_mention(candidate, patterns, deadline=deadline) is not None
+                or _link_mention(candidate, cwds, patterns, project_root) is not None
+            )
             for candidate in candidates
         ):
             return False
@@ -4020,8 +6779,10 @@ def is_encrypted_target_invocation(
         return False
     if not _is_encrypted_target_reader(words):
         return False
-    mentions = list(iter_protected_mentions(command, patterns, deadline=deadline))
-    if not mentions:
+    mentions = list(iter_protected_mentions(command, patterns, deadline=deadline, cwd=cwd))
+    if not mentions or any(pattern == PROCESS_VIEW_PATTERN for pattern, _token in mentions):
+        # A process-view word would be read for encryption through the
+        # DAEMON's own view, not the shell's, so it is never confirmed.
         return False
     literal_words = frozenset(words)
     return all(
@@ -4208,6 +6969,7 @@ def is_grep_pattern_only_mention(
     patterns: tuple[str, ...] = DEFAULT_PROTECTED_PATTERNS,
     *,
     deadline: float | None = None,
+    cwd: str | None = None,
 ) -> bool:
     """True when EVERY protected mention in ``command`` sits only in a
     grep-family command's PATTERN argument, never in a FILE-TARGET argument
@@ -4252,7 +7014,8 @@ def is_grep_pattern_only_mention(
     id_rsa`` (the second, file-target occurrence) from slipping through.
 
     ``deadline`` (Plan 00466 review 8 L1) is forwarded to
-    :func:`iter_protected_mentions`.
+    :func:`iter_protected_mentions`. ``cwd`` is the hook's: a relative
+    file-target link is resolved from it (Plan 00614), not from the daemon's.
     """
     normalised = _newlines_as_statement_separators(command)
     if normalised is None:
@@ -4263,9 +7026,10 @@ def is_grep_pattern_only_mention(
     if statements is None:
         return False
 
-    mentions = list(iter_protected_mentions(normalised, patterns, deadline=deadline))
+    mentions = list(iter_protected_mentions(normalised, patterns, deadline=deadline, cwd=cwd))
     if not mentions:
         return False
+    cwds = effective_cwds(normalised, cwd)
 
     project_root = resolve_project_root()
     stem_pairs = _pattern_literal_stems(patterns)
@@ -4274,7 +7038,7 @@ def is_grep_pattern_only_mention(
     # `mention_cache`, so a file-target word repeated across several
     # arguments would otherwise pay for a fresh `os.path.realpath` syscall
     # every occurrence. LOCAL to this one call, never module-level (N23).
-    realpath_cache: dict[str, str | None] = {}
+    realpath_cache: dict[str, tuple[str, ...]] = {}
     for text, words in statements:
         if words[0] in _GREP_FAMILY_COMMANDS:
             targets = _grep_file_target_words(words)
@@ -4282,13 +7046,21 @@ def is_grep_pattern_only_mention(
                 return False
             if any(
                 _token_mention(
-                    target, patterns, stem_pairs, project_root, realpath_cache=realpath_cache
+                    target,
+                    patterns,
+                    stem_pairs,
+                    project_root,
+                    realpath_cache=realpath_cache,
+                    effective_cwds=cwds,
                 )
                 is not None
                 for target in targets
             ):
                 return False
-        elif next(iter_protected_mentions(text, patterns, deadline=deadline), None) is not None:
+        elif (
+            next(iter_protected_mentions(text, patterns, deadline=deadline, cwds=cwds), None)
+            is not None
+        ):
             return False
     return True
 

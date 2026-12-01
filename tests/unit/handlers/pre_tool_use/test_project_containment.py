@@ -689,6 +689,49 @@ class TestNestedShells:
         assert handler.matches(_bash("python3 -c \"open('/tmp/x','w')\"")) is False
 
 
+class TestACdInsideACompoundBodyKeepsLaterTargetsInDoubt:
+    """A `cd` inside a loop body moves where the later writes land (Plan 00586 Task 1.8, H)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd sub && for x in a; do cd /tmp; echo hi > x; done",
+            "cd sub && while true; do cd /tmp; echo hi > x; done",
+            "cd sub && if true; then cd /tmp; echo hi > x; fi",
+            "cd sub && { cd /tmp; echo hi > x; }",
+        ],
+    )
+    def test_a_write_after_a_cd_out_of_the_project_inside_a_body_matches(
+        self, handler: ProjectContainmentHandler, command: str
+    ) -> None:
+        assert handler.matches(_bash(command, cwd="/repo")) is True
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd sub && for x in a; do cd ..; echo hi > x; done",
+            "cd sub && while true; do cd ..; echo hi > x; done",
+            "cd sub && if true; then cd ..; echo hi > x; fi",
+        ],
+    )
+    def test_a_relative_cd_inside_a_body_leaves_the_write_in_doubt(
+        self, handler: ProjectContainmentHandler, command: str
+    ) -> None:
+        """Where a relative `cd` lands depends on whether the body runs, so the write is denied.
+
+        An absolute `cd /tmp` lands outside the project whichever way the body goes, so the
+        pins above cannot tell a followed `cd` from one kept in doubt; a relative one can
+        (the independent review of PR 272 found the gap by removing the doubt).
+        """
+        assert handler.matches(_bash(command, cwd="/repo")) is True
+
+    def test_the_same_body_with_the_cd_kept_inside_the_project_does_not_match(
+        self, handler: ProjectContainmentHandler
+    ) -> None:
+        command = "cd sub && for x in a; do cd /repo/sub; echo hi > x; done"
+        assert handler.matches(_bash(command, cwd="/repo")) is False
+
+
 class TestReadsAreNeverBlocked:
     @pytest.mark.parametrize("tool", ["Read", "Grep", "Glob"])
     def test_a_read_shaped_tool_never_matches(
@@ -1544,6 +1587,94 @@ class TestARedirectIsJudgedWhereTheChainsCdLandsIt:
     @pytest.mark.parametrize(
         "command",
         [
+            "cd sub/deep && echo x > ../../untracked/f",
+            "cd sub && cd deep && echo x > ../../untracked/f",
+        ],
+    )
+    def test_a_deep_cd_then_a_relative_redirect_back_into_the_repository_is_allowed(
+        self, handler: ProjectContainmentHandler, repo: Path, command: str
+    ) -> None:
+        """N747: `../..` from two levels down lands back at the repository root."""
+        (repo / "sub" / "deep").mkdir()
+        assert handler.matches(_bash(command, cwd=str(repo))) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # The peer seat's exact shape (daemon v3.76.0, N747).
+            "cd src-go && mkdir -p ../untracked/scratch && timeout 300 go test ./x/ -run 'X' "
+            "> ../untracked/scratch/t1.txt 2>&1; echo rc=$?; cat ../untracked/scratch/t1.txt",
+            "cd src-go && mkdir -p ../untracked/scratch",
+            "cd src-go && mkdir -p ../untracked/scratch && echo x > ../untracked/scratch/t1.txt",
+            "(cd src-go && mkdir -p ../u && echo x > ../u/t1.txt)",
+            "(cd src-go && mkdir -p ../u && echo x > ../u/t1.txt); echo rc=$?",
+            "cd src-go && cd .. && mkdir -p u && echo x > u/t1.txt",
+        ],
+    )
+    def test_the_peer_shape_and_variants_land_inside_and_are_allowed(
+        self, handler: ProjectContainmentHandler, repo: Path, command: str
+    ) -> None:
+        (repo / "src-go").mkdir()
+        hook_input = _bash(command, cwd=str(repo))
+        assert handler.matches(hook_input) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd src-go && mkdir -p ../../x && echo x > ../../x/t1.txt",
+            "cd src-go && mkdir -p ../untracked && echo x > ../../t1.txt; echo rc=$?",
+            "cd src-go && mkdir -p ../untracked; echo x > ../../t1.txt",
+            "cd .. && mkdir -p u && echo x > u/t1.txt",
+            "cd link && mkdir -p ../u && echo x > t1.txt",
+            "cd link && echo x > t1.txt",
+            # A `;` or `||` after a chain means the `cd` may have failed, so the
+            # later write is also read from the start directory, where `../` escapes.
+            "cd src-go && mkdir -p ../u; echo x > ../u/t1.txt; echo rc=$?",
+            "cd src-go; mkdir -p ../u && echo x > ../u/t1.txt",
+            "cd src-go && true || echo x > ../u/t1.txt",
+        ],
+    )
+    def test_a_relative_write_that_escapes_after_a_cd_stays_denied(
+        self, handler: ProjectContainmentHandler, repo: Path, tmp_path: Path, command: str
+    ) -> None:
+        (repo / "src-go").mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (repo / "link").symlink_to(outside)
+        hook_input = _bash(command, cwd=str(repo))
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).decision == Decision.DENY
+
+    def test_the_peer_shape_with_an_absolute_cd_is_allowed(
+        self, handler: ProjectContainmentHandler, repo: Path
+    ) -> None:
+        """N747: the report's `cd /abs/src-go && mkdir -p ../x && ... > ../x/f; echo; cat`."""
+        (repo / "src-go").mkdir()
+        command = (
+            f"cd {repo}/src-go && mkdir -p ../untracked/scratch && timeout 300 go test ./x/ "
+            "-run 'X' > ../untracked/scratch/t1.txt 2>&1; echo rc=$?; "
+            "cat ../untracked/scratch/t1.txt"
+        )
+        assert handler.matches(_bash(command, cwd=str(repo))) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'cd "$UNKNOWN_DIR" && mkdir -p ../u && echo x > ../u/t1.txt',
+            "cd src-go && cd - && echo x > ../t1.txt",
+        ],
+    )
+    def test_a_cd_that_cannot_be_placed_is_never_guessed_and_says_so(
+        self, handler: ProjectContainmentHandler, repo: Path, command: str
+    ) -> None:
+        (repo / "src-go").mkdir()
+        result = handler.handle(_bash(command, cwd=str(repo)))
+        assert result.decision == Decision.ALLOW
+        assert result.context
+
+    @pytest.mark.parametrize(
+        "command",
+        [
             "cd /tmp && echo x > x",
             "cd .. && cd .. && echo x > x",
             "cd .. && echo x > x",
@@ -1807,3 +1938,14 @@ class TestACompoundBodyRunsWhereTheChainsCdLanded:
         command = "for x in a; do echo hi > ../x; done; cd sub"
         hook_input = _bash(command, cwd=str(repo))
         assert handler.handle(hook_input).decision == Decision.DENY
+
+
+class TestScratchLifecycleGuidance:
+    """Plan 00627 Task 7.1: the deny and the guidance carry the scratch lifecycle."""
+
+    def test_guidance_says_session_dir_ttl_and_filing(self) -> None:
+        from claude_code_hooks_daemon.utils.scratch_dir import SCRATCH_LIFECYCLE_GUIDANCE
+
+        guidance = ProjectContainmentHandler().get_claude_md()
+        assert guidance is not None
+        assert SCRATCH_LIFECYCLE_GUIDANCE in guidance
