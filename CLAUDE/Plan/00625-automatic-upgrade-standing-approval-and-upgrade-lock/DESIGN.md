@@ -7,6 +7,12 @@ owner message can overturn any of them. Where an earlier section and section
 11a disagree, section 11a wins. The reasoning behind each ruling is in
 `subagent-reports/261119-fable-settle-and-threat-model.md`.
 
+**Overridden by the owner's rollout ruling** (PLAN.md, "Owner Ruling:
+Progressive Rollout"): `daemon-auto-upgrade` ships OFF and is switched on one
+project at a time. Wherever this document says the entry is on by default, or
+describes shipped-default wording, a default-on notice or a Plan 00223
+amendment, the ruling wins.
+
 ## 1. What exists today (studied, extended, not replaced)
 
 - **Detection**: SessionStart `version_check` lists the remote tags

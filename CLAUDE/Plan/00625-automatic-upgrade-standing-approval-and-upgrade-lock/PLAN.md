@@ -10,10 +10,37 @@
 ## Overview
 
 The owner asked for a standing approval that lets an agent upgrade the hooks
-daemon to the latest published release without a human trigger, on by
-default, and for an upgrade lock so that when one checkout is mounted by
-several agents (containers sharing the folder but not a PID namespace, plus
-the host) exactly one upgrades.
+daemon to the latest published release without a human trigger, and for an
+upgrade lock so that when one checkout is mounted by several agents
+(containers sharing the folder but not a PID namespace, plus the host)
+exactly one upgrades.
+
+## Owner Ruling: Progressive Rollout
+
+Relayed by the coordinator, recorded verbatim, not verified by event id:
+
+> "ah right - auto upgrade hooks daemon - yes lets get seats auto upgrading - but you can roll it out progressively"
+
+What it means for this plan, and it replaces the earlier "on by default":
+
+- `daemon-auto-upgrade` ships **off**, like every other standing
+  authorisation. A project turns it on with one config line,
+  `{id: daemon-auto-upgrade, enabled: true}`; only that exact value counts.
+- The feature PR does NOT enable it anywhere. This repository lists it
+  `enabled: false`.
+- Rollout order, each step only after the previous one took at least one
+  real unattended upgrade cleanly:
+  1. this repository (the hooks daemon repo), as the canary, switched on in
+     its own `.claude/hooks-daemon.yaml` in a separate step after the PR
+     merges;
+  2. fedora-desktop;
+  3. lts-infra;
+  4. the Ballicom repos.
+- Open point for the canary step: `check_eligibility` refuses self-install
+  ("this is the daemon's own repository"), so enabling the entry here does
+  nothing while this checkout runs in self-install mode. The canary step must
+  name which seat of this repository runs an installed (non-self-install)
+  daemon, or the order needs the owner's adjustment.
 
 This extends the existing route rather than adding one: a new built-in
 standing authorisation, the SessionStart `version_check` advisory as the
@@ -30,8 +57,8 @@ project, so every install fails closed until that key exists.
 
 ## Goals
 
-- `daemon-auto-upgrade` standing authorisation, on by default, switched off
-  by one config line, honest that it is a shipped default.
+- `daemon-auto-upgrade` standing authorisation, off by default, switched on
+  per project by one config line (owner ruling above).
 - `version_check` invites an unattended upgrade only when it is authorised and
   the local pre-check passes, and reports a recorded failure instead.
 - `upgrade.sh --unattended` enforces every "never" in DESIGN.md section 4.
@@ -85,13 +112,15 @@ project, so every install fails closed until that key exists.
 ### Phase 7: Docs and release
 
 - [x] ✅ **Task 7.1**: LLM-UPDATE.md section, skill `upgrade.md` pointer, `standing_authorisations` claude-md
-- [x] ✅ **Task 7.2**: config-changes `v3.76.0.yaml` entry and release note `003`
+- [x] ✅ **Task 7.2**: config-changes entry and release note (now `UNRELEASED/config-changes/v3.77.0.yaml` and release note `108`: v3.76.0 was tagged before this merged)
 
 ### Phase 8: Review and gate (coordinator)
 
 - [x] ✅ **Task 8.1**: independent review of the branch (verdict FAIL; `subagent-reports/261119-p625-adversarial-review.md`)
 - [x] ✅ **Task 8.1a**: review fixes F1 (takeover generations) and F2 (Layer 2 holds the lock as writer) `d7acda90a`; M10 (example config leaves the entry unlisted) `b4ea0fe4a`; F3 to F5 by the reviewer
 - [x] ✅ **Task 8.1b**: the six open points settled by a fable sub-agent under the owner's delegation, with a threat model (DESIGN.md sections 11a, 12, 13; `subagent-reports/261119-fable-settle-and-threat-model.md`)
+- [x] ✅ **Task 8.1c**: port onto current main (merge `aadb177b0`): seven conflicts resolved, the entry made default-off per the owner ruling, lock fixes re-verified (`subagent-reports/261201-p625-port-onto-main.md`)
+- [ ] ⬜ **Task 8.3**: after the PR merges, switch the entry on in this repository as the rollout canary (separate change; see the self-install open point above)
 - [ ] ⬜ **Task 8.2**: fresh independent re-review of the finished branch against DESIGN.md sections 11a to 13; full QA gate; the owner shown rulings 1 and 5 (they loosen guards, and the delegation reached the settling seat only through the coordinator); merge
 
 ### Phase 9: Build the rulings (requirement ids and test ids are DESIGN.md's)
@@ -113,7 +142,7 @@ dirty check, the skill's ask-stop text.
 - [ ] ⬜ **Task 9.12**: a commit script the skill calls, so the unattended commit takes only the owned paths, says it was automatic, never pushes; one owned-path list held equal by a test (R5.2, R5.3, R1.2; V19, V20)
 - [ ] ⬜ **Task 9.13**: `check_eligibility` mirrors every refusal it can judge offline (no key, dirty owned path, soak, records, halt) so no doomed run is invited (R1.1, R5.4; V1, V21)
 - [ ] ⬜ **Task 9.14**: once-only notice in both wordings; nothing injected without a key; the one-line injected text (R1.1, R1.2, ruling 6; V21)
-- [ ] ⬜ **Task 9.15**: Plan 00223 amendment in the handler docstring, tests, handler reference and example config; only one default-on id (R1.4; V22)
+- [ ] ⬜ **Task 9.15**: Plan 00223 amendment in the handler docstring, tests, handler reference and example config; only one default-on id (R1.4; V22). Superseded by the progressive-rollout ruling: the entry ships off, so there is no default-on id and no amendment to Plan 00223 Decision 3; the "shipped default" wording of 9.14 goes with it
 - [ ] ⬜ **Task 9.16**: unattended reads upgrade material only from the verified commit; dependencies only from the lock file (R6t.1, R3.5; V30)
 - [ ] ⬜ **Task 9.17**: lock paths must be regular files (R6t.2; V26); run `test_upgrade_lock.py` in full after the last `upgrade.sh` edit
 - [ ] ⬜ **Task 9.18**: release procedure verifies the new tag against the owner's own allowed-signers file before publishing (R2.7; V29)
@@ -127,7 +156,8 @@ dirty check, the skill's ask-stop text.
 - [ ] Every test in DESIGN.md section 13 exists and was seen failing first
 - [ ] With no key in the project, no unattended run changes anything, in every test fixture that omits the key
 - [ ] Targeted tests and the full QA gate pass (the gate is run by the coordinator)
-- [x] Release note and `v3.76.0` config-changes entry in `CLAUDE/UPGRADES/UNRELEASED/` (the release-bound consequences of this plan)
+- [x] Release note `108` and the `v3.77.0` config-changes entry in `CLAUDE/UPGRADES/UNRELEASED/` (the release-bound consequences of this plan)
+- [ ] Rollout: each project in the owner's order took one real unattended upgrade cleanly before the next is switched on
 
 ## Delivery & Milestones
 
