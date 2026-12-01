@@ -412,7 +412,17 @@ The standing authorisation `daemon-auto-upgrade`
 the daemon to the latest published release without being asked. Like every
 built-in authorisation it is **off by default**: a project opts in with
 `{id: daemon-auto-upgrade, enabled: true}` in the `authorisations` list, and
-only that exact value turns it on. It is rolled out one project at a time.
+only a plain YAML `true` turns it on (`yes`, `on` and `True` do not). It is
+rolled out one project at a time.
+
+**Inert until Plan 00625 Phase 9.** The unattended route does not yet verify
+the release tag's signature (`scripts/lib/release_tag_verify.sh` exists but
+nothing calls it, and no signers file is required). Until it does, the entry
+does nothing whatever the config says: the handler injects no text and the
+version check's pre-check refuses with "unattended upgrades need release tag
+signature verification (Plan 00625 Phase 9), not yet built". The rest of this
+section describes the route that Phase 9 switches on; the upgrade lock and
+the Layer 1 refusals below already apply to every upgrade.
 
 **Trigger.** Only the SessionStart version check, on its existing daily
 `ls-remote`. When a newer release exists, the authorisation is in force and
@@ -475,10 +485,18 @@ namespace, pid and that pid's start time. The owner refreshes
 owner is **provably dead** (same boot id and PID namespace, and the pid is
 gone or now belongs to another process) or **expired** (no heartbeat for 600
 seconds). A holder in another container is never judged by its pid, which
-that container cannot see. Two takers are serialised through
-`<lock>.takeover`. While the lock is held, Layer 1 prints the holder and exits
-75 with nothing changed, or waits with `--lock-wait=SECONDS`; the background
-provision sync skips. The waiter's next session start sees the upgrade done.
+that container cannot see. Two takers are serialised through numbered
+takeover generations, `<lock>.takeover.<N>`, each made with an exclusive
+create; a taker proceeds only while its generation is the highest, and never
+removes another taker's file. While the lock is held, Layer 1 prints the
+holder and exits 75 with nothing changed, or waits with `--lock-wait=SECONDS`;
+the background provision sync skips. The waiter's next session start sees the
+upgrade done.
+
+**Transition.** The background sync runs the project's deployed
+`.claude/provision.sh`, which takes this lock only after the upgrade that
+ships it has replaced that file. Until then the old sync keeps its own
+`lock.d` and an upgrade and a sync do not exclude each other.
 
 Filesystems: correct where an exclusive create is atomic and every party sees
 the same file: a local disk, a bind mount or volume shared by containers on

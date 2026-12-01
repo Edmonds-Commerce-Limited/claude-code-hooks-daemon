@@ -915,7 +915,8 @@ _provision_sync_clone() {
 # ends when the owner process is gone. A lock is taken over only when its owner
 # is provably dead (same boot and pid namespace, pid gone or reused) or expired
 # (no sign of life for _UPGRADE_LOCK_EXPIRY_SECONDS), and the takeover itself is
-# serialised by <lock>.takeover. Release removes the lock only if it still
+# serialised by numbered generations <lock>.takeover.<N>, each made with an
+# exclusive create and never removed by another taker. Release removes the lock only if it still
 # carries this run's token. No process is ever signalled.
 _UPGRADE_LOCK_HEARTBEAT_SECONDS="${_UPGRADE_LOCK_HEARTBEAT_SECONDS:-20}"
 _UPGRADE_LOCK_EXPIRY_SECONDS=600

@@ -36,11 +36,34 @@ What it means for this plan, and it replaces the earlier "on by default":
   2. fedora-desktop;
   3. lts-infra;
   4. the Ballicom repos.
-- Open point for the canary step: `check_eligibility` refuses self-install
-  ("this is the daemon's own repository"), so enabling the entry here does
-  nothing while this checkout runs in self-install mode. The canary step must
-  name which seat of this repository runs an installed (non-self-install)
-  daemon, or the order needs the owner's adjustment.
+- The canary is NOT this checkout. In self-install mode the version check
+  never offers an unattended upgrade (confirmed by the independent review), so
+  switching the entry on here does nothing. The canary is a client-mode seat
+  of this repository (for example a `scripts/dummy-client-repo.sh` client)
+  pinned at release N-1, with a committed signers key and the entry on,
+  upgraded when release N publishes. It runs only after Phase 9 is wired;
+  before that the entry is inert everywhere (next section).
+
+## Inert Until Phase 9 (lead's decision, review blocker 2)
+
+The independent review found no signature check on the unattended route:
+`scripts/lib/release_tag_verify.sh` exists but nothing calls it, and the
+skill shim fetches Layer 1 from GitHub `main`. So one `enabled: true` line
+would have bought unsigned unattended installs. The lead decided (it only
+makes the feature safer, so no owner call is needed):
+
+- `daemon-auto-upgrade` is inert until Phase 9 is wired, whatever the config
+  says. The switch is `UNATTENDED_SIGNATURE_GATE_WIRED` in
+  `handlers/user_prompt_submit/standing_authorisations.py` (False). While it
+  is False the handler injects no auto-upgrade text, and `check_eligibility`
+  refuses with "unattended upgrades need release tag signature verification
+  (Plan 00625 Phase 9), not yet built". A test pins this for every config
+  spelling.
+- The switch flips to True only in the change that makes the unattended route
+  call `release_tag_verify.sh` and require the project's signers file (Tasks
+  9.1 to 9.5 and 9.7), and that change must pass its own independent review.
+- The lock, the Layer 1 refusals, the rollback and its halt file still land,
+  and the lock protects every upgrade and sync now.
 
 This extends the existing route rather than adding one: a new built-in
 standing authorisation, the SessionStart `version_check` advisory as the
@@ -51,9 +74,10 @@ moves the daemon clone (`upgrade.sh` and `provision.sh`).
 
 All design decisions are in [DESIGN.md](DESIGN.md). Its section 11a holds the
 six rulings settled under the owner's delegation, section 12 the threat model
-and section 13 the tests that must exist. An unattended upgrade installs only
-a release whose tag signature verifies against a key a human added to the
-project, so every install fails closed until that key exists.
+and section 13 the tests that must exist. The target design installs
+unattended only a release whose tag signature verifies against a key a human
+added to the project. That check is Phase 9 and is not built yet, so until it
+is the authorisation is inert (section above).
 
 ## Goals
 
@@ -120,7 +144,7 @@ project, so every install fails closed until that key exists.
 - [x] ✅ **Task 8.1a**: review fixes F1 (takeover generations) and F2 (Layer 2 holds the lock as writer) `d7acda90a`; M10 (example config leaves the entry unlisted) `b4ea0fe4a`; F3 to F5 by the reviewer
 - [x] ✅ **Task 8.1b**: the six open points settled by a fable sub-agent under the owner's delegation, with a threat model (DESIGN.md sections 11a, 12, 13; `subagent-reports/261119-fable-settle-and-threat-model.md`)
 - [x] ✅ **Task 8.1c**: port onto current main (merge `aadb177b0`): seven conflicts resolved, the entry made default-off per the owner ruling, lock fixes re-verified (`subagent-reports/261201-p625-port-onto-main.md`)
-- [ ] ⬜ **Task 8.3**: after the PR merges, switch the entry on in this repository as the rollout canary (separate change; see the self-install open point above)
+- [ ] ⬜ **Task 8.3**: after Phase 9 is wired and released, run the canary: a client-mode seat pinned at release N-1 with a committed signers key and the entry on, upgraded unattended when release N publishes (not this self-install checkout)
 - [ ] ⬜ **Task 8.2**: fresh independent re-review of the finished branch against DESIGN.md sections 11a to 13; full QA gate; the owner shown rulings 1 and 5 (they loosen guards, and the delegation reached the settling seat only through the coordinator); merge
 
 ### Phase 9: Build the rulings (requirement ids and test ids are DESIGN.md's)
@@ -148,6 +172,25 @@ dirty check, the skill's ask-stop text.
 - [ ] ⬜ **Task 9.18**: release procedure verifies the new tag against the owner's own allowed-signers file before publishing (R2.7; V29)
 - [ ] ⬜ **Task 9.19**: end-to-end tests with both real layers, a `breaking: true` manifest and a real rollback (V28); the `valid-before` probe (V25)
 - [ ] ⬜ **Task 9.20**: docs: `CLAUDE/LLM-UPDATE.md` unattended section, release note `130`, `UNRELEASED/config-changes/v3.77.0.yaml` (or the next unreleased version), the owner's key step and the rotation and revocation rules
+
+### Follow-ups from the independent review of the port (`3ebe0b318`)
+
+Review: `untracked/agent-reports/auto/261201-191453-code-reviewer-ad8de0fef9ea926c6.md`
+(an untracked file; its findings are restated here so they survive). The
+review also classed each Phase 9 task:
+
+- Before `UNATTENDED_SIGNATURE_GATE_WIRED` may flip: Tasks 9.1 to 9.5 and 9.7.
+  Without them, threats T2, T6, T9 and T13 stay open.
+
+- Before the entry is enabled anywhere: Tasks 9.6 and 9.8 to 9.20.
+
+- [ ] ⬜ **Task 10.1**: the skill shim curl-fetches Layer 1 from GitHub `main` and honours `HOOKS_DAEMON_UPGRADE_REF` (`skills/hooks-daemon/scripts/upgrade.sh`); the unattended branch must run only the verified tag's script (Task 9.3)
+
+- [ ] ⬜ **Task 10.2**: the advisory handler reads the daemon's parsed config, where YAML 1.1 `yes`/`on` are True; only the pre-check is strict. Harmless while the entry is inert, but align it before the switch flips
+
+- [ ] ⬜ **Task 10.3**: V28 end-to-end test with both real layers, a `breaking: true` manifest and a real rollback (Task 9.19), before the entry is enabled anywhere
+
+- [ ] ⬜ **Task 10.4**: full QA gate, the owner shown rulings 1 and 5, and a passing re-review (Task 8.2)
 
 ## Success Criteria
 

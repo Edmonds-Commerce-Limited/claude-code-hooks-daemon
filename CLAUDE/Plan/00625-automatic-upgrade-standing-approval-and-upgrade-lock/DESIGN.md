@@ -13,6 +13,12 @@ project at a time. Wherever this document says the entry is on by default, or
 describes shipped-default wording, a default-on notice or a Plan 00223
 amendment, the ruling wins.
 
+**Inert until Phase 9** (lead's decision on review blocker 2, PLAN.md): the
+signature check of rulings 2 and 3 is not wired, so the entry does nothing
+whatever the config says. `UNATTENDED_SIGNATURE_GATE_WIRED` stays False, the
+handler injects nothing for it and `check_eligibility` refuses, until the
+unattended route calls `release_tag_verify.sh` and requires the signers file.
+
 ## 1. What exists today (studied, extended, not replaced)
 
 - **Detection**: SessionStart `version_check` lists the remote tags

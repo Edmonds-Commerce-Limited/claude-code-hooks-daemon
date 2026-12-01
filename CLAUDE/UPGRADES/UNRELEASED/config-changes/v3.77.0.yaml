@@ -58,15 +58,17 @@ config_changes:
         MAJOR version, past READ THIS FIRST, while untracked/release-state.json
         exists, with uncommitted changes to the paths the upgrade rewrites, or
         to a version whose unattended attempt failed; it rolls back when the
-        new daemon does not start or fails validation. Tag signatures are not
-        verified. Ships disabled like every standing authorisation; only an
-        exact `enabled: true` turns it on.
+        new daemon does not start or fails validation. INERT IN THIS RELEASE:
+        until Plan 00625 Phase 9 wires release tag signature verification into
+        the unattended route, enabling it injects nothing and the version check
+        never invites an unattended upgrade. Ships disabled like every standing
+        authorisation; only a plain YAML `true` turns it on. Also: two entries
+        for one id that disagree now leave that id off, for every id.
       migration_note: >-
-        Nothing changes unless you opt in by adding `{id: daemon-auto-upgrade,
-        enabled: true}` to the authorisations list. It is being rolled out one
-        project at a time. Every upgrade and provision sync now takes an
-        upgrade lock at <git common dir>/hooks-daemon-upgrade.lock whether or
-        not you opt in; nothing to configure.
+        Nothing to do; enabling it has no effect until Phase 9 ships. Every
+        upgrade and provision sync now takes an upgrade lock at
+        <git common dir>/hooks-daemon-upgrade.lock; a background sync takes it
+        only once this upgrade has replaced your deployed .claude/provision.sh.
       example_yaml: |
         handlers:
           user_prompt_submit:
