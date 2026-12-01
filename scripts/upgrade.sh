@@ -1465,8 +1465,12 @@ if [ "$_UNATTENDED" = "true" ]; then
     if [[ ! "$TARGET_VERSION" =~ $_SEMVER_RE ]]; then
         _needs_human "the target $TARGET_DISPLAY is not a plain X.Y.Z release"
     fi
+    # What earlier runs left behind comes first: it names the real reason.
     if [ -e "$_ATTEMPT_DIR/halted" ]; then
         _needs_human "an earlier unattended rollback failed and left $_ATTEMPT_DIR/halted; a person must check the install and remove that file"
+    fi
+    if [ -f "$_ATTEMPT_FILE" ]; then
+        _needs_human "an earlier unattended attempt to reach $TARGET_VERSION ended badly (record: $_ATTEMPT_FILE)"
     fi
     if [[ ! "$_CLONE_VERSION" =~ $_SEMVER_RE ]]; then
         _needs_human "the installed clone's version (${_CLONE_VERSION:-unknown}) cannot be read, so the size of the jump cannot be judged"
@@ -1483,9 +1487,6 @@ if [ "$_UNATTENDED" = "true" ]; then
     _TARGET_MAJOR="${_TARGET_MAJOR%%.*}"
     if [ "$_TARGET_MAJOR" -gt "$_FROM_MAJOR" ]; then
         _needs_human "$_CLONE_VERSION -> $TARGET_VERSION is a MAJOR version bump"
-    fi
-    if [ -f "$_ATTEMPT_FILE" ]; then
-        _needs_human "an earlier unattended attempt to reach $TARGET_VERSION ended badly (record: $_ATTEMPT_FILE)"
     fi
     # Only a target whose Layer 2 enforces the unattended rules may be installed
     # unattended. Read from the object database, before the checkout.
