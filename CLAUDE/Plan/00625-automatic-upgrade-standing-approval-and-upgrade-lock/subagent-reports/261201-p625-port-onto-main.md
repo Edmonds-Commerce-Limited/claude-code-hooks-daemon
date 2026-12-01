@@ -98,7 +98,66 @@ after Phase 9, and never this self-install checkout.
 
 ### Verification (round 2)
 
-QA_PLACEHOLDER
+All runs were on the shared venv (`HOOKS_DAEMON_VENV_PATH`), with
+`PYTHONPATH` set to this worktree's `src` for pytest.
+
+**Targeted QA (`llm_qa.py`), in 11 slices.**
+
+- Every tool in the `changed` list passes on the final tree except
+  `changed_tests` (see below).
+- The first pass found five issues, all fixed:
+  - magic timeouts in tests, now named constants;
+  - one RUF012;
+  - formatter output, committed;
+  - an error-hiding finding in `version_check`, where an unreadable context
+    returned `None`. It now returns a refusal with the reason, and the advisory
+    reads `Eligibility.attempted` instead of reading the context again.
+- I reran format, lint, type_check, magic_values and error_hiding on a still
+  tree, and they passed.
+
+**`changed_tests` gave no verdict.**
+
+- Without `PYTHONPATH` the source-tree guard refused, because the shared venv
+  imports `/workspace/src`.
+- With it, `changed_tests` selected 204 files and hit its own time cap at
+  1829 s, so it ran nothing to completion.
+- `.claude/hooks-daemon.yaml` is unmapped ([too-broad]), so the coordinator's
+  full gate must cover it.
+
+**Named test files instead.** Unit tests:
+
+- standing_authorisations, auto_upgrade, all of `handlers/session_start/`;
+- 1360 passed, including the rollback file.
+
+Integration tests (165 run: 164 passed, 1 skipped):
+
+- rollback (with the real fake-tree class), pre-deploy on Layer 1,
+  validates-project-handlers;
+- eager-cleanup, recovery-hints, restores-handlers, regenerates-docs;
+- venv-resolved-interpreter, dbf shell gate, tracked-marker FROM;
+- self-install detection, Layer 2 env sanitisation.
+
+One failure, fixed:
+
+- `test_validation_does_not_fail_the_upgrade` pinned the old "Step 16.5 never
+  exits" rule.
+- It now pins that attended runs never exit and that the only exit is the
+  unattended branch.
+
+`test_upgrade_sh_unattended.py`: 34 passed after one ordering fix. The halt
+file and the attempt record are now judged before the strictly-newer check, so
+a retried version gets the needs-human answer that names its record.
+
+Not rerun:
+
+- `test_upgrade_lock.py` in full. Its lock block changed only in a comment;
+  `TestLockstep` passed, and the full file passed in round 1.
+- `test_provision_sh.py`, which changed only in the same comment.
+
+Shellcheck is clean on `upgrade.sh`, `upgrade_version.sh` and `provision.sh`.
+mypy `--strict` is clean on the touched modules.
+
+**Still open for the coordinator:** the full QA gate and Task 8.2.
 
 ## Owner ruling applied
 
