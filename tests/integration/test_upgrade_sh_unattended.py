@@ -488,6 +488,58 @@ class TestUnattendedReviewRefusals:
         self._assert_needs_human(fixture, result, head)
         assert "halted" in result.stderr
 
+    @pytest.mark.parametrize("shape", ["dangling", "loop"])
+    def test_a_halt_symlink_that_resolves_to_nothing_still_halts(
+        self, tmp_path: Path, shape: str
+    ) -> None:
+        """Review round 3 Minor 3: ``[ -e ]`` follows the link, so these failed open."""
+        fixture = _build(tmp_path)
+        halt = fixture.daemon / "untracked" / "auto-upgrade" / "halted"
+        halt.parent.mkdir(parents=True)
+        if shape == "dangling":
+            halt.symlink_to(tmp_path / "nowhere")
+        else:
+            other = halt.parent / "other"
+            other.symlink_to(halt)
+            halt.symlink_to(other)
+        head = fixture.head()
+
+        result = fixture.run("--unattended", "v1.1.0")
+
+        self._assert_needs_human(fixture, result, head)
+        assert "halted" in result.stderr
+
+    @pytest.mark.parametrize("shape", ["file", "dangling"])
+    def test_an_attempt_dir_that_is_not_a_directory_refuses(
+        self, tmp_path: Path, shape: str
+    ) -> None:
+        """No halt file or attempt record could be written there, so nothing runs."""
+        fixture = _build(tmp_path)
+        attempt_dir = fixture.daemon / "untracked" / "auto-upgrade"
+        attempt_dir.parent.mkdir(parents=True)
+        if shape == "file":
+            attempt_dir.write_text("x", encoding="utf-8")
+        else:
+            attempt_dir.symlink_to(tmp_path / "nowhere")
+        head = fixture.head()
+
+        result = fixture.run("--unattended", "v1.1.0")
+
+        self._assert_needs_human(fixture, result, head)
+        assert "not a directory" in result.stderr
+
+    def test_a_dangling_attempt_record_symlink_refuses_that_version(self, tmp_path: Path) -> None:
+        fixture = _build(tmp_path)
+        record = fixture.record("1.1.0")
+        record.parent.mkdir(parents=True)
+        record.symlink_to(tmp_path / "nowhere")
+        head = fixture.head()
+
+        result = fixture.run("--unattended", "v1.1.0")
+
+        self._assert_needs_human(fixture, result, head)
+        assert "ended badly" in result.stderr
+
 
 class TestTheAttemptRecord:
     """What Layer 2's exit leaves behind, read back by the Python reader."""

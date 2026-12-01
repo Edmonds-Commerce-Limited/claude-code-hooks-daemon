@@ -1466,10 +1466,15 @@ if [ "$_UNATTENDED" = "true" ]; then
         _needs_human "the target $TARGET_DISPLAY is not a plain X.Y.Z release"
     fi
     # What earlier runs left behind comes first: it names the real reason.
-    if [ -e "$_ATTEMPT_DIR/halted" ]; then
+    # `-L` as well as `-e`: `-e` follows a symlink, so a dangling or looping one
+    # at either path would otherwise read as absent and fail open.
+    if { [ -e "$_ATTEMPT_DIR" ] || [ -L "$_ATTEMPT_DIR" ]; } && [ ! -d "$_ATTEMPT_DIR" ]; then
+        _needs_human "$_ATTEMPT_DIR is not a directory, so no halt file or attempt record can be written there; a person must check the install"
+    fi
+    if [ -e "$_ATTEMPT_DIR/halted" ] || [ -L "$_ATTEMPT_DIR/halted" ]; then
         _needs_human "an earlier unattended rollback failed and left $_ATTEMPT_DIR/halted; a person must check the install and remove that file"
     fi
-    if [ -f "$_ATTEMPT_FILE" ]; then
+    if [ -e "$_ATTEMPT_FILE" ] || [ -L "$_ATTEMPT_FILE" ]; then
         _needs_human "an earlier unattended attempt to reach $TARGET_VERSION ended badly (record: $_ATTEMPT_FILE)"
     fi
     if [[ ! "$_CLONE_VERSION" =~ $_SEMVER_RE ]]; then

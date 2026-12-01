@@ -185,6 +185,15 @@ class Eligibility:
     attempted: bool = False
 
 
+def _present(path: Path) -> bool:
+    """Whether anything at all sits at ``path``, a symlink to nothing included.
+
+    ``Path.exists`` follows the link, so a dangling or looping symlink reads as
+    absent; for a halt file or an attempt record that would fail open.
+    """
+    return path.is_symlink() or path.exists()
+
+
 def attempt_state_path(untracked_dir: Path, version: str) -> Path:
     """The attempt record of the unattended upgrade to ``version``."""
     return untracked_dir / ATTEMPT_DIR_NAME / f"v{version}{_STATE_SUFFIX}"
@@ -198,7 +207,7 @@ def read_attempt_record(untracked_dir: Path, version: str) -> AttemptRecord | No
     absent would retry an upgrade nobody has looked at.
     """
     path = attempt_state_path(untracked_dir, version)
-    if not path.exists():
+    if not _present(path):
         return None
     try:
         text = path.read_text()
@@ -322,8 +331,14 @@ def check_eligibility(
         elif target[0] > current[0]:
             reasons.append(f"v{latest} is a MAJOR version bump from v{installed}")
 
-    halt = untracked_dir / ATTEMPT_DIR_NAME / HALT_FILE_NAME
-    if halt.exists():
+    attempt_dir = untracked_dir / ATTEMPT_DIR_NAME
+    if _present(attempt_dir) and not attempt_dir.is_dir():
+        reasons.append(
+            f"{attempt_dir} is not a directory, so no halt file or attempt record "
+            "can be written there; a person must check the install"
+        )
+    halt = attempt_dir / HALT_FILE_NAME
+    if _present(halt):
         reasons.append(
             f"an earlier unattended rollback failed and left {halt}; "
             "a person must check the install and remove it"

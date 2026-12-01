@@ -287,6 +287,46 @@ class TestEligibility:
         assert result.eligible is False
         assert any("halted" in r and "rollback failed" in r for r in result.reasons)
 
+    @pytest.mark.parametrize("shape", ["dangling", "loop"])
+    def test_a_halt_symlink_that_resolves_to_nothing_still_halts(
+        self, tmp_path: Path, shape: str
+    ) -> None:
+        # Review round 3 Minor 3: exists() follows the link, so these failed open.
+        halt = tmp_path / "untracked" / ATTEMPT_DIR_NAME / HALT_FILE_NAME
+        halt.parent.mkdir(parents=True)
+        if shape == "dangling":
+            halt.symlink_to(tmp_path / "nowhere")
+        else:
+            other = halt.parent / "other"
+            other.symlink_to(halt)
+            halt.symlink_to(other)
+        result = self._check(tmp_path, latest="3.77.0")
+        assert result.eligible is False
+        assert any("halted" in r and "rollback failed" in r for r in result.reasons)
+
+    @pytest.mark.parametrize("shape", ["file", "dangling"])
+    def test_an_attempt_dir_that_is_not_a_directory_refuses(
+        self, tmp_path: Path, shape: str
+    ) -> None:
+        # Neither a halt file nor an attempt record could be written there.
+        attempt_dir = tmp_path / "untracked" / ATTEMPT_DIR_NAME
+        attempt_dir.parent.mkdir(parents=True)
+        if shape == "file":
+            attempt_dir.write_text("x")
+        else:
+            attempt_dir.symlink_to(tmp_path / "nowhere")
+        result = self._check(tmp_path)
+        assert result.eligible is False
+        assert any("not a directory" in r and str(attempt_dir) in r for r in result.reasons)
+
+    def test_a_dangling_attempt_record_symlink_counts_as_an_attempt(self, tmp_path: Path) -> None:
+        record = attempt_state_path(tmp_path / "untracked", "3.76.0")
+        record.parent.mkdir(parents=True)
+        record.symlink_to(tmp_path / "nowhere")
+        result = self._check(tmp_path)
+        assert result.eligible is False
+        assert result.attempted is True
+
     def test_reasons_accumulate(self, tmp_path: Path) -> None:
         result = self._check(tmp_path, authorised=False, self_install=True, latest="4.0.0")
         assert len(result.reasons) == 3
