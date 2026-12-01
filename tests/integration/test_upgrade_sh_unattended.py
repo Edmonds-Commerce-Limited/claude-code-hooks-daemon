@@ -27,6 +27,23 @@ _UPGRADE_SH: Final[Path] = _REPO_ROOT / "scripts" / "upgrade.sh"
 _ROLLBACK_SH: Final[Path] = _REPO_ROOT / "scripts" / "install" / "rollback.sh"
 _BASH: Final[str] = shutil.which("bash") or "/bin/bash"
 _TIMEOUT_SECONDS: Final[int] = 120
+#: The shipped Layer 1 refuses --unattended until Phase 9 wires the signature
+#: check. The refusals behind that gate are tested on a copy with only this
+#: line flipped, so no runtime switch exists for a caller to reach.
+_GATE_OFF_LINE: Final[str] = "readonly _UNATTENDED_SIGNATURE_GATE_WIRED=0"
+_GATE_ON_LINE: Final[str] = "readonly _UNATTENDED_SIGNATURE_GATE_WIRED=1"
+
+
+def _wired_layer1(tmp_path: Path) -> Path:
+    """A copy of Layer 1 as it will be once Phase 9 is wired, beside the real lib/."""
+    text = _UPGRADE_SH.read_text(encoding="utf-8")
+    assert text.splitlines().count(_GATE_OFF_LINE) == 1
+    scripts = tmp_path / "wired-layer1" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "lib").symlink_to(_UPGRADE_SH.parent / "lib")
+    wired = scripts / "upgrade.sh"
+    wired.write_text(text.replace(_GATE_OFF_LINE, _GATE_ON_LINE), encoding="utf-8")
+    return wired
 
 _LAYER2_WITH_SUPPORT: Final[str] = """#!/bin/bash
 readonly LAYER2_SUPPORTS_UNATTENDED=1
@@ -69,13 +86,19 @@ class Fixture:
     project: Path
     daemon: Path
     flags_out: Path
+    wired_layer1: Path
 
     def head(self) -> str:
         return _git(self.daemon, "rev-parse", "HEAD")
 
     def run(
-        self, *args: str, layer2_exit: int = 0, extra_env: dict[str, str] | None = None
+        self,
+        *args: str,
+        layer2_exit: int = 0,
+        extra_env: dict[str, str] | None = None,
+        shipped: bool = False,
     ) -> subprocess.CompletedProcess[str]:
+        """Run Layer 1: the wired copy by default, the shipped script with ``shipped``."""
         env = {
             **os.environ,
             "FAKE_L2_EXIT": str(layer2_exit),
@@ -83,8 +106,9 @@ class Fixture:
             "HOOKS_DAEMON_PYTHON": sys.executable,
             **(extra_env or {}),
         }
+        layer1 = _UPGRADE_SH if shipped else self.wired_layer1
         return subprocess.run(
-            [_BASH, str(_UPGRADE_SH), "--project-root", str(self.project), *args],
+            [_BASH, str(layer1), "--project-root", str(self.project), *args],
             capture_output=True,
             text=True,
             check=False,
@@ -131,7 +155,12 @@ def _build(tmp_path: Path, *, installed: str = "1.0.0") -> Fixture:
     daemon.parent.mkdir(parents=True)
     _git(tmp_path, "clone", "-q", str(origin), str(daemon))
     _git(daemon, "checkout", "-q", f"v{installed}")
-    return Fixture(project=project, daemon=daemon, flags_out=tmp_path / "flags-seen.txt")
+    return Fixture(
+        project=project,
+        daemon=daemon,
+        flags_out=tmp_path / "flags-seen.txt",
+        wired_layer1=_wired_layer1(tmp_path),
+    )
 
 
 def _write_record(fixture: Fixture, version: str) -> Path:
@@ -241,11 +270,59 @@ class TestASignalledLayer1KeepsTheLockForLayer2:
         assert not fixture.lock_file().exists(), "released once Layer 2 has finished"
 
 
+class TestUnattendedIsInertUntilPhase9:
+    """Review round 3 Minor 1: the shipped Layer 1 refuses --unattended by every
+    route (by hand, from cron, with no config at all) until the release
+    signature check is wired; an attended run is unaffected."""
+
+    def test_the_shipped_gate_is_off(self) -> None:
+        lines = _UPGRADE_SH.read_text(encoding="utf-8").splitlines()
+        assert lines.count(_GATE_OFF_LINE) == 1
+        assert _GATE_ON_LINE not in lines
+
+    def test_unattended_with_no_config_is_refused_and_nothing_changes(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = _build(tmp_path)
+        assert not (fixture.project / ".claude" / "hooks-daemon.yaml").exists()
+        head = fixture.head()
+
+        result = fixture.run("--unattended", "v1.1.0", shipped=True)
+
+        assert result.returncode == 5, result.stdout + result.stderr
+        assert "NEEDS-HUMAN" in result.stderr
+        assert "Phase 9" in result.stderr and "signature" in result.stderr
+        assert fixture.head() == head
+        assert not fixture.flags_out.exists(), "Layer 2 never ran"
+        assert not fixture.record("1.1.0").exists()
+        assert not fixture.lock_file().exists()
+
+    def test_the_gate_comes_before_every_other_unattended_check(self, tmp_path: Path) -> None:
+        fixture = _build(tmp_path)
+
+        result = fixture.run("--unattended", "--release", shipped=True)
+
+        assert result.returncode == 5, result.stdout + result.stderr
+        assert "Phase 9" in result.stderr
+
+    def test_an_attended_run_of_the_shipped_script_is_unaffected(self, tmp_path: Path) -> None:
+        fixture = _build(tmp_path)
+
+        result = fixture.run("v1.1.0", shipped=True)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Phase 9" not in result.stdout + result.stderr
+        assert fixture.head() == _git(fixture.daemon, "rev-parse", "v1.1.0^{commit}")
+        assert "--unattended" not in fixture.flags_out.read_text(encoding="utf-8")
+
+
 class TestAttendedRun:
+    """Attended runs use the shipped script: the Phase 9 gate never touches them."""
+
     def test_it_upgrades_and_releases_the_lock(self, tmp_path: Path) -> None:
         fixture = _build(tmp_path)
 
-        result = fixture.run("v1.1.0")
+        result = fixture.run("v1.1.0", shipped=True)
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert "--unattended" not in fixture.flags_out.read_text(encoding="utf-8")
@@ -255,7 +332,7 @@ class TestAttendedRun:
     def test_it_releases_the_lock_when_layer_2_fails(self, tmp_path: Path) -> None:
         fixture = _build(tmp_path)
 
-        result = fixture.run("v1.1.0", layer2_exit=1)
+        result = fixture.run("v1.1.0", layer2_exit=1, shipped=True)
 
         assert result.returncode == 1
         assert not fixture.lock_file().exists()
@@ -266,7 +343,7 @@ class TestAttendedRun:
         reached = _write_record(fixture, "1.0.5")
         later = _write_record(fixture, "3.0.0")
 
-        result = fixture.run("v1.1.0")
+        result = fixture.run("v1.1.0", shipped=True)
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert not reached.exists()

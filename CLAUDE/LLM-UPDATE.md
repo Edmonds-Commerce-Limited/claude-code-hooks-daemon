@@ -420,9 +420,12 @@ the release tag's signature (`scripts/lib/release_tag_verify.sh` exists but
 nothing calls it, and no signers file is required). Until it does, the entry
 does nothing whatever the config says: the handler injects no text and the
 version check's pre-check refuses with "unattended upgrades need release tag
-signature verification (Plan 00625 Phase 9), not yet built". The rest of this
-section describes the route that Phase 9 switches on; the upgrade lock and
-the Layer 1 refusals below already apply to every upgrade.
+signature verification (Plan 00625 Phase 9), not yet built". Running
+`scripts/upgrade.sh --unattended` yourself (by hand or from cron, with or
+without a config) is refused the same way: it exits 5 (`NEEDS-HUMAN`, nothing
+changed) naming Phase 9. An ordinary attended upgrade is unaffected. The rest
+of this section describes the route that Phase 9 switches on; the upgrade lock
+already applies to every upgrade.
 
 **Trigger.** Only the SessionStart version check, on its existing daily
 `ls-remote`. When a newer release exists, the authorisation is in force and

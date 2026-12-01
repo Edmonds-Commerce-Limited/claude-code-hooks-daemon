@@ -60,8 +60,10 @@ config_changes:
         to a version whose unattended attempt failed; it rolls back when the
         new daemon does not start or fails validation. INERT IN THIS RELEASE:
         until Plan 00625 Phase 9 wires release tag signature verification into
-        the unattended route, enabling it injects nothing and the version check
-        never invites an unattended upgrade. Ships disabled like every standing
+        the unattended route, enabling it injects nothing, the version check
+        never invites an unattended upgrade, and scripts/upgrade.sh
+        --unattended itself refuses (exit 5) by every route, config or none;
+        attended upgrades are unaffected. Ships disabled like every standing
         authorisation; only a plain YAML `true` turns it on. Also: two entries
         for one id that disagree now leave that id off, for every id.
       migration_note: >-

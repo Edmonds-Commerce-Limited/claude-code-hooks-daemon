@@ -16,8 +16,11 @@ amendment, the ruling wins.
 **Inert until Phase 9** (lead's decision on review blocker 2, PLAN.md): the
 signature check of rulings 2 and 3 is not wired, so the entry does nothing
 whatever the config says. `UNATTENDED_SIGNATURE_GATE_WIRED` stays False, the
-handler injects nothing for it and `check_eligibility` refuses, until the
-unattended route calls `release_tag_verify.sh` and requires the signers file.
+handler injects nothing for it and `check_eligibility` refuses; Layer 1's own
+`_UNATTENDED_SIGNATURE_GATE_WIRED=0` makes `upgrade.sh --unattended` exit 5
+by every route, config or none, while attended runs are unchanged. Both stay
+off until the unattended route calls `release_tag_verify.sh` and requires the
+signers file.
 
 ## 1. What exists today (studied, extended, not replaced)
 

@@ -59,7 +59,14 @@ makes the feature safer, so no owner call is needed):
   refuses with "unattended upgrades need release tag signature verification
   (Plan 00625 Phase 9), not yet built". A test pins this for every config
   spelling.
-- The switch flips to True only in the change that makes the unattended route
+- `scripts/upgrade.sh --unattended` is refused too, by every route (the skill,
+  by hand, from cron, with no config at all): Layer 1 carries its own constant
+  `readonly _UNATTENDED_SIGNATURE_GATE_WIRED=0`, and while it is 0 an
+  unattended run exits 5 (NEEDS-HUMAN, nothing changed) naming Phase 9, before
+  any other check and before the lock. Attended runs are unaffected. Tests run
+  the refusals behind it on a copy with only that line flipped, so there is no
+  run-time switch.
+- Both switches flip only in the change that makes the unattended route
   call `release_tag_verify.sh` and require the project's signers file (Tasks
   9.1 to 9.5 and 9.7), and that change must pass its own independent review.
 - The lock, the Layer 1 refusals, the rollback and its halt file still land,
@@ -179,7 +186,9 @@ Review: `untracked/agent-reports/auto/261201-191453-code-reviewer-ad8de0fef9ea92
 (an untracked file; its findings are restated here so they survive). The
 review also classed each Phase 9 task:
 
-- Before `UNATTENDED_SIGNATURE_GATE_WIRED` may flip: Tasks 9.1 to 9.5 and 9.7.
+- Before `UNATTENDED_SIGNATURE_GATE_WIRED` (Python) or Layer 1's
+  `_UNATTENDED_SIGNATURE_GATE_WIRED` (`scripts/upgrade.sh`) may flip, together:
+  Tasks 9.1 to 9.5 and 9.7.
   Without them, threats T2, T6, T9 and T13 stay open.
 
 - Before the entry is enabled anywhere: Tasks 9.6 and 9.8 to 9.20.

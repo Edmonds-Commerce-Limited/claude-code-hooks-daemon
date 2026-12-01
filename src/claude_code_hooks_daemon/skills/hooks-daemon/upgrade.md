@@ -23,6 +23,8 @@ Upgrade the Claude Code Hooks Daemon and commit the result atomically.
    human: report the printed reason and stop there, and do NOT re-run it
    without `--unattended` on your own initiative. Exit `75` means another
    agent holds the upgrade lock: nothing changed, so there is nothing to do.
+   Until Plan 00625 Phase 9 wires release signature checks, `--unattended`
+   always exits `5` naming Phase 9; treat it like any other exit `5`.
    What each refusal is, and the lock, are in "Unattended upgrades" in the
    daemon clone's `CLAUDE/LLM-UPDATE.md`.
 

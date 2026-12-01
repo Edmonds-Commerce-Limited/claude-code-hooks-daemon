@@ -53,6 +53,12 @@ _RELEASE_ROUTE="false"
 # --unattended: nobody is at the terminal. Forwarded to Layer 2, and it only
 # ever adds refusals (exit 5 = needs a human, nothing changed).
 _UNATTENDED="false"
+# Plan 00625 "Inert Until Phase 9": an unattended run must verify the release
+# tag's signature first, and that check is not wired yet, so --unattended is
+# refused by every route (agent, by hand, cron) whatever the config says. It is
+# a constant, not a variable or a config key, so nothing at run time can flip
+# it; it flips only in the change that wires the signature check (Phase 9).
+readonly _UNATTENDED_SIGNATURE_GATE_WIRED=0
 # --lock-wait=SECONDS: how long to poll for the upgrade lock before giving up.
 _LOCK_WAIT=0
 
@@ -894,6 +900,9 @@ _needs_human() {
     exit "$_NEEDS_HUMAN_EXIT"
 }
 if [ "$_UNATTENDED" = "true" ]; then
+    if [ "$_UNATTENDED_SIGNATURE_GATE_WIRED" != 1 ]; then
+        _needs_human "--unattended is not available yet: an unattended run must verify the release tag's signature, and that check is not wired (Plan 00625 Phase 9). Run the upgrade attended, without --unattended."
+    fi
     if [ "$_RELEASE_ROUTE" = "true" ]; then
         _fail "--unattended cannot be combined with --release: leaving a branch install is a decision for a person, refusing."
     fi
