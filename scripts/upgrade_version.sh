@@ -1734,19 +1734,19 @@ if ! restart_daemon_verified "$VENV_PYTHON"; then
         echo "  $DAEMON_DIR/bin/hooks-daemon restart"
     fi
 
-    if [ "$UNATTENDED" = true ]; then
-        # Nobody is there to fix the config: leave UPGRADE_STARTED true, so the
-        # EXIT trap restores the snapshot and restarts the previous daemon.
-        # The tracking record is not written, it still describes that install.
-        print_error "Unattended: rolling back to the pre-upgrade state instead of leaving a daemon that will not start."
+    if [ "$UNATTENDED" != true ]; then
+        # Don't trigger rollback for daemon start failure - code is updated
+        # User can fix config manually
+        UPGRADE_STARTED=false
+        # The new code stays installed, so the record must describe it.
+        _record_tracking
         exit 1
     fi
 
-    # Don't trigger rollback for daemon start failure - code is updated
-    # User can fix config manually
-    UPGRADE_STARTED=false
-    # The new code stays installed, so the record must describe it.
-    _record_tracking
+    # Unattended, nobody is there to fix the config: leave UPGRADE_STARTED
+    # true, so the EXIT trap restores the snapshot and restarts the previous
+    # daemon. The tracking record is not written, it still describes that install.
+    print_error "Unattended: rolling back to the pre-upgrade state instead of leaving a daemon that will not start."
     exit 1
 fi
 

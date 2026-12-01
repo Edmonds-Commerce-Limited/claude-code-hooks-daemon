@@ -19,6 +19,8 @@ from typing import Final
 
 import pytest
 
+from tests.load_scaling import scaled_seconds
+
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _UPGRADE_SH: Final[Path] = _REPO_ROOT / "scripts" / "upgrade.sh"
 _PROVISION_SH: Final[Path] = _REPO_ROOT / "provision.sh"
@@ -238,7 +240,7 @@ class TestAcquireAndRelease:
         result = _bash(_acquire_body(lock, wait=2))
 
         assert "rc=1" in result.stdout
-        assert 1.5 <= time.monotonic() - started < 15
+        assert 1.5 <= time.monotonic() - started < scaled_seconds(15)
 
 
 class TestHeartbeat:
@@ -712,17 +714,29 @@ class TestWaitSecondsAreDecimal:
         assert "value too great for base" not in result.stderr
 
 
-def _unshare_pidns_available() -> bool:
+_UNSHARE_PIDNS: Final[tuple[str, ...]] = ("-U", "-r", "-p", "-f")
+
+
+def _unshare_pidns_failure() -> str | None:
+    """Why this host cannot create a user + pid namespace, or None when it can.
+
+    A kernel/sandbox capability (CI runners restrict user namespaces via
+    AppArmor), probed by running the exact ``unshare`` the test needs; the
+    probe's own error is the reason reported, never a guess.
+    """
     unshare = shutil.which("unshare")
     if unshare is None:
-        return False
+        return "unshare is not installed"
     probe = subprocess.run(
-        [unshare, "-U", "-r", "-p", "-f", "true"],
+        [unshare, *_UNSHARE_PIDNS, "true"],
         capture_output=True,
+        text=True,
         check=False,
         timeout=_TIMEOUT_SECONDS,
     )
-    return probe.returncode == 0
+    if probe.returncode == 0:
+        return None
+    return f"unshare {' '.join(_UNSHARE_PIDNS)} exited {probe.returncode}: {probe.stderr.strip()}"
 
 
 class TestAProcThatIsNotThisNamespaces:
@@ -732,8 +746,10 @@ class TestAProcThatIsNotThisNamespaces:
     named a pid /proc could not vouch for, and a second process in the same
     namespace judged the LIVE holder dead and took the lock as well."""
 
-    @pytest.mark.skipif(not _unshare_pidns_available(), reason="needs unprivileged pid namespaces")
     def test_a_live_holder_is_never_taken_over_in_that_namespace(self, tmp_path: Path) -> None:
+        failure = _unshare_pidns_failure()
+        if failure is not None:
+            pytest.skip(f"pid namespace creation unavailable here: {failure}")
         lock = tmp_path / "x.lock"
         block = _block(_UPGRADE_SH)
         # The holder is its own bash process (as upgrade.sh is): its $$ is a
@@ -765,7 +781,7 @@ class TestAProcThatIsNotThisNamespaces:
         )
 
         result = subprocess.run(
-            ["unshare", "-U", "-r", "-p", "-f", _BASH, str(script)],
+            ["unshare", *_UNSHARE_PIDNS, _BASH, str(script)],
             capture_output=True,
             text=True,
             check=False,

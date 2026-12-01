@@ -26,7 +26,8 @@ from typing import Any, Final
 
 import yaml
 
-from claude_code_hooks_daemon.handlers.registry import handler_is_enabled
+from claude_code_hooks_daemon.config.models import handler_options
+from claude_code_hooks_daemon.handlers.registry import apply_handler_options, handler_is_enabled
 from claude_code_hooks_daemon.handlers.user_prompt_submit import standing_authorisations
 from claude_code_hooks_daemon.handlers.user_prompt_submit.standing_authorisations import (
     StandingAuthorisationsHandler,
@@ -269,11 +270,11 @@ def project_authorises_auto_upgrade(config_path: Path) -> bool:
     event = handlers.get(_EVENT_KEY) if isinstance(handlers, dict) else None
     if not isinstance(event, dict):
         return False
-    if not handler_is_enabled(
-        event, _HANDLER_KEY, StandingAuthorisationsHandler().tags, default_enabled=True
-    ):
-        return False
     block = event.get(_HANDLER_KEY)
+    handler = StandingAuthorisationsHandler()
+    apply_handler_options(handler, handler_options(block))
+    if not handler_is_enabled(event, _HANDLER_KEY, handler.tags, default_enabled=True):
+        return False
     return auto_upgrade_authorised(block if isinstance(block, dict) else None)
 
 

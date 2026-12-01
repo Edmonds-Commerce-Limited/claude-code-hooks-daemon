@@ -342,20 +342,7 @@ class VersionCheckHandler(SessionStartHandlerBase):
         a project that did opt in, "cannot tell" (its context cannot be read)
         is a refusal that says so: it never invites, and the reader sees why.
         """
-        try:
-            config_path = ProjectContext.config_path()
-        except (RuntimeError, OSError) as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason=(
-                    "without a project config there is no opt-in to daemon-auto-upgrade, "
-                    "so the advisory keeps its ordinary wording"
-                ),
-                level=logging.DEBUG,
-            )
-            return None
-        if not project_authorises_auto_upgrade(config_path):
+        if not self._project_opted_in():
             return None
         try:
             return check_eligibility(
@@ -381,6 +368,29 @@ class VersionCheckHandler(SessionStartHandlerBase):
                 eligible=False,
                 reasons=[f"the project's context cannot be read ({exc})"],
             )
+
+    @staticmethod
+    def _project_opted_in() -> bool:
+        """Whether this project's config opts in to ``daemon-auto-upgrade``.
+
+        The same contract as ``project_authorises_auto_upgrade`` one step
+        earlier: a config path that cannot be resolved holds no opt-in, so the
+        answer is False, logged with that reason.
+        """
+        try:
+            config_path = ProjectContext.config_path()
+        except (RuntimeError, OSError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=(
+                    "without a project config there is no opt-in to daemon-auto-upgrade, "
+                    "so the advisory keeps its ordinary wording"
+                ),
+                level=logging.DEBUG,
+            )
+            return False
+        return project_authorises_auto_upgrade(config_path)
 
     def _outdated_context(self, current: str, latest: str) -> list[str]:
         """The advisory for a daemon older than the latest release (Plan 00625).
