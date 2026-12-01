@@ -442,6 +442,9 @@ commit) as it would for an asked-for upgrade.
 | uncommitted changes in the daemon clone                   | Layer 1 | 5    |
 | a MAJOR version bump                                      | Layer 1 | 5    |
 | a version whose earlier unattended attempt failed         | Layer 1 | 5    |
+| a halt file left by a failed unattended rollback          | Layer 1 | 5    |
+| self-install mode (the daemon's own repository)           | Layer 1 | 5    |
+| a target that is not strictly newer than the clone        | Layer 1 | 1    |
 | a target whose Layer 2 does not support unattended mode   | Layer 1 | 5    |
 | anything the gate lists under `READ THIS FIRST`           | Layer 2 | 5    |
 | combined with `--release`, `--uv` or an older VERSION     | Layer 1 | 1    |
@@ -451,14 +454,19 @@ hits, no `READ THIS FIRST`) is not a human stop: the agent reads, acts and
 re-runs with the digest, as the skill says. Exit 5 is: report the reason and
 leave the upgrade to a human.
 
-**Rollback.** When the new daemon does not start (Step 15) or post-upgrade
-validation fails (Step 16), an unattended run rolls back to the snapshot,
-tries to restart the previous daemon, and exits 1. An attended run keeps the
-new code for a human to fix, as before. The rollback restores the checkout,
-config and hooks; the venv is the one built for the target, as in any
-rollback, and a restart that fails there is not reported separately (the next
-hook starts the daemon, or `hooks-daemon status` shows it down). Check
-`hooks-daemon status` after an exit 1.
+**Rollback.** When the new daemon does not start (Step 15), post-upgrade
+validation fails (Step 16) or project handlers fail to load (Step 16.5), an
+unattended run rolls back to the snapshot, restarts the previous daemon on
+the venv its restored code resolves to (not the target's), and exits 1. The
+stale venvs are removed only after Step 16.5 has passed. An attended run
+keeps the new code for a human to fix, as before.
+
+**Halt file.** If the unattended rollback itself fails (the snapshot cannot be
+restored, or the previous daemon does not restart), Layer 2 writes
+`.claude/hooks-daemon/untracked/auto-upgrade/halted` with the reason. While it
+exists, Layer 1 refuses every unattended run (exit 5) and the version check
+never invites one. A person checks the install (`hooks-daemon status`) and
+removes the file.
 
 **No upgrade loop.** An unattended run that ends in exit 5 or a failure
 records it in `.claude/hooks-daemon/untracked/auto-upgrade/v<version>.state`

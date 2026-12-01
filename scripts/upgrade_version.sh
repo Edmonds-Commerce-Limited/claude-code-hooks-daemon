@@ -885,9 +885,26 @@ LAYER2_SOURCE_CHANGED=false
 # Rollback trap
 # ============================================================
 
+# R6t.3: when an unattended rollback itself fails nobody is there to notice, so
+# the install is marked halted. While <daemon>/untracked/auto-upgrade/halted
+# exists, no version is tried unattended (scripts/upgrade.sh and the version
+# check's pre-check both refuse) until a person checks the install and removes it.
+# shellcheck disable=SC2317  # Invoked from the EXIT trap
+_write_unattended_halt() {
+    local reason="$1" dir="$DAEMON_DIR/untracked/auto-upgrade"
+    if mkdir -p "$dir" \
+        && printf 'reason=%s\ntarget=%s\nsnapshot=%s\n' \
+            "$reason" "${TARGET_VERSION:-}" "${SNAPSHOT_ID:-}" > "$dir/halted"; then
+        print_error "Unattended rollback failed: $reason. Wrote $dir/halted: no unattended upgrade runs until a person checks the install and removes that file."
+    else
+        print_error "Unattended rollback failed: $reason, and the halt file could not be written in $dir. A person must check the install."
+    fi
+}
+
 # shellcheck disable=SC2317  # Invoked indirectly by EXIT trap
 cleanup_on_failure() {
     local exit_code=$?
+    local rollback_problem="" restored_python=""
 
     # Unconditional, and from HERE rather than from Step 10: the baseline is a
     # temp copy Step 5 made, and a positional `rm` after the merge only runs
@@ -908,14 +925,28 @@ cleanup_on_failure() {
                 print_error "Rollback failed. Manual intervention required."
                 print_info "Snapshot ID: $SNAPSHOT_ID"
                 print_info "Snapshots: $(get_snapshot_dir "$DAEMON_DIR")"
+                rollback_problem="the snapshot $SNAPSHOT_ID could not be restored"
             fi
         elif [ -n "$ROLLBACK_REF" ]; then
             # Fallback: just checkout the old ref
-            if git -C "$DAEMON_DIR" checkout "$ROLLBACK_REF" 2>/dev/null; then
+            if git -C "$DAEMON_DIR" checkout "$ROLLBACK_REF"; then
                 print_success "Rolled back git to: $ROLLBACK_REF"
             else
                 print_error "Git rollback failed. Previous ref: $ROLLBACK_REF"
+                rollback_problem="git could not check out the previous ref $ROLLBACK_REF"
             fi
+        else
+            rollback_problem="there was neither a snapshot nor a previous ref to roll back to"
+        fi
+
+        # Step 7 pointed VENV_PYTHON at the TARGET's venv. The restored code
+        # runs on the venv its own fingerprint resolves to, so restart there
+        # (the stale venvs are kept until the upgrade has fully succeeded).
+        if restored_python="$(unset HOOKS_DAEMON_PYTHON HOOKS_DAEMON_VENV_PATH; resolve_existing_venv_python "$DAEMON_DIR")" \
+            && [ -n "$restored_python" ] && [ "$restored_python" != "$VENV_PYTHON" ]; then
+            print_info "Restarting on the venv of the restored code: $restored_python"
+            VENV_PYTHON="$restored_python"
+            VENV_PATH="${restored_python%/bin/*}"
         fi
 
         # A venv rebuild blanked the tracking record before any restart; the
@@ -925,13 +956,19 @@ cleanup_on_failure() {
                 "$PREVIOUS_TRACKED_REF" "$PREVIOUS_TRACKED_SHA" "$PREVIOUS_RECORDED_RELEASE"
         fi
 
-        # Try to restart daemon with old code
+        # Try to restart daemon with old code. We are inside the EXIT trap, so a
+        # failure cannot abort anything; it is recorded instead.
         if venv_python_usable "$VENV_PYTHON"; then
             print_info "Attempting to restart daemon with previous version..."
-            # Best-effort rollback — we're already inside cleanup_on_failure, so
-            # we cannot abort the trap if restart also fails. `if` wrapper
-            # preserves set -e safety while tolerating the failure.
-            if restart_daemon_quick "$VENV_PYTHON" 2>/dev/null; then :; fi
+            if ! restart_daemon_quick "$VENV_PYTHON"; then
+                rollback_problem="${rollback_problem:-the previous daemon did not restart on $VENV_PYTHON}"
+            fi
+        else
+            rollback_problem="${rollback_problem:-no usable venv to restart the previous daemon (${VENV_PYTHON:-none})}"
+        fi
+
+        if [ "${UNATTENDED:-false}" = true ] && [ -n "$rollback_problem" ]; then
+            _write_unattended_halt "$rollback_problem"
         fi
     fi
 }
@@ -1760,10 +1797,6 @@ if ! run_post_install_checks "$PROJECT_ROOT" "$VENV_PYTHON" "$DAEMON_DIR" "false
     exit 1
 fi
 
-if [ "$UNATTENDED" = true ]; then
-    eager_cleanup_stale_venvs "$DAEMON_DIR" "$VENV_PATH"
-fi
-
 # ============================================================
 # Step 16.5: Project-handler load validation (Plan 00143)
 # ============================================================
@@ -1775,10 +1808,16 @@ fi
 # healthy and skips the broken handlers safely; the user just needs to fix and
 # restart. The session-start alert + `health` exit code (Plan 00143) keep
 # nagging until they do.
+#
+# Unattended, nobody would read that warning, so an upgrade that silently drops
+# project guards is rolled back like a failed Step 15 or 16.
 
 log_step "16.5" "Validating project handlers"
 if "$VENV_PYTHON" -m claude_code_hooks_daemon.daemon.cli validate-project-handlers; then
     print_success "All project handlers load correctly"
+elif [ "$UNATTENDED" = true ]; then
+    print_error "Unattended: project handlers fail to load on the new version; rolling back so no project guard is silently dropped."
+    exit 1
 else
     echo ""
     print_warning "PROJECT PROTECTION DEGRADED: one or more project handlers failed to load"
@@ -1788,6 +1827,12 @@ else
     print_info "Fix the handler(s) above, then restart the daemon:"
     echo "  $DAEMON_DIR/bin/hooks-daemon restart"
     print_info "Until then, every new session will show a degraded-protection alert."
+fi
+
+# Unattended, the stale venvs (the previous daemon's among them) go only now,
+# after every step that can still roll back has passed.
+if [ "$UNATTENDED" = true ]; then
+    eager_cleanup_stale_venvs "$DAEMON_DIR" "$VENV_PATH"
 fi
 
 # ============================================================

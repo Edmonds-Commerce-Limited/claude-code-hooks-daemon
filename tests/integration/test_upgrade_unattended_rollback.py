@@ -13,18 +13,24 @@ record what was called, so the wiring under test is the script's own.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Final
 
 import pytest
 
 _LAYER2: Final[Path] = Path(__file__).resolve().parents[2] / "scripts" / "upgrade_version.sh"
+# No PYTHONPATH and no HOOKS_DAEMON_* variables reach the fake install.
+_PATH: Final[str] = os.environ.get("PATH", "/usr/bin:/bin")
 _STEP_15: Final[str] = 'log_step "15"'
 _STEP_15_END: Final[str] = "# The install has succeeded"
 _STEP_16: Final[str] = 'log_step "16"'
 _STEP_16_END: Final[str] = "# Step 16.5"
-_TRAP_START: Final[str] = "cleanup_on_failure() {"
+_STEP_16_5: Final[str] = 'log_step "16.5"'
+_STEP_16_5_END: Final[str] = "# Step 16.6"
+_HALT_START: Final[str] = "_write_unattended_halt() {"
 _TRAP_END: Final[str] = "trap cleanup_on_failure EXIT"
 
 _STUBS: Final[str] = """
@@ -39,7 +45,8 @@ get_snapshot_dir() { echo /nowhere; }
 restore_state_snapshot() { echo "RESTORED_SNAPSHOT $3"; }
 venv_python_usable() { return 0; }
 restore_install_tracking() { echo "RESTORED_TRACKING"; }
-restart_daemon_quick() { echo "RESTARTED_PREVIOUS_DAEMON"; }
+restart_daemon_quick() { echo "RESTARTED_PREVIOUS_DAEMON on $1"; }
+resolve_existing_venv_python() { echo /old-venv/bin/python; }
 eager_cleanup_stale_venvs() { echo "EAGER_CLEANUP"; }
 """
 
@@ -53,9 +60,12 @@ def _run(step: str, *, unattended: bool, fail_step: str) -> subprocess.Completed
     text = _LAYER2.read_text(encoding="utf-8")
     if step == "15":
         block = _slice(text, _STEP_15, _STEP_15_END)
-    else:
+    elif step == "16":
         block = _slice(text, _STEP_16, _STEP_16_END)
-    trap = _slice(text, _TRAP_START, _TRAP_END) + _TRAP_END
+    else:
+        # /v/bin/python does not exist, so the project-handler load check fails.
+        block = _slice(text, _STEP_16_5, _STEP_16_5_END)
+    trap = _slice(text, _HALT_START, _TRAP_END) + _TRAP_END
     start_ok = "true" if fail_step != "15" else "false"
     checks_ok = "true" if fail_step != "16" else "false"
     harness = (
@@ -78,13 +88,32 @@ def _run(step: str, *, unattended: bool, fail_step: str) -> subprocess.Completed
     )
 
 
-@pytest.mark.parametrize("step", ["15", "16"])
+@pytest.mark.parametrize("step", ["15", "16", "16.5"])
 def test_unattended_failure_rolls_back_and_restarts_the_previous_daemon(step: str) -> None:
     result = _run(step, unattended=True, fail_step=step)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "RESTORED_SNAPSHOT snap-1" in result.stdout
     assert "RESTARTED_PREVIOUS_DAEMON" in result.stdout
     assert "REACHED_END" not in result.stdout
+
+
+def test_the_rollback_restarts_on_the_venv_of_the_restored_code() -> None:
+    """Review blocker 3: not on the target's venv that Step 7 switched to."""
+    result = _run("15", unattended=True, fail_step="15")
+    assert "RESTARTED_PREVIOUS_DAEMON on /old-venv/bin/python" in result.stdout
+
+
+def test_a_successful_rollback_writes_no_halt_file() -> None:
+    result = _run("16", unattended=True, fail_step="16")
+    assert "halted" not in result.stdout + result.stderr
+
+
+def test_attended_project_handler_failure_only_warns() -> None:
+    """Attended, Step 16.5 keeps the upgrade and warns, as before."""
+    result = _run("16.5", unattended=False, fail_step="16.5")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "REACHED_END" in result.stdout
+    assert "RESTORED_SNAPSHOT" not in result.stdout
 
 
 @pytest.mark.parametrize("step", ["15", "16"])
@@ -110,7 +139,8 @@ def test_unattended_defers_the_stale_venv_cleanup_until_validation_passed() -> N
     text = _LAYER2.read_text(encoding="utf-8")
     step_15 = text.index(_STEP_15)
     step_16 = text.index(_STEP_16)
-    step_16_end = text.index(_STEP_16_END)
+    # Step 16.5 can roll back an unattended run too, so the cleanup waits for it.
+    step_16_end = text.index(_STEP_16_5_END)
     cleanup_calls = [
         at
         for at in range(step_15, step_16_end)
@@ -123,6 +153,91 @@ def test_unattended_defers_the_stale_venv_cleanup_until_validation_passed() -> N
     assert 'UNATTENDED" = true' in text[unattended - 80 : unattended]
     validation_failure = text.index("exit 1", text.index("run_post_install_checks", step_16))
     assert validation_failure < unattended, "cleanup runs only after validation passed"
+
+
+_LIBS_START: Final[str] = 'source "$INSTALL_LIB_DIR/env_sanitise.sh"'
+_LIBS_END: Final[str] = 'source "$SCRIPT_DIR/lib/python_discovery.sh"'
+
+
+class TestARealFailedRollbackHalts:
+    """Review blocker 3 (R6t.3, V27) on a fake install tree with the real libraries.
+
+    The daemon clone is a real git repository with a real state snapshot and a
+    real venv (``python -m venv``) that has no daemon package, so the previous
+    daemon's restart really fails, as it does when the restored code cannot run.
+    """
+
+    def _tree(self, tmp_path: Path) -> tuple[Path, Path, Path]:
+        project = tmp_path / "project"
+        daemon = project / ".claude" / "hooks-daemon"
+        daemon.mkdir(parents=True)
+        env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": _PATH}
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-q", "--allow-empty", "-m", "v1"],
+            ["tag", "v1.0.0"],
+        ):
+            subprocess.run(["git", "-C", str(daemon), *args], check=True, env=env, timeout=60)
+        venv = daemon / "untracked" / "venv-fake"
+        subprocess.run(
+            [sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=120
+        )
+        return project, daemon, venv / "bin" / "python"
+
+    def _run(
+        self, tmp_path: Path, *, unattended: bool, snapshot_ok: bool
+    ) -> tuple[subprocess.CompletedProcess[str], Path]:
+        project, daemon, python = self._tree(tmp_path)
+        text = _LAYER2.read_text(encoding="utf-8")
+        libs = _slice(text, _LIBS_START, _LIBS_END) + _LIBS_END
+        trap = _slice(text, _HALT_START, _TRAP_END) + _TRAP_END
+        snapshot = (
+            'SNAPSHOT_ID="$(create_state_snapshot "$PROJECT_ROOT" "$DAEMON_DIR" normal)"\n'
+            if snapshot_ok
+            else 'SNAPSHOT_ID="no-such-snapshot"\n'
+        )
+        harness = (
+            "set -euo pipefail\n"
+            f'SCRIPT_DIR="{_LAYER2.parent}"\nINSTALL_LIB_DIR="$SCRIPT_DIR/install"\n'
+            f"{libs}\n"
+            f'PROJECT_ROOT="{project}"\nDAEMON_DIR="{daemon}"\n'
+            f'VENV_PYTHON="{python}"\nVENV_PATH="{python.parent.parent}"\n'
+            f'UNATTENDED={"true" if unattended else "false"}\nTARGET_VERSION=v1.1.0\n'
+            'ROLLBACK_REF="v1.0.0"\nOLD_DEFAULT_CONFIG=""\nPREVIOUS_TRACKED_REF=""\n'
+            'PREVIOUS_TRACKED_SHA=""\nPREVIOUS_RECORDED_RELEASE=""\n'
+            f"{snapshot}"
+            "UPGRADE_STARTED=true\n"
+            f"{trap}\n"
+            "exit 1\n"
+        )
+        result = subprocess.run(
+            ["bash", "-c", harness],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,
+            cwd=project,
+            env={"PATH": _PATH, "HOME": str(tmp_path)},
+        )
+        return result, daemon / "untracked" / "auto-upgrade" / "halted"
+
+    def test_a_failed_restart_of_the_previous_daemon_halts(self, tmp_path: Path) -> None:
+        result, halt = self._run(tmp_path, unattended=True, snapshot_ok=True)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "Rolled back to pre-upgrade state" in result.stdout + result.stderr
+        assert halt.is_file(), result.stdout + result.stderr
+        assert "did not restart" in halt.read_text(encoding="utf-8")
+
+    def test_a_failed_snapshot_restore_halts(self, tmp_path: Path) -> None:
+        result, halt = self._run(tmp_path, unattended=True, snapshot_ok=False)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert halt.is_file(), result.stdout + result.stderr
+        assert "no-such-snapshot" in halt.read_text(encoding="utf-8")
+
+    def test_an_attended_failed_rollback_writes_no_halt_file(self, tmp_path: Path) -> None:
+        result, halt = self._run(tmp_path, unattended=False, snapshot_ok=False)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert not halt.exists()
 
 
 def test_second_pass_carries_the_unattended_flag() -> None:
