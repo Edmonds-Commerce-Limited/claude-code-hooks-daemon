@@ -45,6 +45,7 @@ def _wired_layer1(tmp_path: Path) -> Path:
     wired.write_text(text.replace(_GATE_OFF_LINE, _GATE_ON_LINE), encoding="utf-8")
     return wired
 
+
 _LAYER2_WITH_SUPPORT: Final[str] = """#!/bin/bash
 readonly LAYER2_SUPPORTS_UNATTENDED=1
 printf '%s\\n' "$UPGRADE_FLAGS" > "$FAKE_L2_FLAGS_OUT"
@@ -280,9 +281,7 @@ class TestUnattendedIsInertUntilPhase9:
         assert lines.count(_GATE_OFF_LINE) == 1
         assert _GATE_ON_LINE not in lines
 
-    def test_unattended_with_no_config_is_refused_and_nothing_changes(
-        self, tmp_path: Path
-    ) -> None:
+    def test_unattended_with_no_config_is_refused_and_nothing_changes(self, tmp_path: Path) -> None:
         fixture = _build(tmp_path)
         assert not (fixture.project / ".claude" / "hooks-daemon.yaml").exists()
         head = fixture.head()

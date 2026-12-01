@@ -338,12 +338,26 @@ class VersionCheckHandler(SessionStartHandlerBase):
     def _auto_upgrade_eligibility(self, current: str, latest: str) -> Eligibility | None:
         """The pre-check verdict, or None when the project has not opted in.
 
-        "Cannot tell" (no project context) is a refusal that says so: it never
-        invites an unattended upgrade, and the reader sees why.
+        An opt-in that cannot be read is no opt-in (None: today's wording). For
+        a project that did opt in, "cannot tell" (its context cannot be read)
+        is a refusal that says so: it never invites, and the reader sees why.
         """
         try:
-            if not project_authorises_auto_upgrade(ProjectContext.config_path()):
-                return None
+            config_path = ProjectContext.config_path()
+        except (RuntimeError, OSError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=(
+                    "without a project config there is no opt-in to daemon-auto-upgrade, "
+                    "so the advisory keeps its ordinary wording"
+                ),
+                level=logging.DEBUG,
+            )
+            return None
+        if not project_authorises_auto_upgrade(config_path):
+            return None
+        try:
             return check_eligibility(
                 installed=current,
                 latest=latest,
@@ -358,14 +372,14 @@ class VersionCheckHandler(SessionStartHandlerBase):
                 logger,
                 exc,
                 reason=(
-                    "without a project context there is nothing to judge an automatic "
-                    "upgrade against, so it is refused with that reason"
+                    "an opted-in project whose context cannot be read gives nothing to "
+                    "judge an automatic upgrade against, so it is refused with that reason"
                 ),
                 level=logging.DEBUG,
             )
             return Eligibility(
                 eligible=False,
-                reasons=[f"the project's context or config cannot be read ({exc})"],
+                reasons=[f"the project's context cannot be read ({exc})"],
             )
 
     def _outdated_context(self, current: str, latest: str) -> list[str]:

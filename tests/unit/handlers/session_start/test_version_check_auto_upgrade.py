@@ -119,17 +119,37 @@ class TestAutoUpgradeAdvisory:
         assert "AUTO-UPGRADE" not in text
         assert "To upgrade, use the hooks-daemon skill to upgrade" in text
 
-    def test_no_project_context_keeps_todays_wording(
-        self, new_session_input: dict[str, Any], tmp_path: Path
+    @pytest.mark.parametrize("error", [RuntimeError("no"), OSError("no")])
+    def test_an_unreadable_opt_in_keeps_todays_wording(
+        self, new_session_input: dict[str, Any], tmp_path: Path, error: Exception
     ) -> None:
+        """Review round 3 Suggestion: a project whose opt-in cannot even be read
+        never opted in, so it gets no automatic-upgrade line at all."""
         with (
             _patched(tmp_path),
-            patch(f"{_MODULE}.ProjectContext.config_path", side_effect=RuntimeError("no")),
+            patch(f"{_MODULE}.ProjectContext.config_path", side_effect=error),
         ):
             text = _handle(VersionCheckHandler(), new_session_input, tmp_path)
         assert "AUTO-UPGRADE" not in text
+        assert "Not automatic" not in text
+        assert "cannot be read" not in text
         assert "To upgrade, use the hooks-daemon skill to upgrade" in text
-        # Fail closed AND say so, rather than silently treating it as "not opted in".
+
+    @pytest.mark.parametrize(
+        "unreadable", ["project_root", "self_install_mode", "daemon_untracked_dir"]
+    )
+    def test_an_opted_in_project_whose_context_cannot_be_read_is_refused_and_told(
+        self, new_session_input: dict[str, Any], tmp_path: Path, unreadable: str
+    ) -> None:
+        with (
+            _patched(tmp_path),
+            patch(f"{_MODULE}.ProjectContext.{unreadable}", side_effect=RuntimeError("no")),
+        ):
+            text = _handle(VersionCheckHandler(), new_session_input, tmp_path)
+        assert "AUTO-UPGRADE AUTHORISED" not in text
+        assert "To upgrade, use the hooks-daemon skill to upgrade" in text
+        # Fail closed AND say so: this project did opt in.
+        assert "Not automatic" in text
         assert "cannot be read" in text
 
     def test_major_bump_is_refused_with_the_reason(
