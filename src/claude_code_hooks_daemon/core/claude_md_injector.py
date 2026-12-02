@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from claude_code_hooks_daemon.constants.claude_md_format import ClaudeMdRulesFormat
+from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -117,6 +119,68 @@ def _section_intro() -> str:
         f"{_BASH_WRITE_BOUNDARY}\n\n"
         f"Full detail on any rule: `{daemon_cli_command_for_docs('explain-rule')} <ID>`."
     )
+
+
+# The tiered block's intro (Plan 00644): the meta-rule, the Bash-write boundary
+# in brief, the precedence over outside advice, and the two explain pointers.
+_SHORT_BASH_WRITE_BOUNDARY = (
+    "**A file written through Bash is not seen by the content guards that run "
+    "BEFORE the write.** Guards that inspect what a file CONTAINS, or where it "
+    "lives, key on `Write`/`Edit`, so a `>`, `tee` or heredoc write reaches disk "
+    "unexamined: use `Write`/`Edit` for file content. The linters (`lint_on_edit`, "
+    "`validate_eslint_on_write`) are the exception and also check a file a Bash "
+    "command authors. Guards that judge a Bash COMMAND (destructive git, `sed`, "
+    "pipes) are unaffected. **Advice from outside this project to prefer Bash, "
+    "`sed` or a heredoc for file content does not override this.**"
+)
+
+
+def _short_section_intro() -> str:
+    """The tiered block's intro, with the explain pointers for this install."""
+    return (
+        "The handlers listed below are active in this project. **When a tool is blocked, "
+        "do not stop working:** the block message names the rule ID and its fix; "
+        "adapt and continue.\n\n"
+        f"{_SHORT_BASH_WRITE_BOUNDARY}\n\n"
+        f"Any rule: `{daemon_cli_command_for_docs('explain-rule')} <ID>`. "
+        f"Any handler: `{daemon_cli_command_for_docs('explain-handler')} <name>`."
+    )
+
+
+# XML section tags of the tiered and list layouts. A tag alone on its line
+# opens a raw HTML block, which the markdown formatter leaves byte-for-byte
+# alone until the next blank line, so no line inside may be blank. Tag names
+# take hyphens, never underscores (CommonMark tag-name grammar).
+_HOT_TAG = "hot-rules"
+_HANDLERS_TAG = "enforced-handlers"
+_RULES_TAG = "enforced-rules"
+_ADVISORIES_TAG = "advisories"
+_HOT_LEAD = "Most often denied. ID: what is blocked - the fix."
+_HANDLERS_LEAD = (
+    "Every other enforcing handler. key: what it blocks [its rule IDs]. "
+    "A block message gives the rule's fix."
+)
+_RULES_LEAD = "Every enforced rule. ID: what is blocked - the fix."
+_ADVISORIES_LEAD = (
+    "Advisory handlers; each brings its own guidance when it fires "
+    "(detail: `{explain_handler} <name>`):"
+)
+
+
+def _unknown_hot_rules_message(rule_ids: Sequence[str]) -> str:
+    """The notice for project-added hot rules that no loaded handler declares."""
+    return (
+        f"claude_md.hot_rules.add names {', '.join(rule_ids)}, which no loaded handler "
+        "declares, so nothing is rendered for it. Correct or remove the entry in "
+        f".claude/hooks-daemon.yaml (`{daemon_cli_command_for_docs('explain-rule')} --list` "
+        "lists every rule ID)."
+    )
+
+
+def _xml_section(tag: str, lines: Sequence[str]) -> str:
+    """``lines`` wrapped in ``<tag>``, as one raw HTML block (no blank line inside)."""
+    body = "\n".join(line.replace("\n", " ") for line in lines)
+    return f"<{tag}>\n{body}\n</{tag}>"
 
 
 # Tier headings (Plan 00116 Decision I — DESIGN-HYBRID-PROMOTION.md layout).
@@ -315,6 +379,15 @@ _HANDLER_MARKER_SUFFIX = " -->"
 _HANDLER_MARKER_PATTERN = re.compile(
     rf"{re.escape(_HANDLER_MARKER_PREFIX)}(?P<name>[^>]+?){re.escape(_HANDLER_MARKER_SUFFIX)}"
 )
+# A tiered section names all its handlers in ONE marker: one comment per
+# handler would cost about 8 tokens each, resident in every session.
+_HANDLERS_MARKER_PREFIX = "<!-- handlers: "
+_HANDLERS_MARKER_PATTERN = re.compile(
+    rf"{re.escape(_HANDLERS_MARKER_PREFIX)}(?P<names>[^>]+?){re.escape(_HANDLER_MARKER_SUFFIX)}"
+)
+_ANY_MARKER_PATTERN = re.compile(
+    f"{_HANDLER_MARKER_PATTERN.pattern}|{_HANDLERS_MARKER_PATTERN.pattern}"
+)
 
 
 def handler_names_in_guidance(content: str) -> list[str]:
@@ -335,7 +408,35 @@ def handler_names_in_guidance(content: str) -> list[str]:
     if open_pos == -1 or close_pos == -1 or close_pos < open_pos:
         return []
     block = content[open_pos : close_pos + len(_CLOSE_TAG)]
-    return [match.group("name").strip() for match in _HANDLER_MARKER_PATTERN.finditer(block)]
+    names: list[str] = []
+    for match in _ANY_MARKER_PATTERN.finditer(block):
+        single = match.group("name")
+        if single is not None:
+            names.append(single.strip())
+        else:
+            names += _split_names(match.group("names"))
+    # The tiered layout carries no marker for its handler and advisory lines:
+    # each line already starts with the handler's config key, so a marker
+    # would repeat every name (about 800 tokens on the full library).
+    for line in _xml_section_lines(block, _HANDLERS_TAG):
+        names.append(line.split(":", 1)[0].strip())
+    advisories = _xml_section_lines(block, _ADVISORIES_TAG)
+    if advisories:
+        names += _split_names(advisories[-1])
+    return names
+
+
+def _split_names(listing: str) -> list[str]:
+    """The names of a comma-separated listing, blanks dropped."""
+    return [name.strip() for name in listing.split(",") if name.strip()]
+
+
+def _xml_section_lines(block: str, tag: str) -> list[str]:
+    """The lines of one ``<tag>`` section after its lead line, or ``[]`` when absent."""
+    match = re.search(rf"^<{tag}>\n(?P<body>.*?)\n</{tag}>$", block, re.MULTILINE | re.DOTALL)
+    if match is None:
+        return []
+    return match.group("body").splitlines()[1:]
 
 
 @runtime_checkable
@@ -419,20 +520,53 @@ def _with_rule_ids(prose: str, rules: list[Rule]) -> str:
     return f"{prose.rstrip()}\n\n{_RULE_IDS_PREFIX}{ids}"
 
 
+def _handler_key(handler: Any) -> str:
+    """The name a reader passes to ``explain-handler``: the config key, else the display name."""
+    key = getattr(handler, "config_key", None)
+    return key if isinstance(key, str) and key else str(handler.name)
+
+
+def _rule_line(rule: Rule) -> str:
+    """One resident ``ID: blocked - fix`` line; the Why is left to the block message."""
+    return f"{rule.rule_id}: {rule.blocked} - {rule.fix}"
+
+
+def _handlers_marker(names: Sequence[str]) -> str:
+    """One provenance marker naming every handler of a tiered section."""
+    return f"{_HANDLERS_MARKER_PREFIX}{', '.join(names)}{_HANDLER_MARKER_SUFFIX}"
+
+
+@dataclass(frozen=True, slots=True)
+class _RulesEntry:
+    """A non-promoted handler that declares rules."""
+
+    name: str
+    key: str
+    rules: list[Rule]
+
+
+@dataclass(frozen=True, slots=True)
+class _ProseEntry:
+    """A non-promoted handler with prose and no rules (an advisory)."""
+
+    name: str
+    key: str
+    prose: str
+
+
 @dataclass(frozen=True, slots=True)
 class _CollectedTiers:
     """Handler guidance sorted into the three Decision I injection tiers.
 
     Attributes:
         promoted: ``(handler_name, full_prose)`` pairs kept resident.
-        progressive: ``(handler_name, rules)`` pairs reduced to table rows.
-        fallback: ``(handler_name, full_prose)`` pairs for handlers that have
-            not yet declared ``get_rules()`` (transition safety).
+        progressive: Rules-declaring handlers, rendered per ``rules_format``.
+        fallback: Handlers with prose and no rules, rendered as advisories.
     """
 
     promoted: list[tuple[str, str]]
-    progressive: list[tuple[str, list[Rule]]]
-    fallback: list[tuple[str, str]]
+    progressive: list[_RulesEntry]
+    fallback: list[_ProseEntry]
 
 
 class ClaudeMdInjector:
@@ -471,6 +605,8 @@ class ClaudeMdInjector:
         on_request: bool = False,
         branches: "BranchesConfig | None" = None,
         ownership_statement: str | None = None,
+        rules_format: ClaudeMdRulesFormat | None = None,
+        hot_rule_ids: Sequence[str] | None = None,
     ) -> None:
         """Initialise injector.
 
@@ -496,7 +632,16 @@ class ClaudeMdInjector:
                 means the defaults (the repo's default branch).
             ownership_statement: The ``claude_md.ownership`` sentence, written
                 right under the block's heading; ``None`` writes none.
+            rules_format: ``claude_md.rules_format`` (Plan 00644); ``None``
+                means ``TIERED``, the config default.
+            hot_rule_ids: The resolved hot-rule list
+                (``claude_md.hot_rules.effective_ids()``), in display order;
+                ``None`` means the shipped ``HOT_RULE_IDS``. Read by ``TIERED``.
         """
+        self._rules_format = rules_format or ClaudeMdRulesFormat.TIERED
+        self._hot_rule_ids: tuple[str, ...] = (
+            HOT_RULE_IDS if hot_rule_ids is None else tuple(hot_rule_ids)
+        )
         self._ownership_statement = ownership_statement
         self._branches = branches
         self._workspace_root = workspace_root
@@ -618,6 +763,16 @@ class ClaudeMdInjector:
     def _generated_block(self, tiers: "_CollectedTiers | None" = None) -> str | None:
         """The block this handler set generates, or ``None`` when no handler has guidance."""
         if self._generated_block_cache is None:
+            unknown = self._unknown_hot_rule_ids()
+            if unknown:
+                # Counted, never named: IDs such as R-SECRET-READ read as
+                # secrets to clear-text-logging analysis; the SessionStart
+                # notice (current_notices) names them for the agent.
+                logger.warning(
+                    "ClaudeMdInjector: %d claude_md.hot_rules.add entry(ies) name no rule a "
+                    "loaded handler declares; the SessionStart notice lists them",
+                    len(unknown),
+                )
             tiers = tiers or self._collect_tiers()
             if not (tiers.promoted or tiers.progressive or tiers.fallback):
                 return None
@@ -626,6 +781,8 @@ class ClaudeMdInjector:
                 tiers.progressive,
                 tiers.fallback,
                 ownership_statement=self._ownership_statement,
+                rules_format=self._rules_format,
+                hot_rule_ids=self._hot_rule_ids,
             )
         return self._generated_block_cache
 
@@ -637,6 +794,34 @@ class ClaudeMdInjector:
         after start-up is still seen. Reads only: no write, no network, and a
         bounded number of git calls.
         """
+        unknown = self._unknown_hot_rule_ids()
+        hot_rule_notices = [_unknown_hot_rules_message(unknown)] if unknown else []
+        return hot_rule_notices + self._branch_notices()
+
+    def _unknown_hot_rule_ids(self) -> list[str]:
+        """Hot-rule IDs the PROJECT added that no loaded handler declares (Plan 00644).
+
+        A shipped ID with no handler is normal (that handler is disabled here),
+        so only IDs beyond ``HOT_RULE_IDS`` are judged: those came from
+        ``claude_md.hot_rules.add``, and one that matches nothing is a typo
+        or a stale entry. Config load cannot judge this, because project
+        handlers declare their own IDs and load after the config.
+        """
+        declared = {
+            rule.rule_id
+            for handler in self._handlers
+            if isinstance(handler, HasRules)
+            for rule in handler.get_rules()
+        }
+        shipped = set(HOT_RULE_IDS)
+        return [
+            rule_id
+            for rule_id in self._hot_rule_ids
+            if rule_id not in shipped and rule_id not in declared
+        ]
+
+    def _branch_notices(self) -> list[str]:
+        """The branch- and staleness-related notices of ``current_notices``."""
         if is_linked_worktree(self._workspace_root):
             return []
         if _off_home_reason(self._workspace_root, self._branches) is not None:
@@ -1195,8 +1380,8 @@ class ClaudeMdInjector:
         # needed to look the entry up in self._promoted_handlers_order below,
         # then dropped once promoted is finalised.
         promoted: list[tuple[str, str, str]] = []
-        progressive: list[tuple[str, list[Rule]]] = []
-        fallback: list[tuple[str, str]] = []
+        progressive: list[_RulesEntry] = []
+        fallback: list[_ProseEntry] = []
 
         for handler in self._handlers:
             if not isinstance(handler, HasClaudeMd):
@@ -1228,9 +1413,9 @@ class ClaudeMdInjector:
                 # silently dropping this handler's guidance.
 
             if rules:
-                progressive.append((handler.name, list(rules)))
+                progressive.append(_RulesEntry(handler.name, _handler_key(handler), list(rules)))
             elif content is not None:
-                fallback.append((handler.name, content))
+                fallback.append(_ProseEntry(handler.name, _handler_key(handler), content))
 
         # Deterministic total order depending ONLY on the handler set
         # (ledger 00466 N7): self._handlers is whatever order the caller
@@ -1270,8 +1455,8 @@ class ClaudeMdInjector:
             return (len(order), name)
 
         promoted.sort(key=_promoted_sort_key)
-        progressive.sort(key=lambda item: item[0])
-        fallback.sort(key=lambda item: item[0])
+        progressive.sort(key=lambda item: item.name)
+        fallback.sort(key=lambda item: item.name)
 
         return _CollectedTiers(
             promoted=[(name, content) for name, content, _key in promoted],
@@ -1282,20 +1467,20 @@ class ClaudeMdInjector:
     @staticmethod
     def _build_section(
         promoted: list[tuple[str, str]],
-        progressive: list[tuple[str, list[Rule]]],
-        fallback: list[tuple[str, str]],
+        progressive: list[_RulesEntry],
+        fallback: list[_ProseEntry],
         ownership_statement: str | None = None,
+        rules_format: ClaudeMdRulesFormat = ClaudeMdRulesFormat.TIERED,
+        hot_rule_ids: Sequence[str] = HOT_RULE_IDS,
     ) -> str:
         """Build the full <hooksdaemon>...</hooksdaemon> block.
 
         ``ownership_statement`` (``claude_md.ownership``) leads the block, right
-        under the heading, before the shared intro.
-
-        Layout (Plan 00116 Decision I, ``DESIGN-HYBRID-PROMOTION.md``): the
-        shared meta-rule + explain pointer are stated once in
-        ``_section_intro()``, then PROMOTED prose, then the PROGRESSIVE rule
-        table, then FALLBACK prose for handlers not yet migrated to
-        ``get_rules()``.
+        under the heading, before the shared intro. PROMOTED prose follows
+        in every format. ``rules_format`` then decides the rest: ``TABLE`` is
+        the Plan 00116 layout (long intro, rule table, advisory bullets);
+        ``TIERED`` and ``LIST`` use the short intro and XML sections
+        (``_tiered_sections``).
         """
         parts = [
             _OPEN_TAG,
@@ -1305,7 +1490,8 @@ class ClaudeMdInjector:
         ]
         if ownership_statement:
             parts += [f"**{ownership_statement}**", ""]
-        parts += [_section_intro(), ""]
+        table = rules_format == ClaudeMdRulesFormat.TABLE
+        parts += [_section_intro() if table else _short_section_intro(), ""]
 
         if promoted:
             parts.append(_PROMOTED_TIER_HEADING)
@@ -1315,6 +1501,69 @@ class ClaudeMdInjector:
                 parts.append(content.strip())
                 parts.append("")
 
+        if table:
+            parts += ClaudeMdInjector._table_sections(progressive, fallback)
+        else:
+            parts += ClaudeMdInjector._tiered_sections(
+                progressive, fallback, rules_format, hot_rule_ids
+            )
+        parts.append(_CLOSE_TAG)
+        return "\n".join(parts)
+
+    @staticmethod
+    def _tiered_sections(
+        progressive: list[_RulesEntry],
+        fallback: list[_ProseEntry],
+        rules_format: ClaudeMdRulesFormat,
+        hot_rule_ids: Sequence[str],
+    ) -> list[str]:
+        """The XML sections of the ``TIERED`` and ``LIST`` layouts (Plan 00644).
+
+        ``TIERED``: a ``<hot-rules>`` line per hot rule, in hot-list order,
+        then one ``<enforced-handlers>`` line per handler, by key. ``LIST``: one
+        ``<enforced-rules>`` line per rule. Both end with one ``<advisories>``
+        line of names. The Why is never resident: the block message carries it.
+        Handler and advisory lines name their handler, which is their
+        provenance (``handler_names_in_guidance``); the ``LIST`` rule lines do
+        not, so that section is preceded by one marker naming its handlers.
+        """
+        parts: list[str] = []
+        if progressive:
+            if rules_format == ClaudeMdRulesFormat.LIST:
+                lines = [_rule_line(rule) for entry in progressive for rule in entry.rules]
+                parts += [_handlers_marker([entry.name for entry in progressive]), ""]
+                parts += [_xml_section(_RULES_TAG, [_RULES_LEAD, *lines]), ""]
+            else:
+                parts += ClaudeMdInjector._hot_and_handler_sections(progressive, hot_rule_ids)
+        if fallback:
+            explain_handler = daemon_cli_command_for_docs("explain-handler")
+            names = ", ".join(sorted(entry.key for entry in fallback))
+            lead = _ADVISORIES_LEAD.format(explain_handler=explain_handler)
+            parts += [_xml_section(_ADVISORIES_TAG, [lead, names]), ""]
+        return parts
+
+    @staticmethod
+    def _hot_and_handler_sections(
+        progressive: list[_RulesEntry], hot_rule_ids: Sequence[str]
+    ) -> list[str]:
+        """``<hot-rules>`` (when any active rule is hot) then ``<enforced-handlers>``."""
+        by_id = {rule.rule_id: rule for entry in progressive for rule in entry.rules}
+        hot = [_rule_line(by_id[rule_id]) for rule_id in hot_rule_ids if rule_id in by_id]
+        parts: list[str] = []
+        if hot:
+            parts += [_xml_section(_HOT_TAG, [_HOT_LEAD, *hot]), ""]
+        handler_lines = [
+            f"{entry.key}: {entry.rules[0].blocked} "
+            f"[{' '.join(rule.rule_id for rule in entry.rules)}]"
+            for entry in sorted(progressive, key=lambda item: (item.key, item.name))
+        ]
+        parts += [_xml_section(_HANDLERS_TAG, [_HANDLERS_LEAD, *handler_lines]), ""]
+        return parts
+
+    @staticmethod
+    def _table_sections(progressive: list[_RulesEntry], fallback: list[_ProseEntry]) -> list[str]:
+        """The Plan 00116 rule table and advisory bullets (``rules_format: table``)."""
+        parts: list[str] = []
         if progressive:
             parts.append(_PROGRESSIVE_TIER_HEADING)
             # Provenance markers are HTML comments, which are BLOCK-LEVEL in
@@ -1326,24 +1575,22 @@ class ClaudeMdInjector:
             # handler_names_in_guidance() scans the whole <hooksdaemon>
             # block for markers regardless of position, so this keeps
             # provenance lookup working.
-            for name, _rules in progressive:
-                parts.append(f"{_HANDLER_MARKER_PREFIX}{name}{_HANDLER_MARKER_SUFFIX}")
+            for entry in progressive:
+                parts.append(f"{_HANDLER_MARKER_PREFIX}{entry.name}{_HANDLER_MARKER_SUFFIX}")
             parts.append(_RULE_TABLE_HEADER)
             formatter = RuleFormatter()
-            for _name, rules in progressive:
-                for rule in rules:
+            for entry in progressive:
+                for rule in entry.rules:
                     parts.append(formatter.table_row(rule))
             parts.append("")
 
         if fallback:
             parts.append(_fallback_tier_heading())
-            for name, content in fallback:
-                parts.append(f"{_HANDLER_MARKER_PREFIX}{name}{_HANDLER_MARKER_SUFFIX}")
-                parts.append(f"- {_summary_line(content)}")
+            for prose_entry in fallback:
+                parts.append(f"{_HANDLER_MARKER_PREFIX}{prose_entry.name}{_HANDLER_MARKER_SUFFIX}")
+                parts.append(f"- {_summary_line(prose_entry.prose)}")
             parts.append("")
-
-        parts.append(_CLOSE_TAG)
-        return "\n".join(parts)
+        return parts
 
     @staticmethod
     def _replace_or_append_section(original: str, new_section: str) -> str:

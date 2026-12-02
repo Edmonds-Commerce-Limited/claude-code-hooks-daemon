@@ -459,6 +459,8 @@ class DaemonController:
             on_request=claude_md_on_request,
             branches=branches,
             ownership_statement=ownership.ownership_statement(claude_md),
+            rules_format=claude_md.rules_format if claude_md else None,
+            hot_rule_ids=claude_md.hot_rules.effective_ids() if claude_md else None,
         )
         ownership.configure(claude_md)
         # Wired now, not after the injection: the SessionStart that started this

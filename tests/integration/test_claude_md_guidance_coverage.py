@@ -1033,11 +1033,14 @@ class TestGuidanceActuallyReachesClaudeMd:
         classes = _discover_handler_classes()
         present = self._markers_in_claude_md()
 
+        # Promoted prose is marked by display name; a tiered handler or
+        # advisory line names its handler by config key (Plan 00644).
         missing = sorted(
             f"{class_name} (name={classes[class_name]().name})"
             for class_name in _EARNS_GUIDANCE
             if class_name not in _DORMANT_IN_THIS_PROJECT
             and classes[class_name]().name not in present
+            and classes[class_name]().config_key not in present
         )
 
         assert not missing, (

@@ -229,6 +229,10 @@ rules:
   - glob: "*.md"
     tools: [docs_qa, plan_qa]
     why: docs QA and plan QA check markdown; no test imports it
+  - path_glob: "CLAUDE/Plan/**/*.py"
+    tools: [format, lint]
+    why: a plan's probe or measurement script is evidence for that plan, run by
+      hand; nothing imports it, so only the formatter and linter judge it
   - glob: "*.sh"
     tools: [shell_check]
     why: shellcheck covers shell scripts

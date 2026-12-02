@@ -4,7 +4,9 @@ A ``|`` in a rule's text split its table row, even inside a code span, and the
 GFM parser dropped the surplus cells, so the Fix of R-CURL-PIPE-SHELL (and of
 every other rule with a pipe) silently vanished from the injected CLAUDE.md
 block. This builds the block from EVERY discovered handler, with nothing
-promoted so every rule is a row, and checks each row.
+promoted so every rule is a row, and checks each row. The table is the
+``claude_md.rules_format: table`` escape hatch since Plan 00644 made the tiered
+layout the default, so the format is asked for explicitly.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.constants.claude_md_format import ClaudeMdRulesFormat
 from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule
@@ -58,7 +61,9 @@ def _table_rows(tmp_path: Path) -> list[str]:
     assert len(discovered) > 50, "discovery found too few handlers to be the real set"
     handlers = [_RealGuidance(h.config_key, h.claude_md, h.rules) for h in discovered]
     (tmp_path / "CLAUDE.md").write_text("# Project\n")
-    ClaudeMdInjector(workspace_root=tmp_path, handlers=handlers).inject()
+    ClaudeMdInjector(
+        workspace_root=tmp_path, handlers=handlers, rules_format=ClaudeMdRulesFormat.TABLE
+    ).inject()
     lines = (tmp_path / "CLAUDE.md").read_text().splitlines()
     header = next(i for i, line in enumerate(lines) if line.startswith("| ID"))
     rows = []

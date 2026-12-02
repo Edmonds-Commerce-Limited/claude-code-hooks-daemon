@@ -439,6 +439,31 @@ Every removal, every attempt git refused and every keep verdict is listed by `bi
 
 `branch-sweep --clean` leaves a live agent's worktree and branch alone, locally and on the remote, and prints `Skipped <name>: ...` with the reason. Three signals mark one: a `running` work-queue record naming the branch or worktree, a worktree under `.claude/worktrees/` (Claude Code creates and cleans those itself), and a worktree git reports `locked`. `worktree-reap` honours the work-queue and lock signals too.
 
+## Rule tiers in the CLAUDE.md block (`claude_md.rules_format`, `claude_md.hot_rules`)
+
+```yaml
+claude_md:
+  rules_format: tiered            # tiered (default) | list | table
+  hot_rules:
+    add: [R-GIT-RESET-HARD]       # also keep these resident
+    remove: [R-SECRET-READ]       # take these off the shipped list
+  promotion:
+    promoted_handlers: []         # handlers whose full prose stays resident
+```
+
+The daemon writes a `<hooksdaemon>` block into `CLAUDE.md`, loaded in every session. With `tiered` each enforcing handler lands in exactly one tier:
+
+| Tier           | Chosen by                                     | Resident text                                     |
+| -------------- | --------------------------------------------- | ------------------------------------------------- |
+| Promoted       | `promotion.promoted_handlers` (config keys)   | the handler's full guidance, then its `IDs:` line |
+| Hot rules      | the shipped hot list, adjusted by `hot_rules` | one `ID: blocked - fix` line per rule             |
+| Other handlers | every other enforcing handler                 | one `key: blocked [rule IDs]` line                |
+| Advisories     | handlers that never block                     | their names, on one line                          |
+
+A promoted handler's rules are not repeated as hot or handler lines. Every rule ID stays resident in one of the tiers. A rule's Why is never resident: every block message carries the rule's fix and the `explain-rule <ID>` command that prints its full detail, after the handler's own text and before the closing `To disable:` line.
+
+The shipped hot list is data, in `constants/claude_md_hot_rules.py`: the rules most often denied in practice. `add` entries follow it; an entry must be a rule ID (`R-...`), and one ID in both lists is a config error. An `add` entry no loaded handler declares renders nothing and is reported at SessionStart and in the daemon log. `list` renders every rule as an `ID: blocked - fix` line; `table` restores the earlier four-column table. Both are kept for one release cycle.
+
 ## Ownership statement (`claude_md.ownership`)
 
 ```yaml

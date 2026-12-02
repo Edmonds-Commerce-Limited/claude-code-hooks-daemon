@@ -1,4 +1,4 @@
-# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use) and Plan 00636 (owner_wait_stop_guard).
+# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard) and Plan 00644 (claude_md.rules_format, claude_md.hot_rules).
 version: "3.77.0"
 date: "UNRELEASED"
 
@@ -490,6 +490,37 @@ config_changes:
             coordinator_conduct:
               enabled: true
               priority: 48
+    - key: claude_md.rules_format
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00644), and a changed default for the injected CLAUDE.md
+        block. `tiered` (default): hot rules as `ID: blocked - fix` lines,
+        every other enforcing handler as one `key: blocked [rule IDs]` line,
+        advisories as one line of names, in XML section tags. `list`: every
+        rule as an `ID: blocked - fix` line. `table`: the previous padded
+        four-column table. `list` and `table` are kept for one release cycle.
+        The block regenerates at the first daemon restart after upgrading.
+      migration_note: >-
+        Nothing to do. Set `rules_format: table` only if a tool of the project
+        parses the table rows.
+      example_yaml: |
+        claude_md:
+          rules_format: tiered
+    - key: claude_md.hot_rules
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00644). `add` and `remove` adjust the shipped list of hot
+        rules, whose `ID: blocked - fix` line stays resident under the tiered
+        format. Entries must be rule IDs (`R-...`); one ID in both lists is a
+        config error; an `add` entry no loaded handler declares renders
+        nothing and is reported at SessionStart and as a log warning.
+      example_yaml: |
+        claude_md:
+          hot_rules:
+            add: [R-GIT-RESET-HARD]
+            remove: []
   removed:
     - key: handlers.user_prompt_submit.idle_housekeeping_advisory.options.stale_scratch_days
       description: >-

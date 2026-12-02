@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from claude_code_hooks_daemon.constants.claude_md_format import ClaudeMdRulesFormat
 from claude_code_hooks_daemon.constants.timeout import Timeout
 
 _OPEN_TAG = "<hooksdaemon>"
@@ -195,7 +196,7 @@ class TestClaudeMdInjectorCreateSection:
         content = claude_md.read_text()
         assert _OPEN_TAG in content
         assert _CLOSE_TAG in content
-        assert "Pipe Blocker" in content
+        assert "pipe_blocker" in content
         assert "# My Project" in content  # original content preserved
 
     def test_replaces_existing_section(self, tmp_path: Path) -> None:
@@ -1518,6 +1519,7 @@ class TestTwoTierPromotedBlock:
             workspace_root=tmp_path,
             handlers=[handler],
             promoted_handlers=[],
+            rules_format=ClaudeMdRulesFormat.TABLE,
         )
         injector.inject()
 
@@ -1549,6 +1551,7 @@ class TestTwoTierPromotedBlock:
             workspace_root=tmp_path,
             handlers=[advisory],
             promoted_handlers=[],
+            rules_format=ClaudeMdRulesFormat.TABLE,
         )
         injector.inject()
 
@@ -1601,6 +1604,7 @@ class TestTwoTierPromotedBlock:
             workspace_root=tmp_path,
             handlers=[handler, fallback],
             promoted_handlers=[],
+            rules_format=ClaudeMdRulesFormat.TABLE,
         )
         injector.inject()
 
@@ -1630,6 +1634,7 @@ class TestTwoTierPromotedBlock:
             workspace_root=tmp_path,
             handlers=[handler_a, handler_b],
             promoted_handlers=[],
+            rules_format=ClaudeMdRulesFormat.TABLE,
         )
         injector.inject()
 
@@ -1837,6 +1842,11 @@ class _DormantCapableStub(_StubHandler):
         return self._dormant
 
 
+# Every rules format keeps a non-promoted rule's ID resident (the Why is not,
+# under the default tiered format), so presence is asserted on the ID.
+_A_RULE_ID = "R-PLAN-CLOSE-APPROVAL"
+
+
 def _a_rule() -> Any:
     """A rule whose Why column asserts something about THIS project."""
     from claude_code_hooks_daemon.constants.rule_ids import RuleID
@@ -1875,7 +1885,7 @@ class TestADormantHandlerIsNotAnnouncedAsEnforced:
             tmp_path,
             [_DormantCapableStub("gate", None, [_a_rule()], dormant=True)],
         )
-        assert "This project requires a human to close a plan" not in block
+        assert _A_RULE_ID not in block
 
     def test_a_dormant_handler_is_not_listed_among_the_active_handlers_either(
         self, tmp_path: Path
@@ -1901,14 +1911,14 @@ class TestADormantHandlerIsNotAnnouncedAsEnforced:
             tmp_path,
             [_DormantCapableStub("gate", None, [_a_rule()], dormant=False)],
         )
-        assert "This project requires a human to close a plan" in block
+        assert _A_RULE_ID in block
 
     def test_a_handler_that_does_not_declare_dormancy_is_treated_as_active(
         self, tmp_path: Path
     ) -> None:
         """Back-compat: the protocol is optional, and absence means enforcing."""
         block = self._block(tmp_path, [_StubHandler("gate", None, [_a_rule()])])
-        assert "This project requires a human to close a plan" in block
+        assert _A_RULE_ID in block
 
     def test_a_dormant_handler_does_not_suppress_its_neighbours(self, tmp_path: Path) -> None:
         """Skipping one handler must not drop the rest of the block."""
@@ -1922,7 +1932,7 @@ class TestADormantHandlerIsNotAnnouncedAsEnforced:
             ],
         )
         assert handler_names_in_guidance(block) == ["loud"]
-        assert "This project requires a human to close a plan" not in block
+        assert _A_RULE_ID not in block
 
 
 class _ScopedStub(_StubHandler):
@@ -1964,7 +1974,7 @@ class TestGuidanceIsLeftOutWhereItDoesNotApply:
 
     def test_an_irrelevant_handlers_rule_row_is_absent(self, tmp_path: Path) -> None:
         block = self._block(tmp_path, [_ScopedStub("team", None, [_a_rule()], relevant=False)])
-        assert "This project requires a human to close a plan" not in block
+        assert _A_RULE_ID not in block
 
     def test_an_irrelevant_handlers_prose_is_absent(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.core.claude_md_injector import handler_names_in_guidance
@@ -1981,7 +1991,7 @@ class TestGuidanceIsLeftOutWhereItDoesNotApply:
     def test_a_relevant_handler_is_announced(self, tmp_path: Path) -> None:
         """The control: the gate must not simply drop every scoped handler."""
         block = self._block(tmp_path, [_ScopedStub("team", None, [_a_rule()], relevant=True)])
-        assert "This project requires a human to close a plan" in block
+        assert _A_RULE_ID in block
 
     def test_the_protocol_is_recognised_structurally(self) -> None:
         from claude_code_hooks_daemon.core.claude_md_injector import HasGuidanceRelevance
