@@ -79,7 +79,7 @@ are accepted as won't-chase (the guard advises, it is not a sandbox).
   Targeted QA green.
   **Preconditions for switching to `mode: block`** (independent review of
   PR #233, `subagent-reports/261123-opus-independent-review-pr233.md`; fixed
-  in advise: findings 1, 4, 6, 7; OPEN: 3, and 2 only for `docker exec`/`ssh`):
+  in advise: findings 1, 3, 4, 6, 7; OPEN: 2 only for `docker exec`/`ssh` (owner question O3)):
   - Finding 2 (re-scoped 2026-11-24, see Decision): CLOSED `npm t` and
     `pre-commit run`; OWNER QUESTION `docker exec` and `ssh`; WON'T-CHASE the
     rest. The original list, about 40 wrapper and launcher bypasses the classifier misses:
@@ -92,10 +92,14 @@ are accepted as won't-chase (the guard advises, it is not a sandbox).
     `pnpm vitest`, `yarn jest`, `bunx`), `cargo +nightly test`,
     `pre-commit run`, `run_autofix.sh`, and container or remote execution
     (`docker exec`, `ssh`; owner to rule).
-  - Finding 3, sub-agents of a host seat are never judged (`duty_gate`
-    returns NOT_APPLICABLE off the main thread): needs an owner ruling to
-    accept (and document) or to arm sub-agents.
-  - Also check the teamchat kit emits `duty` (finding 10) before promoting.
+  - Finding 3, sub-agents of a host seat were never judged (`duty_gate`
+    returned NOT_APPLICABLE off the main thread): CLOSED by commit `e5fcd12c9`
+    (owner Q1, 2026-11-24), which arms a host seat's sub-agents on the
+    declared duty, advise only (`host_seat_lane_guard.py`,
+    `include_subagents=True`).
+  - Finding 10 (a null `duty`): CLOSED by owner ruling D1, only an explicit
+    `host` duty arms (see Decision). Still check the teamchat kit emits `duty`
+    before promoting to block.
 
 ## Dependencies
 
