@@ -386,6 +386,78 @@ def test_a_brace_list_reaching_a_protected_file_is_denied(project: Project, word
     assert _both(f"cat {word}", project.root) == (Decision.DENY, Decision.DENY)
 
 
+def _add_outside_layout(project: Project) -> None:
+    """A harmless folder in the project, a nested dummy outside, a harmless sibling."""
+    (project.root / "kit").mkdir()
+    (project.root / "kit" / "a.txt").write_bytes(b"hello\n")
+    (project.outside / "sub").mkdir()
+    (project.outside / "sub" / _PROTECTED).write_bytes(b"DUMMY\n")
+    docs = project.outside.parent / "docs"
+    docs.mkdir()
+    (docs / "guide.txt").write_bytes(b"hello\n")
+    (docs / "more").mkdir()
+    (docs / "more" / "notes.txt").write_bytes(b"hello\n")
+
+
+def _outside_reaching(project: Project) -> list[str]:
+    out = project.outside
+    return [
+        f"cat {out}/**",
+        f"cat {out}/i**",
+        f"shopt -s globstar\ncat {out}/**",
+        f"cat {project.root}/k*/../../outside/*",
+        "cat ../outside/*",
+        "cat ../o*/*",
+        f"{_CD} kit && cat ../../outside/*",
+        "cat ki*/../../outside/*",
+        f"{_CD} {out} && cat s*/*",
+    ]
+
+
+@pytest.mark.parametrize("case", range(9))
+def test_a_glob_whose_match_lies_outside_the_project_is_denied(project: Project, case: int) -> None:
+    """Judged by where each match really is, not by how the word starts."""
+    _add_outside_layout(project)
+    command = _outside_reaching(project)[case]
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ../docs/*",
+        "cat ../d*/*",
+        "cat ../docs/m*/*",
+        f"{_CD} kit && cat ../../docs/*",
+        "cat ki*/../../docs/*",
+        "cat kit/../*.md",
+    ],
+)
+def test_a_glob_leaving_the_project_for_harmless_files_is_allowed(
+    project: Project, command: str
+) -> None:
+    _add_outside_layout(project)
+    assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+#: A grep/rg/find filter value naming the protected name, after an unrelated glob.
+FILTER_AFTER_GLOB = [
+    f"ls *.md\ngrep -r --include={_PROTECTED} foo src/",
+    f"ls *.md\nrg -g '{_PROTECTED}' foo src",
+    f"ls *.md\nrg --glob '{_PROTECTED}' foo src",
+    f"ls *.md\nrg -g {_PROTECTED} foo src",
+    f"ls *.md\nfind src -name {_PROTECTED}",
+]
+
+
+@pytest.mark.parametrize("script", FILTER_AFTER_GLOB)
+def test_a_filter_value_in_a_script_stays_denied_beside_a_glob(project: Project, script: str) -> None:
+    """The index only adds findings on the script route: its filter exemption clears none."""
+    (project.root / "src").mkdir()
+    (project.root / "src" / "a.py").write_bytes(b"x = 1\n")
+    assert _write(f"{_SHEBANG}{script}\n", project.root) is Decision.DENY
+
+
 #: Extglob classes spelling the protected folder, live once ``extglob`` is on.
 EXTGLOB_REACHING = ["+(k)eys/*", "@(keys)/*", "?(k)eys/*", "!(zz)/i*"]
 

@@ -1894,13 +1894,6 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         deadline = time.monotonic() + sfm.SCAN_DEADLINE_SECONDS
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
-        # A glob the script runs is matched against the protected files that exist,
-        # as on the Bash route: `cat *` beside one reads it (Plan 00623).
-        index = (
-            self._index(patterns)
-            if context == "bash" and _MAY_GLOB.search(content) is not None
-            else None
-        )
         try:
             whole_file_mention = sfm.find_protected_mention_detail(
                 content,
@@ -1908,8 +1901,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 deadline=deadline,
                 cwd=cwd,
                 context=context,
-                index=index,
             )
+            if whole_file_mention is None and context == "bash":
+                whole_file_mention = self._indexed_glob_mention(content, patterns, deadline, cwd)
         except shell_expansion.UnresolvableBraceQuotingError:
             if context != "content":
                 raise
@@ -1929,16 +1923,31 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return None
         for literal in _shell_exec_call_literals(path, content):
             mention = sfm.find_protected_mention_detail(
-                literal,
-                patterns,
-                deadline=deadline,
-                cwd=cwd,
-                context="bash",
-                index=self._index(patterns) if _MAY_GLOB.search(literal) else None,
-            )
+                literal, patterns, deadline=deadline, cwd=cwd, context="bash"
+            ) or self._indexed_glob_mention(literal, patterns, deadline, cwd)
             if mention is not None:
                 return mention
         return None
+
+    def _indexed_glob_mention(
+        self, text: str, patterns: tuple[str, ...], deadline: float, cwd: str | None
+    ) -> tuple[str, str] | None:
+        """A glob in shell ``text`` matching a protected file that exists (Plan 00623).
+
+        Run only after the scan without the index found nothing, so the index's
+        exemptions (a scoped grep/rg filter value) never clear what that scan
+        denies: the index only ever adds findings on the script route.
+        """
+        if _MAY_GLOB.search(text) is None:
+            return None
+        return sfm.find_protected_mention_detail(
+            text,
+            patterns,
+            deadline=deadline,
+            cwd=cwd,
+            context="bash",
+            index=self._index(patterns),
+        )
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         return self._compute_and_cache_matched(hook_input) is not None

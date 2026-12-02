@@ -4077,37 +4077,58 @@ def _token_mention_judged(
             )
             if found is not None:
                 return found
-            found = _foreign_absolute_glob_mention(token, patterns, project_root)
+            found = _outside_glob_mention(token, effective_cwds, patterns, project_root)
             if found is not None:
                 return found
         return _overflow_mention(token, effective_cwds, patterns, project_root)
     return None
 
 
-def _foreign_absolute_glob_mention(
-    token: str, patterns: tuple[str, ...], project_root: str | None
+def _outside_glob_mention(
+    token: str,
+    cwds: tuple[str, ...],
+    patterns: tuple[str, ...],
+    project_root: str | None,
 ) -> str | None:
-    """The protected glob an absolute glob outside the project matches through no link.
+    """The protected glob a match of globbed ``token`` that lies outside the project reaches.
 
-    The protected-file index lists only the project, so out here each match is
-    judged by its own path (:func:`_glob_spelling_mention`). A ``**`` is left
-    to the spelling checks: a walk cannot bound what globstar descends into.
+    The protected-file index lists only the project, so a glob that may leave
+    it (absolute, holding ``..``, or read from a directory outside it) is
+    expanded from each cwd and every match outside the project is judged by
+    its real path and its spelling. A match inside is left to the index. A walk
+    that cannot finish, or a ``**`` (globstar may descend without bound), is a
+    finding (fail closed).
     """
     root = os.path.realpath(project_root) if project_root else None
     for form in _normalised_token_forms(token):
-        if not form.startswith("/") or "\0" in form or not _is_glob_shaped(form):
+        if "\0" in form or form.startswith("~") or not _is_glob_shaped(form):
             continue
         components = [part for part in form.split("/") if part not in ("", ".")]
-        if any("**" in part for part in components):
-            continue
-        literal = "/" + "/".join(
-            itertools.takewhile(lambda part: not _component_is_pattern(part), components)
-        )
-        if root is not None and _is_inside(os.path.realpath(literal), root):
-            continue
-        found = _glob_spelling_mention("/", components, patterns, project_root)
-        if found is not None:
-            return found
+        bases = ["/"] if form.startswith("/") else [cwd for cwd in cwds if Path(cwd).is_dir()]
+        for base in bases:
+            literal = "/".join(
+                [base, *itertools.takewhile(lambda part: not _component_is_pattern(part), components)]
+            )
+            leaves = (
+                _PARENT in components
+                or root is None
+                or not _is_inside(os.path.realpath(literal), root)
+            )
+            if not leaves:
+                continue
+            if any("**" in part for part in components):
+                return patterns[0]
+            every = _every_glob_match(base, components)
+            if every is None:
+                return patterns[0]
+            for match in every:
+                real = os.path.realpath(match)
+                if root is not None and _is_inside(real, root):
+                    continue
+                for spelling in (real, os.path.normpath(match)):
+                    matched = first_matching_glob(spelling, patterns, project_root=project_root)
+                    if matched is not None:
+                        return matched
     return None
 
 
