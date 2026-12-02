@@ -37,6 +37,14 @@ from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_do
 # rendered per call: a client install has no project-root ``bin/``.
 _EXPLAIN_SUFFIX = "Full detail: {wrapper} {rule_id}"
 
+# A pipe no backslash already escapes.
+_UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
+
+
+def _escape_cell_pipes(text: str) -> str:
+    """Escape every bare ``|`` so a GFM table cell cannot be split by it."""
+    return _UNESCAPED_PIPE.sub(r"\\|", text)
+
 
 @dataclass(frozen=True, slots=True)
 class Rule:
@@ -96,10 +104,15 @@ class RuleFormatter:
         Args:
             rule: The rule to render.
 
+        Every ``|`` inside a cell is escaped as ``\\|``: in GFM a bare pipe
+        splits the cell even inside a code span, and the parser drops the
+        surplus cells, so the Fix would silently vanish.
+
         Returns:
             A pipe-delimited markdown table row string (no trailing newline).
         """
-        return f"| {rule.rule_id} | {rule.blocked} | {rule.why} | {rule.fix} |"
+        cells = (rule.rule_id, rule.blocked, rule.why, rule.fix)
+        return "| " + " | ".join(_escape_cell_pipes(cell) for cell in cells) + " |"
 
     def terse(self, rule: Rule) -> str:
         """Render a terse reminder for repeat block fires.

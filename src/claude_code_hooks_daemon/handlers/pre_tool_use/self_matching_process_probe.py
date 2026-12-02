@@ -310,9 +310,6 @@ class SelfMatchingProcessProbeHandler(PreToolUseHandlerBase):
         )
         self._deny_rule = Rule(
             rule_id=RuleID.PGREP_SELF_MATCH,
-            # No literal `|` here: `blocked` is rendered into a markdown TABLE
-            # cell, and a pipe inside backticks still splits the row (see the
-            # mangled R-CURL-PIPE-SHELL row for what that looks like).
             blocked=(
                 "a `pgrep -f`/`pkill -f`/`ps`-piped-to-`grep` probe whose literal "
                 "pattern matches this command's own argv"

@@ -38,7 +38,7 @@ The client's owner asked for the block to be DESIGNED (progressive disclosure, d
 
 ### Phase 2: Tiered block (option R of DESIGN-PROGRESSIVE-DISCLOSURE.md, pull request 322)
 
-- [x] ✅ **Task 2.1**: Every block message filed under a rule ends with `Fix:` and the `explain-rule <ID>` pointer, added once in the chain; `RuleFormatter.verbose()` carries it too (design Phase 1, first and third items).
+- [x] ✅ **Task 2.1**: Every block message filed under a rule ends with `Fix:` and the `explain-rule <ID>` pointer, added once in the chain after the handler's own text, never by `verbose()`, so `explain-rule` prints no pointer to itself (design Phase 1, first and third items).
 - [x] ✅ **Task 2.2**: Tiered renderer: `<hot-rules>` lines, `<enforced-handlers>` lines, one `<advisories>` line, short intro, no Why (design Phase 3).
 - [x] ✅ **Task 2.3**: `claude_md.rules_format` (`tiered` default, `list`, `table`) and `claude_md.hot_rules` add/remove over the shipped `constants/claude_md_hot_rules.py` (design Phase 4, first two items).
 - [x] ✅ **Task 2.4**: Full-library budget test (5,000 estimated tokens at 3.6 characters per token) and every-rule-ID-resident test (design Phase 5, first item).
@@ -55,4 +55,4 @@ The client's owner asked for the block to be DESIGNED (progressive disclosure, d
 
 ## Delivery & Milestones
 
-- Pull request 319 (pipe fix), draft pull request 321 (quick option), pull request 322 (tiered block).
+- Pull request 319 (pipe fix, merged), draft pull request 321 (quick option), pull request 322 (tiered block).

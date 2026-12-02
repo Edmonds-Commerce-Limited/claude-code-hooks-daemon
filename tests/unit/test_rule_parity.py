@@ -50,6 +50,11 @@ def _project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def _escape_pipes(text: str) -> str:
+    """``text`` as a table cell holds it: every bare ``|`` escaped."""
+    return re.sub(r"(?<!\\)\|", r"\\|", text)
+
+
 @pytest.fixture(autouse=True)
 def _project_context() -> None:
     """Initialise ProjectContext so every handler can be CONSTRUCTED.
@@ -245,16 +250,20 @@ class TestFormatterParity:
     def test_table_row_contains_blocked_and_fix_verbatim(
         self, all_rules: list[tuple[HandlerRules, Rule]]
     ) -> None:
-        """The table row must carry the FULL blocked literal and fix, not a truncation."""
+        """The table row must carry the FULL blocked literal and fix, not a truncation.
+
+        A cell's ``|`` is escaped as ``\\|`` so it cannot split the row; the
+        comparison escapes the same way.
+        """
         formatter = RuleFormatter()
         offenders = []
         for handler, rule in all_rules:
             row = formatter.table_row(rule)
-            if rule.blocked not in row:
+            if _escape_pipes(rule.blocked) not in row:
                 offenders.append(
                     f"{handler.config_key}:{rule.rule_id} blocked missing from table_row"
                 )
-            if rule.fix not in row:
+            if _escape_pipes(rule.fix) not in row:
                 offenders.append(f"{handler.config_key}:{rule.rule_id} fix missing from table_row")
         assert not offenders, "\n".join(offenders)
 
