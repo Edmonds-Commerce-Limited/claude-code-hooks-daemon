@@ -1,0 +1,3 @@
+## 10:23 · decision · — — link loops stay denied past the cap
+
+Follow-up to the link-folder-count finding: past the cap, a word whose links do not all resolve (`os.path.realpath(strict=True)` failing other than ENOENT/ENOTDIR, i.e. a loop or a refused stat) still returns the first pattern, so N709's `TestStillDenied` loop cases keep denying. Under the cap a loop is judged by its realpath as before, so for loops alone the over-cap verdict stays stricter. `test_secret_file_guard_quoted_text.py::TestDirectoryCapDenyReportsTheRealRule` now reaches the cap's message through a loop named `go` (its harmless `go` -> `r.md` link is allowed now, which is the fix).

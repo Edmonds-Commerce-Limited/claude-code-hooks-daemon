@@ -86,7 +86,10 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_never_run_heredoc_bodies,
     substitution_inner_spans,
 )
-from claude_code_hooks_daemon.utils.shell_snapshot import default_glob_semantics
+from claude_code_hooks_daemon.utils.shell_snapshot import (
+    default_glob_semantics,
+    dot_names_hidden,
+)
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
 if TYPE_CHECKING:
@@ -3280,6 +3283,7 @@ def iter_protected_mentions(
     mention_cache: dict[str, str | None] = {}
     yielded_tokens: set[str] = set()
     default_globs = _default_globs_for(command)
+    dots_hidden = functools.cache(lambda: dot_names_hidden(command))
     views_only = _PROCESS_VIEW_MODE.get() is ProcessViewMode.VIEWS_ONLY
 
     def judge(word: str) -> str | None:
@@ -3304,6 +3308,7 @@ def iter_protected_mentions(
             effective_cwds=effective,
             index=index,
             default_globs=default_globs,
+            dots_hidden=dots_hidden,
         )
         core = word.strip(_TOKEN_PUNCTUATION)
         if (
@@ -3331,6 +3336,7 @@ def iter_protected_mentions(
                 effective_cwds=effective,
                 index=index,
                 default_globs=default_globs,
+                dots_hidden=dots_hidden,
             )
             if found is not None and _is_scoped_filter_value(word, command, index, effective):
                 return None
@@ -3800,6 +3806,7 @@ def _token_mention(
     is_quoted_literal: Callable[[], bool] = lambda: False,
     index: "ProtectedFileIndex | None" = None,
     default_globs: Callable[[], bool] = lambda: False,
+    dots_hidden: Callable[[], bool] = lambda: False,
 ) -> str | None:
     """:func:`_token_mention_judged`, with a process-view word judged by the active mode.
 
@@ -3821,6 +3828,7 @@ def _token_mention(
             is_quoted_literal=is_quoted_literal,
             index=index,
             default_globs=default_globs,
+            dots_hidden=dots_hidden,
         )
     except ProcessViewRefusedError:
         if mode is ProcessViewMode.REFUSE:
@@ -3841,12 +3849,14 @@ def _token_mention_judged(
     is_quoted_literal: Callable[[], bool] = lambda: False,
     index: "ProtectedFileIndex | None" = None,
     default_globs: Callable[[], bool] = lambda: False,
+    dots_hidden: Callable[[], bool] = lambda: False,
 ) -> str | None:
     """The first protected glob ``token`` names (or could glob-expand to), else None.
 
     ``default_globs`` answers whether the shell expands by bash's defaults
     (:func:`shell_snapshot.default_glob_semantics`); it is asked only when an
-    index lookup is about to be made.
+    index lookup is about to be made. ``dots_hidden`` answers whether a
+    wildcard skips dot names (:func:`shell_snapshot.dot_names_hidden`).
 
     ``effective_cwds`` (:func:`effective_cwds`) are the directories a relative
     ``token`` may be read from: a directory or absolute-path pattern is matched
@@ -4077,7 +4087,97 @@ def _token_mention_judged(
             )
             if found is not None:
                 return found
-        return _overflow_mention(token, effective_cwds, patterns)
+            found = _outside_glob_mention(
+                token,
+                effective_cwds,
+                patterns,
+                project_root,
+                default_semantics=default_globs(),
+                dots_hidden=dots_hidden(),
+            )
+            if found is not None:
+                return found
+        return _overflow_mention(token, effective_cwds, patterns, project_root)
+    return None
+
+
+def _names_no_place(form: str, components: list[str]) -> bool:
+    """Does globbed ``form`` name no file: directories only, or wildcards alone then more?
+
+    The index's own rule (:meth:`ProtectedFileIndex.glob_matches`): a word
+    ending in ``/`` expands to directories, and a relative glob that starts
+    with a wildcard-only part and goes deeper (``*/*``, ``**/*``) names no place.
+    """
+    if form.endswith("/"):
+        return True
+    return (
+        not form.startswith("/")
+        and len(components) > 1
+        and bool(components[0])
+        and set(components[0]) <= {"*", "?"}
+    )
+
+
+def _outside_glob_mention(
+    token: str,
+    cwds: tuple[str, ...],
+    patterns: tuple[str, ...],
+    project_root: str | None,
+    *,
+    default_semantics: bool,
+    dots_hidden: bool,
+) -> str | None:
+    """The protected glob a match of globbed ``token`` that lies outside the project reaches.
+
+    The protected-file index lists only the project, so a glob that may leave
+    it (absolute, holding ``..``, or read from a directory outside it) is
+    expanded from each cwd and every match outside the project is judged by
+    its real path and its spelling. A match inside is left to the index, and a
+    glob naming no place (:func:`_names_no_place`) is not judged, as there.
+    Matches are read as bash reads them: a wildcard skips dot names only when
+    ``dots_hidden`` (``dotglob`` cannot be on), and ``**`` descends unless
+    bash's defaults are known; a walk that cannot finish is a finding (fail
+    closed).
+    """
+    root = os.path.realpath(project_root) if project_root else None
+    for form in _normalised_token_forms(token):
+        if "\0" in form or form.startswith("~") or not _is_glob_shaped(form):
+            continue
+        components = [part for part in form.split("/") if part not in ("", ".")]
+        if not components or _names_no_place(form, components):
+            continue
+        bases = ["/"] if form.startswith("/") else [cwd for cwd in cwds if _is_directory(cwd)]
+        for base in bases:
+            literal = "/".join(
+                [
+                    base,
+                    *itertools.takewhile(lambda part: not _component_is_pattern(part), components),
+                ]
+            )
+            leaves = (
+                _PARENT in components
+                or root is None
+                or not _is_inside(os.path.realpath(literal), root)
+            )
+            if not leaves:
+                continue
+            every = _every_glob_match(
+                base,
+                components,
+                bash_reading=True,
+                default_semantics=default_semantics,
+                hide_dots=dots_hidden,
+            )
+            if every is None:
+                return patterns[0]
+            for match in every:
+                real = os.path.realpath(match)
+                if root is not None and _is_inside(real, root):
+                    continue
+                for spelling in (real, os.path.normpath(match)):
+                    matched = first_matching_glob(spelling, patterns, project_root=project_root)
+                    if matched is not None:
+                        return matched
     return None
 
 
@@ -5347,14 +5447,22 @@ def _glob_link_mention(
 
     Each match is judged by :func:`_link_mention`, exactly as the literal word
     naming it would be. An expansion that cannot finish raises
-    :class:`IncompleteScanError`, which the guard denies.
+    :class:`IncompleteScanError`, which the guard denies. An extglob, which the
+    protected-file index does not read, also has every match judged by its own
+    spelling (:func:`_glob_spelling_mention`).
     """
     for form in _normalised_token_forms(token):
         if "\0" in form or form.startswith("~"):
             continue
-        if not _is_glob_shaped(form) and _EXTGLOB_OPENER.search(form) is None:
+        extglob = _EXTGLOB_OPENER.search(form) is not None
+        if not _is_glob_shaped(form) and not extglob:
             continue
         for base in _glob_bases(form, cwds):
+            if extglob:
+                components = [part for part in form.split("/") if part not in ("", ".")]
+                found = _glob_spelling_mention(base, components, patterns, project_root)
+                if found is not None:
+                    return found
             expanded = expand_word_glob(base, form, default_semantics=default_semantics)
             for match in expanded.required():
                 found = _link_mention(match, cwds, patterns, project_root)
@@ -5702,6 +5810,35 @@ class CwdSet(tuple[str, ...]):
                     elif _realpath_if_resolvable(f"{directory}/{token}") is not None:
                         return True
         return False
+
+    def link_bases(self, token: str) -> tuple[str, ...] | None:
+        """Every existing directory a relative ``token`` can be resolved from; None: cannot tell.
+
+        Past :data:`LINK_DIRECTORY_CAP` the word is resolved (a glob: expanded)
+        from each directory whose listing holds an entry its first component
+        spells, so the verdict is the one a smaller project gets rather than
+        "could be a link". A ``..``, a project judged by name only, or a
+        directory that cannot be listed is None, and the caller fails closed.
+        """
+        if self.named is not None or not _may_be_relative_path(token):
+            return None
+        components = [part for part in token.split("/") if part not in ("", ".")]
+        if _PARENT in components:
+            return None
+        first = components[0]
+        globbed = _component_is_pattern(first)
+        bases: list[str] = []
+        for directory in self._existing:
+            listing = self._listing(directory)
+            if listing is None:
+                return None
+            if globbed:
+                held = any(_component_spells(first, name) for name in listing)
+            else:
+                held = first in listing
+            if held:
+                bases.append(directory)
+        return tuple(bases)
 
 
 class _DirectoryWalk:
@@ -6248,13 +6385,32 @@ def _link_targets(token: str, cwds: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(real for real in found if real is not None))
 
 
-def _overflow_mention(token: str, cwds: tuple[str, ...], patterns: tuple[str, ...]) -> str | None:
+def _links_resolve(path: str) -> bool:
+    """Does every link on ``path`` resolve? A missing leaf is fine; a loop or a refused stat is not."""
+    try:
+        os.path.realpath(path, strict=True)
+    except OSError as exc:
+        return exc.errno in (errno.ENOENT, errno.ENOTDIR)
+    return True
+
+
+def _overflow_mention(
+    token: str,
+    cwds: tuple[str, ...],
+    patterns: tuple[str, ...],
+    project_root: str | None = None,
+) -> str | None:
     """A finding for a relative word past the directory cap that could be a link (review F5).
 
-    Only :data:`LINK_DIRECTORY_CAP` directories are resolved word by word; beyond
-    that a word which could pass through a link in any of the rest is denied,
-    never left unchecked. A positive finding, not an exception: an exception
-    ends in the guard's allow-with-advisory path.
+    Only :data:`LINK_DIRECTORY_CAP` directories are resolved by the caller; past
+    that, a plain word that could pass through a link is resolved from every
+    directory holding its first component (:meth:`CwdSet.link_bases`) and is a
+    finding only when it reaches a protected path, as in a smaller project; a
+    glob is expanded from each of them (:func:`_overflow_glob_mention`). A
+    word that cannot be resolved that way (``..``, a directory that cannot be
+    listed, an expansion that cannot finish) is denied, never left unchecked.
+    A positive finding, not an exception: an exception ends in the guard's
+    allow-with-advisory path.
 
     Review D2: after a computed move whose link scan did not finish, any
     relative word may lie on a link the scan never reached, so it raises
@@ -6266,9 +6422,210 @@ def _overflow_mention(token: str, cwds: tuple[str, ...], patterns: tuple[str, ..
         raise IncompleteScanError(
             "a computed directory change's link scan stopped before it finished"
         )
-    if not cwds.overflowed:
+    if not cwds.overflowed or not cwds.could_be_link(token):
         return None
-    return patterns[0] if cwds.could_be_link(token) else None
+    bases = cwds.link_bases(token)
+    if bases is None:
+        return patterns[0]
+    if any(_component_is_pattern(part) for part in token.split("/")):
+        return _overflow_glob_mention(token, bases, patterns, project_root)
+    if not all(_links_resolve(f"{base}/{token}") for base in bases):
+        return patterns[0]
+    for real in _link_targets(token, bases):
+        matched = first_matching_glob(real, patterns, project_root=project_root)
+        if matched is not None:
+            return matched
+    return None
+
+
+def _overflow_glob_mention(
+    token: str,
+    bases: tuple[str, ...],
+    patterns: tuple[str, ...],
+    project_root: str | None,
+) -> str | None:
+    """The protected glob a match of globbed ``token``, expanded from each of ``bases``, reaches.
+
+    The past-the-cap counterpart of :func:`_glob_link_mention`: each match that
+    passes through a link is judged by its real path, so the verdict does not
+    depend on how many folders hold links. Bounded by :func:`expand_word_glob`
+    (:data:`GLOB_WORD_MATCH_CAP` matches, :data:`GLOB_LISTING_CAP` listings): an
+    expansion that cannot finish, or a match whose links do not resolve (a
+    loop, a refused stat), is a finding (fail closed).
+    """
+    components = [part for part in token.split("/") if part not in ("", ".")]
+    literal = "/".join(
+        itertools.takewhile(lambda part: not _component_is_pattern(part), components)
+    )
+    for base in bases:
+        # A loop on the literal lead (`t2/*`) is judged as the plain word `t2` would be.
+        if literal and not _links_resolve(f"{base}/{literal}"):
+            return patterns[0]
+        expanded = expand_word_glob(base, token)
+        if not expanded.complete:
+            return patterns[0]
+        # A match through no link is judged by its own spelling (PR 312 review).
+        matched = _glob_spelling_mention(base, components, patterns, project_root)
+        if matched is not None:
+            return matched
+        for match in expanded.value:
+            if not _links_resolve(match):
+                return patterns[0]
+            matched = first_matching_glob(
+                os.path.realpath(match), patterns, project_root=project_root
+            )
+            if matched is not None:
+                return matched
+    return None
+
+
+def _glob_spelling_mention(
+    base: str,
+    components: list[str],
+    patterns: tuple[str, ...],
+    project_root: str | None,
+) -> str | None:
+    """The protected glob a match of ``components`` from ``base`` spells, links or not.
+
+    Every match of :func:`_every_glob_match` is judged by its own path; a walk
+    that cannot finish is a finding (fail closed).
+    """
+    every = _every_glob_match(base, components)
+    if every is None:
+        return patterns[0]
+    for match in every:
+        matched = first_matching_glob(match, patterns, project_root=project_root)
+        if matched is not None:
+            return matched
+    return None
+
+
+def _is_directory(path: str) -> bool:
+    """Is ``path`` a directory? A name the kernel refuses (too long, a loop) is none."""
+    is_directory = False
+    try:
+        is_directory = Path(path).is_dir()
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a path the kernel cannot stat holds nothing a glob could match",
+            level=logging.DEBUG,
+        )
+    return is_directory
+
+
+def _glob_names(directory: str) -> list[str] | None:
+    """The names in ``directory``; None when it cannot be listed, which the caller denies."""
+    names: list[str] | None = None
+    try:
+        with os.scandir(directory) as entries:
+            names = [entry.name for entry in entries]
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a glob over a directory that cannot be listed may name a protected file (fail closed)",
+            level=logging.DEBUG,
+        )
+    return names
+
+
+def _every_glob_match(
+    base: str,
+    components: list[str],
+    *,
+    bash_reading: bool = False,
+    default_semantics: bool = False,
+    hide_dots: bool = False,
+) -> list[str] | None:
+    """Every path ``components`` matches from ``base``, links or not; None: cannot tell.
+
+    Bounded by :data:`GLOB_LISTING_CAP` listings, :data:`GLOB_WORD_FRONTIER_CAP`
+    paths a step and :data:`GLOB_WORD_MATCH_CAP` matches; a directory that
+    cannot be listed, or a cap passed, is None and the caller fails closed.
+
+    By default the reading is wider than bash (a wildcard matches a dot name,
+    case-blind) and a ``**`` is None. ``bash_reading`` reads ``**`` as bash
+    does: a ``**`` part descends every directory below (globstar may be on),
+    not following links. ``default_semantics`` (bash's defaults known) reads
+    ``**`` as ``*`` and compares case exactly. ``hide_dots`` (``dotglob`` known
+    off) makes a wildcard skip a dot name unless the part spells the dot.
+    """
+    current = [base]
+    listings = [0]
+    for spelled in components:
+        if "**" in spelled and not bash_reading:
+            return None
+        descends = spelled == "**" and not default_semantics
+        component = spelled.replace("**", "*")
+        hides_dots = hide_dots and not component.startswith(".")
+        ignore_case = not (bash_reading and default_semantics)
+        following: list[str] = []
+        for path in current:
+            if descends:
+                below = _every_path_below(path, listings, hide_dots=hide_dots)
+                if below is None:
+                    return None
+                following.extend(below)
+                continue
+            if not _component_is_pattern(component):
+                following.append(f"{path.rstrip('/')}/{component}")
+                continue
+            names = _listed_names(path, listings)
+            if names is None:
+                return None
+            following.extend(
+                f"{path.rstrip('/')}/{name}"
+                for name in names
+                if not (hides_dots and name.startswith("."))
+                and _component_spells(component, name, ignore_case=ignore_case)
+            )
+        if len(following) > GLOB_WORD_FRONTIER_CAP:
+            return None
+        current = following
+    if len(current) > GLOB_WORD_MATCH_CAP:
+        return None
+    return [path for path in current if os.path.lexists(path)]
+
+
+def _listed_names(path: str, listings: list[int]) -> list[str] | None:
+    """The names under ``path`` (none when it is no directory); None past the cap or unlistable."""
+    if not _is_directory(path):
+        # Nothing to match under a path that is no directory (or a loop): bash matches nothing.
+        return []
+    listings[0] += 1
+    if listings[0] > GLOB_LISTING_CAP:
+        return None
+    return _glob_names(path)
+
+
+def _every_path_below(path: str, listings: list[int], *, hide_dots: bool) -> list[str] | None:
+    """``path`` and every path below it, as a globstar ``**`` reads them; None: cannot tell.
+
+    A dot name is skipped only when ``hide_dots`` (``dotglob`` known off).
+
+    A link is a match but is not descended, as bash's globstar does not; the
+    walk shares ``listings`` with its caller and stops past
+    :data:`GLOB_WORD_FRONTIER_CAP` paths.
+    """
+    found = [path]
+    pending = [path]
+    while pending:
+        directory = pending.pop()
+        names = _listed_names(directory, listings)
+        if names is None:
+            return None
+        for name in names:
+            if hide_dots and name.startswith("."):
+                continue
+            child = f"{directory.rstrip('/')}/{name}"
+            found.append(child)
+            if not Path(child).is_symlink() and _is_directory(child):
+                pending.append(child)
+        if len(found) > GLOB_WORD_FRONTIER_CAP:
+            return None
+    return found
 
 
 def _link_mention(
@@ -6279,7 +6636,7 @@ def _link_mention(
     reals: tuple[str, ...] | None = None,
 ) -> str | None:
     """The protected glob ``token`` reaches through a link from one of ``cwds``, else None."""
-    overflow = _overflow_mention(token, cwds, patterns)
+    overflow = _overflow_mention(token, cwds, patterns, project_root)
     if overflow is not None:
         return overflow
     for real in _link_targets(token, cwds) if reals is None else reals:

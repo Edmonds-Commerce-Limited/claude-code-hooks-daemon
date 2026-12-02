@@ -7954,6 +7954,8 @@ smaller than the add's, but at a load average near 70 they time out too.
 
 **Status**: ⬜ Open; recorded for the Plan 00623 merge. The >512 bullet is addressed on the branch (pending independent review); the 200,000-directory overflow needs an owner decision (scratch size or the cap), and the flaggable escape and the F2 cost are open.
 
+**Update 2026-12-02**: the 200,000-directory overflow bullet is moot unless Plan 00623's re-measurement shows it again: the scratch fixtures behind it were swept on 2026-11-27. The flaggable `TooManyToEnumerateError` escape (M, test-first) and the F2 cost remain open here and are no longer carried by Plan 00623.
+
 ### N671 — `issue-report`'s version-currency check reads only the locally installed release notes, so it calls an old install the newest release
 
 **Source**: coordinator peer note, dogfood fault from another seat (not urgent).
@@ -9113,3 +9115,143 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: LOW to MEDIUM: a red gate on a green change costs a rerun and trains people to rerun red.
 
 **Status**: ⬜ Open. Fix, test first: measure the test's spread on the CI runner, then give it a budget with real headroom, or assert the work done (calls made, no quadratic growth) instead of a wall-clock bound.
+
+### N776 — `worktree-reap` and `branch-sweep` keep a merged branch's worktree because it holds the daemon's own runtime files
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a merged branch's worktree is kept because it holds files the daemon itself wrote: `untracked/.protected-paths.snapshot`, `untracked/bin/`, `untracked/cleanup_status.json`, `untracked/daemon.launch.lock`, `untracked/relay-build/`, `untracked/relay-repair/`. Another worktree is kept for `untracked/config-changes/`, `untracked/scratch/` and `untracked/truth-changes/`. Every worktree where the daemon ran hits this.
+
+**Severity**: MEDIUM: merged branches pile up in the pool and the stop guard names them on every stop. Related to N774.
+
+**Status**: ⬜ Open. Fix, test first: classify the daemon's own runtime files as regenerable so they never keep a merged branch's worktree alive.
+
+### N777 — `housekeeping --run scratch-sweep-apply` removes nothing while the scratch caps stay at BLOCK
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: `hooks-daemon housekeeping --run scratch-sweep-apply` removed 0 entries while the scratch caps stayed at BLOCK (37k directories, 5.8 GB). Its output lists many archives as `absent: no archive file`.
+
+**Severity**: MEDIUM: the caps cannot clear, so new scratch trees stay denied.
+
+**Status**: ⬜ Open. Find why entries are not archived (the `absent: no archive file` lines are the lead), fix test first, then confirm the caps clear.
+
+### N778 — delegated sub-agents manage scratch outside the housekeeping route
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a delegated security-reviewer sub-agent created and deleted a scratch folder by itself, outside the housekeeping route. Another sub-agent left its own scratch files behind.
+
+**Severity**: LOW to MEDIUM: scratch is owned and swept by the daemon, and entries made or removed outside it add to N777.
+
+**Status**: ⬜ Open. Decide whether sub-agent scratch creation and deletion should be guarded or routed through `hooks-daemon scratch new`.
+
+### N779 — a failed required CI shard cannot be read until the whole run ends, and the matrix summary hides the failing test
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: `gh run view --log-failed` and `gh api .../logs` return no log until the whole run ends, including the non-blocking arm64 job, so a failed required shard cannot be read for 10+ minutes. The matrix summary does not show the failing test name; it appears only in the downloaded artifact `qa/tests-py3.11-rest-integration.log`.
+
+**Severity**: MEDIUM: every red shard waits on the slowest job, and the failure cause needs an artifact download.
+
+**Status**: ⬜ Open. Print the failing test names in the job summary, and consider not holding the run open on the non-blocking arm64 job.
+
+### N780 — release-note ordinals collide between two open pull requests and only CI on the second to merge reports it
+
+**Source**: this seat, 2026-12-02, PRs 311 and 309.
+
+**Evidence**: both PRs took ordinal 130. Only the second to merge learns of the collision, from CI.
+
+**Severity**: LOW to MEDIUM: a late red gate and a renumber after review.
+
+**Status**: ⬜ Open. Fix: detect an ordinal already taken by another open PR at creation time, or assign ordinals at merge.
+
+### N781 — a glob whose first part is only a wildcard and then goes deeper skips the `..` and outside-cwd tests in the secret-file guard
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `*/../../outside/*`, `./*/../../outside/*`, `cd .. && cat */s*/*` and `cat */*` with the cwd outside the project are allowed, because `_names_no_place` (`secret_file_matching.py:4104`, called at `:4147`) skips a glob that starts with a bare wildcard before the `..` or outside-cwd test at `:4158-4161` runs.
+
+**Severity**: MEDIUM: a protected file can be read through a glob the guard never judges.
+
+**Status**: ⬜ Open. Run the `..` and outside-cwd tests before the early skip.
+
+### N782 — a folder held in a variable or substitution is not judged by the secret-file guard
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `d=/out; cat $d/*` and `cat $(echo /out)/*` are allowed; the folder is unknown when the glob is read.
+
+**Severity**: MEDIUM: any glob is hidden by putting its folder in a variable.
+
+**Status**: ⬜ Open. Treat a glob under an unresolved expansion as unreadable and deny it, or resolve simple assignments.
+
+### N783 — zsh spellings of dot-name matching: fixed for dot names by PR 314, the remaining route is `default_glob_semantics`
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: after PR 314, `_NAMES_GLOB_OPTION` (`shell_snapshot.py:74-77`) matches `setopt`, `unsetopt`, `globdots`/`glob_dots` and `(D)`, so `dot_names_hidden` returns False for `zsh -o globdots`, `setopt globdots` and `*(D)` (`:119`), and snapshot text with `setopt` or `globdots` reads as dots on (`:171`). What is left is `default_glob_semantics` (`shell_snapshot.py:104`): it tests only `_SWITCHES_OPTIONS`, so a lowercase `-o` option or `setopt` in the command is missed there; the `**` and case answers can be wrong for zsh. Folded into N786.
+
+**Severity**: LOW: no dot-name gap remains.
+
+**Status**: ✅ Fixed for dot names (PR 314). The `default_glob_semantics` route is tracked in N786.
+
+### N784 — a `GLOBIGNORE=` line in a shell snapshot is ignored although in bash it turns dotglob on
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: the snapshot reader does not treat a `GLOBIGNORE=` assignment as enabling dot-name matching, so dot names are still judged hidden.
+
+**Severity**: LOW to MEDIUM: a snapshot that sets it makes the guard under-deny.
+
+**Status**: ⬜ Open. Read `GLOBIGNORE` in the snapshot as dotglob on.
+
+### N785 — an empty shell-snapshots directory counts as dots hidden, and no test pins it
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `all([])` is True (`shell_snapshot.py` ~145), so with no snapshot files the answer is that dot names are hidden. No test pins either answer.
+
+**Severity**: LOW: the answer for a missing snapshot is accidental.
+
+**Status**: ⬜ Open. Decide the intended answer for no snapshots, make it explicit and add a test.
+
+### N786 — `globstar` set through a variable may still read `**` as `*`
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `default_glob_semantics` does not use the glob-option-name detector, so a `globstar` named through a variable is not seen.
+
+**Severity**: LOW to MEDIUM: `**` is read as one level, so a deeper match goes unjudged.
+
+**Status**: ⬜ Open. Use the same glob-option-name detector in `default_glob_semantics`.
+
+### N787 — PR 314 filter-value tests do not pin the fix
+
+**Source**: this seat, 2026-12-02, review of PR 314.
+
+**Evidence**: in `tests/unit/handlers/pre_tool_use/test_secret_file_guard_option_values.py` (the file holding the filter-value cases; `test_secret_file_guard_glob_operands.py` has none), the `rg -g P` and `find -name P` cases pass without the fix. `--exclude=` and a wildcard filter value have no test.
+
+**Severity**: LOW: a regression in the filter-value path would not turn a test red.
+
+**Status**: ⬜ Open. Make those cases fail without the fix, and add `--exclude=` and wildcard-value cases.
+
+### N788 — `*/*`, `**/*` and `ROOT/*/*` are allowed by the documented exemption while `OUT/*/*` is denied
+
+**Source**: this seat, 2026-12-02, review of PR 314.
+
+**Evidence**: the exemption at `protected_file_index.py` ~308-314 allows the first three, while `OUT/*/*` is denied, so the two routes disagree.
+
+**Severity**: LOW to MEDIUM: the same shape gets a different verdict by route.
+
+**Status**: ⬜ Open. Decide one rule for both routes and pin it with a test.
+
+### N789 — process: a security-reviewer sub-agent needs one check id per brief, so one PR needs several dispatches
+
+**Source**: this seat, 2026-12-02, PRs 311, 312 and 314.
+
+**Evidence**: the sub-agent refuses a brief that names no check id, and each dispatch takes one check only. Five review rounds were needed because each round found a narrower edge of the same bash-expansion problem.
+
+**Severity**: LOW: process cost, no code defect.
+
+**Status**: ⬜ Open. Process note only, no fix.
