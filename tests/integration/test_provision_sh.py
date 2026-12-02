@@ -985,6 +985,124 @@ class TestTheSwitchIsADirectorySwap:
         assert _no_switch_left(fresh)
 
 
+def _stops_seen(p: Provisioning) -> Path:
+    return p.box.root / "stops-seen"
+
+
+#: The shell test a CLI hook runs to pick which CLI's ``stop`` refuses.
+_STOP_REFUSED_BY = {
+    "old": '[ -z "${PYTHONPATH:-}" ]',
+    "target": '[ -n "${PYTHONPATH:-}" ]',
+    "both": "true",
+}
+
+
+def _a_stop_refused_by(p: Provisioning, refuser: str) -> str:
+    """A CLI hook that fails one CLI's ``stop`` the way an unknown config key does.
+
+    Every stop's PYTHONPATH is recorded: the old release's CLI runs with none, the
+    target's with the stage's src first.
+    """
+    seen = _stops_seen(p)
+    refuse = 'echo "ERROR: Invalid configuration: branches.wip.creation_grace" >&2; exit 1'
+    return (
+        f'if [ "$1" = stop ]; then printf "%s\\n" "${{PYTHONPATH:-}}" >> "{seen}"; '
+        f"if {_STOP_REFUSED_BY[refuser]}; then {refuse}; fi; fi"
+    )
+
+
+def _from_the_stage(pythonpath: str) -> bool:
+    return pythonpath.endswith(f"/untracked/{STAGE_DIR_NAME}/src")
+
+
+class TestTheOldDaemonIsStoppedByTheTargetsCli:
+    """The config is judged by the release provisioned TO, never the one running now."""
+
+    def test_the_targets_cli_stops_it_and_the_old_cli_is_never_asked(
+        self, fresh: Provisioning
+    ) -> None:
+        _provisioned_at(fresh, CLONE_VERSION)
+        old_daemon = _daemon_pid(fresh)
+        fresh.expect(MAIN_VERSION)
+
+        result = fresh.provision(cli_hook=_a_stop_refused_by(fresh, "old"))
+
+        assert result.returncode == 0, _out(result)
+        stops = _stops_seen(fresh).read_text().splitlines()
+        assert len(stops) == 1 and _from_the_stage(stops[0]), stops
+        assert _gone_soon(old_daemon), "the target's CLI stopped the old daemon"
+        assert fresh.clone_version() == MAIN_VERSION
+        assert _no_switch_left(fresh)
+
+    def test_the_old_cli_is_asked_only_when_the_targets_cannot_stop_it(
+        self, fresh: Provisioning
+    ) -> None:
+        _provisioned_at(fresh, CLONE_VERSION)
+        old_daemon = _daemon_pid(fresh)
+        fresh.expect(MAIN_VERSION)
+
+        result = fresh.provision(cli_hook=_a_stop_refused_by(fresh, "target"))
+
+        assert result.returncode == 0, _out(result)
+        stops = _stops_seen(fresh).read_text().splitlines()
+        assert len(stops) == 2 and _from_the_stage(stops[0]) and stops[1] == "", stops
+        assert _gone_soon(old_daemon)
+        assert fresh.clone_version() == MAIN_VERSION
+        assert _no_switch_left(fresh)
+
+    def test_a_rollback_whose_old_daemon_will_not_start_names_the_manual_recovery(
+        self, fresh: Provisioning
+    ) -> None:
+        """The target's CLI stopped the old daemon, the new one failed to start, and
+        the restored old release rejects the newer config: no daemon is left running."""
+        _provisioned_at(fresh, CLONE_VERSION)
+        fresh.expect(MAIN_VERSION)
+        every_restart_fails = (
+            'if [ "$1" = restart ]; then echo "ERROR: Invalid configuration" >&2; exit 1; fi'
+        )
+
+        result = fresh.provision(cli_hook=every_restart_fails)
+
+        out = _out(result)
+        assert result.returncode != 0
+        assert fresh.clone_version() == CLONE_VERSION
+        assert "did not start, and none is running" in out
+        assert "remove those keys" in out and "put them back" in out
+        assert "TROUBLESHOOTING" in out
+
+    def test_when_neither_stops_it_the_sync_ends_naming_the_manual_recovery(
+        self, fresh: Provisioning
+    ) -> None:
+        _provisioned_at(fresh, CLONE_VERSION)
+        old_daemon = _daemon_pid(fresh)
+        fresh.expect(MAIN_VERSION)
+
+        result = fresh.provision(cli_hook=_a_stop_refused_by(fresh, "both"))
+
+        out = _out(result)
+        assert result.returncode != 0
+        assert len(_stops_seen(fresh).read_text().splitlines()) >= 2, "both CLIs were asked"
+        assert "remove" in out and "hooks-daemon.yaml" in out and "put them back" in out
+        assert "TROUBLESHOOTING" in out
+        assert fresh.clone_version() == CLONE_VERSION
+        assert psutil.pid_exists(old_daemon), "nothing killed it by hand"
+        assert fresh.tracked_changes() == ""
+        assert _no_switch_left(fresh)
+
+
+def _gone_soon(pid: int) -> bool:
+    """True once ``pid`` has exited or is a zombie awaiting its reaper."""
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            return True
+        time.sleep(0.1)
+    return False
+
+
 #: A uv wrapper that fails every build outside the stage: the in-place rebuild.
 FAIL_IN_PLACE_BUILDS = (
     f'case "$UV_PROJECT_ENVIRONMENT" in */{STAGE_DIR_NAME}/*) ;; '
