@@ -765,7 +765,14 @@ class ClaudeMdInjector:
         if self._generated_block_cache is None:
             unknown = self._unknown_hot_rule_ids()
             if unknown:
-                logger.warning("ClaudeMdInjector: %s", _unknown_hot_rules_message(unknown))
+                # Counted, never named: IDs such as R-SECRET-READ read as
+                # secrets to clear-text-logging analysis; the SessionStart
+                # notice (current_notices) names them for the agent.
+                logger.warning(
+                    "ClaudeMdInjector: %d claude_md.hot_rules.add entry(ies) name no rule a "
+                    "loaded handler declares; the SessionStart notice lists them",
+                    len(unknown),
+                )
             tiers = tiers or self._collect_tiers()
             if not (tiers.promoted or tiers.progressive or tiers.fallback):
                 return None

@@ -249,9 +249,13 @@ class TestAnUnknownHotRuleIsReported:
     def test_it_is_logged_as_a_warning(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
+        """Counted, not named: rule IDs such as R-SECRET-READ read as secrets to
+        CodeQL's clear-text-logging query, and the SessionStart notice names them."""
         with caplog.at_level(logging.WARNING):
             self._injector(tmp_path, ("R-TYPO-RULE",))._generated_block()
-        assert any("R-TYPO-RULE" in record.getMessage() for record in caplog.records)
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("1 claude_md.hot_rules.add entry" in message for message in messages)
+        assert not any("R-TYPO-RULE" in message for message in messages)
 
     def test_known_and_shipped_ids_are_not_reported(self, tmp_path: Path) -> None:
         hot = ("R-KNOWN", *HOT_RULE_IDS)
