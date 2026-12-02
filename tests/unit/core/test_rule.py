@@ -241,7 +241,9 @@ class TestRuleFormatterListLine:
             "Ask the user to run manually, or use `git stash` first"
         )
 
-    def test_list_line_leaves_out_the_why(self, formatter: RuleFormatter, sample_rule: Rule) -> None:
+    def test_list_line_leaves_out_the_why(
+        self, formatter: RuleFormatter, sample_rule: Rule
+    ) -> None:
         assert sample_rule.why not in formatter.list_line(sample_rule)
 
     def test_list_line_is_one_line(self, formatter: RuleFormatter) -> None:
