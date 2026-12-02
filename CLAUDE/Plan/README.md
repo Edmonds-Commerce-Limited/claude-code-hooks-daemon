@@ -92,6 +92,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00642: auto redactor and history scrub](00642-auto-redactor-and-history-scrub/PLAN.md) - Blocked on the owner, High (owner request after a private name reached a public repo: `hooks-daemon redact` tip sweep, a human-run `history-scrub`, auto-redact on deny, and closing the route the leak took; takes over 00516's journal redaction and #108) **Blocked on: the owner must answer Q1-Q7, including how item (1) squares with Plan 00514's no-recoverable-redaction ruling.**
 
+- [00643: coordinator relayed human release approval](00643-coordinator-relayed-human-release-approval/PLAN.md) - Not Started, High (owner request: a release may also start on a cited, `teamchat verify`-checked questions-room approval from a declared human, bound to repo, version and `main` sha, single use; adds a creation gate on the release state file; design only, awaiting independent security review) **Blocked on: the owner must answer O1-O6 and an independent security review must pass before any code.**
+
 - [00515: per host handler overrides](00515-per-host-handler-overrides/PLAN.md) - Not Started, Medium (#93; awaiting owner decisions: per-host or per-role `handlers:` overlays in Plan 00479's top-level `hosts:` block, including whether an overlay may disable a guard) **Blocked on: the owner must decide whether a per-host overlay may disable a guard.**
 
 - [00513: per model effort coverage check](00513-per-model-effort-coverage-check/PLAN.md) - Not Started, Medium (#87; awaiting owner decisions: a presence-only check naming every effort-capable model with no `modelSettings` level, which needs a maintained table of model IDs; the false OK text is ledger 00474 N439) **Blocked on: the owner must decide on the maintained model-ID table for the coverage check.**
@@ -331,11 +333,11 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Plan Statistics
 
-- **Total Plans Created**: 642 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 643 (count = `hooksdaemon.latestPlanNumber` git counter)
 
 - **Completed**: 531 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 86 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 87 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
