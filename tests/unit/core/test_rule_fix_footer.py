@@ -12,9 +12,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from claude_code_hooks_daemon.constants.handlers import HandlerID
 from claude_code_hooks_daemon.constants.priority import Priority
 from claude_code_hooks_daemon.constants.skill_commands import CliCommand
-from claude_code_hooks_daemon.core.chain import HandlerChain
+from claude_code_hooks_daemon.core.chain import (
+    COLLECT_ALL_DENY_EXCERPT_CHARS,
+    COLLECT_ALL_MAX_EXTRA_DENIES,
+    HandlerChain,
+    merge_violations,
+)
 from claude_code_hooks_daemon.core.handler import Handler
 from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
@@ -34,11 +40,23 @@ def _pointer(rule_id: str) -> str:
 
 
 class TestFormatter:
-    def test_verbose_carries_fix_and_pointer(self) -> None:
+    def test_verbose_is_the_body_without_a_pointer_to_itself(self) -> None:
+        """explain-rule prints verbose(); the chain adds the footer to denials."""
         message = RuleFormatter().verbose(_RULE)
-        assert "Fix: Do the safe thing instead" in message
-        assert _pointer("R-FOOTER-TEST") in message
-        assert message.index(_RULE.verbose) < message.index("Fix: ")
+        assert _RULE.verbose in message
+        assert _pointer("R-FOOTER-TEST") not in message
+
+    def test_split_returns_body_and_footer(self) -> None:
+        formatter = RuleFormatter()
+        whole = formatter.with_fix_footer("Body text.", _RULE)
+        body, footer = formatter.split_fix_footer(whole)
+        assert body == "Body text."
+        assert footer.startswith("\n\nFix: Do the safe thing instead")
+        assert footer.endswith(_pointer("R-FOOTER-TEST"))
+
+    def test_split_of_a_reason_without_a_footer_has_an_empty_footer(self) -> None:
+        reason = "Body.\n\nFix: words a handler wrote itself, not the footer."
+        assert RuleFormatter().split_fix_footer(reason) == (reason, "")
 
     def test_footer_is_appended_once(self) -> None:
         formatter = RuleFormatter()
@@ -55,7 +73,7 @@ class TestFormatter:
 
 class _Handler(Handler):
     def __init__(self, result: HookResult, rules: list[Rule]) -> None:
-        super().__init__(name="footer-test", priority=Priority.DEFAULT, terminal=True)
+        super().__init__(HandlerID.SED_BLOCKER, priority=Priority.DEFAULT, terminal=True)
         self._result = result
         self._rules = rules
 
@@ -94,9 +112,30 @@ class TestChainAddsTheFooter:
         assert "Fix: OTHER-FIX" in reason
         assert "Do the safe thing instead" not in reason
 
-    def test_a_first_fire_message_is_not_given_a_second_footer(self) -> None:
+    def test_a_first_fire_message_gets_the_footer_once(self) -> None:
         reason = _reason(HookResult.deny(reason=RuleFormatter().verbose(_RULE)), [_RULE])
         assert reason.count(_pointer("R-FOOTER-TEST")) == 1
+
+    def test_the_footer_ends_a_message_the_handler_extended(self) -> None:
+        """absolute_path / daemon_location_guard add text after verbose()."""
+        extended = RuleFormatter().verbose(_RULE) + "\n\nCOMMAND: cd somewhere"
+        reason = _reason(HookResult.deny(reason=extended), [_RULE])
+        assert reason.rstrip().endswith(_pointer("R-FOOTER-TEST"))
+        assert reason.index("COMMAND: cd somewhere") < reason.index("Fix: ")
+
+    def test_a_multi_rule_deny_is_resolved_by_its_headline(self) -> None:
+        """No rule= but a BLOCKED [ID] headline the handler declares: footer of that rule."""
+        other = Rule(rule_id="R-OTHER", blocked="b", why="w", fix="OTHER-FIX", verbose="v")
+        headline = RuleFormatter().headline(other) + "\n\nWhy it was blocked."
+        reason = _reason(HookResult.deny(reason=headline), [_RULE, other])
+        assert reason.rstrip().endswith(_pointer("R-OTHER"))
+        assert "Fix: OTHER-FIX" in reason
+
+    def test_a_headline_naming_an_undeclared_rule_resolves_nothing(self) -> None:
+        stranger = Rule(rule_id="R-STRANGER", blocked="b", why="w", fix="f", verbose="v")
+        other = Rule(rule_id="R-OTHER", blocked="b", why="w", fix="f", verbose="v")
+        reason = _reason(HookResult.deny(reason=RuleFormatter().headline(stranger)), [_RULE, other])
+        assert "explain-rule" not in reason
 
     def test_a_deny_with_no_resolvable_rule_is_unchanged(self) -> None:
         other = Rule(rule_id="R-OTHER", blocked="b", why="w", fix="f", verbose="v")
@@ -107,3 +146,28 @@ class TestChainAddsTheFooter:
         result = HookResult(decision=Decision.ALLOW, reason="fine", context=["note"])
         reason = _reason(result, [_RULE])
         assert "explain-rule" not in reason
+
+
+class TestCollectAllKeepsEachFooter:
+    """merge_violations cuts a secondary deny at COLLECT_ALL_DENY_EXCERPT_CHARS."""
+
+    def test_a_cut_secondary_deny_keeps_its_footer(self) -> None:
+        long_reason = RuleFormatter().with_fix_footer(
+            "x" * (COLLECT_ALL_DENY_EXCERPT_CHARS * 2), _RULE
+        )
+        lead = HookResult.deny(reason="Lead.")
+        second = HookResult(decision=Decision.DENY, reason=long_reason, rule=_RULE.rule_id)
+        merged = merge_violations("Lead.", [("lead", lead), ("second", second)], [])
+        assert "truncated" in merged
+        assert merged.rstrip().endswith(_pointer("R-FOOTER-TEST"))
+        assert "Fix: Do the safe thing instead" in merged
+
+    def test_a_deny_past_the_shown_limit_is_named_with_its_rule(self) -> None:
+        lead = HookResult.deny(reason="Lead.")
+        extra = [
+            (f"h{index}", HookResult(decision=Decision.DENY, reason="r", rule=f"R-EXTRA-{index}"))
+            for index in range(COLLECT_ALL_MAX_EXTRA_DENIES + 1)
+        ]
+        merged = merge_violations("Lead.", [("lead", lead), *extra], [])
+        overflow = f"R-EXTRA-{COLLECT_ALL_MAX_EXTRA_DENIES}"
+        assert f"h{COLLECT_ALL_MAX_EXTRA_DENIES} [{overflow}]" in merged

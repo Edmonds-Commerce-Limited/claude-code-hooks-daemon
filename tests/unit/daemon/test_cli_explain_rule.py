@@ -47,6 +47,11 @@ class TestCmdExplainRule:
         assert "destructive_git" in out
         assert "git reset --hard" in out.lower() or "git reset --hard" in out
 
+    def test_detail_does_not_point_back_at_itself(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """Plan 00644: block messages end with an explain-rule pointer; this IS that detail."""
+        assert cmd_explain_rule(_rule_args(rule_id="R-GIT-RESET-HARD")) == 0
+        assert "Full detail:" not in capsys.readouterr().out
+
     def test_case_insensitive_and_prefix_tolerant(self) -> None:
         assert cmd_explain_rule(_rule_args(rule_id="git-reset-hard")) == 0
 

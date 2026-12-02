@@ -8,9 +8,13 @@ byte-for-byte alone, so no padding, pipe-splitting or width churn is possible.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
+import pytest
+
 from claude_code_hooks_daemon.constants.claude_md_format import ClaudeMdRulesFormat
+from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
 from claude_code_hooks_daemon.core.claude_md_injector import (
     ClaudeMdInjector,
     handler_names_in_guidance,
@@ -226,3 +230,30 @@ class TestTableFormat:
         assert "## All other enforced rules" in content
         assert "WHY-TEXT-R-A" in content
         assert "<enforced-handlers>" not in content
+
+
+class TestAnUnknownHotRuleIsReported:
+    """A project-added hot rule no handler declares is a config mistake (design section 10)."""
+
+    def _injector(self, tmp_path: Path, hot: tuple[str, ...]) -> ClaudeMdInjector:
+        return ClaudeMdInjector(
+            workspace_root=tmp_path,
+            handlers=[_Stub("g", None, [_rule("R-KNOWN")])],
+            hot_rule_ids=hot,
+        )
+
+    def test_it_is_named_in_the_session_start_notices(self, tmp_path: Path) -> None:
+        notices = self._injector(tmp_path, ("R-KNOWN", "R-TYPO-RULE")).current_notices()
+        assert any("R-TYPO-RULE" in notice and "hot_rules" in notice for notice in notices)
+
+    def test_it_is_logged_as_a_warning(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            self._injector(tmp_path, ("R-TYPO-RULE",))._generated_block()
+        assert any("R-TYPO-RULE" in record.getMessage() for record in caplog.records)
+
+    def test_known_and_shipped_ids_are_not_reported(self, tmp_path: Path) -> None:
+        hot = ("R-KNOWN", *HOT_RULE_IDS)
+        notices = self._injector(tmp_path, hot).current_notices()
+        assert not any("hot_rules" in notice for notice in notices)

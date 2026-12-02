@@ -3381,10 +3381,10 @@ class HotRulesConfig(BaseModel):
     The tiered block keeps a hot rule's ``ID: blocked - fix`` line resident.
     The list ships as data (``constants/claude_md_hot_rules.py``); ``add``
     appends rules after it and ``remove`` drops rules from it. An ID must have
-    the ``R-SCREAMING-KEBAB`` shape, and one ID in both lists is an error. An
-    ID no active handler declares renders nothing: project handlers declare
-    their own IDs and are loaded after config, so existence cannot be judged
-    here.
+    the ``R-SCREAMING-KEBAB`` shape, and one ID in both lists is an error.
+    Whether an ``add`` entry exists is judged by the injector, which warns and
+    reports it at SessionStart: project handlers declare their own IDs and are
+    loaded after config, so existence cannot be judged here.
 
     Attributes:
         add: Rule IDs made resident in addition to the shipped list.

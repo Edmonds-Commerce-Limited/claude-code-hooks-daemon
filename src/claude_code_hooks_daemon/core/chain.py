@@ -22,6 +22,7 @@ owns both the reason shown and the ``To disable:`` attribution (Task 3.3).
 import copy
 import json
 import logging
+import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -82,17 +83,31 @@ def is_restrictive(decision: Decision | str | None) -> bool:
     return decision in _RESTRICTIVE_DECISIONS
 
 
-def _append_fix_footer(handler: "Handler", result: HookResult, rule_id: str) -> None:
+_HEADLINE_RULE_ID = re.compile(r"BLOCKED \[(?P<rule_id>R-[A-Z0-9]+(?:-[A-Z0-9]+)*)\]")
+
+
+def _append_fix_footer(handler: "Handler", result: HookResult) -> None:
     """End ``result``'s reason with its rule's Fix and explain-rule pointer (Plan 00644).
 
-    The one place every restrictive result filed under a rule passes, so a
-    hand-written reason gets the footer with no change to its handler. A rule
-    the handler does not declare, or a result with no reason, is left alone;
-    a reason that already carries the pointer is unchanged (``with_fix_footer``).
+    The one place every restrictive result passes, so a hand-written reason
+    gets the footer with no change to its handler, after any text the handler
+    put below ``verbose()``. The rule is ``result.rule``, else the first
+    ``BLOCKED [ID]`` headline in the reason (``RuleFormatter.headline``, which
+    every ``verbose``/``terse``/``under_rule`` message leads with) when the
+    handler declares that ID: a multi-rule handler that names no ``rule=``
+    still gets its footer. Only the footer reads the headline; the verdict
+    log's ``rule`` stays as the result set it (N393). A result with no reason,
+    or no rule the handler declares, is left alone; a reason already carrying
+    the pointer is unchanged (``with_fix_footer``).
     """
     if not result.reason:
         return
-    rule = next((rule for rule in handler.get_rules() if rule.rule_id == rule_id), None)
+    declared = {rule.rule_id: rule for rule in handler.get_rules()}
+    rule_id = result.rule
+    if rule_id is None:
+        match = _HEADLINE_RULE_ID.search(result.reason)
+        rule_id = match.group("rule_id") if match else None
+    rule = declared.get(rule_id) if rule_id is not None else None
     if rule is None:
         return
     result.reason = RuleFormatter().with_fix_footer(result.reason, rule)
@@ -222,6 +237,12 @@ def _excerpt(text: str, limit: int) -> str:
     return text[:limit] + _COLLECT_ALL_TRUNCATED.format(dropped=len(text) - limit)
 
 
+def _deny_excerpt(reason: str) -> str:
+    """A secondary deny cut to the excerpt bound, its Fix footer kept whole (Plan 00644)."""
+    body, footer = RuleFormatter.split_fix_footer(reason)
+    return _excerpt(body, COLLECT_ALL_DENY_EXCERPT_CHARS) + footer
+
+
 def _advisory_cell(result: HookResult) -> str:
     """One table cell: the first non-empty line of the first context entry."""
     first_line = next(
@@ -264,11 +285,14 @@ def merge_violations(
         sections.append(
             _COLLECT_ALL_DENY_HEADER.format(handler=name)
             + "\n"
-            + _excerpt(result.reason or "", COLLECT_ALL_DENY_EXCERPT_CHARS)
+            + _deny_excerpt(result.reason or "")
         )
     overflow = extra[COLLECT_ALL_MAX_EXTRA_DENIES:]
     if overflow:
-        names = ", ".join(name for name, _ in overflow)
+        # Each named with its rule ID, so `explain-rule` still reaches its fix.
+        names = ", ".join(
+            f"{name} [{result.rule}]" if result.rule else name for name, result in overflow
+        )
         sections.append(f"({len(overflow)} more denies not shown in full: {names})")
 
     if advisories:
@@ -1092,8 +1116,8 @@ class HandlerChain:
                 declared = handler.get_rules()
                 if len(declared) == 1:
                     result.rule = declared[0].rule_id
-            if result.rule is not None and is_restrictive(result.decision):
-                _append_fix_footer(handler, result, result.rule)
+            if is_restrictive(result.decision):
+                _append_fix_footer(handler, result)
             handlers_executed.append(handler.name)
             executed_handlers.append(handler)
             matched_results.append(result)

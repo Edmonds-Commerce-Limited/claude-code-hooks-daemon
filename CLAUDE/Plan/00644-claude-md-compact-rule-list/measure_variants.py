@@ -144,7 +144,9 @@ def tiered(hot: list[str], terse_lines: bool) -> str:
             parts.append(f"- {h.config_key} ({ids}): {h.rules[0].fix}")
         else:
             parts.extend(f"- `{r.rule_id}`: {r.fix}" for r in h.rules)
-    parts.append("\n## Advisory handlers\n\n" + ", ".join(adv) + ". Detail: `explain-handler <name>`.")
+    parts.append(
+        "\n## Advisory handlers\n\n" + ", ".join(adv) + ". Detail: `explain-handler <name>`."
+    )
     parts.append("\n</hooksdaemon>")
     return "\n".join(parts)
 
@@ -162,7 +164,9 @@ def measure(name: str, text: str) -> dict[str, Any]:
 
 results = []
 repo_actual = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-repo_block = repo_actual[repo_actual.index("<hooksdaemon>") : repo_actual.index("</hooksdaemon>") + 14]
+repo_block = repo_actual[
+    repo_actual.index("<hooksdaemon>") : repo_actual.index("</hooksdaemon>") + 14
+]
 results.append(measure("A-repo-main-actual", repo_block))
 _, repo_table, _ = split_table(repo_block)
 results.append(measure("A-repo-table-only-padded", "\n".join(repo_table)))
@@ -174,7 +178,9 @@ results.append(measure("B0-client-padded-table", client))
 results.append(measure("B0-table-only-padded", "\n".join(table)))
 results.append(measure("B1-client-compact-table", "\n".join([head, *compact_table(table), tail])))
 results.append(measure("B1-table-only-compact", "\n".join(compact_table(table))))
-results.append(measure("B2-client-list-blocked-fix", "\n".join([head, *list_blocked_fix(table), tail])))
+results.append(
+    measure("B2-client-list-blocked-fix", "\n".join([head, *list_blocked_fix(table), tail]))
+)
 results.append(measure("B3-client-list-fix", "\n".join([head, *list_fix(table), tail])))
 results.append(measure("B-head-intro-only", head))
 results.append(measure("B-tail-advisories", tail))
@@ -188,16 +194,31 @@ rows = rule_rows(table)
 results.append(measure("R1-rules-padded-table", "\n".join(table)))
 results.append(measure("R2-rules-unpadded-table", "\n".join(compact_table(table))))
 results.append(
-    measure("R2w-rules-unpadded-table-no-why", "\n".join(["| ID | Blocked | Fix |", "| --- | --- | --- |"] + [f"| {c[0]} | {c[1]} | {c[-1]} |" for c in rows]))
+    measure(
+        "R2w-rules-unpadded-table-no-why",
+        "\n".join(
+            ["| ID | Blocked | Fix |", "| --- | --- | --- |"]
+            + [f"| {c[0]} | {c[1]} | {c[-1]} |" for c in rows]
+        ),
+    )
 )
-results.append(measure("R3w-rules-line-blocked-why-fix", "\n".join(f"{c[0]}: {c[1]} - {c[2]} - {c[-1]}" for c in rows)))
-results.append(measure("R3-rules-line-blocked-fix", "\n".join(f"{c[0]}: {c[1]} - {c[-1]}" for c in rows)))
+results.append(
+    measure(
+        "R3w-rules-line-blocked-why-fix",
+        "\n".join(f"{c[0]}: {c[1]} - {c[2]} - {c[-1]}" for c in rows),
+    )
+)
+results.append(
+    measure("R3-rules-line-blocked-fix", "\n".join(f"{c[0]}: {c[1]} - {c[-1]}" for c in rows))
+)
 results.append(measure("R3f-rules-line-fix", "\n".join(f"{c[0]}: {c[-1]}" for c in rows)))
 results.append(measure("R3i-rules-ids-only", " ".join(c[0] for c in rows)))
 results.append(
     measure(
         "R5-rules-xml-blocked-fix",
-        "<rules>\n" + "\n".join(f'<rule id="{c[0]}">{c[1]} - {c[-1]}</rule>' for c in rows) + "\n</rules>",
+        "<rules>\n"
+        + "\n".join(f'<rule id="{c[0]}">{c[1]} - {c[-1]}</rule>' for c in rows)
+        + "\n</rules>",
     )
 )
 results.append(
@@ -222,11 +243,17 @@ blocking = [h for h in DISCOVERED if h.rules]
 results.append(
     measure(
         "R4-skills-style-handler-lines",
-        "\n".join(f"{h.config_key}: {handler_summary(h)} [{' '.join(r.rule_id for r in h.rules)}]" for h in blocking),
+        "\n".join(
+            f"{h.config_key}: {handler_summary(h)} [{' '.join(r.rule_id for r in h.rules)}]"
+            for h in blocking
+        ),
     )
 )
 results.append(
-    measure("R4n-skills-style-no-ids", "\n".join(f"{h.config_key}: {handler_summary(h)}" for h in blocking))
+    measure(
+        "R4n-skills-style-no-ids",
+        "\n".join(f"{h.config_key}: {handler_summary(h)}" for h in blocking),
+    )
 )
 
 
@@ -236,24 +263,35 @@ def recommended(hot: list[str], with_blocked: bool, with_advisories: bool) -> st
     for h in DISCOVERED:
         if h.config_key in hot:
             out.extend(f"{r.rule_id}: {r.blocked} - {r.fix}" for r in h.rules)
-    out.append("</hot>\n<rules detail=\"explain-rule ID\">")
+    out.append('</hot>\n<rules detail="explain-rule ID">')
     for h in blocking:
         if h.config_key in hot:
             continue
         ids = " ".join(r.rule_id for r in h.rules)
-        out.append(f"{h.config_key}: {handler_summary(h)} [{ids}]" if with_blocked else f"{h.config_key}: {ids}")
+        out.append(
+            f"{h.config_key}: {handler_summary(h)} [{ids}]"
+            if with_blocked
+            else f"{h.config_key}: {ids}"
+        )
     out.append("</rules>")
     if with_advisories:
         adv = [h.config_key for h in DISCOVERED if not h.rules and h.claude_md]
-        out.append("<advisories detail=\"explain-handler NAME\">" + " ".join(adv) + "</advisories>")
+        out.append('<advisories detail="explain-handler NAME">' + " ".join(adv) + "</advisories>")
     out.append("</hooksdaemon>")
     return "\n".join(out)
 
 
 results.append(measure("REC-hot5-lines-skills-advisories", recommended(HOT_FROM_DATA, True, True)))
-results.append(measure("REC-hot5-lines-skills-no-advisories", recommended(HOT_FROM_DATA, True, False)))
+results.append(
+    measure("REC-hot5-lines-skills-no-advisories", recommended(HOT_FROM_DATA, True, False))
+)
 results.append(measure("REC-min-hot5-ids-only", recommended(HOT_FROM_DATA, False, False)))
-results.append(measure("REC-hot-prose-5-for-comparison", "\n".join((h.claude_md or "") for h in DISCOVERED if h.config_key in HOT_FROM_DATA)))
+results.append(
+    measure(
+        "REC-hot-prose-5-for-comparison",
+        "\n".join((h.claude_md or "") for h in DISCOVERED if h.config_key in HOT_FROM_DATA),
+    )
+)
 prose = {}
 for h in DISCOVERED:
     if h.claude_md:

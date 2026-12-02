@@ -14,8 +14,13 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
+from claude_code_hooks_daemon.constants.handlers import HandlerID
+from claude_code_hooks_daemon.constants.priority import Priority
 from claude_code_hooks_daemon.constants.skill_commands import CliCommand
+from claude_code_hooks_daemon.core.chain import HandlerChain
 from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
+from claude_code_hooks_daemon.core.handler import Handler
+from claude_code_hooks_daemon.core.hook_result import HookResult
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.rule_explain.lookup import discover_handler_rules
@@ -96,13 +101,43 @@ def test_the_default_render_is_inside_its_token_budget(tiered_block: str) -> Non
     )
 
 
-def test_every_rules_first_fire_message_carries_its_fix_and_pointer() -> None:
+class _Denier(Handler):
+    """Denies with ``reason``; declares ``rules``, as a real multi-rule handler would."""
+
+    def __init__(self, reason: str, rules: list[Rule]) -> None:
+        super().__init__(HandlerID.SED_BLOCKER, priority=Priority.DEFAULT, terminal=True)
+        self._reason = reason
+        self._rules = rules
+
+    def matches(self, hook_input: dict[str, Any]) -> bool:
+        return True
+
+    def handle(self, hook_input: dict[str, Any]) -> HookResult:
+        return HookResult.deny(reason=self._reason)
+
+    def get_rules(self) -> list[Rule]:
+        return self._rules
+
+    def get_claude_md(self) -> str | None:
+        return None
+
+    def get_acceptance_tests(self) -> list[Any]:
+        return []
+
+
+def test_every_rules_first_fire_deny_ends_with_its_fix_and_pointer() -> None:
+    """Each real rule's first-fire message, denied through the chain by a handler
+    declaring ALL of its handler's rules and naming none (resolved by headline)."""
     formatter = RuleFormatter()
     wrapper = daemon_cli_command_for_docs(CliCommand.EXPLAIN_RULE)
-    offenders = [
-        rule.rule_id
-        for rule in _all_rules()
-        if f"Fix: {rule.fix}" not in formatter.verbose(rule)
-        or f"{wrapper} {rule.rule_id}" not in formatter.verbose(rule)
-    ]
+    offenders = []
+    for handler in discover_handler_rules():
+        for rule in handler.rules:
+            chain = HandlerChain()
+            chain.add(_Denier(formatter.verbose(rule), list(handler.rules)))
+            reason = chain.execute({"tool_name": "Bash"}).result.reason or ""
+            if not reason.rstrip().endswith(f"{wrapper} {rule.rule_id}") or (
+                f"Fix: {rule.fix}" not in reason
+            ):
+                offenders.append(rule.rule_id)
     assert offenders == []

@@ -167,6 +167,16 @@ _ADVISORIES_LEAD = (
 )
 
 
+def _unknown_hot_rules_message(rule_ids: Sequence[str]) -> str:
+    """The notice for project-added hot rules that no loaded handler declares."""
+    return (
+        f"claude_md.hot_rules.add names {', '.join(rule_ids)}, which no loaded handler "
+        "declares, so nothing is rendered for it. Correct or remove the entry in "
+        f".claude/hooks-daemon.yaml (`{daemon_cli_command_for_docs('explain-rule')} --list` "
+        "lists every rule ID)."
+    )
+
+
 def _xml_section(tag: str, lines: Sequence[str]) -> str:
     """``lines`` wrapped in ``<tag>``, as one raw HTML block (no blank line inside)."""
     body = "\n".join(line.replace("\n", " ") for line in lines)
@@ -753,6 +763,9 @@ class ClaudeMdInjector:
     def _generated_block(self, tiers: "_CollectedTiers | None" = None) -> str | None:
         """The block this handler set generates, or ``None`` when no handler has guidance."""
         if self._generated_block_cache is None:
+            unknown = self._unknown_hot_rule_ids()
+            if unknown:
+                logger.warning("ClaudeMdInjector: %s", _unknown_hot_rules_message(unknown))
             tiers = tiers or self._collect_tiers()
             if not (tiers.promoted or tiers.progressive or tiers.fallback):
                 return None
@@ -774,6 +787,34 @@ class ClaudeMdInjector:
         after start-up is still seen. Reads only: no write, no network, and a
         bounded number of git calls.
         """
+        unknown = self._unknown_hot_rule_ids()
+        hot_rule_notices = [_unknown_hot_rules_message(unknown)] if unknown else []
+        return hot_rule_notices + self._branch_notices()
+
+    def _unknown_hot_rule_ids(self) -> list[str]:
+        """Hot-rule IDs the PROJECT added that no loaded handler declares (Plan 00644).
+
+        A shipped ID with no handler is normal (that handler is disabled here),
+        so only IDs beyond ``HOT_RULE_IDS`` are judged: those came from
+        ``claude_md.hot_rules.add``, and one that matches nothing is a typo
+        or a stale entry. Config load cannot judge this, because project
+        handlers declare their own IDs and load after the config.
+        """
+        declared = {
+            rule.rule_id
+            for handler in self._handlers
+            if isinstance(handler, HasRules)
+            for rule in handler.get_rules()
+        }
+        shipped = set(HOT_RULE_IDS)
+        return [
+            rule_id
+            for rule_id in self._hot_rule_ids
+            if rule_id not in shipped and rule_id not in declared
+        ]
+
+    def _branch_notices(self) -> list[str]:
+        """The branch- and staleness-related notices of ``current_notices``."""
         if is_linked_worktree(self._workspace_root):
             return []
         if _off_home_reason(self._workspace_root, self._branches) is not None:
@@ -1500,12 +1541,6 @@ class ClaudeMdInjector:
     ) -> list[str]:
         """``<hot-rules>`` (when any active rule is hot) then ``<enforced-handlers>``."""
         by_id = {rule.rule_id: rule for entry in progressive for rule in entry.rules}
-        unmatched = [rule_id for rule_id in hot_rule_ids if rule_id not in by_id]
-        if unmatched:
-            logger.debug(
-                "ClaudeMdInjector: hot rules no active handler declares (not rendered): %s",
-                ", ".join(unmatched),
-            )
         hot = [_rule_line(by_id[rule_id]) for rule_id in hot_rule_ids if rule_id in by_id]
         parts: list[str] = []
         if hot:

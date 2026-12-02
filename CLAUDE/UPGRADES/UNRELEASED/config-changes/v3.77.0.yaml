@@ -514,7 +514,8 @@ config_changes:
         NEW (Plan 00644). `add` and `remove` adjust the shipped list of hot
         rules, whose `ID: blocked - fix` line stays resident under the tiered
         format. Entries must be rule IDs (`R-...`); one ID in both lists is a
-        config error; an ID no active handler declares renders nothing.
+        config error; an `add` entry no loaded handler declares renders
+        nothing and is reported at SessionStart and as a log warning.
       example_yaml: |
         claude_md:
           hot_rules:

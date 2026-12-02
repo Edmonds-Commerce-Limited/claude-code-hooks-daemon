@@ -462,7 +462,7 @@ The daemon writes a `<hooksdaemon>` block into `CLAUDE.md`, loaded in every sess
 
 A promoted handler's rules are not repeated as hot or handler lines. Every rule ID stays resident in one of the tiers. A rule's Why is never resident: every block message ends with the rule's fix and the `explain-rule <ID>` command that prints its full detail.
 
-The shipped hot list is data, in `constants/claude_md_hot_rules.py`: the rules most often denied in practice. `add` entries follow it; an entry must be a rule ID (`R-...`), and one ID in both lists is a config error. An ID no active handler declares renders nothing. `list` renders every rule as an `ID: blocked - fix` line; `table` restores the earlier four-column table. Both are kept for one release cycle.
+The shipped hot list is data, in `constants/claude_md_hot_rules.py`: the rules most often denied in practice. `add` entries follow it; an entry must be a rule ID (`R-...`), and one ID in both lists is a config error. An `add` entry no loaded handler declares renders nothing and is reported at SessionStart and in the daemon log. `list` renders every rule as an `ID: blocked - fix` line; `table` restores the earlier four-column table. Both are kept for one release cycle.
 
 ## Ownership statement (`claude_md.ownership`)
 

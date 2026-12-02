@@ -42,7 +42,9 @@ The client's owner asked for the block to be DESIGNED (progressive disclosure, d
 - [x] ✅ **Task 2.2**: Tiered renderer: `<hot-rules>` lines, `<enforced-handlers>` lines, one `<advisories>` line, short intro, no Why (design Phase 3).
 - [x] ✅ **Task 2.3**: `claude_md.rules_format` (`tiered` default, `list`, `table`) and `claude_md.hot_rules` add/remove over the shipped `constants/claude_md_hot_rules.py` (design Phase 4, first two items).
 - [x] ✅ **Task 2.4**: Full-library budget test (5,000 estimated tokens at 3.6 characters per token) and every-rule-ID-resident test (design Phase 5, first item).
-- [ ] ⬜ **Task 2.5**: Acceptance-playbook parity test for the footer; telemetry (design Phase 2); block-report advice on hot rules; SessionStart size advisory; footprint token column.
+- [ ] ⬜ **Task 2.5** (deferred): Acceptance-playbook parity test for the footer; telemetry (design Phase 2); footprint token column.
+- [ ] ⬜ **Task 2.7** (deferred): `claude_md.max_block_tokens` and its SessionStart advisory (design section 9). The 5,000 budget is a test constant today (`tests/integration/test_claude_md_tiered_rendering.py`), not config.
+- [ ] ⬜ **Task 2.8** (deferred): Move `block-report`'s promote/demote advice from `promoted_handlers` to `hot_rules`, counted per rule by distinct agents (design section 7). It still advises on `promoted_handlers`.
 - [ ] ⬜ **Task 2.6**: Regenerate this repository's CLAUDE.md block after merge (the daemon restart on main does it).
 
 ## Success Criteria
