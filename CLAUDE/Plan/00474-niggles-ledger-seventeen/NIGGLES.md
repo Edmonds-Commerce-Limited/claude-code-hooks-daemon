@@ -9168,7 +9168,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
 
-**Evidence**: `*/../../outside/*`, `./*/../../outside/*`, `cd .. && cat */s*/*` and `cat */*` with the cwd outside the project are allowed, because `_names_no_place` (`secret_file_matching.py` ~4089) skips a glob that starts with a bare wildcard before the `..` or outside-cwd test runs.
+**Evidence**: `*/../../outside/*`, `./*/../../outside/*`, `cd .. && cat */s*/*` and `cat */*` with the cwd outside the project are allowed, because `_names_no_place` (`secret_file_matching.py:4104`, called at `:4147`) skips a glob that starts with a bare wildcard before the `..` or outside-cwd test at `:4158-4161` runs.
 
 **Severity**: MEDIUM: a protected file can be read through a glob the guard never judges.
 
@@ -9184,15 +9184,15 @@ The review's harmless main gaps are recorded as N771.
 
 **Status**: ⬜ Open. Treat a glob under an unresolved expansion as unreadable and deny it, or resolve simple assignments.
 
-### N783 — zsh spellings of dot-name matching are not read by the secret-file guard
+### N783 — zsh spellings of dot-name matching: fixed for dot names by PR 314, the remaining route is `default_glob_semantics`
 
 **Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
 
-**Evidence**: `zsh -o globdots`, `setopt globdots` and the `*(D)` qualifier are still allowed, or only widened rather than read as turning dot names on.
+**Evidence**: after PR 314, `_NAMES_GLOB_OPTION` (`shell_snapshot.py:74-77`) matches `setopt`, `unsetopt`, `globdots`/`glob_dots` and `(D)`, so `dot_names_hidden` returns False for `zsh -o globdots`, `setopt globdots` and `*(D)` (`:119`), and snapshot text with `setopt` or `globdots` reads as dots on (`:171`). What is left is `default_glob_semantics` (`shell_snapshot.py:104`): it tests only `_SWITCHES_OPTIONS`, so a lowercase `-o` option or `setopt` in the command is missed there; the `**` and case answers can be wrong for zsh. Folded into N786.
 
-**Severity**: LOW to MEDIUM: the guard assumes bash glob options only.
+**Severity**: LOW: no dot-name gap remains.
 
-**Status**: ⬜ Open. Read the zsh option and qualifier spellings as dotglob.
+**Status**: ✅ Fixed for dot names (PR 314). The `default_glob_semantics` route is tracked in N786.
 
 ### N784 — a `GLOBIGNORE=` line in a shell snapshot is ignored although in bash it turns dotglob on
 
@@ -9228,7 +9228,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Source**: this seat, 2026-12-02, review of PR 314.
 
-**Evidence**: the `rg -g P` and `find -name P` cases pass without the fix. `--exclude=` and a wildcard filter value have no test.
+**Evidence**: in `tests/unit/handlers/pre_tool_use/test_secret_file_guard_option_values.py` (the file holding the filter-value cases; `test_secret_file_guard_glob_operands.py` has none), the `rg -g P` and `find -name P` cases pass without the fix. `--exclude=` and a wildcard filter value have no test.
 
 **Severity**: LOW: a regression in the filter-value path would not turn a test red.
 
