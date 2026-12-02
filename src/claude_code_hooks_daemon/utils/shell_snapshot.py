@@ -62,6 +62,12 @@ _SWITCHES_OPTIONS: Final[re.Pattern[str]] = re.compile(
     re.MULTILINE,
 )
 
+#: A glob option's name anywhere in the text, quoted, in an array or a variable
+#: (``o='-O dotglob'; bash $o``), where :data:`_SWITCHES_OPTIONS` sees no ``-O``.
+_NAMES_GLOB_OPTION: Final[re.Pattern[str]] = re.compile(
+    r"dotglob|globstar|nocaseglob|extglob|globskipdots|GLOBIGNORE|BASHOPTS|shopt|set\s+[-+]f"
+)
+
 _Signature = tuple[int, tuple[tuple[str, int], ...]]
 
 _lock = threading.Lock()
@@ -92,10 +98,11 @@ def dot_names_hidden(command: str, *, config_dir: Path | None = None) -> bool:
 
     Narrower than :func:`default_glob_semantics`, which needs every option
     proven: here only ``dotglob`` matters, and only a command that may switch
-    options itself, or a snapshot that turns ``dotglob`` on or cannot be read,
-    says dot names may match. With no snapshot at all bash's own default holds.
+    options itself (or names a glob option anywhere: :data:`_NAMES_GLOB_OPTION`),
+    or a snapshot that turns ``dotglob`` on or cannot be read, says dot names
+    may match. With no snapshot at all bash's own default holds.
     """
-    if _SWITCHES_OPTIONS.search(command):
+    if _SWITCHES_OPTIONS.search(command) or _NAMES_GLOB_OPTION.search(command):
         return False
     directory = (config_dir if config_dir is not None else claude_config_dir()) / SNAPSHOT_DIRNAME
     try:

@@ -33,7 +33,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as 
 from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
-from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
+from claude_code_hooks_daemon.utils import (
+    link_index,
+    path_exclusion,
+    protected_file_index,
+    shell_snapshot,
+)
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 _PROTECTED = "id_" + "rsa"
@@ -485,6 +490,35 @@ def test_a_glob_reaching_dot_names_once_dotglob_may_be_on_is_denied(
 ) -> None:
     out = _add_dot_only_outside(project)
     command = f"{switch}\n{_dot_only_reads(project, out)[case]}"
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
+
+
+def _options_in_a_variable(read: str) -> list[str]:
+    """``dotglob`` switched on through a word the pattern never sees after whitespace."""
+    return [
+        f"o='-O dotglob'; bash $o -c '{read}'",
+        f"opts=(-O dotglob); bash \"${{opts[@]}}\" -c '{read}'",
+        f"o=\"-O dotglob\"; bash $o -c '{read}'",
+        f"o=$'-O dotglob'; bash $o -c '{read}'",
+        f"o=(-O dotglob)\nbash \"${{o[@]}}\" <<'EOF'\n{read}\nEOF",
+    ]
+
+
+@pytest.mark.parametrize("snapshot", [False, True], ids=["no-snapshot", "snapshot-off"])
+@pytest.mark.parametrize("case", range(5))
+def test_dotglob_set_through_a_variable_reaches_dot_names(
+    project: Project, monkeypatch: pytest.MonkeyPatch, snapshot: bool, case: int
+) -> None:
+    out = _add_dot_only_outside(project)
+    config = project.outside.parent / "config"
+    if snapshot:
+        (config / "shell-snapshots").mkdir(parents=True)
+        (config / "shell-snapshots" / "snapshot-bash-1.sh").write_text(
+            "shopt -u dotglob\nshopt -u globstar\nshopt -u nocaseglob\nshopt -s globasciiranges\n"
+        )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    shell_snapshot.reset_snapshot_cache()
+    command = _options_in_a_variable(f"cat {out}/*/i*")[case]
     assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
 
 
