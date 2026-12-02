@@ -522,6 +522,55 @@ def test_dotglob_set_through_a_variable_reaches_dot_names(
     assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
 
 
+#: Snapshots that do not positively show bash with ``dotglob`` off.
+SNAPSHOTS_NOT_PROVING_DOTGLOB_OFF = {
+    "snapshot-zsh-1.sh": "setopt globdots\n",
+    "snapshot-zsh-2.sh": "shopt -u dotglob\n",
+    "snapshot-bash-3.sh": "shopt -u globstar\n",
+    "snapshot-bash-4.sh": "shopt -s dotglob extglob\n",
+    "snapshot-bash-5.sh": "shopt -u dotglob\nsetopt GLOB_DOTS\n",
+}
+
+
+def _use_snapshot(project: Project, monkeypatch: pytest.MonkeyPatch, name: str, text: str) -> None:
+    config = project.outside.parent / "config"
+    (config / "shell-snapshots").mkdir(parents=True)
+    (config / "shell-snapshots" / name).write_text(text)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    shell_snapshot.reset_snapshot_cache()
+
+
+@pytest.mark.parametrize("name", sorted(SNAPSHOTS_NOT_PROVING_DOTGLOB_OFF))
+def test_a_snapshot_not_proving_dotglob_off_lets_dot_names_match(
+    project: Project, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _add_dot_only_outside(project)
+    _use_snapshot(project, monkeypatch, name, SNAPSHOTS_NOT_PROVING_DOTGLOB_OFF[name])
+    assert _both("cat ../dotout/*/*", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_a_bash_snapshot_with_dotglob_off_hides_dot_names(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add_dot_only_outside(project)
+    _use_snapshot(project, monkeypatch, "snapshot-bash-1.sh", "shopt -u dotglob\n")
+    assert _both("cat ../dotout/*/*", project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "zsh -o globdots -c 'cat ../dotout/*/*'",
+        "setopt globdots\ncat ../dotout/*/*",
+        "setopt GLOB_DOTS\ncat ../dotout/*/*",
+        "unsetopt nullglob\ncat ../dotout/*/*",
+    ],
+)
+def test_a_zsh_option_spelling_lets_dot_names_match(project: Project, command: str) -> None:
+    _add_dot_only_outside(project)
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
+
+
 @pytest.mark.parametrize("case", range(5))
 def test_a_glob_does_not_reach_dot_names_while_dotglob_is_off(project: Project, case: int) -> None:
     out = _add_dot_only_outside(project)
