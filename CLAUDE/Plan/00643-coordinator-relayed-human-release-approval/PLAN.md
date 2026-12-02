@@ -16,98 +16,108 @@ owner then ruled (Q25, verified human event
 and patch releases; a major stays human-only; the daemon's own QA, CI and
 review are the quality gate, and the release is a lifecycle trigger.
 
-**Design revision 4** ([DESIGN.md](DESIGN.md)): a minor or patch release
-starts when the releasing session cites a `RELEASE CALL` line the team's
-coordinator posted in the questions room, verified on the homeserver
-(sender's role from the verified roster, never from the text). The DAEMON,
-not the agent, verifies the call and creates the release state file and an
-audit record. Single use per version across worktrees, bounded window,
-version class derived from tags on `origin`. Tag and publish are
-deny-by-default verbs, re-verified against the homeserver and the remote. A
-human typing `/release` keeps working unchanged. Revisions 1-3 (a cited
-human approval) are in [DESIGN-v3.md](DESIGN-v3.md); both reviews are in the
-JOURNAL.
-
-**Design only.** Code is dispatched after a third independent review, in the
-phase order below (Phase 1 needs no teamchat contract).
+**Final design record, revision 5** ([DESIGN.md](DESIGN.md)). Three
+independent reviews shaped it (JOURNAL/); the design is now **safe by
+construction**: the coordinator route ships DISABLED, and can be enabled only
+when (a) a GitHub `v*` tag ruleset, kept as code in this repo, is live and
+proven at every use, so no tag can exist unless the `release-tag` workflow
+made it after its own checks, and (b) every agent-inducible fail-open
+forwarder state is closed. The local hooks are defence in depth.
+Implementation is reviewed per code PR, not by further design rounds.
+Revisions 1-3 (a cited human approval) are in [DESIGN-v3.md](DESIGN-v3.md).
 
 ## Goals
 
-- A verified coordinator can call a minor or patch release with no human
-  message; nothing else can (worker seat, sub-agent, file write, forged
-  envelope, replay).
-- A major release stays human-only.
-- No agent creates the release state file or the authorisation records.
-- The authorising event id is recorded for audit.
+- A verified coordinator of a pinned team can call a minor or patch release
+  with no human message; nothing else can.
+- A major, `hotfix` and `accept-wip` stay human-only.
+- No tag exists unless GitHub's ruleset-backed workflow created it.
+- No agent creates the release state file or the audit records; the
+  authorising event id is recorded.
 
 ## Non-Goals
 
 - Making the human the safety net for minor and patch releases.
 - Using a role as authority for anything except starting a minor or patch
-  release (DESIGN.md section 1, amended invariants).
+  release.
 - Changing the release pipeline's blocking gates.
 
 ## Tasks
 
 ### Phase 0: Prerequisites
 
-- [ ] ⬜ **Task 0.1**: Confirm the teamchat contract the call needs: `verify`
-  answers a SEAT's questions-room line with its `text`, and the sender's
-  role comes from a homeserver-held roster no agent seat can write (shared
-  with Plan 00634 Task 2.4). If not available, Phase 2 is not built.
-- [ ] ⬜ **Task 0.2**: Amend the wording of Plan 00631's role-gate invariant
-  and Plan 00634's "role as approval" non-goal to name this one exception.
-- [ ] ⬜ **Task 0.3**: Independent security review round 3 of DESIGN.md
-  revision 4; report under `subagent-reports/`.
-- [ ] ⬜ **Task 0.4**: Close each `.claude/init.sh` fail-open forwarder state
-  an agent can induce (R14). The call route cannot be enabled until done.
-- [ ] ⬜ **Task 0.5**: DEPENDENCY (coordinator's separate PR in progress): the
+- [ ] ⬜ **Task 0.1**: Confirm the teamchat contract for Phase 2: `verify` on
+  a SEAT's questions-room line with its `text`; the sender's role from a
+  homeserver-held roster no agent seat can write (shared with Plan 00634
+  Task 2.4). Without it Phase 2 is not built.
+- [ ] ⬜ **Task 0.4**: BLOCKING prerequisite of enable. Close each
+  `.claude/init.sh` fail-open forwarder state (CI enforced, repo
+  unconfigured, venv missing, not installed, version mismatch), one test per
+  state; record completion as a write-protected marker (DESIGN.md section 7).
+- [ ] ⬜ **Task 0.5**: DEPENDENCY (the coordinator's separate PR): the
   human-prompt classifier accepts a human-typed slash command and rejects a
-  Skill-tool one. The human route is gated only after it lands.
+  Skill-tool one. Needed by Task 1.7 only.
 
-### Phase 1: Implementable first (no teamchat contract)
+### Phase 1: Implementable first (no teamchat contract), in order
 
-- [ ] ⬜ **Task 1.1**: `release_outward_gate`: deny-by-default tag/publish
-  verb classifier, interpreters included; a verb with no release in flight
-  is denied (tests first, DESIGN.md section 13 verb suite).
-- [ ] ⬜ **Task 1.2**: Common-dir records and ledger under `fcntl.flock`
-  (`releases/<X.Y.Z>.json`); single use per version; `release-start --abort`.
-- [ ] ⬜ **Task 1.3**: `bin/hooks-daemon release-start` (daemon-side create)
-  and `release_state_gate` (agents may not create the state file or
-  records; progress-only edits; `rm` allowed).
-- [ ] ⬜ **Task 1.4**: Version class from `origin` tags (patch or minor);
-  version freeness on `origin` and GitHub releases.
-- [ ] ⬜ **Task 1.5**: Tagged-commit check: first parent is the recorded
-  `origin_main_sha`; diff only release files.
-- [ ] ⬜ **Task 1.6**: Deny `hooks-daemon stop` and daemon kills while a
-  release is in flight in any worktree.
-- [ ] ⬜ **Task 1.7**: Human route through `release-start --human`, hook
-  input's own transcript scanned whole (records only until Task 0.5 lands,
-  then gates).
+Each task is one PR, independently shippable behind
+`release_call.enabled: false`, and each hardens today's human release on its
+own.
 
-### Phase 2: The coordinator call (after Task 0.1)
+- [ ] ⬜ **Task 1.1**: Protected config. Add the `release_call` config block
+  (`enabled` false, `teams` empty, `window_seconds` 14400) with validation
+  refusing `enabled: true` without the ruleset file and the Task 0.4 marker;
+  add the block's file, the marker path and this plan's handler sources to
+  `write_protected_paths` (review 3 F7).
+- [ ] ⬜ **Task 1.2**: Version class from tags: strict-semver maximum over
+  `^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$` on `origin`; patch+1 or
+  minor+1; version freeness on `origin` and GitHub releases (review 3 F4).
+  Pure library plus tests.
+- [ ] ⬜ **Task 1.3**: GitHub boundary as code: `.github/rulesets/release-tags.json`,
+  `scripts/github/apply_rulesets.py` (admin-run), and `release-tag.yml`
+  (first parent and CI, diff scope, version class via Task 1.2's rules,
+  `release-major` environment for a major, existing tag). Plus the ruleset
+  proof library (ruleset equal to the file, credential not bypass, not
+  admin). Applying it on GitHub is the owner/infra step O7.
+- [ ] ⬜ **Task 1.4**: Common-dir records and ledger under `fcntl.flock`;
+  single use per version; any-worktree in-flight check.
+- [ ] ⬜ **Task 1.5**: Hook-bound caller identity: the PreToolUse one-shot
+  binding for an exact `bin/hooks-daemon release-start ...` Bash call, and
+  the daemon-side `release-start` that consumes it (review 3 F3); then
+  `release_state_gate` (agents cannot create the state file or records).
+- [ ] ⬜ **Task 1.6**: `release_outward_gate`: deny-by-default tag/publish
+  verbs including `curl`/`wget` to `api.github.com`, bare tag pushes,
+  `push.followTags` and tag refspec config, aliases, opaque scripts; with a
+  release in flight only `gh workflow run release-tag.yml` for the recorded
+  version passes. Plus the `hooks-daemon stop` guard during a release.
+- [ ] ⬜ **Task 1.7**: Human route through `release-start --human`: hook
+  input's own transcript scanned whole; records only until Task 0.5 lands,
+  then gates.
 
-- [ ] ⬜ **Task 2.1**: `utils/release_call.py`: DESIGN.md section 3 checks,
-  each refusal tested first, with forgery, replay and relay-text suites.
-- [ ] ⬜ **Task 2.2**: `release-start --call`; config `release_call.enabled`
-  (off; refused until Task 0.4), `window_seconds`.
-- [ ] ⬜ **Task 2.3**: Tag, publish and release-PR-merge re-verification of
-  the call against the homeserver.
-- [ ] ⬜ **Task 2.4**: `invoke.sh` `team=`/`call=` parsing; SKILL.md usage;
-  RELEASING.md "A RELEASE IS HUMAN-GATED" rewritten for the two routes, the
-  state file's `authorisation` block, and the section 9 table.
+### Phase 2: The coordinator call (after Task 0.1), one PR
 
-### Phase 3: Optional hardening
+- [ ] ⬜ **Task 2.1**: `utils/release_call.py` (DESIGN.md section 3), each
+  refusal tested first, with forgery, replay and relay-text suites.
+- [ ] ⬜ **Task 2.2**: `release-start --call` through the Task 1.5 binding;
+  pinned `teams`.
+- [ ] ⬜ **Task 2.3**: Re-verification of the call before
+  `gh workflow run release-tag.yml` and the release PR's merge.
+- [ ] ⬜ **Task 2.4**: `invoke.sh` `team=`/`call=`; SKILL.md usage;
+  RELEASING.md "A RELEASE IS HUMAN-GATED" for both routes, the
+  `authorisation` block and the DESIGN.md section 9 table.
+- [ ] ⬜ **Task 2.5**: Amend Plan 00631's role-gate invariant and Plan 00634's
+  "role as approval" non-goal for this one act, in the same PR.
 
-- [ ] ⬜ **Task 3.1**: GitHub `v*` tag ruleset and `release-assets`
-  environment protection, written as code in the repo (settings as IaC).
-- [ ] ⬜ **Task 3.2**: `write_protected_paths` for the config, these
-  handlers and `.claude/init.sh`.
+### Phase 3: Enable (human)
+
+- [ ] ⬜ **Task 3.1**: After Task 0.4 and O7: a human applies the ruleset,
+  sets `release_call.teams` and `enabled: true`; a dry-run call against a
+  test version, then abort.
 
 ### Phase 4: Ship
 
-- [ ] ⬜ **Task 4.1**: Targeted QA per phase; full gate via the coordinator.
-- [ ] ⬜ **Task 4.2**: Release note and config-changes manifest in
+- [ ] ⬜ **Task 4.1**: Targeted QA per PR; full gate via the coordinator.
+- [ ] ⬜ **Task 4.2**: Release note and config-changes manifest per PR in
   `CLAUDE/UPGRADES/UNRELEASED/`.
 
 ## Owner decisions
@@ -117,32 +127,34 @@ human-only.
 
 Open:
 
-- **O-H**: may the coordinator call a `hotfix` (patch, fast path)? Proposed:
-  yes.
-- **O-W**: may the coordinator call `accept-wip` (release over in-flight
-  work)? Proposed: no; the slate gate protects in-flight work, so it stays
-  human.
-- **O-C**: must the caller be the team's DECLARED coordinator only, or any
-  seat with duty coordinator? Proposed: declared coordinator only.
+- **O-H**: `hotfix` by the coordinator? Proposed: **no, human-only for now**,
+  because the hotfix fast path already accepts in-flight work
+  (`release-slate-check --accept` at Step 1a) and cuts Steps 10 and 12 to a
+  human-listed range, so allowing it would contradict O-W.
+- **O-W**: `accept-wip` by the coordinator? Proposed: no.
+- **O-C**: the caller must be the team's DECLARED coordinator only, or any
+  seat with duty coordinator? Proposed: declared only.
 - **O3**: the call's window. Proposed: 4 hours.
-- **O7** (optional): adopt the GitHub tag ruleset and environment protection
-  as code (Task 3.1)?
+- **O7** (owner/infra, required before enable): apply the tag ruleset and the
+  `release-major` environment from the repo's IaC files; confirm the agents'
+  GitHub credential is neither a bypass actor nor a repository admin.
 
 ## Dependencies
 
-- Plan 00634 (verify runner, cite grammar, refusal style; its Task 2.4 live
-  check), Plan 00631 (seat, team and role probe), the coordinator's
-  classifier fix (Task 0.5). Related: Plan 00632, Plan 00476.
+- Plan 00634 (verify runner, cite grammar, refusal style; Task 2.4 live
+  check), Plan 00631 (seat, team and role probe), the classifier fix (Task
+  0.5). Related: Plan 00632, Plan 00476.
 
 ## Success Criteria
 
-- [ ] A worker seat, sub-agent, forged envelope, relay text or file write
-  cannot start a release (tests).
-- [ ] A major version cannot be called by the coordinator (test).
-- [ ] A call is single use per version across worktrees (test) and stopped
-  at the tag across clones (test).
-- [ ] Tag and publish through any respelling are denied without a verified
-  release (tests).
+- [ ] A worker seat, sub-agent, forged envelope, relay text, file write or
+  unbound CLI call cannot start a release (tests).
+- [ ] A major cannot be called by the coordinator, including with a rogue
+  pre-release tag present (test).
+- [ ] No `v*` tag can be created except by `release-tag.yml` (ruleset proof
+  test; live check at enable).
+- [ ] `release_call.enabled: true` is refused without the ruleset proof and
+  the Task 0.4 marker (test).
 - [ ] A human `/release` behaves as today for the human (test).
 - [ ] Release-bound items recorded in the pending-release holding area
   (`CLAUDE/UPGRADES/UNRELEASED/release-notes/` and
@@ -150,5 +162,6 @@ Open:
 
 ## Delivery & Milestones
 
-- Design revisions 1-3 filed and reviewed twice (PR 316).
-- Design revision 4 after the owner's Q25 ruling.
+- Design revisions 1-3 (cited human approval), two reviews (PR 316).
+- Revision 4 after the owner's Q25 ruling; third review.
+- Revision 5: final design record, safe by construction.
