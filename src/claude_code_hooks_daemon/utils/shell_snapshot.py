@@ -87,6 +87,64 @@ def default_glob_semantics(command: str, *, config_dir: Path | None = None) -> b
     return _snapshots_all_off(directory)
 
 
+def dot_names_hidden(command: str, *, config_dir: Path | None = None) -> bool:
+    """Does a wildcard in ``command`` skip dot names, as bash does with ``dotglob`` off?
+
+    Narrower than :func:`default_glob_semantics`, which needs every option
+    proven: here only ``dotglob`` matters, and only a command that may switch
+    options itself, or a snapshot that turns ``dotglob`` on or cannot be read,
+    says dot names may match. With no snapshot at all bash's own default holds.
+    """
+    if _SWITCHES_OPTIONS.search(command):
+        return False
+    directory = (config_dir if config_dir is not None else claude_config_dir()) / SNAPSHOT_DIRNAME
+    try:
+        signature, newest = _signature(directory)
+    except FileNotFoundError as error:
+        log_and_continue(
+            logger,
+            error,
+            reason=f"no shell snapshots in {directory}: bash's default dotglob (off) applies",
+            level=logging.DEBUG,
+        )
+        return True
+    except OSError as error:
+        log_and_continue(
+            logger,
+            error,
+            reason=f"shell snapshots unreadable in {directory}: dot names may match",
+            level=logging.DEBUG,
+        )
+        return False
+    key = f"dotglob:{directory}"
+    with _lock:
+        cached = _cache.get(key)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    verdict = all(_dotglob_not_on(directory / name) for name in newest)
+    with _lock:
+        _cache[key] = (signature, verdict)
+    return verdict
+
+
+def _dotglob_not_on(path: Path) -> bool:
+    """Does the snapshot leave ``dotglob`` off (never set, or unset only)?"""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        log_and_continue(
+            logger,
+            error,
+            reason=f"shell snapshot {path} unreadable: dot names may match",
+            level=logging.DEBUG,
+        )
+        return False
+    return not any(
+        match.group("option") == "dotglob" and match.group("state") == "s"
+        for match in _SHOPT_LINE.finditer(text)
+    )
+
+
 def _snapshots_all_off(directory: Path) -> bool:
     try:
         signature, newest = _signature(directory)

@@ -86,7 +86,10 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_never_run_heredoc_bodies,
     substitution_inner_spans,
 )
-from claude_code_hooks_daemon.utils.shell_snapshot import default_glob_semantics
+from claude_code_hooks_daemon.utils.shell_snapshot import (
+    default_glob_semantics,
+    dot_names_hidden,
+)
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
 if TYPE_CHECKING:
@@ -3280,6 +3283,7 @@ def iter_protected_mentions(
     mention_cache: dict[str, str | None] = {}
     yielded_tokens: set[str] = set()
     default_globs = _default_globs_for(command)
+    dots_hidden = functools.cache(lambda: dot_names_hidden(command))
     views_only = _PROCESS_VIEW_MODE.get() is ProcessViewMode.VIEWS_ONLY
 
     def judge(word: str) -> str | None:
@@ -3304,6 +3308,7 @@ def iter_protected_mentions(
             effective_cwds=effective,
             index=index,
             default_globs=default_globs,
+            dots_hidden=dots_hidden,
         )
         core = word.strip(_TOKEN_PUNCTUATION)
         if (
@@ -3331,6 +3336,7 @@ def iter_protected_mentions(
                 effective_cwds=effective,
                 index=index,
                 default_globs=default_globs,
+                dots_hidden=dots_hidden,
             )
             if found is not None and _is_scoped_filter_value(word, command, index, effective):
                 return None
@@ -3800,6 +3806,7 @@ def _token_mention(
     is_quoted_literal: Callable[[], bool] = lambda: False,
     index: "ProtectedFileIndex | None" = None,
     default_globs: Callable[[], bool] = lambda: False,
+    dots_hidden: Callable[[], bool] = lambda: False,
 ) -> str | None:
     """:func:`_token_mention_judged`, with a process-view word judged by the active mode.
 
@@ -3821,6 +3828,7 @@ def _token_mention(
             is_quoted_literal=is_quoted_literal,
             index=index,
             default_globs=default_globs,
+            dots_hidden=dots_hidden,
         )
     except ProcessViewRefusedError:
         if mode is ProcessViewMode.REFUSE:
@@ -3841,12 +3849,14 @@ def _token_mention_judged(
     is_quoted_literal: Callable[[], bool] = lambda: False,
     index: "ProtectedFileIndex | None" = None,
     default_globs: Callable[[], bool] = lambda: False,
+    dots_hidden: Callable[[], bool] = lambda: False,
 ) -> str | None:
     """The first protected glob ``token`` names (or could glob-expand to), else None.
 
     ``default_globs`` answers whether the shell expands by bash's defaults
     (:func:`shell_snapshot.default_glob_semantics`); it is asked only when an
-    index lookup is about to be made.
+    index lookup is about to be made. ``dots_hidden`` answers whether a
+    wildcard skips dot names (:func:`shell_snapshot.dot_names_hidden`).
 
     ``effective_cwds`` (:func:`effective_cwds`) are the directories a relative
     ``token`` may be read from: a directory or absolute-path pattern is matched
@@ -4078,7 +4088,12 @@ def _token_mention_judged(
             if found is not None:
                 return found
             found = _outside_glob_mention(
-                token, effective_cwds, patterns, project_root, default_semantics=default_globs()
+                token,
+                effective_cwds,
+                patterns,
+                project_root,
+                default_semantics=default_globs(),
+                dots_hidden=dots_hidden(),
             )
             if found is not None:
                 return found
@@ -4110,6 +4125,7 @@ def _outside_glob_mention(
     project_root: str | None,
     *,
     default_semantics: bool,
+    dots_hidden: bool,
 ) -> str | None:
     """The protected glob a match of globbed ``token`` that lies outside the project reaches.
 
@@ -4118,9 +4134,10 @@ def _outside_glob_mention(
     expanded from each cwd and every match outside the project is judged by
     its real path and its spelling. A match inside is left to the index, and a
     glob naming no place (:func:`_names_no_place`) is not judged, as there.
-    Matches are read as bash reads them (a wildcard skips dot names; ``**``
-    descends unless bash's defaults are known); a walk that cannot finish is a
-    finding (fail closed).
+    Matches are read as bash reads them: a wildcard skips dot names only when
+    ``dots_hidden`` (``dotglob`` cannot be on), and ``**`` descends unless
+    bash's defaults are known; a walk that cannot finish is a finding (fail
+    closed).
     """
     root = os.path.realpath(project_root) if project_root else None
     for form in _normalised_token_forms(token):
@@ -4145,7 +4162,11 @@ def _outside_glob_mention(
             if not leaves:
                 continue
             every = _every_glob_match(
-                base, components, bash_reading=True, default_semantics=default_semantics
+                base,
+                components,
+                bash_reading=True,
+                default_semantics=default_semantics,
+                hide_dots=dots_hidden,
             )
             if every is None:
                 return patterns[0]
@@ -6516,6 +6537,7 @@ def _every_glob_match(
     *,
     bash_reading: bool = False,
     default_semantics: bool = False,
+    hide_dots: bool = False,
 ) -> list[str] | None:
     """Every path ``components`` matches from ``base``, links or not; None: cannot tell.
 
@@ -6524,11 +6546,11 @@ def _every_glob_match(
     cannot be listed, or a cap passed, is None and the caller fails closed.
 
     By default the reading is wider than bash (a wildcard matches a dot name,
-    case-blind) and a ``**`` is None. ``bash_reading`` reads as bash and the
-    protected-file index do: a wildcard skips a dot name unless the part spells
-    the dot, and a ``**`` part descends every directory below (globstar may be
-    on), not following links, as bash does. ``default_semantics`` (bash's
-    defaults known) reads ``**`` as ``*`` and compares case exactly.
+    case-blind) and a ``**`` is None. ``bash_reading`` reads ``**`` as bash
+    does: a ``**`` part descends every directory below (globstar may be on),
+    not following links. ``default_semantics`` (bash's defaults known) reads
+    ``**`` as ``*`` and compares case exactly. ``hide_dots`` (``dotglob`` known
+    off) makes a wildcard skip a dot name unless the part spells the dot.
     """
     current = [base]
     listings = [0]
@@ -6537,12 +6559,12 @@ def _every_glob_match(
             return None
         descends = spelled == "**" and not default_semantics
         component = spelled.replace("**", "*")
-        hides_dots = bash_reading and not component.startswith(".")
+        hides_dots = hide_dots and not component.startswith(".")
         ignore_case = not (bash_reading and default_semantics)
         following: list[str] = []
         for path in current:
             if descends:
-                below = _every_path_below(path, listings)
+                below = _every_path_below(path, listings, hide_dots=hide_dots)
                 if below is None:
                     return None
                 following.extend(below)
@@ -6578,8 +6600,10 @@ def _listed_names(path: str, listings: list[int]) -> list[str] | None:
     return _glob_names(path)
 
 
-def _every_path_below(path: str, listings: list[int]) -> list[str] | None:
-    """``path`` and every non-dot path below it, as a globstar ``**`` reads them; None: cannot tell.
+def _every_path_below(path: str, listings: list[int], *, hide_dots: bool) -> list[str] | None:
+    """``path`` and every path below it, as a globstar ``**`` reads them; None: cannot tell.
+
+    A dot name is skipped only when ``hide_dots`` (``dotglob`` known off).
 
     A link is a match but is not descended, as bash's globstar does not; the
     walk shares ``listings`` with its caller and stops past
@@ -6593,7 +6617,7 @@ def _every_path_below(path: str, listings: list[int]) -> list[str] | None:
         if names is None:
             return None
         for name in names:
-            if name.startswith("."):
+            if hide_dots and name.startswith("."):
                 continue
             child = f"{directory.rstrip('/')}/{name}"
             found.append(child)

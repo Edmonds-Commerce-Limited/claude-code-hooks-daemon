@@ -455,6 +455,47 @@ def test_the_outside_verdicts_hold_whatever_bash_options_are_known(
             assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW), command
 
 
+def _add_dot_only_outside(project: Project) -> Path:
+    """A folder outside the project whose dummies sit only under dot directories."""
+    out = project.outside.parent / "dotout"
+    (out / ".hid").mkdir(parents=True)
+    (out / ".hid" / _PROTECTED).write_bytes(b"DUMMY\n")
+    (out / "sub" / ".d").mkdir(parents=True)
+    (out / "sub" / ".d" / _PROTECTED).write_bytes(b"DUMMY\n")
+    (project.root / "keys").mkdir(exist_ok=True)
+    return out
+
+
+def _dot_only_reads(project: Project, out: Path) -> list[str]:
+    return [
+        "cat ../dotout/*/*",
+        f"cat {out}/*/i*",
+        f"{_CD} keys && cat ../../dotout/*/*",
+        f"cat {project.root}/k*/../../dotout/*/i*",
+        f"cat {out}/sub/*/*",
+    ]
+
+
+@pytest.mark.parametrize(
+    "switch", ["shopt -s dotglob", "bash -O dotglob -c true", "GLOBIGNORE=x", "source ./env.sh"]
+)
+@pytest.mark.parametrize("case", range(5))
+def test_a_glob_reaching_dot_names_once_dotglob_may_be_on_is_denied(
+    project: Project, switch: str, case: int
+) -> None:
+    out = _add_dot_only_outside(project)
+    command = f"{switch}\n{_dot_only_reads(project, out)[case]}"
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
+
+
+@pytest.mark.parametrize("case", range(5))
+def test_a_glob_does_not_reach_dot_names_while_dotglob_is_off(project: Project, case: int) -> None:
+    out = _add_dot_only_outside(project)
+    command = _dot_only_reads(project, out)[case]
+    with patch.object(sfm, "dot_names_hidden", return_value=True):
+        assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
 def test_a_glob_naming_no_place_is_judged_by_where_it_reads(project: Project) -> None:
     """Inside the project ``*/*`` names no place (index exemption); outside, each match is judged."""
     _add_plain_protected(project)
