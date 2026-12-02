@@ -90,7 +90,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00519: minimum tool versions and relative worktrees](00519-minimum-tool-versions-and-relative-worktrees/PLAN.md) - Blocked on owner input (#110: relative worktrees need git 2.48, and this container runs 2.39.5; Phase 1, the declared minimum-version check, is not blocked) **Blocked on: the owner must decide on the git 2.48 requirement for relative worktrees (this container runs 2.39.5).**
 
-- [00516: journal in place redaction](00516-journal-in-place-redaction/PLAN.md) - Not Started, Medium (#108; awaiting owner decisions: a bounded `mkplan.bash --journal-redact` to remove a leaked value from a past journal entry with an appended correction entry, since `journal-dayfile-is-today` blocks any past-day edit; ledger 00474 N389) **Blocked on: the owner must decide the bounded `--journal-redact` design.**
+- [00642: auto redactor and history scrub](00642-auto-redactor-and-history-scrub/PLAN.md) - Blocked on the owner, High (owner request after a private name reached a public repo: `hooks-daemon redact` tip sweep, a human-run `history-scrub`, auto-redact on deny, and closing the route the leak took; takes over 00516's journal redaction and #108) **Blocked on: the owner must answer Q1-Q7, including how item (1) squares with Plan 00514's no-recoverable-redaction ruling.**
 
 - [00515: per host handler overrides](00515-per-host-handler-overrides/PLAN.md) - Not Started, Medium (#93; awaiting owner decisions: per-host or per-role `handlers:` overlays in Plan 00479's top-level `hosts:` block, including whether an overlay may disable a guard) **Blocked on: the owner must decide whether a per-host overlay may disable a guard.**
 
@@ -286,6 +286,8 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Cancelled Plans
 
+- [00516: journal in place redaction](Cancelled/00516-journal-in-place-redaction/PLAN.md) - Superseded by [00642](00642-auto-redactor-and-history-scrub/PLAN.md), which folds it in as Phase 3 and carries its owner questions as Q5-Q7; never started, so no work is lost
+
 - [00135: Event-Driven `send-keys` Injection](Cancelled/00135-event-driven-send-keys-injection/PLAN.md) - Superseded by the ccy supervisor workstream (Plans 00147 to 00339): Decision G's ARCH-B PTY supervisor shipped under its own plan numbers, so this folder is the design record and the ARCH-A revival note
 
 - [00032: Sub-Agent Orchestration for Context Preservation](Cancelled/00032-subagent-orchestration-context-preservation/PLAN.md) - Cancelled, won't do (held for a fix to Claude Code's delegate-mode cascade; on 2.1.263 there is no delegate mode, teammates inheriting the lead's mode is documented behaviour, and the four tracked issues were auto-closed unfixed)
@@ -329,7 +331,7 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Plan Statistics
 
-- **Total Plans Created**: 641 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 642 (count = `hooksdaemon.latestPlanNumber` git counter)
 
 - **Completed**: 531 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
@@ -337,20 +339,20 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **On Hold**: 0
 
-- **Cancelled/Abandoned**: 13 on disk (count = `Cancelled/` folders: 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
+- **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 87 + 530 + 13 = **630 folders**, spanning
-  **627 distinct plan numbers** — three numbers carry two folders each, the
+- **Folder-to-number reconciliation**: 86 + 531 + 14 = **631 folders**, spanning
+  **628 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names
   (`001-`, `002-`, `003-`), so they count as present. That leaves **14** of the
-  641 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
+  642 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
   00145, 00191, 00195, 00210, 00258, 00300, 00303, 00325, 00611 — abandoned drafts, numbers
   burned by transient probes (00195 during the v3.51.0 acceptance run, 00258
   during the v3.54.0 one), one withdrawn duplicate (00210, scaffolded by a
   sub-agent that then found Plan 00208 already covered the work), and 00611,
   filed only on an unmerged work branch (commit `833dcf072`).
-  627 + 14 = 641. ✅
+  628 + 14 = 642. ✅
 
   Note on **00191**: it stays folderless deliberately. The number was claimed
   by a branch that renumbered itself and was never merged; Plan 00267
