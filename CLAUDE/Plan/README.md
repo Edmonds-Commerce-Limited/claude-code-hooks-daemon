@@ -8,6 +8,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Now (in flight)
 
+- [00644: claude md compact rule list](00644-claude-md-compact-rule-list/PLAN.md) - In Progress (client report: the injected block was 73% of a CLAUDE.md; PR 319 escapes pipes in rule-table cells; the measured compact-list "quick option" waits as draft PR 321 until the owner picks a block design)
+
 - [00627: scratch management ttl and filing](00627-scratch-management-ttl-and-filing/PLAN.md) - In Progress (owner request: a 24-hour TTL per scratch entry, then filed, archived or kept only on machine proof; `scratch-sweep`, caps, per-session directories; Phases 1-5, 6.1, 6.2 and 7 on main at `e769e01f8`; open: Tasks 0.2, 0.3, 3.9, 6.3 (blocked on Plan 00623), Phase 8, owner call on the keep-marker guard and unparseable commands; takes over Plan 00560's sweep)
 
 - [00625: automatic upgrade standing approval and upgrade lock](00625-automatic-upgrade-standing-approval-and-upgrade-lock/PLAN.md) - Not Started on main (owner request: a default-on `daemon-auto-upgrade` standing authorisation, `upgrade.sh --unattended`, and one cross-namespace-safe upgrade lock shared by upgrade and provision; the in-progress work is parked unmerged on `origin/agent-a5947fd1e83f03452-ba288018`)
@@ -86,7 +88,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00642: auto redactor and history scrub](00642-auto-redactor-and-history-scrub/PLAN.md) - Blocked on the owner, High (owner request after a private name reached a public repo: `hooks-daemon redact` tip sweep, a human-run `history-scrub`, auto-redact on deny, and closing the route the leak took; takes over 00516's journal redaction and #108) **Blocked on: the owner must answer Q1-Q7, including how item (1) squares with Plan 00514's no-recoverable-redaction ruling.**
 
-- [00643: coordinator relayed human release approval](00643-coordinator-relayed-human-release-approval/PLAN.md) - Not Started, High (owner ruling Q25: a verified team coordinator calls minor and patch releases, a major stays human-only; ships disabled and can be enabled only with a GitHub `v*` tag ruleset kept as code and the fail-open forwarder states closed; final design revision 5, Phase 1 needs no teamchat contract and is ready to dispatch) **Open owner decisions: O-H, O-W, O-C, O3, O7 (none blocks Phase 1).**
+- [00643: coordinator relayed human release approval](00643-coordinator-relayed-human-release-approval/PLAN.md) - Not Started, High (a verified coordinator may call minor and patch releases, major stays human-only; ships disabled until the `v*` tag ruleset exists as code; design revision 5, Phase 1 ready to dispatch; open owner decisions O-H, O-W, O-C, O3, O7 do not block it)
 
 - [00515: per host handler overrides](00515-per-host-handler-overrides/PLAN.md) - Not Started, Medium (#93; awaiting owner decisions: per-host or per-role `handlers:` overlays in Plan 00479's top-level `hosts:` block, including whether an overlay may disable a guard) **Blocked on: the owner must decide whether a per-host overlay may disable a guard.**
 
