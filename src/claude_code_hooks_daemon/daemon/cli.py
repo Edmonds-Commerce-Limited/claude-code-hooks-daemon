@@ -315,9 +315,7 @@ def get_project_path(
             # broken one ran the daemon on an ENCLOSING repository's config and
             # reported that file's unrelated errors (Plan 00466 N24 review 2 P2).
             if (claude_dir / DaemonPath.CONFIG_FILE).is_file():
-                return _validate_installation(
-                    current, require_valid_config=require_valid_config
-                )
+                return _validate_installation(current, require_valid_config=require_valid_config)
             # Validate installation based on config
             try:
                 return _validate_installation(current, require_valid_config=require_valid_config)
@@ -450,7 +448,10 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
             from claude_code_hooks_daemon.config.validation_ux import format_validation_error
 
             friendly_msg = format_validation_error(e, config_dict)
-            failure = (f"Invalid configuration in {config_file}:\n\n{friendly_msg}", _FIX_THE_CONFIG)
+            failure = (
+                f"Invalid configuration in {config_file}:\n\n{friendly_msg}",
+                _FIX_THE_CONFIG,
+            )
         except GitContextError as e:
             # A git failure is not a configuration error: no edit of the config fixes it.
             failure = (

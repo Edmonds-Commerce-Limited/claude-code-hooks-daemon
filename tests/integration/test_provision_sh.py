@@ -1012,7 +1012,9 @@ class TestAnOldCliThatCannotStopItsDaemon:
         old_daemon = _daemon_pid(fresh)
         fresh.expect(MAIN_VERSION)
 
-        result = fresh.provision(cli_hook=_a_stop_refused_unless_from_the_stage(fresh, stage_refuses=False))
+        result = fresh.provision(
+            cli_hook=_a_stop_refused_unless_from_the_stage(fresh, stage_refuses=False)
+        )
 
         assert result.returncode == 0, _out(result)
         stops = _stops_seen(fresh).read_text().splitlines()
@@ -1029,7 +1031,9 @@ class TestAnOldCliThatCannotStopItsDaemon:
         old_daemon = _daemon_pid(fresh)
         fresh.expect(MAIN_VERSION)
 
-        result = fresh.provision(cli_hook=_a_stop_refused_unless_from_the_stage(fresh, stage_refuses=True))
+        result = fresh.provision(
+            cli_hook=_a_stop_refused_unless_from_the_stage(fresh, stage_refuses=True)
+        )
 
         out = _out(result)
         assert result.returncode != 0
