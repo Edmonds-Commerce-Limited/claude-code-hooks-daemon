@@ -4077,7 +4077,7 @@ def _token_mention_judged(
             )
             if found is not None:
                 return found
-        return _overflow_mention(token, effective_cwds, patterns)
+        return _overflow_mention(token, effective_cwds, patterns, project_root)
     return None
 
 
@@ -5703,6 +5703,29 @@ class CwdSet(tuple[str, ...]):
                         return True
         return False
 
+    def link_bases(self, token: str) -> tuple[str, ...] | None:
+        """Every existing directory a plain relative ``token`` can be resolved from; None: cannot tell.
+
+        Past :data:`LINK_DIRECTORY_CAP` the word is resolved from each directory
+        whose listing holds its first component, so the verdict is the one a
+        smaller project gets rather than "could be a link". A glob, a ``..``, a
+        project judged by name only, or a directory that cannot be listed is
+        None, and the caller fails closed.
+        """
+        if self.named is not None or not _may_be_relative_path(token):
+            return None
+        components = [part for part in token.split("/") if part not in ("", ".")]
+        if _PARENT in components or any(_component_is_pattern(part) for part in components):
+            return None
+        bases: list[str] = []
+        for directory in self._existing:
+            listing = self._listing(directory)
+            if listing is None:
+                return None
+            if components[0] in listing:
+                bases.append(directory)
+        return tuple(bases)
+
 
 class _DirectoryWalk:
     """The directories a command moves through, gathered word by word (review F1)."""
@@ -6248,13 +6271,30 @@ def _link_targets(token: str, cwds: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(real for real in found if real is not None))
 
 
-def _overflow_mention(token: str, cwds: tuple[str, ...], patterns: tuple[str, ...]) -> str | None:
+def _links_resolve(path: str) -> bool:
+    """Does every link on ``path`` resolve? A missing leaf is fine; a loop or a refused stat is not."""
+    try:
+        os.path.realpath(path, strict=True)
+    except OSError as exc:
+        return exc.errno in (errno.ENOENT, errno.ENOTDIR)
+    return True
+
+
+def _overflow_mention(
+    token: str,
+    cwds: tuple[str, ...],
+    patterns: tuple[str, ...],
+    project_root: str | None = None,
+) -> str | None:
     """A finding for a relative word past the directory cap that could be a link (review F5).
 
-    Only :data:`LINK_DIRECTORY_CAP` directories are resolved word by word; beyond
-    that a word which could pass through a link in any of the rest is denied,
-    never left unchecked. A positive finding, not an exception: an exception
-    ends in the guard's allow-with-advisory path.
+    Only :data:`LINK_DIRECTORY_CAP` directories are resolved by the caller; past
+    that, a plain word that could pass through a link is resolved from every
+    directory holding its first component (:meth:`CwdSet.link_bases`) and is a
+    finding only when it reaches a protected path, as in a smaller project. A
+    word that cannot be resolved that way (a glob, ``..``, a directory that
+    cannot be listed) is denied, never left unchecked. A positive finding, not
+    an exception: an exception ends in the guard's allow-with-advisory path.
 
     Review D2: after a computed move whose link scan did not finish, any
     relative word may lie on a link the scan never reached, so it raises
@@ -6266,9 +6306,16 @@ def _overflow_mention(token: str, cwds: tuple[str, ...], patterns: tuple[str, ..
         raise IncompleteScanError(
             "a computed directory change's link scan stopped before it finished"
         )
-    if not cwds.overflowed:
+    if not cwds.overflowed or not cwds.could_be_link(token):
         return None
-    return patterns[0] if cwds.could_be_link(token) else None
+    bases = cwds.link_bases(token)
+    if bases is None or not all(_links_resolve(f"{base}/{token}") for base in bases):
+        return patterns[0]
+    for real in _link_targets(token, bases):
+        matched = first_matching_glob(real, patterns, project_root=project_root)
+        if matched is not None:
+            return matched
+    return None
 
 
 def _link_mention(
@@ -6279,7 +6326,7 @@ def _link_mention(
     reals: tuple[str, ...] | None = None,
 ) -> str | None:
     """The protected glob ``token`` reaches through a link from one of ``cwds``, else None."""
-    overflow = _overflow_mention(token, cwds, patterns)
+    overflow = _overflow_mention(token, cwds, patterns, project_root)
     if overflow is not None:
         return overflow
     for real in _link_targets(token, cwds) if reals is None else reals:
