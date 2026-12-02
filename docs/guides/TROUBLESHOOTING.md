@@ -710,7 +710,7 @@ Fix the reported issues and try again. See [Configuration Issues](#9-configurati
 
 ### Upgrade fails: the old daemon will not stop
 
-**Cause:** The project's `.claude/hooks-daemon.yaml` was written by a newer release and holds keys the installed release does not know (for example `branches.wip.creation_grace` or `claude_md.ownership` read by a v3.74.0 daemon). A release whose `stop` validates the whole config refuses it and exits without stopping anything, so `.claude/provision.sh` reports `the running daemon ... did not stop, so the clone was not switched` and puts the old version back. A provision built from a fixed release first retries the stop with the target release's own CLI, which knows the new keys; this section applies when that also fails, or when the provision script predates the retry.
+**Cause:** The project's `.claude/hooks-daemon.yaml` was written by a newer release and holds keys the installed release does not know (for example `branches.wip.creation_grace` or `claude_md.ownership` read by a v3.74.0 daemon). A release whose `stop` validates the whole config refuses it and exits without stopping anything, so `.claude/provision.sh` reports `the running daemon ... did not stop, so the clone was not switched` and puts the old version back. A fixed `provision.sh` stops the old daemon with the target release's own CLI, which knows the new keys. This section applies when that also fails, or when the provision script predates the fix.
 
 **Fix:** take the new keys out for the length of one provision, then put them back:
 

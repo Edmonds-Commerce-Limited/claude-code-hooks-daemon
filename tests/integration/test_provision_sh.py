@@ -989,38 +989,64 @@ def _stops_seen(p: Provisioning) -> Path:
     return p.box.root / "stops-seen"
 
 
-def _a_stop_refused_unless_from_the_stage(p: Provisioning, *, stage_refuses: bool) -> str:
-    """A CLI hook that fails the old release's ``stop`` the way an unknown key does.
+#: The shell test a CLI hook runs to pick which CLI's ``stop`` refuses.
+_STOP_REFUSED_BY = {
+    "old": '[ -z "${PYTHONPATH:-}" ]',
+    "target": '[ -n "${PYTHONPATH:-}" ]',
+    "both": "true",
+}
+
+
+def _a_stop_refused_by(p: Provisioning, refuser: str) -> str:
+    """A CLI hook that fails one CLI's ``stop`` the way an unknown config key does.
 
     Every stop's PYTHONPATH is recorded: the old release's CLI runs with none, the
-    target's with the stage's src. With ``stage_refuses`` that one fails too.
+    target's with the stage's src first.
     """
     seen = _stops_seen(p)
     refuse = 'echo "ERROR: Invalid configuration: branches.wip.creation_grace" >&2; exit 1'
-    condition = "true" if stage_refuses else '[ -z "${PYTHONPATH:-}" ]'
     return (
         f'if [ "$1" = stop ]; then printf "%s\\n" "${{PYTHONPATH:-}}" >> "{seen}"; '
-        f"if {condition}; then {refuse}; fi; fi"
+        f"if {_STOP_REFUSED_BY[refuser]}; then {refuse}; fi; fi"
     )
 
 
-class TestAnOldCliThatCannotStopItsDaemon:
-    """The old release's CLI may reject a config the target release wrote."""
+def _from_the_stage(pythonpath: str) -> bool:
+    return pythonpath.endswith(f"/untracked/{STAGE_DIR_NAME}/src")
 
-    def test_the_targets_cli_stops_it_and_the_switch_completes(self, fresh: Provisioning) -> None:
+
+class TestTheOldDaemonIsStoppedByTheTargetsCli:
+    """The config is judged by the release provisioned TO, never the one running now."""
+
+    def test_the_targets_cli_stops_it_and_the_old_cli_is_never_asked(
+        self, fresh: Provisioning
+    ) -> None:
         _provisioned_at(fresh, CLONE_VERSION)
         old_daemon = _daemon_pid(fresh)
         fresh.expect(MAIN_VERSION)
 
-        result = fresh.provision(
-            cli_hook=_a_stop_refused_unless_from_the_stage(fresh, stage_refuses=False)
-        )
+        result = fresh.provision(cli_hook=_a_stop_refused_by(fresh, "old"))
 
         assert result.returncode == 0, _out(result)
         stops = _stops_seen(fresh).read_text().splitlines()
-        assert stops[0] == "", "the old release's own CLI was asked first"
-        assert stops[1].endswith(f"/untracked/{STAGE_DIR_NAME}/src"), "then the target's"
+        assert len(stops) == 1 and _from_the_stage(stops[0]), stops
         assert _gone_soon(old_daemon), "the target's CLI stopped the old daemon"
+        assert fresh.clone_version() == MAIN_VERSION
+        assert _no_switch_left(fresh)
+
+    def test_the_old_cli_is_asked_only_when_the_targets_cannot_stop_it(
+        self, fresh: Provisioning
+    ) -> None:
+        _provisioned_at(fresh, CLONE_VERSION)
+        old_daemon = _daemon_pid(fresh)
+        fresh.expect(MAIN_VERSION)
+
+        result = fresh.provision(cli_hook=_a_stop_refused_by(fresh, "target"))
+
+        assert result.returncode == 0, _out(result)
+        stops = _stops_seen(fresh).read_text().splitlines()
+        assert len(stops) == 2 and _from_the_stage(stops[0]) and stops[1] == "", stops
+        assert _gone_soon(old_daemon)
         assert fresh.clone_version() == MAIN_VERSION
         assert _no_switch_left(fresh)
 
@@ -1031,9 +1057,7 @@ class TestAnOldCliThatCannotStopItsDaemon:
         old_daemon = _daemon_pid(fresh)
         fresh.expect(MAIN_VERSION)
 
-        result = fresh.provision(
-            cli_hook=_a_stop_refused_unless_from_the_stage(fresh, stage_refuses=True)
-        )
+        result = fresh.provision(cli_hook=_a_stop_refused_by(fresh, "both"))
 
         out = _out(result)
         assert result.returncode != 0
