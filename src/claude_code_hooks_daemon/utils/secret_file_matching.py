@@ -4077,11 +4077,30 @@ def _token_mention_judged(
             )
             if found is not None:
                 return found
-            found = _outside_glob_mention(token, effective_cwds, patterns, project_root)
+            found = _outside_glob_mention(
+                token, effective_cwds, patterns, project_root, default_semantics=default_globs()
+            )
             if found is not None:
                 return found
         return _overflow_mention(token, effective_cwds, patterns, project_root)
     return None
+
+
+def _names_no_place(form: str, components: list[str]) -> bool:
+    """Does globbed ``form`` name no file: directories only, or wildcards alone then more?
+
+    The index's own rule (:meth:`ProtectedFileIndex.glob_matches`): a word
+    ending in ``/`` expands to directories, and a relative glob that starts
+    with a wildcard-only part and goes deeper (``*/*``, ``**/*``) names no place.
+    """
+    if form.endswith("/"):
+        return True
+    return (
+        not form.startswith("/")
+        and len(components) > 1
+        and bool(components[0])
+        and set(components[0]) <= {"*", "?"}
+    )
 
 
 def _outside_glob_mention(
@@ -4089,22 +4108,28 @@ def _outside_glob_mention(
     cwds: tuple[str, ...],
     patterns: tuple[str, ...],
     project_root: str | None,
+    *,
+    default_semantics: bool,
 ) -> str | None:
     """The protected glob a match of globbed ``token`` that lies outside the project reaches.
 
     The protected-file index lists only the project, so a glob that may leave
     it (absolute, holding ``..``, or read from a directory outside it) is
     expanded from each cwd and every match outside the project is judged by
-    its real path and its spelling. A match inside is left to the index. A walk
-    that cannot finish, or a ``**`` (globstar may descend without bound), is a
-    finding (fail closed).
+    its real path and its spelling. A match inside is left to the index, and a
+    glob naming no place (:func:`_names_no_place`) is not judged, as there.
+    Under bash's defaults ``**`` is read as ``*`` and a wildcard skips dot
+    names; otherwise a ``**`` (globstar may descend without bound), like a walk
+    that cannot finish, is a finding (fail closed).
     """
     root = os.path.realpath(project_root) if project_root else None
     for form in _normalised_token_forms(token):
         if "\0" in form or form.startswith("~") or not _is_glob_shaped(form):
             continue
         components = [part for part in form.split("/") if part not in ("", ".")]
-        bases = ["/"] if form.startswith("/") else [cwd for cwd in cwds if Path(cwd).is_dir()]
+        if not components or _names_no_place(form, components):
+            continue
+        bases = ["/"] if form.startswith("/") else [cwd for cwd in cwds if _is_directory(cwd)]
         for base in bases:
             literal = "/".join(
                 [
@@ -4119,9 +4144,9 @@ def _outside_glob_mention(
             )
             if not leaves:
                 continue
-            if any("**" in part for part in components):
+            if not default_semantics and any("**" in part for part in components):
                 return patterns[0]
-            every = _every_glob_match(base, components)
+            every = _every_glob_match(base, components, default_semantics=default_semantics)
             if every is None:
                 return patterns[0]
             for match in every:
@@ -6454,6 +6479,21 @@ def _glob_spelling_mention(
     return None
 
 
+def _is_directory(path: str) -> bool:
+    """Is ``path`` a directory? A name the kernel refuses (too long, a loop) is none."""
+    is_directory = False
+    try:
+        is_directory = Path(path).is_dir()
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a path the kernel cannot stat holds nothing a glob could match",
+            level=logging.DEBUG,
+        )
+    return is_directory
+
+
 def _glob_names(directory: str) -> list[str] | None:
     """The names in ``directory``; None when it cannot be listed, which the caller denies."""
     names: list[str] | None = None
@@ -6470,26 +6510,32 @@ def _glob_names(directory: str) -> list[str] | None:
     return names
 
 
-def _every_glob_match(base: str, components: list[str]) -> list[str] | None:
+def _every_glob_match(
+    base: str, components: list[str], *, default_semantics: bool = False
+) -> list[str] | None:
     """Every path ``components`` matches from ``base``, links or not; None: cannot tell.
 
     Read wider than bash (a wildcard matches a dot name, case-blind), bounded by
     :data:`GLOB_LISTING_CAP` listings, :data:`GLOB_WORD_FRONTIER_CAP` paths a
     step and :data:`GLOB_WORD_MATCH_CAP` matches. A ``**`` (globstar may
     descend), a directory that cannot be listed, or a cap passed is None, and
-    the caller fails closed.
+    the caller fails closed. ``default_semantics`` is bash's defaults (no
+    ``globstar``, no ``dotglob``): ``**`` is read as ``*`` and a dot name is
+    matched only by a part that spells its leading dot.
     """
     current = [base]
     listings = 0
-    for component in components:
-        if "**" in component:
+    for spelled in components:
+        if "**" in spelled and not default_semantics:
             return None
+        component = spelled.replace("**", "*")
+        hides_dots = default_semantics and not component.startswith(".")
         following: list[str] = []
         for path in current:
             if not _component_is_pattern(component):
                 following.append(f"{path.rstrip('/')}/{component}")
                 continue
-            if not Path(path).is_dir():
+            if not _is_directory(path):
                 # Nothing to match under a path that is no directory (or a loop): bash matches nothing.
                 continue
             listings += 1
@@ -6499,7 +6545,10 @@ def _every_glob_match(base: str, components: list[str]) -> list[str] | None:
             if names is None:
                 return None
             following.extend(
-                f"{path.rstrip('/')}/{name}" for name in names if _component_spells(component, name)
+                f"{path.rstrip('/')}/{name}"
+                for name in names
+                if not (hides_dots and name.startswith("."))
+                and _component_spells(component, name, ignore_case=not default_semantics)
             )
         if len(following) > GLOB_WORD_FRONTIER_CAP:
             return None
