@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.core.chain import (
 )
 from claude_code_hooks_daemon.core.handler import Handler
 from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
+from claude_code_hooks_daemon.core.router import inject_config_key_footer
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 
@@ -131,6 +132,13 @@ class TestChainAddsTheFooter:
         assert reason.rstrip().endswith(_pointer("R-OTHER"))
         assert "Fix: OTHER-FIX" in reason
 
+    def test_a_headline_quoted_later_in_the_message_is_not_the_rule(self) -> None:
+        """Only the reason's FIRST line is a headline; quoted command text is not."""
+        other = Rule(rule_id="R-OTHER", blocked="b", why="w", fix="OTHER-FIX", verbose="v")
+        reason = "Custom words.\n\nCOMMAND: echo 'BLOCKED [R-OTHER]: b'"
+        result = _reason(HookResult.deny(reason=reason), [_RULE, other])
+        assert "explain-rule" not in result
+
     def test_a_headline_naming_an_undeclared_rule_resolves_nothing(self) -> None:
         stranger = Rule(rule_id="R-STRANGER", blocked="b", why="w", fix="f", verbose="v")
         other = Rule(rule_id="R-OTHER", blocked="b", why="w", fix="f", verbose="v")
@@ -171,3 +179,18 @@ class TestCollectAllKeepsEachFooter:
         merged = merge_violations("Lead.", [("lead", lead), *extra], [])
         overflow = f"R-EXTRA-{COLLECT_ALL_MAX_EXTRA_DENIES}"
         assert f"h{COLLECT_ALL_MAX_EXTRA_DENIES} [{overflow}]" in merged
+
+
+class TestTheDisableLineFollowsTheFooter:
+    """The router's `To disable:` line is the only text after the Fix footer."""
+
+    def test_footer_then_disable_line(self) -> None:
+        handler = _Handler(HookResult.deny(reason="Custom words."), [_RULE])
+        chain = HandlerChain()
+        chain.add(handler)
+        result = chain.execute({"tool_name": "Bash"}).result
+        inject_config_key_footer(result, "pre_tool_use", handler)
+        reason = result.reason or ""
+        body, disable = reason.rsplit("\n\nTo disable:", 1)
+        assert body.endswith(_pointer("R-FOOTER-TEST"))
+        assert "\n" not in disable.strip()

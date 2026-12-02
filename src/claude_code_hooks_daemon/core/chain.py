@@ -92,7 +92,7 @@ def _append_fix_footer(handler: "Handler", result: HookResult) -> None:
     The one place every restrictive result passes, so a hand-written reason
     gets the footer with no change to its handler, after any text the handler
     put below ``verbose()``. The rule is ``result.rule``, else the first
-    ``BLOCKED [ID]`` headline in the reason (``RuleFormatter.headline``, which
+    ``BLOCKED [ID]`` headline opening the reason (``RuleFormatter.headline``, which
     every ``verbose``/``terse``/``under_rule`` message leads with) when the
     handler declares that ID: a multi-rule handler that names no ``rule=``
     still gets its footer. Only the footer reads the headline; the verdict
@@ -105,7 +105,9 @@ def _append_fix_footer(handler: "Handler", result: HookResult) -> None:
     declared = {rule.rule_id: rule for rule in handler.get_rules()}
     rule_id = result.rule
     if rule_id is None:
-        match = _HEADLINE_RULE_ID.search(result.reason)
+        # The headline is the FIRST line; a later `BLOCKED [ID]` is quoted text
+        # (a command or file content echoed back), never the deny's own rule.
+        match = _HEADLINE_RULE_ID.match(result.reason.lstrip())
         rule_id = match.group("rule_id") if match else None
     rule = declared.get(rule_id) if rule_id is not None else None
     if rule is None:

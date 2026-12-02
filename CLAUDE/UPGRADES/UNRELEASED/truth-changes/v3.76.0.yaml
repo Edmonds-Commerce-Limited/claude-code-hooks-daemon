@@ -27,5 +27,6 @@ truth_changes:
       one `ID: blocked - fix` line each, every other enforcing handler is one
       `key: blocked [rule IDs]` line, and advisories are one line of names,
       each tier in an XML section tag. Every rule ID is still resident; the Why
-      is not. Every block message filed under a rule ends with its Fix and the
-      `explain-rule <ID>` pointer. `list` and `table` are kept for one release.
+      is not. Every block message filed under a rule carries its Fix and the
+      `explain-rule <ID>` pointer after the handler's own text, followed only
+      by the `To disable:` line. `list` and `table` are kept for one release.
