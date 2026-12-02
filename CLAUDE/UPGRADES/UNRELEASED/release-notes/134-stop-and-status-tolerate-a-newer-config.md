@@ -1,4 +1,4 @@
-# Fix: an older daemon can be stopped on a config a newer release wrote, so provision can switch to it
+# Callout: an older daemon can be stopped on a config a newer release wrote, so provision can switch to it
 
 **Plan**: 00625
 **Audience**: everyone

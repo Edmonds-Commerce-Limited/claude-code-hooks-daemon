@@ -432,8 +432,6 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
     self_install = False
     config_dict: dict[str, Any] | None = None
     if config_file.exists():
-        # (what went wrong, what to do about it) when the config did not load.
-        failure: tuple[str, str] | None = None
         try:
             # Initialize ProjectContext BEFORE config validation
             # (Config validation instantiates handlers which may use ProjectContext)
@@ -448,31 +446,27 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
             from claude_code_hooks_daemon.config.validation_ux import format_validation_error
 
             friendly_msg = format_validation_error(e, config_dict)
-            failure = (
+            _report_config_failure(
                 f"Invalid configuration in {config_file}:\n\n{friendly_msg}",
                 _FIX_THE_CONFIG,
+                require_valid_config=require_valid_config,
             )
+            self_install = _unvalidated_self_install_mode(config_dict)
         except GitContextError as e:
             # A git failure is not a configuration error: no edit of the config fixes it.
-            failure = (
+            _report_config_failure(
                 f"Git failure for project at {project_root}:\n\n{e}",
                 "Check that the repository is readable by this git "
                 "(run `git -C <project> status`) and that the installed git version "
                 "supports the repository's format.",
+                require_valid_config=require_valid_config,
             )
+            self_install = _unvalidated_self_install_mode(config_dict)
         except Exception as e:
-            failure = (f"Invalid configuration in {config_file}:\n\n{e}", _FIX_THE_CONFIG)
-        if failure is not None:
-            problem, remedy = failure
-            if require_valid_config:
-                # FAIL FAST: Config validation errors must abort with clear message
-                print(f"ERROR: {problem}\n\n{remedy}", file=sys.stderr)
-                sys.exit(1)
-            print(
-                f"WARNING: {problem}\n\n{remedy}\n"
-                "This command needs only the project root, so it goes on without "
-                "the configuration.",
-                file=sys.stderr,
+            _report_config_failure(
+                f"Invalid configuration in {config_file}:\n\n{e}",
+                _FIX_THE_CONFIG,
+                require_valid_config=require_valid_config,
             )
             self_install = _unvalidated_self_install_mode(config_dict)
 
@@ -501,6 +495,23 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
             sys.exit(1)
 
     return project_root
+
+
+def _report_config_failure(problem: str, remedy: str, *, require_valid_config: bool) -> None:
+    """Print why the config did not load: an ERROR that ends the run, or a WARNING.
+
+    The WARNING is for a command that needs only the project root, which then
+    goes on without the configuration.
+    """
+    if require_valid_config:
+        # FAIL FAST: Config validation errors must abort with clear message
+        print(f"ERROR: {problem}\n\n{remedy}", file=sys.stderr)
+        sys.exit(1)
+    print(
+        f"WARNING: {problem}\n\n{remedy}\n"
+        "This command needs only the project root, so it goes on without the configuration.",
+        file=sys.stderr,
+    )
 
 
 def _unvalidated_self_install_mode(config_dict: dict[str, Any] | None) -> bool:

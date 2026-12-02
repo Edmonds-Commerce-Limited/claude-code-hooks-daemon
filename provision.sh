@@ -291,7 +291,14 @@ _provision_stop_for_switch() {
         return 0
     fi
     local venv_python="$SYNC_STAGE_DIR/untracked/$SYNC_NEW_VENV_NAME/bin/python"
-    if [[ -n "$SYNC_NEW_VENV_NAME" && -x "$venv_python" && -d "$SYNC_STAGE_DIR/src" ]]; then
+    local resolver="$SYNC_STAGE_DIR/scripts/lib/resolve_venv.sh" usable=false
+    # The stage's own gate judges its interpreter (it runs, at its venv's major.minor).
+    # shellcheck source=/dev/null
+    if [[ -n "$SYNC_NEW_VENV_NAME" && -f "$resolver" && -d "$SYNC_STAGE_DIR/src" ]] \
+        && (source "$resolver" && venv_python_usable "$venv_python"); then
+        usable=true
+    fi
+    if [[ "$usable" == true ]]; then
         _provision_say "Stopping v$PRESENT_VERSION with the CLI of $TAG ..."
         if PYTHONPATH="$SYNC_STAGE_DIR/src" CLAUDE_HOOKS_DAEMON_CALLER_ROOT="$PROJECT_PATH" \
             "$venv_python" -m claude_code_hooks_daemon.daemon.cli --project-root "$PROJECT_PATH" stop; then
