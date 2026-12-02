@@ -4118,9 +4118,9 @@ def _outside_glob_mention(
     expanded from each cwd and every match outside the project is judged by
     its real path and its spelling. A match inside is left to the index, and a
     glob naming no place (:func:`_names_no_place`) is not judged, as there.
-    Under bash's defaults ``**`` is read as ``*`` and a wildcard skips dot
-    names; otherwise a ``**`` (globstar may descend without bound), like a walk
-    that cannot finish, is a finding (fail closed).
+    Matches are read as bash reads them (a wildcard skips dot names; ``**``
+    descends unless bash's defaults are known); a walk that cannot finish is a
+    finding (fail closed).
     """
     root = os.path.realpath(project_root) if project_root else None
     for form in _normalised_token_forms(token):
@@ -4144,9 +4144,9 @@ def _outside_glob_mention(
             )
             if not leaves:
                 continue
-            if not default_semantics and any("**" in part for part in components):
-                return patterns[0]
-            every = _every_glob_match(base, components, default_semantics=default_semantics)
+            every = _every_glob_match(
+                base, components, bash_reading=True, default_semantics=default_semantics
+            )
             if every is None:
                 return patterns[0]
             for match in every:
@@ -6511,44 +6511,53 @@ def _glob_names(directory: str) -> list[str] | None:
 
 
 def _every_glob_match(
-    base: str, components: list[str], *, default_semantics: bool = False
+    base: str,
+    components: list[str],
+    *,
+    bash_reading: bool = False,
+    default_semantics: bool = False,
 ) -> list[str] | None:
     """Every path ``components`` matches from ``base``, links or not; None: cannot tell.
 
-    Read wider than bash (a wildcard matches a dot name, case-blind), bounded by
-    :data:`GLOB_LISTING_CAP` listings, :data:`GLOB_WORD_FRONTIER_CAP` paths a
-    step and :data:`GLOB_WORD_MATCH_CAP` matches. A ``**`` (globstar may
-    descend), a directory that cannot be listed, or a cap passed is None, and
-    the caller fails closed. ``default_semantics`` is bash's defaults (no
-    ``globstar``, no ``dotglob``): ``**`` is read as ``*`` and a dot name is
-    matched only by a part that spells its leading dot.
+    Bounded by :data:`GLOB_LISTING_CAP` listings, :data:`GLOB_WORD_FRONTIER_CAP`
+    paths a step and :data:`GLOB_WORD_MATCH_CAP` matches; a directory that
+    cannot be listed, or a cap passed, is None and the caller fails closed.
+
+    By default the reading is wider than bash (a wildcard matches a dot name,
+    case-blind) and a ``**`` is None. ``bash_reading`` reads as bash and the
+    protected-file index do: a wildcard skips a dot name unless the part spells
+    the dot, and a ``**`` part descends every directory below (globstar may be
+    on), not following links, as bash does. ``default_semantics`` (bash's
+    defaults known) reads ``**`` as ``*`` and compares case exactly.
     """
     current = [base]
-    listings = 0
+    listings = [0]
     for spelled in components:
-        if "**" in spelled and not default_semantics:
+        if "**" in spelled and not bash_reading:
             return None
+        descends = spelled == "**" and not default_semantics
         component = spelled.replace("**", "*")
-        hides_dots = default_semantics and not component.startswith(".")
+        hides_dots = bash_reading and not component.startswith(".")
+        ignore_case = not (bash_reading and default_semantics)
         following: list[str] = []
         for path in current:
+            if descends:
+                below = _every_path_below(path, listings)
+                if below is None:
+                    return None
+                following.extend(below)
+                continue
             if not _component_is_pattern(component):
                 following.append(f"{path.rstrip('/')}/{component}")
                 continue
-            if not _is_directory(path):
-                # Nothing to match under a path that is no directory (or a loop): bash matches nothing.
-                continue
-            listings += 1
-            if listings > GLOB_LISTING_CAP:
-                return None
-            names = _glob_names(path)
+            names = _listed_names(path, listings)
             if names is None:
                 return None
             following.extend(
                 f"{path.rstrip('/')}/{name}"
                 for name in names
                 if not (hides_dots and name.startswith("."))
-                and _component_spells(component, name, ignore_case=not default_semantics)
+                and _component_spells(component, name, ignore_case=ignore_case)
             )
         if len(following) > GLOB_WORD_FRONTIER_CAP:
             return None
@@ -6556,6 +6565,43 @@ def _every_glob_match(
     if len(current) > GLOB_WORD_MATCH_CAP:
         return None
     return [path for path in current if os.path.lexists(path)]
+
+
+def _listed_names(path: str, listings: list[int]) -> list[str] | None:
+    """The names under ``path`` (none when it is no directory); None past the cap or unlistable."""
+    if not _is_directory(path):
+        # Nothing to match under a path that is no directory (or a loop): bash matches nothing.
+        return []
+    listings[0] += 1
+    if listings[0] > GLOB_LISTING_CAP:
+        return None
+    return _glob_names(path)
+
+
+def _every_path_below(path: str, listings: list[int]) -> list[str] | None:
+    """``path`` and every non-dot path below it, as a globstar ``**`` reads them; None: cannot tell.
+
+    A link is a match but is not descended, as bash's globstar does not; the
+    walk shares ``listings`` with its caller and stops past
+    :data:`GLOB_WORD_FRONTIER_CAP` paths.
+    """
+    found = [path]
+    pending = [path]
+    while pending:
+        directory = pending.pop()
+        names = _listed_names(directory, listings)
+        if names is None:
+            return None
+        for name in names:
+            if name.startswith("."):
+                continue
+            child = f"{directory.rstrip('/')}/{name}"
+            found.append(child)
+            if not Path(child).is_symlink() and _is_directory(child):
+                pending.append(child)
+        if len(found) > GLOB_WORD_FRONTIER_CAP:
+            return None
+    return found
 
 
 def _link_mention(

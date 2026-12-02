@@ -440,6 +440,21 @@ def test_a_glob_leaving_the_project_for_harmless_files_is_allowed(
     assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
 
 
+@pytest.mark.parametrize("bash_defaults", [True, False], ids=["defaults-known", "options-unknown"])
+def test_the_outside_verdicts_hold_whatever_bash_options_are_known(
+    project: Project, bash_defaults: bool
+) -> None:
+    """With no shell snapshot (as in CI) globstar may be on: ``**`` descends, dots stay hidden."""
+    _add_outside_layout(project)
+    (project.outside.parent / "docs" / ".hidden").mkdir()
+    (project.outside.parent / "docs" / ".hidden" / _PROTECTED).write_bytes(b"DUMMY\n")
+    with patch.object(sfm, "default_glob_semantics", return_value=bash_defaults):
+        for command in _outside_reaching(project):
+            assert _both(command, project.root) == (Decision.DENY, Decision.DENY), command
+        for command in ("cat ../docs/*", "cat ../docs/**/*.txt", "cat ../docs/**Note"):
+            assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW), command
+
+
 def test_a_glob_naming_no_place_is_judged_by_where_it_reads(project: Project) -> None:
     """Inside the project ``*/*`` names no place (index exemption); outside, each match is judged."""
     _add_plain_protected(project)
