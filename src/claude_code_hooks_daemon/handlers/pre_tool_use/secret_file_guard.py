@@ -1902,6 +1902,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 cwd=cwd,
                 context=context,
             )
+            if whole_file_mention is None and context == "bash":
+                whole_file_mention = self._indexed_glob_mention(content, patterns, deadline, cwd)
         except shell_expansion.UnresolvableBraceQuotingError:
             if context != "content":
                 raise
@@ -1922,10 +1924,30 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         for literal in _shell_exec_call_literals(path, content):
             mention = sfm.find_protected_mention_detail(
                 literal, patterns, deadline=deadline, cwd=cwd, context="bash"
-            )
+            ) or self._indexed_glob_mention(literal, patterns, deadline, cwd)
             if mention is not None:
                 return mention
         return None
+
+    def _indexed_glob_mention(
+        self, text: str, patterns: tuple[str, ...], deadline: float, cwd: str | None
+    ) -> tuple[str, str] | None:
+        """A glob in shell ``text`` matching a protected file that exists (Plan 00623).
+
+        Run only after the scan without the index found nothing, so the index's
+        exemptions (a scoped grep/rg filter value) never clear what that scan
+        denies: the index only ever adds findings on the script route.
+        """
+        if _MAY_GLOB.search(text) is None:
+            return None
+        return sfm.find_protected_mention_detail(
+            text,
+            patterns,
+            deadline=deadline,
+            cwd=cwd,
+            context="bash",
+            index=self._index(patterns),
+        )
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         return self._compute_and_cache_matched(hook_input) is not None

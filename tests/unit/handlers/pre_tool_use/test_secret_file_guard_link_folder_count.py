@@ -33,7 +33,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as 
 from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
-from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
+from claude_code_hooks_daemon.utils import (
+    link_index,
+    path_exclusion,
+    protected_file_index,
+    shell_snapshot,
+)
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 _PROTECTED = "id_" + "rsa"
@@ -318,14 +323,299 @@ def _add_plain_protected(project: Project) -> None:
 
 
 @pytest.mark.parametrize("word", GLOB_PLAIN_REACHING)
-def test_a_glob_naming_a_protected_file_through_no_link_past_the_cap_is_denied(
+def test_a_glob_naming_a_protected_file_through_no_link_after_a_move_is_denied(
     project: Project, word: str
 ) -> None:
-    """Past the cap every match is judged by its spelling too, not only one met through a link."""
-    if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
-        pytest.skip("the under-cap verdict on a plain match is a separate, known gap")
+    """Every match is judged by its spelling too, not only one met through a link."""
     _add_plain_protected(project)
     assert _both(f"{_CD} {_REPO} && cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+@pytest.mark.parametrize("word", GLOB_PLAIN_REACHING)
+def test_a_glob_naming_a_protected_file_through_no_link_is_denied_without_a_move(
+    project: Project, word: str
+) -> None:
+    """Under the cap and past it, with no directory change: the match itself is judged."""
+    _add_plain_protected(project)
+    assert _both(f"cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_ls_in_a_folder_holding_a_protected_file_is_denied(project: Project) -> None:
+    """``ls *`` expands to the protected name, so the word does mention it."""
+    _add_plain_protected(project)
+    assert _both(f"{_CD} keys && ls *", project.root) == (Decision.DENY, Decision.DENY)
+
+
+#: Globs over the same tree that match no protected file.
+GLOB_PLAIN_HARMLESS = [
+    "*.md",
+    "tools/*/*.sh",
+    "shellscripts/toolbox/*",
+    "w0?/.bin/to*",
+    "@(r).md",
+    "+(t)ools/*/*.sh",
+]
+
+
+@pytest.mark.parametrize("word", GLOB_PLAIN_HARMLESS)
+def test_a_glob_matching_no_protected_file_is_allowed(project: Project, word: str) -> None:
+    _add_plain_protected(project)
+    assert _both(f"cat {word}", project.root) == (Decision.ALLOW, Decision.ALLOW)
+    assert _both(f"{_CD} {_REPO} && cat {word}", project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+@pytest.mark.parametrize("tail", ["*", "?d_*", "@(i)d*"])
+def test_an_absolute_glob_outside_the_project_naming_a_protected_file_is_denied(
+    project: Project, tail: str
+) -> None:
+    """Outside the project there is no index: the match is judged by its own path."""
+    assert _both(f"cat {project.outside}/{tail}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_an_absolute_glob_outside_the_project_matching_nothing_protected_is_allowed(
+    project: Project,
+) -> None:
+    public = project.outside.parent / "public"
+    public.mkdir()
+    (public / "notes.txt").write_bytes(b"hello\n")
+    assert _both(f"cat {public}/*", project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+#: A brace list spelling the protected folder: both routes must deny it.
+BRACE_REACHING = ["k{e,x}ys/*", "{keys,zz}/i*"]
+
+
+@pytest.mark.parametrize("word", BRACE_REACHING)
+def test_a_brace_list_reaching_a_protected_file_is_denied(project: Project, word: str) -> None:
+    _add_plain_protected(project)
+    assert _both(f"cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def _add_outside_layout(project: Project) -> None:
+    """A harmless folder in the project, a nested dummy outside, a harmless sibling."""
+    (project.root / "kit").mkdir()
+    (project.root / "kit" / "a.txt").write_bytes(b"hello\n")
+    (project.outside / "sub").mkdir()
+    (project.outside / "sub" / _PROTECTED).write_bytes(b"DUMMY\n")
+    docs = project.outside.parent / "docs"
+    docs.mkdir()
+    (docs / "guide.txt").write_bytes(b"hello\n")
+    (docs / "more").mkdir()
+    (docs / "more" / "notes.txt").write_bytes(b"hello\n")
+
+
+def _outside_reaching(project: Project) -> list[str]:
+    out = project.outside
+    return [
+        f"cat {out}/**",
+        f"cat {out}/i**",
+        f"shopt -s globstar\ncat {out}/**",
+        f"cat {project.root}/k*/../../outside/*",
+        "cat ../outside/*",
+        "cat ../o*/*",
+        f"{_CD} kit && cat ../../outside/*",
+        "cat ki*/../../outside/*",
+        f"{_CD} {out} && cat s*/*",
+    ]
+
+
+@pytest.mark.parametrize("case", range(9))
+def test_a_glob_whose_match_lies_outside_the_project_is_denied(project: Project, case: int) -> None:
+    """Judged by where each match really is, not by how the word starts."""
+    _add_outside_layout(project)
+    command = _outside_reaching(project)[case]
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ../docs/*",
+        "cat ../d*/*",
+        "cat ../docs/m*/*",
+        f"{_CD} kit && cat ../../docs/*",
+        "cat ki*/../../docs/*",
+        "cat kit/../*.md",
+    ],
+)
+def test_a_glob_leaving_the_project_for_harmless_files_is_allowed(
+    project: Project, command: str
+) -> None:
+    _add_outside_layout(project)
+    assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+@pytest.mark.parametrize("bash_defaults", [True, False], ids=["defaults-known", "options-unknown"])
+def test_the_outside_verdicts_hold_whatever_bash_options_are_known(
+    project: Project, bash_defaults: bool
+) -> None:
+    """With no shell snapshot (as in CI) globstar may be on: ``**`` descends, dots stay hidden."""
+    _add_outside_layout(project)
+    (project.outside.parent / "docs" / ".hidden").mkdir()
+    (project.outside.parent / "docs" / ".hidden" / _PROTECTED).write_bytes(b"DUMMY\n")
+    with patch.object(sfm, "default_glob_semantics", return_value=bash_defaults):
+        for command in _outside_reaching(project):
+            assert _both(command, project.root) == (Decision.DENY, Decision.DENY), command
+        for command in ("cat ../docs/*", "cat ../docs/**/*.txt", "cat ../docs/**Note"):
+            assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW), command
+
+
+def _add_dot_only_outside(project: Project) -> Path:
+    """A folder outside the project whose dummies sit only under dot directories."""
+    out = project.outside.parent / "dotout"
+    (out / ".hid").mkdir(parents=True)
+    (out / ".hid" / _PROTECTED).write_bytes(b"DUMMY\n")
+    (out / "sub" / ".d").mkdir(parents=True)
+    (out / "sub" / ".d" / _PROTECTED).write_bytes(b"DUMMY\n")
+    (project.root / "keys").mkdir(exist_ok=True)
+    return out
+
+
+def _dot_only_reads(project: Project, out: Path) -> list[str]:
+    return [
+        "cat ../dotout/*/*",
+        f"cat {out}/*/i*",
+        f"{_CD} keys && cat ../../dotout/*/*",
+        f"cat {project.root}/k*/../../dotout/*/i*",
+        f"cat {out}/sub/*/*",
+    ]
+
+
+@pytest.mark.parametrize(
+    "switch", ["shopt -s dotglob", "bash -O dotglob -c true", "GLOBIGNORE=x", "source ./env.sh"]
+)
+@pytest.mark.parametrize("case", range(5))
+def test_a_glob_reaching_dot_names_once_dotglob_may_be_on_is_denied(
+    project: Project, switch: str, case: int
+) -> None:
+    out = _add_dot_only_outside(project)
+    command = f"{switch}\n{_dot_only_reads(project, out)[case]}"
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
+
+
+def _options_in_a_variable(read: str) -> list[str]:
+    """``dotglob`` switched on through a word the pattern never sees after whitespace."""
+    return [
+        f"o='-O dotglob'; bash $o -c '{read}'",
+        f"opts=(-O dotglob); bash \"${{opts[@]}}\" -c '{read}'",
+        f"o=\"-O dotglob\"; bash $o -c '{read}'",
+        f"o=$'-O dotglob'; bash $o -c '{read}'",
+        f"o=(-O dotglob)\nbash \"${{o[@]}}\" <<'EOF'\n{read}\nEOF",
+    ]
+
+
+@pytest.mark.parametrize("snapshot", [False, True], ids=["no-snapshot", "snapshot-off"])
+@pytest.mark.parametrize("case", range(5))
+def test_dotglob_set_through_a_variable_reaches_dot_names(
+    project: Project, monkeypatch: pytest.MonkeyPatch, snapshot: bool, case: int
+) -> None:
+    out = _add_dot_only_outside(project)
+    config = project.outside.parent / "config"
+    if snapshot:
+        (config / "shell-snapshots").mkdir(parents=True)
+        (config / "shell-snapshots" / "snapshot-bash-1.sh").write_text(
+            "shopt -u dotglob\nshopt -u globstar\nshopt -u nocaseglob\nshopt -s globasciiranges\n"
+        )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    shell_snapshot.reset_snapshot_cache()
+    command = _options_in_a_variable(f"cat {out}/*/i*")[case]
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
+
+
+#: Snapshots that do not positively show bash with ``dotglob`` off.
+SNAPSHOTS_NOT_PROVING_DOTGLOB_OFF = {
+    "snapshot-zsh-1.sh": "setopt globdots\n",
+    "snapshot-zsh-2.sh": "shopt -u dotglob\n",
+    "snapshot-bash-3.sh": "shopt -u globstar\n",
+    "snapshot-bash-4.sh": "shopt -s dotglob extglob\n",
+    "snapshot-bash-5.sh": "shopt -u dotglob\nsetopt GLOB_DOTS\n",
+}
+
+
+def _use_snapshot(project: Project, monkeypatch: pytest.MonkeyPatch, name: str, text: str) -> None:
+    config = project.outside.parent / "config"
+    (config / "shell-snapshots").mkdir(parents=True)
+    (config / "shell-snapshots" / name).write_text(text)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    shell_snapshot.reset_snapshot_cache()
+
+
+@pytest.mark.parametrize("name", sorted(SNAPSHOTS_NOT_PROVING_DOTGLOB_OFF))
+def test_a_snapshot_not_proving_dotglob_off_lets_dot_names_match(
+    project: Project, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _add_dot_only_outside(project)
+    _use_snapshot(project, monkeypatch, name, SNAPSHOTS_NOT_PROVING_DOTGLOB_OFF[name])
+    assert _both("cat ../dotout/*/*", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_a_bash_snapshot_with_dotglob_off_hides_dot_names(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add_dot_only_outside(project)
+    _use_snapshot(project, monkeypatch, "snapshot-bash-1.sh", "shopt -u dotglob\n")
+    assert _both("cat ../dotout/*/*", project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "zsh -o globdots -c 'cat ../dotout/*/*'",
+        "setopt globdots\ncat ../dotout/*/*",
+        "setopt GLOB_DOTS\ncat ../dotout/*/*",
+        "unsetopt nullglob\ncat ../dotout/*/*",
+    ],
+)
+def test_a_zsh_option_spelling_lets_dot_names_match(project: Project, command: str) -> None:
+    _add_dot_only_outside(project)
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
+
+
+@pytest.mark.parametrize("case", range(5))
+def test_a_glob_does_not_reach_dot_names_while_dotglob_is_off(project: Project, case: int) -> None:
+    out = _add_dot_only_outside(project)
+    command = _dot_only_reads(project, out)[case]
+    with patch.object(sfm, "dot_names_hidden", return_value=True):
+        assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+def test_a_glob_naming_no_place_is_judged_by_where_it_reads(project: Project) -> None:
+    """Inside the project ``*/*`` names no place (index exemption); outside, each match is judged."""
+    _add_plain_protected(project)
+    _add_outside_layout(project)
+    for word in ("*/*", f"{project.root}/*/*"):
+        assert _both(f"cat {word}", project.root) == (Decision.ALLOW, Decision.ALLOW)
+    assert _both(f"cat {project.outside}/*/*", project.root) == (Decision.DENY, Decision.DENY)
+
+
+#: A grep/rg/find filter value naming the protected name, after an unrelated glob.
+FILTER_AFTER_GLOB = [
+    f"ls *.md\ngrep -r --include={_PROTECTED} foo src/",
+    f"ls *.md\nrg -g '{_PROTECTED}' foo src",
+    f"ls *.md\nrg --glob '{_PROTECTED}' foo src",
+    f"ls *.md\nrg -g {_PROTECTED} foo src",
+    f"ls *.md\nfind src -name {_PROTECTED}",
+]
+
+
+@pytest.mark.parametrize("script", FILTER_AFTER_GLOB)
+def test_a_filter_value_in_a_script_stays_denied_beside_a_glob(
+    project: Project, script: str
+) -> None:
+    """The index only adds findings on the script route: its filter exemption clears none."""
+    (project.root / "src").mkdir()
+    (project.root / "src" / "a.py").write_bytes(b"x = 1\n")
+    assert _write(f"{_SHEBANG}{script}\n", project.root) is Decision.DENY
+
+
+#: Extglob classes spelling the protected folder, live once ``extglob`` is on.
+EXTGLOB_REACHING = ["+(k)eys/*", "@(keys)/*", "?(k)eys/*", "!(zz)/i*"]
+
+
+@pytest.mark.parametrize("word", EXTGLOB_REACHING)
+def test_an_extglob_reaching_a_protected_file_is_denied(project: Project, word: str) -> None:
+    _add_plain_protected(project)
+    assert _both(f"shopt -s extglob\ncat {word}", project.root) == (Decision.DENY, Decision.DENY)
 
 
 def test_a_globstar_past_the_cap_is_denied(project: Project) -> None:
