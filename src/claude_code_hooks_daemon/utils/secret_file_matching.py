@@ -6354,8 +6354,14 @@ def _overflow_glob_mention(
         if literal and not _links_resolve(f"{base}/{literal}"):
             return patterns[0]
         expanded = expand_word_glob(base, token)
-        if not expanded.complete:
+        every = _every_glob_match(base, components)
+        if not expanded.complete or every is None:
             return patterns[0]
+        for match in every:
+            # A match through no link is judged by its own spelling (PR 312 review).
+            matched = first_matching_glob(match, patterns, project_root=project_root)
+            if matched is not None:
+                return matched
         for match in expanded.value:
             if not _links_resolve(match):
                 return patterns[0]
@@ -6365,6 +6371,61 @@ def _overflow_glob_mention(
             if matched is not None:
                 return matched
     return None
+
+
+def _glob_names(directory: str) -> list[str] | None:
+    """The names in ``directory``; None when it cannot be listed, which the caller denies."""
+    names: list[str] | None = None
+    try:
+        with os.scandir(directory) as entries:
+            names = [entry.name for entry in entries]
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a glob over a directory that cannot be listed may name a protected file (fail closed)",
+            level=logging.DEBUG,
+        )
+    return names
+
+
+def _every_glob_match(base: str, components: list[str]) -> list[str] | None:
+    """Every path ``components`` matches from ``base``, links or not; None: cannot tell.
+
+    Read wider than bash (a wildcard matches a dot name, case-blind), bounded by
+    :data:`GLOB_LISTING_CAP` listings, :data:`GLOB_WORD_FRONTIER_CAP` paths a
+    step and :data:`GLOB_WORD_MATCH_CAP` matches. A ``**`` (globstar may
+    descend), a directory that cannot be listed, or a cap passed is None, and
+    the caller fails closed.
+    """
+    current = [base]
+    listings = 0
+    for component in components:
+        if "**" in component:
+            return None
+        following: list[str] = []
+        for path in current:
+            if not _component_is_pattern(component):
+                following.append(f"{path.rstrip('/')}/{component}")
+                continue
+            if not Path(path).is_dir():
+                # Nothing to match under a path that is no directory (or a loop): bash matches nothing.
+                continue
+            listings += 1
+            if listings > GLOB_LISTING_CAP:
+                return None
+            names = _glob_names(path)
+            if names is None:
+                return None
+            following.extend(
+                f"{path.rstrip('/')}/{name}" for name in names if _component_spells(component, name)
+            )
+        if len(following) > GLOB_WORD_FRONTIER_CAP:
+            return None
+        current = following
+    if len(current) > GLOB_WORD_MATCH_CAP:
+        return None
+    return [path for path in current if os.path.lexists(path)]
 
 
 def _link_mention(

@@ -302,6 +302,41 @@ def test_a_glob_reaching_the_protected_file_through_a_link_is_denied(
     assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
 
 
+#: A glob whose expansion names the protected dummy directly, through no link.
+GLOB_PLAIN_REACHING = ["*", "ke?s/*", "k*/i*", ".vau*/*", "i?_*"]
+
+
+def _add_plain_protected(project: Project) -> None:
+    """The protected dummy, as a plain file, at the root, in folders and in the last holder."""
+    for folder in (project.root, project.root / "keys", project.root / ".vault"):
+        folder.mkdir(exist_ok=True)
+        (folder / _PROTECTED).write_bytes(b"DUMMY\n")
+    last = sorted(project.root.glob("w*/.bin"))[-1]
+    (last / _PROTECTED).write_bytes(b"DUMMY\n")
+    protected_file_index.reset_index_cache()
+    index_project(project.root, SecretFileGuardHandler()._patterns())
+
+
+@pytest.mark.parametrize("word", GLOB_PLAIN_REACHING)
+def test_a_glob_naming_a_protected_file_through_no_link_past_the_cap_is_denied(
+    project: Project, word: str
+) -> None:
+    """Past the cap every match is judged by its spelling too, not only one met through a link."""
+    if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
+        pytest.skip("the under-cap verdict on a plain match is a separate, known gap")
+    _add_plain_protected(project)
+    assert _both(f"{_CD} {_REPO} && cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_a_globstar_past_the_cap_is_denied(project: Project) -> None:
+    if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
+        pytest.skip("only the past-the-cap walk expands from every folder")
+    assert _both(f"{_CD} {_REPO} && cat shellscripts/**", project.root) == (
+        Decision.DENY,
+        Decision.DENY,
+    )
+
+
 def test_a_glob_reaching_through_the_last_holding_folder_is_denied(project: Project) -> None:
     _add_reaching_links(project)
     assert _both(f"{_CD} {_REPO} && cat .bin/l*", project.root) == (Decision.DENY, Decision.DENY)
