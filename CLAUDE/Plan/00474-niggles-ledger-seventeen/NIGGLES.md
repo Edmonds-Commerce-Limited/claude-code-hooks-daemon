@@ -9113,3 +9113,53 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: LOW to MEDIUM: a red gate on a green change costs a rerun and trains people to rerun red.
 
 **Status**: ⬜ Open. Fix, test first: measure the test's spread on the CI runner, then give it a budget with real headroom, or assert the work done (calls made, no quadratic growth) instead of a wall-clock bound.
+
+### N776 — `worktree-reap` and `branch-sweep` keep a merged branch's worktree because it holds the daemon's own runtime files
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a merged branch's worktree is kept because it holds files the daemon itself wrote: `untracked/.protected-paths.snapshot`, `untracked/bin/`, `untracked/cleanup_status.json`, `untracked/daemon.launch.lock`, `untracked/relay-build/`, `untracked/relay-repair/`. Another worktree is kept for `untracked/config-changes/`, `untracked/scratch/` and `untracked/truth-changes/`. Every worktree where the daemon ran hits this.
+
+**Severity**: MEDIUM: merged branches pile up in the pool and the stop guard names them on every stop. Related to N774.
+
+**Status**: ⬜ Open. Fix, test first: classify the daemon's own runtime files as regenerable so they never keep a merged branch's worktree alive.
+
+### N777 — `housekeeping --run scratch-sweep-apply` removes nothing while the scratch caps stay at BLOCK
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: `hooks-daemon housekeeping --run scratch-sweep-apply` removed 0 entries while the scratch caps stayed at BLOCK (37k directories, 5.8 GB). Its output lists many archives as `absent: no archive file`.
+
+**Severity**: MEDIUM: the caps cannot clear, so new scratch trees stay denied.
+
+**Status**: ⬜ Open. Find why entries are not archived (the `absent: no archive file` lines are the lead), fix test first, then confirm the caps clear.
+
+### N778 — delegated sub-agents manage scratch outside the housekeeping route
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a delegated security-reviewer sub-agent created and deleted a scratch folder by itself, outside the housekeeping route. Another sub-agent left its own scratch files behind.
+
+**Severity**: LOW to MEDIUM: scratch is owned and swept by the daemon, and entries made or removed outside it add to N777.
+
+**Status**: ⬜ Open. Decide whether sub-agent scratch creation and deletion should be guarded or routed through `hooks-daemon scratch new`.
+
+### N779 — a failed required CI shard cannot be read until the whole run ends, and the matrix summary hides the failing test
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: `gh run view --log-failed` and `gh api .../logs` return no log until the whole run ends, including the non-blocking arm64 job, so a failed required shard cannot be read for 10+ minutes. The matrix summary does not show the failing test name; it appears only in the downloaded artifact `qa/tests-py3.11-rest-integration.log`.
+
+**Severity**: MEDIUM: every red shard waits on the slowest job, and the failure cause needs an artifact download.
+
+**Status**: ⬜ Open. Print the failing test names in the job summary, and consider not holding the run open on the non-blocking arm64 job.
+
+### N780 — release-note ordinals collide between two open pull requests and only CI on the second to merge reports it
+
+**Source**: this seat, 2026-12-02, PRs 311 and 309.
+
+**Evidence**: both PRs took ordinal 130. Only the second to merge learns of the collision, from CI.
+
+**Severity**: LOW to MEDIUM: a late red gate and a renumber after review.
+
+**Status**: ⬜ Open. Fix: detect an ordinal already taken by another open PR at creation time, or assign ordinals at merge.
