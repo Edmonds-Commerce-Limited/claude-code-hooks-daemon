@@ -1,6 +1,6 @@
 # Plan 00516: journal in place redaction
 
-**Status**: Not Started
+**Status**: Superseded
 **Created**: 2026-10-13
 **Owner**: dev
 **Priority**: Medium
@@ -9,6 +9,10 @@
 **GitHub Issue**: #108
 
 ## Overview
+
+> **Superseded by [Plan 00642](../../00642-auto-redactor-and-history-scrub/PLAN.md)** (auto redactor and history scrub),
+> which folds this work in as its Phase 3 and carries this plan's three owner questions as its Q5-Q7. Never started, so
+> no work is lost; this folder is the design record.
 
 > **Re-scope needed (Plan 00543, merged `c127d7356`).** Journals are now one file per entry under
 > `JOURNAL/YYYY-MM-DD/`, and the guard denies ANY change to an existing journal file (legacy day-file or entry file)
