@@ -142,8 +142,10 @@ class RuleFormatter:
     def verbose(self, rule: Rule) -> str:
         """Render the full verbose block for the first fire of this rule.
 
-        Contains the rule_id, blocked literal, and the full ``Rule.verbose``
-        teaching content.  Always longer than ``terse()``.
+        Contains the rule_id, blocked literal, the full ``Rule.verbose``
+        teaching content, then the Fix and explain-rule footer, so a first
+        fire teaches the remedy as a repeat fire does (Plan 00644: a cold
+        rule's Fix is not resident in CLAUDE.md). Always longer than ``terse()``.
 
         Args:
             rule: The rule to render.
@@ -151,7 +153,7 @@ class RuleFormatter:
         Returns:
             The complete first-fire block message string.
         """
-        return f"{self.headline(rule)}\n\n{rule.verbose}"
+        return self.with_fix_footer(f"{self.headline(rule)}\n\n{rule.verbose}", rule)
 
     def headline(self, rule: Rule, *, blocked: str | None = None) -> str:
         """Render the one-line ``BLOCKED [rule_id]: blocked`` identifier line.
@@ -170,3 +172,25 @@ class RuleFormatter:
             The headline, without a trailing newline.
         """
         return f"BLOCKED [{rule.rule_id}]: {blocked or rule.blocked}"
+
+    def with_fix_footer(self, reason: str, rule: Rule) -> str:
+        """``reason`` ending with ``Fix: <fix> Full detail: <explain-rule ID>``, once.
+
+        The rule-ID-to-Fix mapping must be reachable from every block message
+        (Plan 00644). A reason that already names this rule's explain pointer
+        (the ``terse()`` form, or a reason already given this footer) is
+        returned unchanged, so applying it twice is harmless.
+
+        Args:
+            reason: The block message as the handler wrote it.
+            rule: The rule the denial is filed under.
+
+        Returns:
+            The message with the footer appended, or unchanged.
+        """
+        pointer = _EXPLAIN_SUFFIX.format(
+            wrapper=daemon_cli_command_for_docs(CliCommand.EXPLAIN_RULE), rule_id=rule.rule_id
+        )
+        if pointer in reason:
+            return reason
+        return f"{reason.rstrip()}\n\nFix: {rule.fix}\n{pointer}"

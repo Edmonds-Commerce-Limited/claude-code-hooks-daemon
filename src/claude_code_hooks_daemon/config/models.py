@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.config.exception_entries import (
 )
 from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
 from claude_code_hooks_daemon.constants import ConfigKey, EventKey, Timeout, wired_event_metas
+from claude_code_hooks_daemon.constants.claude_md_format import ClaudeMdRulesFormat
 from claude_code_hooks_daemon.constants.events import EventType
 from claude_code_hooks_daemon.constants.handlers import HANDLER_KEY_ALIASES
 from claude_code_hooks_daemon.core.handler_scope import (
@@ -3371,10 +3372,65 @@ class ClaudeMdOwnership(StrEnum):
     CUSTOM = "custom"
 
 
-class ClaudeMdConfig(BaseModel):
-    """Injected-``CLAUDE.md``-block configuration (Plan 00116, 00599).
+_RULE_ID_SHAPE = re.compile(r"^R-[A-Z0-9]+(?:-[A-Z0-9]+)*$")
+
+
+class HotRulesConfig(BaseModel):
+    """Project adjustment of the shipped hot-rule list (Plan 00644).
+
+    The tiered block keeps a hot rule's ``ID: blocked - fix`` line resident.
+    The list ships as data (``constants/claude_md_hot_rules.py``); ``add``
+    appends rules after it and ``remove`` drops rules from it. An ID must have
+    the ``R-SCREAMING-KEBAB`` shape, and one ID in both lists is an error. An
+    ID no active handler declares renders nothing: project handlers declare
+    their own IDs and are loaded after config, so existence cannot be judged
+    here.
 
     Attributes:
+        add: Rule IDs made resident in addition to the shipped list.
+        remove: Rule IDs taken off the shipped list.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    add: list[str] = Field(default_factory=list, description="Rule IDs to make resident")
+    remove: list[str] = Field(default_factory=list, description="Rule IDs to demote")
+
+    @field_validator("add", "remove")
+    @classmethod
+    def _check_shape(cls, ids: list[str]) -> list[str]:
+        """Each entry is a rule ID, not a handler key or free text."""
+        malformed = [rule_id for rule_id in ids if not _RULE_ID_SHAPE.match(rule_id)]
+        if malformed:
+            raise ValueError(f"claude_md.hot_rules entries must be rule IDs (R-...): {malformed}")
+        return ids
+
+    @model_validator(mode="after")
+    def _check_disjoint(self) -> "HotRulesConfig":
+        """An ID cannot be both added and removed."""
+        both = sorted(set(self.add) & set(self.remove))
+        if both:
+            raise ValueError(f"claude_md.hot_rules lists {both} in both add and remove")
+        return self
+
+    def effective_ids(self) -> tuple[str, ...]:
+        """The shipped list minus ``remove``, then ``add`` entries not already present."""
+        from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
+
+        removed = set(self.remove)
+        ids = [rule_id for rule_id in HOT_RULE_IDS if rule_id not in removed]
+        ids += [rule_id for rule_id in dict.fromkeys(self.add) if rule_id not in ids]
+        return tuple(ids)
+
+
+class ClaudeMdConfig(BaseModel):
+    """Injected-``CLAUDE.md``-block configuration (Plan 00116, 00599, 00644).
+
+    Attributes:
+        rules_format: ``tiered`` (default), ``list`` or ``table``; see
+            ``ClaudeMdRulesFormat``. ``list`` and ``table`` are kept for one
+            release cycle.
+        hot_rules: Adjustments to the shipped hot-rule list, read by ``tiered``.
         promotion: Data-driven handler promotion policy (Decision I).
         ownership: ``own`` (default) leads the block with the ownership
             sentence and enables the daemon's ownership hint drops; ``off``
@@ -3385,6 +3441,11 @@ class ClaudeMdConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    rules_format: ClaudeMdRulesFormat = Field(
+        default=ClaudeMdRulesFormat.TIERED,
+        description="tiered | list | table: how enforced rules are rendered",
+    )
+    hot_rules: HotRulesConfig = Field(default_factory=HotRulesConfig)
     promotion: PromotionConfig = Field(default_factory=PromotionConfig)
     ownership: ClaudeMdOwnership = Field(
         default=ClaudeMdOwnership.OWN,

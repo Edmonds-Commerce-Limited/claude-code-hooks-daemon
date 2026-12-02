@@ -42,6 +42,7 @@ from claude_code_hooks_daemon.core.dispatch_cancellation import (
 )
 from claude_code_hooks_daemon.core.handler_scope import probe_only_handler, scope_admits
 from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
+from claude_code_hooks_daemon.core.rule import RuleFormatter
 from claude_code_hooks_daemon.utils.shell_segmentation import bind_event_cwd, reset_event_cwd
 
 if TYPE_CHECKING:
@@ -79,6 +80,22 @@ def autonomy_allowed(hook_input: dict[str, Any]) -> bool:
 def is_restrictive(decision: Decision | str | None) -> bool:
     """True when ``decision`` restricts the tool call (deny/ask/defer)."""
     return decision in _RESTRICTIVE_DECISIONS
+
+
+def _append_fix_footer(handler: "Handler", result: HookResult, rule_id: str) -> None:
+    """End ``result``'s reason with its rule's Fix and explain-rule pointer (Plan 00644).
+
+    The one place every restrictive result filed under a rule passes, so a
+    hand-written reason gets the footer with no change to its handler. A rule
+    the handler does not declare, or a result with no reason, is left alone;
+    a reason that already carries the pointer is unchanged (``with_fix_footer``).
+    """
+    if not result.reason:
+        return
+    rule = next((rule for rule in handler.get_rules() if rule.rule_id == rule_id), None)
+    if rule is None:
+        return
+    result.reason = RuleFormatter().with_fix_footer(result.reason, rule)
 
 
 def _safety_payload_size(hook_input: dict[str, Any]) -> int:
@@ -1075,6 +1092,8 @@ class HandlerChain:
                 declared = handler.get_rules()
                 if len(declared) == 1:
                     result.rule = declared[0].rule_id
+            if result.rule is not None and is_restrictive(result.decision):
+                _append_fix_footer(handler, result, result.rule)
             handlers_executed.append(handler.name)
             executed_handlers.append(handler)
             matched_results.append(result)
