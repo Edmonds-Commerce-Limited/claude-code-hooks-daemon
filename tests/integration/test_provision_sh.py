@@ -1050,6 +1050,26 @@ class TestTheOldDaemonIsStoppedByTheTargetsCli:
         assert fresh.clone_version() == MAIN_VERSION
         assert _no_switch_left(fresh)
 
+    def test_a_rollback_whose_old_daemon_will_not_start_names_the_manual_recovery(
+        self, fresh: Provisioning
+    ) -> None:
+        """The target's CLI stopped the old daemon, the new one failed to start, and
+        the restored old release rejects the newer config: no daemon is left running."""
+        _provisioned_at(fresh, CLONE_VERSION)
+        fresh.expect(MAIN_VERSION)
+        every_restart_fails = (
+            'if [ "$1" = restart ]; then echo "ERROR: Invalid configuration" >&2; exit 1; fi'
+        )
+
+        result = fresh.provision(cli_hook=every_restart_fails)
+
+        out = _out(result)
+        assert result.returncode != 0
+        assert fresh.clone_version() == CLONE_VERSION
+        assert "did not start, and none is running" in out
+        assert "remove those keys" in out and "put them back" in out
+        assert "TROUBLESHOOTING" in out
+
     def test_when_neither_stops_it_the_sync_ends_naming_the_manual_recovery(
         self, fresh: Provisioning
     ) -> None:

@@ -406,7 +406,9 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
     older daemon's models forbid, and an older daemon that could not be
     stopped for that reason made every switch to the newer release fail.
     The failure is then printed as a WARNING and ``self_install_mode`` is
-    read from the unvalidated YAML.
+    read from the unvalidated YAML, when the YAML was read at all. When it
+    was not (unparseable, or a git failure came first) the mode is unknown,
+    and neither mode-dependent refusal below is made.
 
     Args:
         project_root: Path to project root with .claude directory
@@ -429,7 +431,8 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
 
     # Load config to check self_install_mode
     # FAIL FAST: Invalid config must be surfaced immediately
-    self_install = False
+    # None: unknown, only ever for a command that needs nothing but the root.
+    self_install: bool | None = False
     config_dict: dict[str, Any] | None = None
     if config_file.exists():
         try:
@@ -469,6 +472,9 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
                 require_valid_config=require_valid_config,
             )
             self_install = _unvalidated_self_install_mode(config_dict)
+
+    if self_install is None:
+        return project_root
 
     # Check if this is the hooks-daemon repo without self_install_mode
     if (project_root / ".git").exists() and is_hooks_daemon_repo(project_root):
@@ -514,9 +520,14 @@ def _report_config_failure(problem: str, remedy: str, *, require_valid_config: b
     )
 
 
-def _unvalidated_self_install_mode(config_dict: dict[str, Any] | None) -> bool:
-    """``daemon.self_install_mode`` from YAML that did not validate; False when absent."""
-    daemon = config_dict.get("daemon") if isinstance(config_dict, dict) else None
+def _unvalidated_self_install_mode(config_dict: dict[str, Any] | None) -> bool | None:
+    """``daemon.self_install_mode`` from YAML that did not validate.
+
+    False when the YAML was read and does not set it; None when no YAML was read.
+    """
+    if not isinstance(config_dict, dict):
+        return None
+    daemon = config_dict.get("daemon")
     return isinstance(daemon, dict) and daemon.get("self_install_mode") is True
 
 

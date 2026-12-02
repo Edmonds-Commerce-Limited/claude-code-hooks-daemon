@@ -416,7 +416,10 @@ _provision_recover_switch() {
         _provision_say "RECOVERED: a switch to another version was undone; v$previous is back in place and its daemon was started again."
     else
         _provision_say "RECOVERED: a switch to another version was undone; v$previous is back in place."
-        _provision_say "WARNING: its daemon did not start. Try: $DAEMON_DIR/bin/hooks-daemon restart"
+        _provision_say "WARNING: its daemon did not start, and none is running. Try: $DAEMON_DIR/bin/hooks-daemon restart"
+        _provision_say "  If that reports an invalid .claude/hooks-daemon.yaml, v$previous does not know keys a newer"
+        _provision_say "  release added: remove those keys, run 'bash .claude/provision.sh' again, then put them back."
+        _provision_say "  See 'Upgrade fails: the old daemon will not stop' in docs/guides/TROUBLESHOOTING.md."
     fi
 }
 
