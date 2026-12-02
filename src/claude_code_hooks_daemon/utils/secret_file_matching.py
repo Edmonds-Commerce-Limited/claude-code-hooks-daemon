@@ -4107,7 +4107,10 @@ def _outside_glob_mention(
         bases = ["/"] if form.startswith("/") else [cwd for cwd in cwds if Path(cwd).is_dir()]
         for base in bases:
             literal = "/".join(
-                [base, *itertools.takewhile(lambda part: not _component_is_pattern(part), components)]
+                [
+                    base,
+                    *itertools.takewhile(lambda part: not _component_is_pattern(part), components),
+                ]
             )
             leaves = (
                 _PARENT in components

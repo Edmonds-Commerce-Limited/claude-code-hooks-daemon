@@ -440,6 +440,15 @@ def test_a_glob_leaving_the_project_for_harmless_files_is_allowed(
     assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
 
 
+def test_a_glob_naming_no_place_is_judged_by_where_it_reads(project: Project) -> None:
+    """Inside the project ``*/*`` names no place (index exemption); outside, each match is judged."""
+    _add_plain_protected(project)
+    _add_outside_layout(project)
+    for word in ("*/*", f"{project.root}/*/*"):
+        assert _both(f"cat {word}", project.root) == (Decision.ALLOW, Decision.ALLOW)
+    assert _both(f"cat {project.outside}/*/*", project.root) == (Decision.DENY, Decision.DENY)
+
+
 #: A grep/rg/find filter value naming the protected name, after an unrelated glob.
 FILTER_AFTER_GLOB = [
     f"ls *.md\ngrep -r --include={_PROTECTED} foo src/",
@@ -451,7 +460,9 @@ FILTER_AFTER_GLOB = [
 
 
 @pytest.mark.parametrize("script", FILTER_AFTER_GLOB)
-def test_a_filter_value_in_a_script_stays_denied_beside_a_glob(project: Project, script: str) -> None:
+def test_a_filter_value_in_a_script_stays_denied_beside_a_glob(
+    project: Project, script: str
+) -> None:
     """The index only adds findings on the script route: its filter exemption clears none."""
     (project.root / "src").mkdir()
     (project.root / "src" / "a.py").write_bytes(b"x = 1\n")
