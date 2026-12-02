@@ -4,7 +4,8 @@ Plan 00116, Phase 2 (Tasks 2.1).
 
 A ``Rule`` encodes everything needed to generate:
 
-1. A **CLAUDE.md table row** (terse, always-on — via ``RuleFormatter.table_row``).
+1. A **CLAUDE.md list line** (``RuleFormatter.list_line``, the default) or
+   **table row** (``RuleFormatter.table_row``, ``claude_md.rules_format: table``).
 2. A **terse reminder** for repeat fires (via ``RuleFormatter.terse``).
 3. A **verbose block** for the first fire per session (via ``RuleFormatter.verbose``).
 4. An **ALLOW-path advisory** for a call that already ran (via
@@ -23,6 +24,7 @@ Design decisions (Plan 00116):
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from claude_code_hooks_daemon.constants.skill_commands import CliCommand
@@ -35,6 +37,14 @@ from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_do
 # The wrapper path follows the install mode (issue #147), so the pointer is
 # rendered per call: a client install has no project-root ``bin/``.
 _EXPLAIN_SUFFIX = "Full detail: {wrapper} {rule_id}"
+
+# A pipe no backslash already escapes.
+_UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
+
+
+def _escape_cell_pipes(text: str) -> str:
+    """Escape every bare ``|`` so a GFM table cell cannot be split by it."""
+    return _UNESCAPED_PIPE.sub(r"\\|", text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,10 +105,23 @@ class RuleFormatter:
         Args:
             rule: The rule to render.
 
+        Every ``|`` inside a cell is escaped as ``\\|``: in GFM a bare pipe
+        splits the cell even inside a code span, and the parser drops the
+        surplus cells, so the Fix would silently vanish.
+
         Returns:
             A pipe-delimited markdown table row string (no trailing newline).
         """
-        return f"| {rule.rule_id} | {rule.blocked} | {rule.why} | {rule.fix} |"
+        cells = (rule.rule_id, rule.blocked, rule.why, rule.fix)
+        return "| " + " | ".join(_escape_cell_pipes(cell) for cell in cells) + " |"
+
+    def list_line(self, rule: Rule) -> str:
+        """Render the compact one-line list item ``- ID: blocked -> fix``.
+
+        The why is left to ``explain-rule``; a list item is not a table, so a
+        pipe in the text needs no escaping.
+        """
+        return f"- {rule.rule_id}: {rule.blocked} -> {rule.fix}"
 
     def terse(self, rule: Rule) -> str:
         """Render a terse reminder for repeat block fires.

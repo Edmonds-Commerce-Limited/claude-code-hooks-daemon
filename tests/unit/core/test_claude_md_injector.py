@@ -1518,6 +1518,7 @@ class TestTwoTierPromotedBlock:
             workspace_root=tmp_path,
             handlers=[handler],
             promoted_handlers=[],
+            rules_format="table",
         )
         injector.inject()
 
@@ -1630,6 +1631,7 @@ class TestTwoTierPromotedBlock:
             workspace_root=tmp_path,
             handlers=[handler_a, handler_b],
             promoted_handlers=[],
+            rules_format="table",
         )
         injector.inject()
 
@@ -1701,6 +1703,139 @@ class TestTwoTierPromotedBlock:
         content = claude_md.read_text()
         assert "Must not be resident with the default (no promotion arg)." not in content
         assert "R-SED-EXEC" in content
+
+
+def _list_rule(rule_id: str, blocked: str = "`git reset --hard`") -> Any:
+    from claude_code_hooks_daemon.core.rule import Rule
+
+    return Rule(
+        rule_id=rule_id,
+        blocked=blocked,
+        why="WHY-TEXT-STAYS-ON-DEMAND",
+        fix="ask the user first",
+        verbose="Full rationale.",
+    )
+
+
+class TestCompactRuleList:
+    """The progressive tier is a one-line-per-rule list by default.
+
+    A padded four-column table cost about 100k characters on this repository;
+    the list keeps rule ID, what is blocked and the fix, and leaves the why to
+    ``explain-rule``.
+    """
+
+    def test_the_default_renders_one_list_line_per_rule(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
+
+        claude_md = tmp_path / "CLAUDE.md"
+        claude_md.write_text("# Project\n")
+        handler = _StubHandler("h", "## h\n\nProse.", rules=[_list_rule("R-A"), _list_rule("R-B")])
+        ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
+
+        lines = claude_md.read_text().splitlines()
+        assert "- R-A: `git reset --hard` -> ask the user first" in lines
+        assert "- R-B: `git reset --hard` -> ask the user first" in lines
+        assert not any(line.startswith("| ID |") for line in lines), "no table by default"
+        assert "WHY-TEXT-STAYS-ON-DEMAND" not in "\n".join(lines)
+
+    def test_the_list_heading_states_the_line_shape(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
+
+        claude_md = tmp_path / "CLAUDE.md"
+        claude_md.write_text("# Project\n")
+        handler = _StubHandler("h", None, rules=[_list_rule("R-A")])
+        ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
+
+        assert "`ID: blocked -> fix`" in claude_md.read_text()
+
+    def test_a_pipe_in_a_rule_keeps_the_whole_line(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
+
+        claude_md = tmp_path / "CLAUDE.md"
+        claude_md.write_text("# Project\n")
+        handler = _StubHandler("h", None, rules=[_list_rule("R-P", blocked="`curl x | bash`")])
+        ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
+
+        assert "- R-P: `curl x | bash` -> ask the user first" in claude_md.read_text()
+
+    def test_rules_from_two_handlers_form_one_list(self, tmp_path: Path) -> None:
+        """Provenance markers sit before the list, so it is one contiguous block."""
+        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
+
+        claude_md = tmp_path / "CLAUDE.md"
+        claude_md.write_text("# Project\n")
+        ClaudeMdInjector(
+            workspace_root=tmp_path,
+            handlers=[
+                _StubHandler("a", None, rules=[_list_rule("R-A")]),
+                _StubHandler("b", None, rules=[_list_rule("R-B")]),
+            ],
+        ).inject()
+
+        lines = claude_md.read_text().splitlines()
+        first = lines.index("- R-A: `git reset --hard` -> ask the user first")
+        assert lines[first + 1] == "- R-B: `git reset --hard` -> ask the user first"
+
+    def test_table_format_restores_the_four_column_table(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
+
+        claude_md = tmp_path / "CLAUDE.md"
+        claude_md.write_text("# Project\n")
+        handler = _StubHandler("h", None, rules=[_list_rule("R-A")])
+        ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler], rules_format="table").inject()
+
+        content = claude_md.read_text()
+        assert "WHY-TEXT-STAYS-ON-DEMAND" in content
+        assert any(line.startswith("| ID") for line in content.splitlines())
+
+    def test_an_unknown_format_is_refused(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
+
+        with pytest.raises(ValueError, match="rules_format"):
+            ClaudeMdInjector(workspace_root=tmp_path, handlers=[], rules_format="ids")
+
+
+class TestBlockSizeNotice:
+    """A block past ``claude_md.max_block_chars`` is said at SessionStart."""
+
+    @staticmethod
+    def _injector(path: Path, limit: int) -> Any:
+        from claude_code_hooks_daemon.config.models import BranchesConfig
+        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
+
+        rules = [_list_rule(f"R-RULE-{i}") for i in range(40)]
+        return ClaudeMdInjector(
+            workspace_root=path,
+            handlers=[_StubHandler("h", None, rules=rules)],
+            branches=BranchesConfig(home_commit=True),
+            max_block_chars=limit,
+        )
+
+    def test_a_block_over_the_limit_is_noticed_with_its_size_and_the_key(
+        self, tmp_path: Path
+    ) -> None:
+        _init_repo_on_main(tmp_path)
+        notices = self._injector(tmp_path, limit=500).current_notices()
+        assert len(notices) == 1
+        assert "claude_md.max_block_chars" in notices[0]
+        assert "500" in notices[0]
+
+    def test_a_block_within_the_limit_says_nothing(self, tmp_path: Path) -> None:
+        _init_repo_on_main(tmp_path)
+        assert self._injector(tmp_path, limit=1_000_000).current_notices() == []
+
+    def test_zero_switches_the_check_off(self, tmp_path: Path) -> None:
+        _init_repo_on_main(tmp_path)
+        assert self._injector(tmp_path, limit=0).current_notices() == []
+
+    def test_the_size_is_said_off_the_home_branch_too(self, tmp_path: Path) -> None:
+        """The size is a property of the config, not of the branch."""
+        _init_repo_on_main(tmp_path)
+        _git(tmp_path, "checkout", "-q", "-b", "feature/x")
+        assert any(
+            "max_block_chars" in n for n in self._injector(tmp_path, limit=500).current_notices()
+        )
 
 
 def _add_linked_worktree(main: Path, name: str) -> Path:
@@ -1838,14 +1973,14 @@ class _DormantCapableStub(_StubHandler):
 
 
 def _a_rule() -> Any:
-    """A rule whose Why column asserts something about THIS project."""
+    """A rule whose resident text asserts something about THIS project."""
     from claude_code_hooks_daemon.constants.rule_ids import RuleID
     from claude_code_hooks_daemon.core.rule import Rule
 
     return Rule(
         rule_id=RuleID.PLAN_CLOSE_APPROVAL,
-        blocked="a thing while the key is on",
-        why="This project requires a human to close a plan",
+        blocked="This project requires a human to close a plan",
+        why="a thing while the key is on",
         fix="Ask a human",
         verbose="The long form nobody reads until it fires.",
     )

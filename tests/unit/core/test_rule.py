@@ -13,11 +13,15 @@ Design contract (Decision A/B/C/D from PLAN.md):
 from __future__ import annotations
 
 import dataclasses
+import re
 from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+
+# A cell delimiter: a pipe no backslash escapes.
+_UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -194,6 +198,58 @@ class TestRuleFormatterTableRow:
         row = formatter.table_row(sample_rule)
         # Strip trailing newline, then no more newlines inside
         assert "\n" not in row.rstrip("\n")
+
+
+_PIPE_RULE = Rule(
+    rule_id="R-PIPED",
+    blocked="`curl ... | bash` and `cmd || true`",
+    why="a | in prose",
+    fix="Use `a \\| b` safely | then say FIX-SURVIVES",
+    verbose="v",
+)
+
+
+class TestRuleFormatterTableRowPipes:
+    """A ``|`` in any cell is escaped, so the row keeps exactly four cells.
+
+    In GFM a pipe splits the cell even inside a code span, and the parser
+    drops the surplus cells: the Fix text was silently lost from the block.
+    """
+
+    def test_every_pipe_inside_a_cell_is_escaped(self, formatter: RuleFormatter) -> None:
+        row = formatter.table_row(_PIPE_RULE)
+        cells = _UNESCAPED_PIPE.split(row)
+        assert len(cells) == 6, f"expected 4 cells between 5 delimiters, got {cells!r}"
+
+    def test_an_already_escaped_pipe_is_not_escaped_twice(self, formatter: RuleFormatter) -> None:
+        assert "\\\\|" not in formatter.table_row(_PIPE_RULE)
+
+    def test_the_fix_survives_a_real_markdown_round_trip(self, formatter: RuleFormatter) -> None:
+        from claude_code_hooks_daemon.utils.markdown_format import format_markdown_document
+
+        table = "| ID | Blocked | Why | Fix |\n| --- | --- | --- | --- |\n"
+        rendered = format_markdown_document(table + formatter.table_row(_PIPE_RULE) + "\n")
+        assert "FIX-SURVIVES" in rendered
+
+
+class TestRuleFormatterListLine:
+    """``list_line`` is the compact form: ``ID: blocked -> fix``, one line."""
+
+    def test_list_line_shape(self, formatter: RuleFormatter, sample_rule: Rule) -> None:
+        assert formatter.list_line(sample_rule) == (
+            "- R-GIT-RESET-HARD: `git reset --hard` -> "
+            "Ask the user to run manually, or use `git stash` first"
+        )
+
+    def test_list_line_leaves_out_the_why(self, formatter: RuleFormatter, sample_rule: Rule) -> None:
+        assert sample_rule.why not in formatter.list_line(sample_rule)
+
+    def test_list_line_is_one_line(self, formatter: RuleFormatter) -> None:
+        assert "\n" not in formatter.list_line(_PIPE_RULE)
+
+    def test_list_line_keeps_pipes_literal(self, formatter: RuleFormatter) -> None:
+        """A list item is not a table: a pipe needs no escape, and gets none."""
+        assert "`curl ... | bash`" in formatter.list_line(_PIPE_RULE)
 
 
 class TestRuleFormatterTerse:

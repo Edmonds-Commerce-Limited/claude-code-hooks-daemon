@@ -8,6 +8,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Now (in flight)
 
+- [00644: claude md compact rule list](00644-claude-md-compact-rule-list/PLAN.md) - In Progress (client report: the injected block was 73% of a CLAUDE.md; enforced rules become one `ID: blocked -> fix` line each by default, table cells escape pipes, and a `claude_md.max_block_chars` size gate)
+
 - [00627: scratch management ttl and filing](00627-scratch-management-ttl-and-filing/PLAN.md) - In Progress (owner request: a 24-hour TTL per scratch entry, then filed, archived or kept only on machine proof; `scratch-sweep`, caps, per-session directories; Phases 1-5, 6.1, 6.2 and 7 on main at `e769e01f8`; open: Tasks 0.2, 0.3, 3.9, 6.3 (blocked on Plan 00623), Phase 8, owner call on the keep-marker guard and unparseable commands; takes over Plan 00560's sweep)
 
 - [00625: automatic upgrade standing approval and upgrade lock](00625-automatic-upgrade-standing-approval-and-upgrade-lock/PLAN.md) - Not Started on main (owner request: a default-on `daemon-auto-upgrade` standing authorisation, `upgrade.sh --unattended`, and one cross-namespace-safe upgrade lock shared by upgrade and provision; the in-progress work is parked unmerged on `origin/agent-a5947fd1e83f03452-ba288018`)

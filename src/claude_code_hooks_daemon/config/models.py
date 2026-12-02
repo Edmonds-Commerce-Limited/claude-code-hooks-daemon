@@ -3371,6 +3371,20 @@ class ClaudeMdOwnership(StrEnum):
     CUSTOM = "custom"
 
 
+class ClaudeMdRulesFormat(StrEnum):
+    """How the block's "All other enforced rules" section is rendered."""
+
+    LIST = "list"
+    TABLE = "table"
+
+
+# The default budget for the generated block, in characters. With every library
+# handler enabled and nothing promoted the list-form block measured 40.5k, so
+# this leaves about 10% headroom before a default install is told it is large;
+# tests/integration/test_claude_md_rule_rendering.py fails past it.
+DEFAULT_MAX_BLOCK_CHARS = 45_000
+
+
 class ClaudeMdConfig(BaseModel):
     """Injected-``CLAUDE.md``-block configuration (Plan 00116, 00599).
 
@@ -3381,6 +3395,11 @@ class ClaudeMdConfig(BaseModel):
             does neither; ``custom`` leads with ``ownership_text`` instead.
         ownership_text: The project's own wording, required by (and only
             allowed with) ``ownership: custom``.
+        rules_format: ``list`` (default) renders each non-promoted rule as one
+            ``ID: blocked -> fix`` line; ``table`` restores the padded
+            ``| ID | Blocked | Why | Fix |`` table, about four times larger.
+        max_block_chars: The size, in characters, above which the generated
+            block is reported at SessionStart; ``0`` switches the check off.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3392,6 +3411,15 @@ class ClaudeMdConfig(BaseModel):
     )
     ownership_text: str | None = Field(
         default=None, description="Project wording for ownership: custom"
+    )
+    rules_format: ClaudeMdRulesFormat = Field(
+        default=ClaudeMdRulesFormat.LIST,
+        description="list | table: how non-promoted enforced rules are rendered",
+    )
+    max_block_chars: int = Field(
+        default=DEFAULT_MAX_BLOCK_CHARS,
+        ge=0,
+        description="Block size (characters) that triggers a SessionStart advisory; 0 = off",
     )
 
     @model_validator(mode="after")

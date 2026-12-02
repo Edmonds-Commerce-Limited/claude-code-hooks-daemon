@@ -470,6 +470,18 @@ The model responds closely to what its prompt says about who owns the code. With
 
 Set `ownership: off` where the user owns the code and wants minimal change.
 
+## Rule rendering and size (`claude_md.rules_format`, `claude_md.max_block_chars`)
+
+```yaml
+claude_md:
+  rules_format: list      # list (default) | table
+  max_block_chars: 45000  # SessionStart advisory above this size; 0 = off
+```
+
+The injected block's "All other enforced rules" section names every enforced rule that is not under a promoted handler (`claude_md.promotion.promoted_handlers`). With `list` each rule is one line, `ID: blocked -> fix`, and the reason is one `explain-rule <ID>` away. `table` restores the four-column `| ID | Blocked | Why | Fix |` table; the markdown formatter pads every column to its widest cell, so it is about four times the size. Either form keeps a `|` in a rule's text whole (the table escapes it as `\|`).
+
+Every session reads the block in full. When the generated block is longer than `max_block_chars`, the SessionStart branch report says so, with the levers: promote fewer handlers, use `list`, or disable handlers the project does not need. The default 45,000 sits about 10% above a default install with every handler enabled and nothing promoted; promoted handlers' prose counts too.
+
 ## Handler Configuration
 
 Handlers are grouped by the event type they respond to. Each handler has at minimum an `enabled` flag and a `priority` number.

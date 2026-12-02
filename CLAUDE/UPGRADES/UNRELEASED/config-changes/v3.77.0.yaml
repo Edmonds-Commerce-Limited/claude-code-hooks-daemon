@@ -1,4 +1,4 @@
-# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use) and Plan 00636 (owner_wait_stop_guard).
+# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard) and Plan 00644 (claude_md.rules_format, claude_md.max_block_chars).
 version: "3.77.0"
 date: "UNRELEASED"
 
@@ -490,6 +490,32 @@ config_changes:
             coordinator_conduct:
               enabled: true
               priority: 48
+    - key: claude_md.rules_format
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00644), and a changed default for the injected CLAUDE.md
+        block. `list` (default) renders each enforced rule that is not under a
+        promoted handler as one `ID: blocked -> fix` line; `table` restores the
+        previous padded `| ID | Blocked | Why | Fix |` table, about four times
+        larger. The list leaves out the Why, which `explain-rule <ID>` gives.
+        The block regenerates at the first daemon restart after upgrading.
+      migration_note: >-
+        Nothing to do for the smaller block. Set `rules_format: table` only if
+        a tool of the project parses the table rows.
+      example_yaml: |
+        claude_md:
+          rules_format: list
+    - key: claude_md.max_block_chars
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00644). The size, in characters, above which the generated
+        CLAUDE.md block is reported at SessionStart (through the branch_sweep
+        handler). Default 45,000; `0` turns the check off.
+      example_yaml: |
+        claude_md:
+          max_block_chars: 45000
   removed:
     - key: handlers.user_prompt_submit.idle_housekeeping_advisory.options.stale_scratch_days
       description: >-

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from claude_code_hooks_daemon.config.models import DEFAULT_MAX_BLOCK_CHARS, ClaudeMdRulesFormat
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -134,6 +135,11 @@ def _fallback_tier_heading() -> str:
 
 
 _RULE_TABLE_HEADER = "| ID | Blocked | Why | Fix |\n| --- | --- | --- | --- |"
+
+# Leads the compact rule list (claude_md.rules_format: list, the default).
+_RULE_LIST_INTRO = (
+    "One line per rule: `ID: blocked -> fix`. Why it is blocked: the full-detail command above.\n"
+)
 
 # Leads the line that closes a promoted section with its handler's rule IDs.
 _RULE_IDS_PREFIX = "IDs: "
@@ -471,6 +477,8 @@ class ClaudeMdInjector:
         on_request: bool = False,
         branches: "BranchesConfig | None" = None,
         ownership_statement: str | None = None,
+        rules_format: str = ClaudeMdRulesFormat.LIST,
+        max_block_chars: int = DEFAULT_MAX_BLOCK_CHARS,
     ) -> None:
         """Initialise injector.
 
@@ -496,7 +504,25 @@ class ClaudeMdInjector:
                 means the defaults (the repo's default branch).
             ownership_statement: The ``claude_md.ownership`` sentence, written
                 right under the block's heading; ``None`` writes none.
+            rules_format: ``claude_md.rules_format``: ``list`` renders each
+                non-promoted rule as one ``ID: blocked -> fix`` line, ``table``
+                as a four-column table row.
+            max_block_chars: ``claude_md.max_block_chars``: above this size the
+                block is reported in ``current_notices()``; ``0`` never reports.
+
+        Raises:
+            ValueError: ``rules_format`` names no known format.
         """
+        try:
+            self._rules_format = ClaudeMdRulesFormat(rules_format)
+        except ValueError as exc:
+            raise ValueError(
+                f"rules_format must be one of {[f.value for f in ClaudeMdRulesFormat]}, "
+                f"not {rules_format!r}"
+            ) from exc
+        self._max_block_chars = max_block_chars
+        # The formatted block's size, measured once: the handler set is fixed.
+        self._block_size_cache: int | None = None
         self._ownership_statement = ownership_statement
         self._branches = branches
         self._workspace_root = workspace_root
@@ -626,6 +652,7 @@ class ClaudeMdInjector:
                 tiers.progressive,
                 tiers.fallback,
                 ownership_statement=self._ownership_statement,
+                rules_format=self._rules_format,
             )
         return self._generated_block_cache
 
@@ -639,6 +666,10 @@ class ClaudeMdInjector:
         """
         if is_linked_worktree(self._workspace_root):
             return []
+        return self._branch_notices() + self._size_notices()
+
+    def _branch_notices(self) -> list[str]:
+        """Notices about where the block is written: an unresolved home, a stale block."""
         if _off_home_reason(self._workspace_root, self._branches) is not None:
             return self._unresolved_home_notices()
         if self._branches is None or self._branches.home_commit:
@@ -648,6 +679,42 @@ class ClaudeMdInjector:
             return []
         message = self._stale_message(self._workspace_root / "CLAUDE.md", generated)
         return [message] if message else []
+
+    def _size_notices(self) -> list[str]:
+        """A notice when the formatted block is larger than ``claude_md.max_block_chars``.
+
+        The block is read in full at the start of every session, so its growth
+        is a cost every session pays; nothing else would ever say it grew.
+        """
+        if self._max_block_chars <= 0:
+            return []
+        size = self._formatted_block_size()
+        if size is None or size <= self._max_block_chars:
+            return []
+        return [
+            f"The generated CLAUDE.md <hooksdaemon> block is {size:,} characters, over "
+            f"claude_md.max_block_chars ({self._max_block_chars:,}); every session reads it "
+            "in full. Shrink it: promote fewer handlers (claude_md.promotion."
+            "promoted_handlers), use claude_md.rules_format: list if it is table, or "
+            "disable handlers this project does not need. Raise or zero the limit only on "
+            "purpose."
+        ]
+
+    def _formatted_block_size(self) -> int | None:
+        """The block's size as written, measured once per injector.
+
+        A table is measured formatted, because the formatter pads every column
+        to its widest cell; a list is not padded, so its generated length is
+        its size and the formatter (about 0.4 s on a large block) is not run.
+        """
+        if self._block_size_cache is None:
+            generated = self._generated_block()
+            if generated is None:
+                return None
+            if self._rules_format == ClaudeMdRulesFormat.TABLE:
+                generated = self._format_fail_safe(generated).rstrip("\n")
+            self._block_size_cache = len(generated)
+        return self._block_size_cache
 
     def _unresolved_home_notices(self) -> list[str]:
         """An agent-visible notice when no usable home branch could be resolved.
@@ -1285,6 +1352,7 @@ class ClaudeMdInjector:
         progressive: list[tuple[str, list[Rule]]],
         fallback: list[tuple[str, str]],
         ownership_statement: str | None = None,
+        rules_format: ClaudeMdRulesFormat = ClaudeMdRulesFormat.LIST,
     ) -> str:
         """Build the full <hooksdaemon>...</hooksdaemon> block.
 
@@ -1293,9 +1361,9 @@ class ClaudeMdInjector:
 
         Layout (Plan 00116 Decision I, ``DESIGN-HYBRID-PROMOTION.md``): the
         shared meta-rule + explain pointer are stated once in
-        ``_section_intro()``, then PROMOTED prose, then the PROGRESSIVE rule
-        table, then FALLBACK prose for handlers not yet migrated to
-        ``get_rules()``.
+        ``_section_intro()``, then PROMOTED prose, then the PROGRESSIVE rules
+        (one ``ID: blocked -> fix`` line each, or a table under
+        ``rules_format: table``), then FALLBACK one-liners.
         """
         parts = [
             _OPEN_TAG,
@@ -1320,19 +1388,24 @@ class ClaudeMdInjector:
             # Provenance markers are HTML comments, which are BLOCK-LEVEL in
             # GFM — one interleaved between row groups would terminate the
             # table (header+delimiter render as a zero-row table and every
-            # row group after the first becomes literal paragraph text).
-            # Emit every marker together, BEFORE the header, so the table
-            # body (header, delimiter, all rows) stays one contiguous block.
+            # row group after the first becomes literal paragraph text), and
+            # would split a list into many. Emit every marker together, BEFORE
+            # the rules, so they stay one contiguous block.
             # handler_names_in_guidance() scans the whole <hooksdaemon>
             # block for markers regardless of position, so this keeps
             # provenance lookup working.
+            if rules_format == ClaudeMdRulesFormat.LIST:
+                parts.append(_RULE_LIST_INTRO)
             for name, _rules in progressive:
                 parts.append(f"{_HANDLER_MARKER_PREFIX}{name}{_HANDLER_MARKER_SUFFIX}")
-            parts.append(_RULE_TABLE_HEADER)
             formatter = RuleFormatter()
+            render = formatter.list_line
+            if rules_format == ClaudeMdRulesFormat.TABLE:
+                parts.append(_RULE_TABLE_HEADER)
+                render = formatter.table_row
             for _name, rules in progressive:
                 for rule in rules:
-                    parts.append(formatter.table_row(rule))
+                    parts.append(render(rule))
             parts.append("")
 
         if fallback:
