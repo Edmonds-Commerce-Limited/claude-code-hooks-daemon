@@ -250,3 +250,4 @@ All CLEAR; rationale and code citations in
 
 - Plan filed; GitHub issue #91 opened from the owner's request.
 - Owner approved the session modes concept and the rename; this revision folds in the design report.
+- Plan 00604 (`../Completed/00604-claude-code-internal-state-research/RESEARCH.md`, "Recommendations per consumer") advises that any "session is idle" or "blocked" display read the composite (session status, sub-agent records, task output trailers) read-only and never drive a guard from it; the hook-level facts (`SubagentStart`/`SubagentStop` counts, `idle_prompt`) are the documented fallback.

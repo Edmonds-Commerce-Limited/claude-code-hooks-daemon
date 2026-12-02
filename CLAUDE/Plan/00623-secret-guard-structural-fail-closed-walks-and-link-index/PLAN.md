@@ -45,18 +45,20 @@ This plan removes the cause rather than raising the cap: one shared result type 
 ### Phase 3: Merge and review
 
 - [x] ✅ **Task 3.1**: Rebase or merge the Plan 00614 branch onto this work and resolve conflicts.
-- [ ] ⬜ **Task 3.2**: Run the DENY-to-ALLOW comparison against main and an independent adversarial review.
+- [x] ✅ **Task 3.2**: Run the DENY-to-ALLOW comparison against main and an independent adversarial review. Done: `subagent-reports/261119-adversarial-review.md` (PASS, 0 DENY-to-ALLOW) and `subagent-reports/261119-final-adversarial-review.md` (conditional PASS after its two fixes); the later follow-ups PR 311, 312 and 314 were each reviewed.
 
 ## Success Criteria
 
-- [ ] 0 DENY-to-ALLOW against main over the existing corpus plus the Plan 00614 probes.
+- [x] 0 DENY-to-ALLOW against main over the existing corpus plus the Plan 00614 probes (`subagent-reports/261119-adversarial-review.md`).
 - [ ] The usability examples in the second review report are allowed again in a project past 512 directories where no link reaches a protected path.
-- [ ] An independent adversarial review passes.
+- [x] An independent adversarial review passes (`subagent-reports/261119-final-adversarial-review.md`, conditional PASS after its two fixes, which landed).
 - [x] A pending-release holding-area release note is written (`CLAUDE/UPGRADES/UNRELEASED/release-notes/004-…`).
-- [ ] N663 and N664 are closed in the niggles ledger.
+- [x] N663 and N664 are closed in the niggles ledger (both marked Fixed).
 
 ## Delivery & Milestones
 
 - Phases 1 and 2 are built and Plan 00614's branch is this branch. The adversarial review (`subagent-reports/261119-adversarial-review.md`) found 0 DENY-to-ALLOW against main after its F1 to F4 fixes.
-- The >512 link-holding-directory follow-up (`subagent-reports/261119-many-link-directories.md`) needs its own independent review before Task 3.2 is ticked.
-- Usability is not met in this repository: its tree overflows the index's 200,000-directory cap (ledger N670). That is an owner decision, outside this plan's tasks.
+- The >512 link-holding-directory follow-up (`subagent-reports/261119-many-link-directories.md`) was independently reviewed (`261119-final-adversarial-review.md`). Phases 1 to 3 and the later follow-ups (PRs 311, 312, 314) are merged; Phases 1 and 2 and Task 3.1 shipped in v3.76.0.
+- The scratch fixtures that made this repository's tree overflow the 200,000-directory cap are gone (swept 2026-11-27), so the old owner decision (prune fixtures or raise the cap) is moot unless the re-measurement below still overflows.
+- **Still open** (plan stays In Progress): (1) re-measure usability in this repository: build the link index in-process, run the review's five usability shapes, record the directory and directory-link counts against `INDEXED_DIRECTORY_LINK_CAP` (512) in the journal, then tick the usability criterion or record why not; (2) re-probe the final review's open escapes on main (E4/E5 a parameter default `cat inner/${X:-<protected>}`; E8 a link made earlier in the same command; confirm E6/E7 are covered by N716, N720 and PR 314) and ledger the survivors as niggles in Plan 00474; (3) then flip to Complete and archive.
+- Moved out to the Plan 00474 ledger (N670, not this plan's work): `flaggable_content_channel_guard` letting `TooManyToEnumerateError` escape at 5 or more nested `bash -c` levels, and the F2 cost (an unlistable directory denies every computed move).
