@@ -7954,6 +7954,8 @@ smaller than the add's, but at a load average near 70 they time out too.
 
 **Status**: ⬜ Open; recorded for the Plan 00623 merge. The >512 bullet is addressed on the branch (pending independent review); the 200,000-directory overflow needs an owner decision (scratch size or the cap), and the flaggable escape and the F2 cost are open.
 
+**Update 2026-12-02**: the 200,000-directory overflow bullet is moot unless Plan 00623's re-measurement shows it again: the scratch fixtures behind it were swept on 2026-11-27. The flaggable `TooManyToEnumerateError` escape (M, test-first) and the F2 cost remain open here and are no longer carried by Plan 00623.
+
 ### N671 — `issue-report`'s version-currency check reads only the locally installed release notes, so it calls an old install the newest release
 
 **Source**: coordinator peer note, dogfood fault from another seat (not urgent).

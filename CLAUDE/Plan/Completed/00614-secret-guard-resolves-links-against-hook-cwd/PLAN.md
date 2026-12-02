@@ -1,6 +1,6 @@
 # Plan 00614: secret guard resolves links against hook cwd
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-11-16
 **Owner**: joseph
 **Priority**: High
@@ -63,7 +63,7 @@ project whose worktrees carry seeded links to protected files.
   gave up beside a search or glob denies, Grep tool included), N1 (a computed `cd` is judged
   from inside each directory link), N3 partial (CDPATH, extended-glob operand, `eval cd`), a
   cap on the search walk's directory set. Main merged in (Plan 00618, which carries Plan 00615).
-- [ ] **Task 3.3**: Residuals recorded in `subagent-reports/261118-finish-opus.md`, not fixed
+- [x] ✅ **Task 3.3**: Residuals recorded in `subagent-reports/261118-finish-opus.md` and in the Plan 00474 ledger as N661 and N662 (open; N667 and N668 were fixed by Plan 00623), not fixed
   here: N2 (physical `..` through a directory link), a glob matching a file link
   (`cat lin[k]1.txt`), an absolute glob outside the project, `CDPATH` from the environment
   (niggle N661 in Plan 00474), and `*/*` through a link (allowed by decision).
@@ -77,8 +77,8 @@ project whose worktrees carry seeded links to protected files.
 
 - [x] Each gap has a test that failed before its fix.
 - [x] Every pre-existing deny still holds (the existing secret-guard suite is green).
-- [x] Release-bound consequences recorded in the pending release notes.
+- [x] Release-bound consequences recorded in the pending release notes holding area (release note `007-secret-guard-judges-links-from-the-hook-cwd.md`, shipped in v3.76.0).
 
 ## Delivery & Milestones
 
-- Found by the 00613 Task 1.1 probe. Fixed on branch `agent-a13d7c8504105d4c9-aeae03b4`, not yet merged; release note `007-secret-guard-judges-links-from-the-hook-cwd.md` (renumbered after the v3.75.0 release emptied the holding area, and again past main's 003 and 006). Reports: `subagent-reports/261116-link-gaps.md`, `subagent-reports/261116-review-b-fixes.md`, `subagent-reports/261118-finish-opus.md`.
+- Found by the 00613 Task 1.1 probe. Fixed on branch `agent-a13d7c8504105d4c9-aeae03b4`, merged to main through Plan 00623's branch and released in v3.76.0; release note `007-secret-guard-judges-links-from-the-hook-cwd.md` now sits in `CLAUDE/UPGRADES/v3/v3.75.0-to-v3.76.0/release-notes/`. Reports: `subagent-reports/261116-link-gaps.md`, `subagent-reports/261116-review-b-fixes.md`, `subagent-reports/261118-finish-opus.md`.

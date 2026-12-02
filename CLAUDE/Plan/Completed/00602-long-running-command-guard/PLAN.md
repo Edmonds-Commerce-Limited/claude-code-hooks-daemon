@@ -1,6 +1,6 @@
 # Plan 00602: long running command guard
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-11-11
 **Owner**: joseph
 **Priority**: High
@@ -30,7 +30,7 @@ A `timeout N` wrapper, a `sleep` loop, or a wait on a process or on CI is a stro
 
 ### Phase 1: Facts
 
-- [ ] ⬜ **Task 1.1**: Mine recent session transcripts (the transcript tooling) for foreground Bash calls that ran longer than 30 seconds or hit a tool timeout. List the shapes, so the detector is built from evidence.
+- [x] **Task 1.1**: ~~Mine recent session transcripts for foreground Bash calls that ran longer than 30 seconds or hit a tool timeout.~~ **Cancelled**: out of scope for v1 (the Non-Goals say no measurement of real run times; judgement is by command shape), and the field data in niggle N620 already tuned the classifier.
 - [x] ✅ **Task 1.2**: Check the existing handlers that already touch this (the unbounded liveness loop guard, the pipe blocker, the background process tracker) so the new handler adds only what is missing.
 
 ### Phase 2: Handler
@@ -48,8 +48,9 @@ A `timeout N` wrapper, a `sleep` loop, or a wait on a process or on CI is a stro
 - [x] A foreground `timeout 590 bash -c 'until ...'` wait is denied in the main thread and allowed in a sub-agent (the handler has `scope=MAIN`; the chain scope gate is covered by `tests/unit/core/test_chain_handler_scope.py`).
 - [x] A foreground test-suite run is denied with the background command to use.
 - [x] Short commands (`git status`, `ls`) are never blocked.
-- [x] The pending-release holding area has a release note for the handler (`057-long-running-command-guard.md`).
+- [x] The pending-release holding area has a release note for the handler (`057-long-running-command-guard.md`, with `060-long-running-guard-no-timeout-advisory-skips-fast-programs.md`); both were released in v3.75.0 and now sit in `CLAUDE/UPGRADES/v3/v3.74.0-to-v3.75.0/release-notes/`.
 
 ## Delivery & Milestones
 
 - Plan filed from an owner request on 11 November 2026.
+- Merged as `eaa1f829e` and released in v3.75.0. The guard stays default-off for clients (stand-in ruling, journal 2026-11-11); turning it on by default is a separate owner call. Closed with Task 1.1 cancelled.
