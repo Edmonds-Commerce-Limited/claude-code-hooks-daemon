@@ -1,6 +1,6 @@
 # Plan 00604: claude code internal state research
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-11-11
 **Owner**: joseph
 **Priority**: High
@@ -32,7 +32,7 @@ This plan is pure research. It finds out how this version of Claude Code (2.1.32
 ### Phase 1: Documentation
 
 - [x] ✅ **Task 1.1**: Read the vendored and online Claude Code documentation (hooks, status line, settings, sub-agents, background tasks, monitors, scheduled tasks, teams and the inbox, `/goal`, SDK and headless modes). Use the remote-docs tool for capture. List every documented state surface and field.
-- [ ] 🔄 **Task 1.2**: Diff the hook input schemas and status-line input between what the docs say and what this daemon's captured payloads show (debug capture of real events). Docs side done in RESEARCH.md. Payload side not run: `daemon.payload_capture` is off, and switching it on needs a restart of the shared daemon.
+- [x] ✅ **Task 1.2**: Diff the hook input schemas and status-line input between what the docs say and what this daemon's captured payloads show (debug capture of real events). Docs side done in RESEARCH.md. The payload half is **Cancelled**: it needs `daemon.payload_capture` on and a restart of the shared daemon, and it is not needed now that Plan 00603 consumed the research (commit `31165047a`) (Claude Code is 2.1.334 here; the research observed 2.1.322).
 
 ### Phase 2: On disk
 
@@ -45,14 +45,14 @@ This plan is pure research. It finds out how this version of Claude Code (2.1.32
 
 ### Phase 4: Synthesis
 
-- [ ] 🔄 **Task 4.1**: Write `RESEARCH.md` with the map, the ranked hook points, the gaps and the per-consumer recommendations; update Plan 00603 and Plan 00501 with what it settles. RESEARCH.md is written. The cross-plan notes for 00603 and 00501 are left to the coordinator.
-- [ ] 🔄 **Task 4.2**: File a plan for the best hook point if one is worth building, or record that none is. RESEARCH.md recommends one plan: a composite `true_idle()` reader built from session status, sub-agent metas and task output trailers. Filing it is left to the coordinator.
+- [x] ✅ **Task 4.1**: Write `RESEARCH.md` with the map, the ranked hook points, the gaps and the per-consumer recommendations; update Plan 00603 and Plan 00501 with what it settles. RESEARCH.md is written. Plan 00603 consumed it (commit `31165047a`, Task 1.2 cites 00604); Plan 00501 now carries the cross-reference in its Delivery & Milestones.
+- [x] ✅ **Task 4.2**: File a plan for the best hook point if one is worth building, or record that none is. Outcome: none is filed. The composite true-idle reader RESEARCH.md recommended was built inside the supervisor by Plan 00603 (`.claude/ccy/claude-supervise.py`), so no separate daemon `true_idle()` plan is needed now; file one only if the daemon itself (Plan 00501, the cron watchdog) needs the reader.
 
 ## Success Criteria
 
 - [x] `RESEARCH.md` answers, with evidence, whether a true idle (no background task, no sub-agent, no monitor) can be read reliably, and from where.
 - [x] Every surface in the map is marked documented or internal, with the Claude Code version it was observed on (2.1.322).
-- [ ] The pending-release holding area has no release-bound consequence recorded, because this plan changes no shipped code (say so in the plan on completion).
+- [x] The pending-release holding area has no release-bound consequence recorded, because this plan changes no shipped code: it is research only and needs no release note.
 
 ## Delivery & Milestones
 
