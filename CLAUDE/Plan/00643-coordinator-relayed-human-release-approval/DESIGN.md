@@ -1,10 +1,11 @@
 # Plan 00643 design: a release started on a cited, verified human approval
 
 Status of this document: **design for independent security review, revision
-2\. Nothing here is built.** PLAN.md holds the tasks; this file holds the
-reasoning. Revision 2 answers the first adversarial review of PR 316
-(REQUEST CHANGES, findings F1-F8), recorded in
-[JOURNAL/](JOURNAL/) and summarised in section 11.
+3\. Nothing here is built.** PLAN.md holds the tasks; this file holds the
+reasoning. Revision 2 answered the first adversarial review of PR 316
+(findings F1-F8, section 11); revision 3 answers the second (section 15).
+Both are recorded in [JOURNAL/](JOURNAL/). Section 14 recommends a smaller
+alternative for the owner to choose (O8).
 
 ## 1. Problem, and what is true today
 
@@ -202,11 +203,11 @@ or, for the human path:
 ```json
 "authorisation": {
   "route": "in_session",
-  "session_id": "<session id>",
-  "transcript_path": "<absolute path of this session's transcript>",
+  "session_id": "<session id, audit only>",
   "prompt_uuid": "<transcript record uuid of the human /release prompt>",
   "prompt_at": "<the record's own timestamp>",
-  "prompt_args": "<the /release arguments exactly as the record carries them>"
+  "prompt_args": "<the /release arguments exactly as the record carries them>",
+  "origin_main_sha": "<40-hex; the gate checks it equals the fetched origin/main>"
 }
 ```
 
@@ -222,20 +223,45 @@ The ledger cannot be trusted as proof: its rows are `(team, id, act)` only
 Bash write shapes, not `python -c`. So the outward steps re-verify from the
 sources an agent cannot forge:
 
-- **Tag (Step 14) and publish (Step 15: `git push origin v*`,
-  `gh release create`)**, new PreToolUse checks:
+- **Tag and publish are judged deny-by-default, not by a list of shapes**
+  (revision 3, F4). A list misses respellings: `git push --tags`,
+  `--follow-tags`, `HEAD:refs/tags/v1`, `gh api .../git/refs`,
+  `gh workflow run release-assets` (workflow_dispatch), `python -c` running
+  `subprocess`. So a new `release_outward_gate` treats as a TAG/PUBLISH verb
+  any Bash command that: runs `git tag` or `git push` naming a tag, a refspec
+  containing `refs/tags/`, `--tags`, `--follow-tags` or `--mirror`; runs any
+  `gh release`, `gh workflow run`, or `gh api` with a write method or a
+  `git/refs`, `releases` or `actions/workflows` path; or runs an interpreter
+  (`python`, `node`, `perl`, `ruby`, `bash -c`, `sh -c`) whose program text
+  names `git`, `gh` or `api.github.com`. An unparseable command that names
+  any of those words is a verb too (fail closed, as
+  `R-GIT-DESTRUCTIVE-UNREADABLE` does). A verb passes only when a release is
+  in flight AND every check below passes; with no state file it is denied
+  outright (tagging is a release act). The deny names the human route.
   - `cited`: re-run checks 2-9 and 13 against the BUS (the event must still
     verify, as human, in the questions room, with the same phrase and the
     recorded `origin_main_sha`). The age window (check 10) is NOT re-applied
     here: it bounds when a release may START, and a long CI wait must not
-    expire a sound approval. Then check 14 again against `origin`. Any
-    failure denies. A bus outage stalls the release BEFORE the tag, which is
-    safe: nothing outward-facing has happened, and the release resumes when
-    the bus answers.
-  - `in_session`: re-read `transcript_path` and find `prompt_uuid` as a human
-    record with the recorded arguments (section 6). Unreadable or absent
-    denies; a human typing `/release <version>` again in the current session
-    re-authorises (section 6).
+    expire a sound approval. Any failure denies. A bus outage stalls the
+    release BEFORE the tag, which is safe: nothing outward-facing has
+    happened, and the release resumes when the bus answers.
+  - `in_session`: the transcript is the HOOK INPUT's `transcript_path` and
+    `session_id`, never a path from the state file (an agent writes that
+    file, F2). The whole file is scanned for `prompt_uuid` (streamed, not the
+    1 MB tail `human_presence` reads), so a long release cannot push the
+    prompt out of reach. The record must pass section 6's classifier and
+    carry the recorded arguments. A different session (after a crash) or an
+    absent record denies; a human typing `/release <version>` again in the
+    current session re-authorises (section 6).
+  - **What is tagged (F5)**: the commit being tagged must be the release PR's
+    merge commit, whose first parent is `origin_main_sha` (cited) or the
+    `origin/main` recorded at creation (in-session), and whose diff against
+    that parent touches only the release files RELEASING.md Steps 3-6
+    produce: version files, `CHANGELOG.md`, `RELEASES/`, and the
+    `CLAUDE/UPGRADES/` moves. Anything else denies.
+  - **Version still free, by the remote (minor)**: no `v<X.Y.Z>` tag on
+    `origin` (`git ls-remote --tags`) and no GitHub release of that name. This
+    is what binds single use across CLONES; the ledger is per clone.
   - Both: a state file with no well-formed `authorisation` block denies.
 - **Merge freeze** (`release_merge_freeze`): unchanged in what it freezes; it
   additionally refuses the release PR's own merge (Step 13) under the same
@@ -273,11 +299,29 @@ What changes: the creation gate enforces it, in `block`. At state-file
 creation it reads THIS session's transcript (the hook input's
 `transcript_path`) and looks up `prompt_uuid`:
 
-- The record must be a human prompt by the `utils/human_presence`
-  classification (plain-text `user` record, `origin.kind == "human"` when
-  present, no machine markers, not a teammate message or task notification).
-  A teamchat delivery whose text is "/release 3.80.0" is a peer message: not
-  human, never counts. An invented uuid is not found and denies.
+- The record must be a **human-typed slash command**. Revision 2 named the
+  `utils/human_presence` classification, which is wrong (second review, F1
+  BLOCKER): it rejects every record containing `<command-name>` or
+  `<command-message>` (`skill_scan/constants.py`, the exclude markers,
+  applied in `human_presence.py`), and every typed `/release` record carries
+  them, so `block` would deny every legitimate release. Revision 3 needs a
+  classifier that:
+  - ACCEPTS a `user` record carrying `<command-name>/release</command-name>`
+    and its `<command-args>` when the record is human-originated
+    (`origin.kind == "human"` when present; not `isMeta`, not
+    `isSidechain`; no teammate, task-notification, cron-tick or supervisor
+    marker);
+  - REJECTS the same markers when the MODEL started the skill through the
+    Skill tool (such records are `isMeta` or of non-human origin, and follow
+    an assistant `tool_use` of `Skill`), and a teamchat delivery whose text
+    is "/release 3.80.0" (a peer message: not human);
+  - is proven on REAL captured transcript records of each case, committed as
+    fixtures (with any private text redacted), not on hand-built JSON.
+    The classifier defect is being fixed separately by the coordinator as a
+    bug fix (it also makes the daemon think no human is present after any
+    typed slash command). This plan DEPENDS on that fix (Task 0.5) and does not
+    duplicate it; it adds only the release-specific record lookup on top.
+    An invented uuid is not found and denies.
 - It must be a `/release` command record, and the recorded `prompt_args` must
   equal its arguments exactly.
 - **Version binding**: an explicit `X.Y.Z` argument must equal the state
@@ -287,7 +331,13 @@ creation it reads THIS session's transcript (the hook input's
   human to type it.
 - **Time binding**: `prompt_at` is the record's own timestamp, no older than
   `in_session_max_age_seconds` (proposed 3600; the state file is written
-  minutes after `/release`), and newer than the last state-file deletion.
+  minutes after `/release`). Revision 2's "newer than the last state-file
+  deletion" is dropped: a deletion through `python -c` leaves no trace the
+  gate can see. Instead each `prompt_uuid` may authorise ONE state file: the
+  shared ledger (section 5) records `(session_id, prompt_uuid, "in_session")`
+  on creation, and the outward re-checks bind the tag to the version that
+  record named, so re-using an old prompt can at most restart the same
+  version the human typed, inside the hour.
 - **Flags**: `accept-wip` and `hotfix` are honoured only when the record's
   arguments carry them (section 5, `slate` and `mode`).
 - **Re-authorisation**: when an outward re-check cannot find the record (a
@@ -325,11 +375,14 @@ What the code says today, read for this revision (to be re-confirmed in Task
   (`ensure_daemon`).
 - That fail-closed path is skipped in named states, which stay fail-open:
   CI enforced, repo unconfigured, venv missing, not installed, version
-  mismatch. An agent able to induce one of these (for example by deleting
-  the venv) could make PreToolUse fail open. **Open risk R14**: Task 0.4
-  establishes which states an agent can induce and adds, for each, either a
-  guard or a fail-closed rule for the release paths (the state file, tag,
-  publish).
+  mismatch (`.claude/init.sh`, the condition guarding `_pretooluse_deny`).
+  In those states EVERY PreToolUse check is off, this plan's included. An
+  agent able to induce one (for example by deleting the venv) switches the
+  whole gate off. **R14 is a precondition, not a residual** (second review,
+  F6): Task 0.4 must establish which states an agent can induce and close
+  each (a guard on the act that induces it, or the forwarder denying the
+  release paths in that state), and `cited.enabled: true` is refused by
+  config validation until Task 0.4 is done.
 - No PreToolUse handler guards `hooks-daemon stop` (searched
   `handlers/pre_tool_use/`). Because of the forwarder behaviour above a stop
   alone does not open the gate, but revision 2 adds a deny of
@@ -339,28 +392,34 @@ What the code says today, read for this revision (to be re-confirmed in Task
 
 ## 9. Risk register
 
-| #   | Threat                                                                            | Why it fails                                                                                                                                                                       |
-| --- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| R1  | Compromised coordinator relays "the owner approved 3.80.0" with no real event     | Relay text is never an input; check 5 needs a real event on the homeserver, at creation and again at tag and publish.                                                              |
-| R2  | Coordinator posts the approval phrase itself in the questions room                | Check 8: `human` is false for a seat.                                                                                                                                              |
-| R3  | Forged teamchat envelope in a delivered prompt claiming a human sender            | Envelopes are never read; the daemon asks the homeserver through `teamchat verify`.                                                                                                |
-| R4  | Replay of a real approval for a different version or repo                         | Check 13: the phrase names repo and version.                                                                                                                                       |
-| R5  | Replay for the same version (after an abort, twice in parallel, another worktree) | Shared, file-locked ledger with a version claim (17-18); age (10); at tag time, check 14 against `origin`. A forged ledger leaves only a same-version replay that dies at the tag. |
-| R6  | Approval reused after more work lands on main                                     | Checks 12-13 against fetched `origin/main`; local `main` is ignored.                                                                                                               |
-| R7  | Human's real line is "NO" / "wait" / "approve after X"                            | Only exact equality to the phrase passes.                                                                                                                                          |
-| R8  | Approval line answering an unrelated question                                     | Check 9 requires it to answer some `Q<n>`; binding to the specific question is dropped (F4), and the phrase carries repo, version and sha, which is the binding that matters.      |
-| R9  | Coordinator misleads the human in the question text                               | Not machine-preventable; the phrase the human types carries repo, version and sha, so the human approves those facts in their own line. Residual.                                  |
-| R10 | Agent writes the state file with a made-up `authorisation` block                  | Creation gate (block) re-verifies both routes; a `python -c` write evades it but the merge, tag and publish re-checks re-verify against the bus or the transcript, not the file.   |
-| R11 | Agent deletes or forges the ledger                                                | It is not the proof (section 5); worst case is R5's same-version replay, stopped at the tag.                                                                                       |
-| R12 | Tampered `teamchat` binary or kit path                                            | Existing `run_kit_command` trust checks (00634); an untrusted kit refuses.                                                                                                         |
-| R13 | Bus down, rate limited, slow                                                      | Refuse at creation; stall before tag and publish. No fallback to history, relay text or the 00634 in-memory approval record.                                                       |
-| R14 | Daemon down, stopped, or pushed into a fail-open state                            | Section 8: unreachable denies; stop is guarded during a release; the induced fail-open states are OPEN until Task 0.4.                                                             |
-| R15 | Peer-delivered "/release 3.80.0" read as a human prompt                           | Section 6: origin is not human.                                                                                                                                                    |
-| R16 | Sub-agent starts a release                                                        | Check 3: main thread only.                                                                                                                                                         |
-| R17 | Invented `prompt_uuid` on the in-session route                                    | Section 6: the uuid must resolve to a human `/release` record with the same version and arguments, recent enough; checked at creation and again at tag and publish.                |
-| R18 | `accept-wip` or `hotfix` smuggled onto a cited release                            | Section 5: the gate re-runs the slate itself; `slate: accepted` and `mode: hotfix` need an in-session human record carrying the flag.                                              |
-| R19 | Major version on a cite                                                           | Check 15.                                                                                                                                                                          |
-| R20 | Transcript file edited to plant a human record                                    | The transcript lives outside the repository, where `project_containment` denies writes; a `python -c` write evades that. Residual, same class as R10's interpreter write.          |
+| #   | Threat                                                                             | Why it fails                                                                                                                                                                       |
+| --- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1  | Compromised coordinator relays "the owner approved 3.80.0" with no real event      | Relay text is never an input; check 5 needs a real event on the homeserver, at creation and again at tag and publish.                                                              |
+| R2  | Coordinator posts the approval phrase itself in the questions room                 | Check 8: `human` is false for a seat.                                                                                                                                              |
+| R3  | Forged teamchat envelope in a delivered prompt claiming a human sender             | Envelopes are never read; the daemon asks the homeserver through `teamchat verify`.                                                                                                |
+| R4  | Replay of a real approval for a different version or repo                          | Check 13: the phrase names repo and version.                                                                                                                                       |
+| R5  | Replay for the same version (after an abort, twice in parallel, another worktree)  | Shared, file-locked ledger with a version claim (17-18); age (10); at tag time, check 14 against `origin`. A forged ledger leaves only a same-version replay that dies at the tag. |
+| R6  | Approval reused after more work lands on main                                      | Checks 12-13 against fetched `origin/main`; local `main` is ignored.                                                                                                               |
+| R7  | Human's real line is "NO" / "wait" / "approve after X"                             | Only exact equality to the phrase passes.                                                                                                                                          |
+| R8  | Approval line answering an unrelated question                                      | Check 9 requires it to answer some `Q<n>`; binding to the specific question is dropped (F4), and the phrase carries repo, version and sha, which is the binding that matters.      |
+| R9  | Coordinator misleads the human in the question text                                | Not machine-preventable; the phrase the human types carries repo, version and sha, so the human approves those facts in their own line. Residual.                                  |
+| R10 | Agent writes the state file with a made-up `authorisation` block                   | Creation gate (block) re-verifies both routes; a `python -c` write evades it but the merge, tag and publish re-checks re-verify against the bus or the transcript, not the file.   |
+| R11 | Agent deletes or forges the ledger                                                 | It is not the proof (section 5); worst case is R5's same-version replay, stopped at the tag.                                                                                       |
+| R12 | Tampered `teamchat` binary or kit path                                             | Existing `run_kit_command` trust checks (00634); an untrusted kit refuses.                                                                                                         |
+| R13 | Bus down, rate limited, slow                                                       | Refuse at creation; stall before tag and publish. No fallback to history, relay text or the 00634 in-memory approval record.                                                       |
+| R14 | Daemon down, stopped, or pushed into a fail-open state                             | Section 8: unreachable denies; stop is guarded during a release; the induced fail-open states must be closed (Task 0.4) before the cited route can be enabled.                     |
+| R15 | Peer-delivered "/release 3.80.0" read as a human prompt                            | Section 6: origin is not human.                                                                                                                                                    |
+| R16 | Sub-agent starts a release                                                         | Check 3: main thread only.                                                                                                                                                         |
+| R17 | Invented `prompt_uuid` on the in-session route                                     | Section 6: the uuid must resolve to a human `/release` record with the same version and arguments, recent enough; checked at creation and again at tag and publish.                |
+| R18 | `accept-wip` or `hotfix` smuggled onto a cited release                             | Section 5: the gate re-runs the slate itself; `slate: accepted` and `mode: hotfix` need an in-session human record carrying the flag.                                              |
+| R19 | Major version on a cite                                                            | Check 15.                                                                                                                                                                          |
+| R20 | Transcript file edited to plant a human record                                     | The transcript lives outside the repository, where `project_containment` denies writes; a `python -c` write evades that. Residual, same class as R10's interpreter write.          |
+| R21 | Agent edits the gate itself: config, the handler, `.claude/project-handlers/*`     | Section 13: these files are agent-writable today; the in-repo gate is a speed bump and the real boundary is GitHub-side (O7).                                                      |
+| R22 | Tag or publish through a respelling (`--follow-tags`, `gh api`, workflow_dispatch) | Section 5: tag/publish verbs are deny-by-default, interpreters naming `git`/`gh` included; GitHub-side ruleset (O7) catches what slips past.                                       |
+| R23 | Extra commits slipped into the tagged commit                                       | Section 5 (F5): first parent must be the approved `origin/main`; the diff may touch only release files.                                                                            |
+| R24 | A second CLONE spends the same approval                                            | The ledger is per clone; the outward check refuses a version already tagged or released on GitHub, so the second clone stops at the tag.                                           |
+| R25 | Model starts `/release` itself through the Skill tool                              | Section 6: the classifier rejects `isMeta` / non-human-origin command records (Task 0.5).                                                                                          |
+| R26 | A non-human added to the team's declared-human list                                | O4 is safe only if that list lives on the homeserver and no agent can write it; Task 0.1 verifies this.                                                                            |
 
 ## 10. Tests (written first, Phase 1)
 
@@ -394,12 +453,24 @@ fake transcript reader and a temp common dir. No test touches a real bus.
   denied; `cat`/`jq` allowed; `rm` allowed; a cited block with
   `mode: hotfix` or `slate: accepted` denied; a dirty slate under a cited
   block denied; handler exception denies.
-- **In-session suite**: real human record with matching version: allowed;
-  invented uuid, teammate-origin record, version mismatch, `auto` resolving
-  to a major, stale record, `accept-wip` claimed but not typed: each denied;
-  re-authorisation by a fresh human record allowed.
+- **In-session suite**, on REAL captured transcript records (fixtures): a
+  human-typed `/release` with matching version: allowed; a Skill-tool
+  `/release` started by the model (`isMeta`), invented uuid,
+  teammate-origin record, version mismatch, `auto` resolving to a major,
+  stale record, a prompt uuid already used once, `accept-wip` claimed but
+  not typed: each denied; re-authorisation by a fresh human record allowed.
 - **Outward re-checks**: tag and publish deny on a bus refusal, a missing
-  transcript record, a tag already on `origin`, or no `authorisation` block.
+  transcript record, a prompt far beyond the 1 MB tail still FOUND (whole
+  file scanned), a `transcript_path` field in the state file IGNORED in
+  favour of the hook input's, a tag or GitHub release already present, a
+  tagged commit whose parent is not the approved sha, a diff touching a
+  non-release file, or no `authorisation` block.
+- **Verb suite (deny-by-default)**: `git push --tags`, `--follow-tags`,
+  `HEAD:refs/tags/v1`, `git push origin v1`, `gh release create`,
+  `gh api -X POST repos/o/r/git/refs`, `gh workflow run release-assets`,
+  `python -c "import subprocess; subprocess.run(['git','tag','v1'])"`,
+  `bash -c 'git tag v1'`: each is a verb, denied with no state file.
+  `git push origin feature`, `gh pr view`, `git tag -l`: not verbs.
 - **Daemon stop guard**: `hooks-daemon stop` denied while a state file
   exists in any worktree; allowed otherwise.
 - **invoke.sh** (the existing shell-test harness): partial cite, malformed
@@ -430,7 +501,81 @@ Phase 2:
 - the `verified` record's `text` (or `body_sha256`) is the exact line body;
 - `from` is a stable identity (needed only if the optional `approvers` list
   is used);
-- the human record's `question` field is the tag of the question it answers.
+- the human record's `question` field is the tag of the question it answers;
+- the team's declared-human list lives on the homeserver and no agent seat
+  can write it (O4 is safe only then);
+- `VerifiedLine` (`human_approval.py`) deliberately drops `text`; check 13
+  needs a separate, release-only parse that keeps it for one comparison and
+  never logs it.
 
 If any of these is false, the matching check is redesigned and the security
 review is re-run on the change. Nothing is built against a guessed contract.
+
+## 13. Where the real boundary is (revision 3, second review F3)
+
+The in-repo gate polices itself with files an agent can write: the daemon
+config, the new handler's source, `.claude/project-handlers/*` (where
+`release_merge_freeze` and `release_blocker` live) and `.claude/init.sh`.
+Today `write_protected_paths` in `.claude/hooks-daemon.yaml` names only a
+local ccy env file, and the guard-config commit gate only reports. An agent
+that edits any of these, or that writes through `python -c`, can switch the
+gate off. Two options, and the plan must pick one before Phase 2:
+
+- **(a) Protect them in-repo**: add the config, the handler and test files,
+  `.claude/project-handlers/` and `.claude/init.sh` to
+  `write_protected_paths` (Write, Edit and Bash write shapes denied; a human
+  changes them). This raises the bar but does not close `python -c`.
+- **(b) Put the real boundary on GitHub**, where an agent's credentials cannot
+  reach: a tag ruleset on `v*` that only a human (or a GitHub App the human
+  controls) may create, and a required-reviewers protection on the
+  environment the `release-assets` workflow publishes from. The in-repo gate
+  then becomes what it really is, an early and well-explained refusal, and
+  nothing an agent does locally can publish.
+
+**This design's position: (b) is the boundary, (a) is defence in depth, and
+the cited route is not enabled without (b).** Configuring (b) is an
+owner/infra decision (O7), because it changes who can tag on GitHub and must
+be done by a repository admin.
+
+## 14. Is this still worth building? The smaller alternative (O8)
+
+After two reviews the cited route needs: a new verifier parse, a shared
+cross-worktree ledger with file locking, an enforced creation gate, a
+deny-by-default tag/publish verb classifier, a tagged-commit diff check, a
+transcript classifier fix, the closing of every agent-inducible fail-open
+forwarder state, protection of the gate's own files, AND a GitHub-side tag
+ruleset (section 13) because the in-repo layers can still be bypassed by an
+interpreter. That is larger than the feature is worth, if the GitHub-side
+gate is needed anyway.
+
+**Smaller alternative**: put the human approval where the boundary already
+is. The release pipeline runs as today up to the tag; the tag and publish
+step runs in a GitHub Actions job bound to a protected environment (e.g.
+`release`) with the owner as required reviewer. The coordinator only posts
+"3.80.0 is ready, approve the `release` deployment" with a link; the human
+clicks Approve in the GitHub UI (or the mobile app). No teamchat verify, no
+ledger, no transcript classifier on the release path: GitHub authenticates
+the human, records who approved, and makes every approval single-use per
+run. What the agent can still do (prepare a release branch and PR) is
+harmless without that click.
+
+The owner chooses (O8): build this plan's cited route (with section 13's
+GitHub boundary as well), or replace it with the environment-gate
+alternative and keep this plan only for the parts that stand alone (the
+creation gate's in-session enforcement, once the Task 0.5 classifier fix
+lands). This design recommends the alternative.
+
+## 15. Review findings answered in revision 3
+
+| Finding (second review)                                         | Answer                                                                                                                                                                               |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| F1 BLOCKER: `human_presence` rejects every slash-command record | Section 6: a classifier that accepts human-typed command records and rejects Skill-tool ones, on real fixtures; dependency Task 0.5, not duplicated. O5 `block` only after it lands. |
+| F2 agent-supplied `transcript_path`; 1 MB tail                  | Section 5: hook input's path and session id only; whole-file scan for the uuid.                                                                                                      |
+| F3 the gate's own files are agent-writable                      | Section 13: GitHub-side boundary (O7), in-repo protection as defence in depth.                                                                                                       |
+| F4 tag/publish matched by a partial list                        | Section 5: deny-by-default verb classifier, interpreters included.                                                                                                                   |
+| F5 nothing checks the tagged commit                             | Section 5: first parent equals the approved sha; diff only release files.                                                                                                            |
+| F6 R14 a residual                                               | Section 8: a precondition; `cited.enabled` refused until Task 0.4 is done.                                                                                                           |
+| Minor: ledger per clone                                         | Section 5 and R24: tag and GitHub release existence checked on the remote.                                                                                                           |
+| Minor: "newer than the last deletion" unseeable                 | Section 6: replaced by one-use-per-prompt-uuid in the shared ledger.                                                                                                                 |
+| Minor: `VerifiedLine` drops `text`                              | Section 12: a release-only parse keeps it for one comparison.                                                                                                                        |
+| O4 safety                                                       | Section 12 and R26: Task 0.1 verifies the declared-human list is homeserver-side and agent-unwritable.                                                                               |

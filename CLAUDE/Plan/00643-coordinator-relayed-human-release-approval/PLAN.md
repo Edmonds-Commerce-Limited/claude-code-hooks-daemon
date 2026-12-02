@@ -27,10 +27,14 @@ in the state file for audit, and re-verifies against the bus or the
 transcript at merge, tag and publish. A human typing `/release` types and
 sees the same thing as today.
 
-**Design only, revision 2.** The first adversarial review of PR 316 returned
-REQUEST CHANGES (F1-F8); [DESIGN.md](DESIGN.md) section 11 maps each finding
-to its answer, and the JOURNAL records the review. No code is written until a
-second independent security review passes.
+**Design only, revision 3.** Two adversarial reviews of PR 316 returned
+REQUEST CHANGES; [DESIGN.md](DESIGN.md) sections 11 and 15 map each finding
+to its answer, and the JOURNAL records both. After the second review the
+cited route needs a GitHub-side boundary anyway (section 13), so section 14
+**recommends a smaller alternative**: the human approves a protected GitHub
+environment for the tag-and-publish job, and the coordinator only asks. The
+owner chooses (O8). No code is written until that choice and a passing
+review.
 
 ## Goals
 
@@ -66,8 +70,18 @@ second independent security review passes.
 - [ ] ⬜ **Task 0.3**: Record the owner's rulings on O1-O6.
 - [ ] ⬜ **Task 0.4**: Establish which of `.claude/init.sh`'s fail-open
   forwarder states (venv missing, version mismatch, not installed, repo
-  unconfigured, CI enforced) an agent can induce, and add a guard or a
-  fail-closed rule for the release paths for each (DESIGN.md section 8, R14).
+  unconfigured, CI enforced) an agent can induce, and CLOSE each (DESIGN.md
+  section 8, R14). A precondition: `cited.enabled` stays refused until done.
+- [ ] ⬜ **Task 0.5**: DEPENDENCY, not built here: the coordinator's separate
+  bug fix to the human-prompt classifier (`human_presence` rejects every
+  slash-command record via the `skill_scan` exclude markers). This plan needs
+  it to accept a human-typed `/release` and reject a Skill-tool one, proven
+  on real captured records. O5 `block` waits for it.
+- [ ] ⬜ **Task 0.6**: Owner choice O8 (cited route vs GitHub environment
+  gate) and, for the cited route, O7 (GitHub tag ruleset and environment
+  reviewers) configured by a repository admin.
+- [ ] ⬜ **Task 0.7**: Confirm the team's declared-human list is held on the
+  homeserver and no agent seat can write it (O4; with Task 0.1).
 
 ### Phase 1: RED
 
@@ -104,9 +118,15 @@ second independent security review passes.
   `in_session_mode` (`block`), `in_session_max_age_seconds`.
 - [ ] ⬜ **Task 2.5**: `slate` field and in-process slate re-check; `mode`
   and `accept-wip` honoured only from the human record.
-- [ ] ⬜ **Task 2.6**: Tag and publish re-checks (bus for cited, transcript for
-  in-session); merge freeze extended to the release PR's own merge;
-  `release_blocker` names the route.
+- [ ] ⬜ **Task 2.6**: `release_outward_gate`: deny-by-default tag/publish verb
+  classifier (interpreters included); re-checks from the bus (cited) or the
+  hook input's own transcript, scanned whole (in-session); tagged commit's
+  first parent and diff scope; tag and GitHub release absent on the remote.
+  Merge freeze extended to the release PR's own merge; `release_blocker`
+  names the route.
+- [ ] ⬜ **Task 2.6b**: Add the config, this plan's handlers and tests,
+  `.claude/project-handlers/` and `.claude/init.sh` to
+  `write_protected_paths` (DESIGN.md section 13, defence in depth).
 - [ ] ⬜ **Task 2.7**: Deny `hooks-daemon stop` and daemon kills while a
   release is in flight in any worktree; the Task 0.4 fail-open fixes.
 - [ ] ⬜ **Task 2.8**: `invoke.sh` cite parsing and Stage 0b; SKILL.md usage
@@ -129,12 +149,20 @@ second independent security review passes.
 - **O3**: Approval window. Assumed: 4 hours.
 - **O4**: Who may approve? Assumed: any declared human of the team (an
   optional `approvers` list can narrow it).
-- **O5**: Enforce the in-session check as `block`? Assumed: yes, and the
-  cited route cannot be enabled otherwise. Reason: in `advise` an agent can
-  write an `in_session` block with an invented prompt id, so the cited route
-  would sit beside an unguarded door (review F1). Cost: a human whose
-  transcript cannot be read must re-type `/release`.
+- **O5**: Enforce the in-session check as `block`? Assumed: yes, but ONLY
+  after the Task 0.5 classifier fix lands (without it `block` denies every
+  human `/release`), and the cited route cannot be enabled otherwise. Reason:
+  in `advise` an agent can write an `in_session` block with an invented
+  prompt id, so the cited route would sit beside an unguarded door. Cost: a
+  human whose transcript cannot be read must re-type `/release`.
 - **O6**: May a major version be released on a cite? Assumed: no (check 15).
+- **O7** (owner/infra): configure GitHub so only a human can create `v*`
+  tags (tag ruleset) and the `release-assets` publish environment needs a
+  human reviewer. Required for the cited route (DESIGN.md section 13).
+- **O8**: Build the cited route (all of the above), or the recommended smaller
+  alternative: the tag-and-publish job runs behind a protected GitHub
+  environment the human approves in the GitHub UI, and the coordinator only
+  asks (DESIGN.md section 14)?
 
 ## Dependencies
 
