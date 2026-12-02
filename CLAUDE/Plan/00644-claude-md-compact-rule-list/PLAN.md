@@ -9,38 +9,38 @@
 
 ## Overview
 
-A client reported the injected `<hooksdaemon>` block as 73% of its CLAUDE.md. On this repository the block was 149,523 bytes. Most of it was the "All other enforced rules" table: one four-column row per enforced rule, padded by the markdown formatter to the widest cell, about 102k characters for 136 rows. Plan 00116 promised a table of a few KB and nothing measured the block afterwards, so the size grew with the rule count.
+A client reported the injected `<hooksdaemon>` block as 73% of its CLAUDE.md. On this repository the block was 149,523 bytes, most of it the "All other enforced rules" table (one padded four-column row per enforced rule, about 102k characters for 136 rows). The same table had a correctness defect: `RuleFormatter.table_row` did not escape `|`, and in GFM a pipe splits the cell even inside a code span, so R-CURL-PIPE-SHELL and other rules lost their Fix cell.
 
-The same table had a correctness defect: `RuleFormatter.table_row` did not escape `|`, and in GFM a pipe splits the cell even inside a code span, so R-CURL-PIPE-SHELL and other rules lost their Fix cell.
+The client's owner asked for the block to be DESIGNED (progressive disclosure, data-driven, token-measured) rather than patched, so this plan ships only the pipe fix. The size reduction waits for that design.
 
 ## Goals
 
-- Every table cell escapes `|`, and every generated row parses to exactly four cells.
-- The progressive tier is rendered by default as one `ID: blocked -> fix` line per rule (`claude_md.rules_format: list`); `table` restores the table.
-- A size gate: `claude_md.max_block_chars` (default 45,000) adds a SessionStart advisory, and an integration test fails when the default block outgrows it.
+- Every table cell escapes `|`, and every generated row parses to exactly four cells (pull request 319).
+- Keep the measured "quick option" available, unmerged, as an input to the design (draft pull request 321).
 
 ## Non-Goals
 
-- Changing promoted handlers' prose or the advisories list.
-- Changing which rules are listed (every enforced rule still has a line).
+- Choosing the block's design; a separate design document does that, and nothing of the quick option lands before the owner picks.
+
+## Quick option (parked as draft PR 321, branch `claude-md-compact-rules-quick`)
+
+- The progressive tier rendered as one `- ID: blocked -> fix` line per rule, by default (`claude_md.rules_format: list | table`).
+- A `claude_md.max_block_chars` SessionStart advisory (default 45,000) and a test gate.
+- Measured: this repository's CLAUDE.md fell from 149,523 to 73,919 bytes. With every library handler enabled and nothing promoted (157 rules, 48 advisories) the block is 55,467 characters as an unpadded table and 40,551 as a list (rules 33,167, advisories 5,386, intro 1,998). This repository's five promoted handlers add about 36k of prose.
 
 ## Tasks
 
-### Phase 1: Implementation
+### Phase 1: Pipe fix
 
-- [x] ✅ **Task 1.1**: Escape pipes in `RuleFormatter.table_row`; add `RuleFormatter.list_line`.
-- [x] ✅ **Task 1.2**: `claude_md.rules_format` and `claude_md.max_block_chars` config keys, wired through the controller to the injector.
-- [x] ✅ **Task 1.3**: Size notice in `ClaudeMdInjector.current_notices()`.
-- [x] ✅ **Task 1.4**: Tests over the real rule set (`tests/integration/test_claude_md_rule_rendering.py`).
-- [x] ✅ **Task 1.5**: Configuration docs, config-changes entry, release note.
-- [ ] ⬜ **Task 1.6**: Regenerate this repository's block after merge (daemon restart on main).
+- [x] ✅ **Task 1.1**: Escape pipes in `RuleFormatter.table_row`, tested against the real rule set (`tests/integration/test_claude_md_rule_rendering.py`).
+- [x] ✅ **Task 1.2**: Release note.
+- [ ] ⬜ **Task 1.3**: The owner picks the block design; this plan then closes or is superseded by the design plan.
 
 ## Success Criteria
 
 - [x] No generated table row has more or fewer than four cells.
-- [x] The default block with every library handler enabled and nothing promoted is under 45,000 characters.
-- [x] Release-bound consequences are in the holding area: `CLAUDE/UPGRADES/UNRELEASED/release-notes/135-claude-md-rules-as-a-compact-list.md` and the `claude_md.rules_format` / `claude_md.max_block_chars` entries in `CLAUDE/UPGRADES/UNRELEASED/config-changes/v3.77.0.yaml`.
+- [x] Release-bound consequences are in the holding area: `CLAUDE/UPGRADES/UNRELEASED/release-notes/135-claude-md-rule-table-keeps-a-pipe-in-its-cell.md`.
 
 ## Delivery & Milestones
 
-- Pull request from branch `claude-md-compact-rules`.
+- Pull request 319 (pipe fix), draft pull request 321 (quick option).

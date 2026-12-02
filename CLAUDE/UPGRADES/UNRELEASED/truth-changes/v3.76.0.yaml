@@ -1,4 +1,4 @@
-# Drafted by Plan 00621 and Plan 00644.
+# Drafted by Plan 00621.
 version: "3.76.0"
 
 truth_changes:
@@ -14,14 +14,3 @@ truth_changes:
       lint failure; any other exit allows the edit with a "NOT checked"
       advisory. When `actions-qa` is not installed nothing is printed on an
       edit; the new `workflow_linter_advisor` suggests it at session start.
-  - topic: generated-docs
-    was: >
-      Every enforced rule not under a promoted handler is one row of a
-      `| ID | Blocked | Why | Fix |` table in the injected CLAUDE.md block,
-      padded to the widest cell, and a `|` in a rule's text splits its row.
-    now: >
-      By default (`claude_md.rules_format: list`, Plan 00644) each such rule is
-      one `ID: blocked -> fix` line; the Why is given by `explain-rule <ID>`.
-      `rules_format: table` restores the table, whose cells now escape `|`.
-      A block larger than `claude_md.max_block_chars` (default 45,000) is
-      reported at SessionStart.

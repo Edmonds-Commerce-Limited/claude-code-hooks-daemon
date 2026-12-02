@@ -4,8 +4,7 @@ Plan 00116, Phase 2 (Tasks 2.1).
 
 A ``Rule`` encodes everything needed to generate:
 
-1. A **CLAUDE.md list line** (``RuleFormatter.list_line``, the default) or
-   **table row** (``RuleFormatter.table_row``, ``claude_md.rules_format: table``).
+1. A **CLAUDE.md table row** (terse, always-on — via ``RuleFormatter.table_row``).
 2. A **terse reminder** for repeat fires (via ``RuleFormatter.terse``).
 3. A **verbose block** for the first fire per session (via ``RuleFormatter.verbose``).
 4. An **ALLOW-path advisory** for a call that already ran (via
@@ -114,14 +113,6 @@ class RuleFormatter:
         """
         cells = (rule.rule_id, rule.blocked, rule.why, rule.fix)
         return "| " + " | ".join(_escape_cell_pipes(cell) for cell in cells) + " |"
-
-    def list_line(self, rule: Rule) -> str:
-        """Render the compact one-line list item ``- ID: blocked -> fix``.
-
-        The why is left to ``explain-rule``; a list item is not a table, so a
-        pipe in the text needs no escaping.
-        """
-        return f"- {rule.rule_id}: {rule.blocked} -> {rule.fix}"
 
     def terse(self, rule: Rule) -> str:
         """Render a terse reminder for repeat block fires.

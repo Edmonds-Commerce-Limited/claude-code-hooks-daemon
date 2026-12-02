@@ -267,19 +267,6 @@ class TestFormatterParity:
                 offenders.append(f"{handler.config_key}:{rule.rule_id} fix missing from table_row")
         assert not offenders, "\n".join(offenders)
 
-    def test_list_line_contains_blocked_and_fix_verbatim(
-        self, all_rules: list[tuple[HandlerRules, Rule]]
-    ) -> None:
-        """The default compact list line carries the FULL blocked literal and fix."""
-        formatter = RuleFormatter()
-        offenders = [
-            f"{handler.config_key}:{rule.rule_id}"
-            for handler, rule in all_rules
-            if rule.blocked not in formatter.list_line(rule)
-            or rule.fix not in formatter.list_line(rule)
-        ]
-        assert not offenders, "\n".join(offenders)
-
     def test_terse_contains_blocked_and_fix(
         self, all_rules: list[tuple[HandlerRules, Rule]]
     ) -> None:

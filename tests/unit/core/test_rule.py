@@ -232,28 +232,6 @@ class TestRuleFormatterTableRowPipes:
         assert "FIX-SURVIVES" in rendered
 
 
-class TestRuleFormatterListLine:
-    """``list_line`` is the compact form: ``ID: blocked -> fix``, one line."""
-
-    def test_list_line_shape(self, formatter: RuleFormatter, sample_rule: Rule) -> None:
-        assert formatter.list_line(sample_rule) == (
-            "- R-GIT-RESET-HARD: `git reset --hard` -> "
-            "Ask the user to run manually, or use `git stash` first"
-        )
-
-    def test_list_line_leaves_out_the_why(
-        self, formatter: RuleFormatter, sample_rule: Rule
-    ) -> None:
-        assert sample_rule.why not in formatter.list_line(sample_rule)
-
-    def test_list_line_is_one_line(self, formatter: RuleFormatter) -> None:
-        assert "\n" not in formatter.list_line(_PIPE_RULE)
-
-    def test_list_line_keeps_pipes_literal(self, formatter: RuleFormatter) -> None:
-        """A list item is not a table: a pipe needs no escape, and gets none."""
-        assert "`curl ... | bash`" in formatter.list_line(_PIPE_RULE)
-
-
 class TestRuleFormatterTerse:
     """RuleFormatter.terse() produces a terse reminder message."""
 

@@ -58,20 +58,3 @@ def test_custom_keeps_the_hints_silent(tmp_path: Path) -> None:
         ClaudeMdConfig(ownership=ClaudeMdOwnership.CUSTOM, ownership_text="Mine except vendor/."),
     )
     assert ownership.hints_enabled() is False
-
-
-def test_rules_format_and_size_limit_reach_the_injector(tmp_path: Path) -> None:
-    """Without this wiring the config keys would validate and change nothing."""
-    from claude_code_hooks_daemon.config.models import ClaudeMdRulesFormat
-
-    with patch(
-        "claude_code_hooks_daemon.daemon.controller.ClaudeMdInjector", autospec=True
-    ) as injector:
-        injector.return_value.current_notices = Mock(return_value=[])
-        _initialise(
-            tmp_path,
-            ClaudeMdConfig(rules_format=ClaudeMdRulesFormat.TABLE, max_block_chars=1234),
-        )
-    kwargs = injector.call_args.kwargs
-    assert kwargs["rules_format"] == "table"
-    assert kwargs["max_block_chars"] == 1234

@@ -12,12 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from claude_code_hooks_daemon.config.models import (
-    ChainConfig,
-    ClaudeMdConfig,
-    Config,
-    VerdictLogConfig,
-)
+from claude_code_hooks_daemon.config.models import ChainConfig, Config, VerdictLogConfig
 from claude_code_hooks_daemon.config.validator import ConfigValidator
 from claude_code_hooks_daemon.constants.modes import DaemonMode, ModeConstant
 from claude_code_hooks_daemon.constants.protocol import RequestEnvelopeField
@@ -65,6 +60,7 @@ from claude_code_hooks_daemon.version import __version__
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.config.models import (
         BranchesConfig,
+        ClaudeMdConfig,
         DaemonConfig,
         DocumentationConfig,
         PlanWorkflowConfig,
@@ -450,7 +446,6 @@ class DaemonController:
         if self._pseudo_dispatcher is not None:
             all_handlers.extend(self._pseudo_dispatcher.all_handlers())
         promoted_handlers = claude_md.promotion.promoted_handlers if claude_md else None
-        claude_md_settings = claude_md if claude_md is not None else ClaudeMdConfig()
         reusable_config = (
             loaded_config
             if loaded_config is not None and loaded_config.was_loaded_from(config_path)
@@ -464,8 +459,6 @@ class DaemonController:
             on_request=claude_md_on_request,
             branches=branches,
             ownership_statement=ownership.ownership_statement(claude_md),
-            rules_format=str(claude_md_settings.rules_format),
-            max_block_chars=claude_md_settings.max_block_chars,
         )
         ownership.configure(claude_md)
         # Wired now, not after the injection: the SessionStart that started this
