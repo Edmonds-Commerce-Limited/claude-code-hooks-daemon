@@ -1,0 +1,5 @@
+## 17:36 · finding · —
+
+Independent adversarial review of PR 316 (relayed by the coordinator) returned REQUEST CHANGES with findings F1-F8: advise-mode in-session check leaves the state-file gate open (F1); the ledger is forgeable so it cannot be the proof at tag/publish (F2); cross-worktree replay via per-root ledger and an in-process lock (F3); check 11 cannot pass because parse_verify_answer refuses human:false (F4); local main is movable (F5); accept-wip/hotfix refusal unenforceable because the flag never reaches the state file (F6); no major-version check (F7); daemon down/stopped unaddressed (F8). The reviewer also confirmed nothing gates creation of the release state file today.
+
+Revision 2 of DESIGN.md answers each (section 11 table). Owner positions relayed by the coordinator: O1 no, O2 yes, O3 4 h, O4 any declared human, O5 enforce = block (still listed as an owner decision with its reason). New open risk R14: fail-open forwarder states an agent might induce (e.g. venv missing), Task 0.4.
