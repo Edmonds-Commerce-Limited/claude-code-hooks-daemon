@@ -9163,3 +9163,93 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: LOW to MEDIUM: a late red gate and a renumber after review.
 
 **Status**: ⬜ Open. Fix: detect an ordinal already taken by another open PR at creation time, or assign ordinals at merge.
+
+### N781 — a glob whose first part is only a wildcard and then goes deeper skips the `..` and outside-cwd tests in the secret-file guard
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `*/../../outside/*`, `./*/../../outside/*`, `cd .. && cat */s*/*` and `cat */*` with the cwd outside the project are allowed, because `_names_no_place` (`secret_file_matching.py:4104`, called at `:4147`) skips a glob that starts with a bare wildcard before the `..` or outside-cwd test at `:4158-4161` runs.
+
+**Severity**: MEDIUM: a protected file can be read through a glob the guard never judges.
+
+**Status**: ⬜ Open. Run the `..` and outside-cwd tests before the early skip.
+
+### N782 — a folder held in a variable or substitution is not judged by the secret-file guard
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `d=/out; cat $d/*` and `cat $(echo /out)/*` are allowed; the folder is unknown when the glob is read.
+
+**Severity**: MEDIUM: any glob is hidden by putting its folder in a variable.
+
+**Status**: ⬜ Open. Treat a glob under an unresolved expansion as unreadable and deny it, or resolve simple assignments.
+
+### N783 — zsh spellings of dot-name matching: fixed for dot names by PR 314, the remaining route is `default_glob_semantics`
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: after PR 314, `_NAMES_GLOB_OPTION` (`shell_snapshot.py:74-77`) matches `setopt`, `unsetopt`, `globdots`/`glob_dots` and `(D)`, so `dot_names_hidden` returns False for `zsh -o globdots`, `setopt globdots` and `*(D)` (`:119`), and snapshot text with `setopt` or `globdots` reads as dots on (`:171`). What is left is `default_glob_semantics` (`shell_snapshot.py:104`): it tests only `_SWITCHES_OPTIONS`, so a lowercase `-o` option or `setopt` in the command is missed there; the `**` and case answers can be wrong for zsh. Folded into N786.
+
+**Severity**: LOW: no dot-name gap remains.
+
+**Status**: ✅ Fixed for dot names (PR 314). The `default_glob_semantics` route is tracked in N786.
+
+### N784 — a `GLOBIGNORE=` line in a shell snapshot is ignored although in bash it turns dotglob on
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: the snapshot reader does not treat a `GLOBIGNORE=` assignment as enabling dot-name matching, so dot names are still judged hidden.
+
+**Severity**: LOW to MEDIUM: a snapshot that sets it makes the guard under-deny.
+
+**Status**: ⬜ Open. Read `GLOBIGNORE` in the snapshot as dotglob on.
+
+### N785 — an empty shell-snapshots directory counts as dots hidden, and no test pins it
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `all([])` is True (`shell_snapshot.py` ~145), so with no snapshot files the answer is that dot names are hidden. No test pins either answer.
+
+**Severity**: LOW: the answer for a missing snapshot is accidental.
+
+**Status**: ⬜ Open. Decide the intended answer for no snapshots, make it explicit and add a test.
+
+### N786 — `globstar` set through a variable may still read `**` as `*`
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `default_glob_semantics` does not use the glob-option-name detector, so a `globstar` named through a variable is not seen.
+
+**Severity**: LOW to MEDIUM: `**` is read as one level, so a deeper match goes unjudged.
+
+**Status**: ⬜ Open. Use the same glob-option-name detector in `default_glob_semantics`.
+
+### N787 — PR 314 filter-value tests do not pin the fix
+
+**Source**: this seat, 2026-12-02, review of PR 314.
+
+**Evidence**: in `tests/unit/handlers/pre_tool_use/test_secret_file_guard_option_values.py` (the file holding the filter-value cases; `test_secret_file_guard_glob_operands.py` has none), the `rg -g P` and `find -name P` cases pass without the fix. `--exclude=` and a wildcard filter value have no test.
+
+**Severity**: LOW: a regression in the filter-value path would not turn a test red.
+
+**Status**: ⬜ Open. Make those cases fail without the fix, and add `--exclude=` and wildcard-value cases.
+
+### N788 — `*/*`, `**/*` and `ROOT/*/*` are allowed by the documented exemption while `OUT/*/*` is denied
+
+**Source**: this seat, 2026-12-02, review of PR 314.
+
+**Evidence**: the exemption at `protected_file_index.py` ~308-314 allows the first three, while `OUT/*/*` is denied, so the two routes disagree.
+
+**Severity**: LOW to MEDIUM: the same shape gets a different verdict by route.
+
+**Status**: ⬜ Open. Decide one rule for both routes and pin it with a test.
+
+### N789 — process: a security-reviewer sub-agent needs one check id per brief, so one PR needs several dispatches
+
+**Source**: this seat, 2026-12-02, PRs 311, 312 and 314.
+
+**Evidence**: the sub-agent refuses a brief that names no check id, and each dispatch takes one check only. Five review rounds were needed because each round found a narrower edge of the same bash-expansion problem.
+
+**Severity**: LOW: process cost, no code defect.
+
+**Status**: ⬜ Open. Process note only, no fix.
