@@ -268,6 +268,34 @@ _provision_stop_daemon() {
     bash "$DAEMON_DIR/bin/hooks-daemon" stop
 }
 
+# Stop the old daemon so the staged target can be swapped in. An older
+# release's CLI validates the whole config before it stops anything, and a
+# config the target release wrote holds keys the older models forbid, so its
+# stop can fail with the daemon still up: no switch could ever complete. The
+# target's own CLI, run from the stage, knows those keys and stops the daemon
+# by the same proof (the pid serves this project and is not a reused one).
+# The staged venv's editable .pth already names the live src, which is still
+# the old release here, so PYTHONPATH puts the stage's src first. Returns 1,
+# with the manual recovery printed, when neither CLI stopped it.
+_provision_stop_for_switch() {
+    if _provision_stop_daemon; then
+        return 0
+    fi
+    local venv_python="$SYNC_STAGE_DIR/untracked/$SYNC_NEW_VENV_NAME/bin/python"
+    if [[ -n "$SYNC_NEW_VENV_NAME" && -x "$venv_python" && -d "$SYNC_STAGE_DIR/src" ]]; then
+        _provision_say "v$PRESENT_VERSION's own CLI did not stop its daemon; asking the CLI of $TAG to stop it ..."
+        if PYTHONPATH="$SYNC_STAGE_DIR/src" CLAUDE_HOOKS_DAEMON_CALLER_ROOT="$PROJECT_PATH" \
+            "$venv_python" -m claude_code_hooks_daemon.daemon.cli --project-root "$PROJECT_PATH" stop; then
+            return 0
+        fi
+    fi
+    _provision_say "Neither the CLI of v$PRESENT_VERSION nor that of $TAG stopped the running daemon (their output is above)."
+    _provision_say "If v$PRESENT_VERSION rejects .claude/hooks-daemon.yaml for keys a newer release added: remove"
+    _provision_say "  those keys from it, run this again, then put them back. The daemon is never killed by hand here."
+    _provision_say "  See 'Upgrade fails: the old daemon will not stop' in docs/guides/TROUBLESHOOTING.md."
+    return 1
+}
+
 # Remove the stage, and the target clone and venv in it.
 _provision_stage_remove() {
     rm -rf -- "$SYNC_STAGE_DIR"
@@ -765,7 +793,7 @@ _provision_switch() {
     printf '%s\n' "$$" > "$stage_untracked/$marker"
     : > "$manifest"
     _provision_say "Stopping v$PRESENT_VERSION to switch to $TAG ..."
-    if ! _provision_stop_daemon; then
+    if ! _provision_stop_for_switch; then
         _provision_sync_abort "the running daemon v$PRESENT_VERSION did not stop, so the clone was not switched."
     fi
 

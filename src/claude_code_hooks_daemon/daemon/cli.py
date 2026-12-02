@@ -271,7 +271,9 @@ _UV_SYNC_TIMEOUT_SECONDS = Timeout.BASH_DEFAULT // _MILLISECONDS_PER_SECOND
 _VERIFY_IMPORT_TIMEOUT_SECONDS = Timeout.BASH_DEFAULT // _MILLISECONDS_PER_SECOND
 
 
-def get_project_path(override_path: Path | None = None) -> Path:
+def get_project_path(
+    override_path: Path | None = None, *, require_valid_config: bool = True
+) -> Path:
     """Detect project path from current working directory.
 
     Walks up directory tree to find .claude directory and validates installation
@@ -279,6 +281,10 @@ def get_project_path(override_path: Path | None = None) -> Path:
 
     Args:
         override_path: Optional path to use instead of auto-detection
+        require_valid_config: False only for a command that needs nothing but
+            the project root (``stop``, ``status``): a config that does not
+            validate is then reported as a warning instead of ending the run.
+            See :func:`_validate_installation`.
 
     Returns:
         Path to project root directory
@@ -291,7 +297,7 @@ def get_project_path(override_path: Path | None = None) -> Path:
         if not (override_path / ".claude").is_dir():
             print(f"ERROR: No .claude directory at: {override_path}", file=sys.stderr)
             sys.exit(1)
-        return _validate_installation(override_path)
+        return _validate_installation(override_path, require_valid_config=require_valid_config)
 
     current = Path.cwd()
 
@@ -309,10 +315,12 @@ def get_project_path(override_path: Path | None = None) -> Path:
             # broken one ran the daemon on an ENCLOSING repository's config and
             # reported that file's unrelated errors (Plan 00466 N24 review 2 P2).
             if (claude_dir / DaemonPath.CONFIG_FILE).is_file():
-                return _validate_installation(current)
+                return _validate_installation(
+                    current, require_valid_config=require_valid_config
+                )
             # Validate installation based on config
             try:
-                return _validate_installation(current)
+                return _validate_installation(current, require_valid_config=require_valid_config)
             except SystemExit as exit_signal:
                 log_and_continue(
                     logger,
@@ -383,7 +391,10 @@ def resolve_tree_root(args: argparse.Namespace) -> Path | None:
     return project_root
 
 
-def _validate_installation(project_root: Path) -> Path:
+_FIX_THE_CONFIG = "Fix the configuration file and try again."
+
+
+def _validate_installation(project_root: Path, *, require_valid_config: bool = True) -> Path:
     """Validate hooks daemon installation at project root.
 
     Checks:
@@ -391,8 +402,17 @@ def _validate_installation(project_root: Path) -> Path:
     2. Not the hooks-daemon repo without self_install_mode
     3. .claude/hooks-daemon/ directory exists unless in self_install_mode
 
+    A config that cannot be loaded and validated ends the run, unless
+    ``require_valid_config`` is False. That is for ``stop`` and ``status``,
+    which need only the project root: a newer release's config holds keys an
+    older daemon's models forbid, and an older daemon that could not be
+    stopped for that reason made every switch to the newer release fail.
+    The failure is then printed as a WARNING and ``self_install_mode`` is
+    read from the unvalidated YAML.
+
     Args:
         project_root: Path to project root with .claude directory
+        require_valid_config: End the run on a config that does not validate.
 
     Returns:
         project_root if valid
@@ -414,6 +434,8 @@ def _validate_installation(project_root: Path) -> Path:
     self_install = False
     config_dict: dict[str, Any] | None = None
     if config_file.exists():
+        # (what went wrong, what to do about it) when the config did not load.
+        failure: tuple[str, str] | None = None
         try:
             # Initialize ProjectContext BEFORE config validation
             # (Config validation instantiates handlers which may use ProjectContext)
@@ -424,34 +446,34 @@ def _validate_installation(project_root: Path) -> Path:
             config = Config.model_validate(config_dict)
             self_install = config.daemon.self_install_mode
         except PydanticValidationError as e:
-            # FAIL FAST: Format Pydantic errors with user-friendly messages
+            # Format Pydantic errors with user-friendly messages
             from claude_code_hooks_daemon.config.validation_ux import format_validation_error
 
             friendly_msg = format_validation_error(e, config_dict)
-            print(
-                f"ERROR: Invalid configuration in {config_file}:\n\n{friendly_msg}\n\n"
-                "Fix the configuration file and try again.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+            failure = (f"Invalid configuration in {config_file}:\n\n{friendly_msg}", _FIX_THE_CONFIG)
         except GitContextError as e:
             # A git failure is not a configuration error: no edit of the config fixes it.
-            print(
-                f"ERROR: Git failure for project at {project_root}:\n\n{e}\n\n"
+            failure = (
+                f"Git failure for project at {project_root}:\n\n{e}",
                 "Check that the repository is readable by this git "
                 "(run `git -C <project> status`) and that the installed git version "
                 "supports the repository's format.",
-                file=sys.stderr,
             )
-            sys.exit(1)
         except Exception as e:
-            # FAIL FAST: Config validation errors must abort with clear message
+            failure = (f"Invalid configuration in {config_file}:\n\n{e}", _FIX_THE_CONFIG)
+        if failure is not None:
+            problem, remedy = failure
+            if require_valid_config:
+                # FAIL FAST: Config validation errors must abort with clear message
+                print(f"ERROR: {problem}\n\n{remedy}", file=sys.stderr)
+                sys.exit(1)
             print(
-                f"ERROR: Invalid configuration in {config_file}:\n\n{e}\n\n"
-                "Fix the configuration file and try again.",
+                f"WARNING: {problem}\n\n{remedy}\n"
+                "This command needs only the project root, so it goes on without "
+                "the configuration.",
                 file=sys.stderr,
             )
-            sys.exit(1)
+            self_install = _unvalidated_self_install_mode(config_dict)
 
     # Check if this is the hooks-daemon repo without self_install_mode
     if (project_root / ".git").exists() and is_hooks_daemon_repo(project_root):
@@ -478,6 +500,12 @@ def _validate_installation(project_root: Path) -> Path:
             sys.exit(1)
 
     return project_root
+
+
+def _unvalidated_self_install_mode(config_dict: dict[str, Any] | None) -> bool:
+    """``daemon.self_install_mode`` from YAML that did not validate; False when absent."""
+    daemon = config_dict.get("daemon") if isinstance(config_dict, dict) else None
+    return isinstance(daemon, dict) and daemon.get("self_install_mode") is True
 
 
 def send_daemon_request(
@@ -1386,7 +1414,8 @@ def cmd_stop(args: argparse.Namespace) -> int:
     Returns:
         0 if daemon stopped successfully, 1 otherwise
     """
-    project_path = get_project_path(getattr(args, "project_root", None))
+    # Only the root is needed: an older daemon must stop on a newer config.
+    project_path = get_project_path(getattr(args, "project_root", None), require_valid_config=False)
     pid_path = _resolve_pid_path(args, project_path)
     socket_path = _resolve_socket_path(args, project_path)
 
@@ -1646,7 +1675,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     Returns:
         0 if daemon is running, 1 otherwise
     """
-    project_path = get_project_path(getattr(args, "project_root", None))
+    # Only the root is needed; an unreadable transport config is reported below.
+    project_path = get_project_path(getattr(args, "project_root", None), require_valid_config=False)
     # Plan 00187: reconcile the computed socket/PID with the daemon's own
     # discovery file so a stale hooks-daemon.env override does not make us
     # report NOT RUNNING while hooks fire fine on a differently-named socket.

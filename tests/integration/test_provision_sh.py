@@ -985,6 +985,76 @@ class TestTheSwitchIsADirectorySwap:
         assert _no_switch_left(fresh)
 
 
+def _stops_seen(p: Provisioning) -> Path:
+    return p.box.root / "stops-seen"
+
+
+def _a_stop_refused_unless_from_the_stage(p: Provisioning, *, stage_refuses: bool) -> str:
+    """A CLI hook that fails the old release's ``stop`` the way an unknown key does.
+
+    Every stop's PYTHONPATH is recorded: the old release's CLI runs with none, the
+    target's with the stage's src. With ``stage_refuses`` that one fails too.
+    """
+    seen = _stops_seen(p)
+    refuse = 'echo "ERROR: Invalid configuration: branches.wip.creation_grace" >&2; exit 1'
+    condition = "true" if stage_refuses else '[ -z "${PYTHONPATH:-}" ]'
+    return (
+        f'if [ "$1" = stop ]; then printf "%s\\n" "${{PYTHONPATH:-}}" >> "{seen}"; '
+        f"if {condition}; then {refuse}; fi; fi"
+    )
+
+
+class TestAnOldCliThatCannotStopItsDaemon:
+    """The old release's CLI may reject a config the target release wrote."""
+
+    def test_the_targets_cli_stops_it_and_the_switch_completes(self, fresh: Provisioning) -> None:
+        _provisioned_at(fresh, CLONE_VERSION)
+        old_daemon = _daemon_pid(fresh)
+        fresh.expect(MAIN_VERSION)
+
+        result = fresh.provision(cli_hook=_a_stop_refused_unless_from_the_stage(fresh, stage_refuses=False))
+
+        assert result.returncode == 0, _out(result)
+        stops = _stops_seen(fresh).read_text().splitlines()
+        assert stops[0] == "", "the old release's own CLI was asked first"
+        assert stops[1].endswith(f"/untracked/{STAGE_DIR_NAME}/src"), "then the target's"
+        assert _gone_soon(old_daemon), "the target's CLI stopped the old daemon"
+        assert fresh.clone_version() == MAIN_VERSION
+        assert _no_switch_left(fresh)
+
+    def test_when_neither_stops_it_the_sync_ends_naming_the_manual_recovery(
+        self, fresh: Provisioning
+    ) -> None:
+        _provisioned_at(fresh, CLONE_VERSION)
+        old_daemon = _daemon_pid(fresh)
+        fresh.expect(MAIN_VERSION)
+
+        result = fresh.provision(cli_hook=_a_stop_refused_unless_from_the_stage(fresh, stage_refuses=True))
+
+        out = _out(result)
+        assert result.returncode != 0
+        assert len(_stops_seen(fresh).read_text().splitlines()) >= 2, "both CLIs were asked"
+        assert "remove" in out and "hooks-daemon.yaml" in out and "put them back" in out
+        assert "TROUBLESHOOTING" in out
+        assert fresh.clone_version() == CLONE_VERSION
+        assert psutil.pid_exists(old_daemon), "nothing killed it by hand"
+        assert fresh.tracked_changes() == ""
+        assert _no_switch_left(fresh)
+
+
+def _gone_soon(pid: int) -> bool:
+    """True once ``pid`` has exited or is a zombie awaiting its reaper."""
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            return True
+        time.sleep(0.1)
+    return False
+
+
 #: A uv wrapper that fails every build outside the stage: the in-place rebuild.
 FAIL_IN_PLACE_BUILDS = (
     f'case "$UV_PROJECT_ENVIRONMENT" in */{STAGE_DIR_NAME}/*) ;; '

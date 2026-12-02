@@ -704,6 +704,22 @@ rm .claude/hooks-daemon/untracked/daemon-*.pid
 
 Fix the reported issues and try again. See [Configuration Issues](#9-configuration-issues) for common mistakes.
 
+`stop` and `status` do not refuse an invalid config: they print it as a `WARNING:` and carry on, because they need only the project root.
+
+---
+
+### Upgrade fails: the old daemon will not stop
+
+**Cause:** The project's `.claude/hooks-daemon.yaml` was written by a newer release and holds keys the installed release does not know (for example `branches.wip.creation_grace` or `claude_md.ownership` read by a v3.74.0 daemon). A release whose `stop` validates the whole config refuses it and exits without stopping anything, so `.claude/provision.sh` reports `the running daemon ... did not stop, so the clone was not switched` and puts the old version back. A provision built from a fixed release first retries the stop with the target release's own CLI, which knows the new keys; this section applies when that also fails, or when the provision script predates the retry.
+
+**Fix:** take the new keys out for the length of one provision, then put them back:
+
+1. Remove the keys the error names from `.claude/hooks-daemon.yaml` (keep a copy of the file).
+2. Run `bash .claude/provision.sh`. The old daemon now stops and the clone switches to the release the config names.
+3. Put the keys back (restore the copy) and restart: `.claude/hooks-daemon/bin/hooks-daemon restart`.
+
+Do not kill the daemon process by hand: `stop` proves the process serves this project and is not a reused PID before it signals it.
+
 ---
 
 ### "No module named 'claude_code_hooks_daemon'"
