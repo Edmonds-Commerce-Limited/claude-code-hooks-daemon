@@ -318,14 +318,82 @@ def _add_plain_protected(project: Project) -> None:
 
 
 @pytest.mark.parametrize("word", GLOB_PLAIN_REACHING)
-def test_a_glob_naming_a_protected_file_through_no_link_past_the_cap_is_denied(
+def test_a_glob_naming_a_protected_file_through_no_link_after_a_move_is_denied(
     project: Project, word: str
 ) -> None:
-    """Past the cap every match is judged by its spelling too, not only one met through a link."""
-    if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
-        pytest.skip("the under-cap verdict on a plain match is a separate, known gap")
+    """Every match is judged by its spelling too, not only one met through a link."""
     _add_plain_protected(project)
     assert _both(f"{_CD} {_REPO} && cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+@pytest.mark.parametrize("word", GLOB_PLAIN_REACHING)
+def test_a_glob_naming_a_protected_file_through_no_link_is_denied_without_a_move(
+    project: Project, word: str
+) -> None:
+    """Under the cap and past it, with no directory change: the match itself is judged."""
+    _add_plain_protected(project)
+    assert _both(f"cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_ls_in_a_folder_holding_a_protected_file_is_denied(project: Project) -> None:
+    """``ls *`` expands to the protected name, so the word does mention it."""
+    _add_plain_protected(project)
+    assert _both(f"{_CD} keys && ls *", project.root) == (Decision.DENY, Decision.DENY)
+
+
+#: Globs over the same tree that match no protected file.
+GLOB_PLAIN_HARMLESS = [
+    "*.md",
+    "tools/*/*.sh",
+    "shellscripts/toolbox/*",
+    "w0?/.bin/to*",
+    "@(r).md",
+    "+(t)ools/*/*.sh",
+]
+
+
+@pytest.mark.parametrize("word", GLOB_PLAIN_HARMLESS)
+def test_a_glob_matching_no_protected_file_is_allowed(project: Project, word: str) -> None:
+    _add_plain_protected(project)
+    assert _both(f"cat {word}", project.root) == (Decision.ALLOW, Decision.ALLOW)
+    assert _both(f"{_CD} {_REPO} && cat {word}", project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+@pytest.mark.parametrize("tail", ["*", "?d_*", "@(i)d*"])
+def test_an_absolute_glob_outside_the_project_naming_a_protected_file_is_denied(
+    project: Project, tail: str
+) -> None:
+    """Outside the project there is no index: the match is judged by its own path."""
+    assert _both(f"cat {project.outside}/{tail}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_an_absolute_glob_outside_the_project_matching_nothing_protected_is_allowed(
+    project: Project,
+) -> None:
+    public = project.outside.parent / "public"
+    public.mkdir()
+    (public / "notes.txt").write_bytes(b"hello\n")
+    assert _both(f"cat {public}/*", project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+#: A brace list spelling the protected folder: both routes must deny it.
+BRACE_REACHING = ["k{e,x}ys/*", "{keys,zz}/i*"]
+
+
+@pytest.mark.parametrize("word", BRACE_REACHING)
+def test_a_brace_list_reaching_a_protected_file_is_denied(project: Project, word: str) -> None:
+    _add_plain_protected(project)
+    assert _both(f"cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+#: Extglob classes spelling the protected folder, live once ``extglob`` is on.
+EXTGLOB_REACHING = ["+(k)eys/*", "@(keys)/*", "?(k)eys/*", "!(zz)/i*"]
+
+
+@pytest.mark.parametrize("word", EXTGLOB_REACHING)
+def test_an_extglob_reaching_a_protected_file_is_denied(project: Project, word: str) -> None:
+    _add_plain_protected(project)
+    assert _both(f"shopt -s extglob\ncat {word}", project.root) == (Decision.DENY, Decision.DENY)
 
 
 def test_a_globstar_past_the_cap_is_denied(project: Project) -> None:

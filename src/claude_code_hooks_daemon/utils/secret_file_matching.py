@@ -4077,7 +4077,37 @@ def _token_mention_judged(
             )
             if found is not None:
                 return found
+            found = _foreign_absolute_glob_mention(token, patterns, project_root)
+            if found is not None:
+                return found
         return _overflow_mention(token, effective_cwds, patterns, project_root)
+    return None
+
+
+def _foreign_absolute_glob_mention(
+    token: str, patterns: tuple[str, ...], project_root: str | None
+) -> str | None:
+    """The protected glob an absolute glob outside the project matches through no link.
+
+    The protected-file index lists only the project, so out here each match is
+    judged by its own path (:func:`_glob_spelling_mention`). A ``**`` is left
+    to the spelling checks: a walk cannot bound what globstar descends into.
+    """
+    root = os.path.realpath(project_root) if project_root else None
+    for form in _normalised_token_forms(token):
+        if not form.startswith("/") or "\0" in form or not _is_glob_shaped(form):
+            continue
+        components = [part for part in form.split("/") if part not in ("", ".")]
+        if any("**" in part for part in components):
+            continue
+        literal = "/" + "/".join(
+            itertools.takewhile(lambda part: not _component_is_pattern(part), components)
+        )
+        if root is not None and _is_inside(os.path.realpath(literal), root):
+            continue
+        found = _glob_spelling_mention("/", components, patterns, project_root)
+        if found is not None:
+            return found
     return None
 
 
@@ -5347,14 +5377,22 @@ def _glob_link_mention(
 
     Each match is judged by :func:`_link_mention`, exactly as the literal word
     naming it would be. An expansion that cannot finish raises
-    :class:`IncompleteScanError`, which the guard denies.
+    :class:`IncompleteScanError`, which the guard denies. An extglob, which the
+    protected-file index does not read, also has every match judged by its own
+    spelling (:func:`_glob_spelling_mention`).
     """
     for form in _normalised_token_forms(token):
         if "\0" in form or form.startswith("~"):
             continue
-        if not _is_glob_shaped(form) and _EXTGLOB_OPENER.search(form) is None:
+        extglob = _EXTGLOB_OPENER.search(form) is not None
+        if not _is_glob_shaped(form) and not extglob:
             continue
         for base in _glob_bases(form, cwds):
+            if extglob:
+                components = [part for part in form.split("/") if part not in ("", ".")]
+                found = _glob_spelling_mention(base, components, patterns, project_root)
+                if found is not None:
+                    return found
             expanded = expand_word_glob(base, form, default_semantics=default_semantics)
             for match in expanded.required():
                 found = _link_mention(match, cwds, patterns, project_root)
@@ -6354,14 +6392,12 @@ def _overflow_glob_mention(
         if literal and not _links_resolve(f"{base}/{literal}"):
             return patterns[0]
         expanded = expand_word_glob(base, token)
-        every = _every_glob_match(base, components)
-        if not expanded.complete or every is None:
+        if not expanded.complete:
             return patterns[0]
-        for match in every:
-            # A match through no link is judged by its own spelling (PR 312 review).
-            matched = first_matching_glob(match, patterns, project_root=project_root)
-            if matched is not None:
-                return matched
+        # A match through no link is judged by its own spelling (PR 312 review).
+        matched = _glob_spelling_mention(base, components, patterns, project_root)
+        if matched is not None:
+            return matched
         for match in expanded.value:
             if not _links_resolve(match):
                 return patterns[0]
@@ -6370,6 +6406,27 @@ def _overflow_glob_mention(
             )
             if matched is not None:
                 return matched
+    return None
+
+
+def _glob_spelling_mention(
+    base: str,
+    components: list[str],
+    patterns: tuple[str, ...],
+    project_root: str | None,
+) -> str | None:
+    """The protected glob a match of ``components`` from ``base`` spells, links or not.
+
+    Every match of :func:`_every_glob_match` is judged by its own path; a walk
+    that cannot finish is a finding (fail closed).
+    """
+    every = _every_glob_match(base, components)
+    if every is None:
+        return patterns[0]
+    for match in every:
+        matched = first_matching_glob(match, patterns, project_root=project_root)
+        if matched is not None:
+            return matched
     return None
 
 

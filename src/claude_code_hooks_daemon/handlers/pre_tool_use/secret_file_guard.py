@@ -1894,6 +1894,13 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         deadline = time.monotonic() + sfm.SCAN_DEADLINE_SECONDS
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
+        # A glob the script runs is matched against the protected files that exist,
+        # as on the Bash route: `cat *` beside one reads it (Plan 00623).
+        index = (
+            self._index(patterns)
+            if context == "bash" and _MAY_GLOB.search(content) is not None
+            else None
+        )
         try:
             whole_file_mention = sfm.find_protected_mention_detail(
                 content,
@@ -1901,6 +1908,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 deadline=deadline,
                 cwd=cwd,
                 context=context,
+                index=index,
             )
         except shell_expansion.UnresolvableBraceQuotingError:
             if context != "content":
@@ -1921,7 +1929,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return None
         for literal in _shell_exec_call_literals(path, content):
             mention = sfm.find_protected_mention_detail(
-                literal, patterns, deadline=deadline, cwd=cwd, context="bash"
+                literal,
+                patterns,
+                deadline=deadline,
+                cwd=cwd,
+                context="bash",
+                index=self._index(patterns) if _MAY_GLOB.search(literal) else None,
             )
             if mention is not None:
                 return mention
