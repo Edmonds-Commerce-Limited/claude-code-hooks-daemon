@@ -18,25 +18,32 @@ is a peer agent with no authority, so its word can never be the approval.
 This plan adds a second route: a release may start when the invocation CITES
 a questions-room line that a declared human of the team sent, verified on the
 homeserver through `teamchat verify` (Plan 00634's machinery), bound to the
-repository, the exact version and the `main` commit, inside a bounded window,
-and single use. It also adds a creation gate on `untracked/release-state.json`,
-which nothing guards today, and records the authorising event in that file
-for audit. A human typing `/release` keeps working unchanged.
+repository, the exact version and the fetched `origin/main` commit, inside a
+bounded window, and single use across every worktree. It also adds an
+enforced (`block`) creation gate on `untracked/release-state.json`, which
+nothing guards today, binds the in-session route to the human's own
+`/release` record (version, arguments, time), records the authorising event
+in the state file for audit, and re-verifies against the bus or the
+transcript at merge, tag and publish. A human typing `/release` types and
+sees the same thing as today.
 
-**Design only.** The full design, the verification order, the risk register
-and the test catalogue are in [DESIGN.md](DESIGN.md). No code is written until
-an independent security review of DESIGN.md and the owner's answers below.
+**Design only, revision 2.** The first adversarial review of PR 316 returned
+REQUEST CHANGES (F1-F8); [DESIGN.md](DESIGN.md) section 11 maps each finding
+to its answer, and the JOURNAL records the review. No code is written until a
+second independent security review passes.
 
 ## Goals
 
-- `/release X.Y.Z team=<T> question=<$qid> approval=<$aid>` starts a release
-  only when every check in DESIGN.md section 4 passes; any failure refuses.
+- `/release X.Y.Z team=<T> approval=<$aid>` starts a release only when every
+  check in DESIGN.md section 4 passes; any failure refuses.
+- The cited route cannot be enabled unless the in-session check is `block`.
 - The coordinator's relay text is never an input; only the verified event.
 - One approval authorises one release of one version of one repository from
   one `main` commit, once.
 - The state file records the authorising event ids and approver.
-- `accept-wip`, `hotfix`, release withdrawal and abort recovery stay
-  human-only (DESIGN.md section 7).
+- `accept-wip`, `hotfix`, a major version, re-starting after an abort and
+  release withdrawal stay human-only, each with a named enforcement point
+  (DESIGN.md section 7).
 
 ## Non-Goals
 
@@ -50,44 +57,61 @@ an independent security review of DESIGN.md and the owner's answers below.
 ### Phase 0: Gates before any code
 
 - [ ] ⬜ **Task 0.1**: Confirm the `teamchat verify` contract points DESIGN.md
-  section 10 depends on (`text`/`body_sha256`, `from`, a non-human question
-  line's record and tag), from a live v2 seat; shared with Plan 00634
-  Task 2.4. Redesign any check whose assumption fails.
-- [ ] ⬜ **Task 0.2**: Independent security review of DESIGN.md (fresh Opus
-  agent given the design and 00634's code, not this plan's conclusions); file
-  its report under `subagent-reports/` and fold findings back into DESIGN.md.
-- [ ] ⬜ **Task 0.3**: Record the owner's answers to O1-O6.
+  section 12 depends on (`text`/`body_sha256`, `from`, the human record's
+  `question` tag), from a live v2 seat; shared with Plan 00634 Task 2.4.
+  Redesign any check whose assumption fails.
+- [ ] 🔄 **Task 0.2**: Independent security review of DESIGN.md. Round 1:
+  REQUEST CHANGES (F1-F8), answered in revision 2. Round 2: a fresh reviewer
+  on revision 2; file its report under `subagent-reports/`.
+- [ ] ⬜ **Task 0.3**: Record the owner's rulings on O1-O6.
+- [ ] ⬜ **Task 0.4**: Establish which of `.claude/init.sh`'s fail-open
+  forwarder states (venv missing, version mismatch, not installed, repo
+  unconfigured, CI enforced) an agent can induce, and add a guard or a
+  fail-closed rule for the release paths for each (DESIGN.md section 8, R14).
 
 ### Phase 1: RED
 
-- [ ] ⬜ **Task 1.1**: Unit tests for `utils/release_approval.py` with a fake
-  verifier, clock, git reader and temp ledger: happy path, one test per
-  refusal, and the replay, forgery, relay-text and phrase suites (DESIGN.md
-  section 9).
-- [ ] ⬜ **Task 1.2**: Tests for `release_authorisation_gate` (Write/Edit
-  create and change, Bash write shapes, `rm`, cited `mode: hotfix`, the
-  in-session route in advise and block).
+- [ ] ⬜ **Task 1.1**: Unit tests for `utils/release_approval.py` with fakes
+  (verifier, clock, git reader with fetch failure, slate checker, transcript
+  reader, temp common dir): happy path, one test per refusal, and the replay
+  (including two worktrees racing the file lock), forgery, relay-text and
+  phrase suites (DESIGN.md section 10).
+- [ ] ⬜ **Task 1.2**: Tests for `release_authorisation_gate`: Write/Edit
+  create and change, `slate`/`mode` re-derivation, Bash write shapes, `rm`,
+  handler error denies, and the in-session suite (invented uuid, peer origin,
+  version, arguments and time binding, re-authorisation).
 - [ ] ⬜ **Task 1.3**: `invoke.sh` tests: partial or malformed cite, cite with
   `hotfix`/`accept-wip`/bump type, and no-cite output unchanged.
-- [ ] ⬜ **Task 1.4**: Downstream tests: merge freeze, tag and publish refuse a
-  state file without a valid `authorisation` block or ledger entry.
+- [ ] ⬜ **Task 1.4**: Outward re-check tests: merge, tag and publish deny on a
+  bus refusal, a missing transcript record, a tag already on `origin`, or no
+  `authorisation` block; a forged ledger row does not pass them.
+- [ ] ⬜ **Task 1.5**: Config validation test: `cited.enabled: true` with
+  `in_session_mode` not `block` is rejected. Daemon-stop guard test.
 
 ### Phase 2: GREEN
 
 - [ ] ⬜ **Task 2.1**: `utils/release_approval.py` on 00634's verifier,
-  `parse_cite` and `CiteLedger` (new act class `release`); extend the parsed
-  record with `text` and `from` without logging either.
-- [ ] ⬜ **Task 2.2**: `bin/hooks-daemon release-approval check` (dry run,
+  `parse_cite` and `parse_verify_answer`; extend the parsed record with
+  `text` and `from` without logging either.
+- [ ] ⬜ **Task 2.2**: Shared ledger in the git common dir with `fcntl.flock`,
+  approval and version-claim entries; in `write_protected_paths` as a speed
+  bump only.
+- [ ] ⬜ **Task 2.3**: `bin/hooks-daemon release-approval check` (dry run,
   never consumes).
-- [ ] ⬜ **Task 2.3**: `release_authorisation_gate` PreToolUse handler, rule id,
-  config (`release_approval.cited.enabled` off, `approvers` empty,
-  `max_age_seconds`, `in_session_mode: advise`).
-- [ ] ⬜ **Task 2.4**: Ledger path added to `write_protected_paths`.
-- [ ] ⬜ **Task 2.5**: `invoke.sh` cite parsing and Stage 0b; SKILL.md usage
-  line; RELEASING.md "The rule" table, state file schema (`authorisation`
-  block) and section 7's human-only list.
-- [ ] ⬜ **Task 2.6**: `release_merge_freeze`, tag and publish checks read the
-  `authorisation` block; `release_blocker` names the route.
+- [ ] ⬜ **Task 2.4**: `release_authorisation_gate` PreToolUse handler and rule
+  id, `block` only; config `release_approval.cited.enabled` (off),
+  `approvers` (empty = any declared human), `max_age_seconds` (14400),
+  `in_session_mode` (`block`), `in_session_max_age_seconds`.
+- [ ] ⬜ **Task 2.5**: `slate` field and in-process slate re-check; `mode`
+  and `accept-wip` honoured only from the human record.
+- [ ] ⬜ **Task 2.6**: Tag and publish re-checks (bus for cited, transcript for
+  in-session); merge freeze extended to the release PR's own merge;
+  `release_blocker` names the route.
+- [ ] ⬜ **Task 2.7**: Deny `hooks-daemon stop` and daemon kills while a
+  release is in flight in any worktree; the Task 0.4 fail-open fixes.
+- [ ] ⬜ **Task 2.8**: `invoke.sh` cite parsing and Stage 0b; SKILL.md usage
+  line; RELEASING.md "The rule" table, state file schema (`authorisation`,
+  `slate`) and the human-only list.
 
 ### Phase 3: Verify and ship
 
@@ -97,19 +121,20 @@ an independent security review of DESIGN.md and the owner's answers below.
 - [ ] ⬜ **Task 3.3**: Release note and config-changes manifest in
   `CLAUDE/UPGRADES/UNRELEASED/`.
 
-## Owner decisions (open)
+## Owner decisions (open; the design currently assumes these)
 
-- **O1**: May `accept-wip` also be approved by a cite (a second phrase,
-  `APPROVE RELEASE ... ACCEPT-WIP`)? Proposed: no.
-- **O2**: Bind the approval to the `main` sha (any later merge needs a fresh
-  approval)? Proposed: yes.
-- **O3**: Approval window. Proposed: 4 hours.
-- **O4**: Who may approve: a configured `approvers` list (proposed) or any
-  declared human of the team?
-- **O5**: Flip the in-session route's transcript check from `advise` to
-  `block`, closing today's unenforced gap? Proposed: advise first, block after
-  one release.
-- **O6**: May a major version be released on a cite? Proposed: no.
+- **O1**: May `accept-wip` also be approved by a cite? Assumed: no.
+- **O2**: Bind the approval to the `origin/main` sha (any later merge needs a
+  fresh approval)? Assumed: yes.
+- **O3**: Approval window. Assumed: 4 hours.
+- **O4**: Who may approve? Assumed: any declared human of the team (an
+  optional `approvers` list can narrow it).
+- **O5**: Enforce the in-session check as `block`? Assumed: yes, and the
+  cited route cannot be enabled otherwise. Reason: in `advise` an agent can
+  write an `in_session` block with an invented prompt id, so the cited route
+  would sit beside an unguarded door (review F1). Cost: a human whose
+  transcript cannot be read must re-type `/release`.
+- **O6**: May a major version be released on a cite? Assumed: no (check 15).
 
 ## Dependencies
 
@@ -125,7 +150,11 @@ an independent security review of DESIGN.md and the owner's answers below.
   (tests).
 - [ ] Every DESIGN.md section 4 refusal is tested and fails closed.
 - [ ] A replayed approval is refused for the same and for another version.
-- [ ] A human `/release` with no cite behaves as today (test).
+- [ ] A human `/release` with no cite behaves as today for the human (test),
+  and a state file with an invented or peer-origin `in_session` record is
+  denied (test).
+- [ ] Tag and publish re-verify from the bus or the transcript; a forged
+  ledger does not pass them (test).
 - [ ] Release-bound items recorded in the pending-release holding area
   (`CLAUDE/UPGRADES/UNRELEASED/release-notes/` and
   `CLAUDE/UPGRADES/UNRELEASED/config-changes/`).
