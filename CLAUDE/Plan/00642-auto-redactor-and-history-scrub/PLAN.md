@@ -122,14 +122,20 @@ paths and the word-list entry index only. No agent opens `.claude/block-words.se
 - [ ] ⬜ **Task 3.1**: Re-verify 00516's blockers against current main (Plan 00543 made entries one file each and
   denies any change to an existing entry file).
 - [ ] ⬜ **Task 3.2**: RED then GREEN: `mkplan.bash --journal-redact <plan> <YY-MM-DD/HH:MM> --reason <text>`
-  replaces listed terms in that entry's body with the placeholder and appends a stamped `correction` entry naming the
-  entry and reason, never the removed text. Per Q5, no free-text `--from` argument: the term comes from the list, so
-  the agent never types it.
+  replaces listed terms in that entry's body with the placeholder and appends a stamped `correction` entry (`--ref` set
+  to that entry) naming the entry, reason and placeholder, never the removed text. Extracting one entry's body is new
+  work: the existing `--ref` check only confirms an entry exists. Under the recommended Q5 answer (redaction only) there
+  is no free-text `--from` argument: the term comes from the list, so the agent never types it. If the owner picks
+  general replacement, add `--from <text> --to <text>` and its tests. Refusals, each tested: no such entry, no listed
+  term (or `--from` text) found in that entry, a replacement that would touch a `## HH:MM · category · REF` heading, and
+  a run over the Q6 size limit.
 - [ ] ⬜ **Task 3.3**: Tests that a hand edit of a past entry is still denied by `journal-dayfile-is-today` and
-  `plan_journal_guard`, and that the tool's own run is not, including a `--reason` containing `JOURNAL`.
+  `plan_journal_guard`, and that the tool's own run is not, including a `--reason` (and any `--from`) containing
+  `JOURNAL` and one containing `-Journal-` (the guard's Bash prefilter and fail-closed path).
 - [ ] ⬜ **Task 3.4**: Docs in `CLAUDE/PlanJournalling.md` and its install template
   (`src/claude_code_hooks_daemon/install/templates/PlanJournalling.md`), resolving their "never edit" versus
-  "redacting within a line" wording.
+  "redacting within a line" wording; update the `today_only_mode` config comment in `.claude/hooks-daemon.yaml`
+  (which records the Plan 00201 flip to `advise`) to point at the new mode as the escape hatch it asked for.
 - [ ] ⬜ **Task 3.5**: Per Q7, redact ledger 00474 N389's two lines with the new route.
 
 ### Phase 4: `hooks-daemon history-scrub` (item 3)
@@ -170,3 +176,4 @@ paths and the word-list entry index only. No agent opens `.claude/block-words.se
 ## Delivery & Milestones
 
 - Filed from the owner's request via the coordinator; supersedes Plan 00516.
+- Related (via 00516): Plan 00163 (journalling), Plan 00197 (today-only), Plan 00461 (stamping-tool guard).
