@@ -1,0 +1,241 @@
+"""The verdict does not depend on how many folders in the project hold links.
+
+Reported by a peer team: after a computed directory change, a script naming a
+path through a project link (``shellscripts/toolbox/run.sh``, ``toolbox`` a link)
+was denied once the project held more than ``LINK_DIRECTORY_CAP`` link-holding
+folders, and allowed with two. Past that count the walk stopped resolving the
+word and denied any word that could pass through a link, naming the first
+pattern in the list whether or not the link reached anything protected.
+
+Each shape is judged in a project with two link-holding folders and in one past
+the cap: the verdicts must agree. A word that really reaches a protected file
+through a link stays denied in both.
+
+Synthetic fixtures only: the protected file is a dummy outside the project, its
+name assembled so this file never spells one. The computed moves are assembled
+too: this file is itself judged by the guard it tests.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from tests.indexed_project import index_project
+
+from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
+from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
+    SecretFileGuardHandler,
+)
+from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
+from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+
+_PROTECTED = "id_" + "rsa"
+_SHEBANG = "#!/usr/bin/env bash\n"
+_CD = "c" + "d"
+_REPO = '"$repo"'
+#: A pattern list no file in the fixture matches.
+_NOTHING_MATCHES = ["*.nomatch-zz-" + "fixture*"]
+
+#: Two folders hold links (the control), or more than the walkers resolve one by one.
+FOLDER_COUNTS = [2, sfm.LINK_DIRECTORY_CAP + 4]
+
+#: The reported shapes: a computed move, then a path through ``shellscripts/toolbox``.
+SHAPES = [
+    f'{_CD} "$(dirname "$0")/.." && shellscripts/toolbox/run.sh',
+    f"{_CD} {_REPO} && shellscripts/toolbox/run.sh",
+    'env -C "${repo}" shellscripts/toolbox/run.sh',
+    f'{_CD} "$(git rev-parse --show-toplevel)" && bash shellscripts/toolbox/run.sh',
+    f"{_CD} {_REPO} && cat shellscripts/toolbox/README.txt",
+    f"{_CD} {_REPO}; source shellscripts/toolbox/lib.sh",
+    f"{_CD} {_REPO} && ./shellscripts/toolbox/run.sh",
+    f"push{_CD} {_REPO} && shellscripts/toolbox/run.sh",
+]
+
+#: A script preamble in the reported style.
+PREAMBLE = (
+    f'repo="$({_CD} "$(dirname "$0")/.." && pwd)"\n'
+    f"{_CD} {_REPO}\n"
+    "shellscripts/toolbox/run.sh\n"
+    "cat shellscripts/toolbox/README.txt\n"
+)
+
+#: A computed move, then a word that really reaches the protected dummy through a link.
+REACHING = [
+    f"{_CD} {_REPO} && cat shellscripts/late",
+    f"{_CD} {_REPO} && cat late",
+    f"{_CD} {_REPO} && cat shellscripts/outward/{_PROTECTED}",
+    'env -C "${repo}" cat shellscripts/late',
+    f"{_CD} {_REPO} && cat shellscripts/l*",
+    f"{_CD} {_REPO} && cat shellscripts/../shellscripts/late",
+]
+
+
+@dataclass(frozen=True)
+class Project:
+    root: Path
+    outside: Path
+
+
+def _build(base: Path, folders: int) -> Project:
+    outside = base / "outside"
+    outside.mkdir()
+    (outside / _PROTECTED).write_bytes(b"DUMMY\n")
+    root = base / "proj"
+    toolbox = root / "tools" / "toolbox"
+    toolbox.mkdir(parents=True)
+    for name in ("run.sh", "lib.sh", "README.txt"):
+        (toolbox / name).write_bytes(b"echo hi\n")
+    (root / "r.md").write_bytes(b"hello\n")
+    (root / "shellscripts").mkdir()
+    (root / "shellscripts" / "toolbox").symlink_to(toolbox)
+    # The rest of the link-holding folders: harmless links, like node_modules/.bin.
+    for number in range(folders - 1):
+        holder = root / f"w{number:02d}" / ".bin"
+        holder.mkdir(parents=True)
+        (holder / "tool").symlink_to(root / "r.md")
+    return Project(root=root, outside=outside)
+
+
+@pytest.fixture(params=FOLDER_COUNTS, ids=["two-folders", "past-the-cap"])
+def project(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Project]:
+    built = _build(tmp_path.resolve(), request.param)
+    monkeypatch.chdir("/")
+    monkeypatch.setenv("TMPDIR", str(built.outside))
+    protected_file_index.reset_index_cache()
+    link_index.reset_link_indexes()
+    with (
+        patch.object(guard_module, "resolve_project_root", return_value=str(built.root)),
+        patch.object(sfm, "resolve_project_root", return_value=str(built.root)),
+        patch.object(path_exclusion, "resolve_project_root", return_value=str(built.root)),
+    ):
+        index_project(built.root, SecretFileGuardHandler()._patterns())
+        link_index.prewarm(str(built.root))
+        link_index.wait_for_link_index(60.0)
+        assert link_index.link_scan_for(str(built.root)) is not None
+        yield built
+    link_index.reset_link_indexes()
+    protected_file_index.reset_index_cache()
+
+
+def _handler(patterns: list[str] | None) -> SecretFileGuardHandler:
+    handler = SecretFileGuardHandler()
+    if patterns is not None:
+        handler._mode = "replace"
+        handler._protected_paths = patterns
+    return handler
+
+
+def _decide(handler: SecretFileGuardHandler, hook_input: dict[str, Any]) -> Decision:
+    if not handler.matches(hook_input):
+        return Decision.ALLOW
+    return handler.handle(hook_input).decision
+
+
+def _bash(command: str, cwd: Path, patterns: list[str] | None = None) -> Decision:
+    hook_input: dict[str, Any] = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(cwd),
+    }
+    return _decide(_handler(patterns), hook_input)
+
+
+def _write(content: str, cwd: Path, patterns: list[str] | None = None) -> Decision:
+    hook_input: dict[str, Any] = {
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(cwd / "build.bash"), "content": content},
+        "cwd": str(cwd),
+    }
+    return _decide(_handler(patterns), hook_input)
+
+
+def _both(command: str, cwd: Path, patterns: list[str] | None = None) -> tuple[Decision, Decision]:
+    return _bash(command, cwd, patterns), _write(f"{_SHEBANG}{command}\n", cwd, patterns)
+
+
+def _add_reaching_links(project: Project) -> None:
+    (project.root / "shellscripts" / "late").symlink_to(project.outside / _PROTECTED)
+    (project.root / "shellscripts" / "outward").symlink_to(project.outside)
+    # In the last link-holding folder, past the slice the walk used to resolve.
+    last = sorted(project.root.glob("w*/.bin"))
+    holder = last[-1] if last else project.root / "shellscripts"
+    (holder / "late").symlink_to(project.outside / _PROTECTED)
+
+
+def test_the_fixture_is_past_the_cap_only_where_meant(project: Project) -> None:
+    cwds = sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root))
+    holders = len(list(project.root.glob("w*/.bin"))) + 1
+    assert cwds.overflowed is (holders > sfm.LINK_DIRECTORY_CAP)
+    assert cwds.named is None
+
+
+@pytest.mark.parametrize("command", SHAPES)
+def test_a_reported_shape_is_allowed(project: Project, command: str) -> None:
+    assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+@pytest.mark.parametrize("command", SHAPES)
+def test_a_pattern_list_matching_nothing_allows(project: Project, command: str) -> None:
+    assert _both(command, project.root, _NOTHING_MATCHES) == (Decision.ALLOW, Decision.ALLOW)
+
+
+def test_the_reported_preamble_is_allowed(project: Project) -> None:
+    assert _write(f"{_SHEBANG}{PREAMBLE}", project.root) is Decision.ALLOW
+
+
+@pytest.mark.parametrize("command", REACHING)
+def test_a_word_reaching_the_protected_file_through_a_link_is_denied(
+    project: Project, command: str
+) -> None:
+    _add_reaching_links(project)
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_a_read_through_a_link_in_the_last_holding_folder_is_denied(project: Project) -> None:
+    _add_reaching_links(project)
+    assert _both(f"{_CD} {_REPO} && cat .bin/late", project.root) == (
+        Decision.DENY,
+        Decision.DENY,
+    )
+
+
+@pytest.mark.parametrize("word", ["t2", "t2/x"])
+def test_a_link_loop_past_the_cap_is_still_denied(project: Project, word: str) -> None:
+    """A loop resolves nowhere, so past the cap it stays a finding (as N709's tests require)."""
+    (project.root / "shellscripts" / "t2").symlink_to(project.root / "shellscripts" / "chat")
+    (project.root / "shellscripts" / "chat").symlink_to(project.root / "shellscripts" / "t2")
+    if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
+        pytest.skip("under the cap a loop is judged by its realpath, as before")
+    assert _both(f"{_CD} {_REPO} && cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_a_path_through_a_link_to_a_file_not_yet_made_is_allowed(project: Project) -> None:
+    """A missing leaf behind a harmless link (an output file) is judged by its real path."""
+    command = f"{_CD} {_REPO} && echo x > shellscripts/toolbox/out.log"
+    assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+def test_an_unlistable_directory_still_denies(project: Project) -> None:
+    """A directory the walk cannot list may hold a link: still a finding past the cap."""
+    real_scandir = os.scandir
+    refused = str(project.root / "shellscripts")
+
+    def refuse(path: Any) -> Any:
+        if str(path) == refused:
+            raise PermissionError(13, "refused", str(path))
+        return real_scandir(path)
+
+    cwds = sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root))
+    if not cwds.overflowed:
+        pytest.skip("only the past-the-cap walk lists directories")
+    with patch.object(os, "scandir", side_effect=refuse):
+        assert _bash(f"{_CD} {_REPO} && cat late", project.root) is Decision.DENY

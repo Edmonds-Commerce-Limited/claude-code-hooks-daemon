@@ -433,7 +433,11 @@ _MOVE = "c" + 'd "$D"'
 
 @pytest.fixture
 def past_the_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """More link-holding directories than LINK_DIRECTORY_CAP; one holds a link named ``go``."""
+    """More link-holding directories than LINK_DIRECTORY_CAP; one holds a link loop through ``go``.
+
+    A link that resolves is judged by where it leads past the cap too, so the
+    cap's own deny is reached with a loop, which resolves nowhere.
+    """
     base = tmp_path.resolve()
     (base / "home").mkdir()
     root = base / "proj"
@@ -443,7 +447,8 @@ def past_the_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pa
         holder = root / f"w{number:02d}" / ".bin"
         holder.mkdir(parents=True)
         (holder / "tool").symlink_to(root / "r.md")
-    (root / "w19" / ".bin" / "go").symlink_to(root / "r.md")
+    (root / "w19" / ".bin" / "go").symlink_to(root / "w19" / ".bin" / "gx")
+    (root / "w19" / ".bin" / "gx").symlink_to(root / "w19" / ".bin" / "go")
     monkeypatch.chdir("/")
     monkeypatch.setenv("HOME", str(base / "home"))
     protected_file_index.reset_index_cache()
