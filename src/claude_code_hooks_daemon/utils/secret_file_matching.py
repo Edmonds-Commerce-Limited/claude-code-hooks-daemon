@@ -5704,25 +5704,31 @@ class CwdSet(tuple[str, ...]):
         return False
 
     def link_bases(self, token: str) -> tuple[str, ...] | None:
-        """Every existing directory a plain relative ``token`` can be resolved from; None: cannot tell.
+        """Every existing directory a relative ``token`` can be resolved from; None: cannot tell.
 
-        Past :data:`LINK_DIRECTORY_CAP` the word is resolved from each directory
-        whose listing holds its first component, so the verdict is the one a
-        smaller project gets rather than "could be a link". A glob, a ``..``, a
-        project judged by name only, or a directory that cannot be listed is
-        None, and the caller fails closed.
+        Past :data:`LINK_DIRECTORY_CAP` the word is resolved (a glob: expanded)
+        from each directory whose listing holds an entry its first component
+        spells, so the verdict is the one a smaller project gets rather than
+        "could be a link". A ``..``, a project judged by name only, or a
+        directory that cannot be listed is None, and the caller fails closed.
         """
         if self.named is not None or not _may_be_relative_path(token):
             return None
         components = [part for part in token.split("/") if part not in ("", ".")]
-        if _PARENT in components or any(_component_is_pattern(part) for part in components):
+        if _PARENT in components:
             return None
+        first = components[0]
+        globbed = _component_is_pattern(first)
         bases: list[str] = []
         for directory in self._existing:
             listing = self._listing(directory)
             if listing is None:
                 return None
-            if components[0] in listing:
+            if globbed:
+                held = any(_component_spells(first, name) for name in listing)
+            else:
+                held = first in listing
+            if held:
                 bases.append(directory)
         return tuple(bases)
 
@@ -6291,10 +6297,12 @@ def _overflow_mention(
     Only :data:`LINK_DIRECTORY_CAP` directories are resolved by the caller; past
     that, a plain word that could pass through a link is resolved from every
     directory holding its first component (:meth:`CwdSet.link_bases`) and is a
-    finding only when it reaches a protected path, as in a smaller project. A
-    word that cannot be resolved that way (a glob, ``..``, a directory that
-    cannot be listed) is denied, never left unchecked. A positive finding, not
-    an exception: an exception ends in the guard's allow-with-advisory path.
+    finding only when it reaches a protected path, as in a smaller project; a
+    glob is expanded from each of them (:func:`_overflow_glob_mention`). A
+    word that cannot be resolved that way (``..``, a directory that cannot be
+    listed, an expansion that cannot finish) is denied, never left unchecked.
+    A positive finding, not an exception: an exception ends in the guard's
+    allow-with-advisory path.
 
     Review D2: after a computed move whose link scan did not finish, any
     relative word may lie on a link the scan never reached, so it raises
@@ -6309,12 +6317,53 @@ def _overflow_mention(
     if not cwds.overflowed or not cwds.could_be_link(token):
         return None
     bases = cwds.link_bases(token)
-    if bases is None or not all(_links_resolve(f"{base}/{token}") for base in bases):
+    if bases is None:
+        return patterns[0]
+    if any(_component_is_pattern(part) for part in token.split("/")):
+        return _overflow_glob_mention(token, bases, patterns, project_root)
+    if not all(_links_resolve(f"{base}/{token}") for base in bases):
         return patterns[0]
     for real in _link_targets(token, bases):
         matched = first_matching_glob(real, patterns, project_root=project_root)
         if matched is not None:
             return matched
+    return None
+
+
+def _overflow_glob_mention(
+    token: str,
+    bases: tuple[str, ...],
+    patterns: tuple[str, ...],
+    project_root: str | None,
+) -> str | None:
+    """The protected glob a match of globbed ``token``, expanded from each of ``bases``, reaches.
+
+    The past-the-cap counterpart of :func:`_glob_link_mention`: each match that
+    passes through a link is judged by its real path, so the verdict does not
+    depend on how many folders hold links. Bounded by :func:`expand_word_glob`
+    (:data:`GLOB_WORD_MATCH_CAP` matches, :data:`GLOB_LISTING_CAP` listings): an
+    expansion that cannot finish, or a match whose links do not resolve (a
+    loop, a refused stat), is a finding (fail closed).
+    """
+    components = [part for part in token.split("/") if part not in ("", ".")]
+    literal = "/".join(
+        itertools.takewhile(lambda part: not _component_is_pattern(part), components)
+    )
+    for base in bases:
+        # A loop on the literal lead (`t2/*`) is judged as the plain word `t2` would be.
+        if literal and not _links_resolve(f"{base}/{literal}"):
+            return patterns[0]
+        expanded = expand_word_glob(base, token)
+        if not expanded.complete:
+            return patterns[0]
+        for match in expanded.value:
+            if not _links_resolve(match):
+                return patterns[0]
+            matched = first_matching_glob(
+                os.path.realpath(match), patterns, project_root=project_root
+            )
+            if matched is not None:
+                return matched
     return None
 
 

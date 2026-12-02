@@ -224,6 +224,125 @@ def test_a_path_through_a_link_to_a_file_not_yet_made_is_allowed(project: Projec
     assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
 
 
+#: A test suite for a shell library: plain globs after a computed move (second report).
+GLOB_SHAPES = [
+    f"{_CD} {_REPO} && ls *",
+    f'{_CD} {_REPO} && for f in *; do echo "$f"; done',
+    f"{_CD} {_REPO} && bats *.bats",
+    f"{_CD} {_REPO} && bats tests/*.bats",
+    f'{_CD} {_REPO} && for t in tests/*.sh; do bash "$t"; done',
+    f'{_CD} "$(dirname "$0")" && shellcheck *.sh',
+]
+
+#: The reported suite, as a whole script.
+SUITE = (
+    f'here="$({_CD} "$(dirname "$0")" && pwd)"\n'
+    f'{_CD} "$here"\n'
+    'for f in *; do echo "$f"; done\n'
+    "bats *.bats\n"
+    'for t in tests/*.sh; do bash "$t"; done\n'
+)
+
+#: A computed move, then a glob whose match reaches the protected dummy through a link.
+GLOB_REACHING = [
+    f"{_CD} {_REPO} && cat *",
+    f"{_CD} {_REPO} && cat tests/*.sh",
+    f'{_CD} {_REPO} && for f in tests/*; do cat "$f"; done',
+    f"{_CD} {_REPO} && cat tests/l?te.sh",
+]
+
+#: Third report: an orchestrator written into shellscripts/, computed move and relative paths.
+ORCHESTRATOR = (
+    f'root="$({_CD} "$(dirname "${{BASH_SOURCE[0]}}")/.." && pwd)"\n'
+    f'{_CD} "$root"\n'
+    "source shellscripts/toolbox/lib.sh\n"
+    "./shellscripts/toolbox/run.sh triage\n"
+    'for step in shellscripts/toolbox/*.sh; do bash "$step"; done\n'
+    "cat tests/a.bats > untracked/triage.log\n"
+)
+
+
+def _add_suite(project: Project) -> None:
+    """A suite folder holding a real test and links to the library, as a shell library's tests do."""
+    tests = project.root / "tests"
+    tests.mkdir()
+    (tests / "a.bats").write_bytes(b"@test x { true; }\n")
+    (tests / "helper.sh").symlink_to(project.root / "tools" / "toolbox" / "lib.sh")
+    (tests / "lib.bats").symlink_to(project.root / "tools" / "toolbox" / "lib.sh")
+
+
+@pytest.mark.parametrize("command", GLOB_SHAPES)
+def test_a_glob_through_harmless_links_is_allowed(project: Project, command: str) -> None:
+    _add_suite(project)
+    assert _both(command, project.root) == (Decision.ALLOW, Decision.ALLOW)
+
+
+@pytest.mark.parametrize("command", GLOB_SHAPES)
+def test_a_glob_with_a_pattern_list_matching_nothing_allows(project: Project, command: str) -> None:
+    _add_suite(project)
+    assert _both(command, project.root, _NOTHING_MATCHES) == (Decision.ALLOW, Decision.ALLOW)
+
+
+def test_the_reported_suite_is_allowed(project: Project) -> None:
+    _add_suite(project)
+    assert _write(f"{_SHEBANG}{SUITE}", project.root / "tests") is Decision.ALLOW
+
+
+def test_the_orchestrator_shape_is_allowed(project: Project) -> None:
+    _add_suite(project)
+    assert _write(f"{_SHEBANG}{ORCHESTRATOR}", project.root / "shellscripts") is Decision.ALLOW
+
+
+@pytest.mark.parametrize("command", GLOB_REACHING)
+def test_a_glob_reaching_the_protected_file_through_a_link_is_denied(
+    project: Project, command: str
+) -> None:
+    _add_suite(project)
+    (project.root / "tests" / "late.sh").symlink_to(project.outside / _PROTECTED)
+    assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_a_glob_reaching_through_the_last_holding_folder_is_denied(project: Project) -> None:
+    _add_reaching_links(project)
+    assert _both(f"{_CD} {_REPO} && cat .bin/l*", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_a_glob_past_the_match_limit_is_denied(project: Project) -> None:
+    """An expansion that cannot finish is a finding, under the cap and past it alike."""
+    _add_suite(project)
+    with patch.object(sfm, "GLOB_WORD_MATCH_CAP", 0):
+        assert _both(f"{_CD} {_REPO} && cat tests/*", project.root) == (
+            Decision.DENY,
+            Decision.DENY,
+        )
+
+
+@pytest.mark.parametrize("word", ["../*", "t*", "t2/*"])
+def test_a_glob_past_the_cap_still_fails_closed(project: Project, word: str) -> None:
+    """``..``, and a glob meeting a link loop, stay findings past the cap."""
+    (project.root / "shellscripts" / "t2").symlink_to(project.root / "shellscripts" / "chat")
+    (project.root / "shellscripts" / "chat").symlink_to(project.root / "shellscripts" / "t2")
+    if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
+        pytest.skip("under the cap these are judged by their expansions, as before")
+    assert _both(f"{_CD} {_REPO} && cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+
+
+def test_a_glob_past_the_cap_in_an_unlistable_directory_denies(project: Project) -> None:
+    _add_suite(project)
+    real_scandir = os.scandir
+    refused = str(project.root / "tests")
+
+    def refuse(path: Any) -> Any:
+        if str(path) == refused:
+            raise PermissionError(13, "refused", str(path))
+        return real_scandir(path)
+
+    if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
+        pytest.skip("only the past-the-cap walk lists directories")
+    with patch.object(os, "scandir", side_effect=refuse):
+        assert _bash(f"{_CD} {_REPO} && cat *", project.root) is Decision.DENY
+
+
 def test_an_unlistable_directory_still_denies(project: Project) -> None:
     """A directory the walk cannot list may hold a link: still a finding past the cap."""
     real_scandir = os.scandir
