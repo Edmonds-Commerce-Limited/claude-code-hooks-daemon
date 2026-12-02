@@ -32,7 +32,7 @@ This plan is pure research. It finds out how this version of Claude Code (2.1.32
 ### Phase 1: Documentation
 
 - [x] ✅ **Task 1.1**: Read the vendored and online Claude Code documentation (hooks, status line, settings, sub-agents, background tasks, monitors, scheduled tasks, teams and the inbox, `/goal`, SDK and headless modes). Use the remote-docs tool for capture. List every documented state surface and field.
-- [x] ✅ **Task 1.2**: Diff the hook input schemas and status-line input between what the docs say and what this daemon's captured payloads show (debug capture of real events). Docs side done in RESEARCH.md. The payload half is **Cancelled**: it needs `daemon.payload_capture` on and a restart of the shared daemon, and it is not needed now that Plan 00603 consumed the research and shipped (Claude Code is 2.1.334 here; the research observed 2.1.322).
+- [x] ✅ **Task 1.2**: Diff the hook input schemas and status-line input between what the docs say and what this daemon's captured payloads show (debug capture of real events). Docs side done in RESEARCH.md. The payload half is **Cancelled**: it needs `daemon.payload_capture` on and a restart of the shared daemon, and it is not needed now that Plan 00603 consumed the research (commit `31165047a`) (Claude Code is 2.1.334 here; the research observed 2.1.322).
 
 ### Phase 2: On disk
 
