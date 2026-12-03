@@ -152,7 +152,7 @@ is the authorisation is inert (section above).
 - [x] ✅ **Task 8.1b**: the six open points settled by a fable sub-agent under the owner's delegation, with a threat model (DESIGN.md sections 11a, 12, 13; `subagent-reports/261119-fable-settle-and-threat-model.md`)
 - [x] ✅ **Task 8.1c**: port onto current main (merge `aadb177b0`): seven conflicts resolved, the entry made default-off per the owner ruling, lock fixes re-verified (`subagent-reports/261201-p625-port-onto-main.md`)
 - [ ] ⬜ **Task 8.3**: after Phase 9 is wired and released, run the canary: a client-mode seat pinned at release N-1 with a committed signers key and the entry on, upgraded unattended when release N publishes (not this self-install checkout)
-- [ ] ⬜ **Task 8.2**: fresh independent re-review of the finished branch against DESIGN.md sections 11a to 13; full QA gate; the owner shown rulings 1 and 5 (they loosen guards, and the delegation reached the settling seat only through the coordinator); merge
+- [ ] ⬜ **Task 8.2**: fresh independent re-review of the finished branch against DESIGN.md sections 11a to 13; full QA gate; merge inert on green CI. Ruling 5 was accepted by the owner. The "owner shown ruling 1" gate moved, by the coordinator's decision (lts-ops, 2026-12-03), from this merge to the canary switch-on step (Task 8.3): the owner's rollout ruling already replaced ruling 1's default-on part, and with the entry shipped off and both compile-time switches off the merge loosens no guard. Ruling 1 is put to the owner as lts-ops Q27; the canary waits for their yes
 
 ### Phase 9: Build the rulings (requirement ids and test ids are DESIGN.md's)
 
