@@ -13,6 +13,7 @@ from typing import Any
 
 import yaml
 
+from claude_code_hooks_daemon.config.release_call import project_root_of
 from claude_code_hooks_daemon.install.config_differ import ConfigDiffer
 from claude_code_hooks_daemon.install.config_merger import ConfigMerger
 from claude_code_hooks_daemon.install.config_migrations import (
@@ -448,6 +449,6 @@ def run_config_validate(
     config = _load_yaml(config_path)
 
     validator = ConfigValidator()
-    result = validator.validate(config)
+    result = validator.validate(config, project_root=project_root_of(config_path))
 
     return result.to_dict()

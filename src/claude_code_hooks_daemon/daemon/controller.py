@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from claude_code_hooks_daemon.config.models import ChainConfig, Config, VerdictLogConfig
+from claude_code_hooks_daemon.config.release_call import project_root_of
 from claude_code_hooks_daemon.config.validator import ConfigValidator
 from claude_code_hooks_daemon.constants.modes import DaemonMode, ModeConstant
 from claude_code_hooks_daemon.constants.protocol import RequestEnvelopeField
@@ -1100,7 +1101,9 @@ class DaemonController:
                 config_dict = ConfigLoader.require_mapping(loaded_config.source_document)
             else:
                 config_dict = ConfigLoader.load(config_path)
-            errors = ConfigValidator.validate(config_dict)
+            errors = ConfigValidator.validate(
+                config_dict, project_root=project_root_of(config_path)
+            )
             if errors:
                 self._degraded = True
                 self._config_errors = errors

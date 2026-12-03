@@ -9366,6 +9366,36 @@ The review's harmless main gaps are recorded as N771.
 
 **Status**: ⬜ Open, needs an owner decision (the carve-out is deliberately closed). Fix direction: add ONE fixed, exact team-messaging command shape, not a configurable hole; persist the daemon's startup stdout/stderr so an early death leaves evidence.
 
+### N801 — a config precondition checked only at load time can change before the gate that relies on it acts
+
+**Source**: independent review of a protected-config PR, 2026-12-03.
+
+**Evidence**: the release-call block's enable check (preconditions present, write protection in force) runs when the config is loaded. A daemon that has been running for hours keeps the result it computed at start, so a precondition removed afterwards is not seen until the next load.
+
+**Severity**: LOW today: nothing reads the block yet, and the route ships disabled.
+
+**Status**: ⬜ Open, tracked as Plan 00643 Task 1.1a. Fix direction: each gate that consumes the block calls the loader again at the moment it acts, with a test that removes a precondition after load.
+
+### N802 — the write-protected-paths guard allows an interpreter one-liner that opens a protected file for writing
+
+**Source**: independent review of a protected-config PR, 2026-12-03.
+
+**Evidence**: a Bash command running an interpreter with an inline program string that opens a listed path in write mode is allowed by the `write_protected_paths` guard; redirects, `tee`, `cp`, `touch` and the other shell routes to the same path are denied.
+
+**Severity**: MEDIUM: the guard is a backstop against agent mistakes, but this is an ordinary way to write a file.
+
+**Status**: ⬜ Open, tracked as Plan 00643 Task 1.1b. Fix direction: treat an interpreter `-c` program that names a listed path as a write unless it is known to only read, matching how the guard already fails closed on unknown verbs; test first.
+
+### N803 — a config file that is a named pipe hangs the config read at daemon startup
+
+**Source**: independent re-review of a protected-config PR, 2026-12-03.
+
+**Evidence**: a config reader that opens its file with a plain whole-file read, after checking only that the path exists, blocks forever when the path is a FIFO (named pipe) with no writer. At daemon startup that read runs in the daemon child, so the daemon never comes up and no degraded-mode reason is reported.
+
+**Severity**: LOW: the file is write-protected, so only a deliberate act creates a pipe there; but a hang is the one failure the fail-closed reader cannot report.
+
+**Status**: ⬜ Open, tracked as Plan 00643 Task 1.1c. Fix direction: refuse anything but a regular file (no FIFO, socket or device) before reading, reported like every other unreadable block; test first.
+
 ### N804 — no audited route to delete an unpushed branch a human has cleared on the record
 
 **Source**: field report from a client seat, 2026-12-03. The first report claimed the guard wrongly refused a delete because origin held the tip under a backup ref; the reporter withdrew it after checking: the backup ref existed only in the seat's own checkout, so the commits were on no remote and the refusal was correct.

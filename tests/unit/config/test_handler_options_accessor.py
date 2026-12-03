@@ -157,6 +157,9 @@ def test_no_source_file_binds_a_local_that_shadows_the_accessor() -> None:
 
 
 _APPLY_OPTIONS_NAME = "apply_handler_options"
+#: Every injector that applies a handler's options: ``apply_handler_config``
+#: applies priority and scope, then calls ``apply_handler_options``.
+_APPLY_OPTIONS_NAMES: frozenset[str] = frozenset({_APPLY_OPTIONS_NAME, "apply_handler_config"})
 _REGISTRY_MODULE = "handlers/registry.py"
 
 #: Bare ``SomethingHandler()`` constructions that legitimately run on defaults.
@@ -183,7 +186,7 @@ def _bare_handler_constructions(tree: ast.AST) -> list[tuple[str, int, bool]]:
         applies = any(
             isinstance(call.func, ast.Name | ast.Attribute)
             and (call.func.id if isinstance(call.func, ast.Name) else call.func.attr)
-            == _APPLY_OPTIONS_NAME
+            in _APPLY_OPTIONS_NAMES
             for call in calls
         )
         for call in calls:

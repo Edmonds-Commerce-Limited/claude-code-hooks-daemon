@@ -57,6 +57,7 @@ from claude_code_hooks_daemon.config.models import (
     TransportConfig,
     handler_options,
 )
+from claude_code_hooks_daemon.config.release_call import read_release_call
 from claude_code_hooks_daemon.constants import DaemonPath, HandlerID, Timeout
 from claude_code_hooks_daemon.constants.dbf import DefectClass, DefenceBeforeFix
 from claude_code_hooks_daemon.constants.modes import DaemonMode, SessionModeIPC
@@ -444,6 +445,7 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
             config_dict = ConfigLoader.load(config_file)
             config = Config.model_validate(config_dict)
             self_install = config.daemon.self_install_mode
+            _warn_on_refused_release_call(project_root, config_dict)
         except PydanticValidationError as e:
             # Format Pydantic errors with user-friendly messages
             from claude_code_hooks_daemon.config.validation_ux import format_validation_error
@@ -501,6 +503,20 @@ def _validate_installation(project_root: Path, *, require_valid_config: bool = T
             sys.exit(1)
 
     return project_root
+
+
+def _warn_on_refused_release_call(project_root: Path, config_dict: dict[str, Any]) -> None:
+    """Print a WARNING when the release-call block is refused (Plan 00643).
+
+    Never ends the run: a refused block keeps only the release route off, and
+    every other command (``start`` above all) must still work.
+    """
+    _block, problem = read_release_call(project_root, config_dict)
+    if problem is not None:
+        print(
+            f"WARNING: {problem}\nThe coordinator release route stays off until this is fixed.",
+            file=sys.stderr,
+        )
 
 
 def _report_config_failure(problem: str, remedy: str, *, require_valid_config: bool) -> None:
