@@ -176,6 +176,7 @@ the code.
   and a REFERENCED entry, old or young, is archived as REFERENCED in a
   never-expiring archive; in-use, KEPT, PROTECTED
   and STUCK entries still hold, and the check is repeated before packing.
+- [x] ✅ **Task 2.10**: A worktree session directory whose session id the main checkout already holds under another timestamp is evacuated INTO that directory (N825), not refused; a child name already there refuses naming both paths. Restore after the worktree is gone is tested.
 
 ### Phase 3: Worktree WIP visibility
 

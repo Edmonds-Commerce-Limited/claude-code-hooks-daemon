@@ -180,7 +180,7 @@ def test_a_child_name_collision_refuses_naming_both_paths(main: Path) -> None:
     assert str(existing / "work") in text
     assert (_scratch(main) / _SESSION / "work" / "a.txt").read_bytes() == b"alpha"
     assert (existing / "work" / "mine.txt").read_bytes() == b"mine"
-    assert not (main / "untracked" / "scratch-archive").exists()
+    assert _archive_ids(result) == []
 
 
 def test_a_different_session_id_still_gets_a_twin(main: Path) -> None:

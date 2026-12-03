@@ -434,7 +434,7 @@ def _pack(
         with ArchiveStore.open(sources.store_path) as store, store.lock():
             # Under the store lock, before anything is archived: a restore opens the
             # session directory in the main checkout and never creates it.
-            mirror_refusal = _mirror_sessions(
+            record_names, mirror_refusal = _mirror_sessions(
                 Path(sources.store_checkout) / _SCRATCH_RELATIVE,
                 Path(sweep_root.path),
                 gate.sessions,
@@ -449,6 +449,7 @@ def _pack(
                 settings,
                 for_session,
                 after_step=steps,
+                record_names=record_names,
             )
         removal = _remove_evacuated_sessions(
             Path(sweep_root.path), sessions, facts.entry_live, gate.sessions, sources
@@ -513,26 +514,37 @@ def _live_in(sources: Any, root: Path, relative_root: str) -> Callable[[str], bo
 
 def _mirror_sessions(
     main_root: Path, worktree_root: Path, names: Sequence[str], sources: Any
-) -> str:
-    """Make each session directory of ``names`` in the main checkout's scratch root; "" or a refusal.
+) -> tuple[dict[str, str], str]:
+    """Make each session directory of ``names`` in the main checkout's scratch root.
 
-    Restore opens the record's session directory there and never creates it, so
-    without this a session child's archive could not come back once the worktree
-    is gone (DESIGN.md section 13). The worktree session's manifest is carried
-    over (id, birth, checkout, branch; no entries: its children are archived),
-    or, when it has none, one is made from the directory name with the worktree
-    as its checkout. An existing real directory of the name is used as it is.
+    Returns ``(record names, refusal)``: the refusal is "" when every session
+    has its directory. Restore opens the record's session directory there and
+    never creates it, so without this a session child's archive could not come
+    back once the worktree is gone (DESIGN.md section 13). The worktree
+    session's manifest is carried over (id, birth, checkout, branch; no
+    entries: its children are archived), or, when it has none, one is made from
+    the directory name with the worktree as its checkout. An existing real
+    directory of the name is used as it is.
+
+    When the main checkout already holds a directory for the same session id
+    under another name, the children are archived INTO it: ``record names``
+    maps the worktree's session directory to that name, its manifest is left
+    untouched, and a child whose name is already taken there refuses (a second
+    same-id twin could not be restored: restore finds the directory by the name
+    the record carries).
     """
     from claude_code_hooks_daemon.core.scratch_session import (
+        MANIFEST_NAME,
         SessionError,
         ensure_session_dir,
         read_manifest,
     )
 
+    record_names: dict[str, str] = {}
     for session in names:
         existing = main_root / session
         if existing.is_symlink() or (existing.exists() and not existing.is_dir()):
-            return f"{existing} is not a real directory; restore needs one"
+            return record_names, f"{existing} is not a real directory; restore needs one"
         if existing.is_dir():
             continue
         manifest = read_manifest(worktree_root / session)
@@ -556,11 +568,34 @@ def _mirror_sessions(
                     name=session,
                 )
         except SessionError as exc:
-            return f"{session}: the main checkout's session directory could not be made: {exc}"
-        if made.path.name != session:
             return (
-                f"{session}: the main checkout already holds {made.path.name} for this session, "
-                "so a restore could not find the directory the records name"
+                record_names,
+                f"{session}: the main checkout's session directory could not be made: {exc}",
+            )
+        if made.path.name != session:
+            taken = _taken_child(worktree_root / session, made.path, MANIFEST_NAME)
+            if taken:
+                return record_names, taken
+            record_names[session] = made.path.name
+    return record_names, ""
+
+
+def _taken_child(source: Path, target: Path, manifest_name: str) -> str:
+    """The refusal naming both paths when a child of ``source`` is already in ``target``; else "".
+
+    Nothing is ever overwritten or renamed: a name clash keeps the worktree.
+    ``source``'s own manifest is not a child (it is never archived).
+    """
+    try:
+        children = sorted(item.name for item in source.iterdir())
+    except OSError as exc:
+        return f"{source}: its children could not be listed: {type(exc).__name__}"
+    for child in children:
+        if child != manifest_name and os.path.lexists(target / child):
+            return (
+                f"{source / child}: the main checkout's session directory for this session "
+                f"already holds {target / child}; a worktree entry never replaces or is "
+                "renamed over it: a human moves one of them aside, then runs worktree-reap again"
             )
     return ""
 
