@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import subprocess
 from pathlib import Path
 
@@ -207,3 +209,109 @@ class TestClassifyWorktrees:
     def test_git_failure_raises(self, tmp_path: Path) -> None:
         with pytest.raises(RuntimeError):
             classify_worktrees(tmp_path / "not-a-repo")
+
+
+def _write_bare_repo_with_worktrees(tmp_path: Path) -> tuple[Path, Path, Path]:
+    bare = tmp_path / "bare.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(bare))
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-b", "main")
+    _git(seed, "config", "user.email", "t@example.com")
+    _git(seed, "config", "user.name", "t")
+    (seed / "f").write_text("x")
+    _git(seed, "add", "f")
+    _git(seed, "commit", "-m", "init")
+    _git(seed, "push", str(bare), "main")
+    live = tmp_path / "bare-live"
+    far = tmp_path / "bare-far"
+    _git(bare, "worktree", "add", "-b", "live", str(live), "main")
+    _git(bare, "worktree", "add", "-b", "far", str(far), "main")
+    return bare, live, far
+
+
+class TestReviewTwo:
+    def test_nested_host_root_under_container_root_binds_as_foreign_side(
+        self, main_repo: Path
+    ) -> None:
+        wt = _add_worktree(main_repo, "h")
+        recorded = f"{main_repo}/repo/wts/h"
+        (wt / ".git").write_text(f"gitdir: {main_repo}/repo/.git/worktrees/h\n")
+        (main_repo / ".git" / "worktrees" / "h" / "gitdir").write_text(f"{recorded}/.git\n")
+        result = _classify(main_repo, (_record(main_repo), _record(recorded)))
+        assert result[1].side is WorktreeSide.FOREIGN_SIDE
+        assert result[1].local_path == wt
+        assert result[1].foreign_root == main_repo / "repo"
+
+    def test_bare_detected_from_linked_worktree(self, tmp_path: Path) -> None:
+        bare, live, far = _write_bare_repo_with_worktrees(tmp_path)
+        recorded = "/nonexistent-host/bare-far"
+        (bare / "worktrees" / "bare-far" / "gitdir").write_text(f"{recorded}/.git\n")
+        result = classify_worktrees(live)
+        assert result[0].record.bare is True
+        assert result[0].side is WorktreeSide.LIVE
+        item = next(r for r in result if r.record.path == Path(recorded))
+        assert item.side is WorktreeSide.UNVERIFIABLE
+
+    def test_permission_error_on_stat_propagates_instead_of_reading_as_gone(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        target = main_repo / "wts" / "locked-away"
+        real_stat = os.stat
+
+        def fake_stat(path: str | Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            if Path(path) == target:
+                raise PermissionError(errno.EACCES, "denied")
+            return real_stat(path, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(os, "stat", fake_stat)
+        with pytest.raises(PermissionError):
+            _classify(main_repo, (_record(main_repo), _record(target)))
+
+    def test_path_below_a_file_is_missing(self, main_repo: Path) -> None:
+        result = _classify(main_repo, (_record(main_repo), _record(main_repo / "f.txt" / "x")))
+        assert result[1].side is WorktreeSide.TRULY_GONE
+
+    def test_non_utf8_admin_gitdir_does_not_abort(self, main_repo: Path) -> None:
+        wt = _add_worktree(main_repo, "good")
+        _add_worktree(main_repo, "bad")
+        recorded = f"{FOREIGN_ROOT}/wts/good"
+        _foreignise(main_repo / ".git", wt, "good", recorded)
+        (main_repo / ".git" / "worktrees" / "bad" / "gitdir").write_bytes(b"/x\xff/.git\n")
+        result = _classify(main_repo, (_record(main_repo), _record(recorded)))
+        assert result[1].side is WorktreeSide.FOREIGN_SIDE
+
+    def test_candidate_gitdir_outside_this_repository_is_not_bound(
+        self, main_repo: Path
+    ) -> None:
+        wt = _add_worktree(main_repo, "alien")
+        recorded = f"{FOREIGN_ROOT}/wts/alien"
+        _foreignise(main_repo / ".git", wt, "alien", recorded)
+        (wt / ".git").write_text("gitdir: /elsewhere/other-repo/worktrees/alien\n")
+        result = _classify(main_repo, (_record(main_repo), _record(recorded)))
+        assert result[1].side is WorktreeSide.UNVERIFIABLE
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="chmod does not deny root")
+    def test_unreadable_candidate_dot_git_raises(self, main_repo: Path) -> None:
+        wt = _add_worktree(main_repo, "noread")
+        recorded = f"{FOREIGN_ROOT}/wts/noread"
+        _foreignise(main_repo / ".git", wt, "noread", recorded)
+        (wt / ".git").chmod(0)
+        try:
+            with pytest.raises(OSError):
+                _classify(main_repo, (_record(main_repo), _record(recorded)))
+        finally:
+            (wt / ".git").chmod(0o644)
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="chmod does not deny root")
+    def test_unreadable_admin_gitdir_raises(self, main_repo: Path) -> None:
+        wt = _add_worktree(main_repo, "noadmin")
+        recorded = f"{FOREIGN_ROOT}/wts/noadmin"
+        _foreignise(main_repo / ".git", wt, "noadmin", recorded)
+        link = main_repo / ".git" / "worktrees" / "noadmin" / "gitdir"
+        link.chmod(0)
+        try:
+            with pytest.raises(OSError):
+                _classify(main_repo, (_record(main_repo), _record(recorded)))
+        finally:
+            link.chmod(0o644)
