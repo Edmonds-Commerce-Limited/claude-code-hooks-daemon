@@ -143,7 +143,7 @@ is the authorisation is inert (section above).
 ### Phase 7: Docs and release
 
 - [x] ✅ **Task 7.1**: LLM-UPDATE.md section, skill `upgrade.md` pointer, `standing_authorisations` claude-md
-- [x] ✅ **Task 7.2**: config-changes entry and release note (now `UNRELEASED/config-changes/v3.77.0.yaml` and release note `130`: v3.76.0 was tagged before this merged)
+- [x] ✅ **Task 7.2**: config-changes entry and release note (now `UNRELEASED/config-changes/v3.77.0.yaml` and release note `138`: v3.76.0 was tagged before this merged)
 
 ### Phase 8: Review and gate (coordinator)
 
@@ -178,7 +178,7 @@ dirty check, the skill's ask-stop text.
 - [ ] ⬜ **Task 9.17**: lock paths must be regular files (R6t.2; V26); run `test_upgrade_lock.py` in full after the last `upgrade.sh` edit
 - [ ] ⬜ **Task 9.18**: release procedure verifies the new tag against the owner's own allowed-signers file before publishing (R2.7; V29)
 - [ ] ⬜ **Task 9.19**: end-to-end tests with both real layers, a `breaking: true` manifest and a real rollback (V28); the `valid-before` probe (V25)
-- [ ] ⬜ **Task 9.20**: docs: `CLAUDE/LLM-UPDATE.md` unattended section, release note `130`, `UNRELEASED/config-changes/v3.77.0.yaml` (or the next unreleased version), the owner's key step and the rotation and revocation rules
+- [ ] ⬜ **Task 9.20**: docs: `CLAUDE/LLM-UPDATE.md` unattended section, release note `138`, `UNRELEASED/config-changes/v3.77.0.yaml` (or the next unreleased version), the owner's key step and the rotation and revocation rules
 
 ### Follow-ups from the independent review of the port (`3ebe0b318`)
 
@@ -208,7 +208,7 @@ review also classed each Phase 9 task:
 - [ ] Every test in DESIGN.md section 13 exists and was seen failing first
 - [ ] With no key in the project, no unattended run changes anything, in every test fixture that omits the key
 - [ ] Targeted tests and the full QA gate pass (the gate is run by the coordinator)
-- [x] Release note `130` and the `v3.77.0` config-changes entry in `CLAUDE/UPGRADES/UNRELEASED/` (the release-bound consequences of this plan)
+- [x] Release note `138` and the `v3.77.0` config-changes entry in `CLAUDE/UPGRADES/UNRELEASED/` (the release-bound consequences of this plan)
 - [ ] Rollout: each project in the owner's order took one real unattended upgrade cleanly before the next is switched on
 
 ## Delivery & Milestones

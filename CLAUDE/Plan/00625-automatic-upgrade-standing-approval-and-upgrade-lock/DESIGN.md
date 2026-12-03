@@ -91,7 +91,7 @@ not in the config file, so an install that upgrades into this release gets it
 on. The first upgrade INTO this release is always a normal agent-run upgrade,
 whose release notes and `check-config-migrations` advisory carry the change
 and the opt-out snippet (the `v3.77.0` config-changes manifest and release
-note `130`; superseded by the rollout ruling, see the header). A project that wants it off adds one line. Ruling 1 keeps this
+note `138`; superseded by the rollout ruling, see the header). A project that wants it off adds one line. Ruling 1 keeps this
 and sets its conditions, including the once-only notice. The rejected
 alternative was to write the entry only into new configs (init) so existing
 installs stay off.
