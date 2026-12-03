@@ -82,18 +82,28 @@ def _admin_names_for(recorded: Path, common_git_dir: Path) -> tuple[str, ...]:
     names: list[str] = []
     for entry in sorted(admin_root.iterdir()):
         link = entry / _GITDIR_FILE
-        if link.is_file() and PurePath(link.read_text(encoding="utf-8").strip()) == wanted:
-            names.append(entry.name)
+        if link.is_file():
+            text = link.read_text(encoding="utf-8", errors="replace").strip()
+            if PurePath(text) == wanted:
+                names.append(entry.name)
     return tuple(names)
 
 
-def _names_admin(candidate: Path, admin_names: tuple[str, ...]) -> bool:
-    """Whether ``candidate``'s ``.git`` file names one of ``admin_names``."""
+def _names_admin(candidate: Path, admin_names: tuple[str, ...], common_git_dir: Path) -> bool:
+    """Whether ``candidate``'s ``.git`` file names one of ``admin_names`` of THIS repository.
+
+    The gitdir is in the other side's form, so it cannot be compared in full;
+    its ``<common dir name>/worktrees/<name>`` tail is what can be verified.
+    """
     value = read_gitdir_value(candidate)
     if value is None:
         return False
     target = PurePath(value)
-    return target.parent.name == _WORKTREES_DIR and target.name in admin_names
+    return (
+        target.parent.name == _WORKTREES_DIR
+        and target.parent.parent.name == common_git_dir.name
+        and target.name in admin_names
+    )
 
 
 def _find_local_counterpart(
@@ -106,7 +116,7 @@ def _find_local_counterpart(
     parts = recorded.parts
     for split in range(1, len(parts)):  # longest suffix first
         candidate = main_checkout.joinpath(*parts[split:])
-        if _names_admin(candidate, admin_names):
+        if _names_admin(candidate, admin_names, common_git_dir):
             return candidate, Path(*parts[:split])
     return None
 
@@ -117,17 +127,30 @@ def _classify_missing(
     """Classify a record whose path does not exist on this side."""
     if main_checkout is None:
         return ClassifiedWorktree(record=record, side=WorktreeSide.UNVERIFIABLE)
+    found = _find_local_counterpart(record.path, main_checkout, common_git_dir)
+    if found is not None:
+        return ClassifiedWorktree(
+            record=record,
+            side=WorktreeSide.FOREIGN_SIDE,
+            local_path=found[0],
+            foreign_root=found[1],
+        )
     if path_is_relative_to(record.path, main_checkout):
         return ClassifiedWorktree(record=record, side=WorktreeSide.TRULY_GONE)
-    found = _find_local_counterpart(record.path, main_checkout, common_git_dir)
-    if found is None:
-        return ClassifiedWorktree(record=record, side=WorktreeSide.UNVERIFIABLE)
-    return ClassifiedWorktree(
-        record=record,
-        side=WorktreeSide.FOREIGN_SIDE,
-        local_path=found[0],
-        foreign_root=found[1],
-    )
+    return ClassifiedWorktree(record=record, side=WorktreeSide.UNVERIFIABLE)
+
+
+def _path_is_missing(path: Path) -> bool:
+    """True only when the OS says the path is absent (ENOENT/ENOTDIR).
+
+    Any other failure (a permission error, say) propagates: it must never
+    read as 'gone'.
+    """
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    return False
 
 
 def classify_worktree_records(
@@ -151,7 +174,7 @@ def classify_worktree_records(
     """
     classified: list[ClassifiedWorktree] = []
     for index, record in enumerate(records):
-        if (index == 0 and main_checkout is not None) or record.path.exists():
+        if (index == 0 and main_checkout is not None) or not _path_is_missing(record.path):
             classified.append(ClassifiedWorktree(record=record, side=WorktreeSide.LIVE))
         else:
             classified.append(_classify_missing(record, main_checkout, common_git_dir))
@@ -175,6 +198,5 @@ def classify_worktrees(repo: Path) -> tuple[ClassifiedWorktree, ...]:
         _required_git_output(repo, "worktree", "list", "--porcelain")
     )
     common = _required_git_output(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    is_bare = _required_git_output(repo, "rev-parse", "--is-bare-repository") == "true"
-    main_checkout = None if is_bare else records[0].path
+    main_checkout = None if records[0].bare else records[0].path
     return classify_worktree_records(records, main_checkout, Path(common))

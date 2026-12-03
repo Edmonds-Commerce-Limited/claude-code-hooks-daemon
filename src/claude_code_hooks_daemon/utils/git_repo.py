@@ -179,6 +179,7 @@ _WORKTREE_LINE_PREFIX: Final[str] = "worktree "
 _BRANCH_LINE_PREFIX: Final[str] = "branch " + HEADS_PREFIX
 _LOCKED_MARKER: Final[str] = "locked"
 _PRUNABLE_MARKER: Final[str] = "prunable"
+_BARE_MARKER: Final[str] = "bare"
 
 
 @dataclass(frozen=True)
@@ -190,12 +191,14 @@ class WorktreeRecord:
         branch: The bare branch it has checked out, or None when detached.
         locked: Whether it carries a ``locked`` line (a deliberate hold).
         prunable: Whether git marks it ``prunable`` (its directory is gone).
+        bare: Whether it is the bare repository itself (a ``bare`` line).
     """
 
     path: Path
     branch: str | None
     locked: bool
     prunable: bool
+    bare: bool = False
 
 
 def parse_worktree_porcelain(listing: str) -> tuple[WorktreeRecord, ...]:
@@ -220,6 +223,8 @@ def parse_worktree_porcelain(listing: str) -> tuple[WorktreeRecord, ...]:
             records[-1] = replace(records[-1], locked=True)
         elif line.split(" ", 1)[0] == _PRUNABLE_MARKER:
             records[-1] = replace(records[-1], prunable=True)
+        elif line.strip() == _BARE_MARKER:
+            records[-1] = replace(records[-1], bare=True)
     return tuple(records)
 
 

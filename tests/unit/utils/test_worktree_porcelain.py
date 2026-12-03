@@ -34,7 +34,9 @@ def test_records_without_blank_separators_are_still_split_on_the_worktree_line()
 
 
 def test_bare_line_marks_the_record_bare() -> None:
-    records = parse_worktree_porcelain("worktree /r.git\nbare\n\nworktree /w\nbranch refs/heads/x\n")
+    records = parse_worktree_porcelain(
+        "worktree /r.git\nbare\n\nworktree /w\nbranch refs/heads/x\n"
+    )
 
     assert [r.bare for r in records] == [True, False]
 

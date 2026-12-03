@@ -244,7 +244,7 @@ class TestReviewTwo:
         assert result[1].foreign_root == main_repo / "repo"
 
     def test_bare_detected_from_linked_worktree(self, tmp_path: Path) -> None:
-        bare, live, far = _write_bare_repo_with_worktrees(tmp_path)
+        bare, live, _far = _write_bare_repo_with_worktrees(tmp_path)
         recorded = "/nonexistent-host/bare-far"
         (bare / "worktrees" / "bare-far" / "gitdir").write_text(f"{recorded}/.git\n")
         result = classify_worktrees(live)
@@ -281,9 +281,7 @@ class TestReviewTwo:
         result = _classify(main_repo, (_record(main_repo), _record(recorded)))
         assert result[1].side is WorktreeSide.FOREIGN_SIDE
 
-    def test_candidate_gitdir_outside_this_repository_is_not_bound(
-        self, main_repo: Path
-    ) -> None:
+    def test_candidate_gitdir_outside_this_repository_is_not_bound(self, main_repo: Path) -> None:
         wt = _add_worktree(main_repo, "alien")
         recorded = f"{FOREIGN_ROOT}/wts/alien"
         _foreignise(main_repo / ".git", wt, "alien", recorded)
