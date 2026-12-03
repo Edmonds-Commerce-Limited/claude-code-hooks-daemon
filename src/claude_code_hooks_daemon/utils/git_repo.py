@@ -698,9 +698,7 @@ class GitRepo:
         repository from this whole SET, so a caller asking "does this checkout
         point at X?" must not read ``origin`` alone (Plan 00408 Task 3.8).
         """
-        output = git_output(
-            self.root, "config", "--local", "--get-regexp", _REMOTE_URL_KEY_PATTERN
-        )
+        output = git_output(self.root, "config", "--local", "--get-regexp", _REMOTE_URL_KEY_PATTERN)
         if output is None:
             return ()
         # Each line is `<key> <value>`; a URL never contains the separator.

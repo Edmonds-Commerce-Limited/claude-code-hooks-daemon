@@ -57,9 +57,7 @@ def _foreignise(common: Path, worktree: Path, admin_name: str, recorded_as: str)
     (common / "worktrees" / admin_name / "gitdir").write_text(f"{recorded_as}/.git\n")
 
 
-def _classify(
-    main: Path, records: tuple[WorktreeRecord, ...]
-) -> tuple[ClassifiedWorktree, ...]:
+def _classify(main: Path, records: tuple[WorktreeRecord, ...]) -> tuple[ClassifiedWorktree, ...]:
     return classify_worktree_records(records, main, main / ".git")
 
 
