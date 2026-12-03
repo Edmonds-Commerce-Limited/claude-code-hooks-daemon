@@ -9255,3 +9255,83 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: LOW: process cost, no code defect.
 
 **Status**: ⬜ Open. Process note only, no fix.
+
+### N790 — this repository's promoted-handler prose puts its CLAUDE.md block over the token budget, so the size notice fires at every SessionStart here
+
+**Source**: this seat, 2026-12-03, Plan 00644 (owner question Q4).
+
+**Evidence**: this repository's promoted handlers carry about 8,500 estimated tokens of prose, against the `claude_md.max_block_tokens` default of 5,000 (PR 333). The block-size notice therefore fires on every SessionStart in this repository.
+
+**Severity**: LOW: a standing notice and a larger block than the budget intends.
+
+**Status**: ⬜ Open. Owner choice: prune the promoted handlers (the design data says 6 of the 11 cost about 4,000 tokens for no denies), or raise `max_block_tokens` in `.claude/hooks-daemon.yaml` and record why. Design: `CLAUDE/Plan/Completed/00644-claude-md-compact-rule-list/DESIGN-PROGRESSIVE-DISCLOSURE.md`.
+
+### N791 — which client seats export block-report telemetry is unknown, so the shipped hot-rule list rests on this repository's numbers only
+
+**Source**: this seat, 2026-12-03, Plan 00644 (owner question Q5).
+
+**Evidence**: `block-report --export` writes library rule IDs with counts only, but nothing records which client seats run it or whether sharing the file is acceptable. `HOT_RULE_IDS` in `constants/claude_md_hot_rules.py` was derived from this repository's data.
+
+**Severity**: LOW: the hot list may rank rules that clients rarely hit.
+
+**Status**: ⬜ Open. Owner decision: which seats export, and whether sharing is acceptable. Until then two things wait: the `hooks-daemon` skill step that collects the exports, and regenerating `HOT_RULE_IDS` from merged data.
+
+### N792 — a pull request in merge conflict with main gets no pull_request CI at all, silently
+
+**Source**: this seat, 2026-12-03, PR 334.
+
+**Evidence**: GitHub does not create the `pull_request` run for a PR whose merge with main conflicts. No check appears, and `gh pr checks --watch` exits at once with "no checks reported", which reads as a failure of CI rather than as a conflict.
+
+**Severity**: LOW: a wasted diagnosis, no lost work.
+
+**Status**: ⬜ Open. Process note: when a PR reports no checks, check `mergeable` first; a conflicted PR needs main merged into it. A check that says so in the `gh pr checks` guidance would remove the guess.
+
+### N793 — `branch-sweep` removed a freshly created empty agent branch while its agent was live
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a branch created for an agent, with no commit yet, was swept as merged (its tip is an ancestor of main) and deleted while the agent was still working on it.
+
+**Severity**: MEDIUM: the agent's next commit lands on a branch that no longer exists.
+
+**Status**: ⬜ Open. Fix, test first: the sweep must not treat a branch with no commit of its own as merged work when a live agent or worktree holds it (compare the branch-touch record, N581 shape).
+
+### N794 — the plan-only CodeQL-pending exception to the merge rule let an over-long README index row onto main
+
+**Source**: this seat, 2026-12-02, PR 316, fixed by PR 327.
+
+**Evidence**: PR 316 merged under the exception that lets a plan-only change merge while CodeQL is pending. The over-long plan README index row it carried is checked only by the plan-index test, which runs in the full suite and not in the checks the PR waited for. PR 327 fixed it on main.
+
+**Severity**: LOW to MEDIUM: a red full suite on main from a change that merged green.
+
+**Status**: ⬜ Open. Fix: run the plan-index test (or plan QA at commit time) in the required checks, or narrow the exception so it covers no README row change.
+
+### N795 — two timing tests flake on loaded runners
+
+**Source**: this seat, 2026-12-02 and 2026-12-03.
+
+**Evidence**: `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py::test_a_big_alias_chain_is_judged_quickly` has a 1.5 s limit and failed at 1.93 s on main and 1.58 s on PR 309; both passed on rerun (same shape as N775). `test_provision_sh ... test_a_pulled_upgrade_is_synced_after_the_hook_has_answered` flaked on the 3.11 slow leg (see N596).
+
+**Severity**: LOW to MEDIUM: a red gate on a green change.
+
+**Status**: ⬜ Open. Fix, test first: measure the spread on CI and give each a budget with real headroom, or assert the work done instead of wall-clock time.
+
+### N796 — merged branches kept with a reason still count against the merged pool cap, so every new branch is refused while the reap needs a human terminal
+
+**Source**: this seat, 2026-12-03.
+
+**Evidence**: the merged pool holds 11 of 10, so creating any branch is refused. Branches kept with `branch-keep <name> --reason ...` still count, and `worktree-reap` needs a typed confirmation at a terminal (N774) and keeps worktrees holding the daemon's own runtime files (N776), so an agent cannot clear the pool.
+
+**Severity**: MEDIUM: all new branch work stops until a human acts.
+
+**Status**: ⬜ Open. Decide one rule: either a kept branch leaves the cap count (it has a recorded reason), or the sweep gets an agent-usable route; pin it with a test.
+
+### N797 — a catch-up sub-agent stalled for six hours with no commit
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a sub-agent given a catch-up task made no commit for six hours. It was stopped, and its worktree was committed by hand to keep the work.
+
+**Severity**: LOW: process cost; the work survived only because the worktree was committed manually.
+
+**Status**: ⬜ Open. Process: a stalled-agent check (no commit or tool progress past a limit) that notifies the coordinator; no fix designed.
