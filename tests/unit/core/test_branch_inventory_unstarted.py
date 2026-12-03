@@ -126,13 +126,25 @@ class TestUnstartedBranch:
         record = build_inventory(repo, _CONFIG).records["done"]
         assert record.state == BranchState.MERGED_DEFAULT
 
-    def test_a_missing_reflog_keeps_the_branch_open(self, repo: Path) -> None:
+    def test_an_empty_reflog_with_an_old_tip_is_merged_and_swept(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "old tip")
+        monkeypatch.delenv("GIT_COMMITTER_DATE")
+        _git(repo, "branch", "expired")
+        _reflog(repo, "expired").unlink()
+        record = build_inventory(repo, _CONFIG).records["expired"]
+        assert record.state == BranchState.MERGED_DEFAULT
+        report = clean_sweep(repo, _CONFIG, dry_run=False)
+        assert "expired" in report.deleted
+
+    def test_an_empty_reflog_with_a_tip_inside_the_window_is_open(self, repo: Path) -> None:
         _git(repo, "branch", "bare")
         _reflog(repo, "bare").unlink()
         record = build_inventory(repo, _CONFIG).records["bare"]
         assert record.state != BranchState.MERGED_DEFAULT
-        report = clean_sweep(repo, _CONFIG, dry_run=False)
-        assert report.deleted == ()
+        assert clean_sweep(repo, _CONFIG, dry_run=False).deleted == ()
 
 
 def test_the_grace_window_must_be_at_least_one_hour() -> None:

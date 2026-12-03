@@ -1330,6 +1330,7 @@ def _tip_verdict(run: _Pass, context: _Context, row: _RefRow) -> _Verdict:
             row.refname.removeprefix(_HEADS),
             now=context.moment,
             grace_seconds=run.config.unstarted_grace_hours * 3600,
+            tip_committed_at=row.committed_at,
             read=lambda cwd, *args: _git_in_budget(run, cwd, *args),
         )
     ):

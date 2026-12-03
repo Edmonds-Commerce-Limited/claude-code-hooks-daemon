@@ -81,18 +81,29 @@ def created_at(entries: tuple[ReflogEntry, ...]) -> int | None:
 
 
 def is_unstarted(
-    repo: Path, name: str, *, now: float, grace_seconds: float, read: GitReader
+    repo: Path,
+    name: str,
+    *,
+    now: float,
+    grace_seconds: float,
+    tip_committed_at: int | None,
+    read: GitReader,
 ) -> bool:
     """True when the branch did no work AND was created inside the grace window.
 
-    Fails closed toward keeping the branch: an unreadable, empty or untimed reflog
-    answers True, because deleting a branch whose history cannot be read is the
-    one mistake that loses work.
+    A branch with reflog entries is aged by its oldest entry. Git expires old
+    entries and a repository can have reflogs off, so an empty (or untimed)
+    reflog is aged by the tip's committer date instead: a branch just created at
+    the default tip has a recent tip or a ``Created from`` entry, an old one has
+    neither. An unreadable reflog (a git failure, or a spent budget) and an
+    unknown tip date keep the branch open for this pass; the next pass reads again.
     """
     entries = parse_reflog(read(repo, *reflog_args(name)))
     if entries is None:
         return True
     created = created_at(entries)
     if created is None:
-        return True
+        if tip_committed_at is None:
+            return True
+        return now - tip_committed_at < grace_seconds
     return never_worked(entries) and now - created < grace_seconds

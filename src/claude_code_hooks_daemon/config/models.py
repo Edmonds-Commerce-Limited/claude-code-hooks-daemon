@@ -2586,7 +2586,8 @@ class BranchesConfig(BaseModel):
             reset or rename) stays OPEN work instead of reading as merged. Without it
             a branch made for a sub-agent is counted in the merged pool and swept
             before its first commit. Older than this, an unstarted branch is merged
-            again (deleting it loses nothing). An unreadable reflog keeps the branch.
+            again (deleting it loses nothing). An empty reflog (git expires old entries) is aged by the tip
+            commit's date; an unreadable one keeps the branch for that pass.
     """
 
     model_config = ConfigDict(extra="forbid")

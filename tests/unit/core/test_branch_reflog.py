@@ -69,8 +69,10 @@ class TestJudgement:
 
 
 class TestIsUnstarted:
-    def _check(self, out: _Out | None, now: float) -> bool:
-        return is_unstarted(Path(), "x", now=now, grace_seconds=100, read=_reader(out))
+    def _check(self, out: _Out | None, now: float, tip: int | None = None) -> bool:
+        return is_unstarted(
+            Path(), "x", now=now, grace_seconds=100, tip_committed_at=tip, read=_reader(out)
+        )
 
     def test_fresh_creation_is_unstarted(self) -> None:
         assert self._check(_Out(0, _CREATED), now=1050)
@@ -81,7 +83,16 @@ class TestIsUnstarted:
     def test_work_is_not_unstarted_even_when_young(self) -> None:
         assert not self._check(_Out(0, f"{_COMMIT}\n{_CREATED}"), now=1050)
 
-    def test_unreadable_empty_or_untimed_fails_closed(self) -> None:
+    def test_an_unreadable_reflog_fails_closed(self) -> None:
         assert self._check(None, now=10**9)
+        assert self._check(_Out(1, ""), now=10**9, tip=0)
+
+    def test_an_empty_reflog_is_aged_by_the_tip_commit(self) -> None:
+        assert self._check(_Out(0, ""), now=1050, tip=1000)
+        assert not self._check(_Out(0, ""), now=1100, tip=1000)
+
+    def test_an_empty_reflog_with_an_unknown_tip_time_fails_closed(self) -> None:
         assert self._check(_Out(0, ""), now=10**9)
-        assert self._check(_Out(0, "x\tbranch: Created from main"), now=10**9)
+
+    def test_an_untimed_reflog_is_aged_by_the_tip_commit(self) -> None:
+        assert not self._check(_Out(0, "x\tbranch: Created from main"), now=1100, tip=1000)
