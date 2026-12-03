@@ -180,15 +180,77 @@ class TestLift:
         _git(other, "config", "user.email", "o@example.com")
         _git(other, "config", "user.name", "Olly")
         _git(other, "fetch", "-q", "origin", f"+{KEEP_NOTES_REF}:{KEEP_NOTES_REF}")
-        other_tip = _git(other, "rev-parse", "main")
+        assert _git(other, "rev-parse", "main") == tip
         _git(other, "commit", "-q", "--allow-empty", "-m", "second")
         second = _git(other, "rev-parse", "HEAD")
         keep_branch(other, [second], reason="x", remote="origin", user="Olly", now=1_800_000_050)
         result = _lift(repo, tip, 1_800_000_100)
         assert result.pushed is True
-        assert other_tip == tip
         assert read_keeps(repo, {tip, second}, "origin").get(tip) is None
         assert second in read_keeps(repo, {second}, "origin")
+
+
+class TestClockSkew:
+    """A new event is stamped after every existing one, so it can never lose to it."""
+
+    def _put(self, repo: Path, ref: str, tip: str, body: str) -> None:
+        _git(repo, "notes", f"--ref={ref}", "add", "-f", "-m", body, tip)
+
+    def test_lift_after_a_keep_stamped_later_than_now_still_unkeeps(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        keep_branch(repo, [tip], reason="r", remote="origin", user="A", now=1_800_000_500)
+        result = _lift(repo, tip, 1_800_000_095)
+        assert result.pushed is True
+        assert read_keeps(repo, {tip}, "origin") == {}
+        body = _git(repo, "notes", f"--ref={KEEP_NOTES_REF}", "show", tip)
+        assert "Lifted-At: 2027-01-15T08:08:21Z" in body  # keep time + 1s
+
+    def test_lift_of_a_keep_that_exists_only_in_the_tracking_ref(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        self._put(
+            repo,
+            keep_tracking_ref("origin"),
+            tip,
+            "Kept-Reason: k\nKept-By: A\n" "Kept-At: 2027-01-15T08:08:20Z\n",
+        )
+        assert read_keeps(repo, {tip}, "origin")
+        result = _lift(repo, tip, 1_800_000_095)
+        assert result.pushed is True
+        assert read_keeps(repo, {tip}, "origin") == {}
+
+    def test_rekeep_after_a_tracking_lift_stamped_later_than_now_is_kept(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        self._put(
+            repo,
+            keep_tracking_ref("origin"),
+            tip,
+            _KEEP_T1 + "\nLifted-Reason: l\nLifted-By: B\nLifted-At: 2027-01-15T08:08:20Z\n",
+        )
+        assert read_keeps(repo, {tip}, "origin") == {}
+        keep_branch(repo, [tip], reason="again", remote="origin", user="Tess", now=1_800_000_500)
+        assert read_keeps(repo, {tip}, "origin")[tip].reason == "again"
+
+    def test_rekeep_in_the_same_second_as_a_tracking_lift_is_kept(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        self._put(repo, keep_tracking_ref("origin"), tip, _KEEP_T1 + "\n" + _LIFT_T2)
+        keep_branch(repo, [tip], reason="again", remote="origin", user="Tess", now=1_769_904_000)
+        assert read_keeps(repo, {tip}, "origin")[tip].reason == "again"
+
+    def test_an_outcome_that_is_not_the_intended_one_is_an_error(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        keep_branch(repo, [tip], reason="r", remote="origin", user="A", now=1_800_000_000)
+        monkeypatch.setattr(
+            branch_keep, "_push_with_merge", lambda *a, **k: KeepResult(True, None, None)
+        )
+        monkeypatch.setattr(
+            branch_keep,
+            "_write_note",
+            lambda *a, **k: None,
+        )
+        with pytest.raises(BranchKeepError, match="still kept"):
+            _lift(repo, tip, 1_800_000_100)
 
 
 class TestReadKeepsAcrossRefs:

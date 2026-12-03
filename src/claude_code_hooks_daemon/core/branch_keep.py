@@ -149,12 +149,8 @@ def _kept_tips(repo: Path, ref: str) -> set[str]:
     }
 
 
-def read_keeps(repo: Path, tips: Iterable[str], remote: str) -> dict[str, Keep]:
-    """The standing keep of each of ``tips``, from the local and the tracking ref (offline).
-
-    The newest event across both refs decides: a lift in either ref cancels an older
-    keep in the other, and a re-keep after a lift stands.
-    """
+def _newest_events(repo: Path, tips: Iterable[str], remote: str) -> dict[str, _Event]:
+    """The newest event (keep or lift) of each of ``tips`` across both refs (offline)."""
     wanted = set(tips)
     events: dict[str, list[_Event]] = {}
     for ref in (KEEP_NOTES_REF, keep_tracking_ref(remote)):
@@ -162,12 +158,25 @@ def read_keeps(repo: Path, tips: Iterable[str], remote: str) -> dict[str, Keep]:
             shown = run_git(repo, "notes", f"--ref={ref}", "show", tip, timeout=Timeout.GIT_CONTEXT)
             if shown.returncode == 0:
                 events.setdefault(tip, []).extend(_events(shown.stdout))
-    found: dict[str, Keep] = {}
+    newest: dict[str, _Event] = {}
     for tip, tip_events in events.items():
-        newest = _newest(tip_events)
-        if newest is not None and newest.keep is not None:
-            found[tip] = newest.keep
-    return found
+        latest = _newest(tip_events)
+        if latest is not None:
+            newest[tip] = latest
+    return newest
+
+
+def read_keeps(repo: Path, tips: Iterable[str], remote: str) -> dict[str, Keep]:
+    """The standing keep of each of ``tips``, from the local and the tracking ref (offline).
+
+    The newest event across both refs decides: a lift in either ref cancels an older
+    keep in the other, and a re-keep after a lift stands.
+    """
+    return {
+        tip: event.keep
+        for tip, event in _newest_events(repo, tips, remote).items()
+        if event.keep is not None
+    }
 
 
 def fetch_keeps(repo: Path, remote: str) -> str | None:
@@ -221,16 +230,30 @@ def _push_with_merge(repo: Path, remote: str) -> KeepResult:
     return KeepResult(False, error, f"git push {remote} {KEEP_NOTES_REF}")
 
 
-def _stamp(now: float) -> str:
-    return time.strftime(_ISO, time.gmtime(now))
+def _stamp(now: float, newest: _Event | None) -> str:
+    """``now``, pushed to one second past the newest existing event so it cannot lose to it.
+
+    Clone clocks can disagree; an event stamped at or before an existing one would
+    report success and then lose to it (a lift wins only ties it creates itself).
+    """
+    at = max(int(now), newest.at + 1) if newest is not None else int(now)
+    return time.strftime(_ISO, time.gmtime(at))
 
 
-def _body(reason: str, user: str, now: float) -> str:
-    return f"Kept-Reason: {reason}\nKept-By: {user}\nKept-At: {_stamp(now)}\n"
+def _body(reason: str, user: str, stamp: str) -> str:
+    return f"Kept-Reason: {reason}\nKept-By: {user}\nKept-At: {stamp}\n"
 
 
-def _lift_body(reason: str, user: str, now: float) -> str:
-    return f"Lifted-Reason: {reason}\nLifted-By: {user}\nLifted-At: {_stamp(now)}\n"
+def _lift_body(reason: str, user: str, stamp: str) -> str:
+    return f"Lifted-Reason: {reason}\nLifted-By: {user}\nLifted-At: {stamp}\n"
+
+
+def _write_note(repo: Path, tip: str, body: str, *, append: bool) -> None:
+    """Write (``add -f``) or append (``append``) ``body`` to the local note of ``tip``."""
+    args = ("append", "-m", body, tip) if append else ("add", "-f", "-m", body, tip)
+    written = run_git(repo, "notes", f"--ref={KEEP_NOTES_REF}", *args, timeout=Timeout.GIT_CONTEXT)
+    if written.returncode != 0:
+        raise BranchKeepError(f"could not write the keep note: {written.stderr.strip()}")
 
 
 def _single_line(reason: str) -> str:
@@ -257,21 +280,15 @@ def keep_branch(
             "this branch is already kept with this reason; a re-keep needs a new reason "
             "(say why it is still needed), or delete the branch"
         )
+    newest = _newest_events(repo, distinct, remote)
     for tip in distinct:
-        added = run_git(
-            repo,
-            "notes",
-            f"--ref={KEEP_NOTES_REF}",
-            "add",
-            "-f",
-            "-m",
-            _body(stripped, user, now),
-            tip,
-            timeout=Timeout.GIT_CONTEXT,
-        )
-        if added.returncode != 0:
-            raise BranchKeepError(f"could not write the keep note: {added.stderr.strip()}")
-    return _push_with_merge(repo, remote)
+        body = _body(stripped, user, _stamp(now, newest.get(tip)))
+        _write_note(repo, tip, body, append=False)
+    result = _push_with_merge(repo, remote)
+    outcome = read_keeps(repo, distinct, remote)
+    if any(tip not in outcome or outcome[tip].reason != stripped for tip in distinct):
+        raise BranchKeepError("the keep was written but the branch does not read as kept")
+    return result
 
 
 def lift_keep(
@@ -290,17 +307,11 @@ def lift_keep(
     current = read_keeps(repo, tips, remote)
     if not current:
         raise BranchKeepNotKept("this branch is not kept, so there is no keep to lift")
+    newest = _newest_events(repo, current, remote)
     for tip in sorted(current):
-        appended = run_git(
-            repo,
-            "notes",
-            f"--ref={KEEP_NOTES_REF}",
-            "append",
-            "-m",
-            _lift_body(stripped, user, now),
-            tip,
-            timeout=Timeout.GIT_CONTEXT,
-        )
-        if appended.returncode != 0:
-            raise BranchKeepError(f"could not write the lift note: {appended.stderr.strip()}")
-    return _push_with_merge(repo, remote)
+        body = _lift_body(stripped, user, _stamp(now, newest.get(tip)))
+        _write_note(repo, tip, body, append=True)
+    result = _push_with_merge(repo, remote)
+    if read_keeps(repo, current, remote):
+        raise BranchKeepError("the lift was written but the branch is still kept")
+    return result
