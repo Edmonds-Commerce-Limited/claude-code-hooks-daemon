@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_cleanup import CleanupReport, clean_sweep, render
 from claude_code_hooks_daemon.core.scratch_archive import ArchiveStore
 from claude_code_hooks_daemon.core.scratch_archive_apply import Pressure, pressured_count
+from claude_code_hooks_daemon.core.scratch_archive_expire import expire_due
 from claude_code_hooks_daemon.core.scratch_session import MANIFEST_NAME, ensure_session_dir
 from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport
 from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER, RepositoryMarker, Verdict
@@ -47,6 +48,7 @@ main = _merged_main
 
 _MINUTE = 60.0
 _HOUR = 3600.0
+_DAY = 86400.0
 _NAME = "merged-work"
 _SESSION = "s-20261121T000000Z-abcdefgh"
 _ELSEWHERE: Mapping[int, Path] = {1: Path("/elsewhere")}
@@ -109,6 +111,19 @@ def _kept(main: Path, report: CleanupReport) -> str:
     return text
 
 
+def _expiries(main: Path) -> list[str | None]:
+    with ArchiveStore.open(main / "untracked" / "scratch-archive") as store:
+        return [record.expires_at for record in store.read_index().records]
+
+
+def _cite(main: Path, path: str) -> None:
+    """Commit a tracked file naming ``path`` in the worktree and merge it, so the entry is REFERENCED."""
+    commit_file(_worktree(main), "notes.md", f"see {path} for the data\n", "reference")
+    git(main, "merge", "-q", "--ff-only", _NAME)
+    git(main, "push", "-q", "origin", "main")
+    git(main, "fetch", "-q", "origin")
+
+
 def _verdicts(main: Path) -> list[str]:
     with ArchiveStore.open(main / "untracked" / "scratch-archive") as store:
         return [record.verdict for record in store.read_index().records]
@@ -141,19 +156,15 @@ class TestYoungButQuiet:
 
     def test_a_referenced_young_entry_is_evacuated_too(self, main: Path) -> None:
         _entry(main, "refd")
-        commit_file(
-            _worktree(main), "notes.md", "see untracked/scratch/refd for the data\n", "reference"
-        )
-        git(main, "merge", "-q", "--ff-only", _NAME)
-        git(main, "push", "-q", "origin", "main")
-        git(main, "fetch", "-q", "origin")
+        _cite(main, "untracked/scratch/refd")
 
         report = _sweep(main, ahead=2 * _HOUR)
 
         lines = render(report)
         assert not _worktree(main).exists(), lines
         assert len(_restore_ids(lines)) == 1, lines
-        assert _verdicts(main) == ["UNCERTAIN"]
+        assert _verdicts(main) == ["REFERENCED"]
+        assert _expiries(main) == [None]
 
     def test_a_dry_run_offers_it(self, main: Path) -> None:
         _entry(main)
@@ -199,6 +210,74 @@ class TestYoungButQuiet:
         report = _sweep(main, ahead=45 * _MINUTE)
 
         assert "quiet window" in _kept(main, report)
+
+
+class TestReferencedEntriesNeverExpire:
+    """A tracked file names the entry: its archive is kept for ever, old or young."""
+
+    def test_a_due_referenced_entry_is_evacuated_into_a_never_expiring_archive(
+        self, main: Path
+    ) -> None:
+        _entry(main, "refd")
+        _cite(main, "untracked/scratch/refd")
+
+        report = _sweep(main, ahead=3 * _DAY)
+
+        lines = render(report)
+        assert not _worktree(main).exists(), lines
+        assert len(_restore_ids(lines)) == 1, lines
+        assert _verdicts(main) == ["REFERENCED"]
+        assert _expiries(main) == [None]
+
+    def test_expiry_never_deletes_it_and_it_restores_after_the_worktree_is_gone(
+        self, main: Path
+    ) -> None:
+        _entry(main, "refd")
+        _cite(main, "untracked/scratch/refd")
+        lines = render(_sweep(main, ahead=3 * _DAY))
+        assert not _worktree(main).exists(), lines
+        far = datetime.now(UTC) + timedelta(days=3650)
+
+        with ArchiveStore.open(main / "untracked" / "scratch-archive") as store, store.lock():
+            outcomes = expire_due(
+                store,
+                clock=lambda: far,
+                retention_hours={"DISPOSABLE": 1.0, "UNCERTAIN": 1.0},
+                still_referenced=lambda _records: False,
+            )
+
+        assert [outcome.outcome for outcome in outcomes] != ["expired"]
+        assert not any(outcome.outcome == "expired" for outcome in outcomes)
+        ids = _restore_ids(lines)
+        main_scratch = main / "untracked" / "scratch"
+        main_scratch.mkdir(parents=True, exist_ok=True)
+        args = build_parser().parse_args(["scratch-sweep", "restore", ids[0]])
+        args.project_root = main
+        assert cmd_scratch_sweep(args) == 0
+        assert (main_scratch / "refd" / "a.txt").read_bytes() == b"alpha"
+
+    def test_a_session_child_named_through_its_parent_root_is_kept_for_ever(
+        self, main: Path
+    ) -> None:
+        ensure_session_dir(
+            _scratch(main),
+            "abcdefgh-1234-5678",
+            now=datetime.now(UTC),
+            checkout="the-worktree",
+            branch=_NAME,
+            name=_SESSION,
+        )
+        child = _scratch(main) / _SESSION / "child"
+        child.mkdir()
+        (child / "a.txt").write_bytes(b"in a session")
+        _cite(main, f"untracked/scratch/{_SESSION}")
+
+        report = _sweep(main, ahead=3 * _DAY)
+
+        lines = render(report)
+        assert not _worktree(main).exists(), lines
+        assert _verdicts(main) == ["REFERENCED"]
+        assert _expiries(main) == [None]
 
 
 class TestInsideTheQuietWindow:

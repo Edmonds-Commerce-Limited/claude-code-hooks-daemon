@@ -169,7 +169,7 @@ class TestBlockers:
 
     @pytest.mark.parametrize(
         "verdict",
-        [Verdict.PROTECTED, Verdict.KEPT, Verdict.REFERENCED, Verdict.STUCK, Verdict.LIVE],
+        [Verdict.PROTECTED, Verdict.KEPT, Verdict.STUCK, Verdict.LIVE],
     )
     def test_a_due_row_with_a_holding_verdict_blocks(self, root: Path, verdict: Verdict) -> None:
         make(root, "a", "b")
@@ -349,10 +349,28 @@ class TestQuietWindow:
         result = quiet_gate(report(root, in_use), minutes=0)
         assert result.blockers == ("a: LIVE",)
 
-    def test_a_due_referenced_entry_still_blocks(self, root: Path) -> None:
+    def test_a_due_referenced_entry_passes_on_the_terms_of_a_young_one(self, root: Path) -> None:
+        """Age must not flip the outcome: an old cited entry goes where a young one does."""
         make(root, "a")
         result = quiet_gate(report(root, row("a", Verdict.REFERENCED)))
-        assert result.blockers == ("a: REFERENCED",)
+        assert result.blockers == ()
+        assert dict(result.by_verdict) == {"REFERENCED": 1}
+
+    def test_a_due_referenced_session_child_passes_too(self, root: Path) -> None:
+        name = "s-20261121T000000Z-abcdefgh"
+        (root / name).mkdir()
+        (root / name / "child").mkdir()
+        info = (root / name).stat()
+        sub = SweepReport(
+            str(root / name),
+            (row("child", Verdict.REFERENCED),),
+            True,
+            (),
+            (),
+            identity=(info.st_dev, info.st_ino),
+        )
+        rep = dataclasses.replace(report(root, row(name, Verdict.STUCK)), sessions=(sub,))
+        assert quiet_gate(rep).blockers == ()
 
     def test_a_session_child_follows_the_same_rule(self, root: Path) -> None:
         name = "s-20261121T000000Z-abcdefgh"

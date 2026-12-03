@@ -797,7 +797,7 @@ class TestEvacuationExpiresNothing:
             assert record.archive_id in listed, listed
 
 
-_BLOCKING = frozenset({"KEPT", "PROTECTED", "REFERENCED", "STUCK"})
+_BLOCKING = frozenset({"KEPT", "PROTECTED", "STUCK"})
 _KINDS = ("due_file", "due_dir", "young", "due_file", "kept", "live", "session", "fresh")
 
 
