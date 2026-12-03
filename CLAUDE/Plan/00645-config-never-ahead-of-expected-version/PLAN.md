@@ -54,7 +54,8 @@ code.
 
 - [ ] ⬜ **Task 1.1**: `config/surface.py`: walk `Config` and emit a
   deterministic surface. Each node is closed or open with its field names, and
-  each `Literal`/enum field has its value set. Include handler option schemas
+  each `Literal`/enum field has its value set. Handle all nine `extra="allow"`
+  nodes (see DESIGN.md). Include handler option schemas
   where a handler declares one. Tests: `branches` closed with `home`;
   top-level open; ordering stable.
 - [ ] ⬜ **Task 1.2**: Ship surfaces in the package
@@ -63,8 +64,10 @@ code.
   RELEASING.md.
 - [ ] ⬜ **Task 1.3**: Backfill script: build each released tag's surface in a
   throwaway worktree from that tag's own models. A tag that cannot import gets
-  no file. Establish, against a real old tag, whether an unknown handler name
-  is rejected. Commit the generated files.
+  no file. Establish, against a real old tag, three unverified items (test):
+  whether an unknown handler name under `handlers.<event>` is rejected, whether
+  a v3.73.x pin rejects `branches.home`, and what `schemas/` holds. Commit the
+  generated files.
 - [ ] ⬜ **Task 1.4**: Manifest cross-check test: each manifest `added` key is
   absent at V-1 and present at V. Enforced from this release on, reported for
   older releases.
@@ -90,9 +93,9 @@ code.
   say "upgrade to vX.Y.Z first" where the pin does not know it.
 - [ ] ⬜ **Task 3.2**: Upgrade. Recording the pin becomes FATAL (rollback)
   when the merged config is ahead of the pin left on disk
-  (`upgrade_version.sh:1251`, `:1862`). A branch install refuses to leave
-  config ahead of its unchanged pin, and says why. Trace `install_version.sh`
-  for the same shape and fix it there too.
+  (`upgrade_version.sh:1251`, `:1862`) and likewise in `install_version.sh:651`
+  (also a `print_warning` today). A branch install refuses to leave config
+  ahead of its unchanged pin, and says why.
 
 ### Phase 4: Configs already ahead, and release
 
@@ -130,6 +133,16 @@ code.
   pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/`.
 - [ ] N798's Status in the Plan 00474 ledger is updated to Fixed, with the
   delivering commits.
+
+## Related plans
+
+- [00559](../00559-daemon-clone-follows-expected-version-after-pull/PLAN.md):
+  the same defect from the other side (clone behind the pin); cross-link only.
+- [00065](../Completed/00065-version-aware-config-migration/PLAN.md):
+  manifests and `check-config-migrations`, prior art.
+- [00477](../Completed/00477-provision-a-fresh-clone/PLAN.md): the
+  `.claude/HOOKS-DAEMON.md` header pin record.
+- PR 318 / release note 134.
 
 ## Delivery & Milestones
 

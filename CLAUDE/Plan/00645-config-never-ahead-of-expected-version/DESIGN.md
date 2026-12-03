@@ -2,7 +2,7 @@
 
 The investigation behind [PLAN.md](PLAN.md), for niggle N798 in
 [the Plan 00474 ledger](../00474-niggles-ledger-seventeen/NIGGLES.md). Line
-numbers are from `main` at `3066b6aae`.
+numbers are from `main` at `3066b6aae` (package version 3.76.0).
 
 ## The failure
 
@@ -26,8 +26,10 @@ If it can, that is a serious daemon bug.
   as it is (`:186-188`).
 - Read back by `read_expected_version` (`:137-169`), by the session-start
   `version_check` drift notice (`handlers/session_start/version_check.py:452`),
-  by `install/background_sync.py`, and in shell by
-  `scripts/install/expected_version.sh:20-29` and the provision resolver.
+  by `install/background_sync.py` and `daemon_sync_after_merge`, and in shell by
+  `_resolve_expected_version` (`.claude/init.sh:3322`, called at `:3295`). The
+  shell WRITER wrapper is `record_expected_version` in
+  `scripts/install/expected_version.sh:20-29`, which calls the Python CLI.
 - This repository (self-install) carries no pin: `.claude/hooks-daemon.yaml`
   has `self_install_mode: true` and no `expected_version`.
 
@@ -35,11 +37,19 @@ If it can, that is a serious daemon bug.
 
 - `HandlerConfig` (`models.py:92`), `BranchesConfig` and most sub-models use
   `extra="forbid"`. A key the model lacks fails `Config.model_validate`.
-- The top-level `Config` (`models.py:3629`), `HandlersConfig` (`:285`) and
-  `DaemonConfig` (`:2063`) use `extra="allow"`. So a whole NEW top-level block
-  (for example `scratch`, v3.77.0) passes an older daemon. The older daemon then
-  ignores it without saying so. The tree is open in some places and closed in
-  others, so "known to version V" must be recorded per node.
+- These nodes use `extra="allow"` (the `model_config` line): `Config` (`:3629`),
+  `HandlersConfig` (`:285`), `EventHandlersConfig` (`:187`), `PluginConfig`
+  (`:580`), `PluginsConfig` (`:637`), `InputValidationConfig` (`:656`),
+  `PayloadCaptureConfig` (`:1617`), `VerdictLogConfig` (`:1671`) and
+  `DaemonConfig` (`:2063`). Every other node rejects unknown keys. So a whole
+  NEW top-level block passes an older daemon, which then ignores it without
+  saying so. The next release's `scratch` block (v3.77.0, not yet released:
+  pyproject is 3.76.0 and it appears only in
+  `CLAUDE/UPGRADES/UNRELEASED/config-changes/v3.77.0.yaml`) will be such a
+  case for pre-3.77 daemons. It is a declared field of `Config` today
+  (`models.py:3648`). The tree is open in some places and closed in others, so
+  "known to version V" must be recorded per node, and the Task 1.1 walker must
+  handle all nine open nodes.
 - The daemon CLI loads and validates at start (`daemon/cli.py:444-456`). The
   error text is `validation_ux.py:117` (`Unknown field '<name>' at: <loc>`).
   After PR 318 / release note 134, only `stop` and `status` tolerate an invalid
@@ -54,14 +64,17 @@ Yes, but it cannot be the authority:
 - `CLAUDE/UPGRADES/config-changes/vX.Y.Z.yaml` (`SCHEMA.md`) lists
   `added`/`renamed`/`removed`/`changed` keys per release. It feeds
   `check-config-migrations` (`cli.py:5187`), an ADVISORY.
-- It has gaps. There are 63 files. Releases v3.0 to v3.18 have none, and many
+- It has gaps. There are 62 manifests (63 files with `SCHEMA.md`). Releases v3.0 to v3.18 have none, and many
   later minors (v3.20, v3.21, v3.23, v3.28, v3.30, ...) have none either.
   `SCHEMA.md:12-14` says a missing file is ambiguous. History was backfilled
   from the CHANGELOG (`SCHEMA.md:144`). Some entries are written per handler
   (`handlers.pre_tool_use.x`) and some per option, so the recorded detail is
   uneven.
-- No machine-readable config schema ships with a release. The `schemas/`
-  directory holds session-state schemas only.
+- No machine-readable config schema appears to ship with a release. The only
+  `schemas/` directory is `src/claude_code_hooks_daemon/schemas/`, whose three
+  files (`session-state.json`, `session-state-watch.json`,
+  `mode-history.json`) are session-state schemas. Its content is to be
+  confirmed in Task 1.3 (see Not verified).
 
 Decision: the authority is **the pinned release's own models**. The record
 will be a generated "config surface" snapshot. The manifests serve only as a
@@ -72,15 +85,22 @@ cross-check.
 | Writer                                                                                                 | Today                                                                                      | Gap                                                                                                                                                                                         |
 | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Upgrade (`scripts/upgrade_version.sh`, step 5 `config_preserve.sh` merge)                              | Merges the new default config in. Then records the pin at the very end (`:1251`, `:1862`). | Recording the pin is NON-FATAL (`print_warning`). A failure, or a branch install (`expected_version.py:186`), leaves new fields beside an old pin. A partial commit can also split the two. |
-| Install (`install_version.sh`)                                                                         | Records the pin.                                                                           | Same non-fatal shape (not traced line by line).                                                                                                                                             |
+| Install (`install_version.sh`)                                                                         | Records the pin.                                                                           | Same non-fatal shape: `print_warning ... (non-fatal ...)` at `install_version.sh:651`.                                                                                                      |
 | Daemon advisories (`core/claude_md_injector.py:973,995`, `handlers/session_start/branch_sweep.py:285`) | Tell the agent to SET `branches.home`, in the running daemon's words.                      | A running daemon newer than the pin advises keys the pin does not know. This is the likely N798 path.                                                                                       |
 | `check-config-migrations` / post-upgrade autorun (Plan 00308), `configure` and `optimise` skills       | Suggest keys from the running release's manifests and models.                              | Same: they suggest against the running release, not the pin.                                                                                                                                |
 | Hand edits                                                                                             | Nothing.                                                                                   | Nothing judges them until a restart.                                                                                                                                                        |
 
-The daemon does not write `branches.home` itself. A grep of `src/` for YAML
-dumps finds no config writer apart from `expected_version.py` and the upgrade's
-merge. So "the daemon writes a field its pin does not know" in practice means
-"the daemon TELLS an agent to write one".
+The daemon does not write `branches.home` itself. `expected_version.py` edits
+lines and does not dump YAML. The Python config writer is `Config.to_yaml`
+(`models.py:3909`, `yaml.safe_dump`, `exclude_unset`) and `Config.save`
+(`:3932`). Other `yaml.safe_dump` sites in `src/` write other documents:
+`handlers/session_start/monorepo_detector.py:177`,
+`install/worktree_seed_report.py:277` and `remote_docs/capture.py:210`. A grep
+of `src/` finds no caller of `save` or `to_yaml` outside `models.py`, so
+nothing writes the project config from Python except `expected_version.py`
+(lines) and, in shell, the upgrade merge. If a caller of `Config.save` appears,
+Phase 3 must cover it. In practice "the daemon writes a field its pin does not
+know" means "the daemon TELLS an agent to write one".
 
 ### Commit-time gates
 
@@ -150,8 +170,9 @@ below.
 2. **Writer guard.** Every daemon advisory that names a config key to set
    first checks that key against the pin. Where the pin does not know it, the
    advisory says "upgrade to vX.Y.Z first" instead of "set the key".
-   `record_expected_version` failure becomes FATAL in the upgrade (`:1251`,
-   `:1862`) when the merged config fails `check_against_pin` for the old pin.
+   `record_expected_version` failure becomes FATAL in the upgrade
+   (`upgrade_version.sh:1251`, `:1862`) and the install
+   (`install_version.sh:651`) when the merged config fails `check_against_pin` for the old pin.
    On a branch install the upgrade refuses to leave config ahead of the
    unchanged pin, and names that.
 3. **Session-start and `diagnose`/`doctor` line.** `version_check` adds one
@@ -202,11 +223,16 @@ listed keys, or upgrade so the pin moves to a release that knows them.
 
 - The exact N798 write path. The likeliest is an advisory from a running
   daemon newer than the pin, but the client's history was not available.
-- Whether an older daemon rejects an UNKNOWN HANDLER NAME under
-  `handlers.<event>` (`HandlersConfig` is `extra="allow"`, but the registry may
-  refuse later). The snapshot task must establish it from a real old tag.
-- Whether `install_version.sh` has the same non-fatal pin write as the upgrade
-  (not traced line by line).
+- To confirm against a real old tag in Task 1 (test): whether an older daemon
+  rejects an UNKNOWN HANDLER NAME under `handlers.<event>`. Static read only:
+  `EventHandlersConfig` is `extra="allow"` (`:187`) and `HandlerConfig` is
+  forbid (`:92`), so an unknown name is accepted as an extra, while an unknown
+  field inside a known handler is rejected. The registry may refuse later.
+- To confirm against a real old tag in Task 1 (test): that a daemon pinned at
+  v3.73.x rejects `branches.home` with `Unknown field`. Consistent with
+  `BranchesConfig` being forbid, but no old tag was run.
+- To confirm in Task 1 (test): the content of
+  `src/claude_code_hooks_daemon/schemas/`. Only the file names were listed.
 - Whether every historical tag's models import cleanly for the backfill.
 - Whether the top-level `extra="allow"` acceptance of a new block is followed
   by a later check elsewhere that rejects it (only `Config.model_validate` was
@@ -217,3 +243,15 @@ listed keys, or upgrade so the pin moves to a release that knows them.
   PLAN.md files. Plan 00559 (clone follows the pin after a pull) and PR 318
   (provision judges config by the TARGET release) are adjacent, and neither
   covers commit time or writers.
+
+## Related plans
+
+- [Plan 00559](../00559-daemon-clone-follows-expected-version-after-pull/PLAN.md):
+  the same defect from the opposite side (a clone BEHIND the pin). Cross-linked,
+  not merged.
+- [Plan 00065](../Completed/00065-version-aware-config-migration/PLAN.md):
+  manifests and `check-config-migrations`, prior art for the cross-check.
+- [Plan 00477](../Completed/00477-provision-a-fresh-clone/PLAN.md): the
+  `.claude/HOOKS-DAEMON.md` header pin record and `expected_version`
+  provisioning.
+- PR 318 / release note 134 (`stop` and `status` tolerate a newer config).
