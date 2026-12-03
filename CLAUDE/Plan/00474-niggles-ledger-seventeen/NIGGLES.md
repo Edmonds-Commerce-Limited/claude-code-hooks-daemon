@@ -9346,15 +9346,15 @@ The review's harmless main gaps are recorded as N771.
 
 **Status**: ⬜ Open. Fix direction: validate every config change, whether written by the daemon, an upgrade, or hand-edited and committed, against `expected_version` rather than the running daemon; refuse or warn loudly at commit time (an existing commit gate fits) when the config uses a field the pinned version does not know. Test first.
 
-### N799 — the worktree seed error names unusable entries by position only, and a seed entry cannot be scoped to one checkout kind
+### N799 — a seed entry cannot be scoped to one checkout kind, so one absent entry fails every worktree where it legitimately does not exist
 
 **Source**: dogfood/field report, 2026-12-03.
 
-**Evidence**: the `WorktreeSeedError` message ("Cannot seed worktree - N configured entries are unusable") gives positions, so a user cannot tell WHICH entries are absent. There is also no way to scope an entry to one checkout kind (for example a vault entry that must stay required on a desktop but may be absent in a container), short of a per-checkout config. Marking an entry `optional: true` exists today, but in a shared config it also hides the entry going missing where it must exist.
+**Evidence**: a client project's shared config lists seven seed entries (protected secret files, a local settings file, a vendored directory and its hash file) that exist on a desktop checkout and not in a container checkout. In the container every isolated-worktree creation failed with `WorktreeSeedError`: "Cannot seed worktree - 7 configured entries are unusable". The full message names each absent entry by path (`worktree_seeding.py:105`, raised at `:296-300`), but a log or relay that carries only the headline reads as an anonymous count, so the report called it "by position". There is no way to scope an entry to one checkout kind (for example a vault entry that must stay required on a desktop but may be absent in a container), short of a per-checkout config. Marking an entry `optional: true` exists today (an absent optional entry is skipped with a log line), but in a shared config it also hides the entry going missing where it must exist.
 
-**Severity**: MEDIUM: a hard failure with an unhelpful message, and a choice between a weaker check and a per-checkout config.
+**Severity**: MEDIUM: a hard failure, and a choice between a weaker check and a per-checkout config.
 
-**Status**: ⬜ Open. Fix direction: name the absent entries in the error; add a per-entry scope or a required-where condition. Test first.
+**Status**: ⬜ Open. Fix direction: add a per-entry scope or a required-where condition so one shared config can say "required here, optional there"; consider putting the first few absent paths in the headline so a truncated log still names them. Test first. Correction recorded after independent review: the first draft of this entry wrongly said the error names entries by position only; only the two protected-link refusals do (`worktree_seeding.py` copy-mode check, `worktree_seed_apply.py:242-252, 289`), and neither concerns absence.
 
 ### N800 — a seat stuck behind a down daemon cannot ask for help, and a daemon that dies right after start leaves no startup output
 
