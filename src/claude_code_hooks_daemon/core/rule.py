@@ -157,7 +157,10 @@ class RuleFormatter:
         """Render the full verbose block for the first fire of this rule.
 
         Contains the rule_id, blocked literal, and the full ``Rule.verbose``
-        teaching content.  Always longer than ``terse()``.
+        teaching content.  Always longer than ``terse()``. The Fix and
+        explain-rule footer is NOT part of it: the chain appends that once,
+        after whatever text the handler adds below this (Plan 00644), and
+        ``explain-rule`` prints this body without a pointer to itself.
 
         Args:
             rule: The rule to render.
@@ -184,3 +187,49 @@ class RuleFormatter:
             The headline, without a trailing newline.
         """
         return f"BLOCKED [{rule.rule_id}]: {blocked or rule.blocked}"
+
+    def with_fix_footer(self, reason: str, rule: Rule) -> str:
+        """``reason`` ending with ``Fix: <fix> Full detail: <explain-rule ID>``, once.
+
+        The rule-ID-to-Fix mapping must be reachable from every block message
+        (Plan 00644). A reason that already names this rule's explain pointer
+        (the ``terse()`` form, or a reason already given this footer) is
+        returned unchanged, so applying it twice is harmless.
+
+        Args:
+            reason: The block message as the handler wrote it.
+            rule: The rule the denial is filed under.
+
+        Returns:
+            The message with the footer appended, or unchanged.
+        """
+        pointer = _EXPLAIN_SUFFIX.format(
+            wrapper=daemon_cli_command_for_docs(CliCommand.EXPLAIN_RULE), rule_id=rule.rule_id
+        )
+        if pointer in reason:
+            return reason
+        return f"{reason.rstrip()}{_FOOTER_LEAD}{rule.fix}\n{pointer}"
+
+    @staticmethod
+    def split_fix_footer(reason: str) -> tuple[str, str]:
+        """``(body, footer)``: ``reason`` without, and with only, a trailing Fix footer.
+
+        A reason ``with_fix_footer`` did not end leaves an empty footer. A caller
+        that shortens a message (the collect-all excerpt) cuts the body and keeps
+        the footer, so the Fix and pointer survive the cut.
+        """
+        start = reason.rfind(_FOOTER_LEAD)
+        if start == -1:
+            return reason, ""
+        tail = reason[start:]
+        last_line = tail.rstrip().rsplit("\n", 1)[-1]
+        if not _FOOTER_POINTER_LINE.match(last_line):
+            return reason, ""
+        return reason[:start], tail
+
+
+# The Fix footer ``with_fix_footer`` ends a block message with (Plan 00644):
+# a blank line, ``Fix: <fix>``, then the explain pointer as the last line.
+# Declared below the class so the module head stays as Plan 00116 laid it out.
+_FOOTER_LEAD = "\n\nFix: "
+_FOOTER_POINTER_LINE = re.compile(r"^Full detail: \S.* R-[A-Z0-9]+(?:-[A-Z0-9]+)*$")
