@@ -165,6 +165,11 @@ the code.
   is archived through the same gate and apply path as a root entry, and the
   emptied session directory is removed. A keep marker or a held child still
   keeps the worktree. Restore after the worktree is gone is tested.
+- [x] ✅ **Task 2.9**: A merged worktree is no longer held for a day by its own
+  fresh scratch (N824). Evacuation archives an entry held by its age alone
+  once it has been quiet for `branches.evacuation_quiet_minutes` (default 60),
+  including a REFERENCED one (archived as UNCERTAIN); in-use, KEPT, PROTECTED
+  and STUCK entries still hold, and the check is repeated before packing.
 
 ### Phase 3: Worktree WIP visibility
 

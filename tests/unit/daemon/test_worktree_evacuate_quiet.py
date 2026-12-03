@@ -245,8 +245,13 @@ class TestInsideTheQuietWindow:
 
         report = _sweep(main, ahead=2 * _HOUR, probe=probe)
 
+        text = "\n".join(render(report))
         assert len(calls) >= 2
-        _kept(main, report)
+        assert _worktree(main).is_dir(), text
+        assert _NAME in _heads(main), text
+        # The fresh classification before packing saw the write and refused the entry.
+        assert "not-actionable" in text, text
+        assert _restore_ids(render(report)) == []
         assert (entry / "a.txt").is_file()
         assert (entry / "late.txt").is_file()
 

@@ -20,7 +20,9 @@ DESIGN.md section 5.2. One run, under the store lock, in this order:
    tracked file still names.
 
 REFERENCED, STUCK, PROTECTED and LIVE entries are never touched; that REFERENCED
-is not archived diverges from DESIGN 5.2 (recorded in DESIGN section 13).
+is not archived diverges from DESIGN 5.2 (recorded in DESIGN section 13). The one
+exception is a worktree evacuation of a merged branch (``Pressure.evacuating``),
+which also archives a REFERENCED entry held only by its age, as UNCERTAIN.
 """
 
 from __future__ import annotations
@@ -95,6 +97,9 @@ _LOG = logging.getLogger(__name__)
 #: The only verdicts an apply run acts on, and only when the entry is due.
 ACTIONABLE = frozenset({Verdict.DISPOSABLE, Verdict.UNCERTAIN})
 
+#: What a worktree evacuation may archive while the entry is held by its age alone.
+_EVACUABLE_YOUNG = ACTIONABLE | {Verdict.REFERENCED}
+
 #: Step names passed to ``after_step`` (the crash-test seam).
 STEP_CLAIM = "claim"
 STEP_PACK = "pack"
@@ -143,6 +148,12 @@ class Pressure:
     #: ``(path, birth stamp)`` of each consented entry: the run packs a not-due
     #: entry only while its name still holds that very inode (device, inode, birth).
     identities: frozenset[tuple[str, BirthStamp]] = frozenset()
+    #: True only for a worktree evacuation of a merged branch (Plan 00646 Task 2.9):
+    #: ``idle_hours`` is then the quiet window, a young entry a tracked file names
+    #: (``ttl_hold`` REFERENCED) is a candidate too, no reference holds such an
+    #: entry at claim time, and a young entry is archived under at least the
+    #: UNCERTAIN retention. Never set for ``scratch-sweep --apply``.
+    evacuating: bool = False
 
 
 def pressure_for(
@@ -618,8 +629,18 @@ def _candidate(row: EntryRow, pressure: Pressure | None) -> bool:
     return (
         pressure is not None
         and not row.due
-        and row.ttl_hold in ACTIONABLE
-        and row.age_hours >= pressure.idle_hours
+        and row.ttl_hold in (_EVACUABLE_YOUNG if pressure.evacuating else ACTIONABLE)
+        and row.idle_for() >= pressure.idle_hours * 3600.0
+    )
+
+
+def _reference_holds(row: EntryRow, pressure: Pressure | None) -> bool:
+    """False only for a young REFERENCED row of an evacuation: its reference is already judged."""
+    return not (
+        pressure is not None
+        and pressure.evacuating
+        and not row.due
+        and row.ttl_hold is Verdict.REFERENCED
     )
 
 
@@ -655,9 +676,13 @@ def _skip_reason(row: EntryRow) -> str:
     return f"{pending_verdict(row).value} (not yet due: within its TTL)"
 
 
-def _safe(facts: ApplyFacts, name: str) -> bool:
-    """A fresh liveness and reference reading both say the entry may go."""
-    return not facts.entry_live(name) and not facts.referenced(name)
+def _safe(facts: ApplyFacts, name: str, *, check_references: bool = True) -> bool:
+    """A fresh liveness and reference reading both say the entry may go.
+
+    ``check_references`` is False only for a young REFERENCED row of a worktree
+    evacuation (:func:`_reference_holds`); liveness is always read.
+    """
+    return not facts.entry_live(name) and not (check_references and facts.referenced(name))
 
 
 def _apply_row(
@@ -701,7 +726,9 @@ def _apply_row(
             expected,
             max_inodes=settings.max_inodes,
             max_depth=settings.max_depth,
-            liveness_ok=lambda: _safe(facts, name),
+            liveness_ok=lambda: _safe(
+                facts, name, check_references=_reference_holds(row, settings.pressure)
+            ),
         )
     except (ClaimRefused, ValueError) as exc:
         return EntryOutcome(name, "refused", str(exc))
@@ -769,10 +796,15 @@ def _archive_claimed(
 
 
 def _record(row: EntryRow, packed: PackResult, settings: ApplySettings) -> ArchiveRecord:
-    verdict = pending_verdict(row).value
+    verdict = pending_verdict(row)
     proofs = row.proofs if row.ttl_hold is None else row.ttl_hold_proofs
+    if settings.pressure is not None and settings.pressure.evacuating and not row.due:
+        # A young entry has not earned the short hold; REFERENCED has no retention of its own.
+        if verdict in (Verdict.DISPOSABLE, Verdict.REFERENCED):
+            verdict, proofs = Verdict.UNCERTAIN, ()
+    verdict_name = verdict.value
     packed_at = settings.clock()
-    hold = settings.retention_hours[verdict]
+    hold = settings.retention_hours[verdict_name]
     if settings.pressure is not None and not row.due:
         # Packing early is not removing early: the TTL's remainder is added.
         hold += max(0.0, settings.pressure.ttl_hours - row.age_hours)
@@ -781,7 +813,7 @@ def _record(row: EntryRow, packed: PackResult, settings: ApplySettings) -> Archi
         archive_id=packed.archive_id,
         original_path=str(PurePosixPath(settings.original_prefix) / row.name),
         checkout=settings.checkout,
-        verdict=verdict,
+        verdict=verdict_name,
         proof_ids=tuple(proof.value for proof in proofs),
         packed_at=packed_at.isoformat(),
         expires_at=expires_at.isoformat(),

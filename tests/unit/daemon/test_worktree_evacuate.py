@@ -849,6 +849,7 @@ def _oracle(tree: ScratchTree, now: float, cwds: dict[int, Path]) -> list[str]:
         config=config.scratch,
         reference_roots=tuple(config.reference_repos.roots),
     )
+    quiet_seconds = config.branches.evacuation_quiet_minutes * 60.0
     document = report_json(sources.classify(root))
     if not document["complete"]:
         return ["incomplete"]
@@ -857,11 +858,19 @@ def _oracle(tree: ScratchTree, now: float, cwds: dict[int, Path]) -> list[str]:
     rows = [row for row in document["entries"] if row["name"] not in split] + [
         row for sub in document["sessions"] for row in sub["entries"]
     ]
-    return [
-        f"{row['name']}: {row['verdict']}"
-        for row in rows
-        if row["verdict"] in _BLOCKING or (row["verdict"] == "LIVE" and row["ttl_hold"] is None)
-    ]
+    return [f"{row['name']}: {row['verdict']}" for row in rows if _holds(row, quiet_seconds)]
+
+
+def _holds(row: dict[str, Any], quiet_seconds: float) -> bool:
+    """Whether a reap must keep the worktree for ``row`` (Plan 00646 Task 2.9 widened the young rows)."""
+    if row["verdict"] in _BLOCKING:
+        return True
+    if row["verdict"] != "LIVE":
+        return False
+    if row["ttl_hold"] is None:
+        return True
+    # Young: held by its age alone, so only a holding verdict underneath or a write inside the window.
+    return row["ttl_hold"] in {"KEPT", "PROTECTED", "STUCK"} or row["idle_seconds"] < quiet_seconds
 
 
 class TestProperty:

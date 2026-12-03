@@ -9604,4 +9604,4 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: HIGH: the pool fills with every merge and blocks new work for a day.
 
-**Status**: 🔄 In progress: [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.9 on this branch. Test first.
+**Status**: ✅ Fixed by Plan 00646 Task 2.9 (release note 148): a merged worktree's evacuation archives an entry held by its age alone (TTL, or REFERENCED and not yet due) once nothing in it has changed for `branches.evacuation_quiet_minutes` (default 60); an entry in use, and a KEPT, PROTECTED or STUCK one, still holds the worktree, and the check is repeated before packing. Plain `scratch-sweep --apply` keeps the TTL.

@@ -190,7 +190,10 @@ def evacuate_scratch(
     sources = _sources(main, worktree, config, seams)
     report = sources.classify(sweep_root)
     gate = evacuation_gate(
-        report, ttl_hours=float(sweep_root.ttl_hours), max_inodes=sources.max_inodes
+        report,
+        ttl_hours=float(sweep_root.ttl_hours),
+        max_inodes=sources.max_inodes,
+        quiet_minutes=config.branches.evacuation_quiet_minutes,
     )
     if gate.blockers:
         return keep(*gate.blockers)

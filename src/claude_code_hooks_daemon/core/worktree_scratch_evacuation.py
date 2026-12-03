@@ -15,7 +15,12 @@ session-named name that is not a plain directory (a link, a file, a
 repository), still refuses the worktree.
 
 An entry passes when its walk is complete and it is either due with an
-actionable verdict, or not due and held by its TTL alone. It must also have a
+actionable verdict, or not due and held by its age alone (``ttl_hold`` set: LIVE
+because young, never because something uses it) and QUIET: nothing in it has
+changed for ``quiet_minutes`` (``branches.evacuation_quiet_minutes``). A young
+entry may then hold any actionable verdict or be REFERENCED; KEPT, PROTECTED and
+STUCK still block, and so does an entry in use (LIVE with no ``ttl_hold``),
+whatever its age (Plan 00646 Task 2.9, N824). It must also have a
 readable birth stamp (the consent binds a not-due entry to its inode, fix A)
 and hold no inode another user owns (fix B). Every other row is a blocker
 named with its verdict.
@@ -53,7 +58,7 @@ from claude_code_hooks_daemon.core.scratch_sweep import (
     container_file,
     pending_verdict,
 )
-from claude_code_hooks_daemon.core.scratch_verdict import keep_marker_present
+from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
 from claude_code_hooks_daemon.utils.birth_time import birth_stamp
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
@@ -72,6 +77,13 @@ BAD_MANIFEST_BLOCKER = (
 KEPT_SESSION_BLOCKER = "{name}: the session directory holds a keep marker"
 NOT_LISTED = "{name}: not listed by the classification"
 NO_BIRTH_STAMP = "{name}: no birth stamp"
+QUIET_BLOCKER = (
+    "{name}: LIVE (not yet due): changed {idle:.0f} minute(s) ago, inside the {window}-minute "
+    "quiet window (branches.evacuation_quiet_minutes)"
+)
+_SECONDS_PER_MINUTE = 60.0
+#: What a young entry may hold underneath and still be evacuated once quiet.
+_YOUNG_EVACUABLE = ACTIONABLE | {Verdict.REFERENCED}
 
 
 @dataclass(frozen=True)
@@ -89,9 +101,18 @@ class EvacuationGate:
     sessions: tuple[str, ...] = ()
 
 
-def evacuation_consent(report: SweepReport, ttl_hours: float) -> Pressure | None:
-    """Consent to every not-due entry of ``report`` as it stands now, bound to its inode."""
-    return consent_to(report, Pressure(idle_hours=0, ttl_hours=ttl_hours))
+def evacuation_consent(
+    report: SweepReport, ttl_hours: float, quiet_minutes: float = 0
+) -> Pressure | None:
+    """Consent to every quiet not-due entry of ``report`` as it stands now, bound to its inode.
+
+    The quiet window is the consent's ``idle_hours``, so the run's own fresh
+    classification applies it again to each entry before it is packed.
+    """
+    return consent_to(
+        report,
+        Pressure(idle_hours=quiet_minutes / 60.0, ttl_hours=ttl_hours, evacuating=True),
+    )
 
 
 def evacuation_gate(
@@ -100,9 +121,13 @@ def evacuation_gate(
     ttl_hours: float,
     max_inodes: int,
     max_depth: int = DEFAULT_MAX_DEPTH,
+    quiet_minutes: float = 0,
 ) -> EvacuationGate:
-    """Decide on ``report`` whether every entry of its root may be evacuated."""
-    blockers = _report_blockers(report)
+    """Decide on ``report`` whether every entry of its root may be evacuated.
+
+    ``quiet_minutes`` is how long a young entry must have been unchanged.
+    """
+    blockers = _report_blockers(report, quiet_minutes)
     if not blockers:
         blockers = [
             reason
@@ -111,7 +136,7 @@ def evacuation_gate(
         ]
     consent: Pressure | None = None
     if not blockers:
-        consent = evacuation_consent(report, ttl_hours)
+        consent = evacuation_consent(report, ttl_hours, quiet_minutes)
         blockers = _unconsented(report, consent)
     rows = judged_rows(report)
     counts = Counter(pending_verdict(row).value for row in rows)
@@ -138,7 +163,7 @@ def judged_rows(report: SweepReport) -> list[EntryRow]:
     ]
 
 
-def _report_blockers(report: SweepReport) -> list[str]:
+def _report_blockers(report: SweepReport, quiet_minutes: float) -> list[str]:
     """What the classification alone refuses: incompleteness, sessions, a holding row."""
     if not report.complete:
         return [f"classification incomplete: {'; '.join(report.incomplete_reasons)}"]
@@ -154,13 +179,13 @@ def _report_blockers(report: SweepReport) -> list[str]:
         and (reading := read_manifest_reading(Path(sub.root))).manifest is None
     )
     for row in judged_rows(report):
-        reason = _row_blocker(row)
+        reason = _row_blocker(row, quiet_minutes)
         if reason and reason not in blockers:
             blockers.append(reason)
     return blockers
 
 
-def _row_blocker(row: EntryRow) -> str:
+def _row_blocker(row: EntryRow, quiet_minutes: float) -> str:
     """Why ``row`` refuses the worktree, or "" when it may be evacuated."""
     if is_session_dir_name(row.name):
         return SESSION_BLOCKER.format(name=row.name)
@@ -169,9 +194,15 @@ def _row_blocker(row: EntryRow) -> str:
     if row.due:
         return "" if row.verdict in ACTIONABLE else f"{row.name}: {row.verdict.value}"
     if row.ttl_hold is None:
+        # LIVE because something uses it (a process, an open file, a recorded
+        # command, the minimum age): age never releases it.
         return f"{row.name}: {row.verdict.value}"
-    if row.ttl_hold not in ACTIONABLE:
+    if row.ttl_hold not in _YOUNG_EVACUABLE:
         return f"{row.name}: {row.ttl_hold.value} (not yet due)"
+    if row.idle_for() < quiet_minutes * _SECONDS_PER_MINUTE:
+        return QUIET_BLOCKER.format(
+            name=row.name, idle=row.idle_for() / _SECONDS_PER_MINUTE, window=f"{quiet_minutes:g}"
+        )
     return ""
 
 

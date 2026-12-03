@@ -358,19 +358,18 @@ class TestQuietWindow:
         name = "s-20261121T000000Z-abcdefgh"
         (root / name).mkdir()
         (root / name / "child").mkdir()
+        info = (root / name).stat()
         loud = SweepReport(
             str(root / name),
             (not_due("child", idle_seconds=60.0),),
             True,
             (),
             (),
-            identity=(0, 0),
+            identity=(info.st_dev, info.st_ino),
         )
         rep = dataclasses.replace(report(root, row(name, Verdict.STUCK)), sessions=(loud,))
         assert "quiet window" in quiet_gate(rep).blockers[0]
-        quiet = dataclasses.replace(
-            loud, rows=(not_due("child", idle_seconds=2 * _HOUR_SECONDS),)
-        )
+        quiet = dataclasses.replace(loud, rows=(not_due("child", idle_seconds=2 * _HOUR_SECONDS),))
         rep = dataclasses.replace(report(root, row(name, Verdict.STUCK)), sessions=(quiet,))
         assert quiet_gate(rep).blockers == ()
 
