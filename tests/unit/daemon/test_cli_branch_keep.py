@@ -137,3 +137,47 @@ def test_same_reason_exits_two(project: Path, capsys: pytest.CaptureFixture[str]
     capsys.readouterr()
     assert _run(project, "done", "--reason", "w") == 2
     assert "new reason" in capsys.readouterr().err
+
+
+def test_lift_unkeeps_and_reports(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(project, "done", "--reason", "audit") == 0
+    capsys.readouterr()
+    assert _run(project, "done", "--lift", "--reason", "audit finished") == 0
+    out = capsys.readouterr().out
+    assert "Lifted the keep on done: audit finished" in out
+    assert "Retry: git push origin refs/notes/hooks-daemon/keep" in out
+    tip = _git(project, "rev-parse", "done")
+    body = _git(project, "notes", "--ref=refs/notes/hooks-daemon/keep", "show", tip)
+    assert "Lifted-Reason: audit finished" in body
+
+
+def test_lift_works_on_an_unmerged_branch(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tip = _git(project, "rev-parse", "open")
+    _git(
+        project,
+        "notes",
+        "--ref=refs/notes/hooks-daemon/keep",
+        "add",
+        "-m",
+        "Kept-Reason: old\nKept-By: t\nKept-At: 2026-01-01T00:00:00Z\n",
+        tip,
+    )
+    assert _run(project, "open", "--lift", "--reason", "obsolete") == 0
+    assert "Lifted the keep on open" in capsys.readouterr().out
+
+
+def test_lift_of_unkept_branch_exits_two(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(project, "done", "--lift", "--reason", "x") == 2
+    assert "not kept" in capsys.readouterr().err
+
+
+def test_lift_without_reason_exits_one(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(project, "done", "--lift") == 1
+    assert "reason" in capsys.readouterr().err
+
+
+def test_lift_unknown_branch_exits_one(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(project, "nope", "--lift", "--reason", "x") == 1
+    assert "no branch" in capsys.readouterr().err
