@@ -8,6 +8,8 @@ PostToolUse advisory that fires when a Bash tool call backgrounds a process
 """
 
 import json
+import os
+import time
 
 import pytest
 from tests.support.autonomy import pin_no_session_modes
@@ -19,6 +21,7 @@ from claude_code_hooks_daemon.config.models import (
 )
 from claude_code_hooks_daemon.constants.priority import Priority
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core.scratch_liveness import process_start_ticks
 from claude_code_hooks_daemon.handlers.post_tool_use.background_process_tracker import (
     BackgroundProcessTrackerHandler,
     _command_is_backgrounded,
@@ -253,6 +256,31 @@ class TestHandleAdvisory:
         record = json.loads(lines[-1])
         assert record["session_id"] == "sC"
         assert "sleep 999" in record["command"]
+
+    def test_state_record_carries_when_it_was_recorded(self, handler, tmp_path):
+        """Plan 00646: a record without a pid expires by age, so its time is recorded."""
+        before = time.time()
+        handler.handle(_bash("sleep 999 &", session_id="sD"))
+        record = json.loads((tmp_path / "bg.jsonl").read_text().splitlines()[-1])
+        assert before <= record["recorded_at"] <= time.time()
+        assert "pid" not in record
+
+    def test_a_pid_in_the_tool_response_is_recorded_with_its_start_time(self, handler, tmp_path):
+        hook_input = _bash("sleep 999", run_in_background=True, session_id="sE")
+        hook_input["tool_response"] = {"pid": os.getpid(), "backgroundTaskId": "b1"}
+        handler.handle(hook_input)
+        record = json.loads((tmp_path / "bg.jsonl").read_text().splitlines()[-1])
+        assert record["pid"] == os.getpid()
+        assert record["pid_start"] == process_start_ticks(os.getpid())
+        assert record["background_task_id"] == "b1"
+
+    @pytest.mark.parametrize("pid", ["123", True, 0, -4, 1.5])
+    def test_a_pid_that_is_not_a_positive_integer_is_not_recorded(self, handler, tmp_path, pid):
+        hook_input = _bash("sleep 999", run_in_background=True, session_id="sF")
+        hook_input["tool_response"] = {"pid": pid}
+        handler.handle(hook_input)
+        record = json.loads((tmp_path / "bg.jsonl").read_text().splitlines()[-1])
+        assert "pid" not in record
 
 
 class TestWatchdogCronIsNeverStacked:

@@ -21,6 +21,7 @@ backgrounded commands do not spam context.
 
 import logging
 import re
+import time
 from typing import Any, Final
 
 from pydantic import ValidationError
@@ -36,6 +37,12 @@ from claude_code_hooks_daemon.constants import (
 from claude_code_hooks_daemon.core import BlockingResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import PostToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.scratch_liveness import (
+    PID_KEY,
+    PID_START_KEY,
+    RECORDED_AT_KEY,
+    process_start_ticks,
+)
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.handlers.utils.session_advice_counter import (
     SessionAdviceCounter,
@@ -48,6 +55,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
 from claude_code_hooks_daemon.utils.config_cache import default_config, load_config_cached
 from claude_code_hooks_daemon.utils.cron_hosts import effective_hostname
 from claude_code_hooks_daemon.utils.cron_tick import TickKind, classify_tick, tick_sentinel
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 
 logger = logging.getLogger(__name__)
@@ -182,6 +190,47 @@ def write_state_record(
         existing = [ln for ln in path.read_text().splitlines() if ln.strip()]
     existing.append(json.dumps(record))
     path.write_text("\n".join(existing[-max_lines:]) + "\n")
+
+
+#: The tool response key Claude Code names a backgrounded Bash task under.
+_BACKGROUND_TASK_ID_KEY: Final[str] = "backgroundTaskId"
+
+
+def _process_fields(hook_input: dict[str, Any]) -> dict[str, Any]:
+    """When the record was made, and the process it names where the payload says.
+
+    A record holds the scratch entries its command names only while it may
+    still be running (Plan 00646): while its pid is alive, or, with no pid,
+    until ``scratch.background_record_max_age_hours`` has passed. A
+    PostToolUse payload carries no pid for a ``&`` command, and Claude Code's
+    ``run_in_background`` response names a task id, not a pid, so the time is
+    what usually decides; a pid is recorded, with its start time to tell a
+    reused pid apart, only when the tool response carries one.
+    """
+    fields: dict[str, Any] = {RECORDED_AT_KEY: time.time()}
+    response = hook_input.get(HookInputField.TOOL_RESPONSE)
+    if not isinstance(response, dict):
+        return fields
+    task_id = response.get(_BACKGROUND_TASK_ID_KEY)
+    if isinstance(task_id, str) and task_id:
+        fields["background_task_id"] = task_id
+    pid = response.get(PID_KEY)
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return fields
+    fields[PID_KEY] = pid
+    try:
+        fields[PID_START_KEY] = process_start_ticks(pid)
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                f"pid {pid}: start time unread, so the record keeps the pid alone and a "
+                "reused pid cannot be told apart; the record-age window still bounds it"
+            ),
+            level=logging.DEBUG,
+        )
+    return fields
 
 
 def watchdog_cron_prompt() -> str:
@@ -384,6 +433,7 @@ class BackgroundProcessTrackerHandler(PostToolUseHandlerBase):
                     "command": command,
                     "session_id": session_id,
                     "run_in_background": tool_input.get("run_in_background") is True,
+                    **_process_fields(hook_input),
                 },
             )
 

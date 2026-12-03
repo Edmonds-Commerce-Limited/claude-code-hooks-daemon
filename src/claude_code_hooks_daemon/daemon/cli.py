@@ -7368,8 +7368,10 @@ class _ScratchSources:
             read_background_records,
         )
 
+        max_age = self.config.scratch.background_record_max_age_hours
         readings = [
-            read_background_records(path) for path in (self.background_file, *self.extra_background)
+            read_background_records(path, now=self.wall_clock(), max_age_hours=max_age)
+            for path in (self.background_file, *self.extra_background)
         ]
         return BackgroundRecords(
             commands=tuple(command for reading in readings for command in reading.commands),
@@ -7422,6 +7424,8 @@ class _ScratchSources:
             min_age_minutes=self.config.scratch.min_age_minutes,
             now=now,
             unreadable_pids=reading.unreadable,
+            open_paths=reading.open_paths,
+            process_texts=reading.texts,
         )
         return scratch_sweep.run_sweep(
             sweep_root,

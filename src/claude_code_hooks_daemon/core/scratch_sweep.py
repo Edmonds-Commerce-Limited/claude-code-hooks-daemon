@@ -42,7 +42,11 @@ from claude_code_hooks_daemon.core.scratch_filing import (
     build_plan_index,
     propose,
 )
-from claude_code_hooks_daemon.core.scratch_liveness import LivenessInputs, entry_liveness
+from claude_code_hooks_daemon.core.scratch_liveness import (
+    LivenessInputs,
+    command_names_path,
+    entry_liveness,
+)
 from claude_code_hooks_daemon.core.scratch_references import (
     References,
     ReferenceSet,
@@ -82,6 +86,7 @@ from claude_code_hooks_daemon.core.scratch_walk import (
     walk_entry,
 )
 from claude_code_hooks_daemon.core.untracked_roots import SweepRoot
+from claude_code_hooks_daemon.utils.birth_time import birth_stamp
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded
 from claude_code_hooks_daemon.utils.path_containment import (
     path_is_relative_to,
@@ -89,6 +94,7 @@ from claude_code_hooks_daemon.utils.path_containment import (
 )
 
 _SECONDS_PER_HOUR = 3600.0
+_NANOSECONDS_PER_SECOND = 1_000_000_000
 
 #: Said when no process working directory could be read at all.
 NO_CWDS_NOTE = (
@@ -334,13 +340,19 @@ def _run(
     )
     if project_git is not None and project_git.verified_note:
         notes.append(f"remote proof: {project_git.verified_note}")
+    names = [
+        name
+        for name in listing.value
+        if name not in sweep_root.skip and not (container and _container_file(name))
+    ]
+    births = _entry_births(root, names, notes)
     judged = [
         _judge_entry(
             root,
             resolved_root,
             relative_root,
             name,
-            _clock(name, ttl_hours, config.max_lifetime_hours, now, container),
+            _clock(name, ttl_hours, config.max_lifetime_hours, now, container, births[name]),
             budget,
             inputs,
             scandir,
@@ -352,8 +364,7 @@ def _run(
             ),
             filing,
         )
-        for name in listing.value
-        if name not in sweep_root.skip and not (container and _container_file(name))
+        for name in names
     ]
     rows, dependency_unknown, depended_on = _with_dependencies(judged)
     sessions: list[SweepReport] = []
@@ -376,8 +387,8 @@ def _run(
         rows = [_carried_down(row, container) for row in rows]
     if hashing.spent:
         notes.append(P3_BUDGET_NOTE)
-    if rows:
-        # Phase 1 records no birth for any entry, so the note holds for every row: said once.
+    if any(birth is None for birth in births.values()):
+        # The filesystem reports no birth time for some entry: said once for all of them.
         notes.append(NO_BIRTH_NOTE)
     stopped = sum(not row.walk_complete for row in rows)
     reasons: list[str] = []
@@ -646,8 +657,12 @@ def _container_holds(
     needles = [str(resolved)]
     if parent.relative_root:
         needles.append(f"{parent.relative_root}/{name}")
-    if any(needle in command for command in inputs.background.commands for needle in needles):
+    if any(_names_session(command, needles) for command in inputs.background.commands):
         holds.append((Verdict.LIVE, "a tracked background command names the session directory"))
+    for pid, text in sorted(inputs.process_texts.items()):
+        if _names_session(text, needles):
+            holds.append((Verdict.LIVE, f"process {pid} names the session directory"))
+            break
     if parent.references.root_sites:
         holds.append((Verdict.REFERENCED, "a tracked file names the root above the session"))
     if name in parent.depended_on:
@@ -659,6 +674,26 @@ def _container_holds(
     recorded = {} if manifest is None else manifest.entries
     ttls = {key: record.ttl_hours for key, record in recorded.items() if record.ttl_hours}
     return _Container(tuple(holds), unproved, ttls)
+
+
+#: A path component that climbs out of the directory it is written under.
+_PARENT_DIR = ".."
+
+
+def _names_session(text: str, needles: list[str]) -> bool:
+    """Whether ``text`` reaches every child of the session directory ``needles`` name.
+
+    Only text naming the directory itself does (Plan 00646): one naming
+    ``<session>/<child>`` is judged against that child alone. Except when it
+    also climbs with ``..`` (``cd <session>/work && cat ../cache/x``), which
+    may reach any sibling: then it holds them all.
+    """
+    for needle in needles:
+        if command_names_path(text, needle, itself=True):
+            return True
+        if _PARENT_DIR in text and command_names_path(text, needle):
+            return True
+    return False
 
 
 def _carried_down(row: EntryRow, container: _Container) -> EntryRow:
@@ -674,12 +709,46 @@ def _carried_down(row: EntryRow, container: _Container) -> EntryRow:
 
 
 def _clock(
-    name: str, ttl_hours: int, max_lifetime_hours: int, now: float, container: _Container | None
+    name: str,
+    ttl_hours: int,
+    max_lifetime_hours: int,
+    now: float,
+    container: _Container | None,
+    birth: float | None,
 ) -> _EntryClock:
     """The entry's clock: a session child's recorded TTL is used when longer, up to the backstop."""
     lifetime = max(max_lifetime_hours, ttl_hours)
     recorded = container.recorded_ttl.get(name, 0) if container else 0
-    return _EntryClock(min(max(ttl_hours, recorded), lifetime), lifetime, now)
+    return _EntryClock(min(max(ttl_hours, recorded), lifetime), lifetime, now, birth)
+
+
+def _entry_births(root: Path, names: list[str], notes: list[str]) -> dict[str, float | None]:
+    """When each entry was created, from the filesystem; None where it cannot say.
+
+    Read by ``statx`` without following a link. Feeds the maximum-lifetime
+    backstop (Plan 00646): past ``max_lifetime_hours`` from birth an entry is
+    due however fresh its mtimes, and is still archived first, never removed
+    unarchived, and never acted on while LIVE. A birth that cannot be read is
+    reported on ``notes`` by name: that entry is judged on its mtimes alone.
+    """
+    births: dict[str, float | None] = {}
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        notes.append(f"{root}: unreadable ({exc}), so no entry's birth time is known")
+        return dict.fromkeys(names)
+    try:
+        for name in names:
+            try:
+                stamp = birth_stamp(root_fd, name)
+            except OSError as exc:
+                notes.append(f"{name}: no birth time readable ({exc}); judged on its mtimes")
+                births[name] = None
+                continue
+            births[name] = None if stamp is None else stamp.birth_ns / _NANOSECONDS_PER_SECOND
+    finally:
+        os.close(root_fd)
+    return births
 
 
 #: Why a session directory is never acted on as one entry (Task 4.3).
@@ -778,11 +847,13 @@ class _Filing:
 
 @dataclass(frozen=True)
 class _EntryClock:
-    """The root's TTL, the lifetime backstop (never shorter than the TTL), and now."""
+    """The root's TTL, the lifetime backstop (never shorter than the TTL), now, and the birth."""
 
     ttl_hours: int
     max_lifetime_hours: int
     now: float
+    #: The entry's filesystem birth time (seconds); None when the filesystem has none.
+    birth: float | None = None
 
 
 def _judge_entry(
@@ -801,13 +872,17 @@ def _judge_entry(
     walk = walk_entry(root, name, now=now, budget=budget, scandir=scandir)
     stats = walk.value
     age = entry_age(
-        stats, now=now, ttl_hours=clock.ttl_hours, max_lifetime_hours=clock.max_lifetime_hours
+        stats,
+        now=now,
+        ttl_hours=clock.ttl_hours,
+        max_lifetime_hours=clock.max_lifetime_hours,
+        birth=clock.birth,
     )
     liveness = entry_liveness(
         resolved_root / name,
         relative=f"{relative_root}/{name}" if relative_root else None,
         root_ctime_ns=stats.root_ctime_ns,
-        birth=None,
+        birth=clock.birth,
         inputs=inputs,
     )
     repos: RepoFindings | None = None

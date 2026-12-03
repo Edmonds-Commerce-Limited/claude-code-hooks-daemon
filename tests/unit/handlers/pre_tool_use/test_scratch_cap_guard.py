@@ -167,6 +167,38 @@ def test_never_stranded_downgrades_to_advisory(tmp_path: Path) -> None:
     assert "pinned" in text and "running" in text and "held" in text
 
 
+_SESSION = "s-20261125T122917Z-897a829a"
+
+
+def test_a_session_directory_and_its_children_are_counted_once(tmp_path: Path) -> None:
+    """Plan 00646: an inventory written before the fix still lists the container row."""
+    _write(
+        tmp_path,
+        _entry(_SESSION, "LIVE", 60),
+        _entry(f"{_SESSION}/work", "LIVE", 40),
+        _entry(f"{_SESSION}/cache", "OPEN", 20),
+    )
+    result = _handler(tmp_path).handle(_bash(MKDIR, tmp_path))
+    assert result.decision == Decision.ALLOW
+    assert not result.context
+
+
+def test_a_stranded_advisory_never_names_the_session_directory(tmp_path: Path) -> None:
+    """The agent can end the process holding a child; it cannot act on the container."""
+    _write(
+        tmp_path,
+        _entry(_SESSION, "LIVE", 110),
+        _entry(f"{_SESSION}/work", "LIVE", 100),
+        _entry(f"{_SESSION}/cache", "OPEN", 10),
+    )
+    result = _handler(tmp_path).handle(_bash(MKDIR, tmp_path))
+    assert result.decision == Decision.ALLOW
+    text = "\n".join(result.context)
+    assert f"{_SESSION}/work" in text
+    assert f"  {_SESSION} (" not in text
+    assert "harvest-background" in text
+
+
 def test_sweepable_entries_still_over_block_deny(tmp_path: Path) -> None:
     _write(tmp_path, _entry("pinned", "KEPT", 60), _entry("old", "OPEN", 100))
     assert _handler(tmp_path).handle(_bash(MKDIR, tmp_path)).decision == Decision.DENY

@@ -17,7 +17,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from claude_code_hooks_daemon.core.scratch_archive_claim import CLAIM_PREFIX
-from claude_code_hooks_daemon.core.scratch_liveness import BackgroundRecords, ProcessCwdReading
+from claude_code_hooks_daemon.core.scratch_liveness import (
+    BackgroundRecords,
+    ProcessCwdReading,
+    command_names_path,
+)
 from claude_code_hooks_daemon.core.scratch_references import ReferenceSet
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
@@ -53,7 +57,8 @@ def entry_in_use(
     needles = [str(path) for path in paths]
     if relative_root:
         needles.extend(f"{relative_root}/{each}" for each in names)
-    return any(needle in command for command in background.commands for needle in needles)
+    texts = (*background.commands, *reading.texts.values())
+    return any(command_names_path(text, needle) for text in texts for needle in needles)
 
 
 class LazyReferences:

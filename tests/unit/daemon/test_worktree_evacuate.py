@@ -521,7 +521,11 @@ class TestBackgroundRecords:
         record = _background_file(_main(tree) if checkout == "main" else _worktree(tree))
         record.parent.mkdir(parents=True, exist_ok=True)
         command = f"tail -f {_scratch(tree).resolve()}/old/a.txt"
-        record.write_text(json.dumps({"command": command}) + "\n", encoding="utf-8")
+        # Recorded at the injected clock: a record holds only while it may still be
+        # running (Plan 00646), and one with no pid expires by age.
+        record.write_text(
+            json.dumps({"command": command, "recorded_at": now}) + "\n", encoding="utf-8"
+        )
 
         result = evacuate_scratch(
             _main(tree), _state(tree), reap=True, seams=_seams(now, confirm=_never_asked)
