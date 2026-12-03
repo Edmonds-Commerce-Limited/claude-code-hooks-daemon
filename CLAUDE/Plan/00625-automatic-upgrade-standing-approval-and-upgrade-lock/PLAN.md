@@ -179,6 +179,9 @@ dirty check, the skill's ask-stop text.
 - [ ] ⬜ **Task 9.18**: release procedure verifies the new tag against the owner's own allowed-signers file before publishing (R2.7; V29)
 - [ ] ⬜ **Task 9.19**: end-to-end tests with both real layers, a `breaking: true` manifest and a real rollback (V28); the `valid-before` probe (V25)
 - [ ] ⬜ **Task 9.20**: docs: `CLAUDE/LLM-UPDATE.md` unattended section, release note `138`, `UNRELEASED/config-changes/v3.77.0.yaml` (or the next unreleased version), the owner's key step and the rotation and revocation rules
+- [ ] ⬜ **Task 9.21**: the lock heartbeat (`upgrade.sh:345`) must check `_upgrade_lock_proc_is_ours`, not only pid liveness, so a pid namespace without a remounted `/proc` cannot let a long run's lock be taken over (Task 8.2 re-review, follow-up 2)
+- [ ] ⬜ **Task 9.22**: pin `_UPGRADE_LOCK_HEARTBEAT_SECONDS` (`upgrade.sh:203`) instead of reading it from the environment, or allow an override only under tests (Task 8.2 re-review, follow-up 3)
+- [ ] ⬜ **Task 9.23**: the release note says copies of `upgrade.sh` and `provision.sh` from before this release do not take the lock, so they can overlap a new run until every install is updated (Task 8.2 re-review, follow-up 6)
 
 ### Follow-ups from the independent review of the port (`3ebe0b318`)
 
