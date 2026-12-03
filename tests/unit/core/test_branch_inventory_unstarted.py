@@ -9,7 +9,6 @@ git's own reflog.
 from __future__ import annotations
 
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -22,6 +21,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     build_inventory,
     pool_of,
 )
+from tests.support.git_fixtures import age_branch_reflog
 
 _CONFIG = BranchesConfig(default="main", unstarted_grace_hours=24)
 _HOUR = 3600
@@ -63,19 +63,6 @@ def _reflog(repo: Path, name: str) -> Path:
     return repo / ".git" / "logs" / "refs" / "heads" / name
 
 
-def _age_creation(repo: Path, name: str, hours: int) -> None:
-    """Rewrite every timestamp of the branch's reflog to ``hours`` ago."""
-    path = _reflog(repo, name)
-    then = int(time.time()) - hours * _HOUR
-    lines = []
-    for line in path.read_text().splitlines():
-        head, _, rest = line.partition("\t")
-        fields = head.split(" ")
-        fields[-2] = str(then)
-        lines.append(f"{' '.join(fields)}\t{rest}")
-    path.write_text("\n".join(lines) + "\n")
-
-
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     _git(tmp_path, "init", "-q", "-b", "main")
@@ -112,7 +99,7 @@ class TestUnstartedBranch:
 
     def test_past_the_grace_window_it_is_merged_and_swept(self, repo: Path) -> None:
         _git(repo, "branch", "stale")
-        _age_creation(repo, "stale", hours=25)
+        age_branch_reflog(repo, "stale", hours=25)
         record = build_inventory(repo, _CONFIG).records["stale"]
         assert record.state == BranchState.MERGED_DEFAULT
         report = clean_sweep(repo, _CONFIG, dry_run=False)
@@ -121,13 +108,13 @@ class TestUnstartedBranch:
 
     def test_inside_the_window_it_is_still_open(self, repo: Path) -> None:
         _git(repo, "branch", "recent")
-        _age_creation(repo, "recent", hours=23)
+        age_branch_reflog(repo, "recent", hours=23)
         record = build_inventory(repo, _CONFIG).records["recent"]
         assert record.state != BranchState.MERGED_DEFAULT
 
     def test_the_window_is_configurable(self, repo: Path) -> None:
         _git(repo, "branch", "recent")
-        _age_creation(repo, "recent", hours=3)
+        age_branch_reflog(repo, "recent", hours=3)
         config = BranchesConfig(default="main", unstarted_grace_hours=2)
         assert build_inventory(repo, config).records["recent"].state == BranchState.MERGED_DEFAULT
 

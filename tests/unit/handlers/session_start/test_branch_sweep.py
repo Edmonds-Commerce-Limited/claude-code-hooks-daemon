@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.support.git_fixtures import age_branch_reflog
 from tests.unit.core.test_branch_reject import _ledger_line
 
 from claude_code_hooks_daemon.config.models import (
@@ -127,6 +128,7 @@ class TestSummary:
 
     def test_writes_the_labels_snapshot_for_the_creation_guard(self, repo: Path) -> None:
         _git(repo, "branch", "done", "main")
+        age_branch_reflog(repo, "done")
         _git(repo, "checkout", "-q", "-b", "open")
         _commit(repo, "open")
         _git(repo, "checkout", "-q", "main")
@@ -342,6 +344,7 @@ class TestPoolPressureReport:
     def test_lists_every_blocker_not_only_the_first(self, repo: Path) -> None:
         self._two_open(repo)
         _git(repo, "branch", "done", "main")
+        age_branch_reflog(repo, "done")
         handler = self._handler(wip={"cap": 1}, merged={"cap": 1})
         text = "\n".join(_run(handler, repo, _new()))
         assert "Open work branches" in text

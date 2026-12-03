@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.support.git_fixtures import age_branch_reflog
 
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_branch_keep
 
@@ -42,6 +43,7 @@ def project(tmp_path: Path) -> Path:
     _git(tmp_path, "add", "f")
     _git(tmp_path, "commit", "-q", "-m", "base")
     _git(tmp_path, "branch", "done")
+    age_branch_reflog(tmp_path, "done")
     _git(tmp_path, "checkout", "-q", "-b", "open")
     (tmp_path / "g").write_text("g")
     _git(tmp_path, "add", "g")
@@ -107,6 +109,7 @@ def test_keep_clears_the_stale_label_of_every_name_at_the_kept_tip(project: Path
     """Plan 00594: a keep is a note on the tip, so it keeps a same-tip sibling too;
     the creation guard must stop calling that sibling stale."""
     _git(project, "branch", "done-twin", "done")
+    age_branch_reflog(project, "done-twin")
     _stale_labels(project, ["done", "done-twin"])
 
     assert _run(project, "done", "--reason", "audit") == 0
@@ -119,6 +122,7 @@ def test_a_same_reason_rekeep_still_clears_the_named_label(
 ) -> None:
     """The tip is kept, so the guard must agree even when the re-keep is refused."""
     _git(project, "branch", "done-twin", "done")
+    age_branch_reflog(project, "done-twin")
     assert _run(project, "done", "--reason", "w") == 0
     _stale_labels(project, ["done-twin"])
     capsys.readouterr()

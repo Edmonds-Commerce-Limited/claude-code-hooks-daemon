@@ -61,6 +61,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     walk_park_range,
 )
 from claude_code_hooks_daemon.core.branch_records import CREATOR_KEY
+from claude_code_hooks_daemon.core.branch_reflog import GitOutcome, is_unstarted
 from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.utils import git_sync
@@ -88,6 +89,8 @@ _SECONDS_PER_DAY = 86_400
 _REFS = "refs/"
 _HEADS = "refs/heads/"
 _REMOTES = "refs/remotes/"
+#: Why a branch at the default tip is open work, not merged.
+_UNSTARTED_REASON = "just created: no work of its own yet, inside the unstarted grace window"
 _REMOTE_HEAD = "HEAD"
 #: Field separator of the step-1 listing. A commit message cannot hold a NUL
 #: (git refuses one), and neither can a ref name, sha, date or count.
@@ -382,6 +385,8 @@ class _Verdict:
     ahead: int | None = None
     lines: int | None = None
     reason: str | None = None
+    #: Created at the default tip inside ``unstarted_grace_hours`` with no work of its own.
+    unstarted: bool = False
 
 
 # --- step 1: refs -------------------------------------------------------------
@@ -1268,6 +1273,9 @@ def _classify(
     row, verdict = undone[0]
     facts = _row_facts(row, context.moment)
     own: dict[str, Any] = {"ahead": verdict.ahead, "lines": verdict.lines}
+    if verdict.unstarted:
+        # Its tip is the default's, so the tip's age says nothing about the branch.
+        return BranchRecord(state=BranchState.LIVE, reason=verdict.reason, **fixed, **facts, **own)
     if row.parked_reason is None and isinstance(local, _RefRow) and local.sha == row.sha:
         # A park with no trailer commit lives only in the record; its age is the record's.
         standing = run.park_records().get(name)
@@ -1297,8 +1305,42 @@ def _classify(
     )
 
 
+def _git_in_budget(run: _Pass, cwd: Path, *args: str) -> GitOutcome | None:
+    """One git call for the reflog reader, or None once the pass's budget is spent."""
+    if not run.within_budget():
+        return None
+    return run_git(cwd, *args, timeout=_GIT_TIMEOUT)
+
+
 def _tip_verdict(run: _Pass, context: _Context, row: _RefRow) -> _Verdict:
-    """States 3-5 for ONE tip; ``LIVE`` when it is none of them."""
+    """States 3-5 for ONE tip; ``LIVE`` when it is none of them.
+
+    A local branch at the default tip that never did work of its own and was created
+    inside ``unstarted_grace_hours`` is not merged: it is work about to start, and
+    reading it as merged counted it in the merged pool and let the sweep delete it
+    (an unreadable reflog keeps it, too).
+    """
+    verdict = _merge_verdict(run, context, row)
+    if (
+        verdict.state == BranchState.MERGED_DEFAULT
+        and verdict.ahead == 0
+        and row.refname.startswith(_HEADS)
+        and is_unstarted(
+            run.repo,
+            row.refname.removeprefix(_HEADS),
+            now=context.moment,
+            grace_seconds=run.config.unstarted_grace_hours * 3600,
+            read=lambda cwd, *args: _git_in_budget(run, cwd, *args),
+        )
+    ):
+        return _Verdict(
+            BranchState.LIVE, ahead=0, lines=0, reason=_UNSTARTED_REASON, unstarted=True
+        )
+    return verdict
+
+
+def _merge_verdict(run: _Pass, context: _Context, row: _RefRow) -> _Verdict:
+    """The ancestry and patch proofs for ONE tip, before the unstarted-branch exception."""
     for ref, merged in context.merged_default:
         if row.refname in merged:
             return _Verdict(

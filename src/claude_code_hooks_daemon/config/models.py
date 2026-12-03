@@ -2581,11 +2581,18 @@ class BranchesConfig(BaseModel):
             touches the file fail). It reports a stale block once, in the log
             and at SessionStart; ``regenerate-docs`` on a pull-request branch
             writes it, and it is committed there
+        unstarted_grace_hours: How long a branch created at the default tip that has
+            done no work of its own (its reflog holds only a creation, fast-forward,
+            reset or rename) stays OPEN work instead of reading as merged. Without it
+            a branch made for a sub-agent is counted in the merged pool and swept
+            before its first commit. Older than this, an unstarted branch is merged
+            again (deleting it loses nothing). An unreadable reflog keeps the branch.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     default: str = Field(default=BRANCH_DEFAULT_AUTO, min_length=1)
+    unstarted_grace_hours: int = Field(default=24, ge=1)
     home: list[str] = Field(default_factory=list)
     home_commit: bool = True
     remote: str = Field(default="origin", min_length=1)

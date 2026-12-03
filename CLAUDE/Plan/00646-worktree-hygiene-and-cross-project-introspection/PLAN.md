@@ -137,6 +137,10 @@ the code.
   owner allows it (Q1), and decide whether a test-fixture line naming a
   scratch path keeps it referenced (N774). Merged worktrees then stop needing
   a human. Tests reproduce both ledger shapes.
+- [x] ✅ **Task 2.6**: A branch just created at the default tip is open work, not
+  merged (N812): the inventory keeps it out of the merged pool and the clean
+  sweep while its reflog shows no work and it is younger than
+  `branches.unstarted_grace_hours` (default 24); the stop guard shares the reflog rule.
 
 ### Phase 3: Worktree WIP visibility
 

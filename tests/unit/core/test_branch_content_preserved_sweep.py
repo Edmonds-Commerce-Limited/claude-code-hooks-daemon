@@ -39,7 +39,7 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
     delete_branches,
 )
 from tests.conftest import HERMETIC_GIT_EMAIL
-from tests.support.git_fixtures import git_setup_timeout
+from tests.support.git_fixtures import age_branch_reflog, git_setup_timeout
 
 _RC = "rc/1.0.0"
 _CONFIG = BranchesConfig(default="main")
@@ -266,6 +266,7 @@ class TestCleanSweep:
     ) -> None:
         seed, tree = held
         _git(seed, "branch", "merged-plain", "main~1")
+        age_branch_reflog(seed, "merged-plain")
         report = branch_cleanup.clean_sweep(seed, _CONFIG, dry_run=False)
         assert sorted(report.deleted) == ["merged-plain", _RC], report.skipped
         assert tree in report.removed_worktrees
