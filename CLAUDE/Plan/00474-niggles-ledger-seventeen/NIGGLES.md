@@ -9485,3 +9485,123 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: HIGH: the sweep removed a branch and worktree that were about to be used.
 
 **Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.6 (release note 145). A local branch whose reflog shows no work of its own and was created inside `branches.unstarted_grace_hours` (default 24) is open work: outside the merged pool and the clean sweep, reported as just created. Older, it is merged as before. Only a commit, cherry-pick, revert or `Merge made by` reflog entry counts as work, so a rebase does not end it; with no reflog (or an unreadable one) the age is the worktree's creation, else the loose ref file's time, else the tip commit's date. Integration-line tips are covered too. Known limit: no reflog, no worktree and a packed ref. The reflog rule is shared with the stop guard in `core/branch_reflog.py`.
+
+### N813 — a branch keep cannot be lifted once its reason no longer holds
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: ten keeps placed between 2026-11-23 and 2026-12-02 read "reap pending a human" or "kept until the unreadable-process fix". The fixes have since merged, so the sweep could now prove those branches lossless, but `branch-keep` has no lift: each keep holds its branch, and its slot in the merged pool, until the dormancy limit expires it.
+
+**Severity**: MEDIUM: stale keeps hold pool slots the creation guard counts.
+
+**Status**: 🔄 In progress: [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.8, PR 358 (`branch-keep <name> --lift --reason ...`). A lift is a newer event in the keep note, so a remote copy cannot bring the keep back; it only makes a branch eligible for the proof-based sweep, so an agent may lift.
+
+### N814 — write_protected_paths denied a read-only `git notes show` loop
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: `for c in ...; do git notes --ref <ref> show $c; done` was denied as touching a protected path. The unresolved `$c` argument fails closed even though `git notes show` only reads.
+
+**Severity**: LOW: a read is refused; `git log --notes` works around it.
+
+**Status**: ⬜ Open. Fix direction: treat read-only git verbs (`notes show`, `notes list`, `log`, `show`) as reads, so an unresolved argument to one cannot imply a write. Test first.
+
+### N815 — archive records whose archive file is missing
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: the scratch archive index lists records (14 at the last count, for example `20261128T114023Z-6ddee7d281e2`) reported as "absent: no archive file". Restoring one fails, and nothing says how the file went missing.
+
+**Severity**: MEDIUM: an archive promised as restorable is not.
+
+**Status**: ⬜ Open. Fix direction: find which path deletes or never writes the archive file for an indexed record; make the record and the file one atomic step, and have the sweep report an orphaned record once with its cause. Test first.
+
+### N816 — flaggable_content_channel_guard ignores a `cd` before a relative `grep -r`
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: `cd <scratch dir> && grep -r <pattern> .` was denied as reading a flaggable fixture tree under `tests/fixtures/`. The guard resolved `.` against the project root, not the `cd` target.
+
+**Severity**: LOW: a search of an unrelated directory is refused; an absolute path works around it.
+
+**Status**: ⬜ Open. Fix direction: resolve relative search targets against a leading `cd` in the same command, as other guards already do. Test first.
+
+### N817 — a text-matching fence test is missing from the targeted test map
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a comment in `core/branch_cleanup.py` named the evacuation module and failed `tests/unit/core/test_scratch_archive_unreachable.py`, a text-match fence. The targeted run before the push did not include that fence, so only CI's full unit suite caught it.
+
+**Severity**: LOW: a CI round trip lost, no wrong merge.
+
+**Status**: ⬜ Open. Fix direction: map changes under `core/` that the fence scans to the fence tests in the change-to-tests map. Test first.
+
+### N818 — a keep stamped by a fast clock never lapses while its stamp is in the future
+
+**Source**: self-observed in this repository (review of Plan 00646 Task 2.8), 2026-12-03.
+
+**Evidence**: a keep's age is `now - Kept-At`, clamped at zero. A clone whose clock runs far ahead writes a `Kept-At` in the future, and nothing records when this clone first saw the keep, so its age stays at zero until real time passes the stamp. Later events stamp after the newest one, so they carry the future time forward.
+
+**Severity**: LOW: needs a badly skewed clock; it delays dormancy lapse, it does not lose work.
+
+**Status**: ⬜ Open. Fix direction: cap how far ahead of `now` an event stamp may be when read, or record a first-seen time per keep. Test first.
+
+### N819 — a perf_sweep timing test fails CI on runner noise
+
+**Source**: self-observed in this repository (CI on a pull request that does not touch the handler), 2026-12-03.
+
+**Evidence**: `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py::test_many_appends_each_run_are_judged_quickly` measured 1.59 s and then 1.71 s against a `scaled_cpu_seconds(1.5)` limit, while it takes 0.46 s locally on the same commit. It failed the Performance sweeps job, and the QA gate with it, on a change that never runs the code under test.
+
+**Severity**: MEDIUM: a red gate on unrelated work costs a CI round trip and teaches agents to re-run failures.
+
+**Status**: ✅ Fixed in PR 356. The file's 11 perf_sweep tests now assert a cold best-of-three growth ratio between n/10 and n (below 30; linear is about 10), keep a generous hang guard, and are sized so that both runs are fully judged. Converting them showed that three old inputs were only scanned (over the byte cap) and seven ran out the parse meter. Proof tests cover an injected quadratic cost and meter exhaustion. Other files' absolute perf bounds were not audited.
+
+### N820 — the sweep evacuator has two process seams, and a test that sets one reads the real `/proc` through the other
+
+**Source**: self-observed in this repository (CI failure on a Plan 00646 pull request), 2026-12-03.
+
+**Evidence**: `sweep_evacuator(main, seams=EvacuateSeams(...), process_cwds=...)` takes one process seam for its live-worktree probe and another (`EvacuateSeams.process_cwds`) for the scratch classification. A new test set only the first. It passed locally, where `/proc` is readable, and failed on CI, where the classification read the runner's unreadable processes and refused as incomplete.
+
+**Severity**: LOW: no production effect (both default to the real `/proc`), but a test passes locally and fails on CI.
+
+**Status**: ⬜ Open. Fix direction: one seam carrying both readers, or a default that makes the probe read `seams.process_cwds` unless a test deliberately gives it a different map; a guard test that the classification never reads the real `/proc` when a seam is given. Test first.
+
+### N821 — a release note's wrong heading is caught only by CI's integration suite
+
+**Source**: self-observed in this repository (CI failure on a Plan 00646 pull request), 2026-12-03.
+
+**Evidence**: a new pending release note began `# New:` instead of `# Callout:`. Nothing at write or commit time checked the shape. `tests/integration/test_pending_release_notes_holding_area.py` caught it on CI, a full round trip after the push. Same family as N817: a shape test that the targeted run before a push does not include.
+
+**Severity**: LOW: a CI round trip lost, no wrong merge.
+
+**Status**: ⬜ Open. Fix direction: check the holding-area shape when a file under `CLAUDE/UPGRADES/UNRELEASED/release-notes/` is written (the docs QA edit check), and map that folder to the holding-area test in the change-to-tests map. Test first.
+
+### N822 — the acceptance harness fails CI when the Kotlin linter's cold start exceeds 15 s
+
+**Source**: self-observed in this repository (CI on a Plan 00646 pull request that touches no linter code), 2026-12-03.
+
+**Evidence**: `tests/acceptance/test_playbook_harness.py::TestTheDeclaredProbesBehaveAsDeclared::test_every_executable_probe_matches_its_expected_decision_and_reason` failed with "INCONCLUSIVE, not passed: #247 LintOnEditHandler: the Kotlin linter timed out after 15s, so the handler's verdict was never reached". The probe's verdict depends on a JVM tool's start-up time on a shared runner.
+
+**Severity**: MEDIUM: a blocking release gate goes red on runner speed, unrelated to the change.
+
+**Status**: ⬜ Open. Fix direction: warm the Kotlin linter once before the harness runs (or give it a load-scaled timeout in the harness), and report a linter timeout as an environment skip with its own counter, separate from a handler failure. Test first.
+
+### N823 — secret_file_guard denies a git pathspec that excludes secret-named files
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: `git grep ... -- 'src/.../core/*.py' ':!src/.../core/*secret*'` was denied under R-SECRET-BASH-MENTION on the exclusion token itself. The command reads no protected file; its `:!` pathspec exists to keep them out. A plain `scratch_*.py` glob in a `grep` was also denied because a source file under it has "secret" in its name.
+
+**Severity**: LOW: a search is refused; naming individual files works around it.
+
+**Status**: ⬜ Open. Fix direction: treat a git `:!`/`:(exclude)` pathspec (and `grep --exclude`) as an exclusion, not a mention; and judge a source-tree glob by whether it reaches a protected file under the configured globs, not by a name substring. Test first.
+
+### N824 — a merged worktree is held for a day by its own fresh scratch, so every merge refills the merged pool
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: after three merges in one evening, `branch-sweep --clean --remote --apply` removed no local branch. Every merged worktree was refused because its scratch entries were LIVE (inside their 24-hour TTL) or REFERENCED and not yet due, with no process using them. The merged pool reached 10 of 10 and the creation guard refused new branches. Evacuation already archives into the main checkout restorably, so an entry's age alone protects nothing once its branch has merged; only real use (a process working in it, a file held open, a recorded background command) should hold a worktree.
+
+**Severity**: HIGH: the pool fills with every merge and blocks new work for a day.
+
+**Status**: 🔄 In progress: [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.9 on this branch. Test first.
