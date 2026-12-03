@@ -1,6 +1,6 @@
 # Plan 00645: config never ahead of expected version
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-03
 **Owner**: dev
 **Priority**: High
@@ -52,22 +52,36 @@ code.
 
 ### Phase 1: Config surface
 
-- [ ] ⬜ **Task 1.1**: `config/surface.py`: walk `Config` and emit a
+- [x] ✅ **Task 1.1**: `config/surface.py`: walk `Config` and emit a
   deterministic surface. Each node is closed or open with its field names, and
-  each `Literal`/enum field has its value set. Handle all nine `extra="allow"`
-  nodes (see DESIGN.md). Include handler option schemas
+  each `Literal`/enum field has its value set. Handle every `extra="allow"`
+  node (see DESIGN.md). Include handler option schemas
   where a handler declares one. Tests: `branches` closed with `home`;
-  top-level open; ordering stable.
+  top-level open; ordering stable. Shipped: no handler declares an option
+  schema today, so `options` is recorded as an open map. Eight open nodes are
+  reachable; `EventHandlersConfig` is not (each `handlers.<event>` field is a
+  plain dict, recorded as a map of closed `HandlerConfig` blocks with the tag
+  filters reserved). After review: before-validator coercions are recorded as
+  widening markers (`case_insensitive`, `nullable`, `accepts_non_mapping`,
+  reasoned `exclude_paths` entries), each listed in `REVIEWED_COERCIONS`;
+  Literal values keep their type; keys are the YAML alias; unions are sorted.
+- [ ] ⬜ **Task 1.1b**: Add each event's known handler names to the surface,
+  from the handler registry (not the models). Needed by Task 2.1: an unknown
+  handler name passes the models and is reported by `ConfigValidator`, which
+  puts the pinned daemon in degraded mode (confirmed below).
 - [ ] ⬜ **Task 1.2**: Ship surfaces in the package
   (`config_surfaces/vX.Y.Z.json`). Add a test that `HEAD`'s surface equals the
   file for the current version, and add the step to the `/release` skill and
-  RELEASING.md.
+  RELEASING.md. Shrink the file first: today's surface is about 88 KB because
+  the `HandlerConfig` block is repeated under every event; record it once and
+  refer to it.
 - [ ] ⬜ **Task 1.3**: Backfill script: build each released tag's surface in a
   throwaway worktree from that tag's own models. A tag that cannot import gets
-  no file. Establish, against a real old tag, three unverified items (test):
-  whether an unknown handler name under `handlers.<event>` is rejected, whether
-  a v3.73.x pin rejects `branches.home`, and what `schemas/` holds. Commit the
-  generated files.
+  no file. Walk a release older than the handler tag filters with
+  `build_surface(..., handler_tag_filter_keys=())`, so the surface does not
+  reserve `enable_tags`/`disable_tags` for a release that never accepted them.
+  Commit the generated files. The three unverified items were
+  confirmed during Task 1.1; see "Confirmed against v3.73.1" below.
 - [ ] ⬜ **Task 1.4**: Manifest cross-check test: each manifest `added` key is
   absent at V-1 and present at V. Enforced from this release on, reported for
   older releases.
@@ -77,7 +91,13 @@ code.
 - [ ] ⬜ **Task 2.1**: `config/pin_check.py` `check_against_pin(config, pin)`.
   It reports FATAL (unknown under a closed node, or a value outside a pinned
   value set), IGNORED (new key under an open node) or UNJUDGEABLE (no surface
-  for the pin). Tests use the N798 shape: `branches.home` at v3.73.1 is FATAL.
+  for the pin). An unknown handler name is a fourth outcome, DEGRADED (the
+  pinned daemon starts in degraded mode), which needs Task 1.1b. The check must
+  honour every widening marker in the surface (`nullable`, `case_insensitive`,
+  `accepts_non_mapping`, union options), so `scope: main` or a reasoned
+  `exclude_paths` entry is never reported FATAL; `test_surface.py`'s
+  `_admits` is the reference reading. Tests use the N798 shape:
+  `branches.home` at v3.73.1 is FATAL.
 - [ ] ⬜ **Task 2.2**: `expected_version_commit_gate` (PreToolUse,
   `git commit`). It reuses `recorded_config_source`
   (`guard_config_commit_gate.py:83`) and takes the pin and the fields from the
@@ -107,6 +127,27 @@ code.
   `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (the gate, the recovery for
   configs already ahead) and the `config-changes` entry for the new handler.
   Update `docs/guides/TROUBLESHOOTING.md`.
+
+## Confirmed against v3.73.1
+
+The release's `src/` was extracted with `git archive v3.73.1` and its own
+`Config.model_validate` and `ConfigValidator.validate` were run (the start path:
+`daemon/cli.py:411-412`, then `daemon/controller.py:984`).
+
+- **`branches.home` at a v3.73.x pin:** rejected. `branches.home` and
+  `branches.home_commit` both fail as `extra_forbidden`, so the daemon does not
+  start. Neither key exists in v3.73.2's models; both appear in v3.74.0.
+- **Unknown handler name under `handlers.<event>`:** accepted by the models.
+  `ConfigValidator` then reports `Unknown handler '<name>'`, and the
+  controller puts the daemon in DEGRADED mode (`controller.py:985-994`); it
+  does not refuse to start. An unknown field inside a known handler is
+  rejected (`extra_forbidden`).
+- **`src/claude_code_hooks_daemon/schemas/`:** absent at v3.73.1. It first
+  ships in v3.75.0 and holds three JSON schemas for CLI output
+  (`session-state`, `session-state-watch`, `mode-history`). No release ships a
+  config schema.
+- Also seen: an unknown top-level block (`scratch`) passes both the models and
+  `ConfigValidator` with no message.
 
 ## Owner Decisions
 

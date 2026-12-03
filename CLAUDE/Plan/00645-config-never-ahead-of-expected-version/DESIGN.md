@@ -37,11 +37,13 @@ If it can, that is a serious daemon bug.
 
 - `HandlerConfig` (`models.py:92`), `BranchesConfig` and most sub-models use
   `extra="forbid"`. A key the model lacks fails `Config.model_validate`.
-- These nodes use `extra="allow"` (the `model_config` line): `Config` (`:3629`),
-  `HandlersConfig` (`:285`), `EventHandlersConfig` (`:187`), `PluginConfig`
+- Eight nodes reachable from `Config` use `extra="allow"` (the `model_config`
+  line): `Config` (`:3629`), `HandlersConfig` (`:285`), `PluginConfig`
   (`:580`), `PluginsConfig` (`:637`), `InputValidationConfig` (`:656`),
   `PayloadCaptureConfig` (`:1617`), `VerdictLogConfig` (`:1671`) and
-  `DaemonConfig` (`:2063`). Every other node rejects unknown keys. So a whole
+  `DaemonConfig` (`:2063`). A ninth, `EventHandlersConfig` (`:187`), also
+  allows extras but no field uses it: each `handlers.<event>` field is a plain
+  `dict`. Every other node rejects unknown keys. So a whole
   NEW top-level block passes an older daemon, which then ignores it without
   saying so. The next release's `scratch` block (v3.77.0, not yet released:
   pyproject is 3.76.0 and it appears only in
@@ -49,7 +51,7 @@ If it can, that is a serious daemon bug.
   case for pre-3.77 daemons. It is a declared field of `Config` today
   (`models.py:3648`). The tree is open in some places and closed in others, so
   "known to version V" must be recorded per node, and the Task 1.1 walker must
-  handle all nine open nodes.
+  handle the eight reachable open nodes.
 - The daemon CLI loads and validates at start (`daemon/cli.py:444-456`). The
   error text is `validation_ux.py:117` (`Unknown field '<name>' at: <loc>`).
   After PR 318 / release note 134, only `stop` and `status` tolerate an invalid
@@ -223,16 +225,11 @@ listed keys, or upgrade so the pin moves to a release that knows them.
 
 - The exact N798 write path. The likeliest is an advisory from a running
   daemon newer than the pin, but the client's history was not available.
-- To confirm against a real old tag in Task 1 (test): whether an older daemon
-  rejects an UNKNOWN HANDLER NAME under `handlers.<event>`. Static read only:
-  `EventHandlersConfig` is `extra="allow"` (`:187`) and `HandlerConfig` is
-  forbid (`:92`), so an unknown name is accepted as an extra, while an unknown
-  field inside a known handler is rejected. The registry may refuse later.
-- To confirm against a real old tag in Task 1 (test): that a daemon pinned at
-  v3.73.x rejects `branches.home` with `Unknown field`. Consistent with
-  `BranchesConfig` being forbid, but no old tag was run.
-- To confirm in Task 1 (test): the content of
-  `src/claude_code_hooks_daemon/schemas/`. Only the file names were listed.
+- The three "confirm against a real old tag" items (unknown handler name,
+  `branches.home` at v3.73.x, the content of `schemas/`) were run against
+  v3.73.1 in Task 1.1. Results are in PLAN.md, "Confirmed against v3.73.1".
+  One differs from the static read: an unknown handler name does not stop the
+  daemon, it puts it in degraded mode.
 - Whether every historical tag's models import cleanly for the backfill.
 - Whether the top-level `extra="allow"` acceptance of a new block is followed
   by a later check elsewhere that rejects it (only `Config.model_validate` was

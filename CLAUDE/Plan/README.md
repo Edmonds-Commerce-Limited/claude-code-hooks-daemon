@@ -24,7 +24,7 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
 
-- [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - Not Started, High (00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
+- [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - In Progress, High (Task 1.1 config surface walker done; 00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
 
 - [00646: worktree hygiene and cross project introspection](00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) - Not Started, High (00474 N805, owner directive: judge each worktree from where its path resolves so a host-side prune never drops live container worktrees, keep valued worktrees and remove lossless ones by a re-checked proof, plus a read-only cross-project census; starts after branch hygiene, 00645, the 00643 re-scope and 00625 Phase 9; Q1-Q4)
 
