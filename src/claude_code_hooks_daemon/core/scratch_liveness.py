@@ -57,6 +57,10 @@ class LivenessInputs:
     now: float
     #: pids whose working directory exists but could not be read: liveness is unknown.
     unreadable_pids: tuple[int, ...] = ()
+    #: pid -> every path it holds open by a descriptor or a memory map.
+    open_paths: Mapping[int, tuple[Path, ...]] = field(default_factory=dict)
+    #: pid -> its command line and environment (``ProcessCwdReading.texts``).
+    process_texts: Mapping[int, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,8 @@ class ProcessCwdReading:
     unreadable: tuple[int, ...]
     #: pid -> every path it holds open by a descriptor or a memory map.
     open_paths: Mapping[int, tuple[Path, ...]] = field(default_factory=dict)
+    #: pid -> its command line and environment: a running job naming an entry holds it.
+    texts: Mapping[int, str] = field(default_factory=dict)
 
 
 #: Where the kernel lists processes.
@@ -92,6 +98,7 @@ def read_process_cwds(
     me = os.getpid() if own_pid is None else own_pid
     cwds: dict[int, Path] = {}
     open_paths: dict[int, tuple[Path, ...]] = {}
+    texts: dict[int, str] = {}
     unreadable: list[int] = []
     for entry in sorted(proc_root.iterdir()):
         if not entry.name.isdigit() or int(entry.name) == me:
@@ -100,6 +107,7 @@ def read_process_cwds(
         try:
             cwds[pid] = (entry / "cwd").readlink().resolve()
             open_paths[pid] = (*_descriptor_paths(entry), *_mapped_paths(entry))
+            texts[pid] = _process_text(entry)
         except (FileNotFoundError, ProcessLookupError) as exc:
             log_and_continue(
                 logger,
@@ -118,7 +126,34 @@ def read_process_cwds(
                 )
                 continue
             unreadable.append(pid)
-    return ProcessCwdReading(cwds, tuple(sorted(unreadable)), open_paths)
+    return ProcessCwdReading(cwds, tuple(sorted(unreadable)), open_paths, texts)
+
+
+#: The ``/proc/<pid>`` files whose text may name a path a running job works in.
+_PROCESS_TEXT_FILES = ("cmdline", "environ")
+
+
+def _process_text(entry: Path) -> str:
+    """The process's command line and environment, NUL separators made spaces.
+
+    A file that is gone means the process exited: it contributes nothing. Any
+    other failure is raised, so the process is reported unreadable (liveness
+    unknown), never treated as naming nothing.
+    """
+    parts: list[str] = []
+    for name in _PROCESS_TEXT_FILES:
+        try:
+            raw = (entry / name).read_bytes()
+        except FileNotFoundError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"{entry}/{name} is gone: the process exited",
+                level=logging.DEBUG,
+            )
+            continue
+        parts.append(raw.replace(b"\0", b" ").decode("utf-8", errors="replace"))
+    return "\n".join(parts)
 
 
 #: Processes that mark themselves non-dumpable, so without CAP_SYS_PTRACE the
@@ -242,7 +277,7 @@ def _process_alive(pid: int, start: int | None, proc_root: Path) -> bool:
         log_and_continue(
             logger,
             exc,
-            reason=f"process {pid} has exited, so its record holds nothing",
+            reason=f"process {pid} has exited: its record holds only by its age",
             level=logging.DEBUG,
         )
         return False
@@ -326,9 +361,10 @@ def read_background_records(
     """The commands of the tracker's records that may still be running.
 
     A record naming a pid holds while that process is alive (and, when its
-    start time was recorded, is the same process, not a reused pid). A record
-    with no pid holds until it is ``max_age_hours`` old. Any defect in the file
-    is an error, never a skipped line: every entry is then LIVE.
+    start time was recorded, is the same process, not a reused pid). Every
+    record, with a pid or not, holds until it is ``max_age_hours`` old: an
+    exited pid may have been a wrapper whose child still runs. Any defect in
+    the file is an error, never a skipped line: every entry is then LIVE.
     """
     try:
         text = state_file.read_text(encoding="utf-8")
@@ -354,43 +390,43 @@ def read_background_records(
     commands = [
         record.command
         for record, dated in zip(records, _dated(records, file_mtime), strict=True)
-        if (
-            _process_alive(record.pid, record.pid_start, proc_root)
-            if record.pid is not None
-            else clock - dated < limit
-        )
+        if clock - dated < limit
+        or (record.pid is not None and _process_alive(record.pid, record.pid_start, proc_root))
     ]
     return BackgroundRecords(tuple(commands))
 
 
-#: Characters that end a path in a shell command: what follows is not part of its name.
-_PATH_ENDS = frozenset(" \t\r\n'\";|&<>()`*?[{$")
-
-#: Characters a path component may continue with before a needle starts.
+#: Characters that continue a file name: after the needle, only these make it another
+#: entry (``rv-p625b``, ``rv-p625.bak``). Anything else ends the path (Plan 00646).
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
 
 def command_names_path(command: str, needle: str, *, itself: bool = False) -> bool:
-    """Whether ``command`` names ``needle`` as whole path components.
+    """Whether ``command`` may name ``needle``; when unsure, it does.
 
-    ``rv-p625`` is not named by ``rv-p625b`` or ``rv-p625.bak``. A path inside
-    the needle (``needle/child``) names it, unless ``itself`` is set: then only
-    the needle itself counts (``needle``, ``needle/`` or a glob such as
-    ``needle/*``), so a command writing one child of a directory is no hold on
-    its siblings.
+    A false hold costs disk until the next sweep; a false release can break a
+    running job. So the only text that does not name the needle is the needle
+    followed by a file-name character (``rv-p625`` is not ``rv-p625b`` or
+    ``rv-p625.bak``). Anything else after it — the end, a separator such as
+    ``:`` ``,`` ``=`` ``}`` ``]`` ``)``, a quote, a backslash, whitespace —
+    ends the path, and nothing before it is checked.
+
+    A path inside the needle (``needle/child``) names it, unless ``itself`` is
+    set: then only the needle itself counts (``needle``, ``needle/`` or
+    ``needle/`` followed by anything but a file-name character, such as a
+    glob), so a command writing one child of a directory is no hold on its
+    siblings.
     """
     start = command.find(needle)
     while start != -1:
-        before = command[start - 1] if start else ""
         end = start + len(needle)
         after = command[end] if end < len(command) else ""
-        if before not in _NAME_CHARS:
-            if not after or after in _PATH_ENDS:
+        if after != "/" and after not in _NAME_CHARS:
+            return True
+        if after == "/":
+            beyond = command[end + 1] if end + 1 < len(command) else ""
+            if not itself or beyond not in _NAME_CHARS:
                 return True
-            if after == "/":
-                beyond = command[end + 1] if end + 1 < len(command) else ""
-                if not itself or not beyond or beyond in _PATH_ENDS:
-                    return True
         start = command.find(needle, start + 1)
     return False
 
@@ -419,10 +455,18 @@ def entry_liveness(
         if _inside(cwd, entry):
             reasons.append(f"process {pid} has its working directory inside the entry")
             break
+    for pid, opened in sorted(inputs.open_paths.items()):
+        if any(_inside(path, entry) for path in opened):
+            reasons.append(f"process {pid} holds a file inside the entry open")
+            break
+    needles = [str(entry)] + ([relative] if relative else [])
+    for pid, text in sorted(inputs.process_texts.items()):
+        if any(command_names_path(text, needle) for needle in needles):
+            reasons.append(f"process {pid} names the entry in its command line or environment")
+            break
     if inputs.background.error:
         reasons.append(f"background-process records could not be read ({inputs.background.error})")
     else:
-        needles = [str(entry)] + ([relative] if relative else [])
         if any(
             command_names_path(command, needle)
             for command in inputs.background.commands

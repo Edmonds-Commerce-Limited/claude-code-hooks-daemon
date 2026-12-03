@@ -57,9 +57,8 @@ def entry_in_use(
     needles = [str(path) for path in paths]
     if relative_root:
         needles.extend(f"{relative_root}/{each}" for each in names)
-    return any(
-        command_names_path(command, needle) for command in background.commands for needle in needles
-    )
+    texts = (*background.commands, *reading.texts.values())
+    return any(command_names_path(text, needle) for text in texts for needle in needles)
 
 
 class LazyReferences:

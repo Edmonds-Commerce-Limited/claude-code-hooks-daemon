@@ -7423,6 +7423,8 @@ class _ScratchSources:
             min_age_minutes=self.config.scratch.min_age_minutes,
             now=now,
             unreadable_pids=reading.unreadable,
+            open_paths=reading.open_paths,
+            process_texts=reading.texts,
         )
         return scratch_sweep.run_sweep(
             sweep_root,

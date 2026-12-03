@@ -661,14 +661,12 @@ def _container_holds(
     needles = [str(resolved)]
     if parent.relative_root:
         needles.append(f"{parent.relative_root}/{name}")
-    # Only a command naming the directory itself holds every child (Plan 00646):
-    # one naming ``<session>/<child>`` is judged against that child alone.
-    if any(
-        command_names_path(command, needle, itself=True)
-        for command in inputs.background.commands
-        for needle in needles
-    ):
+    if any(_names_session(command, needles) for command in inputs.background.commands):
         holds.append((Verdict.LIVE, "a tracked background command names the session directory"))
+    for pid, text in sorted(inputs.process_texts.items()):
+        if _names_session(text, needles):
+            holds.append((Verdict.LIVE, f"process {pid} names the session directory"))
+            break
     if parent.references.root_sites:
         holds.append((Verdict.REFERENCED, "a tracked file names the root above the session"))
     if name in parent.depended_on:
@@ -680,6 +678,26 @@ def _container_holds(
     recorded = {} if manifest is None else manifest.entries
     ttls = {key: record.ttl_hours for key, record in recorded.items() if record.ttl_hours}
     return _Container(tuple(holds), unproved, ttls)
+
+
+#: A path component that climbs out of the directory it is written under.
+_PARENT_DIR = ".."
+
+
+def _names_session(text: str, needles: list[str]) -> bool:
+    """Whether ``text`` reaches every child of the session directory ``needles`` name.
+
+    Only text naming the directory itself does (Plan 00646): one naming
+    ``<session>/<child>`` is judged against that child alone. Except when it
+    also climbs with ``..`` (``cd <session>/work && cat ../cache/x``), which
+    may reach any sibling: then it holds them all.
+    """
+    for needle in needles:
+        if command_names_path(text, needle, itself=True):
+            return True
+        if _PARENT_DIR in text and command_names_path(text, needle):
+            return True
+    return False
 
 
 def _carried_down(row: EntryRow, container: _Container) -> EntryRow:

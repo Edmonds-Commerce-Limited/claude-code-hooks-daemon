@@ -33,8 +33,8 @@ from claude_code_hooks_daemon.core.scratch_inventory import (
     INVENTORY_FILE,
     Inventory,
     InventoryEntry,
-    counted_entries,
     inventory_caps,
+    listed_entries,
     read_inventory,
 )
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict
@@ -138,7 +138,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
 
     def _stranded(self, inventory: Inventory, caps: ScratchCapsConfig) -> bool:
         """Whether the sweepable entries alone are below the block cap."""
-        entries = counted_entries(inventory.entries)
+        entries = listed_entries(inventory.entries)
         sweepable = tuple(e for e in entries if e.verdict not in _UNSWEEPABLE)
         counts = CapCounts(
             directories=sum(entry.directories for entry in sweepable),
@@ -164,7 +164,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
             f"{check.key} {check.count} >= {check.block}"
             for check in report.at_or_above(CapLevel.BLOCK)
         )
-        entries = counted_entries(inventory.entries)
+        entries = listed_entries(inventory.entries)
         if self._stranded(inventory, caps):
             pinned = tuple(e for e in entries if e.verdict in _UNSWEEPABLE)
             lines = [

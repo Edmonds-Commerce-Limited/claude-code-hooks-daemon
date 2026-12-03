@@ -63,6 +63,7 @@ def _sweep(
     unreadable: tuple[int, ...] = (),
     scandir: Callable[[str], AbstractContextManager[Iterator[os.DirEntry[str]]]] | None = None,
     commands: tuple[str, ...] = (),
+    process_texts: dict[int, str] | None = None,
 ) -> SweepReport:
     inputs = LivenessInputs(
         cwds={1: Path("/elsewhere")} if cwds is None else cwds,
@@ -70,6 +71,7 @@ def _sweep(
         min_age_minutes=30,
         now=now,
         unreadable_pids=unreadable,
+        process_texts=process_texts or {},
     )
     config = config or ScratchConfig()
     return run_sweep(
@@ -1001,6 +1003,29 @@ class TestSessionChildrenAreTheEntries:
         children = _children(_sweep(tree, now=now, commands=(command,)))
         assert children["work"] == "LIVE"
         assert children["cache"] == "DISPOSABLE"
+
+    def test_a_command_inside_the_session_using_dotdot_holds_every_child(
+        self, tmp_path: Path
+    ) -> None:
+        """Plan 00646: ``cd <session>/work && cat ../cache/x`` reaches a sibling."""
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        self._session(tree)
+        tree.file(f"{_SESSION}/work/notes.txt", b"n")
+        _old(tree, now)
+        command = f"cd untracked/scratch/{_SESSION}/work && cat ../cache/m.pyc"
+        children = _children(_sweep(tree, now=now, commands=(command,)))
+        assert children == {"cache": "LIVE", "work": "LIVE"}
+
+    def test_a_live_process_naming_one_child_holds_it(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        self._session(tree)
+        tree.file(f"{_SESSION}/work/notes.txt", b"n")
+        _old(tree, now)
+        text = f"python job.py --out {(tree.root / _SESSION / 'work').resolve()}/r.json"
+        children = _children(_sweep(tree, now=now, process_texts={9: text}))
+        assert children == {"cache": "DISPOSABLE", "work": "LIVE"}
 
     def test_a_background_command_naming_the_session_itself_holds_every_child(
         self, tmp_path: Path

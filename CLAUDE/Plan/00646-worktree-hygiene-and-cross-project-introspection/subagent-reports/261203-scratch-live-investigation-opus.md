@@ -14,7 +14,7 @@ owning branch.
 - Real usage is **about 3.97 GB and 31,300 directories**, not 7.7 GB / 58,700. The cap figures
   count the session directory twice (cause 2).
 - Of that, **3.72 GB / 27,408 dirs sits in a single session directory,
-  `untracked/scratch/s-20261125T122917Z-897a829a/`**. This is the coordinator session, which has
+  the coordinator's session directory under the scratch root**. This is the coordinator session, which has
   been running for 8 days, and every sub-agent writes into it because they share its session id.
   Its 1,009 children are the "1,014 entries".
 - **848 of those children are past their TTL (3.57 GB, 24,900 dirs).** They are LIVE only because of
@@ -37,7 +37,7 @@ owning branch.
   entry's path as a substring as LIVE.
 - Amplifier: `core/scratch_sweep.py:646-650` (`_container_holds`). The needle is the *session
   directory* path. Any background command that touches *any* file in the session directory (for
-  example `... > untracked/scratch/s-.../w308.txt`) contains that prefix, so it pins **all 1,009
+  example `... > <session dir>/w308.txt`) contains that prefix, so it pins **all 1,009
   children**. `_carried_down` (`:664-673`) then overrules every actionable child to LIVE. This
   accounts for 930 of the 1,002 LIVE children.
 - Apply-time recheck has the same defect: `core/scratch_archive_facts.py:36-56` (`entry_in_use`).
@@ -77,7 +77,7 @@ owning branch.
 ### 3. One session directory per coordinator session, and sessions are very long (DESIGN GAP): the container only ages with the session
 
 - Sub-agents inherit the parent session id, so `scratch new` puts every agent's work in
-  `s-20261125T122917Z-897a829a/`. The container's own row is never packed
+  the coordinator's session directory. The container's own row is never packed
   (`scratch_sweep.py:686-717`, `_held_if_session`), which is correct. However, any container hold
   (cause 1) blankets everything inside, so the blast radius of one stale record is the whole
   8-day working set. Fixing cause 1 removes most of the harm. Also consider per-agent

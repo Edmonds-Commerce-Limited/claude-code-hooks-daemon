@@ -96,15 +96,34 @@ def _entries(report: SweepReport, now: float, prefix: str = "") -> list[Inventor
     ]
 
 
-def counted_entries(entries: tuple[InventoryEntry, ...]) -> tuple[InventoryEntry, ...]:
-    """The entries that are counted: a session directory listed with its children is not.
+def _containers(entries: tuple[InventoryEntry, ...]) -> set[str]:
+    return {entry.name.split("/", 1)[0] for entry in entries if "/" in entry.name}
 
-    Its children are its contents, so adding the directory too counts every
-    byte and directory twice (Plan 00646). An inventory written before the
-    fix still carries that row, so it is dropped here as well as at the source.
+
+def listed_entries(entries: tuple[InventoryEntry, ...]) -> tuple[InventoryEntry, ...]:
+    """The entries an agent can act on: a session directory listed with its children is not.
+
+    The sweep never acts on the directory whole, only on its children.
     """
-    containers = {entry.name.split("/", 1)[0] for entry in entries if "/" in entry.name}
+    containers = _containers(entries)
     return tuple(entry for entry in entries if entry.name not in containers)
+
+
+def counted_entries(entries: tuple[InventoryEntry, ...]) -> tuple[InventoryEntry, ...]:
+    """The entries the caps count: a session directory OR its children, never both.
+
+    Its children are its contents, so counting both counts every byte and
+    directory twice (Plan 00646). The inventory carries the directory's own
+    row only when its children's report failed (they may be incomplete), or
+    when the file was written before the fix; either way the whole directory
+    is counted, never fewer than its real contents.
+    """
+    present = {entry.name for entry in entries if "/" not in entry.name}
+    return tuple(
+        entry
+        for entry in entries
+        if "/" not in entry.name or entry.name.split("/", 1)[0] not in present
+    )
 
 
 def _counts(entries: tuple[InventoryEntry, ...]) -> CapCounts:
@@ -125,7 +144,9 @@ def inventory_from_report(
     store: StoreStatus | None = None,
 ) -> Inventory:
     """Build the inventory from one sweep report (and the store's status, when read)."""
-    split = {Path(session.root).name for session in report.sessions}
+    # A session whose own report failed may list none or only some of its
+    # children, so its directory keeps its whole row: over-counted, never under.
+    split = {Path(session.root).name for session in report.sessions if session.complete}
     entries = [entry for entry in _entries(report, now) if entry.name not in split]
     reasons = list(report.incomplete_reasons)
     incomplete = not report.complete

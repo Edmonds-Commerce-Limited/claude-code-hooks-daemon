@@ -94,6 +94,14 @@ class TestEntryInUse:
         """Plan 00646: a whole path component is matched, so ``e`` is not ``ee`` or ``e2``."""
         assert live(background=BackgroundRecords((command,))) is False
 
+    @pytest.mark.parametrize(
+        "text", ["make -C /p/untracked/scratch/e", "OUT=untracked/scratch/.sweeping-e/log"]
+    )
+    def test_a_live_process_naming_either_path_is_live(self, text: str) -> None:
+        """Plan 00646: a job without a tracked record is still held while it runs."""
+        reading = ProcessCwdReading({7: Path("/elsewhere")}, (), {}, {7: text})
+        assert live(reading=reading) is True
+
     def test_takes_no_age_signal(self) -> None:
         # The signature itself is the pin: no ctime, birth or min-age input exists.
         import inspect
