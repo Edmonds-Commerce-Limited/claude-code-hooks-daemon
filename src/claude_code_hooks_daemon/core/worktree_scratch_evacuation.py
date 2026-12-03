@@ -6,10 +6,13 @@ worktree. It ignores the TTL, so it is all or nothing: this gate decides on
 one complete classification, BEFORE the question is asked and before anything
 is packed, and one entry it cannot clear refuses the whole worktree.
 
-Root-level entries only. A session directory (``s-*``) anywhere refuses the
-worktree: once the worktree is gone, restore cannot recreate the session
-directory its children's records name (DESIGN.md section 13), so a human
-files or deletes them by hand.
+A session directory (``s-*``) is a container, never an entry: its children are
+judged, walked and consented to exactly as root-level entries are (one gate, one
+apply path), and the evacuation makes the same-named session directory in the
+main checkout first so every child's archive restores there once the worktree
+is gone (Plan 00646 Task 2.7). A keep marker on the session directory, or a
+session-named name that is not a plain directory (a link, a file, a
+repository), still refuses the worktree.
 
 An entry passes when its walk is complete and it is either due with an
 actionable verdict, or not due and held by its TTL alone. It must also have a
@@ -40,18 +43,24 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import (
 )
 from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, refuse_unrestorable
 from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
-from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport, pending_verdict
+from claude_code_hooks_daemon.core.scratch_sweep import (
+    EntryRow,
+    SweepReport,
+    container_file,
+    pending_verdict,
+)
+from claude_code_hooks_daemon.core.scratch_verdict import keep_marker_present
 from claude_code_hooks_daemon.utils.birth_time import birth_stamp
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 _LOG = logging.getLogger(__name__)
 
 SESSION_BLOCKER = (
-    "{name}: a session directory: evacuation handles root-level entries only, "
-    "and restore cannot recreate it once the worktree is gone (DESIGN.md section 13); "
-    "a human files or deletes its children by hand in the worktree (never "
-    "`scratch-sweep --apply` there), then runs worktree-reap again"
+    "{name}: a session-named entry that is not a plain session directory (a link, a file "
+    "or a repository): it cannot be judged child by child; a human files or deletes it "
+    "by hand in the worktree, then runs worktree-reap again"
 )
+KEPT_SESSION_BLOCKER = "{name}: the session directory holds a keep marker"
 NOT_LISTED = "{name}: not listed by the classification"
 NO_BIRTH_STAMP = "{name}: no birth stamp"
 
@@ -67,6 +76,8 @@ class EvacuationGate:
     not_due: int
     #: ``(verdict, count)`` of the verdict each entry would be archived under, sorted.
     by_verdict: tuple[tuple[str, int], ...]
+    #: The session directories whose children are archived (empty when anything blocks).
+    sessions: tuple[str, ...] = ()
 
 
 def evacuation_consent(report: SweepReport, ttl_hours: float) -> Pressure | None:
@@ -84,27 +95,50 @@ def evacuation_gate(
     """Decide on ``report`` whether every entry of its root may be evacuated."""
     blockers = _report_blockers(report)
     if not blockers:
-        blockers = _inode_blockers(report, max_inodes=max_inodes, max_depth=max_depth)
+        blockers = [
+            reason
+            for part in (report, *report.sessions)
+            for reason in _inode_blockers(part, max_inodes=max_inodes, max_depth=max_depth)
+        ]
     consent: Pressure | None = None
     if not blockers:
         consent = evacuation_consent(report, ttl_hours)
         blockers = _unconsented(report, consent)
-    counts = Counter(pending_verdict(row).value for row in report.rows)
+    rows = judged_rows(report)
+    counts = Counter(pending_verdict(row).value for row in rows)
     return EvacuationGate(
         blockers=tuple(blockers),
         consent=None if blockers else consent,
-        entries=len(report.rows),
-        not_due=sum(1 for row in report.rows if not row.due),
+        entries=len(rows),
+        not_due=sum(1 for row in rows if not row.due),
         by_verdict=tuple(sorted(counts.items())),
+        sessions=() if blockers else tuple(sorted(session_names(report))),
     )
+
+
+def session_names(report: SweepReport) -> frozenset[str]:
+    """The session directories the classification split into sub-reports."""
+    return frozenset(Path(sub.root).name for sub in report.sessions)
+
+
+def judged_rows(report: SweepReport) -> list[EntryRow]:
+    """Every entry the run archives: root rows other than session containers, and session children."""
+    split = session_names(report)
+    return [row for row in report.rows if row.name not in split] + [
+        row for sub in report.sessions for row in sub.rows
+    ]
 
 
 def _report_blockers(report: SweepReport) -> list[str]:
     """What the classification alone refuses: incompleteness, sessions, a holding row."""
     if not report.complete:
         return [f"classification incomplete: {'; '.join(report.incomplete_reasons)}"]
-    blockers = [SESSION_BLOCKER.format(name=Path(sub.root).name) for sub in report.sessions]
-    for row in report.rows:
+    blockers = [
+        KEPT_SESSION_BLOCKER.format(name=Path(sub.root).name)
+        for sub in report.sessions
+        if keep_marker_present(Path(sub.root))
+    ]
+    for row in judged_rows(report):
         reason = _row_blocker(row)
         if reason and reason not in blockers:
             blockers.append(reason)
@@ -129,8 +163,12 @@ def _row_blocker(row: EntryRow) -> str:
 def _inode_blockers(report: SweepReport, *, max_inodes: int, max_depth: int) -> list[str]:
     """Every name on disk listed, each birth stamp readable, no foreign inode: before any pack.
 
-    A name the classification did not list (a skipped protected name, a
-    leftover claim, a keep marker) was never judged, so it refuses the worktree.
+    ``report`` is the root or one session directory's sub-report. A name the
+    classification did not list (a skipped protected name, a leftover claim, a
+    keep marker) was never judged, so it refuses the worktree; a session
+    directory's own manifest and keep marker are not entries (the marker is a
+    blocker of its own). A session container row at the root is not walked here:
+    its children are, in their own sub-report.
     """
     try:
         root_fd = open_dir(Path(report.root))
@@ -144,10 +182,17 @@ def _inode_blockers(report: SweepReport, *, max_inodes: int, max_depth: int) -> 
             log_and_continue(_LOG, exc, reason=f"{report.root}: not listed, nothing evacuated")
             return [f"{report.root}: could not be listed"]
         listed = {row.name for row in report.rows}
-        unlisted = [NOT_LISTED.format(name=name) for name in sorted(set(on_disk) - listed)]
+        inside = report.identity is not None
+        unlisted = [
+            NOT_LISTED.format(name=name)
+            for name in sorted(set(on_disk) - listed)
+            if not (inside and container_file(name))
+        ]
+        split = session_names(report)
         return unlisted + [
             reason
             for row in report.rows
+            if row.name not in split
             if (reason := _entry_blocker(root_fd, row.name, max_inodes, max_depth))
         ]
     finally:
@@ -176,8 +221,12 @@ def _entry_blocker(root_fd: int, name: str, max_inodes: int, max_depth: int) -> 
 def _unconsented(report: SweepReport, consent: Pressure | None) -> list[str]:
     """A not-due entry the consent could not bind (its stamp unreadable now) is a blocker."""
     bound = consent.consented if consent is not None and consent.consented else frozenset()
+    split = session_names(report)
     return [
         NO_BIRTH_STAMP.format(name=row.name)
-        for row in report.rows
-        if not row.due and str(Path(report.root) / row.name) not in bound
+        for part in (report, *report.sessions)
+        for row in part.rows
+        if not row.due
+        and not (part is report and row.name in split)
+        and str(Path(part.root) / row.name) not in bound
     ]

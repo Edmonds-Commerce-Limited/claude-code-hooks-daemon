@@ -22,15 +22,15 @@ import pytest
 from tests.support.scratch_tree import build_git_project, git
 
 from claude_code_hooks_daemon.core.scratch_session import (
-    KEEP_MARKER,
     MANIFEST_NAME,
     ensure_session_dir,
     read_manifest,
 )
+from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER
 from claude_code_hooks_daemon.daemon.cli import build_parser
 from claude_code_hooks_daemon.daemon.worktree_evacuate import (
-    Evacuation,
     EvacuateSeams,
+    Evacuation,
     evacuate_scratch,
 )
 
