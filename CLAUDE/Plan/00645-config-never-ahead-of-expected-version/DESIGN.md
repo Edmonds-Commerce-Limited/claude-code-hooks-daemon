@@ -223,16 +223,11 @@ listed keys, or upgrade so the pin moves to a release that knows them.
 
 - The exact N798 write path. The likeliest is an advisory from a running
   daemon newer than the pin, but the client's history was not available.
-- To confirm against a real old tag in Task 1 (test): whether an older daemon
-  rejects an UNKNOWN HANDLER NAME under `handlers.<event>`. Static read only:
-  `EventHandlersConfig` is `extra="allow"` (`:187`) and `HandlerConfig` is
-  forbid (`:92`), so an unknown name is accepted as an extra, while an unknown
-  field inside a known handler is rejected. The registry may refuse later.
-- To confirm against a real old tag in Task 1 (test): that a daemon pinned at
-  v3.73.x rejects `branches.home` with `Unknown field`. Consistent with
-  `BranchesConfig` being forbid, but no old tag was run.
-- To confirm in Task 1 (test): the content of
-  `src/claude_code_hooks_daemon/schemas/`. Only the file names were listed.
+- The three "confirm against a real old tag" items (unknown handler name,
+  `branches.home` at v3.73.x, the content of `schemas/`) were run against
+  v3.73.1 in Task 1.1. Results are in PLAN.md, "Confirmed against v3.73.1".
+  One differs from the static read: an unknown handler name does not stop the
+  daemon, it puts it in degraded mode.
 - Whether every historical tag's models import cleanly for the backfill.
 - Whether the top-level `extra="allow"` acceptance of a new block is followed
   by a later check elsewhere that rejects it (only `Config.model_validate` was
