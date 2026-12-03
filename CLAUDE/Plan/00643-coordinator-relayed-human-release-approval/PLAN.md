@@ -1,4 +1,4 @@
-# Plan 00643: coordinator relayed human release approval
+# Plan 00643: release seat starts /release without a human typing it
 
 **Status**: In Progress
 **Created**: 2026-12-02
@@ -9,7 +9,10 @@
 
 ## Overview
 
-Owner request: "we need to set things up so that the coordinator can approve
+Scope (revision 6): the release seat starts `/release` for a minor or patch
+without a human typing it; everything else about a release is unchanged.
+
+Origin: "we need to set things up so that the coordinator can approve
 releases directly without needing me to manually join this session". The
 owner then ruled (Q25, verified human event
 `$RKEjfTxHtEhp6HReahVIAuEd8wTxzEOEoPIhmUbuTOc`): the coordinator calls minor
@@ -17,20 +20,20 @@ and patch releases; a major stays human-only; the daemon's own QA, CI and
 review are the quality gate, and the release is a lifecycle trigger.
 
 The owner then re-scoped it (Q30, verified owner words relayed by the
-coordinator): tag creation is not a GitHub workflow; the existing `/release`
-process "is clear and robust and works - all that needs to happen is that a
-coordinator can trigger a /release". The release seat is a single hooks
-daemon seat, the same seat this daemon runs in, and it "should be the single
-hooks daemon seat that can run releases".
+coordinator), asking why tag creation had become a GitHub workflow: the
+existing `/release` process "is clear and robust and works - all that needs
+to happen is that a coordinator can trigger a /release", and the release
+seat "should be the single hooks daemon seat that can run releases". Per the
+coordinator's relay, that seat is the one this daemon runs in.
 
 **Design record, revision 6** ([DESIGN.md](DESIGN.md); what changed and why
 is at its top). The release seat starts `/release` itself for a minor or
 patch; there is no cross-seat call and no GitHub tag workflow or ruleset.
 The existing flow in `CLAUDE/development/RELEASING.md` is unchanged: the tag
-is made in the seat (`git tag -a`, `git push origin vX.Y.Z`,
-`gh release create`). The route ships DISABLED. The local hooks (Tasks 0.4,
-1.5, 1.6) are the whole boundary; the accepted risk this leaves is recorded
-in DESIGN.md section 6. Which seat is the release seat, its team and its
+and release are made in the seat (Step 14). The route ships DISABLED. The
+local hooks (Tasks 0.4, 1.5, 1.6) are the whole boundary; the residual risk
+this leaves is in DESIGN.md section 6, as the planner's reading, to confirm
+with the owner. Which seat is the release seat, its team and its
 signing key are settled outside this plan. Revisions 1-3 are in
 [DESIGN-v3.md](DESIGN-v3.md); revision 5 is in git history.
 
@@ -38,9 +41,11 @@ signing key are settled outside this plan. Revisions 1-3 are in
 
 - The release seat can start `/release` for a minor or patch with no human
   typing it; nothing else can start one without a human.
-- A major, `hotfix` and `accept-wip` stay human-only.
+- A major stays human-only (Q25); `hotfix` and `accept-wip` are proposed
+  human-only (O-H, O-W).
 - With a release in flight, only the existing release flow's own tag and
-  publish commands for the recorded version pass the local hooks.
+  publish commands for the recorded version pass the local hooks, and a
+  human `/release` passes unchanged.
 - No agent creates the release state file or the audit records.
 
 ## Non-Goals
@@ -76,15 +81,16 @@ Each task is one PR, independently shippable behind
 `release_call.enabled: false`, and each hardens today's human release on its
 own.
 
-- [x] ✅ **Task 1.1**: Protected config. Add the `release_call` config block
-  (`enabled` false, `teams` empty, `window_seconds` 14400) with validation
-  refusing `enabled: true` without the ruleset file and the Task 0.4 marker;
-  add the gate's files to `write_protected_paths` (review 3 F7). Built as
-  `src/claude_code_hooks_daemon/config/release_call.py`: the block lives in its own file
-  `.claude/release-call/release-call.yaml` (a `release_call` key in the main
-  config is refused), and the marker is
+- [x] ✅ **Task 1.1**: Protected config (ruleset and `teams` parts
+  superseded by Task 1.1d). Add the `release_call` config block (`enabled`
+  false, `teams` empty, `window_seconds` 14400) with validation refusing
+  `enabled: true` without the ruleset file and the Task 0.4 marker; add the
+  gate's files to `write_protected_paths` (review 3 F7). Built as
+  `src/claude_code_hooks_daemon/config/release_call.py`: the block lives in
+  its own file `.claude/release-call/release-call.yaml` (a `release_call` key
+  in the main config is refused), and the marker is
   `.claude/release-call/fail-open-states-closed`. Protected now: those two,
-  the ruleset file and `src/claude_code_hooks_daemon/config/release_call.py`. `enabled: true` is also
+  the ruleset file and that module. `enabled: true` is also
   refused unless that guard is enabled with scope `ALL` and lists each of them
   (in a client, the installed `.claude/hooks-daemon/src/.../release_call.py`
   instead of the repository's), so lifting an entry turns the route off. A
@@ -94,26 +100,29 @@ own.
   call `load_release_call` when they act, not only at config load (review of
   PR 345; the load-time check has a time-of-check gap).
 - [ ] ⬜ **Task 1.1b**: The `write_protected_paths` guard allows an
-  interpreter one-liner that opens a protected path for writing (a `python3 -c` string calling `open(path, 'w')`). Close it in that handler with a
-  test, or record it as accepted (review of PR 345; niggles ledger 00474).
+  interpreter one-liner that opens a protected path for writing (a
+  `python3 -c` string calling `open(path, 'w')`). Close it in that handler
+  with a test, or record it as accepted (review of PR 345; niggles ledger
+  00474).
 - [ ] ⬜ **Task 1.1c**: A non-regular file (a named pipe) at the release-call
   config path blocks the config read, and with it daemon startup. Refuse
   anything but a regular file before reading, with a test (re-review of PR
   345; niggles ledger 00474).
 - [ ] ⬜ **Task 1.1d**: Drop the ruleset requirement from the merged Task 1.1
-  (owner's ruling, 2026-12-03). In `src/claude_code_hooks_daemon/config/release_call.py`: remove
+  (owner's ruling, 2026-12-03). In
+  `src/claude_code_hooks_daemon/config/release_call.py`: remove
   `RELEASE_TAG_RULESET_PATH` from `ENABLE_PRECONDITION_PATHS`,
   `_NON_EMPTY_PRECONDITIONS` and `GATE_FILE_PATHS`, and the ruleset wording
   of the refusal message and docstrings; in `.claude/hooks-daemon.yaml`
   remove `.github/rulesets/release-tags.json` from `write_protected_paths`.
-  `teams` (required non-empty when enabled) and `window_seconds` served only
-  the cross-seat call: retire them, or re-purpose them once the release
-  seat's identity is settled outside this plan (O-S). Small code change with
-  tests first, one PR.
+  RETIRE the `require_usable_teams` validator's "enabled needs at least one
+  team" rule (today `enabled: true` with empty `teams` fails), and retire
+  `teams` and `window_seconds`, which served only the cross-seat call,
+  unless O-S keeps a team pin. Small code change with tests first, one PR.
 - **Every later task that adds a gate source** adds it BOTH to the
   `write_protected_paths` list in `.claude/hooks-daemon.yaml` AND to
-  `GATE_FILE_PATHS` in `src/claude_code_hooks_daemon/config/release_call.py`; without the second,
-  enabling the route never requires it.
+  `GATE_FILE_PATHS` in that module; without the second, enabling the route
+  never requires it.
 - [ ] ⬜ **Task 1.2**: Version class from tags: strict-semver maximum over
   `^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$` on `origin`; patch+1 or
   minor+1; version freeness as no such tag on `origin` (review 3 F4; no
@@ -133,12 +142,12 @@ own.
 - [ ] ⬜ **Task 1.6**: `release_outward_gate`, now the whole outward
   boundary: deny-by-default tag/publish verbs including `curl`/`wget` to
   `api.github.com`, bare tag pushes, `push.followTags` and tag refspec
-  config, aliases, opaque scripts. With a release in flight only the existing
-  flow's own commands for the recorded version pass (`git tag -a vX.Y.Z`,
-  `git push origin vX.Y.Z`, `gh release create vX.Y.Z`), after Task 2.3's
-  re-verification. Plus the `hooks-daemon stop` guard during a release. Add
-  this task's new source files to the protected list in the same PR that
-  creates them.
+  config, aliases, opaque scripts. With a release in flight it allows
+  EXACTLY RELEASING.md Step 14's own commands for the recorded version (the
+  allowlist in DESIGN.md section 6), after Task 2.3's re-verification, and
+  denies everything else. A human `/release` must pass unchanged (test).
+  Plus the `hooks-daemon stop` guard during a release. Add this task's new
+  source files to the protected list in the same PR that creates them.
 - [ ] ⬜ **Task 1.7**: Human route through `release-start --human`: hook
   input's own transcript scanned whole; records only until Task 0.5 lands,
   then gates.
@@ -167,8 +176,9 @@ own.
 ### Phase 3: Enable (human)
 
 - [ ] ⬜ **Task 3.1**: After Tasks 0.4, 1.1d and O-S: a human sets
-  `enabled: true` (and the seat pin O-S settles); a dry-run start against a
-  test version, then abort. No ruleset step.
+  `enabled: true` (with no `teams` entry, unless O-S keeps a team pin, plus
+  whatever seat pin O-S settles); a dry-run start against a test version,
+  then abort. No ruleset step.
 
 ### Phase 4: Ship
 
@@ -179,24 +189,27 @@ own.
 ## Owner decisions
 
 Settled: Q25 (minor and patch without a human; a major human-only) and Q30
-(the release seat is this daemon seat; the existing `/release` flow and
-in-seat tagging stay; no GitHub tag workflow). Which of the earlier items
-still apply:
+(the existing `/release` flow stays and a coordinator can trigger it; no
+GitHub tag workflow; a single release seat). Which earlier items still apply:
 
-- **O-H** (`hotfix` by the agent route): applies, settled human-only (the
-  hotfix fast path implies `accept-wip`, DESIGN.md section 9).
-- **O-W** (`accept-wip` by the agent route): applies, settled human-only.
+- **O-H** (`hotfix` by the agent route): still open, proposed human-only
+  (the hotfix fast path implies `accept-wip`, DESIGN.md section 9).
+- **O-W** (`accept-wip` by the agent route): still open, proposed
+  human-only.
 - **O-C** (declared or duty coordinator): no longer applies; there is no
   caller seat to classify.
 - **O3** (the call's window): no longer applies; there is no call to age.
 - **O7** (apply the tag ruleset): dropped with Task 1.3.
-- **Accepted risk** (owner's position, Q30): DESIGN.md section 6.
 
 Open:
 
+- **O-R** (to confirm with the owner): the residual risk in DESIGN.md
+  section 6 is the planner's reading of the owner's direction, not an
+  acceptance the owner stated.
 - **O-S**: how the daemon recognises the release seat (the one session
-  allowed the agent route), and its team and signing key: settled outside
-  this plan. Phase 2 and enable wait on it.
+  allowed the agent route), and its team and signing key: settled in the
+  coordinator's separate seat/team plan (lts-infra); tracked by this plan's
+  owner question until it lands. Phase 2 and enable wait on it.
 
 ## Dependencies
 
@@ -213,9 +226,11 @@ Open:
   cannot start a release without a human (tests).
 - [ ] The agent route refuses a major, `hotfix` and `accept-wip`, including
   with a rogue pre-release tag present (tests).
-- [ ] With a release in flight, only the recorded version's
-  `git tag -a`, `git push origin vX.Y.Z` and `gh release create` pass the
-  outward gate; every other tag/publish verb is denied (tests).
+- [ ] With a release in flight, only the DESIGN.md section 6 allowlist for
+  the recorded version passes the outward gate; every other tag/publish
+  verb is denied (tests).
+- [ ] A human `/release`, run through RELEASING.md Steps 13-15 as written,
+  passes the outward gate unchanged (test).
 - [ ] `release_call.enabled: true` is refused without the Task 0.4 marker
   and the write protection, and no longer needs a ruleset file (test).
 - [ ] A human `/release` behaves as today for the human (test).
