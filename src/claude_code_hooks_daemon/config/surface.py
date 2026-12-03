@@ -1,0 +1,251 @@
+"""The config surface: which keys and values one release's models accept.
+
+Plan 00645 (niggle N798). A config is judged against the release its
+``daemon.expected_version`` pins, not the release that happens to be running,
+so the authority is a per-release snapshot generated from that release's own
+models. This module produces the snapshot for the models it is given.
+
+Shape vocabulary (every node is a dict with a ``kind``):
+
+- ``model``: a pydantic model. ``open`` is False only for ``extra="forbid"``,
+  the one setting under which an unknown key fails validation; ``allow`` and
+  pydantic's default ``ignore`` both accept one silently. ``fields`` maps each
+  key a YAML author writes (the alias where a field has one) to its shape.
+- ``map``: a ``dict[str, X]``; ``values`` is X's shape. ``reserved`` names
+  keys that hold a different shape (the handler tag filters).
+- ``list``: a list, tuple, set or frozenset; ``items`` is the element shape.
+- ``enum``: a ``Literal`` or ``Enum`` field; ``values`` is its value set as
+  JSON values of their own type (``true`` and ``"True"`` differ), ordered by
+  type name and then value.
+- ``scalar``: any other concrete type, named by ``type``.
+- ``any``: accepts everything.
+- ``union``: several non-null alternatives in ``options``, in a fixed order.
+- ``ref``: a model already open on the current path (a recursive model).
+
+Markers that widen a shape, each set where the models accept more than the
+declared type says:
+
+- ``nullable: true``: ``None`` is accepted.
+- ``case_insensitive: true`` (enum): a string is stripped and upper-cased
+  before it is compared with ``values``.
+- ``accepts_non_mapping: true`` (model): a non-mapping value is accepted and
+  replaced by the defaults.
+- ``field_name`` names the Python field where it differs from the key.
+
+Those widenings come from ``mode="before"`` validators, which no annotation
+shows. Every such validator on a reachable model is listed in
+``REVIEWED_COERCIONS`` with how the surface records it; a test fails when one
+is added without review, so the surface is never STRICTER than the models.
+
+What the surface does NOT capture: a validator that only NARROWS what is
+accepted (``Config`` refusing ``release_call``, the usage-ceiling range check),
+and the handler names an event accepts, which come from the handler registry
+and are checked by ``ConfigValidator`` after the models accept the document
+(Plan 00645 Task 1.1b). Both make the surface more lenient than the release,
+so a judgement from it can miss a problem but never invents one.
+"""
+
+from __future__ import annotations
+
+import json
+import types
+from collections.abc import Callable
+from enum import Enum
+from typing import Annotated, Any, Final, Literal, Union, get_args, get_origin
+
+from pydantic import AliasChoices, BaseModel
+from pydantic.fields import FieldInfo
+
+from claude_code_hooks_daemon.config.models import (
+    DaemonConfig,
+    HandlerConfig,
+    HandlersConfig,
+    ScratchConfig,
+)
+
+#: Bumped when the shape vocabulary above changes incompatibly.
+SURFACE_FORMAT_VERSION: Final[int] = 2
+
+#: Keys of a handlers event block that are tag filters, not handler blocks
+#: (``HandlersConfig.coerce_handler_configs`` keeps them as lists). A release
+#: older than the tag filters must be walked with ``handler_tag_filter_keys=()``.
+HANDLER_TAG_FILTER_KEYS: Final[tuple[str, ...]] = ("enable_tags", "disable_tags")
+
+#: Every before/wrap validator on a model reachable from ``Config``, keyed by
+#: (model, validator), with how the surface accounts for it.
+REVIEWED_COERCIONS: Final[dict[tuple[str, str], str]] = {
+    ("HandlerConfig", "normalise_scope"): "scope is case_insensitive",
+    ("HandlerConfig", "normalise_null_options"): "options is nullable",
+    ("HandlersConfig", "fold_aliases"): "old handler names: Task 1.1b",
+    ("HandlersConfig", "coerce_handler_configs"): (
+        "event block nullable; handler block accepts_non_mapping"
+    ),
+    ("DaemonConfig", "reduce_exclude_paths_to_patterns"): (
+        "exclude_paths items: string or {pattern, reason}"
+    ),
+    ("DaemonConfig", "convert_path_to_str"): "Path to str; YAML cannot write a Path",
+    ("ScratchConfig", "_keep_malformed_default"): "untracked_default_ttl is any",
+    ("ScratchConfig", "_merge_untracked_ttl"): "untracked_ttl is any",
+    ("UsageCeilingConfig", "require_percent_in_range"): "narrows only",
+    ("Config", "refuse_release_call_in_main_config"): "narrows only",
+    ("Config", "note_unreasoned_exceptions_under_strict_mode"): "logs only",
+}
+
+_SEQUENCE_ORIGINS: Final[tuple[type, ...]] = (list, tuple, set, frozenset)
+_ANY_SHAPE: Final[dict[str, Any]] = {"kind": "any"}
+_STR_SHAPE: Final[dict[str, Any]] = {"kind": "scalar", "type": "str"}
+
+#: A reasoned exception entry (``config/exception_entries.py``).
+_EXCEPTION_ENTRY_SHAPE: Final[dict[str, Any]] = {
+    "kind": "model",
+    "model": "ExceptionEntry",
+    "open": False,
+    "fields": {"pattern": _STR_SHAPE, "reason": _STR_SHAPE},
+}
+
+_Shape = dict[str, Any]
+
+
+def _case_insensitive(shape: _Shape) -> _Shape:
+    return {**shape, "case_insensitive": True}
+
+
+def _nullable(shape: _Shape) -> _Shape:
+    return {**shape, "nullable": True}
+
+
+def _any(_shape: _Shape) -> _Shape:
+    return dict(_ANY_SHAPE)
+
+
+def _exception_entries(shape: _Shape) -> _Shape:
+    items = _sorted_union([dict(_STR_SHAPE), dict(_EXCEPTION_ENTRY_SHAPE)])
+    return {**shape, "items": items}
+
+
+#: Field-level widenings from ``REVIEWED_COERCIONS``, applied after the
+#: annotation's own shape is built.
+_FIELD_WIDENINGS: Final[dict[tuple[type[BaseModel], str], Callable[[_Shape], _Shape]]] = {
+    (HandlerConfig, "scope"): _case_insensitive,
+    (HandlerConfig, "options"): _nullable,
+    (DaemonConfig, "exclude_paths"): _exception_entries,
+    (ScratchConfig, "untracked_default_ttl"): _any,
+    (ScratchConfig, "untracked_ttl"): _any,
+}
+
+
+def build_surface(
+    root: type[BaseModel],
+    *,
+    handler_tag_filter_keys: tuple[str, ...] = HANDLER_TAG_FILTER_KEYS,
+) -> dict[str, Any]:
+    """The surface of ``root`` and every model reachable from its fields."""
+    walker = _Walker(handler_tag_filter_keys)
+    return {
+        "surface_format": SURFACE_FORMAT_VERSION,
+        "root": walker.model_shape(root, ()),
+    }
+
+
+def render_surface(surface: dict[str, Any]) -> str:
+    """The byte-stable JSON text of a surface: sorted keys, trailing newline."""
+    return json.dumps(surface, indent=2, sort_keys=True) + "\n"
+
+
+def _author_keys(name: str, field: FieldInfo) -> list[str]:
+    """The keys a YAML author may write for one field."""
+    alias = field.validation_alias
+    if isinstance(alias, str):
+        return [alias]
+    if isinstance(alias, AliasChoices):
+        return [choice for choice in alias.choices if isinstance(choice, str)] or [name]
+    if field.alias:
+        return [field.alias]
+    return [name]
+
+
+def _value_key(value: Any) -> tuple[str, str]:
+    return (type(value).__name__, repr(value))
+
+
+def _enum_shape(values: list[Any]) -> _Shape:
+    plain = [v.value if isinstance(v, Enum) else v for v in values]
+    return {"kind": "enum", "values": sorted(plain, key=_value_key)}
+
+
+def _sorted_union(options: list[_Shape]) -> _Shape:
+    ordered = sorted(options, key=lambda option: json.dumps(option, sort_keys=True))
+    return {"kind": "union", "options": ordered}
+
+
+class _Walker:
+    def __init__(self, handler_tag_filter_keys: tuple[str, ...]) -> None:
+        self._tag_filter_keys = handler_tag_filter_keys
+
+    def model_shape(self, cls: type[BaseModel], path: tuple[type[BaseModel], ...]) -> _Shape:
+        if cls in path:
+            return {"kind": "ref", "model": cls.__name__}
+        inner = (*path, cls)
+        fields: dict[str, Any] = {}
+        for name, field in cls.model_fields.items():
+            if cls is HandlersConfig:
+                shape = self._handler_event_shape(inner)
+            else:
+                shape = self._annotation_shape(field.annotation, inner)
+            widen = _FIELD_WIDENINGS.get((cls, name))
+            if widen is not None:
+                shape = widen(shape)
+            for key in _author_keys(name, field):
+                fields[key] = shape if key == name else {**shape, "field_name": name}
+        return {
+            "kind": "model",
+            "model": cls.__name__,
+            "open": cls.model_config.get("extra") != "forbid",
+            "fields": fields,
+        }
+
+    def _handler_event_shape(self, path: tuple[type[BaseModel], ...]) -> _Shape:
+        """One ``handlers.<event>`` block.
+
+        Declared ``dict[str, Any]``, but a before-validator turns ``None`` into
+        an empty block and every entry except the tag filters into a
+        ``HandlerConfig`` (a non-mapping entry into the defaults).
+        """
+        block = {**self.model_shape(HandlerConfig, path), "accepts_non_mapping": True}
+        shape: _Shape = {"kind": "map", "values": block, "nullable": True}
+        if self._tag_filter_keys:
+            tag_list = {"kind": "list", "items": dict(_STR_SHAPE)}
+            shape["reserved"] = {key: dict(tag_list) for key in self._tag_filter_keys}
+        return shape
+
+    def _annotation_shape(self, annotation: Any, path: tuple[type[BaseModel], ...]) -> _Shape:
+        origin = get_origin(annotation)
+        if origin is Annotated:
+            return self._annotation_shape(get_args(annotation)[0], path)
+        if origin is Union or origin is types.UnionType:
+            return self._union_shape(get_args(annotation), path)
+        if origin is Literal:
+            return _enum_shape(list(get_args(annotation)))
+        if origin is dict:
+            args = get_args(annotation)
+            value = args[1] if len(args) == 2 else Any
+            return {"kind": "map", "values": self._annotation_shape(value, path)}
+        if origin in _SEQUENCE_ORIGINS:
+            elements = [a for a in get_args(annotation) if a is not Ellipsis]
+            item = elements[0] if elements else Any
+            return {"kind": "list", "items": self._annotation_shape(item, path)}
+        if annotation is Any:
+            return dict(_ANY_SHAPE)
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            return self.model_shape(annotation, path)
+        if isinstance(annotation, type) and issubclass(annotation, Enum):
+            return _enum_shape(list(annotation))
+        return {"kind": "scalar", "type": getattr(annotation, "__name__", str(annotation))}
+
+    def _union_shape(self, args: tuple[Any, ...], path: tuple[type[BaseModel], ...]) -> _Shape:
+        nullable = type(None) in args
+        options = [self._annotation_shape(a, path) for a in args if a is not type(None)]
+        shape = options[0] if len(options) == 1 else _sorted_union(options)
+        if nullable:
+            shape = _nullable(shape)
+        return shape

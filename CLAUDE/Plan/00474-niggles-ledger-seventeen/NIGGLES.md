@@ -9104,7 +9104,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged branches stay in the pool for ever and the stop guard names them on every stop.
 
-**Status**: ⬜ Open. Two fixes, test first: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
+**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). `branch-sweep --clean --apply` now archives a proven-merged worktree's scratch into the main checkout's store (restorable with `scratch-sweep restore <id>`) and then removes the worktree, with no typed confirmation; anything else a removal would lose, or a live process in the worktree, still keeps it. Decision on (2): a tracked line naming a scratch path still marks it referenced, so that entry still keeps its worktree. Original proposal: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
 
 ### N775 — a perf-sweep timing assertion fails a ledger-only pull request by 4 percent
 
@@ -9124,7 +9124,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged branches pile up in the pool and the stop guard names them on every stop. Related to N774.
 
-**Status**: ⬜ Open. Fix, test first: classify the daemon's own runtime files as regenerable so they never keep a merged branch's worktree alive.
+**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). `untracked/config-changes/` and `untracked/truth-changes/` are in the default `branches.cleanup_after_merge.regenerable` list; the runtime files named above count as regenerable only in a self-install checkout, because a client's daemon keeps them under `.claude/hooks-daemon/untracked/`; `untracked/scratch/` is archived by the sweep (N774). Agent notes written directly under `untracked/` (outside `scratch/`) still keep the worktree.
 
 ### N777 — `housekeeping --run scratch-sweep-apply` removes nothing while the scratch caps stay at BLOCK
 
@@ -9255,3 +9255,223 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: LOW: process cost, no code defect.
 
 **Status**: ⬜ Open. Process note only, no fix.
+
+### N790 — this repository's promoted-handler prose puts its CLAUDE.md block over the token budget, so the size notice fires at every SessionStart here
+
+**Source**: this seat, 2026-12-03, Plan 00644 (owner question Q4).
+
+**Evidence**: this repository's promoted handlers carry about 8,500 estimated tokens of prose, against the `claude_md.max_block_tokens` default of 5,000 (PR 333). The block-size notice therefore fires on every SessionStart in this repository.
+
+**Severity**: LOW: a standing notice and a larger block than the budget intends.
+
+**Status**: ⬜ Open. Owner choice: prune the promoted handlers (the design data says 6 of the 11 cost about 4,000 tokens for no denies), or raise `max_block_tokens` in `.claude/hooks-daemon.yaml` and record why. Design: `CLAUDE/Plan/Completed/00644-claude-md-compact-rule-list/DESIGN-PROGRESSIVE-DISCLOSURE.md`.
+
+### N791 — which client seats export block-report telemetry is unknown, so the shipped hot-rule list rests on this repository's numbers only
+
+**Source**: this seat, 2026-12-03, Plan 00644 (owner question Q5).
+
+**Evidence**: `block-report --export` writes library rule IDs with counts only, but nothing records which client seats run it or whether sharing the file is acceptable. `HOT_RULE_IDS` in `constants/claude_md_hot_rules.py` was derived from this repository's data.
+
+**Severity**: LOW: the hot list may rank rules that clients rarely hit.
+
+**Status**: ⬜ Open. Owner decision: which seats export, and whether sharing is acceptable. Until then two things wait: the `hooks-daemon` skill step that collects the exports, and regenerating `HOT_RULE_IDS` from merged data.
+
+### N792 — a pull request in merge conflict with main gets no pull_request CI at all, silently
+
+**Source**: this seat, 2026-12-03, PR 334.
+
+**Evidence**: GitHub does not create the `pull_request` run for a PR whose merge with main conflicts. No check appears, and `gh pr checks --watch` exits at once with "no checks reported", which reads as a failure of CI rather than as a conflict.
+
+**Severity**: LOW: a wasted diagnosis, no lost work.
+
+**Status**: ⬜ Open. Process note: when a PR reports no checks, check `mergeable` first; a conflicted PR needs main merged into it. A check that says so in the `gh pr checks` guidance would remove the guess.
+
+### N793 — `branch-sweep` removed a freshly created empty agent branch while its agent was live
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a branch created for an agent, with no commit yet, was swept as merged (its tip is an ancestor of main) and deleted while the agent was still working on it.
+
+**Severity**: MEDIUM: the agent's next commit lands on a branch that no longer exists.
+
+**Status**: ⬜ Open. Fix, test first: the sweep must not treat a branch with no commit of its own as merged work when a live agent or worktree holds it (compare the branch-touch record, N581 shape).
+
+### N794 — the plan-only CodeQL-pending exception to the merge rule let an over-long README index row onto main
+
+**Source**: this seat, 2026-12-02, PR 316, fixed by PR 327.
+
+**Evidence**: PR 316 merged under the exception that lets a plan-only change merge while CodeQL is pending. The over-long plan README index row it carried is checked only by the plan-index test, which runs in the full suite and not in the checks the PR waited for. PR 327 fixed it on main.
+
+**Severity**: LOW to MEDIUM: a red full suite on main from a change that merged green.
+
+**Status**: ⬜ Open. Fix: run the plan-index test (or plan QA at commit time) in the required checks, or narrow the exception so it covers no README row change.
+
+### N795 — two timing tests flake on loaded runners
+
+**Source**: this seat, 2026-12-02 and 2026-12-03.
+
+**Evidence**: `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py::test_a_big_alias_chain_is_judged_quickly` has a 1.5 s limit and failed at 1.93 s on main and 1.58 s on PR 309; both passed on rerun (same shape as N775). `test_provision_sh ... test_a_pulled_upgrade_is_synced_after_the_hook_has_answered` flaked on the 3.11 slow leg (see N596).
+
+**Severity**: LOW to MEDIUM: a red gate on a green change.
+
+**Status**: ⬜ Open. Fix, test first: measure the spread on CI and give each a budget with real headroom, or assert the work done instead of wall-clock time.
+
+### N796 — merged branches kept with a reason still count against the merged pool cap, so every new branch is refused while the reap needs a human terminal
+
+**Source**: this seat, 2026-12-03.
+
+**Evidence**: the merged pool holds 11 of 10, so creating any branch is refused. Branches kept with `branch-keep <name> --reason ...` still count, and `worktree-reap` needs a typed confirmation at a terminal (N774) and keeps worktrees holding the daemon's own runtime files (N776), so an agent cannot clear the pool.
+
+**Severity**: MEDIUM: all new branch work stops until a human acts.
+
+**Status**: ⬜ Open. Decide one rule: either a kept branch leaves the cap count (it has a recorded reason), or the sweep gets an agent-usable route; pin it with a test.
+
+### N797 — a catch-up sub-agent stalled for six hours with no commit
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a sub-agent given a catch-up task made no commit for six hours. It was stopped, and its worktree was committed by hand to keep the work.
+
+**Severity**: LOW: process cost; the work survived only because the worktree was committed manually.
+
+**Status**: ⬜ Open. Process: a stalled-agent check (no commit or tool progress past a limit) that notifies the coordinator; no fix designed.
+
+### N798 — a committed config can carry a field only a newer release knows while `daemon.expected_version` pins an older one, so the pinned daemon refuses its own config and the seat goes silent
+
+**Source**: dogfood/field report, 2026-12-03.
+
+**Evidence**: a client project pinned to an older release committed `branches.home` and `branches.home_commit`, two keys added in a later release, with the pin unchanged. The installed pinned daemon then rejected both on restart (exit 1, "Unknown field ... at: <key>"). The daemon was down, Bash was denied (fail-closed) and the seat went silent. Likely cause: the config change was written while a newer daemon than the pin was running, and nothing validated the change against the pinned version. Related work covers other moments: PR 318 judges provision-path config validity against the TARGET version, and release note 134 makes stop/status tolerate a newer config. Neither covers commit time.
+
+**Severity**: HIGH: a serious daemon bug; the owner's ruling is that config must never get ahead of the expected version.
+
+**Status**: ⬜ Open, planned in [Plan 00645](../00645-config-never-ahead-of-expected-version/PLAN.md). Fix direction: validate every config change, whether written by the daemon, an upgrade, or hand-edited and committed, against `expected_version` rather than the running daemon; refuse or warn loudly at commit time (an existing commit gate fits) when the config uses a field the pinned version does not know. Test first.
+
+### N799 — a seed entry cannot be scoped to one checkout kind, so one absent entry fails every worktree where it legitimately does not exist
+
+**Source**: dogfood/field report, 2026-12-03.
+
+**Evidence**: a client project's shared config lists seven seed entries (protected secret files, a local settings file, a vendored directory and its hash file) that exist on a desktop checkout and not in a container checkout. In the container every isolated-worktree creation failed with `WorktreeSeedError`: "Cannot seed worktree - 7 configured entries are unusable". The full message names each absent entry by path (`worktree_seeding.py:105`, raised at `:296-300`), but a log or relay that carries only the headline reads as an anonymous count, so the report called it "by position". There is no way to scope an entry to one checkout kind (for example a vault entry that must stay required on a desktop but may be absent in a container), short of a per-checkout config. Marking an entry `optional: true` exists today (an absent optional entry is skipped with a log line), but in a shared config it also hides the entry going missing where it must exist.
+
+**Severity**: MEDIUM: a hard failure, and a choice between a weaker check and a per-checkout config.
+
+**Status**: ⬜ Open. Fix direction: add a per-entry scope or a required-where condition so one shared config can say "required here, optional there"; consider putting the first few absent paths in the headline so a truncated log still names them. Test first. Correction recorded after independent review: the first draft of this entry wrongly said the error names entries by position only; only the two protected-link refusals do (`worktree_seeding.py` copy-mode check, `worktree_seed_apply.py:242-252, 289`), and neither concerns absence.
+
+### N800 — a seat stuck behind a down daemon cannot ask for help, and a daemon that dies right after start leaves no startup output
+
+**Source**: dogfood/field report, 2026-12-03.
+
+**Evidence**: when the daemon cannot start, the PreToolUse recovery carve-out in `.claude/init.sh` (`_RECOVERY_SUBCOMMANDS`: restart, status, logs, stop, start, repair, diagnose via the install's own launcher, plus Read of regular files and a few read-only Bash shapes) does not include the team-messaging command. The daemon's stdout and stderr go to /dev/null at start (`cli.py`, about lines 1020-1028), so a daemon that dies right after start leaves no evidence.
+
+**Severity**: MEDIUM: a stuck seat has no route to report it, and the cause of a start failure is lost.
+
+**Status**: ⬜ Open, needs an owner decision (the carve-out is deliberately closed). Fix direction: add ONE fixed, exact team-messaging command shape, not a configurable hole; persist the daemon's startup stdout/stderr so an early death leaves evidence.
+
+### N801 — a config precondition checked only at load time can change before the gate that relies on it acts
+
+**Source**: independent review of a protected-config PR, 2026-12-03.
+
+**Evidence**: the release-call block's enable check (preconditions present, write protection in force) runs when the config is loaded. A daemon that has been running for hours keeps the result it computed at start, so a precondition removed afterwards is not seen until the next load.
+
+**Severity**: LOW today: nothing reads the block yet, and the route ships disabled.
+
+**Status**: ⬜ Open, tracked as Plan 00643 Task 1.1a. Fix direction: each gate that consumes the block calls the loader again at the moment it acts, with a test that removes a precondition after load.
+
+### N802 — the write-protected-paths guard allows an interpreter one-liner that opens a protected file for writing
+
+**Source**: independent review of a protected-config PR, 2026-12-03.
+
+**Evidence**: a Bash command running an interpreter with an inline program string that opens a listed path in write mode is allowed by the `write_protected_paths` guard; redirects, `tee`, `cp`, `touch` and the other shell routes to the same path are denied.
+
+**Severity**: MEDIUM: the guard is a backstop against agent mistakes, but this is an ordinary way to write a file.
+
+**Status**: ⬜ Open, tracked as Plan 00643 Task 1.1b. Fix direction: treat an interpreter `-c` program that names a listed path as a write unless it is known to only read, matching how the guard already fails closed on unknown verbs; test first.
+
+### N803 — a config file that is a named pipe hangs the config read at daemon startup
+
+**Source**: independent re-review of a protected-config PR, 2026-12-03.
+
+**Evidence**: a config reader that opens its file with a plain whole-file read, after checking only that the path exists, blocks forever when the path is a FIFO (named pipe) with no writer. At daemon startup that read runs in the daemon child, so the daemon never comes up and no degraded-mode reason is reported.
+
+**Severity**: LOW: the file is write-protected, so only a deliberate act creates a pipe there; but a hang is the one failure the fail-closed reader cannot report.
+
+**Status**: ⬜ Open, tracked as Plan 00643 Task 1.1c. Fix direction: refuse anything but a regular file (no FIFO, socket or device) before reading, reported like every other unreadable block; test first.
+
+### N804 — no audited route to delete an unpushed branch a human has cleared on the record
+
+**Source**: field report from a client seat, 2026-12-03. The first report claimed the guard wrongly refused a delete because origin held the tip under a backup ref; the reporter withdrew it after checking: the backup ref existed only in the seat's own checkout, so the commits were on no remote and the refusal was correct.
+
+**Evidence**: deleting a local branch whose commits are on no remote is refused (R-GIT-BRANCH-FORCE-DELETE), correctly. Today only a human typing the delete in each seat clears it. The team's direction is that branch hygiene must not need a human typing in every seat, an agent must not be able to clear its own branches, and a devops agent should be able to, fully audited. A local `refs/backup/*` ref an agent made must keep NOT counting as keeping work, and must not become a way round the guard (no change needed there).
+
+**Severity**: MEDIUM: a design gap that leaves clearing unpushed branches as manual human work.
+
+**Status**: ⬜ Open, a design need that needs an owner decision on the trust model. Idea to weigh: an approval token bound to repo, branch and tip sha, produced by a human's verified answer (`teamchat verify`) or a signed note, with the delete naming the token in its audit line; a changed tip invalidates it. Risks to design for: the token must not be producible or replayable by the agent being cleared, and the guard must verify it rather than trust text. Related: Plan 00643 (coordinator-relayed human approval) solves the same shape for releases and may be reusable.
+
+### N805 — worktrees sprawl with no value judgement, and a checkout shared by a container and its host sees live worktrees as prunable
+
+**Source**: owner directive relayed by the coordinator (verified human), 2026-12-03: "like branch hygiene we need worktree hygiene. We cannot tolerate uncontrolled sprawl"; "once we finally get branch hygiene working cleanly then worktree hygiene can follow and we should start introspecting projects across all teams now".
+
+**Evidence**: a project checkout used both in a container and on its host records worktree links under the container path, so from the host git marks LIVE worktrees `prunable`; a `git worktree prune` run on the host would have dropped 15 on one machine. The daemon's own `WorktreeRemove` handler runs a bare `git worktree prune` after a removal, and no guard matches `worktree prune`. Merged worktrees also stay because of N774 and N776. Nothing reports branch and worktree state across projects.
+
+**Severity**: HIGH: the owner rules sprawl intolerable, and a wrong-side prune breaks live work.
+
+**Status**: ⬜ Open, planned in [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md), queued after branch hygiene works cleanly. Fix direction: judge each worktree from where its path resolves; keep valued worktrees, remove lossless ones only by a re-checked machine proof; a read-only cross-project census. Test first. Related: Plan 00519 (relative worktree links, Blocked).
+
+### N806 — a scratch archive that fails part-way reports only the error, with no restore lines for the entries it already archived
+
+**Source**: found while building the merged-worktree scratch evacuation (PR 353), 2026-12-03.
+
+**Evidence**: the archive packer stops at the first failing entry and reports the error alone; entries archived before it are in the archive store but the output names no `scratch-sweep restore <id>` line for them, so an operator has to search the store to find them.
+
+**Severity**: LOW: nothing is lost, but recovery needs digging.
+
+**Status**: ⬜ Open. Fix direction: on a partial failure, report every archive id already written alongside the error. Test first.
+
+### N807 — a pull request was merged with QA red because the merge command chained after a grep that only printed the failures
+
+**Source**: self-observed in this repository, 2026-12-03 (PR 351).
+
+**Evidence**: the agent's merge command ran a check listing that printed the failing checks and exited 0, then chained `gh pr merge` with `&&`; the merge went through with the QA gate red and was fixed forward in the next PR. A merge helper that refuses unless every non-optional check completed green has prevented a repeat since.
+
+**Severity**: HIGH: red code reached the main branch.
+
+**Status**: ⬜ Open. Fix direction: a daemon guard on `gh pr merge` that reads the PR's check rollup and denies while any required check is not green, naming the failing checks. Test first.
+
+### N808 — a semgrep finding passed one PR's CI and only failed on the next PR
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a new module using a banned path-containment call (`pathlib-quadratic-containment`) merged green, and the same finding then failed the QA job of an unrelated later PR. The changed-tier QA apparently did not run semgrep over the new file on the PR that added it.
+
+**Severity**: MEDIUM: a QA rule silently does not gate the change that breaks it, and blames a later one.
+
+**Status**: ⬜ Open. Fix direction: find why the changed-tier selection skipped semgrep for that change and make a new source file always reach it. Test first.
+
+### N809 — a PreToolUse chain timed out on a plain `mkdir && mv` command, and the deny names no slow handler
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a `mkdir <dir> && mv <26 files> <dir>` command in a worktree was denied as "not judged in time (exceeded its 20.00s dispatch budget)". The deny is fail-closed, which is right, but it names no handler, so the slow one cannot be found from the message.
+
+**Severity**: MEDIUM: an ordinary command is refused, and the cause is invisible.
+
+**Status**: ⬜ Open. Fix direction: name the handler (or handlers) still running when the budget ran out in the deny and the log; then profile the slow one on many-argument `mv`. Test first.
+
+### N810 — agents write throwaway files loose under a worktree's untracked tree, so the worktree can never be removed losslessly
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: one worktree held 26 loose files (PR bodies, commit messages, QA captures, journal drafts) directly under `untracked/` rather than in a scratch entry. Scratch evacuation moves scratch, not loose files, so the worktree stays unremovable.
+
+**Severity**: MEDIUM: a direct cause of worktree sprawl (N805).
+
+**Status**: ⬜ Open. Fix direction: an advisory (later a guard) on a write to a loose path under a worktree's `untracked/` that points at `hooks-daemon scratch new`. Related: [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md). Test first.
+
+### N811 — a local branch appeared with no record of who created it
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a local branch named after a PR number appeared, most likely from an agent's `gh pr checkout`. The branch guard only records branches made through the commands it judges, so this one has no creator, session or reason on record.
+
+**Severity**: LOW: an unexplained branch costs a pool slot and an investigation.
+
+**Status**: ⬜ Open. Fix direction: judge `gh pr checkout` (and any other branch-creating command the guard misses) like `git checkout -b`, recording who made the branch. Test first.

@@ -45,6 +45,9 @@ DEFAULT_REGENERABLE_STORES: tuple[str, ...] = (
     "untracked/logs/",
     "untracked/acceptance/",
     "untracked/spend-ledger/",
+    # Reports the daemon's upgrade checks write into <project>/untracked/ in every mode (N776).
+    "untracked/config-changes/",
+    "untracked/truth-changes/",
     "/.coverage",
     "/.CLAUDE.md.pre-inject",
     ".claude/hooks-daemon/",
@@ -53,6 +56,19 @@ DEFAULT_REGENERABLE_STORES: tuple[str, ...] = (
     ".pytest_cache/",
     ".mypy_cache/",
     ".ruff_cache/",
+)
+
+#: The daemon's runtime state, rebuilt on its next start (N776). It lives in
+#: ``<project>/untracked/`` only in self-install mode; a client's daemon keeps it
+#: under ``.claude/hooks-daemon/untracked/``, so in a client these names are the
+#: project's own files and are never treated as regenerable.
+SELF_INSTALL_RUNTIME_STORES: tuple[str, ...] = (
+    "untracked/.protected-paths.snapshot",
+    "untracked/bin/",
+    "untracked/cleanup_status.json",
+    "untracked/daemon.launch.lock",
+    "untracked/relay-build/",
+    "untracked/relay-repair/",
 )
 
 #: The scratch notes directory: always a blocker, whatever a project lists.
@@ -239,6 +255,7 @@ __all__ = [
     "DEFAULT_REGENERABLE_STORES",
     "LOCK_REGENERATED_RULES",
     "NEVER_REGENERABLE",
+    "SELF_INSTALL_RUNTIME_STORES",
     "LockRegeneratedRule",
     "clone_probe_globs",
     "is_regenerable",

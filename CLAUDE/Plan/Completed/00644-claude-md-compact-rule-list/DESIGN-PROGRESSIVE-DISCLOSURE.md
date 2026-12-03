@@ -1,6 +1,6 @@
 # Plan 00644 design: progressive disclosure for the CLAUDE.md `<hooksdaemon>` block
 
-Design only. No code changes. This document is the design input for Plan 00644. The plan's PLAN.md lives on branch `claude-md-compact-rules` (PR #319, now narrowed to the rule-table pipe fix, commit 54227e839). The list-form and size-gate code is held on the parked branch `claude-md-compact-rules-quick` until the owner picks a design from this document.
+This document is the design input for Plan 00644. It was written before any code: the rule-table pipe fix shipped as PR #319, the owner then chose option R (the tiered block), which shipped as PR #322 and PR #333. The list-form and size-gate code on branch `claude-md-compact-rules-quick` (draft PR #321) was not taken and the PR was closed as superseded. Later sections are the design as written, not a status report; PLAN.md records what merged.
 
 ## 1. The problem in numbers
 
