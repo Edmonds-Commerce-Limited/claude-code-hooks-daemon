@@ -9344,7 +9344,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: HIGH: a serious daemon bug; the owner's ruling is that config must never get ahead of the expected version.
 
-**Status**: ⬜ Open. Fix direction: validate every config change, whether written by the daemon, an upgrade, or hand-edited and committed, against `expected_version` rather than the running daemon; refuse or warn loudly at commit time (an existing commit gate fits) when the config uses a field the pinned version does not know. Test first.
+**Status**: ⬜ Open, planned in [Plan 00645](../00645-config-never-ahead-of-expected-version/PLAN.md). Fix direction: validate every config change, whether written by the daemon, an upgrade, or hand-edited and committed, against `expected_version` rather than the running daemon; refuse or warn loudly at commit time (an existing commit gate fits) when the config uses a field the pinned version does not know. Test first.
 
 ### N799 — a seed entry cannot be scoped to one checkout kind, so one absent entry fails every worktree where it legitimately does not exist
 
