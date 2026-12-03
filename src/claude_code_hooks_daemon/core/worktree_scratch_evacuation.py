@@ -42,7 +42,11 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import (
     walk_tree,
 )
 from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, refuse_unrestorable
-from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
+from claude_code_hooks_daemon.core.scratch_session import (
+    MANIFEST_NAME,
+    is_session_dir_name,
+    read_manifest_reading,
+)
 from claude_code_hooks_daemon.core.scratch_sweep import (
     EntryRow,
     SweepReport,
@@ -59,6 +63,11 @@ SESSION_BLOCKER = (
     "{name}: a session-named entry that is not a plain session directory (a link, a file "
     "or a repository): it cannot be judged child by child; a human files or deletes it "
     "by hand in the worktree, then runs worktree-reap again"
+)
+BAD_MANIFEST_BLOCKER = (
+    "{name}: the session manifest is unreadable or invalid ({problem}): once its children "
+    "are archived the directory could never be removed, so nothing is archived; a human "
+    "repairs or deletes the manifest by hand"
 )
 KEPT_SESSION_BLOCKER = "{name}: the session directory holds a keep marker"
 NOT_LISTED = "{name}: not listed by the classification"
@@ -138,6 +147,12 @@ def _report_blockers(report: SweepReport) -> list[str]:
         for sub in report.sessions
         if keep_marker_present(Path(sub.root))
     ]
+    blockers.extend(
+        BAD_MANIFEST_BLOCKER.format(name=Path(sub.root).name, problem=reading.problem)
+        for sub in report.sessions
+        if os.path.lexists(Path(sub.root) / MANIFEST_NAME)
+        and (reading := read_manifest_reading(Path(sub.root))).manifest is None
+    )
     for row in judged_rows(report):
         reason = _row_blocker(row)
         if reason and reason not in blockers:

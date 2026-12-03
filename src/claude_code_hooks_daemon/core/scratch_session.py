@@ -376,16 +376,21 @@ def write_missing_manifest(
     checkout: str,
     branch: str | None,
 ) -> None:
-    """Write a fresh manifest into the existing ``session_dir`` that has none.
+    """Write a fresh manifest into the existing, EMPTY ``session_dir`` that has none.
 
     Taken under the directory's lock, and never replacing: a directory that
-    already holds a manifest (valid or not) raises SessionError, so a recorded
-    birth is never rewritten. Used so a manifest-less directory can leave
-    through :func:`remove_empty_session_dir`, which refuses one without.
+    already holds a manifest (valid or not), or anything else, raises
+    SessionError, so a recorded birth is never rewritten and a directory that
+    stays gains no manifest. Used so an emptied manifest-less directory can
+    leave through :func:`remove_empty_session_dir`, which refuses one without.
     """
     check_session_id(session_id)
     manifest = Manifest(session_id, now.timestamp(), checkout, branch, {})
     with _locked(session_dir) as dir_fd:
+        with os.scandir(dir_fd) as listing:
+            occupied = next(listing, None) is not None
+        if occupied:
+            raise SessionError(f"{session_dir} is not empty: no manifest was written")
         try:
             _write_new_file(dir_fd, MANIFEST_NAME, _encode(manifest))
         except FileExistsError as exc:
