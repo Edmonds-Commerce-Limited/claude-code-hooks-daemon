@@ -491,6 +491,11 @@ class TestMergedPool:
         record = build_inventory(repo, _config(), now=NOW).records["done"]
         assert record.stale is True and record.kept_reason == "audit"
 
+    def test_a_keep_stamped_in_the_future_has_age_zero_and_is_not_stale(self, repo: Path) -> None:
+        _keep(repo, _merged_distinct(repo, "done"), days_ago=-400)
+        record = build_inventory(repo, _config(), now=NOW).records["done"]
+        assert record.stale is False and record.kept_reason == "audit"
+
     def test_merged_max_age_override(self, repo: Path) -> None:
         _keep(repo, _merged_distinct(repo, "done"), days_ago=6)
         config = _config(merged={"max_age_days": 5})
