@@ -1,8 +1,11 @@
 """Whether something is using a scratch entry now (Plan 00627 Task 1.5, DESIGN.md section 4).
 
 An entry is LIVE, whatever its age, when a process has its working directory
-inside it, when a tracked background command names its path, or when it is
-younger than ``scratch.min_age_minutes`` by its birth or its root's ctime.
+inside it, when a tracked background command that may still be running names
+its path (as whole path components), or when it is younger than
+``scratch.min_age_minutes`` by its birth or its root's ctime. A background
+record may still be running while its pid is alive, or, with no pid, until it
+is ``scratch.background_record_max_age_hours`` old (Plan 00646).
 
 Every signal fails towards LIVE. Background-process records that cannot be
 read whole (an unreadable file, undecodable bytes, a line that is not a JSON
@@ -16,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -198,31 +202,197 @@ def _mapped_paths(entry: Path) -> tuple[Path, ...]:
     return tuple(found)
 
 
-def read_background_records(state_file: Path) -> BackgroundRecords:
-    """Read the tracker's JSONL file; any defect is an error, never a skipped line."""
+#: The keys the background tracker records a process and its time under.
+PID_KEY = "pid"
+PID_START_KEY = "pid_start"
+RECORDED_AT_KEY = "recorded_at"
+
+#: How long a record with no pid holds what it names (``scratch.background_record_max_age_hours``).
+DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS = 24
+
+#: ``/proc/<pid>/stat``: the process start time (clock ticks after boot) is field 22,
+#: the 20th after the parenthesised command name, which may itself hold spaces.
+_STAT_START_INDEX = 19
+
+_SECONDS_PER_HOUR = 3600
+
+
+def process_start_ticks(pid: int, *, proc_root: Path = PROC_ROOT) -> int:
+    """The start time of process ``pid`` in clock ticks after boot.
+
+    Raises ``FileNotFoundError``/``ProcessLookupError`` when the process is
+    gone, any other ``OSError`` when it cannot be read, and ``ValueError`` when
+    its ``stat`` line has no start time.
+    """
+    text = (proc_root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+    fields = text.rpartition(")")[2].split()
+    if len(fields) <= _STAT_START_INDEX:
+        raise ValueError(f"process {pid} stat has no start time")
+    return int(fields[_STAT_START_INDEX])
+
+
+def _process_alive(pid: int, start: int | None, proc_root: Path) -> bool:
+    """Whether ``pid`` (started at ``start`` ticks, when known) is still running.
+
+    Anything that cannot be read counts as running: liveness then is unknown.
+    """
+    try:
+        ticks = process_start_ticks(pid, proc_root=proc_root)
+    except (FileNotFoundError, ProcessLookupError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"process {pid} has exited, so its record holds nothing",
+            level=logging.DEBUG,
+        )
+        return False
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"process {pid} could not be read, so it counts as running",
+            level=logging.DEBUG,
+        )
+        return True
+    return start is None or ticks == start
+
+
+def _optional_int(record: Mapping[str, object], key: str) -> int | None:
+    """``record[key]`` as an int, None when absent; raises ValueError for any other type."""
+    value = record.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"has a non-integer {key}")
+    return value
+
+
+def _optional_time(record: Mapping[str, object]) -> float | None:
+    value = record.get(RECORDED_AT_KEY)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"has a non-numeric {RECORDED_AT_KEY}")
+    return float(value)
+
+
+@dataclass(frozen=True)
+class _Record:
+    command: str
+    pid: int | None
+    pid_start: int | None
+    recorded_at: float | None
+
+
+def _parse_record(record: object) -> _Record | None:
+    """One tracker line; None when it names no command. Raises ValueError when malformed."""
+    if not isinstance(record, dict):
+        raise ValueError("is not a JSON object")
+    if COMMAND_KEY not in record:
+        return None
+    command = record[COMMAND_KEY]
+    if not isinstance(command, str):
+        raise ValueError("has a non-string command")
+    pid = _optional_int(record, PID_KEY)
+    if pid is not None and pid <= 0:
+        raise ValueError(f"has a non-positive {PID_KEY}")
+    return _Record(command, pid, _optional_int(record, PID_START_KEY), _optional_time(record))
+
+
+def _dated(records: list[_Record], file_mtime: float) -> list[float]:
+    """Each record's time; a record with none is no younger than the next dated one.
+
+    Lines are appended in order, so an undated line (written before records
+    carried a time) was written no later than the first dated line after it,
+    or than the file's last change when none follows.
+    """
+    dates: list[float] = []
+    bound = file_mtime
+    for record in reversed(records):
+        if record.recorded_at is not None:
+            bound = record.recorded_at
+        dates.append(bound)
+    dates.reverse()
+    return dates
+
+
+def read_background_records(
+    state_file: Path,
+    *,
+    now: float | None = None,
+    max_age_hours: int = DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS,
+    proc_root: Path = PROC_ROOT,
+) -> BackgroundRecords:
+    """The commands of the tracker's records that may still be running.
+
+    A record naming a pid holds while that process is alive (and, when its
+    start time was recorded, is the same process, not a reused pid). A record
+    with no pid holds until it is ``max_age_hours`` old. Any defect in the file
+    is an error, never a skipped line: every entry is then LIVE.
+    """
     try:
         text = state_file.read_text(encoding="utf-8")
+        file_mtime = state_file.stat().st_mtime
     except FileNotFoundError:
         return BackgroundRecords(commands=())
     except (OSError, UnicodeDecodeError) as exc:
         return BackgroundRecords((), f"{state_file} could not be read: {type(exc).__name__}")
-    commands: list[str] = []
+    records: list[_Record] = []
     for number, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
             continue
         try:
-            record = json.loads(line)
+            parsed = _parse_record(json.loads(line))
         except json.JSONDecodeError:
             return BackgroundRecords((), f"{state_file} line {number} is not JSON")
-        if not isinstance(record, dict):
-            return BackgroundRecords((), f"{state_file} line {number} is not a JSON object")
-        if COMMAND_KEY not in record:
-            continue
-        command = record[COMMAND_KEY]
-        if not isinstance(command, str):
-            return BackgroundRecords((), f"{state_file} line {number} has a non-string command")
-        commands.append(command)
+        except ValueError as exc:
+            return BackgroundRecords((), f"{state_file} line {number} {exc}")
+        if parsed is not None:
+            records.append(parsed)
+    clock = time.time() if now is None else now
+    limit = max_age_hours * _SECONDS_PER_HOUR
+    commands = [
+        record.command
+        for record, dated in zip(records, _dated(records, file_mtime), strict=True)
+        if (
+            _process_alive(record.pid, record.pid_start, proc_root)
+            if record.pid is not None
+            else clock - dated < limit
+        )
+    ]
     return BackgroundRecords(tuple(commands))
+
+
+#: Characters that end a path in a shell command: what follows is not part of its name.
+_PATH_ENDS = frozenset(" \t\r\n'\";|&<>()`*?[{$")
+
+#: Characters a path component may continue with before a needle starts.
+_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+
+
+def command_names_path(command: str, needle: str, *, itself: bool = False) -> bool:
+    """Whether ``command`` names ``needle`` as whole path components.
+
+    ``rv-p625`` is not named by ``rv-p625b`` or ``rv-p625.bak``. A path inside
+    the needle (``needle/child``) names it, unless ``itself`` is set: then only
+    the needle itself counts (``needle``, ``needle/`` or a glob such as
+    ``needle/*``), so a command writing one child of a directory is no hold on
+    its siblings.
+    """
+    start = command.find(needle)
+    while start != -1:
+        before = command[start - 1] if start else ""
+        end = start + len(needle)
+        after = command[end] if end < len(command) else ""
+        if before not in _NAME_CHARS:
+            if not after or after in _PATH_ENDS:
+                return True
+            if after == "/":
+                beyond = command[end + 1] if end + 1 < len(command) else ""
+                if not itself or not beyond or beyond in _PATH_ENDS:
+                    return True
+        start = command.find(needle, start + 1)
+    return False
 
 
 def _inside(path: Path, entry: Path) -> bool:
@@ -253,7 +423,11 @@ def entry_liveness(
         reasons.append(f"background-process records could not be read ({inputs.background.error})")
     else:
         needles = [str(entry)] + ([relative] if relative else [])
-        if any(needle in command for command in inputs.background.commands for needle in needles):
+        if any(
+            command_names_path(command, needle)
+            for command in inputs.background.commands
+            for needle in needles
+        ):
             reasons.append("a tracked background command names the entry")
     activity = root_ctime_ns / _NANOSECONDS
     if birth is not None:
@@ -265,12 +439,18 @@ def entry_liveness(
 
 __all__ = [
     "COMMAND_KEY",
+    "DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS",
     "NON_DUMPABLE_AGENT_COMMS",
+    "PID_KEY",
+    "PID_START_KEY",
     "PROC_ROOT",
+    "RECORDED_AT_KEY",
     "BackgroundRecords",
     "LivenessInputs",
     "ProcessCwdReading",
+    "command_names_path",
     "entry_liveness",
+    "process_start_ticks",
     "read_background_records",
     "read_process_cwds",
 ]

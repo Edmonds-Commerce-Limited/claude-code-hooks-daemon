@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.core.scratch_sweep import (
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict
 from claude_code_hooks_daemon.core.scratch_walk import WalkBudget
 from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
+from claude_code_hooks_daemon.utils.birth_time import BirthStamp
 from tests.support.scratch_tree import (
     GitProject,
     ScratchTree,
@@ -61,10 +62,11 @@ def _sweep(
     reference_roots: tuple[str, ...] = ("untracked/repos",),
     unreadable: tuple[int, ...] = (),
     scandir: Callable[[str], AbstractContextManager[Iterator[os.DirEntry[str]]]] | None = None,
+    commands: tuple[str, ...] = (),
 ) -> SweepReport:
     inputs = LivenessInputs(
         cwds={1: Path("/elsewhere")} if cwds is None else cwds,
-        background=BackgroundRecords((), error),
+        background=BackgroundRecords(commands, error),
         min_age_minutes=30,
         now=now,
         unreadable_pids=unreadable,
@@ -280,12 +282,61 @@ class TestRunSweep:
         assert row.verdict.value == "LIVE"
         assert row.repository.value == "found"
 
-    def test_the_no_birth_note_is_reported_once(self, tmp_path: Path) -> None:
+    def test_the_no_birth_note_is_reported_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sweep_mod, "birth_stamp", lambda _fd, _name: None)
         tree = build_scratch_tree(tmp_path)
         tree.file("a.txt")
         tree.file("b.txt")
         report = _sweep(tree, now=_now())
         assert sum("birth" in note for note in report.notes) == 1
+
+
+class TestMaximumLifetimeBackstop:
+    """Plan 00646: the entry's filesystem birth time feeds the maximum-lifetime backstop."""
+
+    def _born(self, monkeypatch: pytest.MonkeyPatch, birth: float) -> None:
+        def stamp(_fd: int, _name: str) -> BirthStamp:
+            return BirthStamp(birth_ns=int(birth * 1_000_000_000), ino=1, dev=1)
+
+        monkeypatch.setattr(sweep_mod, "birth_stamp", stamp)
+
+    def test_an_entry_past_its_lifetime_is_due_however_fresh(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        tree.file("touched.txt")
+        now = time.time() + 3600  # past the minimum age, well inside the 24h TTL
+        tree.set_tree_mtime("touched.txt", now - 60)
+        self._born(monkeypatch, now - 200 * 3600)
+        report = _sweep(tree, now=now)
+        (row,) = report.rows
+        assert row.due is True
+        assert row.verdict.value in {"DISPOSABLE", "UNCERTAIN"}
+        assert not any("birth" in note for note in report.notes)
+
+    def test_an_entry_within_its_lifetime_keeps_its_ttl(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        tree.file("touched.txt")
+        now = time.time() + 3600
+        tree.set_tree_mtime("touched.txt", now - 60)
+        self._born(monkeypatch, now - 2 * 3600)
+        (row,) = _sweep(tree, now=now).rows
+        assert row.due is False
+
+    def test_a_live_entry_past_its_lifetime_stays_live(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        tree.file("held/x.txt")
+        now = time.time() + 3600
+        self._born(monkeypatch, now - 200 * 3600)
+        report = _sweep(tree, now=now, cwds={7: (tree.root / "held").resolve()})
+        (row,) = report.rows
+        assert row.verdict.value == "LIVE"
 
 
 class TestRendering:
@@ -936,6 +987,30 @@ class TestSessionChildrenAreTheEntries:
         children = _children(_sweep(tree, now=now, cwds={7: cwd}))
         assert children["work"] == "LIVE"
         assert children["cache"] == "DISPOSABLE"
+
+    def test_a_background_command_naming_one_child_holds_only_that_child(
+        self, tmp_path: Path
+    ) -> None:
+        """Plan 00646: a command writing into ``<session>/work`` is no hold on ``cache``."""
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        self._session(tree)
+        tree.file(f"{_SESSION}/work/notes.txt", b"n")
+        _old(tree, now)
+        command = f"pytest > untracked/scratch/{_SESSION}/work/out.txt 2>&1"
+        children = _children(_sweep(tree, now=now, commands=(command,)))
+        assert children["work"] == "LIVE"
+        assert children["cache"] == "DISPOSABLE"
+
+    def test_a_background_command_naming_the_session_itself_holds_every_child(
+        self, tmp_path: Path
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        self._session(tree)
+        _old(tree, now)
+        command = f"cd untracked/scratch/{_SESSION} && make"
+        assert _children(_sweep(tree, now=now, commands=(command,))) == {"cache": "LIVE"}
 
     def test_a_not_due_session_does_not_block_a_due_child(self, tmp_path: Path) -> None:
         tree = build_scratch_tree(tmp_path)

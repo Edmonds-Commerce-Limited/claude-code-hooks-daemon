@@ -96,11 +96,23 @@ def _entries(report: SweepReport, now: float, prefix: str = "") -> list[Inventor
     ]
 
 
+def counted_entries(entries: tuple[InventoryEntry, ...]) -> tuple[InventoryEntry, ...]:
+    """The entries that are counted: a session directory listed with its children is not.
+
+    Its children are its contents, so adding the directory too counts every
+    byte and directory twice (Plan 00646). An inventory written before the
+    fix still carries that row, so it is dropped here as well as at the source.
+    """
+    containers = {entry.name.split("/", 1)[0] for entry in entries if "/" in entry.name}
+    return tuple(entry for entry in entries if entry.name not in containers)
+
+
 def _counts(entries: tuple[InventoryEntry, ...]) -> CapCounts:
+    counted = counted_entries(entries)
     return CapCounts(
-        directories=sum(entry.directories for entry in entries),
-        bytes=sum(entry.bytes for entry in entries),
-        entries=len(entries),
+        directories=sum(entry.directories for entry in counted),
+        bytes=sum(entry.bytes for entry in counted),
+        entries=len(counted),
     )
 
 
@@ -113,7 +125,8 @@ def inventory_from_report(
     store: StoreStatus | None = None,
 ) -> Inventory:
     """Build the inventory from one sweep report (and the store's status, when read)."""
-    entries = _entries(report, now)
+    split = {Path(session.root).name for session in report.sessions}
+    entries = [entry for entry in _entries(report, now) if entry.name not in split]
     reasons = list(report.incomplete_reasons)
     incomplete = not report.complete
     for session in report.sessions:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from claude_code_hooks_daemon.core.scratch_liveness import (
     BackgroundRecords,
     LivenessInputs,
+    command_names_path,
     entry_liveness,
     read_background_records,
     read_process_cwds,
@@ -233,6 +235,148 @@ class TestReadBackgroundRecords:
         state = tmp_path / "bg.jsonl"
         state.write_bytes(b"\xff\xfe\n")
         assert read_background_records(state).error
+
+
+_START_TICKS = 4242
+
+
+def _proc_with(tmp_path: Path, pid: int, start_ticks: int = _START_TICKS) -> Path:
+    """A fake ``/proc`` holding one process whose ``stat`` carries ``start_ticks``."""
+    proc = tmp_path / "proc"
+    (proc / str(pid)).mkdir(parents=True)
+    fields = ["S", *["0"] * 18, str(start_ticks), "0"]
+    (proc / str(pid) / "stat").write_text(f"{pid} (sleep x) {' '.join(fields)}\n")
+    return proc
+
+
+def _write_records(state: Path, *records: dict[str, object], mtime: float | None = None) -> None:
+    state.write_text("".join(json.dumps(record) + "\n" for record in records))
+    if mtime is not None:
+        os.utime(state, (mtime, mtime))
+
+
+class TestBackgroundRecordsExpire:
+    """Plan 00646: a record holds an entry only while its process can still be running."""
+
+    def test_a_record_whose_pid_has_exited_holds_nothing(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "sleep 9 &", "pid": 77, "recorded_at": _NOW})
+        proc = tmp_path / "proc"
+        proc.mkdir()
+        records = read_background_records(state, now=_NOW, proc_root=proc)
+        assert records == BackgroundRecords((), "")
+
+    def test_a_record_whose_pid_is_alive_holds_whatever_its_age(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        old = _NOW - 30 * 86400
+        record = {"command": "sleep 9 &", "pid": 77, "pid_start": _START_TICKS, "recorded_at": old}
+        _write_records(state, record)
+        proc = _proc_with(tmp_path, 77)
+        records = read_background_records(state, now=_NOW, proc_root=proc)
+        assert records.commands == ("sleep 9 &",)
+
+    def test_a_reused_pid_with_another_start_time_holds_nothing(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        record = {"command": "sleep 9 &", "pid": 77, "pid_start": 1, "recorded_at": _NOW}
+        _write_records(state, record)
+        proc = _proc_with(tmp_path, 77, start_ticks=_START_TICKS)
+        assert read_background_records(state, now=_NOW, proc_root=proc).commands == ()
+
+    def test_an_unreadable_process_counts_as_alive(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        record = {"command": "sleep 9 &", "pid": 77, "pid_start": 1, "recorded_at": 0}
+        _write_records(state, record)
+        proc = tmp_path / "proc"
+        (proc / "77" / "stat").mkdir(parents=True)  # reading it fails, but not as "gone"
+        records = read_background_records(state, now=_NOW, proc_root=proc)
+        assert records.commands == ("sleep 9 &",)
+
+    def test_a_pidless_record_older_than_the_limit_holds_nothing(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "sleep 9 &", "recorded_at": _NOW - 25 * 3600})
+        records = read_background_records(state, now=_NOW, max_age_hours=24)
+        assert records.commands == ()
+
+    def test_a_pidless_record_within_the_limit_holds(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "sleep 9 &", "recorded_at": _NOW - 23 * 3600})
+        records = read_background_records(state, now=_NOW, max_age_hours=24)
+        assert records.commands == ("sleep 9 &",)
+
+    def test_a_legacy_record_is_dated_by_the_next_dated_record(self, tmp_path: Path) -> None:
+        """A line with no time is no younger than the first dated line written after it."""
+        state = tmp_path / "bg.jsonl"
+        _write_records(
+            state,
+            {"command": "old &"},
+            {"command": "new &", "recorded_at": _NOW - 48 * 3600},
+            {"command": "fresh &", "recorded_at": _NOW},
+            mtime=_NOW,
+        )
+        records = read_background_records(state, now=_NOW, max_age_hours=24)
+        assert records.commands == ("fresh &",)
+
+    def test_a_legacy_record_with_none_after_it_is_dated_by_the_file(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "old &"}, mtime=_NOW - 48 * 3600)
+        assert read_background_records(state, now=_NOW, max_age_hours=24).commands == ()
+        os.utime(state, (_NOW - 60, _NOW - 60))
+        assert read_background_records(state, now=_NOW, max_age_hours=24).commands == ("old &",)
+
+    @pytest.mark.parametrize(
+        "record",
+        [
+            {"command": "a", "recorded_at": "yesterday"},
+            {"command": "a", "pid": "77"},
+            {"command": "a", "pid": 77, "pid_start": "x"},
+        ],
+    )
+    def test_a_malformed_time_or_pid_is_an_error(
+        self, tmp_path: Path, record: dict[str, object]
+    ) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, record)
+        assert read_background_records(state, now=_NOW).error
+
+
+class TestCommandNamesPath:
+    """Plan 00646: a needle is matched as whole path components, never as a substring."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat untracked/scratch/rv-p625",
+            "cat untracked/scratch/rv-p625/x.txt",
+            "cd 'untracked/scratch/rv-p625' && ls",
+            "ls /w/untracked/scratch/rv-p625;",
+            'X="untracked/scratch/rv-p625"',
+        ],
+    )
+    def test_the_entry_or_a_path_inside_it_is_named(self, command: str) -> None:
+        assert command_names_path(command, "untracked/scratch/rv-p625")
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat untracked/scratch/rv-p625b/x",
+            "cat untracked/scratch/rv-p625.bak",
+            "cat xuntracked/scratch/rv-p625",
+        ],
+    )
+    def test_a_sibling_sharing_the_prefix_is_not_named(self, command: str) -> None:
+        assert not command_names_path(command, "untracked/scratch/rv-p625")
+
+    @pytest.mark.parametrize(
+        "command",
+        ["ls untracked/scratch/s-X", "ls untracked/scratch/s-X/", "rm untracked/scratch/s-X/*"],
+    )
+    def test_the_directory_itself_is_named(self, command: str) -> None:
+        assert command_names_path(command, "untracked/scratch/s-X", itself=True)
+
+    def test_a_child_path_does_not_name_the_directory_itself(self) -> None:
+        command = "pytest > untracked/scratch/s-X/out.txt 2>&1"
+        assert not command_names_path(command, "untracked/scratch/s-X", itself=True)
+        assert command_names_path(command, "untracked/scratch/s-X")
 
 
 class TestProcessCwds:

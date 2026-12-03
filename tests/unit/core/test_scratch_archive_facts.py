@@ -80,6 +80,20 @@ class TestEntryInUse:
     def test_a_background_command_naming_either_path_is_live(self, command: str) -> None:
         assert live(background=BackgroundRecords((command,))) is True
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "tail -f /p/untracked/scratch/ee/log",
+            "make -C untracked/scratch/e2",
+            "cat untracked/scratch/e.bak",
+        ],
+    )
+    def test_a_background_command_naming_a_sibling_sharing_the_prefix_is_not_live(
+        self, command: str
+    ) -> None:
+        """Plan 00646: a whole path component is matched, so ``e`` is not ``ee`` or ``e2``."""
+        assert live(background=BackgroundRecords((command,))) is False
+
     def test_takes_no_age_signal(self) -> None:
         # The signature itself is the pin: no ctime, birth or min-age input exists.
         import inspect
