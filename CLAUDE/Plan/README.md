@@ -26,6 +26,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - Not Started, High (00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
 
+- [00646: worktree hygiene and cross project introspection](00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) - Not Started, High (00474 N805, owner directive: judge each worktree from where its path resolves so a host-side prune never drops live container worktrees, keep valued worktrees and remove lossless ones by a re-checked proof, plus a read-only cross-project census; starts after branch hygiene, 00645, the 00643 re-scope and 00625 Phase 9; Q1-Q4)
+
 - [00630: coordinator-level skills, ccy-teams aware (umbrella)](00630-coordinator-level-skills-ccy-teams-aware/PLAN.md) - In Progress (owner order via the lts-infra coordinator: teamchat v2 only, per-team roles; coordinator skills, advisories and guards switch on only where a team seat says so; absent teams change nothing; roadmap over children 00631-00636; fedora-desktop vet dispositioned; open questions Q2-Q17 in DESIGN.md)
 
 - [00631: teamchat role probe core](00631-teamchat-role-probe-core/PLAN.md) - Not Started (child (a) of 00630: per-team role and duty from teamchat whoami --json, role gate; every sibling depends on it)
@@ -329,28 +331,28 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Plan Statistics
 
-- **Total Plans Created**: 645 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 646 (count = `hooksdaemon.latestPlanNumber` git counter)
 
 - **Completed**: 535 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 85 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 86 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 85 + 535 + 14 = **634 folders**, spanning
-  **631 distinct plan numbers** — three numbers carry two folders each, the
+- **Folder-to-number reconciliation**: 86 + 535 + 14 = **635 folders**, spanning
+  **632 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names
   (`001-`, `002-`, `003-`), so they count as present. That leaves **14** of the
-  645 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
+  646 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
   00145, 00191, 00195, 00210, 00258, 00300, 00303, 00325, 00611 — abandoned drafts, numbers
   burned by transient probes (00195 during the v3.51.0 acceptance run, 00258
   during the v3.54.0 one), one withdrawn duplicate (00210, scaffolded by a
   sub-agent that then found Plan 00208 already covered the work), and 00611,
   filed only on an unmerged work branch (commit `833dcf072`).
-  631 + 14 = 645. ✅
+  632 + 14 = 646. ✅
 
   Note on **00191**: it stays folderless deliberately. The number was claimed
   by a branch that renumbered itself and was never merged; Plan 00267

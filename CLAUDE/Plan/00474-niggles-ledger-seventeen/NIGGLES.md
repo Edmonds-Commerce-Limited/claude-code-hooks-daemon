@@ -9375,3 +9375,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: MEDIUM: a design gap that leaves clearing unpushed branches as manual human work.
 
 **Status**: ⬜ Open, a design need that needs an owner decision on the trust model. Idea to weigh: an approval token bound to repo, branch and tip sha, produced by a human's verified answer (`teamchat verify`) or a signed note, with the delete naming the token in its audit line; a changed tip invalidates it. Risks to design for: the token must not be producible or replayable by the agent being cleared, and the guard must verify it rather than trust text. Related: Plan 00643 (coordinator-relayed human approval) solves the same shape for releases and may be reusable.
+
+### N805 — worktrees sprawl with no value judgement, and a checkout shared by a container and its host sees live worktrees as prunable
+
+**Source**: owner directive relayed by the coordinator (verified human), 2026-12-03: "like branch hygiene we need worktree hygiene. We cannot tolerate uncontrolled sprawl"; "once we finally get branch hygiene working cleanly then worktree hygiene can follow and we should start introspecting projects across all teams now".
+
+**Evidence**: a project checkout used both in a container and on its host records worktree links under the container path, so from the host git marks LIVE worktrees `prunable`; a `git worktree prune` run on the host would have dropped 15 on one machine. The daemon's own `WorktreeRemove` handler runs a bare `git worktree prune` after a removal, and no guard matches `worktree prune`. Merged worktrees also stay because of N774 and N776. Nothing reports branch and worktree state across projects.
+
+**Severity**: HIGH: the owner rules sprawl intolerable, and a wrong-side prune breaks live work.
+
+**Status**: ⬜ Open, planned in [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md), queued after branch hygiene works cleanly. Fix direction: judge each worktree from where its path resolves; keep valued worktrees, remove lossless ones only by a re-checked machine proof; a read-only cross-project census. Test first. Related: Plan 00519 (relative worktree links, Blocked).
