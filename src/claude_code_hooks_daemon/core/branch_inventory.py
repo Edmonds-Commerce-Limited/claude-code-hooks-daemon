@@ -63,13 +63,11 @@ from claude_code_hooks_daemon.core.branch_park import (
 from claude_code_hooks_daemon.core.branch_records import CREATOR_KEY
 from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
-    ReflogUnreadableError,
     Unstarted,
     judge_unstarted,
-    parse_reflog,
-    read_reflog_file,
-    reflog_args,
-    uses_reftable,
+    loose_ref_mtime,
+    parse_reflogs,
+    reflogs_args,
     worktree_created_at,
 )
 from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
@@ -102,7 +100,9 @@ _REMOTES = "refs/remotes/"
 #: Why a branch at the default tip is open work, not merged.
 _UNSTARTED_REASON = "just created: no work of its own yet, inside the unstarted grace window"
 #: Why one is kept open without being called just created: its age could not be read.
-_UNREADABLE_REASON = "kept open this pass: its reflog could not be read"
+_UNREADABLE_REASON = (
+    "its reflog is unreadable: kept open until it is older than the unstarted grace window"
+)
 _REMOTE_HEAD = "HEAD"
 #: Field separator of the step-1 listing. A commit message cannot hold a NUL
 #: (git refuses one), and neither can a ref name, sha, date or count.
@@ -926,6 +926,7 @@ class _Pass:
         self.unmeasured: dict[tuple[str, str], str] = {}
         self._park_records: dict[str, ParkRecord] | None = None
         self._common_dir: Path | None = None
+        self._reflogs: _ReflogRead | None = None
         self._common_dir_known = False
 
     def common_dir(self) -> Path | None:
@@ -946,6 +947,16 @@ class _Pass:
             found = result.stdout.strip() if result.returncode == 0 else ""
             self._common_dir = Path(found) if found else None
         return self._common_dir
+
+    def reflogs(self, names: list[str]) -> _ReflogRead:
+        """Every named branch's reflog from ONE git process, read once per pass."""
+        if self._reflogs is None:
+            if not self.within_budget():
+                self._reflogs = _ReflogRead(None, spent=True)
+            else:
+                result = run_git(self.repo, *reflogs_args(names), timeout=_GIT_TIMEOUT)
+                self._reflogs = _ReflogRead(parse_reflogs(result))
+        return self._reflogs
 
     def park_records(self) -> dict[str, ParkRecord]:
         """Every readable park record, read once per pass (one git process)."""
@@ -1035,6 +1046,15 @@ class _Pass:
         if found is not None:
             self.cache.containment[key] = {"containment": found[0].value, "ref": found[1]}
         return found
+
+
+@dataclass(frozen=True)
+class _ReflogRead:
+    """The one batched reflog read of a pass: entries per branch, None when git failed."""
+
+    entries: dict[str, tuple[ReflogEntry, ...]] | None
+    #: The budget ran out before git was asked.
+    spent: bool = False
 
 
 @dataclass(frozen=True)
@@ -1346,29 +1366,24 @@ def _unstarted_verdict(
     A branch made at the default (or a line) tip is an ancestor of it until its first
     commit, so ancestry reads it as merged: it counted in the merged pool and the
     sweep deleted it. It is open work when no reflog entry made a commit of its own
-    and it is younger than ``unstarted_grace_hours``. A reflog that cannot be read
-    keeps it open for this pass, labelled as such; a spent budget (only the git
-    fallback needs one) leaves it UNCLASSIFIED with the budget's reason.
+    and it is younger than ``unstarted_grace_hours``. With no reflog (or one git
+    could not read) the age is the worktree's creation, else the loose ref file's
+    time, else the tip commit's date, so a broken reflog never holds a branch for
+    good. A spent budget leaves it UNCLASSIFIED with the budget's reason.
     """
     name = row.refname.removeprefix(_HEADS)
-    common = run.common_dir()
-    entries: tuple[ReflogEntry, ...] | None
-    if common is not None and not uses_reftable(common):
-        try:
-            entries = read_reflog_file(common, name)
-        except ReflogUnreadableError as exc:
-            log_and_continue(
-                logger, exc, reason="the reflog is unreadable, so the branch is kept open this pass"
-            )
-            entries = None
-    elif not run.within_budget():
+    batch = run.reflogs(_merged_local_names(context))
+    if batch.spent:
         return _Verdict(BranchState.UNCLASSIFIED, reason=BUDGET_REASON)
-    else:
-        entries = parse_reflog(run_git(run.repo, *reflog_args(name), timeout=_GIT_TIMEOUT))
+    entries = None if batch.entries is None else batch.entries.get(name, ())
 
-    def created() -> int | None:
+    def created() -> int:
         tree = context.worktrees.get(name) if context.worktrees is not None else None
-        return (worktree_created_at(tree) if tree is not None else None) or row.committed_at
+        stamps = (
+            worktree_created_at(tree) if tree is not None else None,
+            loose_ref_mtime(common, name) if (common := run.common_dir()) else None,
+        )
+        return next((stamp for stamp in stamps if stamp is not None), row.committed_at)
 
     found = judge_unstarted(
         entries,
@@ -1378,9 +1393,18 @@ def _unstarted_verdict(
     )
     if found == Unstarted.NO:
         return None
-    reason = _UNSTARTED_REASON if found == Unstarted.YES else _UNREADABLE_REASON
+    reason = _UNREADABLE_REASON if entries is None else _UNSTARTED_REASON
     return _Verdict(
         BranchState.LIVE, ahead=merged.ahead, lines=merged.lines, reason=reason, unstarted=True
+    )
+
+
+def _merged_local_names(context: _Context) -> list[str]:
+    """Every local branch some target already holds: the only ones whose reflog is read."""
+    held = [merged for _ref, merged in context.merged_default]
+    held += [merged for _line, merged in context.merged_lines]
+    return sorted(
+        {ref.removeprefix(_HEADS) for refs in held for ref in refs if ref.startswith(_HEADS)}
     )
 
 

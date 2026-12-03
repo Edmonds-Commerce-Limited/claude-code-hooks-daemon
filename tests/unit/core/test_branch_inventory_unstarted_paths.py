@@ -150,9 +150,7 @@ class TestNoReflogNoWorktree:
 
 
 class TestUnlabelledAndPullRebase:
-    def test_an_old_merged_branch_with_unlabelled_reflog_entries_is_swept(
-        self, repo: Path
-    ) -> None:
+    def test_an_old_merged_branch_with_unlabelled_reflog_entries_is_swept(self, repo: Path) -> None:
         _git(repo, "branch", "old")
         tip = _git(repo, "rev-parse", "main")
         _git(repo, "update-ref", "refs/heads/old", tip)
@@ -177,9 +175,7 @@ class TestUnlabelledAndPullRebase:
         assert record.state != BranchState.MERGED_DEFAULT
 
 
-def _spy_run_git(
-    monkeypatch: pytest.MonkeyPatch, *, fail_reflog: bool
-) -> list[tuple[str, ...]]:
+def _spy_run_git(monkeypatch: pytest.MonkeyPatch, *, fail_reflog: bool) -> list[tuple[str, ...]]:
     """Wrap the inventory's ``run_git``: record the batched reflog reads, optionally fail them."""
     real = branch_inventory.run_git
     reads: list[tuple[str, ...]] = []

@@ -2585,11 +2585,13 @@ class BranchesConfig(BaseModel):
             integration line) tip that has made no commit of its own stays OPEN work
             instead of reading as merged. Without it a branch made for a sub-agent is
             counted in the merged pool and swept before its first commit. Only a reflog
-            entry that made a commit (commit, cherry-pick, revert, a non-fast-forward
-            merge) counts as work; a rebase, reset or fast-forward does not. The age is
-            the reflog's oldest entry; with no reflog it is the linked worktree's
-            creation, else the tip commit's date. Older than this the branch is merged
-            again. An unreadable reflog keeps the branch open for that pass.
+            entry that made a commit (commit, cherry-pick, revert, a merge or pull that
+            says "Merge made by") counts as work; a rebase, reset, fast-forward or
+            unlabelled update does not. The age is the reflog's oldest entry; with no
+            reflog (or one git cannot read) it is the linked worktree's creation, else
+            the loose ref file's time, else the tip commit's date. Older than this the
+            branch is merged
+            again.
     """
 
     model_config = ConfigDict(extra="forbid")

@@ -18,6 +18,7 @@ from claude_code_hooks_daemon.core.branch_stop_guard import (
     StopJudgement,
     judge_stop,
 )
+from tests.support.git_fixtures import age_branch_reflog
 
 SESSION = "sess-1"
 AGENT = "agent-1"
@@ -54,7 +55,11 @@ def _branch(repo: Path, name: str, *, push: bool = False, commit: bool = True) -
     _git(repo, "branch", name, "main")
     if commit:
         tree = tmp_commit(repo, name)
+        # An unlabelled update (no -m), as a script's reflog reads. The stop guard counts any
+        # entry it does not recognise as work; the inventory needs the branch to be past the
+        # unstarted grace window before it reads such a branch as merged.
         _git(repo, "update-ref", f"refs/heads/{name}", tree)
+        age_branch_reflog(repo, name)
     if push:
         _git(repo, "push", "-q", "origin", name)
 
