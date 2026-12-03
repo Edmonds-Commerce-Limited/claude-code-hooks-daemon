@@ -182,6 +182,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
+    GitRepo,
     git_visible_ancestor_dirs,
     git_visible_paths,
     parse_worktree_porcelain,
@@ -7995,12 +7996,17 @@ def _branch_sweep_clean(args: argparse.Namespace, repo: Path, branches: Branches
     if apply and args.dry_run:
         print("ERROR: --apply and --dry-run contradict each other", file=sys.stderr)
         return 2
+    from claude_code_hooks_daemon.daemon import worktree_evacuate
+
     try:
+        # A merged worktree holding only scratch is archived first, then removed (N774).
+        main_root = GitRepo(repo).main_worktree_root()
         report = branch_cleanup.clean_sweep(
             repo,
             branches,
             dry_run=not apply,
             remote=remote,
+            evacuate=worktree_evacuate.sweep_evacuator(main_root),
         )
     except (branch_inventory.BranchInventoryError, ValueError) as e:
         print(f"ERROR: branch-sweep --clean could not run for {repo}: {e}", file=sys.stderr)
