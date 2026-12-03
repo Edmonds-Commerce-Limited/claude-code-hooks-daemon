@@ -599,8 +599,12 @@ config_changes:
         unless .github/rulesets/release-tags.json (non-empty) and the Task 0.4
         marker .claude/release-call/fail-open-states-closed are both regular
         files, at least one team is listed, and
-        handlers.pre_tool_use.write_protected_paths is enabled and lists the
-        block's file, the marker and the ruleset file. A refused block keeps
+        handlers.pre_tool_use.write_protected_paths is enabled, has scope ALL
+        (the default; MAIN or SUB refuses), and lists the block's file, the
+        marker, the ruleset file and, in a client project, the installed check
+        .claude/hooks-daemon/src/claude_code_hooks_daemon/config/release_call.py
+        (the installer puts the daemon inside the project and nothing else
+        protects it). Removing any entry turns the route off. A refused block keeps
         the route off and is reported (daemon degraded mode, config validate,
         a CLI warning); it never stops the daemon. Nothing reads the block
         yet: the route it gates is built by later Plan 00643 tasks.

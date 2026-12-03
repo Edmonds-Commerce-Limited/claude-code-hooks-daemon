@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
 from claude_code_hooks_daemon.constants import ConfigKey, EventID
 from claude_code_hooks_daemon.constants.handlers import HandlerID
+from claude_code_hooks_daemon.core.handler_scope import HandlerScope
 
 #: The key the block would have in the main config, where it is refused.
 RELEASE_CALL_KEY: Final[str] = "release_call"
@@ -145,9 +146,14 @@ def missing_enable_preconditions(project_root: Path) -> list[str]:
 def gate_protected_paths(project_root: Path) -> tuple[str, ...]:
     """Every path ``write_protected_paths`` must list before the route may be enabled.
 
-    The gate files, plus this module's own source when it sits inside the
-    project (the daemon's own repository; a client's installed copy lives
-    elsewhere and is not the project's to protect).
+    The gate files, plus this module's own source whenever it sits inside the
+    project: ``src/claude_code_hooks_daemon/config/release_call.py`` in the
+    daemon's own repository, and in a client the installed copy, which
+    ``install.sh`` puts at ``.claude/hooks-daemon/src/claude_code_hooks_daemon/
+    config/release_call.py``. Nothing protects that installed tree by default,
+    so an agent could edit the check that guards the route; the client lists
+    it before enabling. A module outside the project (a site-packages install)
+    is not the project's to protect and is not required.
     """
     try:
         own = _THIS_MODULE.relative_to(project_root.resolve()).as_posix()
@@ -160,8 +166,9 @@ def unprotected_gate_paths(project_root: Path, main_config: Mapping[str, Any]) -
     """The gate paths the main config's ``write_protected_paths`` does not protect.
 
     The guard must be registered as dispatch would register it (present, not
-    disabled, not excluded by a tag filter) with a ``paths`` option the
-    handler accepts, and every gate path must be listed literally. A glob that
+    disabled, not excluded by a tag filter, ``scope`` resolving to ``ALL`` so
+    the main thread and every subagent are both judged) with a ``paths``
+    option the handler accepts, and every gate path must be listed literally. A glob that
     happens to cover a path does not count: the check stays a plain reading
     of the list. Every gate path is returned when the guard is not in force.
 
@@ -180,7 +187,7 @@ def unprotected_gate_paths(project_root: Path, main_config: Mapping[str, Any]) -
         WriteProtectedPathsHandler,
     )
     from claude_code_hooks_daemon.handlers.registry import (
-        apply_handler_options,
+        apply_handler_config,
         handler_is_enabled,
     )
 
@@ -190,12 +197,23 @@ def unprotected_gate_paths(project_root: Path, main_config: Mapping[str, Any]) -
     if not isinstance(event, Mapping):
         return required
     key = HandlerID.WRITE_PROTECTED_PATHS.config_key
-    options = handler_options(event.get(key))
+    handler_config = event.get(key)
+    options = handler_options(handler_config)
     if WriteProtectedPathsHandler.validate_options(options):
         return required
     guard = WriteProtectedPathsHandler()
-    apply_handler_options(guard, options)
+    try:
+        apply_handler_config(
+            guard, handler_config if isinstance(handler_config, Mapping) else {}, options
+        )
+    except ValueError:
+        # An unknown scope or priority: config load refuses it, so the guard
+        # would not run as configured; the route stays off.
+        return required
     if not handler_is_enabled(event, key, guard.tags, default_enabled=guard.get_default_enabled()):
+        return required
+    # A guard scoped to MAIN or SUB leaves the other thread free to write.
+    if guard.scope is not HandlerScope.ALL:
         return required
     listed = options.get(PATHS_OPTION)
     if not isinstance(listed, list):
@@ -272,8 +290,8 @@ def load_release_call(
             f"{RELEASE_CALL_CONFIG_PATH}: release_call.enabled: true is refused: "
             "handlers.pre_tool_use.write_protected_paths is not in force over "
             f"{', '.join(unprotected)} (each gate path must be listed literally in its "
-            "paths option with the guard enabled; only a human lifts this protection; "
-            "Plan 00643)"
+            "paths option with the guard enabled and scope ALL; lifting an entry turns "
+            "the route off; Plan 00643)"
         )
     return config
 

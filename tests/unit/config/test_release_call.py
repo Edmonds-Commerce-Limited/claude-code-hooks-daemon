@@ -24,6 +24,7 @@ from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.config.release_call import (
     DEFAULT_WINDOW_SECONDS,
     FAIL_OPEN_CLOSURE_MARKER_PATH,
+    GATE_FILE_PATHS,
     MAX_WINDOW_SECONDS,
     RELEASE_CALL_CONFIG_PATH,
     RELEASE_CALL_KEY,
@@ -45,6 +46,8 @@ from claude_code_hooks_daemon.install.config_cli import run_config_validate
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _OWN_SOURCE = "src/claude_code_hooks_daemon/config/release_call.py"
+_CLIENT_OWN_SOURCE = f".claude/hooks-daemon/{_OWN_SOURCE}"
+_MODULE = "claude_code_hooks_daemon.config.release_call"
 
 
 def _protection(
@@ -261,6 +264,31 @@ class TestEnableNeedsTheProtectionInForce:
         with pytest.raises(ValueError, match="write_protected_paths"):
             load_release_call(tmp_path, main)
 
+    @pytest.mark.parametrize("scope", ["MAIN", "SUB", "main", "sub"])
+    def test_refused_when_the_guard_is_scoped_to_one_thread(
+        self, tmp_path: Path, scope: str
+    ) -> None:
+        """A guard scoped to MAIN or SUB leaves the other thread free to write a gate file."""
+        _ready(tmp_path)
+        main = _protection(tmp_path)
+        main["handlers"]["pre_tool_use"]["write_protected_paths"]["scope"] = scope
+        with pytest.raises(ValueError, match="write_protected_paths"):
+            load_release_call(tmp_path, main)
+
+    def test_refused_when_the_guard_scope_is_unknown(self, tmp_path: Path) -> None:
+        _ready(tmp_path)
+        main = _protection(tmp_path)
+        main["handlers"]["pre_tool_use"]["write_protected_paths"]["scope"] = "EVERYWHERE"
+        with pytest.raises(ValueError, match="write_protected_paths"):
+            load_release_call(tmp_path, main)
+
+    @pytest.mark.parametrize("scope", ["ALL", "all", None])
+    def test_enabled_when_the_guard_scope_is_all(self, tmp_path: Path, scope: str | None) -> None:
+        _ready(tmp_path)
+        main = _protection(tmp_path)
+        main["handlers"]["pre_tool_use"]["write_protected_paths"]["scope"] = scope
+        assert load_release_call(tmp_path, main).enabled is True
+
     def test_a_disabled_block_needs_no_protection(self, tmp_path: Path) -> None:
         _write_block(tmp_path, {"enabled": False})
         assert load_release_call(tmp_path, {"version": "2.0"}) == ReleaseCallConfig()
@@ -274,6 +302,36 @@ class TestEnableNeedsTheProtectionInForce:
             FAIL_OPEN_CLOSURE_MARKER_PATH,
             RELEASE_TAG_RULESET_PATH,
         )
+
+    def test_a_client_installed_copy_is_required(self, tmp_path: Path) -> None:
+        """install.sh puts the daemon in ``<project>/.claude/hooks-daemon``, inside the project.
+
+        Nothing protects that tree by default, so an agent could edit the
+        installed check; the copy must be listed before the route turns on.
+        """
+        installed = tmp_path / _CLIENT_OWN_SOURCE
+        with patch(f"{_MODULE}._THIS_MODULE", installed):
+            assert gate_protected_paths(tmp_path)[-1] == _CLIENT_OWN_SOURCE
+            _ready(tmp_path)
+            listed = [*GATE_FILE_PATHS]
+            with pytest.raises(ValueError) as caught:
+                load_release_call(tmp_path, _protection(tmp_path, paths=listed))
+            assert _CLIENT_OWN_SOURCE in str(caught.value)
+            assert load_release_call(tmp_path, _protection(tmp_path)).enabled is True
+
+    def test_the_guard_denies_editing_a_client_installed_copy(self, tmp_path: Path) -> None:
+        handler = WriteProtectedPathsHandler(project_root=tmp_path)
+        apply_handler_options(handler, {"paths": [_CLIENT_OWN_SOURCE]})
+        hook_input = {
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": str(tmp_path / _CLIENT_OWN_SOURCE),
+                "old_string": "a",
+                "new_string": "b",
+            },
+        }
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).decision == Decision.DENY
 
 
 class TestBlockValidation:
@@ -479,6 +537,10 @@ class TestThisRepositoryProtectsTheGate:
         target = tmp_path / relative
         for hook_input in (
             {"tool_name": "Write", "tool_input": {"file_path": str(target), "content": "x"}},
+            {
+                "tool_name": "Edit",
+                "tool_input": {"file_path": str(target), "old_string": "a", "new_string": "b"},
+            },
             {
                 "tool_name": "Bash",
                 "tool_input": {"command": f"printf x > {target}"},

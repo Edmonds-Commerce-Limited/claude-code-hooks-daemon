@@ -76,8 +76,9 @@ own.
   config is refused), and the marker is
   `.claude/release-call/fail-open-states-closed`. Protected now: those two,
   the ruleset file and `config/release_call.py`. `enabled: true` is also
-  refused unless that guard is enabled and lists each of them, so removing an
-  entry turns the route off; lifting the protection is a human-only step. A
+  refused unless that guard is enabled with scope `ALL` and lists each of them
+  (in a client, the installed `.claude/hooks-daemon/src/.../release_call.py`
+  instead of the repository's), so lifting an entry turns the route off. A
   refused block keeps the route off and is reported by daemon degraded mode,
   `config validate` and a CLI warning, never a startup failure.
 - [ ] ⬜ **Task 1.1a**: Later gates re-check at use time: Tasks 1.5 and 1.6
@@ -86,6 +87,14 @@ own.
 - [ ] ⬜ **Task 1.1b**: The `write_protected_paths` guard allows an
   interpreter one-liner that opens a protected path for writing (a `python3 -c` string calling `open(path, 'w')`). Close it in that handler with a
   test, or record it as accepted (review of PR 345; niggles ledger 00474).
+- [ ] ⬜ **Task 1.1c**: A non-regular file (a named pipe) at the release-call
+  config path blocks the config read, and with it daemon startup. Refuse
+  anything but a regular file before reading, with a test (re-review of PR
+  345; niggles ledger 00474).
+- **Every later task that adds a gate source** adds it BOTH to the
+  `write_protected_paths` list in `.claude/hooks-daemon.yaml` AND to
+  `GATE_FILE_PATHS` in `config/release_call.py`; without the second,
+  enabling the route never requires it.
 - [ ] ⬜ **Task 1.2**: Version class from tags: strict-semver maximum over
   `^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$` on `origin`; patch+1 or
   minor+1; version freeness on `origin` and GitHub releases (review 3 F4).

@@ -9385,3 +9385,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: MEDIUM: the guard is a backstop against agent mistakes, but this is an ordinary way to write a file.
 
 **Status**: ⬜ Open, tracked as Plan 00643 Task 1.1b. Fix direction: treat an interpreter `-c` program that names a listed path as a write unless it is known to only read, matching how the guard already fails closed on unknown verbs; test first.
+
+### N803 — a config file that is a named pipe hangs the config read at daemon startup
+
+**Source**: independent re-review of a protected-config PR, 2026-12-03.
+
+**Evidence**: a config reader that opens its file with a plain whole-file read, after checking only that the path exists, blocks forever when the path is a FIFO (named pipe) with no writer. At daemon startup that read runs in the daemon child, so the daemon never comes up and no degraded-mode reason is reported.
+
+**Severity**: LOW: the file is write-protected, so only a deliberate act creates a pipe there; but a hang is the one failure the fail-closed reader cannot report.
+
+**Status**: ⬜ Open, tracked as Plan 00643 Task 1.1c. Fix direction: refuse anything but a regular file (no FIFO, socket or device) before reading, reported like every other unreadable block; test first.
