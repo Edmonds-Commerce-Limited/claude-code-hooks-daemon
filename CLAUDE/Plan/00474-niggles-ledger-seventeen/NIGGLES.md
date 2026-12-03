@@ -9365,3 +9365,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: MEDIUM: a stuck seat has no route to report it, and the cause of a start failure is lost.
 
 **Status**: ⬜ Open, needs an owner decision (the carve-out is deliberately closed). Fix direction: add ONE fixed, exact team-messaging command shape, not a configurable hole; persist the daemon's startup stdout/stderr so an early death leaves evidence.
+
+### N804 — no audited route to delete an unpushed branch a human has cleared on the record
+
+**Source**: field report from a client seat, 2026-12-03. The first report claimed the guard wrongly refused a delete because origin held the tip under a backup ref; the reporter withdrew it after checking: the backup ref existed only in the seat's own checkout, so the commits were on no remote and the refusal was correct.
+
+**Evidence**: deleting a local branch whose commits are on no remote is refused (R-GIT-BRANCH-FORCE-DELETE), correctly. Today only a human typing the delete in each seat clears it. The team's direction is that branch hygiene must not need a human typing in every seat, an agent must not be able to clear its own branches, and a devops agent should be able to, fully audited. A local `refs/backup/*` ref an agent made must keep NOT counting as keeping work, and must not become a way round the guard (no change needed there).
+
+**Severity**: MEDIUM: a design gap that leaves clearing unpushed branches as manual human work.
+
+**Status**: ⬜ Open, a design need that needs an owner decision on the trust model. Idea to weigh: an approval token bound to repo, branch and tip sha, produced by a human's verified answer (`teamchat verify`) or a signed note, with the delete naming the token in its audit line; a changed tip invalidates it. Risks to design for: the token must not be producible or replayable by the agent being cleared, and the guard must verify it rather than trust text. Related: Plan 00643 (coordinator-relayed human approval) solves the same shape for releases and may be reusable.
