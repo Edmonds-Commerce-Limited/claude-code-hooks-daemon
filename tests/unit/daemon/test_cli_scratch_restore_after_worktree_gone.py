@@ -118,7 +118,8 @@ def test_an_evacuated_session_child_restores_once_its_worktree_is_gone(
 
     evacuated, lines = sweep_evacuator(
         project,
-        seams=EvacuateSeams(wall_clock=lambda: now),
+        # Both process seams: the classification's and the live-worktree probe's.
+        seams=EvacuateSeams(wall_clock=lambda: now, process_cwds=lambda: {1: Path("/elsewhere")}),
         process_cwds=lambda: {1: Path("/elsewhere")},
     )("side", linked, False)
     assert evacuated, lines
