@@ -54,8 +54,7 @@ def _branch(repo: Path, name: str, *, push: bool = False, commit: bool = True) -
     _git(repo, "branch", name, "main")
     if commit:
         tree = tmp_commit(repo, name)
-        # Labelled as a commit, as the reflog of a branch that did work reads.
-        _git(repo, "update-ref", "-m", "commit: work", f"refs/heads/{name}", tree)
+        _git(repo, "update-ref", f"refs/heads/{name}", tree)
     if push:
         _git(repo, "push", "-q", "origin", name)
 

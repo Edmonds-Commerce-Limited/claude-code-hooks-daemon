@@ -6,20 +6,18 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-import pytest
-
 from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
-    ReflogUnreadableError,
     Unstarted,
     created_at,
     judge_unstarted,
     made_commits,
     never_worked,
+    loose_ref_mtime,
     parse_reflog,
-    read_reflog_file,
+    parse_reflogs,
     reflog_args,
-    uses_reftable,
+    reflogs_args,
     worktree_created_at,
 )
 
@@ -82,6 +80,7 @@ class TestMadeCommits:
             "revert: x",
             "merge feat: Merge made by the 'ort' strategy.",
             "pull: Merge made by the 'ort' strategy.",
+            "pull origin main: Merge made by the 'recursive' strategy.",
         ):
             assert made_commits((ReflogEntry(1, subject),)), subject
 
@@ -94,6 +93,10 @@ class TestMadeCommits:
             "merge main: Fast-forward",
             "pull: Fast-forward",
             "rebase (finish): refs/heads/x onto abc",
+            "rebase (start): checkout abc",
+            "rebase (pick): x",
+            "pull --rebase (finish): refs/heads/x onto abc",
+            "pull -q --rebase (finish): refs/heads/x onto abc",
             "something unknown",
             "",
         ):
@@ -105,9 +108,9 @@ class TestJudgeUnstarted:
     def _judge(
         entries: tuple[ReflogEntry, ...] | None,
         now: float,
-        fallback: int | None = None,
+        fallback: int = 1000,
     ) -> Unstarted:
-        def aged() -> int | None:
+        def aged() -> int:
             return fallback
 
         return judge_unstarted(entries, now=now, grace_seconds=_GRACE, fallback_created=aged)
@@ -125,54 +128,53 @@ class TestJudgeUnstarted:
         entries = (ReflogEntry(1040, "rebase (finish): x"), ReflogEntry(1000, "branch: Created"))
         assert self._judge(entries, 1050) == Unstarted.YES
 
-    def test_an_unreadable_reflog_is_unknown(self) -> None:
-        assert self._judge(None, 10**9) == Unstarted.UNKNOWN
+    def test_an_unlabelled_entry_is_not_work_and_ages_out(self) -> None:
+        entries = (ReflogEntry(1000, ""),)
+        assert self._judge(entries, 1050) == Unstarted.YES
+        assert self._judge(entries, 1100) == Unstarted.NO
 
-    def test_an_empty_reflog_is_aged_by_the_fallback(self) -> None:
-        assert self._judge((), 1050, fallback=1000) == Unstarted.YES
-        assert self._judge((), 1100, fallback=1000) == Unstarted.NO
-
-    def test_an_empty_reflog_with_no_fallback_is_unknown(self) -> None:
-        assert self._judge((), 10**9) == Unstarted.UNKNOWN
+    def test_an_empty_or_unreadable_reflog_is_aged_by_the_fallback(self) -> None:
+        for entries in ((), None):
+            assert self._judge(entries, 1050, fallback=1000) == Unstarted.YES
+            assert self._judge(entries, 1100, fallback=1000) == Unstarted.NO
 
 
-class TestReflogFile:
-    def _write(self, common: Path, name: str, text: str) -> None:
-        path = common / "logs" / "refs" / "heads" / name
-        path.parent.mkdir(parents=True)
-        path.write_text(text, encoding="utf-8")
+class TestBatchReflogs:
+    def test_args_name_every_ref_once(self) -> None:
+        args = reflogs_args(["a", "b/c"])
+        assert args[:2] == ("log", "-g")
+        assert "refs/heads/a" in args and "refs/heads/b/c" in args
 
-    def test_entries_come_newest_first(self, tmp_path: Path) -> None:
-        zero = "0" * 40
-        one = "1" * 40
-        self._write(
-            tmp_path,
-            "a/b",
-            f"{zero} {one} T U <t@e.com> 1000 +0000\tbranch: Created from main\n"
-            f"{one} {one} T U <t@e.com> 2000 -0500\tcommit: work\n",
+    def test_entries_are_attributed_by_selector_newest_first(self) -> None:
+        out = _Out(
+            0,
+            "refs/heads/a@{2000}\tcommit: x\nrefs/heads/a@{1000}\tbranch: Created from m\n"
+            "refs/heads/b/c@{1500}\t\n",
         )
-        assert read_reflog_file(tmp_path, "a/b") == (
-            ReflogEntry(2000, "commit: work"),
-            ReflogEntry(1000, "branch: Created from main"),
-        )
+        assert parse_reflogs(out) == {
+            "a": (ReflogEntry(2000, "commit: x"), ReflogEntry(1000, "branch: Created from m")),
+            "b/c": (ReflogEntry(1500, ""),),
+        }
 
-    def test_a_missing_file_is_an_empty_reflog(self, tmp_path: Path) -> None:
-        assert read_reflog_file(tmp_path, "nope") == ()
+    def test_a_ref_with_no_entries_is_absent(self) -> None:
+        assert parse_reflogs(_Out(0, "")) == {}
 
-    def test_an_unreadable_path_raises(self, tmp_path: Path) -> None:
-        (tmp_path / "logs" / "refs" / "heads" / "dir").mkdir(parents=True)
-        with pytest.raises(ReflogUnreadableError):
-            read_reflog_file(tmp_path, "dir")
+    def test_failure_or_a_line_with_no_selector_is_unreadable(self) -> None:
+        assert parse_reflogs(None) is None
+        assert parse_reflogs(_Out(128, "")) is None
+        assert parse_reflogs(_Out(0, "garbage\tx\n")) is None
 
-    def test_a_malformed_line_raises(self, tmp_path: Path) -> None:
-        self._write(tmp_path, "bad", "not a reflog line\n")
-        with pytest.raises(ReflogUnreadableError):
-            read_reflog_file(tmp_path, "bad")
 
-    def test_reftable_is_detected(self, tmp_path: Path) -> None:
-        assert not uses_reftable(tmp_path)
-        (tmp_path / "reftable").mkdir()
-        assert uses_reftable(tmp_path)
+class TestLooseRefMtime:
+    def test_a_loose_ref_gives_its_mtime(self, tmp_path: Path) -> None:
+        ref = tmp_path / "refs" / "heads" / "a" / "b"
+        ref.parent.mkdir(parents=True)
+        ref.write_text("x\n", encoding="utf-8")
+        os.utime(ref, (7000, 7000))
+        assert loose_ref_mtime(tmp_path, "a/b") == 7000
+
+    def test_a_packed_or_missing_ref_has_none(self, tmp_path: Path) -> None:
+        assert loose_ref_mtime(tmp_path, "gone") is None
 
 
 class TestWorktreeCreatedAt:

@@ -8,7 +8,9 @@ git's own reflog.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -134,6 +136,9 @@ class TestUnstartedBranch:
         monkeypatch.delenv("GIT_COMMITTER_DATE")
         _git(repo, "branch", "expired")
         _reflog(repo, "expired").unlink()
+        # With no reflog the loose ref file's time is the age; a quiet main is not enough.
+        then = time.time() - 48 * _HOUR
+        os.utime(repo / ".git" / "refs" / "heads" / "expired", (then, then))
         record = build_inventory(repo, _CONFIG).records["expired"]
         assert record.state == BranchState.MERGED_DEFAULT
         report = clean_sweep(repo, _CONFIG, dry_run=False)

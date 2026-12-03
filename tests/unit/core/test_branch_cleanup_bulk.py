@@ -7,6 +7,7 @@ final state of the refs, never a mock's call list.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -102,6 +103,11 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     # fast-import labels every ref update "fast-import" at today's time; these branches stand
     # for long-merged ones whose reflogs have expired, so they are aged by their tip commit.
     shutil.rmtree(repo / ".git" / "logs" / "refs" / "heads")
+    # With no reflog the loose ref file's time is the age: two days back, well past the grace.
+    aged = time.time() - 2 * _DAY
+    for ref in (repo / ".git" / "refs" / "heads").rglob("*"):
+        if ref.is_file():
+            os.utime(ref, (aged, aged))
     _git(repo, "checkout", "-q", "-f", "main")
     _git(repo, "remote", "add", "origin", str(bare))
     _git(repo, "push", "--quiet", "origin", "refs/heads/*:refs/heads/*")

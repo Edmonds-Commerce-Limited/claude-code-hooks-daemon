@@ -6,12 +6,15 @@ Real repositories throughout; see ``test_branch_inventory_unstarted`` for the ba
 from __future__ import annotations
 
 import os
+import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_inventory
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep
 from claude_code_hooks_daemon.core.branch_inventory import (
     BUDGET_REASON,
@@ -115,32 +118,113 @@ class TestIntegrationLine:
         assert build_inventory(repo, config).records["fresh"].state == BranchState.MERGED_LINE
 
 
-class TestUnreadableOrSpent:
-    def test_an_unreadable_reflog_keeps_the_branch_without_calling_it_just_created(
+def _age_ref_file(repo: Path, name: str, hours: int = 48) -> None:
+    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    then = time.time() - hours * _HOUR
+    os.utime(common / "refs" / "heads" / name, (then, then))
+
+
+class TestNoReflogNoWorktree:
+    def test_a_young_loose_ref_is_open_even_on_a_quiet_main(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _old_main_tip(repo, monkeypatch)
+        _git(repo, "-c", "core.logAllRefUpdates=false", "branch", "fresh")
+        assert not _reflog(repo, "fresh").exists()
+        record = build_inventory(repo, _CONFIG).records["fresh"]
+        assert record.state != BranchState.MERGED_DEFAULT
+        assert clean_sweep(repo, _CONFIG, dry_run=False).deleted == ()
+
+    def test_an_old_loose_ref_is_merged(self, repo: Path) -> None:
+        _git(repo, "-c", "core.logAllRefUpdates=false", "branch", "stale")
+        _age_ref_file(repo, "stale")
+        assert build_inventory(repo, _CONFIG).records["stale"].state == BranchState.MERGED_DEFAULT
+
+    def test_a_packed_ref_falls_back_to_the_tip_commit_date(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _old_main_tip(repo, monkeypatch)
+        _git(repo, "-c", "core.logAllRefUpdates=false", "branch", "packed")
+        _git(repo, "pack-refs", "--all")
+        assert build_inventory(repo, _CONFIG).records["packed"].state == BranchState.MERGED_DEFAULT
+
+
+class TestUnlabelledAndPullRebase:
+    def test_an_old_merged_branch_with_unlabelled_reflog_entries_is_swept(
         self, repo: Path
     ) -> None:
+        _git(repo, "branch", "old")
+        tip = _git(repo, "rev-parse", "main")
+        _git(repo, "update-ref", "refs/heads/old", tip)
+        _git(repo, "update-ref", "refs/heads/old", tip)
+        age_branch_reflog(repo, "old")
+        assert build_inventory(repo, _CONFIG).records["old"].state == BranchState.MERGED_DEFAULT
+        assert "old" in clean_sweep(repo, _CONFIG, dry_run=False).deleted
+
+    def test_a_pull_rebase_of_an_empty_branch_onto_a_rewritten_upstream_stays_open(
+        self, repo: Path
+    ) -> None:
+        bare = repo.parent / "remote.git"
+        _git(repo.parent, "init", "-q", "--bare", "-b", "main", str(bare))
+        _git(repo, "remote", "add", "origin", str(bare))
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "worktree", "add", "-q", "-b", "fresh", str(_tree(repo)), "origin/main")
+        _git(repo, "commit", "-q", "--amend", "-m", "rewritten base")
+        _git(repo, "push", "-q", "-f", "origin", "main")
+        _git(_tree(repo), "pull", "-q", "--rebase")
+        assert "(finish)" in _reflog(repo, "fresh").read_text(encoding="utf-8")
+        record = build_inventory(repo, _CONFIG).records["fresh"]
+        assert record.state != BranchState.MERGED_DEFAULT
+
+
+def _spy_run_git(
+    monkeypatch: pytest.MonkeyPatch, *, fail_reflog: bool
+) -> list[tuple[str, ...]]:
+    """Wrap the inventory's ``run_git``: record the batched reflog reads, optionally fail them."""
+    real = branch_inventory.run_git
+    reads: list[tuple[str, ...]] = []
+
+    def run(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ("log", "-g"):
+            reads.append(args)
+            if fail_reflog:
+                return subprocess.CompletedProcess(args, 128, "", "fatal: boom")
+        return real(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(branch_inventory, "run_git", run)
+    return reads
+
+
+class TestUnreadableOrSpent:
+    def test_a_young_branch_with_an_unreadable_reflog_is_open_and_labelled(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _spy_run_git(monkeypatch, fail_reflog=True)
         _git(repo, "branch", "odd")
-        path = _reflog(repo, "odd")
-        path.unlink()
-        path.mkdir()
         record = build_inventory(repo, _CONFIG).records["odd"]
         assert record.state != BranchState.MERGED_DEFAULT
         assert record.reason is not None
+        assert "unreadable" in record.reason
         assert "just created" not in record.reason
 
-    def test_the_reftable_path_reads_through_git(self, repo: Path) -> None:
-        (repo / ".git" / "reftable").mkdir()
-        _git(repo, "branch", "fresh")
-        _git(repo, "branch", "stale")
-        age_branch_reflog(repo, "stale")
-        records = build_inventory(repo, _CONFIG).records
-        assert records["fresh"].state != BranchState.MERGED_DEFAULT
-        assert records["stale"].state == BranchState.MERGED_DEFAULT
-
-    def test_a_spent_budget_on_the_git_path_is_unclassified_with_the_budget_reason(
-        self, repo: Path
+    def test_an_old_branch_with_an_unreadable_reflog_is_merged_not_held_forever(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        (repo / ".git" / "reftable").mkdir()
+        _spy_run_git(monkeypatch, fail_reflog=True)
+        _git(repo, "branch", "odd")
+        _age_ref_file(repo, "odd")
+        assert build_inventory(repo, _CONFIG).records["odd"].state == BranchState.MERGED_DEFAULT
+
+    def test_the_reflogs_are_read_with_one_git_call(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads = _spy_run_git(monkeypatch, fail_reflog=False)
+        for name in ("a", "b", "c"):
+            _git(repo, "branch", name)
+        build_inventory(repo, _CONFIG)
+        assert len(reads) == 1
+
+    def test_a_spent_budget_is_unclassified_with_the_budget_reason(self, repo: Path) -> None:
         _git(repo, "branch", "fresh")
         config = _CONFIG.model_copy(
             update={"sweep": _CONFIG.sweep.model_copy(update={"budget_ms": 0})}
