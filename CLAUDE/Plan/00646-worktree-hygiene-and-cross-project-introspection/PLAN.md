@@ -36,10 +36,15 @@ proven lifecycle (00558, 00594). Two gaps remain:
    daemon's own `WorktreeRemove` handler runs `git worktree prune`
    unconditionally after a removal
    (`handlers/worktree_remove/worktree_remove_handler.py`, the "Prune last"
-   step), and `destructive_git` matches no `worktree prune` shape, so an agent
-   on the host can run it freely. [Plan 00519](../00519-minimum-tool-versions-and-relative-worktrees/PLAN.md)
+   step), and `destructive_git` matches no `worktree prune` shape. Worse, the
+   daemon itself tells agents to prune: `utils/stale_checkouts.py` marks any
+   `prunable` record stale (line 246) and offers `git worktree prune` as its
+   cleanup command (lines 279-280), which `idle_housekeeping_advisor` shows,
+   and `core/worktree_reaping.py:529` names `git worktree prune` as the
+   recovery step after an interrupted removal. [Plan 00519](../00519-minimum-tool-versions-and-relative-worktrees/PLAN.md)
    would remove the cause with relative worktree links, but it is Blocked: git
-   2.48 is needed and this container runs 2.39.5. This plan does not wait for
+   2.48 is needed. Plan 00519 measured 2.39.5 here on 2026-10-14; this
+   container now runs 2.47.3, still below 2.48. This plan does not wait for
    it: it makes every judgement correct for absolute links.
 2. **Worktree value, judged like branch value.** N774 (`worktree-reap` needs a
    typed confirmation at a terminal, and a scratch file named by a tracked line
@@ -50,7 +55,8 @@ proven lifecycle (00558, 00594). Two gaps remain:
 
 Separately, the owner asks for **cross-project introspection now**: a read-only
 report of branch and worktree state across all teams' projects, so sprawl is
-visible before it is fixed. That part (Phase 4) is not gated on Phases 1-3.
+visible before it is fixed. Phase 4 is not gated on Phases 2-3, but Task 4.2
+depends on Phase 1's side model (Task 1.1), so Task 1.1 ships first.
 
 ## Goals
 
@@ -73,9 +79,8 @@ visible before it is fixed. That part (Phase 4) is not gated on Phases 1-3.
 - Deleting anything in another project, or any agent-run destructive git
   command (`worktree remove --force`, `branch -D`, `worktree prune` on a
   foreign-side link).
-- Fixing N774's typed-confirmation rule or N776's runtime-file classification
-  in place; Phase 2 consumes their fixes or decides them with the owner (see
-  Owner Questions), it does not duplicate them.
+- Changing who may reap beyond the owner's answer to Q1. This plan OWNS the
+  fixes N774 and N776 propose (Task 2.3); their ledger entries point here.
 
 ## Tasks
 
@@ -89,17 +94,34 @@ the code.
   side, for example `/workspace` from a host checkout) or `truly-gone`. Tests
   with a fixture repo whose links are rewritten to a foreign root.
 - [ ] ⬜ **Task 1.2**: The `WorktreeRemove` handler and `worktree_create`
-  undo stop running a bare `git worktree prune`; they prune only `truly-gone`
-  records, one by one (`git worktree prune` has no per-path form, so use the
-  `--expire` window or remove the single admin dir through git). Tests: a
-  foreign-side record survives a removal on the other side.
+  undo stop running a bare `git worktree prune` while any record is
+  `foreign-side`. `git worktree prune` has no per-path form, and `--expire`
+  filters by age, so it cannot spare a live foreign-side record. The workable
+  route: `git worktree lock --reason foreign-side <path>` on each foreign-side
+  record before pruning, because prune skips locked worktrees (checked on git
+  2.47.3: a locked record whose directory is missing survived `prune -v`
+  while an unlocked one was removed; to confirm in the Task 1.2 test). The
+  lock lives in the shared admin directory, so the other side also sees it:
+  the task must decide when the lock is lifted and that a lock never blocks
+  a removal the owning side needs. Tests: a foreign-side record survives a
+  removal on the other side.
 - [ ] ⬜ **Task 1.3**: A guard rule on `git worktree prune` (and
   `worktree remove` of a foreign-side path) when any record is `foreign-side`,
   naming the records and the safe route. Rule ID, `explain-rule` text,
   acceptance test.
-- [ ] ⬜ **Task 1.4**: `worktree-reap`, `branch-sweep` and `worktree_evacuate`
-  read the side classification; a `foreign-side` record is reported "judge
-  from the other side", not reaped and not counted as stale.
+- [ ] ⬜ **Task 1.4**: Every surface that judges or suggests pruning reads
+  the side classification; a `foreign-side` record is reported "judge from
+  the other side", not reaped, not counted as stale and never offered a
+  prune: `worktree-reap` and `worktree_evacuate`; `utils/stale_checkouts.py`
+  (stale marking at line 246, the `git worktree prune` suggestion at lines
+  279-280) and `idle_housekeeping_advisor`, which shows it; and the
+  interrupted-removal recovery step in `core/worktree_reaping.py:529`.
+  `core/branch_sweep.py` never reads `prunable` or prunes; it only reports
+  each branch's worktree path, and `branch-sweep --clean` removes a merged
+  branch's worktree with `git worktree remove` (`core/branch_cleanup.py`).
+  Tied to the side model, it labels a foreign-side path instead of listing a
+  path missing here, and `--clean` skips that worktree with "judge from the
+  other side" instead of surfacing git's refusal.
 
 ### Phase 2: Worktree value, judged like branches
 
@@ -109,10 +131,12 @@ the code.
 - [ ] ⬜ **Task 2.2**: Lossless removal re-reads the proof at removal time
   (tip, status, untracked set) and refuses on any change; the audit line names
   the proof. Tests: a write between proof and removal refuses.
-- [ ] ⬜ **Task 2.3**: Adopt the owner's answers on N774 and N776 (runtime
-  files regenerable; scratch archived through the `scratch-sweep-apply`
-  route) so merged worktrees stop needing a human. Tests reproduce both
-  ledger shapes.
+- [ ] ⬜ **Task 2.3**: Fix N774 and N776 (this plan owns both): classify the
+  daemon's own runtime files as regenerable (N776); archive scratch through
+  the `scratch-sweep-apply` route instead of a typed confirmation, if the
+  owner allows it (Q1), and decide whether a test-fixture line naming a
+  scratch path keeps it referenced (N774). Merged worktrees then stop needing
+  a human. Tests reproduce both ledger shapes.
 
 ### Phase 3: Worktree WIP visibility
 
@@ -127,7 +151,7 @@ the code.
   discovered daemon installs under declared roots), what is read
   (`git worktree list`, branch pools, remote state already fetched; no fetch
   into another project), output shape. Owner sign-off before code.
-- [ ] ⬜ **Task 4.2**: `hooks-daemon project-census`: for each project, run
+- [ ] ⬜ **Task 4.2** (depends on Task 1.1): `hooks-daemon project-census`: for each project, run
   read-only git commands with that project as cwd, judge each worktree with
   Phase 1's side model from that project's own resolution, and print counts
   plus verdicts. Output goes to stdout or a gitignored file only; project
@@ -183,7 +207,7 @@ the code.
   each project's own resolution, with no client name in anything committed.
 - [ ] Every release-bound consequence (release note, any `config-changes`
   entry) is in the pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/`.
-- [ ] N805's Status in the Plan 00474 ledger is updated to Fixed, with the
+- [ ] The Status of N805, N774 and N776 in the Plan 00474 ledger is updated to Fixed, with the
   delivering commits.
 
 ## Related plans
@@ -202,7 +226,7 @@ the code.
   branches whose worktree has gone.
 - [00592](../Completed/00592-worktree-create-undo-releases-initializing-lock/PLAN.md):
   the create undo path Task 1.2 changes.
-- Niggles N774, N776 (inputs to Phase 2).
+- Niggles N774, N776: owned by this plan, fixed in Task 2.3.
 
 ## Delivery & Milestones
 

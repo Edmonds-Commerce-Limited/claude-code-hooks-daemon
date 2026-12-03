@@ -9104,7 +9104,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged branches stay in the pool for ever and the stop guard names them on every stop.
 
-**Status**: ⬜ Open. Two fixes, test first: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
+**Status**: ⬜ Open, owned by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3. Two fixes, test first: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
 
 ### N775 — a perf-sweep timing assertion fails a ledger-only pull request by 4 percent
 
@@ -9124,7 +9124,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged branches pile up in the pool and the stop guard names them on every stop. Related to N774.
 
-**Status**: ⬜ Open. Fix, test first: classify the daemon's own runtime files as regenerable so they never keep a merged branch's worktree alive.
+**Status**: ⬜ Open, owned by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3. Fix, test first: classify the daemon's own runtime files as regenerable so they never keep a merged branch's worktree alive.
 
 ### N777 — `housekeeping --run scratch-sweep-apply` removes nothing while the scratch caps stay at BLOCK
 
