@@ -23,14 +23,16 @@ without looking broken:
 
 from __future__ import annotations
 
+import ast
 import gc
 import os
 import shlex
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final
+from unittest import mock
 
 import pytest
 from tests.load_scaling import scaled_cpu_seconds
@@ -4225,6 +4227,144 @@ _ANOTHER_ROUTE_DENIED: list[str] = [
 ]
 
 
+_GROWTH_FACTOR: Final = 10
+# Linear growth gives a ratio near 10 and quadratic growth near 100, so 30 sits between
+# with margin for timer noise on either side.
+_MAX_GROWTH_RATIO: Final = 3 * _GROWTH_FACTOR
+_GROWTH_REPEATS: Final = 3
+_HANG_GUARD_SECONDS: Final = 10.0
+
+
+def _best_seconds(prepare: Callable[[int], Callable[[], object]], size: int) -> float:
+    """Fastest of a few timed runs of the work ``prepare`` builds for ``size``.
+
+    The collector is settled before each run (N526): a full collection walks the
+    whole test process's heap, so the debt earlier tests left must not land
+    inside the window. Collections the work's own allocations cause still count.
+    The handler memoises a script's parse, so that memo is cleared before each
+    run: every timed run parses and walks the script cold.
+    """
+    work = prepare(size)
+    best = float("inf")
+    for _ in range(_GROWTH_REPEATS):
+        _blocker_module._parsed_reach.cache_clear()
+        gc.collect()
+        start = time.perf_counter()
+        work()
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def _assert_grows_linearly(prepare: Callable[[int], Callable[[], object]], large: int) -> float:
+    """Assert the work takes about ten times as long at ``large`` as at ``large / 10``.
+
+    A ratio between two runs on the same machine tells a slow algorithm from a
+    slow runner, which an absolute wall-clock bound cannot. A generous absolute
+    guard remains so a pathological blow-up still fails quickly. Returns the ratio.
+    """
+    small = large // _GROWTH_FACTOR
+    small_seconds = _best_seconds(prepare, small)
+    large_seconds = _best_seconds(prepare, large)
+    assert large_seconds < scaled_cpu_seconds(_HANG_GUARD_SECONDS), large_seconds
+    ratio = large_seconds / max(small_seconds, 1e-6)
+    print(f"growth ratio {ratio:.1f} ({small_seconds:.4f}s -> {large_seconds:.4f}s)")
+    assert ratio < _MAX_GROWTH_RATIO, (
+        f"size {small} took {small_seconds:.4f}s, size {large} took {large_seconds:.4f}s: "
+        f"ratio {ratio:.1f} (linear ~{_GROWTH_FACTOR}, limit {_MAX_GROWTH_RATIO})"
+    )
+    return ratio
+
+
+def _assert_judged_linearly(
+    build: Callable[[int], str], large: int, tmp_path: Path, cwd: Path = _REPO_ROOT
+) -> float:
+    """Assert judging the script ``build(size)`` writes grows linearly in ``size``."""
+
+    def prepare(size: int) -> Callable[[], object]:
+        script = tmp_path / f"script_{size}.py"
+        text = build(size)
+        # Past this size the script is scanned, not parsed: a different, cheaper path.
+        assert len(text) < _blocker_module._MAX_PARSED_BYTES, len(text)
+        script.write_text(text, encoding="utf-8")
+        command = f"python3 {script}"
+        # Past the parse meter the judgement is denied as too much code (_OVER_BUDGET).
+        refused = _count_refused_charges(command, cwd)
+        assert refused == 0, f"size {size}: {refused} charges past the parse meter"
+        return lambda: find_full_qa_invocation(command, _patterns(), cwd=cwd)
+
+    return _assert_grows_linearly(prepare, large)
+
+
+def _count_refused_charges(command: str, cwd: Path) -> int:
+    """How many charges one judgement of ``command`` made that the parse meter refused.
+
+    A refusal ends the judgement with the too-much-code verdict (a deny), so a
+    run that has one measures the meter's bound, not the cost of judging the script.
+    """
+    refused = 0
+    real_charge = _blocker_module._charge
+
+    def counting(code: str) -> bool:
+        nonlocal refused
+        affordable = real_charge(code)
+        refused += not affordable
+        return affordable
+
+    with mock.patch.object(_blocker_module, "_charge", counting):
+        find_full_qa_invocation(command, _patterns(), cwd=cwd)
+    return refused
+
+
+class TestGrowthCheckProof:
+    """The linearity check passes linear work and fails quadratic work."""
+
+    @staticmethod
+    def _linear(size: int) -> Callable[[], object]:
+        return lambda: sum(1 for _ in range(size * 200))
+
+    @staticmethod
+    def _quadratic(size: int) -> Callable[[], object]:
+        return lambda: sum(1 for _ in range(size * size // 4))
+
+    def test_linear_work_passes(self) -> None:
+        assert _assert_grows_linearly(self._linear, 2000) < _MAX_GROWTH_RATIO
+
+    def test_quadratic_work_fails(self) -> None:
+        with pytest.raises(AssertionError, match="ratio"):
+            _assert_grows_linearly(self._quadratic, 2000)
+
+    @staticmethod
+    def _appends(size: int) -> str:
+        body = "".join(f"a.append('x{i}')\nsubprocess.run(a)\n" for i in range(size))
+        return "import subprocess\na=['ruff']\n" + body
+
+    def test_a_quadratic_cost_in_the_handlers_parse_walk_is_caught(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The check trips on a cost injected into the judging path itself.
+
+        It would not if the parse were served from its memo, or if the large
+        run stopped at the parse meter before the walk it is meant to time.
+        """
+        real_walk = _blocker_module._process_arguments
+
+        def quadratic_walk(tree: ast.Module) -> tuple[set[int], set[int]]:
+            statements = len(tree.body)
+            sum(range(25 * statements * statements))
+            return real_walk(tree)
+
+        monkeypatch.setattr(_blocker_module, "_process_arguments", quadratic_walk)
+        try:
+            with pytest.raises(AssertionError, match="ratio"):
+                _assert_judged_linearly(self._appends, 900, tmp_path)
+        finally:
+            _blocker_module._parsed_reach.cache_clear()
+
+    def test_a_large_run_that_exhausts_the_parse_meter_is_rejected(self, tmp_path: Path) -> None:
+        with pytest.raises(AssertionError, match="parse meter"):
+            _assert_judged_linearly(self._appends, 1500, tmp_path)
+
+
 class TestResidualRoutesReviewRound2:
     """Batch X review: comprehension targets, per-function lists, and a bounded cost."""
 
@@ -4241,25 +4381,20 @@ class TestResidualRoutesReviewRound2:
 
     @pytest.mark.perf_sweep
     def test_a_big_alias_chain_is_judged_quickly(self, tmp_path: Path) -> None:
-        links = "".join(f"a{i + 1}=a{i}\n" for i in range(3000))
-        code = (
-            f"import subprocess\na0=['ruff']\na0.append('y')\n{links}"
-            + "subprocess.run(a3000)\n" * 300
-        )
-        script = tmp_path / "big.py"
-        script.write_text(code, encoding="utf-8")
-        start = time.perf_counter()
-        find_full_qa_invocation(f"python3 {script}", _patterns(), cwd=_REPO_ROOT)
-        assert time.perf_counter() - start < scaled_cpu_seconds(1.5)
+        def build(size: int) -> str:
+            links = "".join(f"a{i + 1}=a{i}\n" for i in range(size))
+            runs = f"subprocess.run(a{size})\n" * (size // 10)
+            return f"import subprocess\na0=['ruff']\na0.append('y')\n{links}{runs}"
+
+        _assert_judged_linearly(build, 3000, tmp_path)
 
     @pytest.mark.perf_sweep
     def test_many_appends_each_run_are_judged_quickly(self, tmp_path: Path) -> None:
-        body = "".join(f"a.append('x{i}')\nsubprocess.run(a)\n" for i in range(2000))
-        script = tmp_path / "many.py"
-        script.write_text("import subprocess\na=['ruff']\n" + body, encoding="utf-8")
-        start = time.perf_counter()
-        find_full_qa_invocation(f"python3 {script}", _patterns(), cwd=_REPO_ROOT)
-        assert time.perf_counter() - start < scaled_cpu_seconds(1.5)
+        def build(size: int) -> str:
+            body = "".join(f"a.append('x{i}')\nsubprocess.run(a)\n" for i in range(size))
+            return "import subprocess\na=['ruff']\n" + body
+
+        _assert_judged_linearly(build, 900, tmp_path)
 
 
 _PTY_RUN = "import pty\n"
@@ -4486,22 +4621,24 @@ class TestListEditsAndExecRoutesReachAFullRun:
 
     @pytest.mark.perf_sweep
     def test_the_text_tracking_is_linear(self, tmp_path: Path) -> None:
-        body = "".join(f"s{i} = open('{_RUN_PY}').read()\ns{i} = 'x'\n" for i in range(3000))
-        script = tmp_path / "many_reads.py"
-        script.write_text(body + f"{_EXEC}(s0)\n", encoding="utf-8")
-        start = time.perf_counter()
-        find_full_qa_invocation(f"python3 {script}", _patterns(), cwd=tmp_path)
-        assert time.perf_counter() - start < scaled_cpu_seconds(1.5)
+
+        def build(size: int) -> str:
+            body = "".join(f"s{i} = open('{_RUN_PY}').read()\ns{i} = 'x'\n" for i in range(size))
+            return body + f"{_EXEC}(s0)\n"
+
+        _assert_judged_linearly(build, 2000, tmp_path, cwd=tmp_path)
 
     @pytest.mark.perf_sweep
     def test_many_chains_and_literal_loops_are_judged_quickly(self, tmp_path: Path) -> None:
-        body = "".join(
-            f"for p{i} in ['f{i}.py', 'g{i}.py']:\n"
-            f"    s{i} = open(p{i}).read().strip().replace('a', 'b')\n"
-            f"    {_EXEC}(s{i})\n"
-            for i in range(1500)
-        )
-        assert self._timed(tmp_path, body) < scaled_cpu_seconds(1.5)
+        def build(size: int) -> str:
+            return "".join(
+                f"for p{i} in ['f{i}.py', 'g{i}.py']:\n"
+                f"    s{i} = open(p{i}).read().strip().replace('a', 'b')\n"
+                f"    {_EXEC}(s{i})\n"
+                for i in range(size)
+            )
+
+        _assert_judged_linearly(build, 800, tmp_path)
 
     def test_a_restart_in_place_is_judged_like_the_subprocess_form(self, root: Path) -> None:
         code = "import os, sys\nos.execv(sys.executable, [sys.executable] + sys.argv)"
@@ -4510,45 +4647,35 @@ class TestListEditsAndExecRoutesReachAFullRun:
             is None
         )
 
-    @staticmethod
-    def _timed(tmp_path: Path, code: str) -> float:
-        """Seconds one judgement of ``code`` as a script file takes.
-
-        The collector is settled first (N526): a full collection walks the
-        whole test process's heap, about 0.16 s at 300k objects, so the debt
-        earlier tests left must not land inside this window. Collections the
-        judgement's own allocations cause still count.
-        """
-        script = tmp_path / "many.py"
-        script.write_text(code, encoding="utf-8")
-        gc.collect()
-        start = time.perf_counter()
-        find_full_qa_invocation(f"python3 {script}", _patterns(), cwd=_REPO_ROOT)
-        return time.perf_counter() - start
-
     @pytest.mark.perf_sweep
     @pytest.mark.parametrize(
         "edit",
         ["a.insert(0,'x{i}')", "a.insert(1,'x{i}')", "a.pop()", "a=a+['x{i}']", "a=['y']+a"],
     )
     def test_many_edits_each_run_are_judged_quickly(self, tmp_path: Path, edit: str) -> None:
-        body = "".join(f"{edit.format(i=i)}\nsubprocess.run(a)\n" for i in range(2000))
-        code = f"import subprocess\na=['ruff']\n{body}"
-        assert self._timed(tmp_path, code) < scaled_cpu_seconds(1.5)
+        def build(size: int) -> str:
+            body = "".join(f"{edit.format(i=i)}\nsubprocess.run(a)\n" for i in range(size))
+            return f"import subprocess\na=['ruff']\n{body}"
+
+        _assert_judged_linearly(build, 900, tmp_path)
 
     @pytest.mark.perf_sweep
     def test_many_exec_and_spawn_calls_are_judged_quickly(self, tmp_path: Path) -> None:
-        body = "".join(
-            f"a.append('x{i}')\nos.execvp('ls', a)\nos.execl('ls', 'ls', *a)\npty.spawn(a)\n"
-            for i in range(1500)
-        )
-        code = f"import os, pty\na=['ruff']\n{body}"
-        assert self._timed(tmp_path, code) < scaled_cpu_seconds(1.5)
+        def build(size: int) -> str:
+            body = "".join(
+                f"a.append('x{i}')\nos.execvp('ls', a)\nos.execl('ls', 'ls', *a)\npty.spawn(a)\n"
+                for i in range(size)
+            )
+            return f"import os, pty\na=['ruff']\n{body}"
+
+        _assert_judged_linearly(build, 300, tmp_path)
 
     @pytest.mark.perf_sweep
     def test_many_open_exec_calls_are_judged_quickly(self, tmp_path: Path) -> None:
-        body = "".join(f"f = open('f{i}.py')\n{_EXEC}(f.read())\n" for i in range(1500))
-        assert self._timed(tmp_path, body) < scaled_cpu_seconds(1.5)
+        def build(size: int) -> str:
+            return "".join(f"f = open('f{i}.py')\n{_EXEC}(f.read())\n" for i in range(size))
+
+        _assert_judged_linearly(build, 1500, tmp_path)
 
     @staticmethod
     def _past_the_meter(tmp_path: Path, tail: str) -> FullQaMatch | None:

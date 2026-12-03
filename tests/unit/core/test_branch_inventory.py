@@ -21,6 +21,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_inventory
 from claude_code_hooks_daemon.core.branch_inventory import (
+    BUDGET_REASON,
     CACHE_RELATIVE_PATH,
     BranchInventory,
     BranchState,
@@ -556,9 +557,11 @@ class TestBudgetAndCache:
         for name in ("cherry", "live", "dormant-nowhere", "parked", "twin-a"):
             assert records[name].state == BranchState.UNCLASSIFIED, name
             assert records[name].ahead is None
-        # The bulk steps still prove what they can.
-        assert records["merged-default"].state == BranchState.MERGED_DEFAULT
-        assert records["merged-line"].state == BranchState.MERGED_LINE
+        # A merged-looking branch needs the batched reflog read to rule out "just created",
+        # so with no budget left it is unclassified too (fail closed), with the budget's reason.
+        for name in ("merged-default", "merged-line"):
+            assert records[name].state == BranchState.UNCLASSIFIED, name
+            assert records[name].reason == BUDGET_REASON
         assert records["main"].state == BranchState.DEFAULT
         assert records["users/alice"].state == BranchState.EXEMPT
 

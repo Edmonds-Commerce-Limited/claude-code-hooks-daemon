@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.core.branch_sweep import (
     render_report,
     report_json,
 )
+from tests.support.git_fixtures import age_branch_reflog
 
 NOW = 1_800_000_000
 DAY = 86_400
@@ -121,6 +122,7 @@ def _park(repo: Path, name: str, *, days_ago: float = 0, reason: str = "waiting"
 def _merged(repo: Path, name: str) -> None:
     """A branch at main's tip: merged into the default."""
     _git(repo, "branch", name, "main")
+    age_branch_reflog(repo, name)
 
 
 def _remote_only(repo: Path, name: str, sha: str) -> None:
@@ -463,6 +465,7 @@ def _merged_distinct(repo: Path, name: str) -> str:
     """A branch at a fresh main tip, so each merged branch is its own piece of work."""
     _git(repo, "commit", "-q", "--allow-empty", "-m", f"main {name}", days_ago=1)
     _git(repo, "branch", name, "main")
+    age_branch_reflog(repo, name)
     return _git(repo, "rev-parse", name)
 
 

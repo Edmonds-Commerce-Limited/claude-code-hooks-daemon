@@ -9475,3 +9475,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: LOW: an unexplained branch costs a pool slot and an investigation.
 
 **Status**: ⬜ Open. Fix direction: judge `gh pr checkout` (and any other branch-creating command the guard misses) like `git checkout -b`, recording who made the branch. Test first.
+
+### N812 — a branch created at the default tip reads as merged, so the sweep deleted it, and its worktree, before its first commit
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: `branch-sweep --clean --remote --apply` deleted a branch and removed its worktree two minutes after `git worktree add -b <name> <path> origin/main` created them. A branch at the default tip is an ancestor of it, so the inventory classified it as merged. It counted in the merged pool, which pushed the pool over its cap and made the creation guard refuse the next branch, and the clean sweep took it as a deletion candidate. The stop guard already knew this shape from the reflog.
+
+**Severity**: HIGH: the sweep removed a branch and worktree that were about to be used.
+
+**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.6 (release note 145). A local branch whose reflog shows no work of its own and was created inside `branches.unstarted_grace_hours` (default 24) is open work: outside the merged pool and the clean sweep, reported as just created. Older, it is merged as before. Only a commit, cherry-pick, revert or `Merge made by` reflog entry counts as work, so a rebase does not end it; with no reflog (or an unreadable one) the age is the worktree's creation, else the loose ref file's time, else the tip commit's date. Integration-line tips are covered too. Known limit: no reflog, no worktree and a packed ref. The reflog rule is shared with the stop guard in `core/branch_reflog.py`.

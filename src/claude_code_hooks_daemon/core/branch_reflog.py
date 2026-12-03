@@ -1,0 +1,184 @@
+"""What a branch's reflog says about work: the one reading the stop guard and the inventory share.
+
+A branch made for a sub-agent (``git worktree add -b name path origin/main``) sits
+at the default tip until its first commit, and ancestry reads that as merged. The
+reflog tells the two apart. Two predicates read it, with opposite safe defaults:
+
+- the stop guard's :func:`never_worked`: an unknown entry counts as work, so an
+  unknown entry still REPORTS the branch;
+- the inventory's :func:`made_commits`: only an entry that made a commit counts as
+  work, so an unknown entry (a ``rebase (finish)`` of an empty branch, say) never
+  makes a new branch look merged and deletable.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Protocol
+
+#: Reflog subjects that move a branch without adding work of its own: its
+#: creation, a fast-forward onto commits that already exist, a reset, a rename.
+#: Anything else (a commit, a real merge, a cherry-pick, an unlabelled
+#: update-ref) counts as work, so an unknown entry still reports the branch.
+NO_WORK_REFLOG = re.compile(
+    r"^(branch: Created from |branch: Reset to |Branch: renamed |reset: moving to "
+    r"|(merge|pull)\b[^:]*: Fast-forward)"
+)
+
+#: Reflog subjects of an entry that made a commit of the branch's own: a commit
+#: (initial, amend, merge), a cherry-pick, a revert, or a merge/pull that says
+#: ``Merge made by``. Nothing else is work for the inventory: a rebase records its
+#: commits on HEAD, not on the branch, so ``rebase``/``pull --rebase`` ``(finish)``,
+#: ``(start)`` and ``(pick)`` entries, a fast-forward, a reset and an unlabelled
+#: ``update-ref`` all leave a young, never-committed branch "unstarted".
+COMMIT_REFLOG = re.compile(r"^((commit|cherry-pick|revert)\b|(merge|pull)\b[^:]*: Merge made by)")
+
+_SELECTOR_TIME = re.compile(r"@\{(\d+)\}$")
+
+
+class GitOutcome(Protocol):
+    """The part of a finished git process this module reads."""
+
+    returncode: int
+    stdout: str
+
+
+class Unstarted(StrEnum):
+    """Whether a branch at a merged tip is work about to start."""
+
+    YES = "yes"
+    NO = "no"
+
+
+@dataclass(frozen=True)
+class ReflogEntry:
+    """One reflog line: when it was written (unix seconds) and its subject."""
+
+    at: int
+    subject: str
+
+
+def reflog_args(name: str) -> tuple[str, ...]:
+    """The git arguments that list a local branch's reflog, newest entry first."""
+    return ("reflog", "show", "--date=unix", "--format=%gd%x09%gs", f"refs/heads/{name}", "--")
+
+
+def parse_reflog(result: GitOutcome | None) -> tuple[ReflogEntry, ...] | None:
+    """The entries of a ``reflog_args`` run; None when the reflog could not be read.
+
+    An empty reflog is an empty tuple: the branch has no history to vouch for it.
+    A line without a time is unreadable, not skipped.
+    """
+    if result is None or result.returncode != 0:
+        return None
+    entries: list[ReflogEntry] = []
+    # Keep empty subjects: an unlabelled ref update is work, not noise.
+    for line in result.stdout.rstrip("\n").split("\n") if result.stdout else []:
+        selector, _, subject = line.partition("\t")
+        found = _SELECTOR_TIME.search(selector)
+        if found is None:
+            return None
+        entries.append(ReflogEntry(int(found.group(1)), subject))
+    return tuple(entries)
+
+
+def reflogs_args(names: Sequence[str]) -> tuple[str, ...]:
+    """The git arguments that walk the reflog of every named local branch in ONE process.
+
+    A branch with no reflog (reflogs off, or expired) prints nothing and is not an
+    error; a ref that does not exist fails the whole call, which the caller reads as
+    "unreadable".
+    """
+    refs = tuple(f"refs/heads/{name}" for name in names)
+    return ("log", "-g", "--date=unix", "--format=%gD%x09%gs", *refs, "--")
+
+
+_BATCH_SELECTOR = re.compile(r"^refs/heads/(.+)@\{(\d+)\}$")
+
+
+def parse_reflogs(result: GitOutcome | None) -> dict[str, tuple[ReflogEntry, ...]] | None:
+    """Each branch's entries (newest first) from a ``reflogs_args`` run; None when unreadable.
+
+    Entries are attributed by the ``%gD`` selector, so the order of the refs does not
+    matter. A branch with no entries is absent from the result.
+    """
+    if result is None or result.returncode != 0:
+        return None
+    grouped: dict[str, list[ReflogEntry]] = {}
+    for line in result.stdout.rstrip("\n").split("\n") if result.stdout else []:
+        selector, _, subject = line.partition("\t")
+        found = _BATCH_SELECTOR.match(selector)
+        if found is None:
+            return None
+        grouped.setdefault(found.group(1), []).append(ReflogEntry(int(found.group(2)), subject))
+    return {name: tuple(entries) for name, entries in grouped.items()}
+
+
+def loose_ref_mtime(common_dir: Path, name: str) -> int | None:
+    """When the branch's loose ref file was last written; None for a packed or missing ref.
+
+    The age of a branch that has no reflog to read. A ref update rewrites the file, so
+    this is the last update, never earlier than the creation.
+    """
+    with suppress(OSError):
+        return int((common_dir / "refs" / "heads" / name).stat().st_mtime)
+    return None
+
+
+def worktree_created_at(worktree: Path) -> int | None:
+    """When a linked worktree was made: its admin entry's ``gitdir`` file time, else None.
+
+    The checkout's ``.git`` file names ``<common>/worktrees/<id>``; git writes that
+    entry's ``gitdir`` file when ``worktree add`` runs. A main checkout (``.git`` is a
+    directory) has no such entry, and an unreadable link is the same answer: the
+    caller then ages the branch by its tip commit.
+    """
+    with suppress(OSError, UnicodeDecodeError):
+        link = (worktree / ".git").read_text(encoding="utf-8").strip()
+        if link.startswith("gitdir:"):
+            admin = worktree / link.removeprefix("gitdir:").strip()
+            stamp = admin / "gitdir"
+            return int((stamp if stamp.exists() else admin).stat().st_mtime)
+    return None
+
+
+def never_worked(entries: tuple[ReflogEntry, ...]) -> bool:
+    """True when no entry added work: nothing of the branch's own was ever committed or merged."""
+    return bool(entries) and all(NO_WORK_REFLOG.match(e.subject) for e in entries)
+
+
+def made_commits(entries: tuple[ReflogEntry, ...]) -> bool:
+    """True when some entry made a commit of the branch's own (see :data:`COMMIT_REFLOG`)."""
+    return any(COMMIT_REFLOG.match(e.subject) for e in entries)
+
+
+def created_at(entries: tuple[ReflogEntry, ...]) -> int | None:
+    """When the oldest entry was written, or None when there is none."""
+    return entries[-1].at if entries else None
+
+
+def judge_unstarted(
+    entries: tuple[ReflogEntry, ...] | None,
+    *,
+    now: float,
+    grace_seconds: float,
+    fallback_created: Callable[[], int],
+) -> Unstarted:
+    """Whether the branch made no commit of its own AND was created inside the grace window.
+
+    A branch with reflog entries is aged by its oldest entry. Git expires old entries
+    and a repository can have reflogs off, so an empty reflog, and one that could not
+    be read at all (None), is aged by ``fallback_created`` (the worktree's creation,
+    else the loose ref file's time, else the tip's committer date): a broken reflog
+    must never hold a branch open for good.
+    """
+    created = created_at(entries) if entries else None
+    if created is not None:
+        young = now - created < grace_seconds
+        return Unstarted.YES if young and not made_commits(entries or ()) else Unstarted.NO
+    return Unstarted.YES if now - fallback_created() < grace_seconds else Unstarted.NO

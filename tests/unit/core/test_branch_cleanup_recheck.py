@@ -11,6 +11,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep
+from tests.support.git_fixtures import age_branch_reflog
 
 _CONFIG = BranchesConfig(default="main")
 
@@ -36,6 +37,7 @@ def repo(tmp_path: Path) -> Path:
     _git(root, "push", "-q", "-u", "origin", "main")
     _git(root, "remote", "set-head", "origin", "main")
     _git(root, "branch", "done")
+    age_branch_reflog(root, "done")
     return root
 
 

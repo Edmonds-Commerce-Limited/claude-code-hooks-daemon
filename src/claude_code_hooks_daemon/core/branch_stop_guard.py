@@ -16,7 +16,6 @@ an unjudged branch is not a defect.
 from __future__ import annotations
 
 import logging
-import re
 import shlex
 import time
 from dataclasses import dataclass, field
@@ -40,6 +39,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_record,
 )
 from claude_code_hooks_daemon.core.branch_records import touched_by_session
+from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_reflog, reflog_args
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -333,16 +333,6 @@ def judge_stop(
     )
 
 
-#: Reflog subjects that move a branch without adding work of its own: its
-#: creation, a fast-forward onto commits that already exist, a reset, a rename.
-#: Anything else (a commit, a real merge, a cherry-pick, an unlabelled
-#: update-ref) counts as work, so an unknown entry still reports the branch.
-_NO_WORK_REFLOG = re.compile(
-    r"^(branch: Created from |branch: Reset to |Branch: renamed |reset: moving to "
-    r"|(merge|pull)\b[^:]*: Fast-forward)"
-)
-
-
 def _never_worked(repo: Path, name: str, budget: _Budget) -> bool:
     """True when no reflog entry of the branch added work: nothing of its own was merged.
 
@@ -351,12 +341,8 @@ def _never_worked(repo: Path, name: str, budget: _Budget) -> bool:
     main already has; ancestry reads both as merged. An unreadable reflog
     answers False, so the branch is still reported.
     """
-    result = budget.git(repo, "reflog", "show", "--format=%gs", f"refs/heads/{name}", "--")
-    if result is None or result.returncode != 0:
-        return False
-    # Keep empty subjects: an unlabelled ref update is work, not noise.
-    subjects = result.stdout.rstrip("\n").split("\n") if result.stdout else []
-    return bool(subjects) and all(_NO_WORK_REFLOG.match(s) for s in subjects)
+    entries = parse_reflog(budget.git(repo, *reflog_args(name)))
+    return entries is not None and never_worked(entries)
 
 
 def _judge_branch(

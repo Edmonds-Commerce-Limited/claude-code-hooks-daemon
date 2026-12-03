@@ -2581,11 +2581,23 @@ class BranchesConfig(BaseModel):
             touches the file fail). It reports a stale block once, in the log
             and at SessionStart; ``regenerate-docs`` on a pull-request branch
             writes it, and it is committed there
+        unstarted_grace_hours: How long a branch sitting at the default (or an
+            integration line) tip that has made no commit of its own stays OPEN work
+            instead of reading as merged. Without it a branch made for a sub-agent is
+            counted in the merged pool and swept before its first commit. Only a reflog
+            entry that made a commit (commit, cherry-pick, revert, a merge or pull that
+            says "Merge made by") counts as work; a rebase, reset, fast-forward or
+            unlabelled update does not. The age is the reflog's oldest entry; with no
+            reflog (or one git cannot read) it is the linked worktree's creation, else
+            the loose ref file's time, else the tip commit's date. Older than this the
+            branch is merged
+            again.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     default: str = Field(default=BRANCH_DEFAULT_AUTO, min_length=1)
+    unstarted_grace_hours: int = Field(default=24, ge=1)
     home: list[str] = Field(default_factory=list)
     home_commit: bool = True
     remote: str = Field(default="origin", min_length=1)

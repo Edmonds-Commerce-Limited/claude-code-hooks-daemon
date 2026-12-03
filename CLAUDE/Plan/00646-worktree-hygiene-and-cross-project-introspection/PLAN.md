@@ -154,6 +154,10 @@ the code.
     environment, not only one next to the session path.
   - Apply re-scans `/proc` for every entry, so the cost is processes ×
     entries.
+- [x] ✅ **Task 2.6**: A branch just created at the default tip is open work, not
+  merged (N812): the inventory keeps it out of the merged pool and the clean
+  sweep while its reflog shows no work and it is younger than
+  `branches.unstarted_grace_hours` (default 24); the stop guard shares the reflog rule.
 - [x] ✅ **Task 2.7**: Evacuation accepts a worktree whose scratch holds
   session directories, so the daemon clears a merged worktree whose only
   content is scratch with no human step (Q1 ruling; niggle N691). The
