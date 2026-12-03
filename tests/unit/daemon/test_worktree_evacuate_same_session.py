@@ -183,6 +183,44 @@ def test_a_child_name_collision_refuses_naming_both_paths(main: Path) -> None:
     assert _archive_ids(result) == []
 
 
+def test_a_child_name_collision_in_the_same_named_directory_refuses_up_front(main: Path) -> None:
+    now = time.time() + 3 * _DAY
+    _worktree_session(main, now)
+    _old(_scratch(main) / _SESSION / "work" / "a.txt", b"alpha", now)
+    existing = _main_scratch(main) / _SESSION
+    (existing / "work").mkdir(parents=True)
+
+    result = _evacuate(main, now)
+
+    assert not result.evacuated
+    text = "\n".join(result.lines)
+    assert str(_scratch(main) / _SESSION / "work") in text
+    assert str(existing / "work") in text
+    assert _archive_ids(result) == []
+    assert (_scratch(main) / _SESSION / "work" / "a.txt").read_bytes() == b"alpha"
+
+
+def test_a_child_already_archived_from_the_existing_directory_refuses(main: Path) -> None:
+    now = time.time() + 3 * _DAY
+    _worktree_session(main, now)
+    _old(_scratch(main) / _SESSION / "work" / "a.txt", b"alpha", now)
+    existing = _main_session(main, now)
+    first = _evacuate(main, now)
+    assert first.evacuated, first.lines
+    assert not (existing / "work").exists()
+
+    _worktree_session(main, now)
+    _old(_scratch(main) / _SESSION / "work" / "b.txt", b"beta", now)
+    second = _evacuate(main, now)
+
+    assert not second.evacuated
+    assert _archive_ids(second) == []
+    text = "\n".join(second.lines)
+    assert str(existing / "work") in text
+    assert "archive" in text
+    assert (_scratch(main) / _SESSION / "work" / "b.txt").read_bytes() == b"beta"
+
+
 def test_a_different_session_id_still_gets_a_twin(main: Path) -> None:
     now = time.time() + 3 * _DAY
     _worktree_session(main, now)
