@@ -443,8 +443,9 @@ WorktreeBlockersFn = Callable[[Path, Sequence[str]], tuple[str, ...]]
 #: Archives the scratch of the worktree at the path (branch name first) into the main
 #: checkout's store: ``(every entry archived, lines to print)``. With the third
 #: argument (``dry_run``) True nothing is packed: it answers whether the gate would
-#: let every entry through, and the lines name each refusal. Built by the CLI
-#: (``worktree_evacuate.sweep_evacuator``), so core never reaches into the daemon.
+#: let every entry through, and the lines name each refusal. Built and injected by
+#: the ``branch-sweep`` CLI: core never imports or names the evacuating modules, so
+#: only that explicit command can reach them (Plan 00627 Task 3.8's fence).
 ScratchEvacuator = Callable[[str, Path, bool], tuple[bool, tuple[str, ...]]]
 
 
