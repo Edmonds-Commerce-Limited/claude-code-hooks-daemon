@@ -1452,7 +1452,8 @@ def _with_merged_pool(
         held = [keeps[t] for t in (record.local_tip, record.remote_tip) if t in keeps]
         keep = max(held, key=lambda candidate: candidate.at, default=None)
         if keep is not None:
-            lapsed = (moment - keep.at) / _SECONDS_PER_DAY >= max_age
+            # A keep stamped by a fast clock counts as made now: its age is never negative.
+            lapsed = max(0.0, moment - keep.at) / _SECONDS_PER_DAY >= max_age
         else:
             lapsed = record.worktree is None and record.worktree_known
         updated[name] = replace(

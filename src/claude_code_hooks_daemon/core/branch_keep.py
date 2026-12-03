@@ -40,7 +40,12 @@ _FIELD: Final[re.Pattern[str]] = re.compile(r"^(Kept|Lifted)-(Reason|By|At):[ \t
 
 
 class BranchKeepError(Exception):
-    """The keep could not be written; nothing changed."""
+    """The keep or lift did not take effect.
+
+    Raised before any write (nothing changed), or after the write when the outcome
+    check fails; then the message says whether the local note was written and
+    whether the push landed.
+    """
 
 
 class BranchKeepSameReason(BranchKeepError):
@@ -230,6 +235,12 @@ def _push_with_merge(repo: Path, remote: str) -> KeepResult:
     return KeepResult(False, error, f"git push {remote} {KEEP_NOTES_REF}")
 
 
+def _what_happened(result: KeepResult) -> str:
+    """What a failed outcome check must still tell the caller: the note and the push."""
+    push = "push landed" if result.pushed else f"push failed: {result.push_error}"
+    return f"local note written; {push}"
+
+
 def _stamp(now: float, newest: _Event | None) -> str:
     """``now``, pushed to one second past the newest existing event so it cannot lose to it.
 
@@ -287,7 +298,9 @@ def keep_branch(
     result = _push_with_merge(repo, remote)
     outcome = read_keeps(repo, distinct, remote)
     if any(tip not in outcome or outcome[tip].reason != stripped for tip in distinct):
-        raise BranchKeepError("the keep was written but the branch does not read as kept")
+        raise BranchKeepError(
+            f"the branch does not read as kept after the keep ({_what_happened(result)})"
+        )
     return result
 
 
@@ -313,5 +326,5 @@ def lift_keep(
         _write_note(repo, tip, body, append=True)
     result = _push_with_merge(repo, remote)
     if read_keeps(repo, current, remote):
-        raise BranchKeepError("the lift was written but the branch is still kept")
+        raise BranchKeepError(f"the branch is still kept after the lift ({_what_happened(result)})")
     return result

@@ -249,8 +249,23 @@ class TestClockSkew:
             "_write_note",
             lambda *a, **k: None,
         )
-        with pytest.raises(BranchKeepError, match="still kept"):
+        with pytest.raises(BranchKeepError, match="still kept") as raised:
             _lift(repo, tip, 1_800_000_100)
+        assert "local note written" in str(raised.value)
+        assert "push landed" in str(raised.value)
+
+    def test_a_keep_that_does_not_read_back_is_an_error_naming_what_happened(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        monkeypatch.setattr(
+            branch_keep, "_push_with_merge", lambda *a, **k: KeepResult(False, "no route", "retry")
+        )
+        monkeypatch.setattr(branch_keep, "_write_note", lambda *a, **k: None)
+        with pytest.raises(BranchKeepError, match="does not read as kept") as raised:
+            keep_branch(repo, [tip], reason="r", remote="origin", user="A", now=1_800_000_000)
+        assert "local note written" in str(raised.value)
+        assert "push failed: no route" in str(raised.value)
 
 
 class TestReadKeepsAcrossRefs:
