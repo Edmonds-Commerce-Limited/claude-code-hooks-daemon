@@ -343,7 +343,7 @@ def _run(
     names = [
         name
         for name in listing.value
-        if name not in sweep_root.skip and not (container and _container_file(name))
+        if name not in sweep_root.skip and not (container and container_file(name))
     ]
     births = _entry_births(root, names, notes)
     judged = [
@@ -626,7 +626,7 @@ def _is_repository(directory: Path) -> bool:
 _MANIFEST_TEMP_PREFIX = f".{MANIFEST_NAME}.tmp-"
 
 
-def _container_file(name: str) -> bool:
+def container_file(name: str) -> bool:
     """True for a session directory's own files, which are never its entries."""
     return name in (MANIFEST_NAME, KEEP_MARKER) or name.startswith(_MANIFEST_TEMP_PREFIX)
 
