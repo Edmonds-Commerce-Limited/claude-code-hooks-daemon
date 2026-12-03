@@ -154,6 +154,13 @@ the code.
     environment, not only one next to the session path.
   - Apply re-scans `/proc` for every entry, so the cost is processes ×
     entries.
+- [x] ✅ **Task 2.7**: Evacuation accepts a worktree whose scratch holds
+  session directories, so the daemon clears a merged worktree whose only
+  content is scratch with no human step (Q1 ruling; niggle N691). The
+  same-named session directory is made in the main checkout first, each child
+  is archived through the same gate and apply path as a root entry, and the
+  emptied session directory is removed. A keep marker or a held child still
+  keeps the worktree. Restore after the worktree is gone is tested.
 
 ### Phase 3: Worktree WIP visibility
 
