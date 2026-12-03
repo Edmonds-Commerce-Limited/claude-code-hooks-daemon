@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     render,
     worktree_blockers,
 )
+from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER
 from claude_code_hooks_daemon.daemon import worktree_evacuate
 from claude_code_hooks_daemon.daemon.cli import _branch_sweep_clean, build_parser, cmd_scratch_sweep
 from claude_code_hooks_daemon.daemon.worktree_evacuate import EvacuateSeams, sweep_evacuator
@@ -322,7 +323,9 @@ def _kept_intact(main: Path) -> None:
 
 
 class TestEveryGuardHolds:
-    def test_the_dry_run_asks_the_gate_and_names_its_refusal(self, main: Path) -> None:
+    def test_the_dry_run_lets_a_session_directory_through_and_changes_nothing(
+        self, main: Path
+    ) -> None:
         _old_scratch(main)
         session = _worktree(main) / "untracked" / "scratch" / _SESSION
         session.mkdir()
@@ -331,15 +334,30 @@ class TestEveryGuardHolds:
         report = _sweep(main, dry_run=True)
 
         text = "\n".join(render(report))
-        assert "would archive the scratch" not in text
-        assert any(_SESSION in line for line in report.skipped), text
+        assert not any(_SESSION in line for line in report.skipped), text
         _kept_intact(main)
+        assert (session / "child.txt").is_file()
+        assert not (main / "untracked" / "scratch-archive").exists()
 
-    def test_the_gate_refuses_a_session_directory_and_archives_nothing(self, main: Path) -> None:
+    def test_a_session_directory_is_archived_and_the_worktree_removed(self, main: Path) -> None:
         _old_scratch(main)
         session = _worktree(main) / "untracked" / "scratch" / _SESSION
         session.mkdir()
         (session / "child.txt").write_text("session work\n")
+
+        report = _sweep(main)
+
+        assert not _worktree(main).exists(), render(report)
+        assert _NAME in report.deleted
+        assert (main / "untracked" / "scratch" / _SESSION).is_dir()
+        assert (main / "untracked" / "scratch-archive").is_dir()
+
+    def test_a_keep_marker_on_the_session_directory_keeps_the_worktree(self, main: Path) -> None:
+        _old_scratch(main)
+        session = _worktree(main) / "untracked" / "scratch" / _SESSION
+        session.mkdir()
+        (session / "child.txt").write_text("session work\n")
+        (session / KEEP_MARKER).write_text("keep\n")
 
         report = _sweep(main)
 

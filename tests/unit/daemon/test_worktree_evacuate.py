@@ -248,11 +248,11 @@ class TestMinimum:
         assert not _store(tree).exists()
         assert f"worktree-reap --reap --only {_NAME}" in out
 
-    def test_session_children_keep_the_worktree_without_asking(
+    def test_a_session_named_link_keeps_the_worktree_without_asking(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
         now = _due_and_young(tree)
-        _write(_scratch(tree) / _SESSION / "child.txt", b"session work", now - 5 * _DAY)
+        (_scratch(tree) / _SESSION).symlink_to("/elsewhere")
 
         rc = _reap(tree, reap=True, now=now, confirm=_never_asked)
 
@@ -852,7 +852,11 @@ def _oracle(tree: ScratchTree, now: float, cwds: dict[int, Path]) -> list[str]:
     document = report_json(sources.classify(root))
     if not document["complete"]:
         return ["incomplete"]
-    rows = [row for report in (document, *document["sessions"]) for row in report["entries"]]
+    # A session container is never archived whole: its children are the rows that hold.
+    split = {Path(sub["root"]).name for sub in document["sessions"]}
+    rows = [row for row in document["entries"] if row["name"] not in split] + [
+        row for sub in document["sessions"] for row in sub["entries"]
+    ]
     return [
         f"{row['name']}: {row['verdict']}"
         for row in rows
