@@ -1,3 +1,7 @@
 Kept-Reason: Merged as PR 251; its agent worktree holds untracked scratch so worktree-reap refuses. Kept until the unreadable-process fix lets the worktree be reaped.
 Kept-By: dev
 Kept-At: 2026-11-25T15:24:14Z
+
+Lifted-Reason: The unreadable-process fix this keep waited for shipped in PR 354; the proof-based sweep decides now
+Lifted-By: dev
+Lifted-At: 2026-12-03T22:32:27Z
