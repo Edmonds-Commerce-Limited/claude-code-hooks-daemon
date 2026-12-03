@@ -1027,6 +1027,18 @@ class TestSessionChildrenAreTheEntries:
         children = _children(_sweep(tree, now=now, process_texts={9: text}))
         assert children == {"cache": "DISPOSABLE", "work": "LIVE"}
 
+    def test_a_live_process_naming_the_session_itself_holds_every_child(
+        self, tmp_path: Path
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        self._session(tree)
+        tree.file(f"{_SESSION}/work/notes.txt", b"n")
+        _old(tree, now)
+        text = f"bash -c 'cd {(tree.root / _SESSION).resolve()} && make'"
+        children = _children(_sweep(tree, now=now, process_texts={9: text}))
+        assert children == {"cache": "LIVE", "work": "LIVE"}
+
     def test_a_background_command_naming_the_session_itself_holds_every_child(
         self, tmp_path: Path
     ) -> None:

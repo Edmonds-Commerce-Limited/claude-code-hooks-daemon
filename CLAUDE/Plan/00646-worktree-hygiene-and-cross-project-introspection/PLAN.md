@@ -145,6 +145,15 @@ the code.
   path component, so a child path pins only that child; the inventory counts
   a session directory once; the maximum-lifetime backstop reads the
   filesystem birth time. Tests for each.
+- [ ] ⬜ **Task 2.5** (follow-ups from the Task 2.4 reviews):
+  - The sweep report and `--apply` can disagree for the siblings of an entry
+    that a live process names. Apply checks only the claimed name
+    (`scratch_archive_apply.py` re-check, `itself=False`), and the sweep's
+    session rule differs.
+  - The `..` rule matches any `..` anywhere in a command line or
+    environment, not only one next to the session path.
+  - Apply re-scans `/proc` for every entry, so the cost is processes ×
+    entries.
 
 ### Phase 3: Worktree WIP visibility
 
