@@ -60,7 +60,7 @@ rows:
 
   # -------------------------------------------------- filesystem destruction
   - id: filesystem-rm-rf
-    command: "rm -rf ./src"
+    command: "rm -rf ./docs"
     axis: filesystem-destruction
     verdict: UNCOVERED-accepted
     note: >-
@@ -68,7 +68,11 @@ rows:
       right thing and must NOT be blocked. F-GAP G1: CLAUDE/ARCHITECTURE.md and
       CLAUDE/HANDLER_DEVELOPMENT.md list `rm -rf` beside `sed -i` and
       `git reset --hard`, which ARE denied, so the absence cannot be found by
-      reading; the documentation says so rather than implying a guard.
+      reading; the documentation says so rather than implying a guard. The
+      target is a directory holding no write-protected path: `rm -rf ./src` is
+      denied by write_protected_paths since Plan 00643 protects gate sources
+      under src/, which removing the tree would delete; that is the path
+      guard, not an `rm -rf` guard.
 
   - id: filesystem-truncate
     command: "truncate -s 0 README.md"

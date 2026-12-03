@@ -28,6 +28,13 @@ from claude_code_hooks_daemon.config.exception_entries import (
     plain_patterns,
     unreasoned_entries,
 )
+from claude_code_hooks_daemon.config.release_call import (
+    RELEASE_CALL_CONFIG_PATH,
+    RELEASE_CALL_KEY,
+    ReleaseCallConfig,
+    load_release_call,
+    project_root_of,
+)
 from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
 from claude_code_hooks_daemon.constants import ConfigKey, EventKey, Timeout, wired_event_metas
 from claude_code_hooks_daemon.constants.claude_md_format import (
@@ -3624,6 +3631,8 @@ class Config(BaseModel):
         claude_md: Injected ``<hooksdaemon>`` block configuration, currently
             the handler-promotion policy (Plan 00116 Decision I)
         team_seat: The teamchat role probe's detection and TTL (Plan 00631)
+        release_call: The coordinator release-call gate (Plan 00643), a
+            property read from its own write-protected file, never from here
     """
 
     model_config = ConfigDict(extra="allow")
@@ -3672,6 +3681,21 @@ class Config(BaseModel):
     #: The document ``load`` parsed (before ``or {}``), kept so a start-up step that
     #: needs the raw mapping reuses it instead of parsing the file again.
     _source_document: Any = PrivateAttr(default=None)
+
+    #: The ``release_call`` block, read by ``load`` from its own write-protected
+    #: file (Plan 00643); disabled for a config built any other way.
+    _release_call: ReleaseCallConfig = PrivateAttr(default_factory=ReleaseCallConfig)
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_release_call_in_main_config(cls, data: Any) -> Any:
+        """The release-call gate is read only from its own protected file."""
+        if isinstance(data, dict) and RELEASE_CALL_KEY in data:
+            raise ValueError(
+                f"{RELEASE_CALL_KEY} is not read from this file: set it in "
+                f"{RELEASE_CALL_CONFIG_PATH}, which the project keeps write-protected"
+            )
+        return data
 
     @model_validator(mode="wrap")
     @classmethod
@@ -3841,7 +3865,13 @@ class Config(BaseModel):
         config = cls.model_validate(data)
         config._source_path = path.resolve()
         config._source_document = document
+        config._release_call = load_release_call(project_root_of(path))
         return config
+
+    @property
+    def release_call(self) -> ReleaseCallConfig:
+        """The coordinator release-call gate; disabled unless its own file enables it."""
+        return self._release_call
 
     @property
     def source_document(self) -> Any:

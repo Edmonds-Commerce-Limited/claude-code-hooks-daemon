@@ -1,6 +1,6 @@
 # Plan 00643: coordinator relayed human release approval
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-02
 **Owner**: dev
 **Priority**: High
@@ -64,11 +64,14 @@ Each task is one PR, independently shippable behind
 `release_call.enabled: false`, and each hardens today's human release on its
 own.
 
-- [ ] ⬜ **Task 1.1**: Protected config. Add the `release_call` config block
+- [x] ✅ **Task 1.1**: Protected config. Add the `release_call` config block
   (`enabled` false, `teams` empty, `window_seconds` 14400) with validation
   refusing `enabled: true` without the ruleset file and the Task 0.4 marker;
   add the block's file, the marker path and this plan's handler sources to
-  `write_protected_paths` (review 3 F7).
+  `write_protected_paths` (review 3 F7). Built as `config/release_call.py`:
+  the block lives in its own file `.claude/release-call/release-call.yaml`
+  (a `release_call` key in the main config is refused), and the marker is
+  `.claude/release-call/fail-open-states-closed`.
 - [ ] ⬜ **Task 1.2**: Version class from tags: strict-semver maximum over
   `^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$` on `origin`; patch+1 or
   minor+1; version freeness on `origin` and GitHub releases (review 3 F4).
