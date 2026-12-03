@@ -9365,3 +9365,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: MEDIUM: a stuck seat has no route to report it, and the cause of a start failure is lost.
 
 **Status**: ⬜ Open, needs an owner decision (the carve-out is deliberately closed). Fix direction: add ONE fixed, exact team-messaging command shape, not a configurable hole; persist the daemon's startup stdout/stderr so an early death leaves evidence.
+
+### N804 — the branch force-delete guard refuses a lossless delete when the remote holds the tip under a backup ref
+
+**Source**: field report from a client seat, 2026-12-03.
+
+**Evidence**: a seat's local branch has its exact tip on origin, but under a backup ref (`refs/backup/<date>/<branch>`, same sha) and not under a branch ref. R-GIT-BRANCH-FORCE-DELETE refuses `git branch -D` and names commits "that would be lost", although the remote holds every one of them. The rule's own fix text says a branch a remote holds is deleted freely. Two seats were blocked, and only a human typing the delete cleared them.
+
+**Severity**: MEDIUM: a false refusal of a lossless delete that needs a human to clear.
+
+**Status**: ⬜ Open. Fix direction: count a remote ref of any namespace (at least `refs/backup/*`) whose history contains the tip as surviving, verified with `ls-remote` or a fetch of that ref, and name that ref in the allow message for the audit trail. Test first.
