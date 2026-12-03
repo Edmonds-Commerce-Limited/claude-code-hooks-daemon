@@ -2,8 +2,10 @@
 
 Settled before code. The six open design points are ruled in section 11a, and
 each ruling there is recorded as settled by a fable sub-agent under the owner's
-delegation, 2026-11-19. None of them is the owner's own words, and a later
-owner message can overturn any of them. Where an earlier section and section
+delegation, 2026-11-19. Apart from the two owner rulings named in section
+11a's "Standing" paragraph (R2.0 and the Q25/Q30 residual risk, both
+paraphrased), none of them is the owner's own words, and a later owner
+message can overturn any of them. Where an earlier section and section
 11a disagree, section 11a wins. The reasoning behind each ruling is in
 `subagent-reports/261119-fable-settle-and-threat-model.md`.
 
@@ -296,9 +298,16 @@ rule true if a client project ever adopts the same release workflow.
 
 ## 11a. The six rulings
 
-**Standing of this section.** Every ruling below is settled by a fable
-sub-agent under the owner's delegation, 2026-11-19. None is the owner's own
-words. A later owner message can overturn any of them. Both the delegation and
+**Standing of this section.** The rulings below were settled by a fable
+sub-agent under the owner's delegation, 2026-11-19, and are not the owner's
+own words, with two exceptions that are owner rulings relayed by the
+coordinator and paraphrased here (not quoted): R2.0 (release tags are signed
+by the release seat's existing key, with no new key, bot key, secret,
+keyless signing or CI tagging) and ruling 2's residual risk that a signature
+proves the seat, not a human (the owner's answers to Q25 and Q30). Which
+seat key clients trust is a third kind: a coordinator decision (a peer seat,
+not the owner), recorded in R2.0, which the owner may overrule. A later
+owner message can overturn any of them. Both the delegation and
 the six points reached this seat through the coordinator, which quoted the
 owner; this seat could not check the quotes against their source. Rulings 1
 and 5 loosen guards (consent, and the dirty-tree refusal), so they are the
@@ -391,16 +400,41 @@ and fails closed.**
   `tag.gpgsign true` and `gpg.format ssh`, and v3.76.0 already carries an SSH
   signature. There is no new signing key, no release-bot key, no key held as
   an environment or CI secret, no keyless or OIDC signing, and no CI workflow
-  that creates the tag; the tag is made in the release seat. The key every
-  client registers is:
+  that creates the tag; the tag is made in the release seat. Clients trust
+  the release seat's signing key, registered with the R2.3 command; when it
+  changes, they follow the rotation procedure in R2.5.
 
-  ```text
-  SHA256:i9aGSnMM4wYTyIqRPAwjAQ3tf77uxCoK43OOqg+jf7o (ED25519)
-  ```
+  **Which key: coordinator decision, owner may overrule.** The coordinator (a
+  peer seat, not the owner) decided: from now on the release seat tags, and
+  clients trust THAT seat's signing key, which is the seat's configured
+  `user.signingkey`. Its fingerprint is deliberately NOT written here as
+  final, because one fact is open: whether that key file (a per-container
+  key in the seat's SSH key directory) stays the same across container
+  rebuilds and restarts. If it does not, the fix is to make it stable for
+  this seat, not to create a new owner key. Where clients obtain the current
+  fingerprint from outside the repository is settled together with that
+  fact.
 
-  Each client registers it ONCE, with the R2.3 command. If the release seat's
-  key is ever rotated, every client re-registers the new key through the
-  planned re-registration step (R2.5); nothing else changes.
+  Releases before the switch need not verify. An unattended upgrade verifies
+  only the release it is about to install, so tags signed by earlier keys
+  are never checked against the registered key. One consequence: on a client
+  whose installed release predates the switch, the seat's key does not
+  verify the installed tag, so the first registration needs `--rotation`
+  (R2.3).
+
+  Evidence that the key has moved (`git verify-tag` on the published tags):
+
+  | Tags               | Signed by                                            |
+  | ------------------ | ---------------------------------------------------- |
+  | v3.72.0, v3.72.1   | `SHA256:ztn1x9SdAoLSz7f6Oy1Q2oH89wElG4t7136CWq4wOjM` |
+  | v3.73.0 to v3.76.0 | `SHA256:8GTFiekWFJPFejQum9yVvDJiZmeTZRK7zeaTm4KzBWA` |
+
+  The key configured in the release seat now differs from both. So
+  "registered once per client" holds only once the seat's key is shown (or
+  made) stable across rebuilds; until then every rebuild of the seat could
+  force a rotation (R2.5) on every client. The tasks that register a key on
+  a client (PLAN.md Tasks 8.3 and 9.9 in use, and the 9.20 docs) wait on
+  the coordinator decision above and that single open fact.
 
 - **R2.1 Where the trusted keys live.** `.claude/hooks-daemon-release-signers`
   in the project root, in git's allowed-signers format. It is usable only when
@@ -429,7 +463,8 @@ and fails closed.**
   the release that first ships it; these additions go in before that.
 
 - **R2.3 How a client registers the release key.** One command, run by a
-  human in their own terminal: `hooks-daemon release-signers add <public-key-file>`, given the release seat's public key (R2.0). It
+  human in their own terminal, given the release seat's public key (R2.0):
+  `hooks-daemon release-signers add <public-key-file>`. It
 
   - takes the key only from a local file, never from standard input or a
     URL, and makes no network call;
@@ -457,13 +492,19 @@ and fails closed.**
   remove (file tools and Bash: create, change, move onto, delete, truncate),
   and a Bash command that runs `release-signers add` or `remove` is denied.
 
-- **R2.5 Rotation.** Trust is added only by the human step, never by a
-  release. When the release seat's key rotates, a human re-registers the new
-  key on each client (the planned re-registration step, R2.3) before the
-  first release signed with it; both keys stay listed during the overlap; the old
-  line is removed afterwards. A release signed by a key the project does not
-  list is refused and recorded `needs-human` for that version, so it is not
-  retried every session.
+- **R2.5 Rotation (the re-registration procedure).** Trust is added only by
+  the human step, never by a release. When the release seat's key changes,
+  on each client, before the first release signed with the new key:
+
+  1. a human adds the new public key with `release-signers add --rotation`
+     (R2.3) and commits it;
+  2. both keys stay listed while releases signed by the old key may still be
+     installed;
+  3. a human removes the old line with `release-signers remove` and commits.
+
+  A release signed by a key the project does not list is refused and
+  recorded `needs-human` for that version, so it is not retried every
+  session.
 
 - **R2.6 Revocation.** Revoking a key means removing its line (or listing it
   in a revocation file). `valid-before` is NOT revocation: as far as this seat knows, git
@@ -478,9 +519,15 @@ and fails closed.**
   (`enabled: false` in the tracked config), the entry refuses self-install,
   and no signers file exists. The release procedure gains one gate: before
   the release is published, the new tag must verify against the release
-  seat's key named in R2.0 (an allowed-signers check pinned to that
-  fingerprint), so a tag the seat failed to sign, or signed with another key,
-  is caught before every install refuses it.
+  seat's key (R2.0), so a tag the seat failed to sign, or signed with another
+  key, is caught before every install refuses it. The check is
+  `git verify-tag` with an allowed-signers file holding the trusted FULL
+  public key, the same public key clients register; a fingerprint alone cannot
+  verify. The release procedure takes that public key from the copy the
+  release seat holds for its own configured `user.signingkey` (R2.0), never
+  from the tag being checked, and the fingerprint is only how a human
+  confirms the copy is the right key. The gate is final once R2.0's open
+  fact (key stability across rebuilds) is settled.
 
 **Residual risks.**
 
@@ -501,9 +548,9 @@ and fails closed.**
 - **Revocation is per project and manual.** There is no central switch; an
   install whose human does not act keeps trusting a stolen key.
 - **First trust is only as good as the channel the human used** to obtain the
-  fingerprint. R2.0 records it; a client's human still compares it with a
-  copy from a channel other than the repository that publishes the tags
-  (R2.3). Publishing that second copy is not built here.
+  fingerprint. A client's human compares it with a copy from a channel other
+  than the repository that publishes the tags (R2.3). Which channel is
+  settled with R2.0's open fact; publishing that copy is not built here.
 - **git names commits by SHA-1.** The signature covers the tag object, which
   names the commit by SHA-1. Git's collision detection is the only defence.
 - **A project that does not track `.claude/`** can never satisfy R2.1 and so
@@ -644,11 +691,13 @@ long: `STANDING AUTHORISATION (the daemon's shipped default, not a request this 
 - **Settled in section 11a:** the skill's confirmation steps (ruling 4), the
   Layer 1 source (ruling 3), shared checkouts and the dirty-tree refusal
   (ruling 5), and the injected text (ruling 6).
-- **The release key is settled (R2.0):** the release seat's existing SSH
-  signing key. What remains per client, not blocking the build: registering
-  that key once with the R2.3 command, and publishing its fingerprint
-  somewhere other than the repository. Until a client has registered it,
-  that client's unattended upgrades refuse.
+- **Which key clients trust (R2.0):** the release seat's configured
+  `user.signingkey`, by coordinator decision (owner may overrule). One fact
+  is open and not blocking the build: whether that key file stays the same
+  across container rebuilds and restarts (if not, it is made stable for the
+  seat). Registering the key on clients, and publishing its fingerprint
+  somewhere other than the repository, wait on that fact. Until a client
+  has registered it, that client's unattended upgrades refuse.
 - **A waiter that takes the lock after the holder finished.** With
   `--lock-wait` and no VERSION, it resolves the latest release, which is now
   the installed one, and runs a same-version reinstall: wasteful, not

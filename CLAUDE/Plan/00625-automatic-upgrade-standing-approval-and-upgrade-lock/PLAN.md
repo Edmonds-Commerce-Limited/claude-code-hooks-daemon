@@ -45,19 +45,17 @@ What it means for this plan, and it replaces the earlier "on by default":
   upgraded when release N publishes. It runs only after Phase 9 is wired;
   before that the entry is inert everywhere (next section).
 
-## Owner Ruling: Release Signing Key
+## Release Signing Key (owner ruling and coordinator decision)
 
-Relayed by the coordinator. Full text: DESIGN.md ruling 2, R2.0 and its
-residual risks.
+Relayed by the coordinator; owner rulings paraphrased, not quoted. Full
+text: DESIGN.md ruling 2, R2.0 and its residual risks.
 
 - Release tags are signed by the release seat's EXISTING SSH signing key, as
   `/release` tags in that seat today. No new key, no release-bot key, no
   environment or CI secret, no keyless or OIDC signing, no CI workflow that
   creates the tag.
-- Clients trust that key, registered ONCE per client with
-  `hooks-daemon release-signers add`; a key rotation means a planned
-  re-registration on every client. The key to register:
-  `SHA256:i9aGSnMM4wYTyIqRPAwjAQ3tf77uxCoK43OOqg+jf7o` (ED25519).
+- Which key, the open fact it waits on, and the tag-history evidence: see
+  the Phase 9 preamble below and DESIGN.md R2.0.
 - Accepted residual risk (the owner's position on Q25 and Q30): any process
   able to run the release flow's tag step on the release seat can sign, so a
   signature proves "made with the release seat's key", not "a human
@@ -124,9 +122,7 @@ is the authorisation is inert (section above).
 - Shipping a release-signing key, or taking one from a tag, a release or the
   repository host: a human registers the release seat's key per project
   (DESIGN.md ruling 2).
-- A new signing key, a release-bot key, a key in an environment or CI secret,
-  keyless or OIDC signing, or a CI workflow that creates release tags
-  (owner ruling above).
+- Any signing route other than the release seat's own key (ruling above).
 - Changing the attended upgrade route.
 - Any new schedule, cron or hook that runs an upgrade by itself.
 - Auto-upgrade of the daemon's own repository (self-install).
@@ -174,10 +170,19 @@ is the authorisation is inert (section above).
 - [x] ✅ **Task 8.1a**: review fixes F1 (takeover generations) and F2 (Layer 2 holds the lock as writer) `d7acda90a`; M10 (example config leaves the entry unlisted) `b4ea0fe4a`; F3 to F5 by the reviewer
 - [x] ✅ **Task 8.1b**: the six open points settled by a fable sub-agent under the owner's delegation, with a threat model (DESIGN.md sections 11a, 12, 13; `subagent-reports/261119-fable-settle-and-threat-model.md`)
 - [x] ✅ **Task 8.1c**: port onto current main (merge `aadb177b0`): seven conflicts resolved, the entry made default-off per the owner ruling, lock fixes re-verified (`subagent-reports/261201-p625-port-onto-main.md`)
-- [ ] ⬜ **Task 8.3**: after Phase 9 is wired and released, run the canary: a client-mode seat pinned at release N-1 with the release seat's key (R2.0) registered and committed, and the entry on, upgraded unattended when release N publishes (not this self-install checkout)
+- [ ] ⬜ **Task 8.3**: after Phase 9 is wired and released, run the canary: a client-mode seat pinned at release N-1 with the release seat's key (R2.0) registered and committed, and the entry on, upgraded unattended when release N publishes (not this self-install checkout). Waits on R2.0's open fact (the seat's key stable across rebuilds)
 - [ ] ⬜ **Task 8.2**: fresh independent re-review of the finished branch against DESIGN.md sections 11a to 13; full QA gate; merge inert on green CI. Ruling 5 was accepted by the owner. The "owner shown ruling 1" gate moved, by the coordinator's decision (lts-ops, 2026-12-03), from this merge to the canary switch-on step (Task 8.3): the owner's rollout ruling already replaced ruling 1's default-on part, and with the entry shipped off and both compile-time switches off the merge loosens no guard. Ruling 1 is put to the owner as lts-ops Q27; the canary waits for their yes
 
 ### Phase 9: Build the rulings (requirement ids and test ids are DESIGN.md's)
+
+Signing key (DESIGN.md R2.0): clients trust the release seat's configured
+`user.signingkey` (coordinator decision, owner may overrule). No
+fingerprint is final: tasks that register a key on a client (8.3, the use
+of 9.9, the key step in 9.20) wait on one open fact, whether that key stays
+the same across rebuilds of the seat (if not, it is made stable for the
+seat, not replaced by a new owner key). Releases before the switch (v3.72.x to v3.76.0, signed by two other
+keys) need not verify: an unattended upgrade verifies only the release it
+is about to install.
 
 Already built and kept: `scripts/lib/release_tag_verify.sh`, the owned-path
 dirty check, the skill's ask-stop text.
@@ -190,7 +195,7 @@ dirty check, the skill's ask-stop text.
 - [ ] ⬜ **Task 9.6**: soak period from a first-sighting record (R1.6; V13)
 - [ ] ⬜ **Task 9.7**: `started` attempt record written by Layer 1 under the lock, after its last refusal (a dirty path or a held lock leaves none); `needs-human` record for a signature mismatch; halt file when the rollback fails (R1.7, R2.5, R6t.3; V14, V27)
 - [ ] ⬜ **Task 9.8**: never-unattended fixes: release-state as a dangling symlink, MAJOR baseline from the clone and a stamp above it, strictly newer only (R1.3; V15, V16)
-- [ ] ⬜ **Task 9.9**: `hooks-daemon release-signers add|list|remove`, used once per client to register the release seat's key `SHA256:i9aGSnMM4wYTyIqRPAwjAQ3tf77uxCoK43OOqg+jf7o` and again only when that key rotates (R2.0, R2.3, R2.5; V23)
+- [ ] ⬜ **Task 9.9**: `hooks-daemon release-signers add|list|remove` (R2.3, rotation per R2.5; V23). Building it is not blocked; registering a key on any client waits on R2.0's open fact (the release seat's key stable across rebuilds)
 - [ ] ⬜ **Task 9.10**: built-in write guard on the signers path and denial of the key command to an agent's Bash (R2.4; V24)
 - [ ] ⬜ **Task 9.11**: `Requires human` field on post-upgrade tasks and guides, read by the gate, required by the release checks; pending-human file reported by `version_check` (R4.1, R4.2; V17, V18)
 - [ ] ⬜ **Task 9.12**: a commit script the skill calls, so the unattended commit takes only the owned paths, says it was automatic, never pushes; one owned-path list held equal by a test (R5.2, R5.3, R1.2; V19, V20)
@@ -199,9 +204,9 @@ dirty check, the skill's ask-stop text.
 - [ ] ⬜ **Task 9.15**: Plan 00223 amendment in the handler docstring, tests, handler reference and example config; only one default-on id (R1.4; V22). Superseded by the progressive-rollout ruling: the entry ships off, so there is no default-on id and no amendment to Plan 00223 Decision 3; the "shipped default" wording of 9.14 goes with it
 - [ ] ⬜ **Task 9.16**: unattended reads upgrade material only from the verified commit; dependencies only from the lock file (R6t.1, R3.5; V30)
 - [ ] ⬜ **Task 9.17**: lock paths must be regular files (R6t.2; V26); run `test_upgrade_lock.py` in full after the last `upgrade.sh` edit
-- [ ] ⬜ **Task 9.18**: the `/release` procedure, which tags in the release seat as today, verifies the new tag against the release seat's key (fingerprint in R2.0) before publishing (R2.7; V29)
+- [ ] ⬜ **Task 9.18**: the `/release` procedure, which tags in the release seat as today, verifies the new tag against the full public key of the release seat's `user.signingkey` before publishing (R2.0, R2.7; V29)
 - [ ] ⬜ **Task 9.19**: end-to-end tests with both real layers, a `breaking: true` manifest and a real rollback (V28); the `valid-before` probe (V25)
-- [ ] ⬜ **Task 9.20**: docs: `CLAUDE/LLM-UPDATE.md` unattended section, release note `138`, `UNRELEASED/config-changes/v3.77.0.yaml` (or the next unreleased version), the one-time registration of the release seat's key (fingerprint in R2.0), the re-registration step on rotation, the revocation rules, and the accepted residual risk that a signature proves the seat, not a human approval
+- [ ] ⬜ **Task 9.20**: docs: `CLAUDE/LLM-UPDATE.md` unattended section, release note `138`, `UNRELEASED/config-changes/v3.77.0.yaml` (or the next unreleased version), registering the release seat's key (its fingerprint and where clients get it, once R2.0's open fact is settled), the rotation procedure (R2.5), the revocation rules, and the accepted residual risk that a signature proves the seat, not a human approval
 - [ ] ⬜ **Task 9.21**: the lock heartbeat (`upgrade.sh:345`) must check `_upgrade_lock_proc_is_ours`, not only pid liveness, so a pid namespace without a remounted `/proc` cannot let a long run's lock be taken over (Task 8.2 re-review, follow-up 2)
 - [ ] ⬜ **Task 9.22**: pin `_UPGRADE_LOCK_HEARTBEAT_SECONDS` (`upgrade.sh:203`) instead of reading it from the environment, or allow an override only under tests (Task 8.2 re-review, follow-up 3)
 - [ ] ⬜ **Task 9.23**: the release note says copies of `upgrade.sh` and `provision.sh` from before this release do not take the lock, so they can overlap a new run until every install is updated (Task 8.2 re-review, follow-up 6)
