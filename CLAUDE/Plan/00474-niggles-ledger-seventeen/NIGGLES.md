@@ -9415,3 +9415,63 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: HIGH: the owner rules sprawl intolerable, and a wrong-side prune breaks live work.
 
 **Status**: ⬜ Open, planned in [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md), queued after branch hygiene works cleanly. Fix direction: judge each worktree from where its path resolves; keep valued worktrees, remove lossless ones only by a re-checked machine proof; a read-only cross-project census. Test first. Related: Plan 00519 (relative worktree links, Blocked).
+
+### N806 — a scratch archive that fails part-way reports only the error, with no restore lines for the entries it already archived
+
+**Source**: found while building the merged-worktree scratch evacuation (PR 353), 2026-12-03.
+
+**Evidence**: the archive packer stops at the first failing entry and reports the error alone; entries archived before it are in the archive store but the output names no `scratch-sweep restore <id>` line for them, so an operator has to search the store to find them.
+
+**Severity**: LOW: nothing is lost, but recovery needs digging.
+
+**Status**: ⬜ Open. Fix direction: on a partial failure, report every archive id already written alongside the error. Test first.
+
+### N807 — a pull request was merged with QA red because the merge command chained after a grep that only printed the failures
+
+**Source**: self-observed in this repository, 2026-12-03 (PR 351).
+
+**Evidence**: the agent's merge command ran a check listing that printed the failing checks and exited 0, then chained `gh pr merge` with `&&`; the merge went through with the QA gate red and was fixed forward in the next PR. A merge helper that refuses unless every non-optional check completed green has prevented a repeat since.
+
+**Severity**: HIGH: red code reached the main branch.
+
+**Status**: ⬜ Open. Fix direction: a daemon guard on `gh pr merge` that reads the PR's check rollup and denies while any required check is not green, naming the failing checks. Test first.
+
+### N808 — a semgrep finding passed one PR's CI and only failed on the next PR
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a new module using a banned path-containment call (`pathlib-quadratic-containment`) merged green, and the same finding then failed the QA job of an unrelated later PR. The changed-tier QA apparently did not run semgrep over the new file on the PR that added it.
+
+**Severity**: MEDIUM: a QA rule silently does not gate the change that breaks it, and blames a later one.
+
+**Status**: ⬜ Open. Fix direction: find why the changed-tier selection skipped semgrep for that change and make a new source file always reach it. Test first.
+
+### N809 — a PreToolUse chain timed out on a plain `mkdir && mv` command, and the deny names no slow handler
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a `mkdir <dir> && mv <26 files> <dir>` command in a worktree was denied as "not judged in time (exceeded its 20.00s dispatch budget)". The deny is fail-closed, which is right, but it names no handler, so the slow one cannot be found from the message.
+
+**Severity**: MEDIUM: an ordinary command is refused, and the cause is invisible.
+
+**Status**: ⬜ Open. Fix direction: name the handler (or handlers) still running when the budget ran out in the deny and the log; then profile the slow one on many-argument `mv`. Test first.
+
+### N810 — agents write throwaway files loose under a worktree's untracked tree, so the worktree can never be removed losslessly
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: one worktree held 26 loose files (PR bodies, commit messages, QA captures, journal drafts) directly under `untracked/` rather than in a scratch entry. Scratch evacuation moves scratch, not loose files, so the worktree stays unremovable.
+
+**Severity**: MEDIUM: a direct cause of worktree sprawl (N805).
+
+**Status**: ⬜ Open. Fix direction: an advisory (later a guard) on a write to a loose path under a worktree's `untracked/` that points at `hooks-daemon scratch new`. Related: [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md). Test first.
+
+### N811 — a local branch appeared with no record of who created it
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a local branch named after a PR number appeared, most likely from an agent's `gh pr checkout`. The branch guard only records branches made through the commands it judges, so this one has no creator, session or reason on record.
+
+**Severity**: LOW: an unexplained branch costs a pool slot and an investigation.
+
+**Status**: ⬜ Open. Fix direction: judge `gh pr checkout` (and any other branch-creating command the guard misses) like `git checkout -b`, recording who made the branch. Test first.
