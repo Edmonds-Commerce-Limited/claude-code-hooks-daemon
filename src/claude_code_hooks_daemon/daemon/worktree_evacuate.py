@@ -40,6 +40,7 @@ from typing import Any, Final, Protocol
 from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
     EvacuationGate,
     evacuation_gate,
+    session_names,
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, parse_worktree_porcelain, run_git
@@ -364,6 +365,7 @@ def _pack(
     )
     from claude_code_hooks_daemon.core.scratch_archive_facts import LazyReferences
     from claude_code_hooks_daemon.core.scratch_references import build_references
+    from claude_code_hooks_daemon.core.scratch_sweep import SweepReport
 
     resolved = Path(sweep_root.path).resolve()
 
@@ -402,6 +404,29 @@ def _pack(
         expire=False,
     )
     steps = after_step or _no_step
+    approved = frozenset(gate.sessions)
+    unapproved: set[str] = set()
+
+    def approved_classify() -> SweepReport:
+        """The fresh classification narrowed to the gate's sessions; others are noted, never packed."""
+        report = facts.classify()
+        unapproved.update(session_names(report) - approved)
+        return dataclasses.replace(
+            report,
+            sessions=tuple(sub for sub in report.sessions if Path(sub.root).name in approved),
+        )
+
+    # Before the store is opened: a session the gate never saw has no twin in the
+    # main checkout, so nothing is archived for it (all or nothing, like every recheck).
+    appeared = session_names(facts.classify()) - approved
+    if appeared:
+        return Evacuation(
+            False,
+            (
+                f"{_KEEP} {name}: evacuation refused: a session directory appeared after the "
+                f"gate: {', '.join(sorted(appeared))}; nothing was changed",
+            ),
+        )
     try:
         with ArchiveStore.open(sources.store_path) as store, store.lock():
             # Under the store lock, before anything is archived: a restore opens the
@@ -415,9 +440,15 @@ def _pack(
             if mirror_refusal:
                 return Evacuation(False, (f"{_KEEP} {name}: evacuation refused: {mirror_refusal}",))
             result = apply_sweep(store, facts, settings, after_step=steps)
-            sessions = apply_sessions(store, facts, settings, for_session, after_step=steps)
+            sessions = apply_sessions(
+                store,
+                dataclasses.replace(facts, classify=approved_classify),
+                settings,
+                for_session,
+                after_step=steps,
+            )
         removal = _remove_evacuated_sessions(
-            Path(sweep_root.path), sessions, facts.entry_live, gate.sessions
+            Path(sweep_root.path), sessions, facts.entry_live, gate.sessions, sources
         )
     except (StoreRefused, StoreBusy, OSError) as exc:
         _LOG.warning("worktree-reap: evacuation of %s refused: %s", name, exc)
@@ -440,6 +471,10 @@ def _pack(
         f"{session}: session directory not processed"
         for session in gate.sessions
         if session not in processed
+    )
+    unfinished.extend(
+        f"{session}: a session directory appeared during the run; nothing in it was archived"
+        for session in sorted(unapproved)
     )
     unfinished.extend(removal)
     if acted < gate.entries:
@@ -568,6 +603,7 @@ def _remove_evacuated_sessions(
     sessions: Sequence[tuple[str, Any]],
     entry_live: Callable[[str], bool],
     expected: Sequence[str],
+    sources: Any,
 ) -> list[str]:
     """Remove each session directory left holding only its manifest; the reasons one stays.
 
@@ -589,7 +625,7 @@ def _remove_evacuated_sessions(
         for session in expected:
             if session not in done:
                 continue
-            reason = _remove_session(root_fd, session, entry_live)
+            reason = _remove_session(root, root_fd, session, entry_live, sources)
             if reason:
                 reasons.append(f"{session}: session directory not removed: {reason}")
     finally:
@@ -597,18 +633,34 @@ def _remove_evacuated_sessions(
     return reasons
 
 
-def _remove_session(root_fd: int, session: str, entry_live: Callable[[str], bool]) -> str:
-    """ "" when session was removed, else why it stays (never a half-removed directory)."""
-    from claude_code_hooks_daemon.core.scratch_session import remove_empty_session_dir
+def _remove_session(
+    root: Path, root_fd: int, session: str, entry_live: Callable[[str], bool], sources: Any
+) -> str:
+    """ "" when ``session`` was removed, else why it stays (never a half-removed directory).
+
+    Only through :func:`remove_empty_session_dir`, which locks the directory,
+    requires it empty and unheld, and checks the name still holds it. A
+    directory with no manifest is given one first (the helper refuses without).
+    """
+    from claude_code_hooks_daemon.core.scratch_session import (
+        SessionError,
+        read_manifest_reading,
+        remove_empty_session_dir,
+        write_missing_manifest,
+    )
 
     def held() -> bool:
         return entry_live(session)
 
-    reason = remove_empty_session_dir(root_fd, session, born_before=math.inf, held=held)
-    if not reason.startswith("the manifest is missing"):
-        return reason
-    try:
-        os.rmdir(session, dir_fd=root_fd)
-    except OSError as exc:
-        return f"not removed ({type(exc).__name__}): {reason}"
-    return ""
+    if read_manifest_reading(root / session).manifest is None:
+        try:
+            write_missing_manifest(
+                root / session,
+                session.rsplit("-", 1)[1],
+                now=sources.now(),
+                checkout=str(sources.repo.resolve()),
+                branch=None,
+            )
+        except SessionError as exc:
+            return f"no manifest could be written so it could not be removed: {exc}"
+    return remove_empty_session_dir(root_fd, session, born_before=math.inf, held=held)
