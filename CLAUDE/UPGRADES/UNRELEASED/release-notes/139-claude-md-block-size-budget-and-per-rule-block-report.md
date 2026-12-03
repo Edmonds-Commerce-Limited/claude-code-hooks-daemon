@@ -1,4 +1,4 @@
-# The CLAUDE.md block has a size budget, and block-report advises on hot rules
+# Callout: the CLAUDE.md block has a size budget, and block-report advises on hot rules
 
 **Plan**: 00644
 **Audience**: everyone

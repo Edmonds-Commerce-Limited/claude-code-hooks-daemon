@@ -350,7 +350,7 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
   during the v3.54.0 one), one withdrawn duplicate (00210, scaffolded by a
   sub-agent that then found Plan 00208 already covered the work), and 00611,
   filed only on an unmerged work branch (commit `833dcf072`).
-  628 + 14 = 642. ✅
+  630 + 14 = 644. ✅
 
   Note on **00191**: it stays folderless deliberately. The number was claimed
   by a branch that renumbered itself and was never merged; Plan 00267
