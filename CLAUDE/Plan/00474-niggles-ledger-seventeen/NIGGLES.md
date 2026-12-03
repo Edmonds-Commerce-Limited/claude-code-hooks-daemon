@@ -9124,7 +9124,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged branches pile up in the pool and the stop guard names them on every stop. Related to N774.
 
-**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). The daemon's runtime files named above, plus `untracked/config-changes/` and `untracked/truth-changes/`, are in the default `branches.cleanup_after_merge.regenerable` list; `untracked/scratch/` is archived by the sweep (N774). Agent notes written directly under `untracked/` (outside `scratch/`) still keep the worktree.
+**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). `untracked/config-changes/` and `untracked/truth-changes/` are in the default `branches.cleanup_after_merge.regenerable` list; the runtime files named above count as regenerable only in a self-install checkout, because a client's daemon keeps them under `.claude/hooks-daemon/untracked/`; `untracked/scratch/` is archived by the sweep (N774). Agent notes written directly under `untracked/` (outside `scratch/`) still keep the worktree.
 
 ### N777 — `housekeeping --run scratch-sweep-apply` removes nothing while the scratch caps stay at BLOCK
 

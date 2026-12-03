@@ -57,6 +57,7 @@ _LOG = logging.getLogger(__name__)
 SCRATCH_PREFIX: Final[str] = "untracked/scratch/"
 _SCRATCH_RELATIVE: Final[str] = "untracked/scratch"
 _KEEP: Final[str] = "KEEP   "
+_OFFER: Final[str] = "OFFER   "
 #: A leftover claim is done when removed after its archive, or renamed back
 #: (then judged again, and required to be archived, as an entry).
 _RESUME_DONE: Final[frozenset[str]] = frozenset({"removed", "renamed-back"})
@@ -193,7 +194,7 @@ def evacuate_scratch(
         return Evacuation(
             False,
             (
-                f"OFFER   {name}: --reap at a terminal asks to archive {gate.entries} scratch "
+                f"{_OFFER}{name}: --reap at a terminal asks to archive {gate.entries} scratch "
                 f"entries ({gate.not_due} not yet due) into the main checkout's store: {names}",
             ),
         )
@@ -226,7 +227,7 @@ def sweep_evacuator(
     *,
     seams: EvacuateSeams | None = None,
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
-) -> Callable[[str, Path], tuple[bool, tuple[str, ...]]]:
+) -> Callable[[str, Path, bool], tuple[bool, tuple[str, ...]]]:
     """The evacuator ``branch_cleanup.clean_sweep`` calls for a merged scratch-only worktree.
 
     Plan 00646 Task 2.3 (N774). The sweep only calls it once the branch is proven
@@ -235,7 +236,10 @@ def sweep_evacuator(
     :func:`evacuate_scratch` unchanged: the all-or-nothing gate, the archive into
     the main checkout's store and a restore line per entry. A process whose
     working directory is inside the worktree refuses it, before the archive and
-    again before packing. ``process_cwds`` is that probe's seam (pid -> cwd).
+    again before packing. ``process_cwds`` is that probe's seam (pid -> cwd); an
+    empty read (no ``/proc``, nothing readable) is liveness unknown and refuses.
+    With ``dry_run`` the gate is asked and nothing is packed: True means it
+    would let every entry through.
     """
     from claude_code_hooks_daemon.core.worktree_reaping import (
         default_process_cwds,
@@ -246,23 +250,29 @@ def sweep_evacuator(
     machine = dataclasses.replace(seams or EvacuateSeams(), confirm=_machine_consent)
 
     def live(worktree: Path) -> str | None:
-        pids = live_pids_under(worktree, read_cwds())
+        cwds = read_cwds()
+        if not cwds:
+            # The probe never sees its own process, so an empty read is a failed one.
+            return "liveness unknown: no process working directory could be read"
+        pids = live_pids_under(worktree, cwds)
         if not pids:
             return None
         listed = ", ".join(str(pid) for pid in pids)
         return f"a live process has its working directory inside it (pids {listed})"
 
-    def evacuate(_branch: str, worktree: Path) -> tuple[bool, tuple[str, ...]]:
+    def evacuate(_branch: str, worktree: Path, dry_run: bool) -> tuple[bool, tuple[str, ...]]:
         reason = live(worktree)
         if reason is not None:
             return False, (f"{_KEEP} {worktree.name}: evacuation refused: {reason}",)
         result = evacuate_scratch(
             main,
             _SweepTarget(worktree.name, worktree),
-            reap=True,
+            reap=not dry_run,
             seams=machine,
             recheck=lambda: live(worktree),
         )
+        if dry_run:
+            return all(line.startswith(_OFFER) for line in result.lines), result.lines
         return result.evacuated, result.lines
 
     return evacuate

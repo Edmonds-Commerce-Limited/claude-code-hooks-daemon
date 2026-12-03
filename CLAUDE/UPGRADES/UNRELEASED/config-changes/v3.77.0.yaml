@@ -619,17 +619,21 @@ config_changes:
   changed:
     - key: branches.cleanup_after_merge.regenerable
       description: >-
-        CHANGED default (Plan 00646 Task 2.3, N776). The daemon's own runtime
-        files are added to the default list, so they no longer keep a merged
-        branch's worktree: untracked/.protected-paths.snapshot, untracked/bin/,
-        untracked/cleanup_status.json, untracked/daemon.launch.lock,
-        untracked/relay-build/, untracked/relay-repair/,
-        untracked/config-changes/ and untracked/truth-changes/.
+        CHANGED default (Plan 00646 Task 2.3, N776). untracked/config-changes/
+        and untracked/truth-changes/, the reports the daemon writes into the
+        project's untracked/ in every install mode, are added to the default
+        list, so they no longer keep a merged branch's worktree. The daemon's
+        other runtime files (untracked/.protected-paths.snapshot,
+        untracked/bin/, untracked/cleanup_status.json,
+        untracked/daemon.launch.lock, untracked/relay-build/,
+        untracked/relay-repair/) are regenerable only in a self-install
+        checkout and are not part of this list; in a client project a file of
+        that name is the project's own and still keeps the worktree.
         untracked/scratch/ is still never regenerable; branch-sweep --clean
         --apply now archives it (restorably) before removing a merged worktree.
       migration_note: >-
         Nothing to do with the default. A project that sets its own
-        regenerable list keeps it unchanged and can add these entries.
+        regenerable list keeps it unchanged and can add the two report entries.
   removed:
     - key: handlers.user_prompt_submit.idle_housekeeping_advisory.options.stale_scratch_days
       description: >-
