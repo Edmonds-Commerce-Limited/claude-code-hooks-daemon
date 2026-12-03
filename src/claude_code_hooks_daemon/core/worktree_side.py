@@ -10,11 +10,14 @@ delete live work. This module tells the cases apart:
   always live).
 * ``foreign-side``: the recorded path does not exist here, but the same
   worktree is reachable under this side's main checkout root.
-* ``truly-gone``: missing, and the recorded path is in this side's own form
-  (under the main checkout), so it is provably gone.
-* ``unverifiable``: missing here, outside this side's own form and not bound
-  to any local worktree. It may be live on the other side, so only that side
-  can judge it; never act on it from here.
+* ``truly-gone``: missing, not bound to a local worktree, and its admin
+  directory carries an origin marker (``hooks-daemon-origin``) naming exactly
+  this side's main checkout. A path prefix is never proof: a host repo can sit
+  under this side's main checkout.
+* ``unverifiable``: every other missing record (no marker, a marker naming
+  another root, no admin entry). It may be live on the other side, so only that
+  side can judge it; never act on it from here. Until worktree creation writes
+  origin markers, every missing unbound record is ``unverifiable``.
 
 A missing foreign record is bound by its admin entry: the one whose
 ``<common git dir>/worktrees/<name>/gitdir`` names ``<record>/.git``. Every
@@ -37,8 +40,9 @@ from claude_code_hooks_daemon.utils.git_repo import (
     parse_worktree_porcelain,
     read_gitdir_value,
 )
-from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
+#: File in a worktree's admin dir naming the main checkout of the side that made it.
+ORIGIN_MARKER_FILE: Final[str] = "hooks-daemon-origin"
 _GIT_ENTRY: Final[str] = ".git"
 _GITDIR_FILE: Final[str] = "gitdir"
 _WORKTREES_DIR: Final[str] = "worktrees"
@@ -68,6 +72,30 @@ class ClassifiedWorktree:
     side: WorktreeSide
     local_path: Path | None = None
     foreign_root: Path | None = None
+
+
+def write_origin_marker(common_git_dir: Path, admin_name: str, main_checkout: Path) -> None:
+    """Record, in the worktree's admin dir, the main checkout of the side creating it.
+
+    Raises:
+        FileNotFoundError: If the admin entry does not exist.
+    """
+    admin_dir = common_git_dir / _WORKTREES_DIR / admin_name
+    if not admin_dir.is_dir():
+        raise FileNotFoundError(f"no worktree admin entry: {admin_dir}")
+    (admin_dir / ORIGIN_MARKER_FILE).write_text(f"{main_checkout}\n", encoding="utf-8")
+
+
+def read_origin_marker(common_git_dir: Path, admin_name: str) -> Path | None:
+    """The main checkout recorded by :func:`write_origin_marker`, else None.
+
+    An unreadable marker raises ``OSError`` rather than reading as absent.
+    """
+    marker = common_git_dir / _WORKTREES_DIR / admin_name / ORIGIN_MARKER_FILE
+    if not marker.is_file():
+        return None
+    text = marker.read_text(encoding="utf-8", errors="replace").strip()
+    return Path(text) if text else None
 
 
 def _admin_names_for(recorded: Path, common_git_dir: Path) -> tuple[str, ...]:
@@ -135,8 +163,14 @@ def _classify_missing(
             local_path=found[0],
             foreign_root=found[1],
         )
-    if path_is_relative_to(record.path, main_checkout):
-        return ClassifiedWorktree(record=record, side=WorktreeSide.TRULY_GONE)
+    # Only positive proof of origin makes a record truly gone; a path prefix
+    # proves nothing (a host repo can live under this side's main checkout).
+    # A worktree moved on the other side without `git worktree repair` is out of
+    # the model: git on both sides calls it prunable.
+    for name in _admin_names_for(record.path, common_git_dir):
+        origin = read_origin_marker(common_git_dir, name)
+        if origin is not None and PurePath(origin) == PurePath(main_checkout):
+            return ClassifiedWorktree(record=record, side=WorktreeSide.TRULY_GONE)
     return ClassifiedWorktree(record=record, side=WorktreeSide.UNVERIFIABLE)
 
 
