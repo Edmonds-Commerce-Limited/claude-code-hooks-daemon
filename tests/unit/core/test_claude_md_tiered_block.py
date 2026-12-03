@@ -278,6 +278,28 @@ class TestTheBlockSizeAdvisory:
         [notice] = self._size_notices(self._injector(tmp_path, 10, promoted=["sed_blocker"]))
         assert notice.split("Largest parts:", 1)[1].count(" tokens") <= 3
 
+    def test_the_size_notice_is_not_a_staleness_notice(self, tmp_path: Path) -> None:
+        """``stale_notices`` answers the upgrade script's question; size is advice only."""
+        injector = self._injector(tmp_path, 10)
+        assert self._size_notices(injector)
+        assert not any("max_block_tokens" in n for n in injector.stale_notices())
+
+    def test_a_failing_notice_source_does_not_drop_the_others(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        injector = ClaudeMdInjector(
+            workspace_root=tmp_path,
+            handlers=[_Stub("g", None, [_rule("R-KNOWN")])],
+            hot_rule_ids=("R-TYPO-RULE",),
+            max_block_tokens=1,
+        )
+
+        def _raise() -> list[str]:
+            raise RuntimeError("size source broke")
+
+        monkeypatch.setattr(injector, "_size_notices", _raise)
+        assert any("R-TYPO-RULE" in notice for notice in injector.current_notices())
+
     def test_the_default_budget_applies_when_none_is_given(self, tmp_path: Path) -> None:
         injector = self._injector(tmp_path, None, promoted=["sed_blocker"])
         block = injector._generated_block() or ""

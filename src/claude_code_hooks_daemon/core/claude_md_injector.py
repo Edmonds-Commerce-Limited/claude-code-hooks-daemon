@@ -806,11 +806,42 @@ class ClaudeMdInjector:
         Computed on each call from the current branch, config and file, so a
         notice disappears the moment its cause is fixed and one that arises
         after start-up is still seen. Reads only: no write, no network, and a
-        bounded number of git calls.
+        bounded number of git calls. Each source is asked separately, so one
+        that raises costs only its own notices.
         """
+        return self._collect_notices(
+            (self._hot_rule_notices, self._size_notices, self._branch_notices)
+        )
+
+    def stale_notices(self) -> list[str]:
+        """The notices that mean the block needs an agent's action, without the size advice.
+
+        The upgrade script's staleness question reads this: an up-to-date block
+        that is merely over ``max_block_tokens`` is not stale.
+        """
+        return self._collect_notices((self._hot_rule_notices, self._branch_notices))
+
+    @staticmethod
+    def _collect_notices(sources: Sequence[Callable[[], list[str]]]) -> list[str]:
+        notices: list[str] = []
+        for source in sources:
+            try:
+                notices += source()
+            except Exception as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason=(
+                        f"ClaudeMdInjector: notice source {source.__name__} failed; the other "
+                        "CLAUDE.md notices are still given, and the notices are advisory"
+                    ),
+                )
+        return notices
+
+    def _hot_rule_notices(self) -> list[str]:
+        """The notice naming project-added hot rules no loaded handler declares."""
         unknown = self._unknown_hot_rule_ids()
-        hot_rule_notices = [_unknown_hot_rules_message(unknown)] if unknown else []
-        return hot_rule_notices + self._size_notices() + self._branch_notices()
+        return [_unknown_hot_rules_message(unknown)] if unknown else []
 
     def _size_notices(self) -> list[str]:
         """One notice when the block's estimate exceeds ``max_block_tokens`` (design section 9).

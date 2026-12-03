@@ -3362,7 +3362,7 @@ class PromotionConfig(BaseModel):
         description="Handler config keys whose guidance stays fully resident",
     )
     min_blocks: int = Field(
-        default=5, ge=0, description="Block-count threshold for the promotion recommendation"
+        default=5, ge=0, description="Deny-count threshold for the hot-rule recommendation"
     )
     min_sessions: int = Field(
         default=2,

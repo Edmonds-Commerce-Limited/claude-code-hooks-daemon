@@ -536,6 +536,12 @@ class DaemonController:
             return []
         return self._claude_md_injector.current_notices()
 
+    def claude_md_stale_notices(self) -> list[str]:
+        """The CLAUDE.md notices that need an action, without the size advice; empty before initialise."""
+        if self._claude_md_injector is None:
+            return []
+        return self._claude_md_injector.stale_notices()
+
     def take_deferred_startup(self) -> list[tuple[str, Callable[[], object]]]:
         """Hand over, once, the start-up steps ``initialise`` held back.
 

@@ -4657,13 +4657,14 @@ def claude_md_block_is_stale(config: Config, project_path: Path) -> bool:
     The upgrade script asks this after a restart. The controller is built with
     the deferred start-up and the deferred steps (CLAUDE.md injection, asset and
     rules syncs) are dropped, so the answer comes from the registered handlers
-    alone.
+    alone. The ``max_block_tokens`` size advice is left out: an up-to-date block
+    over budget is not stale (Plan 00644).
     """
     controller = _build_initialised_controller(
         config, project_path, defer_nonessential_startup=True
     )
     controller.take_deferred_startup()
-    return bool(controller.claude_md_notices())
+    return bool(controller.claude_md_stale_notices())
 
 
 def _regenerate_docs_refusal(project_path: Path) -> str | None:
