@@ -89,7 +89,7 @@ the code.
 
 ### Phase 1: Path-resolution model (prevent the wrong-side prune)
 
-- [ ] ⬜ **Task 1.1**: `core/worktree_side.py`: classify each `git worktree list --porcelain` record as `live`, `foreign-side` (the recorded path does
+- [x] ✅ **Task 1.1**: `core/worktree_side.py`: classify each `git worktree list --porcelain` record as `live`, `foreign-side` (the recorded path does
   not exist here but its gitdir back-link names a root known to be the other
   side, for example `/workspace` from a host checkout) or `truly-gone`. Tests
   with a fixture repo whose links are rewritten to a foreign root.

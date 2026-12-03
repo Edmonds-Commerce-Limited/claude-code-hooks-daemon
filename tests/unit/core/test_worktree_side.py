@@ -58,7 +58,9 @@ def _foreignise(worktree: Path, admin_name: str) -> None:
 
 class TestClassifyRecords:
     def test_main_record_is_live(self, main_repo: Path) -> None:
-        result = classify_worktree_records((_record(str(main_repo)),), main_repo, main_repo / ".git")
+        result = classify_worktree_records(
+            (_record(str(main_repo)),), main_repo, main_repo / ".git"
+        )
         assert result[0].side is WorktreeSide.LIVE
 
     def test_main_record_is_live_even_when_path_differs(self, main_repo: Path) -> None:
@@ -137,7 +139,9 @@ class TestClassifyWorktrees:
     def test_foreign_listing_end_to_end(self, main_repo: Path) -> None:
         wt = _add_worktree(main_repo, "wt-e2e")
         _foreignise(wt, "wt-e2e")
-        listing = f"worktree {FOREIGN_ROOT}\n\nworktree {FOREIGN_ROOT}/wts/wt-e2e\nprunable gitdir x\n"
+        listing = (
+            f"worktree {FOREIGN_ROOT}\n\nworktree {FOREIGN_ROOT}/wts/wt-e2e\nprunable gitdir x\n"
+        )
         records = parse_worktree_porcelain(listing)
         result = classify_worktree_records(records, main_repo, main_repo / ".git")
         assert result[1].side is WorktreeSide.FOREIGN_SIDE
