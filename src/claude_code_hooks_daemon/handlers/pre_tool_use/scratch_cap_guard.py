@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.core.scratch_inventory import (
     Inventory,
     InventoryEntry,
     inventory_caps,
+    listed_entries,
     read_inventory,
 )
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict
@@ -59,6 +60,11 @@ _SWEEP_ARGS: Final[tuple[str, ...]] = ("scratch-sweep", "--apply")
 def _sweep_command() -> str:
     """The sweep command as this install runs it, safe for tracked docs."""
     return daemon_cli_command_for_docs(*_SWEEP_ARGS)
+
+
+def _harvest_command() -> str:
+    """The command listing tracked background processes, as this install runs it."""
+    return daemon_cli_command_for_docs("harvest-background")
 
 
 _RULE = Rule(
@@ -132,7 +138,8 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
 
     def _stranded(self, inventory: Inventory, caps: ScratchCapsConfig) -> bool:
         """Whether the sweepable entries alone are below the block cap."""
-        sweepable = tuple(e for e in inventory.entries if e.verdict not in _UNSWEEPABLE)
+        entries = listed_entries(inventory.entries)
+        sweepable = tuple(e for e in entries if e.verdict not in _UNSWEEPABLE)
         counts = CapCounts(
             directories=sum(entry.directories for entry in sweepable),
             bytes=sum(entry.bytes for entry in sweepable),
@@ -157,16 +164,19 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
             f"{check.key} {check.count} >= {check.block}"
             for check in report.at_or_above(CapLevel.BLOCK)
         )
+        entries = listed_entries(inventory.entries)
         if self._stranded(inventory, caps):
-            pinned = tuple(e for e in inventory.entries if e.verdict in _UNSWEEPABLE)
+            pinned = tuple(e for e in entries if e.verdict in _UNSWEEPABLE)
             lines = [
                 f"{RuleID.SCRATCH_CAP} (advisory): scratch is at its block cap ({over}) only "
                 "because of entries the sweep never packs:",
                 *_largest(pinned),
-                "Release a KEPT entry or end a LIVE one to bring scratch under the cap.",
+                "Release a KEPT entry, or end what holds a LIVE one: a process working in it "
+                f"or a background command naming it (`{_harvest_command()}` lists them). "
+                "The next sweep then archives it, restorably.",
             ]
             return GatingResult(decision=Decision.ALLOW, context=["\n".join(lines)])
-        largest = "\n".join(_largest(inventory.entries))
+        largest = "\n".join(_largest(entries))
         if not report.enforce:
             return GatingResult(
                 decision=Decision.ALLOW,

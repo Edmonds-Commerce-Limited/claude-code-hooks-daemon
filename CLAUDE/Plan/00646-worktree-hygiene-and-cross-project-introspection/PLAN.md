@@ -137,6 +137,23 @@ the code.
   owner allows it (Q1), and decide whether a test-fixture line naming a
   scratch path keeps it referenced (N774). Merged worktrees then stop needing
   a human. Tests reproduce both ledger shapes.
+- [x] ✅ **Task 2.4**: Scratch that holds nothing in use is archived without a
+  human step (investigation:
+  `subagent-reports/261203-scratch-live-investigation-opus.md`). A background
+  record holds only while its pid runs, or with no pid for
+  `scratch.background_record_max_age_hours`; commands are matched by whole
+  path component, so a child path pins only that child; the inventory counts
+  a session directory once; the maximum-lifetime backstop reads the
+  filesystem birth time. Tests for each.
+- [ ] ⬜ **Task 2.5** (follow-ups from the Task 2.4 reviews):
+  - The sweep report and `--apply` can disagree for the siblings of an entry
+    that a live process names. Apply checks only the claimed name
+    (`scratch_archive_apply.py` re-check, `itself=False`), and the sweep's
+    session rule differs.
+  - The `..` rule matches any `..` anywhere in a command line or
+    environment, not only one next to the session path.
+  - Apply re-scans `/proc` for every entry, so the cost is processes ×
+    entries.
 - [x] ✅ **Task 2.6**: A branch just created at the default tip is open work, not
   merged (N812): the inventory keeps it out of the merged pool and the clean
   sweep while its reflog shows no work and it is younger than

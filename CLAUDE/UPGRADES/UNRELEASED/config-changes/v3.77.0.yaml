@@ -193,6 +193,21 @@ config_changes:
       example_yaml: |
         scratch:
           untracked_default_ttl: 36h
+    - key: scratch.background_record_max_age_hours
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00646). How long a tracked background command that has no
+        recorded pid keeps the scratch entries it names LIVE. Default 24
+        (minimum 1). A record with a pid holds while that process runs. Before
+        this, every record held its entries for ever, so one stale command
+        pinned a whole session directory and the sweep never archived it.
+      migration_note: >-
+        Nothing to do. Raise it only if background jobs that write into
+        scratch routinely run for more than a day.
+      example_yaml: |
+        scratch:
+          background_record_max_age_hours: 24
     - key: scratch.caps
       recommended: false
       dormant: false

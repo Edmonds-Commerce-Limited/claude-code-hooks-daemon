@@ -101,8 +101,76 @@ def test_session_children_are_named_under_their_session_directory() -> None:
     inv = inventory_from_report(
         _report(_row("s-1"), sessions=(session,)), now=NOW, caps=_caps(), previous=None
     )
+    # The session's own report is incomplete, so its whole row is kept too.
     assert [e.name for e in inv.entries] == ["s-1", "s-1/kid"]
     assert inv.incomplete
+
+
+def test_a_session_directory_is_counted_once_as_its_children() -> None:
+    """Plan 00646: the container row is the sum of its children, never added on top."""
+    session = SweepReport(
+        root="untracked/scratch/s-1",
+        rows=(_row("kid", dirs=3), _row("other", dirs=4)),
+        complete=True,
+        incomplete_reasons=(),
+        notes=(),
+    )
+    inv = inventory_from_report(
+        _report(_row("s-1", dirs=8), _row("loose", dirs=2), sessions=(session,)),
+        now=NOW,
+        caps=_caps(),
+        previous=None,
+    )
+    counts = inventory_counts(inv)
+    assert (counts.directories, counts.bytes, counts.entries) == (9, 300, 3)
+
+
+def test_a_session_whose_own_report_failed_is_still_counted_whole() -> None:
+    """Plan 00646: its children may be missing, so the directory's own row is kept."""
+    session = SweepReport(
+        root="untracked/scratch/s-1",
+        rows=(),
+        complete=False,
+        incomplete_reasons=("session directory s-1 changed while it was listed",),
+        notes=(),
+    )
+    inv = inventory_from_report(
+        _report(_row("s-1", dirs=8), sessions=(session,)), now=NOW, caps=_caps(), previous=None
+    )
+    assert [entry.name for entry in inv.entries] == ["s-1"]
+    assert inventory_counts(inv).directories == 8
+
+
+def test_an_inventory_written_with_the_container_row_still_counts_it_once() -> None:
+    inv = Inventory(
+        generated_at=NOW,
+        incomplete=False,
+        incomplete_reasons=(),
+        entries=(
+            InventoryEntry("s-1", "LIVE", 8, 1, 100, NOW, False, ""),
+            InventoryEntry("s-1/kid", "LIVE", 3, 1, 60, NOW, False, ""),
+            InventoryEntry("s-1/other", "OPEN", 4, 1, 40, NOW, False, ""),
+        ),
+        archives=(),
+        cap_level=CapLevel.OK,
+    )
+    counts = inventory_counts(inv)
+    # The directory's own row covers its children: counted whole, children not again.
+    assert (counts.directories, counts.bytes, counts.entries) == (8, 100, 1)
+
+
+def test_a_failed_session_with_partial_children_is_counted_whole_once() -> None:
+    session = SweepReport(
+        root="untracked/scratch/s-1",
+        rows=(_row("kid", dirs=3),),
+        complete=False,
+        incomplete_reasons=("budget spent",),
+        notes=(),
+    )
+    inv = inventory_from_report(
+        _report(_row("s-1", dirs=8), sessions=(session,)), now=NOW, caps=_caps(), previous=None
+    )
+    assert inventory_counts(inv).directories == 8
 
 
 def test_counts_sum_every_entry() -> None:

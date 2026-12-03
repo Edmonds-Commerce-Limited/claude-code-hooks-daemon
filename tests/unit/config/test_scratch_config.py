@@ -22,6 +22,7 @@ class TestDefaults:
         assert config.max_ttl_hours == 72
         assert config.max_lifetime_hours == 168
         assert config.min_age_minutes == 30
+        assert config.background_record_max_age_hours == 24
 
     def test_sweep_defaults(self) -> None:
         sweep = ScratchConfig().sweep
@@ -80,6 +81,7 @@ class TestBounds:
         "document",
         [
             {"min_age_minutes": -1},
+            {"background_record_max_age_hours": 0},
             {"sweep": {"max_listed": 0}},
             {"archive": {"disposable_hours": 0}},
             {"archive": {"uncertain_hours": 0}},

@@ -186,7 +186,10 @@ class TestTheAskedWorktree:
         def record_then_yes(_relative: str, _gate: EvacuationGate) -> bool:
             record.parent.mkdir(parents=True, exist_ok=True)
             command = f"tail -f {_scratch(tree).resolve()}/two.txt"
-            record.write_text(json.dumps({"command": command}) + "\n", encoding="utf-8")
+            # The tracker dates every record; written now on _run's clock (a day
+            # ahead, so the entries are due), it is seconds old, not a day old.
+            line = {"command": command, "recorded_at": time.time() + _DAY + 60}
+            record.write_text(json.dumps(line) + "\n", encoding="utf-8")
             return True
 
         rc, out = _run(tree, capsys, confirm=record_then_yes, cwds={})
