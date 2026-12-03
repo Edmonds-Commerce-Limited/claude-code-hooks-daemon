@@ -359,6 +359,8 @@ developer's own checkout is left where Layer 1 put it.
 | Exit | Meaning               | What to do                                                                                                                                                                                                                                                                                            |
 | ---- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `3`  | Reading not confirmed | Read every listed document, starting with anything under `READ THIS FIRST`. Carry out each listed pre-upgrade task in the project, as its file says. Then re-run with `--skip-reading-confirmation=<digest>`, the digest the stop printed. A bare flag, or a digest from another listing, stops again |
+| `5`  | Needs a human         | `--unattended` only: the gate lists `READ THIS FIRST`, or Layer 1 refused the run. Nothing was changed, no digest clears it. Read the reasons printed above and run the upgrade attended                                                                                                              |
+| `75` | Upgrade lock held     | Layer 1 only: another upgrade holds the upgrade lock. Nothing was changed; retry once it finishes                                                                                                                                                                                                     |
 
 There is no owner approval and no exit `4` (removed in v3.70.0): a MAJOR bump, a
 crossed `breaking: true` manifest, a `critical` pre-upgrade task and an
@@ -402,6 +404,119 @@ reports a stop as success. Layer 2 still restores the checkout when the
 installed version can be told, as above. It also prints
 `THE UPGRADE DID NOT COMPLETE`, with the command that runs the target's own
 Layer 1 instead.
+
+### Unattended upgrades (the `daemon-auto-upgrade` authorisation)
+
+The standing authorisation `daemon-auto-upgrade`
+(`handlers.user_prompt_submit.standing_authorisations`) lets an agent upgrade
+the daemon to the latest published release without being asked. Like every
+built-in authorisation it is **off by default**: a project opts in with
+`{id: daemon-auto-upgrade, enabled: true}` in the `authorisations` list, and
+only a plain YAML `true` turns it on (`yes`, `on` and `True` do not). It is
+rolled out one project at a time.
+
+**Inert until Plan 00625 Phase 9.** The unattended route does not yet verify
+the release tag's signature (`scripts/lib/release_tag_verify.sh` exists but
+nothing calls it, and no signers file is required). Until it does, the entry
+does nothing whatever the config says: the handler injects no text and the
+version check's pre-check refuses with "unattended upgrades need release tag
+signature verification (Plan 00625 Phase 9), not yet built". Running
+`scripts/upgrade.sh --unattended` yourself (by hand or from cron, with or
+without a config) is refused the same way: it exits 5 (`NEEDS-HUMAN`, nothing
+changed) naming Phase 9. An ordinary attended upgrade is unaffected. The rest
+of this section describes the route that Phase 9 switches on; the upgrade lock
+already applies to every upgrade.
+
+**Trigger.** Only the SessionStart version check, on its existing daily
+`ls-remote`. When a newer release exists, the authorisation is in force and
+the local pre-check passes, its advisory says `AUTO-UPGRADE AUTHORISED` and
+asks the agent to run the hooks-daemon skill's upgrade with `--unattended`.
+Nothing runs an upgrade by itself: no cron, no hook, no background process.
+The agent then completes the skill's steps (truth changes, post-upgrade tasks,
+commit) as it would for an asked-for upgrade.
+
+**What `--unattended` refuses.** It only adds refusals; it never removes one.
+
+| Refused, unattended                                       | Where   | Exit |
+| --------------------------------------------------------- | ------- | ---- |
+| another upgrade or provision sync holds the upgrade lock  | Layer 1 | 75   |
+| `untracked/release-state.json` exists (release in flight) | Layer 1 | 5    |
+| uncommitted changes in a path the upgrade rewrites        | Layer 1 | 5    |
+| uncommitted changes in the daemon clone                   | Layer 1 | 5    |
+| a MAJOR version bump                                      | Layer 1 | 5    |
+| a version whose earlier unattended attempt failed         | Layer 1 | 5    |
+| a halt file left by a failed unattended rollback          | Layer 1 | 5    |
+| self-install mode (the daemon's own repository)           | Layer 1 | 5    |
+| a target that is not strictly newer than the clone        | Layer 1 | 1    |
+| a target whose Layer 2 does not support unattended mode   | Layer 1 | 5    |
+| anything the gate lists under `READ THIS FIRST`           | Layer 2 | 5    |
+| combined with `--release`, `--uv` or an older VERSION     | Layer 1 | 1    |
+
+An ordinary reading stop (exit 3: upgrade guides, pre-upgrade tasks with
+hits, no `READ THIS FIRST`) is not a human stop: the agent reads, acts and
+re-runs with the digest, as the skill says. Exit 5 is: report the reason and
+leave the upgrade to a human.
+
+**Rollback.** When the new daemon does not start (Step 15), post-upgrade
+validation fails (Step 16) or project handlers fail to load (Step 16.5), an
+unattended run rolls back to the snapshot, restarts the previous daemon on
+the venv its restored code resolves to (not the target's), and exits 1. The
+stale venvs are removed only after Step 16.5 has passed. An attended run
+keeps the new code for a human to fix, as before.
+
+**Halt file.** If the unattended rollback itself fails (the snapshot cannot be
+restored, or the previous daemon does not restart), Layer 2 writes
+`.claude/hooks-daemon/untracked/auto-upgrade/halted` with the reason. While it
+exists, Layer 1 refuses every unattended run (exit 5) and the version check
+never invites one. A person checks the install (`hooks-daemon status`) and
+removes the file.
+
+**No upgrade loop.** An unattended run that ends in exit 5 or a failure
+records it in `.claude/hooks-daemon/untracked/auto-upgrade/v<version>.state`
+(`status` = `needs-human` or `failed`, `target`, `from`, `detail`). While that
+record exists the version check does not invite an unattended upgrade to that
+version (it reports the record instead), and Layer 1 refuses it unattended. A
+newer release has no record and is tried. A successful upgrade removes the
+records for the versions it reached; a human can always run the upgrade
+attended.
+
+**Trust.** An unattended upgrade trusts what a manual one does: the tag
+fetched from the fixed origin URL over TLS, origin not rewritten to another
+repository, `version.py` naming the tag's version, and the target's own gate.
+Release tags are signed, but **no signature is verified**, and unattended
+mode removes the human step of reviewing the script before it runs.
+
+**The upgrade lock.** Every Layer 1 run (attended or not) and every
+`provision.sh` sync takes one lock before it changes the daemon clone:
+`<git common dir>/hooks-daemon-upgrade.lock` (`.git/hooks-daemon-upgrade.lock`
+in a plain checkout), never tracked and never in `git status`. It is created
+with an exclusive create, and records the owner's host, boot id, PID
+namespace, pid and that pid's start time. The owner refreshes
+`<lock>.beat` every 20 seconds. Another process takes it over only when the
+owner is **provably dead** (same boot id and PID namespace, and the pid is
+gone or now belongs to another process) or **expired** (no heartbeat for 600
+seconds). A holder in another container is never judged by its pid, which
+that container cannot see. Two takers are serialised through numbered
+takeover generations, `<lock>.takeover.<N>`, each made with an exclusive
+create; a taker proceeds only while its generation is the highest, and never
+removes another taker's file. While the lock is held, Layer 1 prints the
+holder and exits 75 with nothing changed, or waits with `--lock-wait=SECONDS`;
+the background provision sync skips. The waiter's next session start sees the
+upgrade done.
+
+**Transition.** The background sync runs the project's deployed
+`.claude/provision.sh`, which takes this lock only after the upgrade that
+ships it has replaced that file. Until then the old sync keeps its own
+`lock.d` and an upgrade and a sync do not exclude each other.
+
+Filesystems: correct where an exclusive create is atomic and every party sees
+the same file: a local disk, a bind mount or volume shared by containers on
+one host, NFSv3 or later. Not on NFSv2 or mounts that do not honour exclusive
+create. Across hosts, expiry compares the writer's clock with the reader's,
+so the clocks must agree to well within 600 seconds.
+
+**The daemon's own repository** never auto-upgrades: Layer 2 and provision
+refuse in self-install mode, and its config lists the entry `enabled: false`.
 
 ### Why Fetch from GitHub?
 
