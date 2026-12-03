@@ -1,6 +1,6 @@
 # Plan 00646: worktree hygiene and cross project introspection
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-03
 **Owner**: dev
 **Priority**: High
