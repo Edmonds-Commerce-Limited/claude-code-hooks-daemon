@@ -294,6 +294,25 @@ class TestRunSweep:
         report = _sweep(tree, now=_now())
         assert sum("birth" in note for note in report.notes) == 1
 
+    def test_an_unreadable_birth_is_surfaced_by_name_and_the_sweep_goes_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def stamp(_fd: int, name: str) -> BirthStamp:
+            if name == "broken.txt":
+                raise PermissionError(13, "Permission denied", name)
+            return BirthStamp(birth_ns=int(_now() * 1_000_000_000), ino=1, dev=1)
+
+        monkeypatch.setattr(sweep_mod, "birth_stamp", stamp)
+        tree = build_scratch_tree(tmp_path)
+        tree.file("broken.txt")
+        tree.file("fine.txt")
+        report = _sweep(tree, now=_now())
+        assert {row.name for row in report.rows} == {"broken.txt", "fine.txt"}
+        named = [note for note in report.notes if "broken.txt" in note]
+        assert len(named) == 1
+        assert "birth" in named[0]
+        assert "Permission denied" in named[0]
+
 
 class TestMaximumLifetimeBackstop:
     """Plan 00646: the entry's filesystem birth time feeds the maximum-lifetime backstop."""

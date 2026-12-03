@@ -55,6 +55,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
 from claude_code_hooks_daemon.utils.config_cache import default_config, load_config_cached
 from claude_code_hooks_daemon.utils.cron_hosts import effective_hostname
 from claude_code_hooks_daemon.utils.cron_tick import TickKind, classify_tick, tick_sentinel
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 
 logger = logging.getLogger(__name__)
@@ -220,7 +221,15 @@ def _process_fields(hook_input: dict[str, Any]) -> dict[str, Any]:
     try:
         fields[PID_START_KEY] = process_start_ticks(pid)
     except (OSError, ValueError) as exc:
-        logger.debug("background_process_tracker: start time of pid %s unread: %s", pid, exc)
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                f"pid {pid}: start time unread, so the record keeps the pid alone and a "
+                "reused pid cannot be told apart; the record-age window still bounds it"
+            ),
+            level=logging.DEBUG,
+        )
     return fields
 
 

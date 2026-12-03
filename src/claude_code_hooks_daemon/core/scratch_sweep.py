@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import dataclasses
 import enum
-import logging
 import os
 import stat
 from collections import Counter
@@ -89,7 +88,6 @@ from claude_code_hooks_daemon.core.scratch_walk import (
 from claude_code_hooks_daemon.core.untracked_roots import SweepRoot
 from claude_code_hooks_daemon.utils.birth_time import birth_stamp
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded
-from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import (
     path_is_relative_to,
     path_relative_to,
@@ -97,8 +95,6 @@ from claude_code_hooks_daemon.utils.path_containment import (
 
 _SECONDS_PER_HOUR = 3600.0
 _NANOSECONDS_PER_SECOND = 1_000_000_000
-
-_LOG = logging.getLogger(__name__)
 
 #: Said when no process working directory could be read at all.
 NO_CWDS_NOTE = (
@@ -349,7 +345,7 @@ def _run(
         for name in listing.value
         if name not in sweep_root.skip and not (container and _container_file(name))
     ]
-    births = {name: _entry_birth(root, name) for name in names}
+    births = _entry_births(root, names, notes)
     judged = [
         _judge_entry(
             root,
@@ -726,27 +722,33 @@ def _clock(
     return _EntryClock(min(max(ttl_hours, recorded), lifetime), lifetime, now, birth)
 
 
-def _entry_birth(root: Path, name: str) -> float | None:
-    """When entry ``name`` was created, from the filesystem; None when it cannot say.
+def _entry_births(root: Path, names: list[str], notes: list[str]) -> dict[str, float | None]:
+    """When each entry was created, from the filesystem; None where it cannot say.
 
     Read by ``statx`` without following a link. Feeds the maximum-lifetime
     backstop (Plan 00646): past ``max_lifetime_hours`` from birth an entry is
     due however fresh its mtimes, and is still archived first, never removed
-    unarchived, and never acted on while LIVE.
+    unarchived, and never acted on while LIVE. A birth that cannot be read is
+    reported on ``notes`` by name: that entry is judged on its mtimes alone.
     """
+    births: dict[str, float | None] = {}
     try:
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     except OSError as exc:
-        log_and_continue(_LOG, exc, reason=f"{root}: unreadable, so no birth time is known")
-        return None
+        notes.append(f"{root}: unreadable ({exc}), so no entry's birth time is known")
+        return dict.fromkeys(names)
     try:
-        stamp = birth_stamp(root_fd, name)
-    except OSError as exc:
-        log_and_continue(_LOG, exc, reason=f"{name!r}: no birth time readable")
-        return None
+        for name in names:
+            try:
+                stamp = birth_stamp(root_fd, name)
+            except OSError as exc:
+                notes.append(f"{name}: no birth time readable ({exc}); judged on its mtimes")
+                births[name] = None
+                continue
+            births[name] = None if stamp is None else stamp.birth_ns / _NANOSECONDS_PER_SECOND
     finally:
         os.close(root_fd)
-    return None if stamp is None else stamp.birth_ns / _NANOSECONDS_PER_SECOND
+    return births
 
 
 #: Why a session directory is never acted on as one entry (Task 4.3).
