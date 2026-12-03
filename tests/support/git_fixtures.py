@@ -58,7 +58,14 @@ def age_branch_reflog(repo: Path, name: str, *, hours: int = 48) -> None:
     older than ``branches.unstarted_grace_hours``; a fixture standing for a merged,
     abandoned branch ages it with this.
     """
-    path = repo / ".git" / "logs" / "refs" / "heads" / name
+    common = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=git_setup_timeout(),
+    ).stdout.strip()
+    path = Path(common) / "logs" / "refs" / "heads" / name
     then = int(time.time()) - hours * 3600
     lines = []
     for line in path.read_text(encoding="utf-8").splitlines():
