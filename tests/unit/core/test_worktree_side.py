@@ -21,6 +21,23 @@ from claude_code_hooks_daemon.core.worktree_side import (
 )
 from claude_code_hooks_daemon.utils.git_repo import WorktreeRecord
 
+
+def _deny_reading(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
+    """Make reading ``target`` fail with EACCES, as an unreadable file does.
+
+    A fault injected at the read rather than ``chmod``, so the test runs (and
+    proves the error propagates) under root too.
+    """
+    real = Path.read_text
+
+    def read_text(self: Path, encoding: str | None = None, errors: str | None = None) -> str:
+        if self == target:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real(self, encoding=encoding, errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
 FOREIGN_ROOT = "/nonexistent-root"
 
 
@@ -143,17 +160,15 @@ class TestClassifyRecords:
         with pytest.raises(FileNotFoundError):
             write_origin_marker(main_repo / ".git", "no-such-admin", main_repo)
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="chmod does not deny root")
-    def test_unreadable_origin_marker_raises(self, main_repo: Path) -> None:
+    def test_unreadable_origin_marker_raises(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         wt = _gone_worktree(main_repo, "noread-mark")
         write_origin_marker(main_repo / ".git", "noread-mark", main_repo)
         marker = main_repo / ".git" / "worktrees" / "noread-mark" / ORIGIN_MARKER_FILE
-        marker.chmod(0)
-        try:
-            with pytest.raises(OSError):
-                _classify(main_repo, (_record(main_repo), _record(wt)))
-        finally:
-            marker.chmod(0o644)
+        _deny_reading(monkeypatch, marker)
+        with pytest.raises(PermissionError):
+            _classify(main_repo, (_record(main_repo), _record(wt)))
 
     def test_missing_path_outside_this_side_without_counterpart_is_unverifiable(
         self, main_repo: Path
@@ -349,27 +364,22 @@ class TestReviewTwo:
         result = _classify(main_repo, (_record(main_repo), _record(recorded)))
         assert result[1].side is WorktreeSide.UNVERIFIABLE
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="chmod does not deny root")
-    def test_unreadable_candidate_dot_git_raises(self, main_repo: Path) -> None:
+    def test_unreadable_candidate_dot_git_raises(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         wt = _add_worktree(main_repo, "noread")
         recorded = f"{FOREIGN_ROOT}/wts/noread"
         _foreignise(main_repo / ".git", wt, "noread", recorded)
-        (wt / ".git").chmod(0)
-        try:
-            with pytest.raises(OSError):
-                _classify(main_repo, (_record(main_repo), _record(recorded)))
-        finally:
-            (wt / ".git").chmod(0o644)
+        _deny_reading(monkeypatch, wt / ".git")
+        with pytest.raises(PermissionError):
+            _classify(main_repo, (_record(main_repo), _record(recorded)))
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="chmod does not deny root")
-    def test_unreadable_admin_gitdir_raises(self, main_repo: Path) -> None:
+    def test_unreadable_admin_gitdir_raises(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         wt = _add_worktree(main_repo, "noadmin")
         recorded = f"{FOREIGN_ROOT}/wts/noadmin"
         _foreignise(main_repo / ".git", wt, "noadmin", recorded)
-        link = main_repo / ".git" / "worktrees" / "noadmin" / "gitdir"
-        link.chmod(0)
-        try:
-            with pytest.raises(OSError):
-                _classify(main_repo, (_record(main_repo), _record(recorded)))
-        finally:
-            link.chmod(0o644)
+        _deny_reading(monkeypatch, main_repo / ".git" / "worktrees" / "noadmin" / "gitdir")
+        with pytest.raises(PermissionError):
+            _classify(main_repo, (_record(main_repo), _record(recorded)))
