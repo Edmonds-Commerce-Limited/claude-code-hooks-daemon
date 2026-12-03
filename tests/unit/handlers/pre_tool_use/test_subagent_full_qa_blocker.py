@@ -23,6 +23,7 @@ without looking broken:
 
 from __future__ import annotations
 
+import ast
 import gc
 import os
 import shlex
@@ -31,6 +32,7 @@ from collections.abc import Callable, Iterator, Sequence
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final
+from unittest import mock
 
 import pytest
 from tests.load_scaling import scaled_cpu_seconds
@@ -4239,10 +4241,13 @@ def _best_seconds(prepare: Callable[[int], Callable[[], object]], size: int) -> 
     The collector is settled before each run (N526): a full collection walks the
     whole test process's heap, so the debt earlier tests left must not land
     inside the window. Collections the work's own allocations cause still count.
+    The handler memoises a script's parse, so that memo is cleared before each
+    run: every timed run parses and walks the script cold.
     """
     work = prepare(size)
     best = float("inf")
     for _ in range(_GROWTH_REPEATS):
+        _blocker_module._parsed_reach.cache_clear()
         gc.collect()
         start = time.perf_counter()
         work()
@@ -4278,13 +4283,36 @@ def _assert_judged_linearly(
     def prepare(size: int) -> Callable[[], object]:
         script = tmp_path / f"script_{size}.py"
         text = build(size)
-        # A larger script is scanned rather than parsed, which is a different and cheaper path.
+        # Past this size the script is scanned, not parsed: a different, cheaper path.
         assert len(text) < _blocker_module._MAX_PARSED_BYTES, len(text)
         script.write_text(text, encoding="utf-8")
         command = f"python3 {script}"
+        # Past the parse meter the judgement is denied as too much code (_OVER_BUDGET).
+        refused = _count_refused_charges(command, cwd)
+        assert refused == 0, f"size {size}: {refused} charges past the parse meter"
         return lambda: find_full_qa_invocation(command, _patterns(), cwd=cwd)
 
     return _assert_grows_linearly(prepare, large)
+
+
+def _count_refused_charges(command: str, cwd: Path) -> int:
+    """How many charges one judgement of ``command`` made that the parse meter refused.
+
+    A refusal ends the judgement with the too-much-code verdict (a deny), so a
+    run that has one measures the meter's bound, not the cost of judging the script.
+    """
+    refused = 0
+    real_charge = _blocker_module._charge
+
+    def counting(code: str) -> bool:
+        nonlocal refused
+        affordable = real_charge(code)
+        refused += not affordable
+        return affordable
+
+    with mock.patch.object(_blocker_module, "_charge", counting):
+        find_full_qa_invocation(command, _patterns(), cwd=cwd)
+    return refused
 
 
 class TestGrowthCheckProof:
@@ -4304,6 +4332,37 @@ class TestGrowthCheckProof:
     def test_quadratic_work_fails(self) -> None:
         with pytest.raises(AssertionError, match="ratio"):
             _assert_grows_linearly(self._quadratic, 2000)
+
+    @staticmethod
+    def _appends(size: int) -> str:
+        body = "".join(f"a.append('x{i}')\nsubprocess.run(a)\n" for i in range(size))
+        return "import subprocess\na=['ruff']\n" + body
+
+    def test_a_quadratic_cost_in_the_handlers_parse_walk_is_caught(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The check trips on a cost injected into the judging path itself.
+
+        It would not if the parse were served from its memo, or if the large
+        run stopped at the parse meter before the walk it is meant to time.
+        """
+        real_walk = _blocker_module._process_arguments
+
+        def quadratic_walk(tree: ast.Module) -> tuple[set[int], set[int]]:
+            statements = len(tree.body)
+            sum(range(25 * statements * statements))
+            return real_walk(tree)
+
+        monkeypatch.setattr(_blocker_module, "_process_arguments", quadratic_walk)
+        try:
+            with pytest.raises(AssertionError, match="ratio"):
+                _assert_judged_linearly(self._appends, 900, tmp_path)
+        finally:
+            _blocker_module._parsed_reach.cache_clear()
+
+    def test_a_large_run_that_exhausts_the_parse_meter_is_rejected(self, tmp_path: Path) -> None:
+        with pytest.raises(AssertionError, match="parse meter"):
+            _assert_judged_linearly(self._appends, 1500, tmp_path)
 
 
 class TestResidualRoutesReviewRound2:
@@ -4335,7 +4394,7 @@ class TestResidualRoutesReviewRound2:
             body = "".join(f"a.append('x{i}')\nsubprocess.run(a)\n" for i in range(size))
             return "import subprocess\na=['ruff']\n" + body
 
-        _assert_judged_linearly(build, 2000, tmp_path)
+        _assert_judged_linearly(build, 900, tmp_path)
 
 
 _PTY_RUN = "import pty\n"
@@ -4598,7 +4657,7 @@ class TestListEditsAndExecRoutesReachAFullRun:
             body = "".join(f"{edit.format(i=i)}\nsubprocess.run(a)\n" for i in range(size))
             return f"import subprocess\na=['ruff']\n{body}"
 
-        _assert_judged_linearly(build, 2000, tmp_path)
+        _assert_judged_linearly(build, 900, tmp_path)
 
     @pytest.mark.perf_sweep
     def test_many_exec_and_spawn_calls_are_judged_quickly(self, tmp_path: Path) -> None:
@@ -4609,7 +4668,7 @@ class TestListEditsAndExecRoutesReachAFullRun:
             )
             return f"import os, pty\na=['ruff']\n{body}"
 
-        _assert_judged_linearly(build, 1200, tmp_path)
+        _assert_judged_linearly(build, 300, tmp_path)
 
     @pytest.mark.perf_sweep
     def test_many_open_exec_calls_are_judged_quickly(self, tmp_path: Path) -> None:
