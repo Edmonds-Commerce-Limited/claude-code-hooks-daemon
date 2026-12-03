@@ -11,18 +11,20 @@
 
 A client reported the injected `<hooksdaemon>` block as 73% of its CLAUDE.md. On this repository the block was 149,523 bytes, most of it the "All other enforced rules" table (one padded four-column row per enforced rule, about 102k characters for 136 rows). The same table had a correctness defect: `RuleFormatter.table_row` did not escape `|`, and in GFM a pipe splits the cell even inside a code span, so R-CURL-PIPE-SHELL and other rules lost their Fix cell.
 
-The client's owner asked for the block to be DESIGNED (progressive disclosure, data-driven, token-measured) rather than patched, so this plan ships only the pipe fix. The size reduction waits for that design.
+The client's owner asked for the block to be DESIGNED (progressive disclosure, data-driven, token-measured) rather than patched. The pipe fix shipped first (pull request 319). The owner and the client (ballicom) then chose option R of `DESIGN-PROGRESSIVE-DISCLOSURE.md`, the tiered block, which shipped in pull request 322 (tiers, `claude_md.rules_format`, `claude_md.hot_rules`) and pull request 333 (`claude_md.max_block_tokens`, the size notice, per-rule `block-report` advice).
 
 ## Goals
 
 - Every table cell escapes `|`, and every generated row parses to exactly four cells (pull request 319).
-- Keep the measured "quick option" available, unmerged, as an input to the design (draft pull request 321).
+- Render the block in tiers so every rule ID stays resident and the full-library block fits the 5,000-token budget (pull request 322).
+- Make the budget, the size notice and the per-rule promotion advice configurable and measurable (pull request 333).
 
 ## Non-Goals
 
-- Choosing the block's design: `DESIGN-PROGRESSIVE-DISCLOSURE.md` recommends option R, which Phase 2 implements on pull request 322; the owner decides between it and the quick option at review. Nothing of the quick option lands before then.
+- The quick option (a flat one-line-per-rule list, measured below) was not taken. Its draft pull request 321 was closed as superseded by 322 and never merged.
+- Pruning this repository's promoted handlers and collecting client telemetry: follow-ups, recorded as niggles N790 and N791 in `CLAUDE/Plan/00474-niggles-ledger-seventeen/NIGGLES.md`.
 
-## Quick option (parked as draft PR 321, branch `claude-md-compact-rules-quick`)
+## Quick option (not taken: draft PR 321 closed as superseded, branch `claude-md-compact-rules-quick`)
 
 - The progressive tier rendered as one `- ID: blocked -> fix` line per rule, by default (`claude_md.rules_format: list | table`).
 - A `claude_md.max_block_chars` SessionStart advisory (default 45,000) and a test gate.
@@ -34,7 +36,7 @@ The client's owner asked for the block to be DESIGNED (progressive disclosure, d
 
 - [x] ✅ **Task 1.1**: Escape pipes in `RuleFormatter.table_row`, tested against the real rule set (`tests/integration/test_claude_md_rule_rendering.py`).
 - [x] ✅ **Task 1.2**: Release note.
-- [x] ✅ **Task 1.3**: The owner picks the block design: option R, merged as pull request 322. Closing draft pull request 321 (the quick option) is the owner's call.
+- [x] ✅ **Task 1.3**: The owner picks the block design: option R, merged as pull request 322. Draft pull request 321 (the quick option) was closed as superseded.
 
 ### Phase 2: Tiered block (option R of DESIGN-PROGRESSIVE-DISCLOSURE.md, pull request 322)
 
@@ -54,10 +56,10 @@ The client's owner asked for the block to be DESIGNED (progressive disclosure, d
 
 ### Owner questions (follow-ups, not completion blockers)
 
-Both are recorded as follow-ups in this plan's JOURNAL/; the plan's work is done without them.
+Both are tracked in the niggles ledger (`CLAUDE/Plan/00474-niggles-ledger-seventeen/NIGGLES.md`); the plan's work is done without them.
 
-- **Q5, cross-project telemetry** (design 2.4 and 11): which client seats export with `block-report --export`, and whether sharing that file is acceptable. These wait on the answer: the `hooks-daemon` skill step that collects the exports, and regenerating `HOT_RULE_IDS` from merged data instead of this repository's numbers.
-- **Q4, this repository's promoted handlers**: about 8,500 tokens of prose puts this repository's block over the 5,000 budget, so the new size notice fires at every SessionStart here. Prune the list, or raise `max_block_tokens` in `.claude/hooks-daemon.yaml`.
+- **Q5, cross-project telemetry** (ledger entry N791; design 2.4 and 11): which client seats export with `block-report --export`, and whether sharing that file is acceptable. These wait on the answer: the `hooks-daemon` skill step that collects the exports, and regenerating `HOT_RULE_IDS` from merged data instead of this repository's numbers.
+- **Q4, this repository's promoted handlers** (ledger entry N790): about 8,500 tokens of prose puts this repository's block over the 5,000 budget, so the new size notice fires at every SessionStart here. Prune the list, or raise `max_block_tokens` in `.claude/hooks-daemon.yaml`.
 
 ## Success Criteria
 
@@ -68,4 +70,4 @@ Both are recorded as follow-ups in this plan's JOURNAL/; the plan's work is done
 
 ## Delivery & Milestones
 
-- Pull request 319 (pipe fix, merged), draft pull request 321 (quick option), pull request 322 (tiered block, merged), and pull request 333 (Tasks 2.5, 2.7 and 2.8, merged as `16bd56b4d`).
+- Pull request 319 (pipe fix, merged), pull request 321 (quick option, closed as superseded, never merged), pull request 322 (tiered block, merged), and pull request 333 (Tasks 2.5, 2.7 and 2.8, merged as `16bd56b4d`).
