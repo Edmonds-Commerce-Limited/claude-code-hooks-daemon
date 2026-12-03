@@ -90,7 +90,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00642: auto redactor and history scrub](00642-auto-redactor-and-history-scrub/PLAN.md) - Blocked on the owner, High (owner request after a private name reached a public repo: `hooks-daemon redact` tip sweep, a human-run `history-scrub`, auto-redact on deny, and closing the route the leak took; takes over 00516's journal redaction and #108) **Blocked on: the owner must answer Q1-Q7, including how item (1) squares with Plan 00514's no-recoverable-redaction ruling.**
 
-- [00643: coordinator relayed human release approval](00643-coordinator-relayed-human-release-approval/PLAN.md) - Not Started, High (a verified coordinator may call minor and patch releases, major stays human-only; ships disabled until the `v*` tag ruleset exists as code; design revision 5, Phase 1 ready to dispatch; open owner decisions O-H, O-W, O-C, O3, O7 do not block it)
+- [00643: coordinator relayed human release approval](00643-coordinator-relayed-human-release-approval/PLAN.md) - In Progress, High (a verified coordinator may call minor and patch releases, major stays human-only; ships disabled until the `v*` tag ruleset exists as code; design revision 5, Task 1.1 protected config built; open owner decisions O-H, O-W, O-C, O3, O7 do not block it)
 
 - [00515: per host handler overrides](00515-per-host-handler-overrides/PLAN.md) - Not Started, Medium (#93; awaiting owner decisions: per-host or per-role `handlers:` overlays in Plan 00479's top-level `hosts:` block, including whether an overlay may disable a guard) **Blocked on: the owner must decide whether a per-host overlay may disable a guard.**
 
