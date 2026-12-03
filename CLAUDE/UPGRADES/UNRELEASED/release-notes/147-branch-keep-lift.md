@@ -1,4 +1,4 @@
-# New: `branch-keep --lift` lifts a keep that no longer has a reason to stand
+# Callout: `branch-keep --lift` lifts a keep that no longer has a reason to stand
 
 **Plan**: 00646
 **Audience**: everyone
