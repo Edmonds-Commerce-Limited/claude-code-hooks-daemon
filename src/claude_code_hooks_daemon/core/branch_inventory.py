@@ -61,7 +61,17 @@ from claude_code_hooks_daemon.core.branch_park import (
     walk_park_range,
 )
 from claude_code_hooks_daemon.core.branch_records import CREATOR_KEY
-from claude_code_hooks_daemon.core.branch_reflog import GitOutcome, is_unstarted
+from claude_code_hooks_daemon.core.branch_reflog import (
+    ReflogEntry,
+    ReflogUnreadableError,
+    Unstarted,
+    judge_unstarted,
+    parse_reflog,
+    read_reflog_file,
+    reflog_args,
+    uses_reftable,
+    worktree_created_at,
+)
 from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.utils import git_sync
@@ -91,6 +101,8 @@ _HEADS = "refs/heads/"
 _REMOTES = "refs/remotes/"
 #: Why a branch at the default tip is open work, not merged.
 _UNSTARTED_REASON = "just created: no work of its own yet, inside the unstarted grace window"
+#: Why one is kept open without being called just created: its age could not be read.
+_UNREADABLE_REASON = "kept open this pass: its reflog could not be read"
 _REMOTE_HEAD = "HEAD"
 #: Field separator of the step-1 listing. A commit message cannot hold a NUL
 #: (git refuses one), and neither can a ref name, sha, date or count.
@@ -913,6 +925,27 @@ class _Pass:
         #: Why a (tip, target sha) pair went unmeasured this pass: the budget, or a git failure.
         self.unmeasured: dict[tuple[str, str], str] = {}
         self._park_records: dict[str, ParkRecord] | None = None
+        self._common_dir: Path | None = None
+        self._common_dir_known = False
+
+    def common_dir(self) -> Path | None:
+        """The repository's common git directory, resolved once per pass; None when git cannot say.
+
+        One cheap process, outside the budget: every reflog read below needs it, and
+        a budget that is already spent must not turn it into a guess.
+        """
+        if not self._common_dir_known:
+            self._common_dir_known = True
+            result = run_git(
+                self.repo,
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                timeout=_GIT_TIMEOUT,
+            )
+            found = result.stdout.strip() if result.returncode == 0 else ""
+            self._common_dir = Path(found) if found else None
+        return self._common_dir
 
     def park_records(self) -> dict[str, ParkRecord]:
         """Every readable park record, read once per pass (one git process)."""
@@ -1305,39 +1338,66 @@ def _classify(
     )
 
 
-def _git_in_budget(run: _Pass, cwd: Path, *args: str) -> GitOutcome | None:
-    """One git call for the reflog reader, or None once the pass's budget is spent."""
-    if not run.within_budget():
+def _unstarted_verdict(
+    run: _Pass, context: _Context, row: _RefRow, merged: _Verdict
+) -> _Verdict | None:
+    """The verdict that keeps a merged-looking, just-created local branch open; None otherwise.
+
+    A branch made at the default (or a line) tip is an ancestor of it until its first
+    commit, so ancestry reads it as merged: it counted in the merged pool and the
+    sweep deleted it. It is open work when no reflog entry made a commit of its own
+    and it is younger than ``unstarted_grace_hours``. A reflog that cannot be read
+    keeps it open for this pass, labelled as such; a spent budget (only the git
+    fallback needs one) leaves it UNCLASSIFIED with the budget's reason.
+    """
+    name = row.refname.removeprefix(_HEADS)
+    common = run.common_dir()
+    entries: tuple[ReflogEntry, ...] | None
+    if common is not None and not uses_reftable(common):
+        try:
+            entries = read_reflog_file(common, name)
+        except ReflogUnreadableError as exc:
+            log_and_continue(
+                logger, exc, reason="the reflog is unreadable, so the branch is kept open this pass"
+            )
+            entries = None
+    elif not run.within_budget():
+        return _Verdict(BranchState.UNCLASSIFIED, reason=BUDGET_REASON)
+    else:
+        entries = parse_reflog(run_git(run.repo, *reflog_args(name), timeout=_GIT_TIMEOUT))
+
+    def created() -> int | None:
+        tree = context.worktrees.get(name) if context.worktrees is not None else None
+        return (worktree_created_at(tree) if tree is not None else None) or row.committed_at
+
+    found = judge_unstarted(
+        entries,
+        now=context.moment,
+        grace_seconds=run.config.unstarted_grace_hours * 3600,
+        fallback_created=created,
+    )
+    if found == Unstarted.NO:
         return None
-    return run_git(cwd, *args, timeout=_GIT_TIMEOUT)
+    reason = _UNSTARTED_REASON if found == Unstarted.YES else _UNREADABLE_REASON
+    return _Verdict(
+        BranchState.LIVE, ahead=merged.ahead, lines=merged.lines, reason=reason, unstarted=True
+    )
 
 
 def _tip_verdict(run: _Pass, context: _Context, row: _RefRow) -> _Verdict:
     """States 3-5 for ONE tip; ``LIVE`` when it is none of them.
 
-    A local branch at the default tip that never did work of its own and was created
-    inside ``unstarted_grace_hours`` is not merged: it is work about to start, and
-    reading it as merged counted it in the merged pool and let the sweep delete it
-    (an unreadable reflog keeps it, too).
+    A local branch at the default or a line tip is merged only once it has left the
+    just-created state (:func:`_unstarted_verdict`).
     """
     verdict = _merge_verdict(run, context, row)
-    if (
-        verdict.state == BranchState.MERGED_DEFAULT
-        and verdict.ahead == 0
-        and row.refname.startswith(_HEADS)
-        and is_unstarted(
-            run.repo,
-            row.refname.removeprefix(_HEADS),
-            now=context.moment,
-            grace_seconds=run.config.unstarted_grace_hours * 3600,
-            tip_committed_at=row.committed_at,
-            read=lambda cwd, *args: _git_in_budget(run, cwd, *args),
-        )
-    ):
-        return _Verdict(
-            BranchState.LIVE, ahead=0, lines=0, reason=_UNSTARTED_REASON, unstarted=True
-        )
+    if verdict.state in _AT_A_TIP and row.refname.startswith(_HEADS):
+        return _unstarted_verdict(run, context, row, verdict) or verdict
     return verdict
+
+
+#: The states a branch sitting at its target's tip reads as before its first commit.
+_AT_A_TIP = frozenset({BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE})
 
 
 def _merge_verdict(run: _Pass, context: _Context, row: _RefRow) -> _Verdict:

@@ -6,8 +6,11 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
+    ReflogUnreadableError,
     Unstarted,
     created_at,
     judge_unstarted,
@@ -107,9 +110,7 @@ class TestJudgeUnstarted:
         def aged() -> int | None:
             return fallback
 
-        return judge_unstarted(
-            entries, now=now, grace_seconds=_GRACE, fallback_created=aged
-        )
+        return judge_unstarted(entries, now=now, grace_seconds=_GRACE, fallback_created=aged)
 
     def test_fresh_creation_is_unstarted(self) -> None:
         created = (ReflogEntry(1000, "branch: Created from main"),)
@@ -158,13 +159,15 @@ class TestReflogFile:
     def test_a_missing_file_is_an_empty_reflog(self, tmp_path: Path) -> None:
         assert read_reflog_file(tmp_path, "nope") == ()
 
-    def test_an_unreadable_path_is_unreadable(self, tmp_path: Path) -> None:
+    def test_an_unreadable_path_raises(self, tmp_path: Path) -> None:
         (tmp_path / "logs" / "refs" / "heads" / "dir").mkdir(parents=True)
-        assert read_reflog_file(tmp_path, "dir") is None
+        with pytest.raises(ReflogUnreadableError):
+            read_reflog_file(tmp_path, "dir")
 
-    def test_a_malformed_line_is_unreadable(self, tmp_path: Path) -> None:
+    def test_a_malformed_line_raises(self, tmp_path: Path) -> None:
         self._write(tmp_path, "bad", "not a reflog line\n")
-        assert read_reflog_file(tmp_path, "bad") is None
+        with pytest.raises(ReflogUnreadableError):
+            read_reflog_file(tmp_path, "bad")
 
     def test_reftable_is_detected(self, tmp_path: Path) -> None:
         assert not uses_reftable(tmp_path)

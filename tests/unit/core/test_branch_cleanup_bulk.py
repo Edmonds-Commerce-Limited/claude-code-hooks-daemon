@@ -99,6 +99,9 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     _git(root, "init", "--quiet", "--bare", "-b", "main", str(bare))
     _git(repo, "init", "--quiet", "-b", "main")
     _git(repo, "fast-import", "--quiet", stdin=_fast_import_stream())
+    # fast-import labels every ref update "fast-import" at today's time; these branches stand
+    # for long-merged ones whose reflogs have expired, so they are aged by their tip commit.
+    shutil.rmtree(repo / ".git" / "logs" / "refs" / "heads")
     _git(repo, "checkout", "-q", "-f", "main")
     _git(repo, "remote", "add", "origin", str(bare))
     _git(repo, "push", "--quiet", "origin", "refs/heads/*:refs/heads/*")

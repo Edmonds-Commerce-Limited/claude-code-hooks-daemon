@@ -557,9 +557,7 @@ class TestBudgetAndCache:
             assert records[name].state == BranchState.UNCLASSIFIED, name
             assert records[name].ahead is None
         # The bulk steps still prove what they can.
-        # A branch at the default tip needs a reflog read to rule out "just created";
-        # with no budget left it stays open (fail closed).
-        assert records["merged-default"].state == BranchState.LIVE
+        assert records["merged-default"].state == BranchState.MERGED_DEFAULT
         assert records["merged-line"].state == BranchState.MERGED_LINE
         assert records["main"].state == BranchState.DEFAULT
         assert records["users/alice"].state == BranchState.EXEMPT
