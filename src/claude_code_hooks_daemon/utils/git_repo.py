@@ -298,7 +298,7 @@ def run_git(
 
     Never raises: an absent git binary or a timeout is reported as a non-zero
     ``returncode`` with the reason in ``stderr``. That is the same
-    feature-detection convention :func:`_git_output` documents — 'not a repo' IS
+    feature-detection convention :func:`git_output` documents — 'not a repo' IS
     the answer — and it keeps a wedged git from stalling hook dispatch or
     aborting daemon startup.
 
@@ -550,26 +550,42 @@ def is_linked_worktree(checkout: Path) -> bool:
             level=logging.DEBUG,
         )
         return False
+    target = parse_gitdir_line(content)
+    return target is not None and _WORKTREE_GITDIR_MARKER in target
+
+
+def parse_gitdir_line(content: str) -> str | None:
+    """The raw value of the first ``gitdir:`` line of a ``.git`` file's text, else None.
+
+    Not resolved: a path recorded by the other side of a shared checkout must
+    stay in the form it was written in.
+    """
     for line in content.splitlines():
         stripped = line.strip()
         if stripped.startswith(_GIT_FILE_GITDIR_PREFIX):
-            target = stripped[len(_GIT_FILE_GITDIR_PREFIX) :].strip()
-            return _WORKTREE_GITDIR_MARKER in target
-    return False
+            return stripped[len(_GIT_FILE_GITDIR_PREFIX) :].strip()
+    return None
+
+
+def read_gitdir_value(checkout: Path) -> str | None:
+    """The raw ``gitdir:`` value of ``checkout``'s ``.git`` FILE, else None.
+
+    None when ``.git`` is not a file or holds no ``gitdir:`` line. An
+    unreadable file raises ``OSError`` so a caller deciding something
+    destructive cannot mistake 'unreadable' for 'absent'.
+    """
+    git_path = checkout / _GIT_DIR_ENTRY
+    if not git_path.is_file():
+        return None
+    return parse_gitdir_line(git_path.read_text(encoding="utf-8", errors="replace"))
 
 
 def _gitdir_target(checkout: Path) -> Path | None:
     """The ``gitdir:`` target of ``checkout``'s ``.git`` FILE, resolved; else None."""
-    git_path = checkout / _GIT_DIR_ENTRY
     try:
-        if not git_path.is_file():
-            return None
-        content = git_path.read_text(encoding="utf-8", errors="replace")
-        for line in content.splitlines():
-            stripped = line.strip()
-            if stripped.startswith(_GIT_FILE_GITDIR_PREFIX):
-                raw = stripped[len(_GIT_FILE_GITDIR_PREFIX) :].strip()
-                return (checkout / raw).resolve()
+        raw = read_gitdir_value(checkout)
+        if raw is not None:
+            return (checkout / raw).resolve()
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger,
@@ -620,7 +636,7 @@ def is_worktree_of_repo(checkout: Path, project_root: Path) -> bool:
     return checkout_common is not None and checkout_common == _common_git_dir(project_root)
 
 
-def _git_output(cwd: Path, *args: str) -> str | None:
+def git_output(cwd: Path, *args: str) -> str | None:
     """Run git and return stripped stdout, else ``None``.
 
     ``None`` means git was unavailable, the command exited non-zero (e.g. not a
@@ -651,7 +667,7 @@ class GitRepo:
         start = path if path.is_dir() else path.parent
         while not start.exists() and start != start.parent:
             start = start.parent
-        top = _git_output(start, "rev-parse", "--show-toplevel")
+        top = git_output(start, "rev-parse", "--show-toplevel")
         return cls(Path(top)) if top else None
 
     def main_worktree_root(self) -> Path:
@@ -663,7 +679,7 @@ class GitRepo:
         unavailable, empty listing) ``root`` is returned unchanged, which is
         exact for a main checkout and no worse than before for the rest.
         """
-        listing = _git_output(self.root, "worktree", "list", "--porcelain")
+        listing = git_output(self.root, "worktree", "list", "--porcelain")
         records = parse_worktree_porcelain(listing) if listing else ()
         return records[0].path if records else self.root
 
@@ -673,7 +689,7 @@ class GitRepo:
         Type-agnostic: returns the raw string. Typed parsing (int, bool, …) is
         the caller's responsibility.
         """
-        return _git_output(self.root, "config", "--local", "--get", key)
+        return git_output(self.root, "config", "--local", "--get", key)
 
     def remote_urls(self) -> tuple[str, ...]:
         """The URL of every configured remote, whatever it is named.
@@ -682,7 +698,7 @@ class GitRepo:
         repository from this whole SET, so a caller asking "does this checkout
         point at X?" must not read ``origin`` alone (Plan 00408 Task 3.8).
         """
-        output = _git_output(
+        output = git_output(
             self.root, "config", "--local", "--get-regexp", _REMOTE_URL_KEY_PATTERN
         )
         if output is None:
