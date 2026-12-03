@@ -9335,3 +9335,33 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: LOW: process cost; the work survived only because the worktree was committed manually.
 
 **Status**: ⬜ Open. Process: a stalled-agent check (no commit or tool progress past a limit) that notifies the coordinator; no fix designed.
+
+### N798 — a committed config can carry a field only a newer release knows while `daemon.expected_version` pins an older one, so the pinned daemon refuses its own config and the seat goes silent
+
+**Source**: dogfood/field report, 2026-12-03.
+
+**Evidence**: a client project pinned to an older release committed `branches.home` and `branches.home_commit`, two keys added in a later release, with the pin unchanged. The installed pinned daemon then rejected both on restart (exit 1, "Unknown field ... at: <key>"). The daemon was down, Bash was denied (fail-closed) and the seat went silent. Likely cause: the config change was written while a newer daemon than the pin was running, and nothing validated the change against the pinned version. Related work covers other moments: PR 318 judges provision-path config validity against the TARGET version, and release note 134 makes stop/status tolerate a newer config. Neither covers commit time.
+
+**Severity**: HIGH: a serious daemon bug; the owner's ruling is that config must never get ahead of the expected version.
+
+**Status**: ⬜ Open. Fix direction: validate every config change, whether written by the daemon, an upgrade, or hand-edited and committed, against `expected_version` rather than the running daemon; refuse or warn loudly at commit time (an existing commit gate fits) when the config uses a field the pinned version does not know. Test first.
+
+### N799 — a seed entry cannot be scoped to one checkout kind, so one absent entry fails every worktree where it legitimately does not exist
+
+**Source**: dogfood/field report, 2026-12-03.
+
+**Evidence**: a client project's shared config lists seven seed entries (protected secret files, a local settings file, a vendored directory and its hash file) that exist on a desktop checkout and not in a container checkout. In the container every isolated-worktree creation failed with `WorktreeSeedError`: "Cannot seed worktree - 7 configured entries are unusable". The full message names each absent entry by path (`worktree_seeding.py:105`, raised at `:296-300`), but a log or relay that carries only the headline reads as an anonymous count, so the report called it "by position". There is no way to scope an entry to one checkout kind (for example a vault entry that must stay required on a desktop but may be absent in a container), short of a per-checkout config. Marking an entry `optional: true` exists today (an absent optional entry is skipped with a log line), but in a shared config it also hides the entry going missing where it must exist.
+
+**Severity**: MEDIUM: a hard failure, and a choice between a weaker check and a per-checkout config.
+
+**Status**: ⬜ Open. Fix direction: add a per-entry scope or a required-where condition so one shared config can say "required here, optional there"; consider putting the first few absent paths in the headline so a truncated log still names them. Test first. Correction recorded after independent review: the first draft of this entry wrongly said the error names entries by position only; only the two protected-link refusals do (`worktree_seeding.py` copy-mode check, `worktree_seed_apply.py:242-252, 289`), and neither concerns absence.
+
+### N800 — a seat stuck behind a down daemon cannot ask for help, and a daemon that dies right after start leaves no startup output
+
+**Source**: dogfood/field report, 2026-12-03.
+
+**Evidence**: when the daemon cannot start, the PreToolUse recovery carve-out in `.claude/init.sh` (`_RECOVERY_SUBCOMMANDS`: restart, status, logs, stop, start, repair, diagnose via the install's own launcher, plus Read of regular files and a few read-only Bash shapes) does not include the team-messaging command. The daemon's stdout and stderr go to /dev/null at start (`cli.py`, about lines 1020-1028), so a daemon that dies right after start leaves no evidence.
+
+**Severity**: MEDIUM: a stuck seat has no route to report it, and the cause of a start failure is lost.
+
+**Status**: ⬜ Open, needs an owner decision (the carve-out is deliberately closed). Fix direction: add ONE fixed, exact team-messaging command shape, not a configurable hole; persist the daemon's startup stdout/stderr so an early death leaves evidence.
