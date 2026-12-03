@@ -154,6 +154,11 @@ the code.
     environment, not only one next to the session path.
   - Apply re-scans `/proc` for every entry, so the cost is processes ×
     entries.
+- [x] ✅ **Task 2.8**: `branch-keep --lift <name> --reason` lifts a stale keep
+  (N813): a lift is appended to the keep note (`Lifted-Reason/By/At`), and the
+  newest event across the local and tracking refs decides (a lift wins a tie),
+  so the branch is eligible for the proof-based `branch-sweep --clean` again.
+  Exit 2 when the branch is not kept. Tests cover each ref combination.
 
 ### Phase 3: Worktree WIP visibility
 
