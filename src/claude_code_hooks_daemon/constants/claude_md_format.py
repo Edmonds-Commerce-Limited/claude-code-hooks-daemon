@@ -5,6 +5,12 @@
 """
 
 from enum import StrEnum
+from typing import Final
+
+#: ``claude_md.max_block_tokens``'s default, in estimated tokens
+#: (``utils/token_estimate.py``). The full-library tiered render with nothing
+#: promoted must fit inside it (tests/integration/test_claude_md_tiered_rendering.py).
+DEFAULT_MAX_BLOCK_TOKENS: Final[int] = 5000
 
 
 class ClaudeMdRulesFormat(StrEnum):

@@ -1,4 +1,4 @@
-# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard), Plan 00625 (daemon-auto-upgrade) and Plan 00644 (claude_md.rules_format, claude_md.hot_rules).
+# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard), Plan 00625 (daemon-auto-upgrade) and Plan 00644 (claude_md.rules_format, claude_md.hot_rules, claude_md.max_block_tokens, claude_md.promotion.min_agents).
 version: "3.77.0"
 date: "UNRELEASED"
 
@@ -554,6 +554,38 @@ config_changes:
           hot_rules:
             add: [R-GIT-RESET-HARD]
             remove: []
+    - key: claude_md.max_block_tokens
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00644). The injected CLAUDE.md block's size budget in
+        estimated tokens (characters divided by 3.6), default 5000, minimum 1.
+        Above it, every SessionStart carries a notice naming the three largest
+        parts of the block and the setting that trims each. Never a deny.
+      migration_note: >-
+        Nothing to do. A project that keeps a lot of promoted prose on purpose
+        can raise the budget to silence the notice.
+      example_yaml: |
+        claude_md:
+          max_block_tokens: 5000
+    - key: claude_md.promotion.min_agents
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00644). block-report now recommends hot rules
+        (claude_md.hot_rules.add) rather than promoted handlers: a rule with at
+        least promotion.min_blocks denies across at least min_agents distinct
+        agents (default 2; the main session and each sub-agent transcript
+        count separately). promotion.min_sessions is still accepted and no
+        longer read, because sub-agents share their parent's session.
+      migration_note: >-
+        Replace promotion.min_sessions with promotion.min_agents if you had
+        tuned it; leaving min_sessions in place is harmless.
+      example_yaml: |
+        claude_md:
+          promotion:
+            min_blocks: 5
+            min_agents: 2
   removed:
     - key: handlers.user_prompt_submit.idle_housekeeping_advisory.options.stale_scratch_days
       description: >-

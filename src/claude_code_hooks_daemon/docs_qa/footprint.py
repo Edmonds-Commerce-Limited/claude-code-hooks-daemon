@@ -2,8 +2,8 @@
 
 Resolves, per the instruction-loading contract
 (``contracts/claude-code-instructions/``), which agent instruction files Claude
-Code loads at session start and which only on demand, and totals their lines
-and bytes. The ``docs-optimise`` skill reads this measurement instead of
+Code loads at session start and which only on demand, and totals their lines,
+bytes and estimated tokens (``utils/token_estimate.py``). The ``docs-optimise`` skill reads this measurement instead of
 re-deriving it, so the number a proposal is judged against is deterministic.
 
 Files that are counted but never proposed for edits (Plan 00532 Q9): the
@@ -39,6 +39,7 @@ from claude_code_hooks_daemon.utils.authored_paths import authored_path
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.path_exclusion import is_path_excluded
+from claude_code_hooks_daemon.utils.token_estimate import estimate_tokens
 from claude_code_hooks_daemon.utils.vendor_paths import (
     VendorScope,
     is_vendored_path_in_scopes,
@@ -112,6 +113,8 @@ class FootprintEntry:
     skipped: bool
     #: An on-demand file over the on-demand limit: only its start loads (fact G4-05).
     truncated: bool
+    #: ``utils/token_estimate.estimate_tokens`` of the counted text; 0 for an unread file.
+    estimated_tokens: int
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-ready form."""
@@ -121,6 +124,7 @@ class FootprintEntry:
             "loads": self.loads,
             "lines": self.lines,
             "bytes": self.size_bytes,
+            "estimated_tokens": self.estimated_tokens,
             "proposable": self.proposable,
             "not_proposable_reason": self.not_proposable_reason,
             "daemon_block_lines": self.daemon_block_lines,
@@ -142,6 +146,8 @@ class FootprintTotals:
     on_demand_files: int
     on_demand_lines: int
     on_demand_bytes: int
+    launch_estimated_tokens: int
+    on_demand_estimated_tokens: int
 
     def to_dict(self) -> dict[str, int]:
         """JSON-ready form."""
@@ -326,6 +332,7 @@ class _Collector:
                 over_line_target=is_claude_md and lines > CLAUDE_MD_LINE_TARGET,
                 skipped=skipped,
                 truncated=truncated,
+                estimated_tokens=0 if unread else estimate_tokens(text),
             )
         )
         # Fact G2-01: imports load with the file that references them, so a nested
@@ -398,6 +405,8 @@ def _totals(entries: list[FootprintEntry]) -> FootprintTotals:
         on_demand_files=len(on_demand),
         on_demand_lines=sum(entry.lines for entry in on_demand),
         on_demand_bytes=sum(entry.size_bytes for entry in on_demand),
+        launch_estimated_tokens=sum(entry.estimated_tokens for entry in launch),
+        on_demand_estimated_tokens=sum(entry.estimated_tokens for entry in on_demand),
     )
 
 
@@ -512,7 +521,10 @@ def _entry_line(entry: FootprintEntry) -> str:
     if not entry.proposable:
         notes.append(f"never proposed: {entry.not_proposable_reason}")
     suffix = f"  [{'; '.join(notes)}]" if notes else ""
-    return f"  {entry.path}  ({entry.role}, {entry.lines} lines, {entry.size_bytes} bytes){suffix}"
+    return (
+        f"  {entry.path}  ({entry.role}, {entry.lines} lines, {entry.size_bytes} bytes, "
+        f"about {entry.estimated_tokens} estimated tokens){suffix}"
+    )
 
 
 def format_footprint(footprint: Footprint) -> str:
@@ -528,7 +540,7 @@ def format_footprint(footprint: Footprint) -> str:
         f"Governing ruleset for proposals: {ruleset}",
         "",
         f"Loaded at session start: {totals.launch_files} files, {totals.launch_lines} lines, "
-        f"{totals.launch_bytes} bytes "
+        f"{totals.launch_bytes} bytes, about {totals.launch_estimated_tokens} estimated tokens "
         f"({totals.launch_daemon_block_lines} lines are the daemon-owned block, "
         f"{totals.launch_proposable_lines} lines are proposable)",
     ]
@@ -536,7 +548,8 @@ def format_footprint(footprint: Footprint) -> str:
     lines += [
         "",
         f"Loaded on demand: {totals.on_demand_files} files, {totals.on_demand_lines} lines, "
-        f"{totals.on_demand_bytes} bytes",
+        f"{totals.on_demand_bytes} bytes, about {totals.on_demand_estimated_tokens} "
+        "estimated tokens",
     ]
     lines += [_entry_line(entry) for entry in footprint.entries if entry.loads == "on-demand"]
     lines += ["", "Not modelled (the counts above may be high):"]

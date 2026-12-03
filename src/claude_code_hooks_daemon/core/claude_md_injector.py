@@ -20,7 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from claude_code_hooks_daemon.constants.claude_md_format import ClaudeMdRulesFormat
+from claude_code_hooks_daemon.constants.claude_md_format import (
+    DEFAULT_MAX_BLOCK_TOKENS,
+    ClaudeMdRulesFormat,
+)
 from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
@@ -35,6 +38,7 @@ from claude_code_hooks_daemon.utils.git_sync import current_branch, resolve_defa
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.markdown_format import format_markdown_document
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+from claude_code_hooks_daemon.utils.token_estimate import estimate_tokens
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.config.models import BranchesConfig
@@ -562,11 +566,14 @@ class _CollectedTiers:
         promoted: ``(handler_name, full_prose)`` pairs kept resident.
         progressive: Rules-declaring handlers, rendered per ``rules_format``.
         fallback: Handlers with prose and no rules, rendered as advisories.
+        promoted_keys: The ``promoted_handlers`` entry each ``promoted`` entry
+            matched, in order; what the size notice tells a project to remove.
     """
 
     promoted: list[tuple[str, str]]
     progressive: list[_RulesEntry]
     fallback: list[_ProseEntry]
+    promoted_keys: tuple[str, ...] = ()
 
 
 class ClaudeMdInjector:
@@ -607,6 +614,7 @@ class ClaudeMdInjector:
         ownership_statement: str | None = None,
         rules_format: ClaudeMdRulesFormat | None = None,
         hot_rule_ids: Sequence[str] | None = None,
+        max_block_tokens: int | None = None,
     ) -> None:
         """Initialise injector.
 
@@ -637,7 +645,13 @@ class ClaudeMdInjector:
             hot_rule_ids: The resolved hot-rule list
                 (``claude_md.hot_rules.effective_ids()``), in display order;
                 ``None`` means the shipped ``HOT_RULE_IDS``. Read by ``TIERED``.
+            max_block_tokens: ``claude_md.max_block_tokens``; a block whose
+                estimate exceeds it earns a SessionStart notice. ``None``
+                means ``DEFAULT_MAX_BLOCK_TOKENS``.
         """
+        self._max_block_tokens = (
+            DEFAULT_MAX_BLOCK_TOKENS if max_block_tokens is None else max_block_tokens
+        )
         self._rules_format = rules_format or ClaudeMdRulesFormat.TIERED
         self._hot_rule_ids: tuple[str, ...] = (
             HOT_RULE_IDS if hot_rule_ids is None else tuple(hot_rule_ids)
@@ -792,11 +806,104 @@ class ClaudeMdInjector:
         Computed on each call from the current branch, config and file, so a
         notice disappears the moment its cause is fixed and one that arises
         after start-up is still seen. Reads only: no write, no network, and a
-        bounded number of git calls.
+        bounded number of git calls. Each source is asked separately, so one
+        that raises costs only its own notices.
         """
+        return self._collect_notices(
+            (self._hot_rule_notices, self._size_notices, self._branch_notices)
+        )
+
+    def stale_notices(self) -> list[str]:
+        """The notices that mean the block needs an agent's action, without the size advice.
+
+        The upgrade script's staleness question reads this: an up-to-date block
+        that is merely over ``max_block_tokens`` is not stale.
+        """
+        return self._collect_notices((self._hot_rule_notices, self._branch_notices))
+
+    @staticmethod
+    def _collect_notices(sources: Sequence[Callable[[], list[str]]]) -> list[str]:
+        notices: list[str] = []
+        for source in sources:
+            try:
+                notices += source()
+            except Exception as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason=(
+                        f"ClaudeMdInjector: notice source {source.__name__} failed; the other "
+                        "CLAUDE.md notices are still given, and the notices are advisory"
+                    ),
+                )
+        return notices
+
+    def _hot_rule_notices(self) -> list[str]:
+        """The notice naming project-added hot rules no loaded handler declares."""
         unknown = self._unknown_hot_rule_ids()
-        hot_rule_notices = [_unknown_hot_rules_message(unknown)] if unknown else []
-        return hot_rule_notices + self._branch_notices()
+        return [_unknown_hot_rules_message(unknown)] if unknown else []
+
+    def _size_notices(self) -> list[str]:
+        """One notice when the block's estimate exceeds ``max_block_tokens`` (design section 9).
+
+        It names the three largest parts of the block and the config line that
+        trims each, because the size alone does not say what to change.
+        """
+        tiers = self._collect_tiers()
+        block = self._generated_block(tiers)
+        if block is None:
+            return []
+        total = estimate_tokens(block)
+        if total <= self._max_block_tokens:
+            return []
+        parts = sorted(self._size_contributors(tiers), key=lambda part: -part[0])[:3]
+        largest = "; ".join(
+            f"{label}, about {tokens:,} tokens: {trim}" for tokens, label, trim in parts
+        )
+        return [
+            f"The CLAUDE.md <hooksdaemon> block is about {total:,} estimated tokens, over "
+            f"claude_md.max_block_tokens ({self._max_block_tokens:,}). It loads in every "
+            f"session. Largest parts: {largest}."
+        ]
+
+    def _size_contributors(self, tiers: _CollectedTiers) -> list[tuple[int, str, str]]:
+        """``(estimated tokens, what, how to trim it)`` for each separable part of the block."""
+        contributors = [
+            (
+                estimate_tokens(content),
+                f"promoted prose of {key}",
+                f"remove {key} from claude_md.promotion.promoted_handlers",
+            )
+            for (_name, content), key in zip(tiers.promoted, tiers.promoted_keys, strict=True)
+        ]
+        if self._rules_format == ClaudeMdRulesFormat.TIERED and tiers.progressive:
+            sections = self._hot_and_handler_sections(tiers.progressive, self._hot_rule_ids)
+            for section in sections:
+                if section.startswith(f"<{_HOT_TAG}>"):
+                    contributors.append(
+                        (estimate_tokens(section), "hot rules", "claude_md.hot_rules.remove")
+                    )
+                elif section.startswith(f"<{_HANDLERS_TAG}>"):
+                    contributors.append(
+                        (
+                            estimate_tokens(section),
+                            "enforced-handler lines",
+                            "disable handlers this project does not need",
+                        )
+                    )
+        elif tiers.progressive:
+            if self._rules_format == ClaudeMdRulesFormat.TABLE:
+                rules = self._table_sections(tiers.progressive, [])
+            else:
+                rules = self._tiered_sections(tiers.progressive, [], self._rules_format, ())
+            contributors.append(
+                (
+                    estimate_tokens("\n".join(rules)),
+                    f"rules in the {self._rules_format} format",
+                    "claude_md.rules_format: tiered",
+                )
+            )
+        return contributors
 
     def _unknown_hot_rule_ids(self) -> list[str]:
         """Hot-rule IDs the PROJECT added that no loaded handler declares (Plan 00644).
@@ -1405,7 +1512,10 @@ class ClaudeMdInjector:
             config_key = type(handler).__module__.rsplit(".", maxsplit=1)[-1]
             if config_key in self._promoted_handlers or handler.name in self._promoted_handlers:
                 if content is not None:
-                    promoted.append((handler.name, _with_rule_ids(content, rules), config_key))
+                    listed_as = (
+                        config_key if config_key in self._promoted_handlers else handler.name
+                    )
+                    promoted.append((handler.name, _with_rule_ids(content, rules), listed_as))
                     continue
                 # Named in promoted_handlers but has no get_claude_md() prose
                 # (only rules, or nothing at all) — fall through to the
@@ -1462,6 +1572,7 @@ class ClaudeMdInjector:
             promoted=[(name, content) for name, content, _key in promoted],
             progressive=progressive,
             fallback=fallback,
+            promoted_keys=tuple(key for _name, _content, key in promoted),
         )
 
     @staticmethod

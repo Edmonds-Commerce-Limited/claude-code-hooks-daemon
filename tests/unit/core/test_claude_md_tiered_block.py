@@ -13,7 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.constants.claude_md_format import ClaudeMdRulesFormat
+from claude_code_hooks_daemon.constants.claude_md_format import (
+    DEFAULT_MAX_BLOCK_TOKENS,
+    ClaudeMdRulesFormat,
+)
 from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
 from claude_code_hooks_daemon.core.claude_md_injector import (
     ClaudeMdInjector,
@@ -21,6 +24,7 @@ from claude_code_hooks_daemon.core.claude_md_injector import (
 )
 from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.utils.markdown_format import format_markdown_document
+from claude_code_hooks_daemon.utils.token_estimate import estimate_tokens
 
 
 class _Stub:
@@ -230,6 +234,77 @@ class TestTableFormat:
         assert "## All other enforced rules" in content
         assert "WHY-TEXT-R-A" in content
         assert "<enforced-handlers>" not in content
+
+
+class TestTheBlockSizeAdvisory:
+    """design section 9: a SessionStart notice, never a deny, over ``max_block_tokens``."""
+
+    def _injector(
+        self, tmp_path: Path, budget: int | None, promoted: list[str] | None = None
+    ) -> ClaudeMdInjector:
+        handlers = [
+            _Stub("sed_blocker", "## sed\n\n" + "PROSE " * 400, [_rule("R-SED")]),
+            _Stub("git_guard", None, [_rule("R-GIT")]),
+            _Stub("nudge", "## nudge\n\nAdvisory body."),
+        ]
+        return ClaudeMdInjector(
+            workspace_root=tmp_path,
+            handlers=handlers,
+            promoted_handlers=promoted,
+            hot_rule_ids=("R-GIT",),
+            max_block_tokens=budget,
+        )
+
+    def _size_notices(self, injector: ClaudeMdInjector) -> list[str]:
+        return [n for n in injector.current_notices() if "max_block_tokens" in n]
+
+    def test_no_notice_inside_the_budget(self, tmp_path: Path) -> None:
+        assert self._size_notices(self._injector(tmp_path, None)) == []
+
+    def test_over_the_budget_names_the_estimate_and_the_budget(self, tmp_path: Path) -> None:
+        injector = self._injector(tmp_path, 10)
+        block = injector._generated_block() or ""
+        [notice] = self._size_notices(injector)
+        assert f"about {estimate_tokens(block):,} estimated tokens" in notice
+        assert "claude_md.max_block_tokens (10)" in notice
+
+    def test_the_largest_contributor_is_named_with_its_trim(self, tmp_path: Path) -> None:
+        [notice] = self._size_notices(self._injector(tmp_path, 10, promoted=["sed_blocker"]))
+        first = notice.split("Largest parts:", 1)[1].split(";", 1)[0]
+        assert "sed_blocker" in first
+        assert "claude_md.promotion.promoted_handlers" in first
+
+    def test_at_most_three_contributors_are_named(self, tmp_path: Path) -> None:
+        [notice] = self._size_notices(self._injector(tmp_path, 10, promoted=["sed_blocker"]))
+        assert notice.split("Largest parts:", 1)[1].count(" tokens") <= 3
+
+    def test_the_size_notice_is_not_a_staleness_notice(self, tmp_path: Path) -> None:
+        """``stale_notices`` answers the upgrade script's question; size is advice only."""
+        injector = self._injector(tmp_path, 10)
+        assert self._size_notices(injector)
+        assert not any("max_block_tokens" in n for n in injector.stale_notices())
+
+    def test_a_failing_notice_source_does_not_drop_the_others(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        injector = ClaudeMdInjector(
+            workspace_root=tmp_path,
+            handlers=[_Stub("g", None, [_rule("R-KNOWN")])],
+            hot_rule_ids=("R-TYPO-RULE",),
+            max_block_tokens=1,
+        )
+
+        def _raise() -> list[str]:
+            raise RuntimeError("size source broke")
+
+        monkeypatch.setattr(injector, "_size_notices", _raise)
+        assert any("R-TYPO-RULE" in notice for notice in injector.current_notices())
+
+    def test_the_default_budget_applies_when_none_is_given(self, tmp_path: Path) -> None:
+        injector = self._injector(tmp_path, None, promoted=["sed_blocker"])
+        block = injector._generated_block() or ""
+        assert estimate_tokens(block) < DEFAULT_MAX_BLOCK_TOKENS
+        assert self._size_notices(injector) == []
 
 
 class TestAnUnknownHotRuleIsReported:

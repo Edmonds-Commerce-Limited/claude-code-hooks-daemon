@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.constants.claude_md_format import DEFAULT_MAX_BLOCK_TOKENS
 from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
 from claude_code_hooks_daemon.constants.handlers import HandlerID
 from claude_code_hooks_daemon.constants.priority import Priority
@@ -25,12 +26,7 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.rule_explain.lookup import discover_handler_rules
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
-
-# DESIGN-PROGRESSIVE-DISCLOSURE.md section 9: a dependency-free estimate
-# (characters / 3.6 tracks cl100k within about 10% on line forms) and a budget
-# of 5,000 estimated tokens for the full-library default render.
-_CHARS_PER_TOKEN = 3.6
-_MAX_BLOCK_TOKENS = 5000
+from claude_code_hooks_daemon.utils.token_estimate import estimate_tokens
 
 
 def _project_root() -> Path:
@@ -94,10 +90,12 @@ def test_every_shipped_hot_rule_has_its_fix_resident(tiered_block: str) -> None:
 
 
 def test_the_default_render_is_inside_its_token_budget(tiered_block: str) -> None:
-    estimate = len(tiered_block) / _CHARS_PER_TOKEN
-    assert estimate <= _MAX_BLOCK_TOKENS, (
-        f"the full-library tiered block is about {estimate:.0f} tokens "
-        f"({len(tiered_block)} characters), over the {_MAX_BLOCK_TOKENS} budget"
+    """The shipped ``claude_md.max_block_tokens`` default is what a client with every
+    handler enabled and nothing promoted renders inside (design section 9)."""
+    estimate = estimate_tokens(tiered_block)
+    assert estimate <= DEFAULT_MAX_BLOCK_TOKENS, (
+        f"the full-library tiered block is about {estimate} tokens "
+        f"({len(tiered_block)} characters), over the {DEFAULT_MAX_BLOCK_TOKENS} budget"
     )
 
 

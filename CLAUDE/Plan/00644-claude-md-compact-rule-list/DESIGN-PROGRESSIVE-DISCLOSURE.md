@@ -59,9 +59,18 @@ Of the 11 handlers promoted in this repository, 6 had no denies in the window: t
 ### 2.3 What the data cannot tell us yet
 
 1. **Sessions are not distinguishable.** Every agent-facing deny carries the same session ID, because sub-agents log under their parent's session. `block-report` therefore reports `distinct_sessions: 1` for every handler. Its promotion rule needs at least 3 sessions, so it can never recommend promoting anything on a long-lived seat, and it flags all 11 promoted handlers as `promoted-but-cold`, even sed_blocker (60 blocks) and pipe_blocker (30).
+
 2. **There is no agent ID**, so a first deny cannot be told apart from a repeat. The metric that matters is the **first-fire rate**: how many agents hit a rule at least once. CLAUDE.md guidance can only prevent a first fire; after it, the block message has already taught the rule. Raw counts overweight one agent that retries a pattern ten times.
-3. **The two sources disagree.** block-report counts 132 secret_file_guard denies and the verdict log counts 65, because they cover different windows and attribute denies differently. Neither has been reconciled against the other.
+
+3. **The two sources disagree.** block-report counts 132 secret_file_guard denies and the verdict log counts 65. They are not expected to agree, for two reasons:
+
+   - **Window.** The verdict log is a capped rolling sample (`verdict_log.py`): when it fills, its oldest half is dropped. block-report reads every transcript still on disk.
+   - **Attribution.** The verdict log records the rule ID the chain resolved for each decision. block-report reads the `BLOCKED [R-...]` headline out of the deny text, or a fingerprint for older text, and skips a deny it cannot attribute.
+
+   For hot-list decisions, block-report is the source: it covers the longer window, and it now counts distinct agents per rule.
+
 4. **One project is not a sample.** This repository is the daemon itself: it is heavy on secret-guard and worktree work and has unusual promoted config. A client seat will rank rules differently.
+
 5. **No evidence that resident prose prevents denies.** sed_blocker is promoted, with about 1,000 tokens of prose, and still had 20 denies. Measuring this needs a before/after comparison on the first-fire rate.
 
 ### 2.4 Data to collect across projects

@@ -6,7 +6,10 @@ import pytest
 from pydantic import ValidationError
 
 from claude_code_hooks_daemon.config.models import ClaudeMdConfig, Config, HotRulesConfig
-from claude_code_hooks_daemon.constants.claude_md_format import ClaudeMdRulesFormat
+from claude_code_hooks_daemon.constants.claude_md_format import (
+    DEFAULT_MAX_BLOCK_TOKENS,
+    ClaudeMdRulesFormat,
+)
 from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 
@@ -22,6 +25,20 @@ class TestRulesFormat:
     def test_rejects_an_unknown_format(self) -> None:
         with pytest.raises(ValidationError):
             ClaudeMdConfig.model_validate({"rules_format": "prose"})
+
+
+class TestMaxBlockTokens:
+    def test_defaults_to_the_shipped_budget(self) -> None:
+        assert Config().claude_md.max_block_tokens == DEFAULT_MAX_BLOCK_TOKENS == 5000
+
+    def test_accepts_a_project_budget(self) -> None:
+        config = ClaudeMdConfig.model_validate({"max_block_tokens": 12000})
+        assert config.max_block_tokens == 12000
+
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_rejects_a_budget_below_one(self, value: int) -> None:
+        with pytest.raises(ValidationError):
+            ClaudeMdConfig.model_validate({"max_block_tokens": value})
 
 
 class TestHotRules:

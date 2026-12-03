@@ -254,6 +254,7 @@ def note_unmeasured(
             handler=handler,
             verdict=UNMEASURED_VERDICT,
             detail={"agent_id": agent_id, "reason": reason},
+            agent=agent_id,
         )
     except OSError as exc:
         log_and_continue(

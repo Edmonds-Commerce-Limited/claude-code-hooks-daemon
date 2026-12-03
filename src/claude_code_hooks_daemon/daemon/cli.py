@@ -4657,13 +4657,14 @@ def claude_md_block_is_stale(config: Config, project_path: Path) -> bool:
     The upgrade script asks this after a restart. The controller is built with
     the deferred start-up and the deferred steps (CLAUDE.md injection, asset and
     rules syncs) are dropped, so the answer comes from the registered handlers
-    alone.
+    alone. The ``max_block_tokens`` size advice is left out: an up-to-date block
+    over budget is not stale (Plan 00644).
     """
     controller = _build_initialised_controller(
         config, project_path, defer_nonessential_startup=True
     )
     controller.take_deferred_startup()
-    return bool(controller.claude_md_notices())
+    return bool(controller.claude_md_stale_notices())
 
 
 def _regenerate_docs_refusal(project_path: Path) -> str | None:
@@ -11964,21 +11965,22 @@ def cmd_tool_report(args: argparse.Namespace) -> int:
 
 
 def cmd_block_report(args: argparse.Namespace) -> int:
-    """Produce the handler block-frequency report (Plan 00116 Task 2b.1).
+    """Produce the rule and handler block-frequency report (Plan 00116, Plan 00644).
 
     Scans the project's Claude Code session transcripts for hook DENY
-    events, attributes each to a blocking handler by deny-message
-    fingerprint, and prints a ranked report plus a data-driven promotion
-    recommendation (Decision I). RECOMMENDS only — the committed
-    ``claude_md.promotion.promoted_handlers`` config list is the contract
-    the injector reads, not this report. Privacy: only handler names and
-    counts are read out of the transcripts; command text and file contents
-    never reach the report.
+    events, attributes each to a rule and a blocking handler by deny-message
+    fingerprint, and prints a per-rule table with a recommended
+    ``claude_md.hot_rules.add`` list (denies >= ``min_blocks`` AND distinct
+    agents >= ``min_agents``) plus a frequency-only handler table.
+    RECOMMENDS only: the committed config is the contract the injector reads.
+    With ``--export`` it instead writes ``block-report-export.json``: per-rule
+    counts for library rules only, with no paths, ids or text. Privacy: only
+    rule and handler names and counts are read out of the transcripts.
 
     Args:
         args: Parsed CLI arguments with optional ``project_root``,
             ``transcripts_dir`` (override for tests/unusual layouts),
-            ``json_output`` and ``no_write``.
+            ``json_output``, ``no_write`` and ``export``.
 
     Returns:
         0 on success (a project with no transcripts yet still reports),
@@ -11986,6 +11988,7 @@ def cmd_block_report(args: argparse.Namespace) -> int:
     """
     from claude_code_hooks_daemon.block_report.analyser import analyse_transcripts
     from claude_code_hooks_daemon.block_report.report import (
+        build_export,
         build_report,
         render_markdown,
         report_to_json,
@@ -12010,11 +12013,33 @@ def cmd_block_report(args: argparse.Namespace) -> int:
     transcripts_root = _report_transcripts_root(args, project_root)
 
     summary = analyse_transcripts(transcripts_root)
+
+    if getattr(args, "export", False):
+        from claude_code_hooks_daemon.version import __version__
+
+        export = build_export(summary, daemon_version=__version__)
+        if getattr(args, "json_output", False):
+            print(json.dumps(export, indent=2))
+        if not getattr(args, "no_write", False):
+            reports_dir = _daemon_untracked_dir(project_root) / "reports"
+            try:
+                reports_dir.mkdir(parents=True, exist_ok=True)
+                (reports_dir / "block-report-export.json").write_text(
+                    json.dumps(export, indent=2) + "\n", encoding="utf-8"
+                )
+            except OSError as exc:
+                print(f"ERROR: cannot write export file: {exc}", file=sys.stderr)
+                return 2
+            if not getattr(args, "json_output", False):
+                print(f"Export written to {reports_dir}/block-report-export.json")
+        return 0
+
     report = build_report(
         summary,
         promoted_handlers=promotion.promoted_handlers,
+        hot_rule_ids=config.claude_md.hot_rules.effective_ids(),
         min_blocks=promotion.min_blocks,
-        min_sessions=promotion.min_sessions,
+        min_agents=promotion.min_agents,
     )
     markdown = render_markdown(report)
     payload = report_to_json(report)
@@ -14278,8 +14303,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser_block_report = subparsers.add_parser(
         "block-report",
         help=(
-            "Report hook-deny frequency per handler from session transcripts "
-            "vs the claude_md.promotion config (recommends only)"
+            "Report hook-deny frequency per rule and handler from session "
+            "transcripts and recommend claude_md.hot_rules additions (recommends only)"
+        ),
+    )
+    parser_block_report.add_argument(
+        "--export",
+        dest="export",
+        action="store_true",
+        help=(
+            "Write block-report-export.json instead: per-rule deny/agent counts "
+            "for library rules only (no paths, ids or text), safe to share"
         ),
     )
     parser_block_report.add_argument(

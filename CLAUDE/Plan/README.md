@@ -8,7 +8,7 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Now (in flight)
 
-- [00644: claude md compact rule list](00644-claude-md-compact-rule-list/PLAN.md) - In Progress (client report: the injected block was 73% of a CLAUDE.md; PR 319 escapes pipes in rule-table cells; the measured compact-list "quick option" waits as draft PR 321 until the owner picks a block design)
+- [00644: claude md compact rule list](00644-claude-md-compact-rule-list/PLAN.md) - In Progress (tiered CLAUDE.md block, size budget and per-rule block-report shipped; open: post-merge block regeneration and owner questions Q4, Q5)
 
 - [00627: scratch management ttl and filing](00627-scratch-management-ttl-and-filing/PLAN.md) - In Progress (owner request: a 24-hour TTL per scratch entry, then filed, archived or kept only on machine proof; `scratch-sweep`, caps, per-session directories; Phases 1-5, 6.1, 6.2 and 7 on main at `e769e01f8`; open: Tasks 0.2, 0.3, 3.9, 6.3 (blocked on Plan 00623), Phase 8, owner call on the keep-marker guard and unparseable commands; takes over Plan 00560's sweep)
 
@@ -329,7 +329,7 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Plan Statistics
 
-- **Total Plans Created**: 643 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 644 (count = `hooksdaemon.latestPlanNumber` git counter)
 
 - **Completed**: 534 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
@@ -339,18 +339,18 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 83 + 534 + 14 = **631 folders**, spanning
-  **628 distinct plan numbers** — three numbers carry two folders each, the
+- **Folder-to-number reconciliation**: 85 + 534 + 14 = **633 folders**, spanning
+  **630 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names
   (`001-`, `002-`, `003-`), so they count as present. That leaves **14** of the
-  642 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
+  644 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
   00145, 00191, 00195, 00210, 00258, 00300, 00303, 00325, 00611 — abandoned drafts, numbers
   burned by transient probes (00195 during the v3.51.0 acceptance run, 00258
   during the v3.54.0 one), one withdrawn duplicate (00210, scaffolded by a
   sub-agent that then found Plan 00208 already covered the work), and 00611,
   filed only on an unmerged work branch (commit `833dcf072`).
-  628 + 14 = 642. ✅
+  630 + 14 = 644. ✅
 
   Note on **00191**: it stays folderless deliberately. The number was claimed
   by a branch that renumbered itself and was never merged; Plan 00267

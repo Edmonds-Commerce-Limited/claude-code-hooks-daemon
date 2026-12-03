@@ -640,6 +640,29 @@ def verdict(probe: ExecutableProbe, observed_decision: str, observed_text: str) 
     return None
 
 
+_RULE_HEADLINE_PATTERN: Final = re.compile(r"BLOCKED \[(R-[A-Z0-9-]+)\]")
+
+
+def missing_rule_pointer(observed_decision: str, observed_text: str) -> str | None:
+    """A deny filed under a rule must name that rule's ``explain-rule`` pointer (Plan 00644).
+
+    Once a cold rule's Fix left CLAUDE.md, the block message is where an agent
+    finds it, so a live deny that carries a ``BLOCKED [R-...]`` headline and no
+    ``explain-rule <ID>`` pointer for that same ID is a gap. Only a deny is
+    judged, and only one carrying a rule headline; the wrapper path in front of
+    ``explain-rule`` differs per install, so it is not compared.
+    """
+    if (observed_decision or "").strip().lower() not in _REFUSAL_SPELLINGS:
+        return None
+    match = _RULE_HEADLINE_PATTERN.search(observed_text)
+    if match is None:
+        return None
+    rule_id = match.group(1)
+    if f"explain-rule {rule_id}" in observed_text:
+        return None
+    return f"deny filed under {rule_id} names no `explain-rule {rule_id}` pointer"
+
+
 #: The largest share of a run's lint_on_edit probes that may time out and still
 #: leave the run meaningful. One slow toolchain on a loaded runner is an
 #: environment fact; past this share the linters as a whole did not run, and
