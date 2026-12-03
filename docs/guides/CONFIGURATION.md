@@ -447,6 +447,7 @@ claude_md:
   hot_rules:
     add: [R-GIT-RESET-HARD]       # also keep these resident
     remove: [R-SECRET-READ]       # take these off the shipped list
+  max_block_tokens: 5000          # SessionStart notice above this estimate
   promotion:
     promoted_handlers: []         # handlers whose full prose stays resident
 ```
@@ -463,6 +464,10 @@ The daemon writes a `<hooksdaemon>` block into `CLAUDE.md`, loaded in every sess
 A promoted handler's rules are not repeated as hot or handler lines. Every rule ID stays resident in one of the tiers. A rule's Why is never resident: every block message carries the rule's fix and the `explain-rule <ID>` command that prints its full detail, after the handler's own text and before the closing `To disable:` line.
 
 The shipped hot list is data, in `constants/claude_md_hot_rules.py`: the rules most often denied in practice. `add` entries follow it; an entry must be a rule ID (`R-...`), and one ID in both lists is a config error. An `add` entry no loaded handler declares renders nothing and is reported at SessionStart and in the daemon log. `list` renders every rule as an `ID: blocked - fix` line; `table` restores the earlier four-column table. Both are kept for one release cycle.
+
+`claude_md.max_block_tokens` (default 5,000) is the block's size budget, in tokens estimated as characters divided by 3.6. Above it, each SessionStart carries a notice naming the three largest parts of the block and the setting that trims each; it never blocks. Every library handler enabled with nothing promoted renders inside the default, so the usual cause is promoted prose.
+
+`hooks-daemon block-report` counts denies per rule and per agent (the main session and each sub-agent count separately) from this project's transcripts, and suggests `hot_rules.add` entries for rules at or over `promotion.min_blocks` denies and `promotion.min_agents` agents (defaults 5 and 2). `promotion.min_sessions` is still accepted and no longer read. `block-report --export` writes only rule IDs of library handlers with their deny and agent counts and the daemon version, for sharing; it is never sent anywhere by the daemon.
 
 ## Ownership statement (`claude_md.ownership`)
 

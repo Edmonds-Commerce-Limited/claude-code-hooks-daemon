@@ -30,7 +30,10 @@ from claude_code_hooks_daemon.config.exception_entries import (
 )
 from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
 from claude_code_hooks_daemon.constants import ConfigKey, EventKey, Timeout, wired_event_metas
-from claude_code_hooks_daemon.constants.claude_md_format import ClaudeMdRulesFormat
+from claude_code_hooks_daemon.constants.claude_md_format import (
+    DEFAULT_MAX_BLOCK_TOKENS,
+    ClaudeMdRulesFormat,
+)
 from claude_code_hooks_daemon.constants.events import EventType
 from claude_code_hooks_daemon.constants.handlers import HANDLER_KEY_ALIASES
 from claude_code_hooks_daemon.core.handler_scope import (
@@ -3333,19 +3336,23 @@ class PromotionConfig(BaseModel):
     so the safe default is pure progressive disclosure (every blocking
     handler reduced to a rule-table row, verbose only on first fire).
 
-    ``bin/hooks-daemon block-report`` re-derives a RECOMMENDED promoted set
-    from this project's own transcripts using ``min_blocks``/
-    ``min_sessions`` as its threshold — the recommendation is advisory; the
+    ``bin/hooks-daemon block-report`` recommends additions to the HOT RULE
+    list (``claude_md.hot_rules``) from this project's own transcripts, using
+    ``min_blocks`` and ``min_agents`` as its per-rule threshold. It makes no
+    promotion recommendation: prose promotion is the project's choice. The
     committed ``promoted_handlers`` list is the contract the injector
     actually reads.
 
     Attributes:
         promoted_handlers: Handler config keys whose guidance stays fully
             resident in the injected block.
-        min_blocks: Total block count ``block-report`` uses as its
-            promotion-recommendation threshold.
-        min_sessions: Distinct-session count ``block-report`` uses as its
-            promotion-recommendation threshold.
+        min_blocks: Deny count a rule needs for ``block-report`` to recommend
+            it as hot.
+        min_sessions: Still loaded so existing configs keep working, but no
+            longer used by any recommendation: sub-agents run under their
+            parent's session, so a session count cannot measure spread.
+        min_agents: Distinct agents (transcript files) that must have been
+            denied by a rule for ``block-report`` to recommend it as hot.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3360,7 +3367,12 @@ class PromotionConfig(BaseModel):
     min_sessions: int = Field(
         default=2,
         ge=0,
-        description="Distinct-session threshold for the promotion recommendation",
+        description="Deprecated: loaded for compatibility, used by no recommendation",
+    )
+    min_agents: int = Field(
+        default=2,
+        ge=0,
+        description="Distinct-agent threshold for the hot-rule recommendation",
     )
 
 
@@ -3431,6 +3443,8 @@ class ClaudeMdConfig(BaseModel):
             ``ClaudeMdRulesFormat``. ``list`` and ``table`` are kept for one
             release cycle.
         hot_rules: Adjustments to the shipped hot-rule list, read by ``tiered``.
+        max_block_tokens: Estimated-token size above which SessionStart
+            advises trimming the block; never a deny.
         promotion: Data-driven handler promotion policy (Decision I).
         ownership: ``own`` (default) leads the block with the ownership
             sentence and enables the daemon's ownership hint drops; ``off``
@@ -3446,6 +3460,11 @@ class ClaudeMdConfig(BaseModel):
         description="tiered | list | table: how enforced rules are rendered",
     )
     hot_rules: HotRulesConfig = Field(default_factory=HotRulesConfig)
+    max_block_tokens: int = Field(
+        default=DEFAULT_MAX_BLOCK_TOKENS,
+        ge=1,
+        description="Estimated tokens above which SessionStart advises trimming the block",
+    )
     promotion: PromotionConfig = Field(default_factory=PromotionConfig)
     ownership: ClaudeMdOwnership = Field(
         default=ClaudeMdOwnership.OWN,

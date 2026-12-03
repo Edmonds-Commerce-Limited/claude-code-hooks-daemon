@@ -48,6 +48,7 @@ from claude_code_hooks_daemon.daemon.playbook_harness import (
     lint_timeout,
     lint_unusable_failure,
     main_checkout_root,
+    missing_rule_pointer,
     plan_probe,
     split_playbook,
     verdict,
@@ -823,3 +824,28 @@ class TestALintTimeoutIsInconclusive:
     def test_a_run_with_no_timeouts_has_nothing_to_report(self) -> None:
         assert lint_unusable_failure([], lint_probes=20) is None
         assert inconclusive_skip_reason([]) is None
+
+
+class TestEveryRuleDenyNamesItsExplainPointer:
+    """Plan 00644 design section 5.2: the live-deny half of the footer parity check."""
+
+    def test_a_rule_deny_with_its_pointer_passes(self) -> None:
+        text = "BLOCKED [R-PIPE-X]: pipe\n\nFix: capture\nFull detail: hd explain-rule R-PIPE-X"
+        assert missing_rule_pointer("deny", text) is None
+
+    def test_a_rule_deny_without_its_pointer_fails_naming_the_rule(self) -> None:
+        failure = missing_rule_pointer("deny", "BLOCKED [R-PIPE-X]: pipe, and nothing else")
+        assert failure is not None
+        assert "R-PIPE-X" in failure
+        assert "explain-rule" in failure
+
+    def test_a_pointer_to_another_rule_does_not_count(self) -> None:
+        text = "BLOCKED [R-PIPE-X]: pipe\nhd explain-rule R-OTHER"
+        assert missing_rule_pointer("deny", text) is not None
+
+    @pytest.mark.parametrize("decision", ["allow", "", "ask"])
+    def test_only_a_deny_is_judged(self, decision: str) -> None:
+        assert missing_rule_pointer(decision, "BLOCKED [R-PIPE-X]: pipe") is None
+
+    def test_a_deny_filed_under_no_rule_is_not_judged(self) -> None:
+        assert missing_rule_pointer("deny", "BLOCKED: a hand-written reason") is None

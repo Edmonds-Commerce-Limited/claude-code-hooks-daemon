@@ -25,6 +25,9 @@ def _args(project_root: Path, transcripts_dir: Path, **overrides: Any) -> argpar
     return argparse.Namespace(**values)
 
 
+_RULE_DENY = "BLOCKED [R-SED-FILE-MODIFICATION]: `sed` is blocked.\n\nBLOCKED command: echo hi"
+
+
 def _deny_line(session_id: str, reason: str) -> str:
     return json.dumps(
         {
@@ -126,14 +129,67 @@ class TestCmdBlockReport:
     ) -> None:
         root, transcripts = project
         (root / ".claude" / "hooks-daemon.yaml").write_text(
-            "claude_md:\n  promotion:\n    min_blocks: 1\n    min_sessions: 1\n"
+            "claude_md:\n  promotion:\n    min_blocks: 1\n    min_sessions: 1\n    min_agents: 1\n"
+        )
+        (transcripts / "11111111-1111-1111-1111-111111111111.jsonl").write_text(
+            _deny_line("s1", _RULE_DENY)
         )
         assert cmd_block_report(_args(root, transcripts)) == 0
         reports_dir = root / ".claude" / "hooks-daemon" / "untracked" / "reports"
         payload = json.loads((reports_dir / "block-report.json").read_text())
         assert payload["min_blocks"] == 1
-        row = next(r for r in payload["rows"] if r["handler"] == "sed_blocker")
-        assert row["recommended_promote"] is True
+        assert payload["min_agents"] == 1
+        row = next(r for r in payload["rules"] if r["rule_id"] == "R-SED-FILE-MODIFICATION")
+        assert row["denies"] == 1
+        assert row["distinct_agents"] == 1
+        assert "recommended_hot" in row
+
+    def test_effective_hot_list_marks_currently_hot(
+        self, project: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root, transcripts = project
+        (root / ".claude" / "hooks-daemon.yaml").write_text(
+            "claude_md:\n  hot_rules:\n    add:\n      - R-SED-FILE-MODIFICATION\n"
+        )
+        (transcripts / "11111111-1111-1111-1111-111111111111.jsonl").write_text(
+            _deny_line("s1", _RULE_DENY)
+        )
+        assert cmd_block_report(_args(root, transcripts, no_write=True, json_output=True)) == 0
+        payload = json.loads(capsys.readouterr().out)
+        row = next(r for r in payload["rules"] if r["rule_id"] == "R-SED-FILE-MODIFICATION")
+        assert row["currently_hot"] is True
+
+    def test_export_writes_only_version_and_rule_counts(
+        self, project: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root, transcripts = project
+        (transcripts / "11111111-1111-1111-1111-111111111111.jsonl").write_text(
+            _deny_line("s1", _RULE_DENY)
+        )
+        assert cmd_block_report(_args(root, transcripts, export=True)) == 0
+        reports_dir = root / ".claude" / "hooks-daemon" / "untracked" / "reports"
+        export = json.loads((reports_dir / "block-report-export.json").read_text())
+        assert set(export) == {"daemon_version", "rules"}
+        assert set(export["rules"]) == {"R-SED-FILE-MODIFICATION"}
+        assert set(export["rules"]["R-SED-FILE-MODIFICATION"]) == {
+            "denies",
+            "agents",
+            "first_seen",
+            "last_seen",
+        }
+        assert export["rules"]["R-SED-FILE-MODIFICATION"]["agents"] == 1
+        raw = (reports_dir / "block-report-export.json").read_text()
+        assert "11111111" not in raw
+        assert "echo hi" not in raw
+        assert not (reports_dir / "block-report.json").exists()
+
+    def test_export_with_json_prints_the_export(
+        self, project: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root, transcripts = project
+        assert cmd_block_report(_args(root, transcripts, export=True, json_output=True)) == 0
+        printed = json.loads(capsys.readouterr().out)
+        assert set(printed) == {"daemon_version", "rules"}
 
     def test_json_output_prints_machine_readable(
         self, project: tuple[Path, Path], capsys: pytest.CaptureFixture[str]

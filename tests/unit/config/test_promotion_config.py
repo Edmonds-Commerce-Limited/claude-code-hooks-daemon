@@ -42,6 +42,12 @@ class TestPromotionConfig:
         with pytest.raises(ValidationError):
             PromotionConfig.model_validate({"min_blocks": -1})
 
+    def test_min_agents_defaults_to_two_and_must_be_non_negative(self) -> None:
+        assert PromotionConfig().min_agents == 2
+        assert PromotionConfig.model_validate({"min_agents": 0}).min_agents == 0
+        with pytest.raises(ValidationError):
+            PromotionConfig.model_validate({"min_agents": -1})
+
     def test_min_sessions_must_be_non_negative(self) -> None:
         with pytest.raises(ValidationError):
             PromotionConfig.model_validate({"min_sessions": -1})

@@ -33,14 +33,14 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from claude_code_hooks_daemon.block_report.fingerprints import attribute_deny
+from claude_code_hooks_daemon.block_report.fingerprints import attribute_deny, attribute_rule
 from claude_code_hooks_daemon.tool_report.analyser import transcripts_root_for
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["BlockSummary", "BlockUsage", "analyse_transcripts", "transcripts_root_for"]
+__all__ = ["BlockSummary", "BlockUsage", "RuleUsage", "analyse_transcripts", "transcripts_root_for"]
 
 # A transcript line longer than this (in decoded characters, not raw bytes
 # -- the file is opened in text mode) is skipped without parsing — mirrors
@@ -65,6 +65,25 @@ class BlockUsage:
     last_seen: str | None
 
 
+@dataclass(frozen=True)
+class RuleUsage:
+    """Observed deny counts for one rule.
+
+    An AGENT is one transcript file: the main ``<session>.jsonl`` and each
+    ``<session>/subagents/*.jsonl`` are distinct agents, keyed by their path
+    relative to the transcripts root. Sub-agents run under their parent's
+    session, so ``sessions`` cannot measure spread; ``agents`` can.
+    """
+
+    rule_id: str
+    handler: str | None
+    total: int
+    agents: frozenset[str]
+    sessions: frozenset[str]
+    first_seen: str | None
+    last_seen: str | None
+
+
 @dataclass
 class BlockSummary:
     """Aggregate scan result across a project's transcripts."""
@@ -74,6 +93,7 @@ class BlockSummary:
     malformed_lines: int
     unattributed_denies: int
     blocks: dict[str, BlockUsage] = field(default_factory=dict)
+    rules: dict[str, RuleUsage] = field(default_factory=dict)
 
 
 def _session_key(transcript: Path, root: Path) -> str:
@@ -162,8 +182,16 @@ def analyse_transcripts(transcripts_root: Path) -> BlockSummary:
     malformed_lines = 0
     unattributed_denies = 0
 
+    rule_totals: Counter[str] = Counter()
+    rule_handler: dict[str, str | None] = {}
+    rule_agents: dict[str, set[str]] = {}
+    rule_sessions: dict[str, set[str]] = {}
+    rule_first: dict[str, str] = {}
+    rule_last: dict[str, str] = {}
+
     for transcript in sorted(transcripts_root.rglob("*.jsonl")):
         session = _session_key(transcript, transcripts_root)
+        agent = path_relative_to(transcript, transcripts_root).as_posix()
         sessions_seen.add(session)
         transcripts_scanned += 1
         try:
@@ -180,6 +208,17 @@ def analyse_transcripts(transcripts_root: Path) -> BlockSummary:
             continue
         malformed_lines += file_malformed
         for event in events:
+            rule_id = attribute_rule(event.reason)
+            if rule_id is not None:
+                rule_totals[rule_id] += 1
+                rule_handler[rule_id] = attribute_deny(event.reason)
+                rule_agents.setdefault(rule_id, set()).add(agent)
+                rule_sessions.setdefault(rule_id, set()).add(session)
+                if event.timestamp is not None:
+                    if rule_id not in rule_first or event.timestamp < rule_first[rule_id]:
+                        rule_first[rule_id] = event.timestamp
+                    if rule_id not in rule_last or event.timestamp > rule_last[rule_id]:
+                        rule_last[rule_id] = event.timestamp
             handler = attribute_deny(event.reason)
             if handler is None:
                 unattributed_denies += 1
@@ -205,4 +244,16 @@ def analyse_transcripts(transcripts_root: Path) -> BlockSummary:
         malformed_lines=malformed_lines,
         unattributed_denies=unattributed_denies,
         blocks=blocks,
+        rules={
+            rule_id: RuleUsage(
+                rule_id=rule_id,
+                handler=rule_handler.get(rule_id),
+                total=total,
+                agents=frozenset(rule_agents[rule_id]),
+                sessions=frozenset(rule_sessions[rule_id]),
+                first_seen=rule_first.get(rule_id),
+                last_seen=rule_last.get(rule_id),
+            )
+            for rule_id, total in rule_totals.items()
+        },
     )
