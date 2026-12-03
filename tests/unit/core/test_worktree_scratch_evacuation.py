@@ -37,6 +37,7 @@ def row(
     due: bool = True,
     ttl_hold: Verdict | None = None,
     walk_complete: bool = True,
+    idle_seconds: float | None = None,
 ) -> EntryRow:
     return EntryRow(
         name=name,
@@ -55,11 +56,14 @@ def row(
         uncovered=(),
         uncovered_count=0,
         ttl_hold=ttl_hold,
+        idle_seconds=idle_seconds,
     )
 
 
-def not_due(name: str, held: Verdict = Verdict.DISPOSABLE) -> EntryRow:
-    return row(name, Verdict.LIVE, due=False, ttl_hold=held)
+def not_due(
+    name: str, held: Verdict = Verdict.DISPOSABLE, *, idle_seconds: float | None = None
+) -> EntryRow:
+    return row(name, Verdict.LIVE, due=False, ttl_hold=held, idle_seconds=idle_seconds)
 
 
 @pytest.fixture
@@ -165,7 +169,7 @@ class TestBlockers:
 
     @pytest.mark.parametrize(
         "verdict",
-        [Verdict.PROTECTED, Verdict.KEPT, Verdict.REFERENCED, Verdict.STUCK, Verdict.LIVE],
+        [Verdict.PROTECTED, Verdict.KEPT, Verdict.STUCK, Verdict.LIVE],
     )
     def test_a_due_row_with_a_holding_verdict_blocks(self, root: Path, verdict: Verdict) -> None:
         make(root, "a", "b")
@@ -276,3 +280,122 @@ class TestBlockers:
         make(root, "a", "b")
         result = gate(report(root, not_due("a"), row("b", Verdict.PROTECTED)))
         assert result.consent is None
+
+
+_HOUR_SECONDS = 3600.0
+
+
+def quiet_gate(rep: SweepReport, minutes: int = 60) -> EvacuationGate:
+    return evacuation_gate(rep, ttl_hours=TTL, max_inodes=MAX, quiet_minutes=minutes)
+
+
+class TestQuietWindow:
+    """Plan 00646 Task 2.9 (N824): age alone no longer holds a merged branch's entry."""
+
+    def test_a_young_entry_quiet_past_the_window_passes_and_is_consented(self, root: Path) -> None:
+        make(root, "a")
+        result = quiet_gate(report(root, not_due("a", idle_seconds=2 * _HOUR_SECONDS)))
+        assert result.blockers == ()
+        assert result.consent is not None
+        assert result.consent.evacuating is True
+        assert result.consent.idle_hours == 1.0
+        assert result.consent.consented == frozenset({str(root / "a")})
+
+    def test_a_young_entry_written_inside_the_window_blocks_naming_it(self, root: Path) -> None:
+        make(root, "a")
+        result = quiet_gate(report(root, not_due("a", idle_seconds=10 * 60.0)), minutes=60)
+        assert len(result.blockers) == 1
+        assert result.blockers[0].startswith("a: ")
+        assert "10 minute" in result.blockers[0]
+        assert "60-minute quiet window" in result.blockers[0]
+        assert "branches.evacuation_quiet_minutes" in result.blockers[0]
+        assert result.consent is None
+
+    def test_the_window_edge_is_quiet(self, root: Path) -> None:
+        make(root, "a")
+        result = quiet_gate(report(root, not_due("a", idle_seconds=_HOUR_SECONDS)))
+        assert result.blockers == ()
+
+    def test_a_zero_window_passes_an_entry_written_just_now(self, root: Path) -> None:
+        make(root, "a")
+        result = quiet_gate(report(root, not_due("a", idle_seconds=0.0)), minutes=0)
+        assert result.blockers == ()
+
+    def test_a_referenced_young_entry_passes_once_quiet(self, root: Path) -> None:
+        make(root, "a")
+        result = quiet_gate(
+            report(root, not_due("a", Verdict.REFERENCED, idle_seconds=2 * _HOUR_SECONDS))
+        )
+        assert result.blockers == ()
+        assert dict(result.by_verdict) == {"REFERENCED": 1}
+
+    def test_a_referenced_young_entry_inside_the_window_blocks(self, root: Path) -> None:
+        make(root, "a")
+        result = quiet_gate(report(root, not_due("a", Verdict.REFERENCED, idle_seconds=60.0)))
+        assert "quiet window" in result.blockers[0]
+
+    @pytest.mark.parametrize("verdict", [Verdict.KEPT, Verdict.PROTECTED, Verdict.STUCK])
+    def test_kept_protected_and_stuck_young_entries_still_block_when_quiet(
+        self, root: Path, verdict: Verdict
+    ) -> None:
+        make(root, "a")
+        result = quiet_gate(report(root, not_due("a", verdict, idle_seconds=9 * _HOUR_SECONDS)))
+        assert result.blockers == (f"a: {verdict.value} (not yet due)",)
+
+    def test_an_entry_in_use_blocks_whatever_its_quiet(self, root: Path) -> None:
+        """LIVE with no ttl_hold is LIVE because something uses it, never because it is young."""
+        make(root, "a")
+        in_use = row("a", Verdict.LIVE, due=False, idle_seconds=99 * _HOUR_SECONDS)
+        result = quiet_gate(report(root, in_use), minutes=0)
+        assert result.blockers == ("a: LIVE",)
+
+    def test_a_due_referenced_entry_passes_on_the_terms_of_a_young_one(self, root: Path) -> None:
+        """Age must not flip the outcome: an old cited entry goes where a young one does."""
+        make(root, "a")
+        result = quiet_gate(report(root, row("a", Verdict.REFERENCED)))
+        assert result.blockers == ()
+        assert dict(result.by_verdict) == {"REFERENCED": 1}
+
+    def test_a_due_referenced_session_child_passes_too(self, root: Path) -> None:
+        name = "s-20261121T000000Z-abcdefgh"
+        (root / name).mkdir()
+        (root / name / "child").mkdir()
+        info = (root / name).stat()
+        sub = SweepReport(
+            str(root / name),
+            (row("child", Verdict.REFERENCED),),
+            True,
+            (),
+            (),
+            identity=(info.st_dev, info.st_ino),
+        )
+        rep = dataclasses.replace(report(root, row(name, Verdict.STUCK)), sessions=(sub,))
+        assert quiet_gate(rep).blockers == ()
+
+    def test_a_session_child_follows_the_same_rule(self, root: Path) -> None:
+        name = "s-20261121T000000Z-abcdefgh"
+        (root / name).mkdir()
+        (root / name / "child").mkdir()
+        info = (root / name).stat()
+        loud = SweepReport(
+            str(root / name),
+            (not_due("child", idle_seconds=60.0),),
+            True,
+            (),
+            (),
+            identity=(info.st_dev, info.st_ino),
+        )
+        rep = dataclasses.replace(report(root, row(name, Verdict.STUCK)), sessions=(loud,))
+        assert "quiet window" in quiet_gate(rep).blockers[0]
+        quiet = dataclasses.replace(loud, rows=(not_due("child", idle_seconds=2 * _HOUR_SECONDS),))
+        rep = dataclasses.replace(report(root, row(name, Verdict.STUCK)), sessions=(quiet,))
+        assert quiet_gate(rep).blockers == ()
+
+    def test_the_default_window_is_zero_so_a_caller_that_names_none_waits_for_nothing(
+        self, root: Path
+    ) -> None:
+        make(root, "a")
+        result = gate(report(root, not_due("a", idle_seconds=0.0)))
+        assert result.blockers == ()
+        assert result.consent is not None
+        assert result.consent.evacuating is True

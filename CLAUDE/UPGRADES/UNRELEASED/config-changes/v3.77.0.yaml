@@ -6,6 +6,24 @@ breaking: false
 
 config_changes:
   added:
+    - key: branches.evacuation_quiet_minutes
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00646 Task 2.9, N824). How long an entry in a merged
+        worktree's untracked/scratch/ must have been unchanged before its age
+        alone stops holding the worktree. branch-sweep --clean --apply and
+        worktree-reap --reap archive such an entry (restorable) and remove the
+        worktree instead of waiting for the scratch TTL. Default 60 (minimum
+        0; 0 archives a young entry at once). An entry in use, and a kept,
+        protected or stuck one, still holds the worktree; plain scratch-sweep
+        --apply still honours the TTL.
+      migration_note: >-
+        Nothing to do. Raise it if a merged worktree's scratch is routinely
+        written to again after a pause of more than an hour.
+      example_yaml: |
+        branches:
+          evacuation_quiet_minutes: 60
     - key: branches.reject
       recommended: false
       dormant: false

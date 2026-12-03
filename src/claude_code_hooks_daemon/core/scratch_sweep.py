@@ -188,8 +188,18 @@ class EntryRow:
     filing_destination: str = ""
     filing_command: str = ""
     #: :attr:`Judgement.ttl_hold`: set only on a LIVE row held by its TTL alone.
+    #: This is the explicit split between "LIVE because young" (set) and "LIVE
+    #: because in use" (None, with a liveness reason): a worktree evacuation
+    #: releases the first after a quiet window and never the second.
     ttl_hold: Verdict | None = None
     ttl_hold_proofs: tuple[Proof, ...] = ()
+    #: Seconds since the newest activity in the entry (the TTL clock's own
+    #: reading, unrounded). None when the row was built without one.
+    idle_seconds: float | None = None
+
+    def idle_for(self) -> float:
+        """Seconds idle: the exact reading, else the rounded ``age_hours``."""
+        return self.idle_seconds if self.idle_seconds is not None else self.age_hours * 3600.0
 
 
 def pending_verdict(row: EntryRow) -> Verdict:
@@ -938,6 +948,7 @@ def _judge_entry(
         filing_command=proposal.command if proposal else "",
         ttl_hold=judgement.ttl_hold,
         ttl_hold_proofs=judgement.ttl_hold_proofs,
+        idle_seconds=age.age_seconds,
     )
     return row, _entry_pointers(root, resolved_root, name, walk)
 

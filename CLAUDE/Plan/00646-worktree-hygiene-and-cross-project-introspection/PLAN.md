@@ -170,6 +170,12 @@ the code.
   newest event across the local and tracking refs decides (a lift wins a tie),
   so the branch is eligible for the proof-based `branch-sweep --clean` again.
   Exit 2 when the branch is not kept. Tests cover each ref combination.
+- [x] ✅ **Task 2.9**: A merged worktree is no longer held for a day by its own
+  fresh scratch (N824). Evacuation archives an entry held by its age alone
+  once it has been quiet for `branches.evacuation_quiet_minutes` (default 60),
+  and a REFERENCED entry, old or young, is archived as REFERENCED in a
+  never-expiring archive; in-use, KEPT, PROTECTED
+  and STUCK entries still hold, and the check is repeated before packing.
 
 ### Phase 3: Worktree WIP visibility
 
