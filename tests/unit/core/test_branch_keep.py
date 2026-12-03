@@ -11,11 +11,14 @@ from claude_code_hooks_daemon.core import branch_keep
 from claude_code_hooks_daemon.core.branch_keep import (
     KEEP_NOTES_REF,
     BranchKeepError,
+    BranchKeepNotKept,
     BranchKeepSameReason,
     Keep,
+    KeepResult,
     fetch_keeps,
     keep_branch,
     keep_tracking_ref,
+    lift_keep,
     parse_keep_note,
     read_keeps,
 )
@@ -71,6 +74,165 @@ class TestParse:
 
     def test_garbage_is_none(self) -> None:
         assert parse_keep_note("nothing here") is None
+
+
+_KEEP_T1 = "Kept-Reason: k\nKept-By: A\nKept-At: 2026-01-01T00:00:00Z\n"
+_LIFT_T2 = "Lifted-Reason: l\nLifted-By: B\nLifted-At: 2026-02-01T00:00:00Z\n"
+_KEEP_T3 = "Kept-Reason: k2\nKept-By: A\nKept-At: 2026-03-01T00:00:00Z\n"
+
+
+class TestParseLift:
+    def test_newer_lift_means_unkept(self) -> None:
+        assert parse_keep_note(_KEEP_T1 + "\n" + _LIFT_T2) is None
+
+    def test_rekeep_after_lift_is_kept(self) -> None:
+        keep = parse_keep_note(_KEEP_T1 + "\n" + _LIFT_T2 + "\n" + _KEEP_T3)
+        assert keep is not None and keep.reason == "k2"
+
+    def test_order_in_body_does_not_matter_only_timestamp(self) -> None:
+        assert parse_keep_note(_LIFT_T2 + "\n" + _KEEP_T1) is None
+
+    def test_older_lift_does_not_cancel_newer_keep(self) -> None:
+        keep = parse_keep_note(_LIFT_T2 + "\n" + _KEEP_T3)
+        assert keep is not None and keep.reason == "k2"
+
+    def test_equal_timestamps_lift_wins(self) -> None:
+        keep = "Kept-Reason: k\nKept-By: A\nKept-At: 2026-02-01T00:00:00Z\n"
+        assert parse_keep_note(keep + "\n" + _LIFT_T2) is None
+        assert parse_keep_note(_LIFT_T2 + "\n" + keep) is None
+
+    def test_lift_with_bad_stamp_is_ignored(self) -> None:
+        bad = "Lifted-Reason: l\nLifted-By: B\nLifted-At: yesterday\n"
+        assert parse_keep_note(_KEEP_T1 + "\n" + bad) is not None
+
+
+def _lift(repo: Path, tip: str, now: float, reason: str = "gone stale") -> KeepResult:
+    return lift_keep(repo, [tip], reason=reason, remote="origin", user="Tess", now=now)
+
+
+class TestLift:
+    def test_lift_unkeeps_and_pushes(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        keep_branch(repo, [tip], reason="r", remote="origin", user="Tess", now=1_800_000_000)
+        result = _lift(repo, tip, 1_800_000_100)
+        assert result.pushed is True
+        assert read_keeps(repo, {tip}, "origin") == {}
+        body = _git(repo, "notes", f"--ref={KEEP_NOTES_REF}", "show", tip)
+        assert "Kept-Reason: r" in body
+        assert "Lifted-Reason: gone stale" in body
+        assert "Lifted-By: Tess" in body
+        assert "Lifted-At: 2027-01-15T08:01:40Z" in body
+
+    def test_lift_is_visible_from_another_clone(self, repo: Path, tmp_path: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        keep_branch(repo, [tip], reason="r", remote="origin", user="Tess", now=1_800_000_000)
+        _lift(repo, tip, 1_800_000_100)
+        other = tmp_path / "other"
+        _git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+        assert fetch_keeps(other, "origin") is None
+        assert read_keeps(other, {tip}, "origin") == {}
+
+    def test_lift_of_an_unkept_tip_raises_not_kept(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        with pytest.raises(BranchKeepNotKept):
+            _lift(repo, tip, 1.0)
+
+    def test_lift_twice_raises_not_kept(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        keep_branch(repo, [tip], reason="r", remote="origin", user="Tess", now=1_800_000_000)
+        _lift(repo, tip, 1_800_000_100)
+        with pytest.raises(BranchKeepNotKept):
+            _lift(repo, tip, 1_800_000_200)
+
+    def test_not_kept_is_a_keep_error(self) -> None:
+        assert issubclass(BranchKeepNotKept, BranchKeepError)
+
+    @pytest.mark.parametrize("reason", ["", "  ", "a\nb"])
+    def test_bad_reason_refused(self, repo: Path, reason: str) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        keep_branch(repo, [tip], reason="r", remote="origin", user="Tess", now=1_800_000_000)
+        with pytest.raises(BranchKeepError):
+            _lift(repo, tip, 1_800_000_100, reason=reason)
+        assert read_keeps(repo, {tip}, "origin")[tip].reason == "r"
+
+    def test_rekeep_after_lift_is_kept_again(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        keep_branch(repo, [tip], reason="r", remote="origin", user="Tess", now=1_800_000_000)
+        _lift(repo, tip, 1_800_000_100)
+        keep_branch(repo, [tip], reason="r", remote="origin", user="Tess", now=1_800_000_200)
+        assert read_keeps(repo, {tip}, "origin")[tip].at == 1_800_000_200
+
+    def test_push_failure_keeps_lift_local_and_gives_retry(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        keep_branch(repo, [tip], reason="r", remote="origin", user="Tess", now=1_800_000_000)
+        _git(repo, "remote", "set-url", "origin", str(repo / "missing.git"))
+        result = _lift(repo, tip, 1_800_000_100)
+        assert result.pushed is False
+        assert result.retry_command is not None and KEEP_NOTES_REF in result.retry_command
+        assert read_keeps(repo, {tip}, "origin") == {}
+
+    def test_rejected_push_is_union_merged_and_retried(self, repo: Path, tmp_path: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        keep_branch(repo, [tip], reason="r", remote="origin", user="Tess", now=1_800_000_000)
+        other = tmp_path / "other"
+        _git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+        fetch_keeps(other, "origin")
+        _git(other, "config", "user.email", "o@example.com")
+        _git(other, "config", "user.name", "Olly")
+        _git(other, "fetch", "-q", "origin", f"+{KEEP_NOTES_REF}:{KEEP_NOTES_REF}")
+        other_tip = _git(other, "rev-parse", "main")
+        _git(other, "commit", "-q", "--allow-empty", "-m", "second")
+        second = _git(other, "rev-parse", "HEAD")
+        keep_branch(other, [second], reason="x", remote="origin", user="Olly", now=1_800_000_050)
+        result = _lift(repo, tip, 1_800_000_100)
+        assert result.pushed is True
+        assert other_tip == tip
+        assert read_keeps(repo, {tip, second}, "origin").get(tip) is None
+        assert second in read_keeps(repo, {second}, "origin")
+
+
+class TestReadKeepsAcrossRefs:
+    """The newest EVENT across the local and the tracking ref decides."""
+
+    def _put(self, repo: Path, ref: str, tip: str, body: str) -> None:
+        _git(repo, "notes", f"--ref={ref}", "add", "-f", "-m", body, tip)
+
+    def test_local_lift_newer_than_tracking_keep_is_unkept(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        self._put(repo, keep_tracking_ref("origin"), tip, _KEEP_T1)
+        self._put(repo, KEEP_NOTES_REF, tip, _LIFT_T2)
+        assert read_keeps(repo, {tip}, "origin") == {}
+
+    def test_tracking_lift_newer_than_local_keep_is_unkept(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        self._put(repo, KEEP_NOTES_REF, tip, _KEEP_T1)
+        self._put(repo, keep_tracking_ref("origin"), tip, _LIFT_T2)
+        assert read_keeps(repo, {tip}, "origin") == {}
+
+    def test_local_rekeep_after_tracking_lift_is_kept(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        self._put(repo, keep_tracking_ref("origin"), tip, _KEEP_T1 + "\n" + _LIFT_T2)
+        self._put(repo, KEEP_NOTES_REF, tip, _KEEP_T3)
+        assert read_keeps(repo, {tip}, "origin")[tip].reason == "k2"
+
+    def test_tracking_rekeep_after_local_lift_is_kept(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        self._put(repo, KEEP_NOTES_REF, tip, _KEEP_T1 + "\n" + _LIFT_T2)
+        self._put(repo, keep_tracking_ref("origin"), tip, _KEEP_T3)
+        assert read_keeps(repo, {tip}, "origin")[tip].reason == "k2"
+
+    def test_older_lift_in_one_ref_does_not_cancel_newer_keep_in_other(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        self._put(repo, KEEP_NOTES_REF, tip, _LIFT_T2)
+        self._put(repo, keep_tracking_ref("origin"), tip, _KEEP_T3)
+        assert read_keeps(repo, {tip}, "origin")[tip].reason == "k2"
+
+    def test_equal_timestamp_lift_wins_across_refs(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "main")
+        same = "Kept-Reason: k\nKept-By: A\nKept-At: 2026-02-01T00:00:00Z\n"
+        self._put(repo, KEEP_NOTES_REF, tip, same)
+        self._put(repo, keep_tracking_ref("origin"), tip, _LIFT_T2)
+        assert read_keeps(repo, {tip}, "origin") == {}
 
 
 class TestKeep:
