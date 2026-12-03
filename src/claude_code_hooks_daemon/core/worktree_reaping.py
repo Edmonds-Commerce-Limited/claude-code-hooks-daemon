@@ -158,7 +158,7 @@ def default_process_cwds() -> ProcessCwds:
     return cwds
 
 
-def _live_pids_under(path: Path, process_cwds: ProcessCwds) -> tuple[int, ...]:
+def live_pids_under(path: Path, process_cwds: ProcessCwds) -> tuple[int, ...]:
     """pids from `process_cwds` whose cwd is `path` itself or inside it."""
     resolved = path.resolve()
     return tuple(
@@ -433,7 +433,7 @@ def collect_worktree_states(
                     run_fn(path, "rev-list", "--count", f"{base_branch}..HEAD")
                 ),
                 unlanded_patches=_unlanded(run_fn(path, "cherry", base_branch, "HEAD")),
-                live_process_pids=_live_pids_under(path, process_cwds),
+                live_process_pids=live_pids_under(path, process_cwds),
                 age_seconds=age_fn(path),
             )
         )

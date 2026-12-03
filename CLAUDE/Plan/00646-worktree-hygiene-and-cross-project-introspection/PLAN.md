@@ -131,7 +131,7 @@ the code.
 - [ ] ⬜ **Task 2.2**: Lossless removal re-reads the proof at removal time
   (tip, status, untracked set) and refuses on any change; the audit line names
   the proof. Tests: a write between proof and removal refuses.
-- [ ] ⬜ **Task 2.3**: Fix N774 and N776 (this plan owns both): classify the
+- [x] ✅ **Task 2.3**: Fix N774 and N776 (this plan owns both): classify the
   daemon's own runtime files as regenerable (N776); archive scratch through
   the `scratch-sweep-apply` route instead of a typed confirmation, if the
   owner allows it (Q1), and decide whether a test-fixture line naming a
@@ -186,7 +186,11 @@ the code.
 
 - **Q1**: Who may delete a worktree whose only content is untracked scratch:
   the daemon after archiving it through `scratch-sweep-apply` (restorable), or
-  only a human (today's N774 behaviour)?
+  only a human (today's N774 behaviour)? **Answered** (owner direction relayed by
+  the coordinator, 2026-12-03): the daemon, for a branch proven merged, through
+  `branch-sweep --clean --apply`; `worktree-reap --reap` keeps its typed phrase.
+  A tracked test-fixture line naming a scratch path still marks it referenced,
+  so that entry still keeps its worktree.
 - **Q2**: Which project list does the census use: a hand-kept per-machine
   registry, or every daemon install found under declared roots?
 - **Q3**: May the census show other teams' project names in a seat's output,

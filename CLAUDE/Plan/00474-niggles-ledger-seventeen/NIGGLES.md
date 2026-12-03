@@ -9104,7 +9104,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged branches stay in the pool for ever and the stop guard names them on every stop.
 
-**Status**: ⬜ Open, owned by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3. Two fixes, test first: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
+**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). `branch-sweep --clean --apply` now archives a proven-merged worktree's scratch into the main checkout's store (restorable with `scratch-sweep restore <id>`) and then removes the worktree, with no typed confirmation; anything else a removal would lose, or a live process in the worktree, still keeps it. Decision on (2): a tracked line naming a scratch path still marks it referenced, so that entry still keeps its worktree. Original proposal: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
 
 ### N775 — a perf-sweep timing assertion fails a ledger-only pull request by 4 percent
 
@@ -9124,7 +9124,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged branches pile up in the pool and the stop guard names them on every stop. Related to N774.
 
-**Status**: ⬜ Open, owned by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3. Fix, test first: classify the daemon's own runtime files as regenerable so they never keep a merged branch's worktree alive.
+**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). The daemon's runtime files named above, plus `untracked/config-changes/` and `untracked/truth-changes/`, are in the default `branches.cleanup_after_merge.regenerable` list; `untracked/scratch/` is archived by the sweep (N774). Agent notes written directly under `untracked/` (outside `scratch/`) still keep the worktree.
 
 ### N777 — `housekeeping --run scratch-sweep-apply` removes nothing while the scratch caps stay at BLOCK
 

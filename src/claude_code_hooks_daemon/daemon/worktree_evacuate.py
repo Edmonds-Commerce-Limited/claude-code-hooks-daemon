@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final, Protocol
 
 from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
     EvacuationGate,
@@ -41,8 +41,16 @@ from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_do
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
-if TYPE_CHECKING:
-    from claude_code_hooks_daemon.core.worktree_reaping import WorktreeState
+
+class EvacuationTarget(Protocol):
+    """The worktree being evacuated: ``WorktreeState`` from the reap, or the sweep's own."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def path(self) -> Path: ...
+
 
 _LOG = logging.getLogger(__name__)
 
@@ -128,7 +136,7 @@ def confirm_evacuate_interactively(
 
 def evacuate_scratch(
     main: Path,
-    state: WorktreeState,
+    state: EvacuationTarget,
     *,
     reap: bool,
     seams: EvacuateSeams | None = None,
@@ -198,6 +206,66 @@ def evacuate_scratch(
     if changed:
         return keep(f"after the answer: {changed}; nothing was changed")
     return _pack(sources, sweep_root, gate, tar, name, seams.after_step)
+
+
+@dataclass(frozen=True)
+class _SweepTarget:
+    """A worktree ``branch-sweep --clean`` evacuates: its directory name and path."""
+
+    name: str
+    path: Path
+
+
+def _machine_consent(_relative: str, _gate: EvacuationGate) -> bool:
+    """The sweep's consent: given only for a branch already proven merged (Plan 00646 Q1)."""
+    return True
+
+
+def sweep_evacuator(
+    main: Path,
+    *,
+    seams: EvacuateSeams | None = None,
+    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
+) -> Callable[[str, Path], tuple[bool, tuple[str, ...]]]:
+    """The evacuator ``branch_cleanup.clean_sweep`` calls for a merged scratch-only worktree.
+
+    Plan 00646 Task 2.3 (N774). The sweep only calls it once the branch is proven
+    merged and a removal would lose nothing but ``untracked/scratch/``, so the
+    typed phrase is replaced by that proof; everything else is
+    :func:`evacuate_scratch` unchanged: the all-or-nothing gate, the archive into
+    the main checkout's store and a restore line per entry. A process whose
+    working directory is inside the worktree refuses it, before the archive and
+    again before packing. ``process_cwds`` is that probe's seam (pid -> cwd).
+    """
+    from claude_code_hooks_daemon.core.worktree_reaping import (
+        default_process_cwds,
+        live_pids_under,
+    )
+
+    read_cwds = process_cwds or default_process_cwds
+    machine = dataclasses.replace(seams or EvacuateSeams(), confirm=_machine_consent)
+
+    def live(worktree: Path) -> str | None:
+        pids = live_pids_under(worktree, read_cwds())
+        if not pids:
+            return None
+        listed = ", ".join(str(pid) for pid in pids)
+        return f"a live process has its working directory inside it (pids {listed})"
+
+    def evacuate(_branch: str, worktree: Path) -> tuple[bool, tuple[str, ...]]:
+        reason = live(worktree)
+        if reason is not None:
+            return False, (f"{_KEEP} {worktree.name}: evacuation refused: {reason}",)
+        result = evacuate_scratch(
+            main,
+            _SweepTarget(worktree.name, worktree),
+            reap=True,
+            seams=machine,
+            recheck=lambda: live(worktree),
+        )
+        return result.evacuated, result.lines
+
+    return evacuate
 
 
 def _precondition_refusal(main: Path, worktree: Path, seams: EvacuateSeams) -> tuple[str, str]:
