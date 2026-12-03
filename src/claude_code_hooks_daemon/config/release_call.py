@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
 from claude_code_hooks_daemon.constants import ConfigKey, EventID
 from claude_code_hooks_daemon.constants.handlers import HandlerID
 from claude_code_hooks_daemon.core.handler_scope import HandlerScope
+from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 #: The key the block would have in the main config, where it is refused.
 RELEASE_CALL_KEY: Final[str] = "release_call"
@@ -156,7 +157,7 @@ def gate_protected_paths(project_root: Path) -> tuple[str, ...]:
     is not the project's to protect and is not required.
     """
     try:
-        own = _THIS_MODULE.relative_to(project_root.resolve()).as_posix()
+        own = path_relative_to(_THIS_MODULE, project_root.resolve()).as_posix()
     except ValueError:
         return GATE_FILE_PATHS
     return (*GATE_FILE_PATHS, own)
