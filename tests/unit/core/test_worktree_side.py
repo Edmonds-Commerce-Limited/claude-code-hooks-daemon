@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from claude_code_hooks_daemon.core.worktree_side import (
+    ORIGIN_MARKER_FILE,
     ClassifiedWorktree,
     WorktreeSide,
     classify_worktree_records,
     classify_worktrees,
+    read_origin_marker,
+    write_origin_marker,
 )
 from claude_code_hooks_daemon.utils.git_repo import WorktreeRecord
 
@@ -59,6 +63,13 @@ def _foreignise(common: Path, worktree: Path, admin_name: str, recorded_as: str)
     (common / "worktrees" / admin_name / "gitdir").write_text(f"{recorded_as}/.git\n")
 
 
+def _gone_worktree(repo: Path, name: str) -> Path:
+    """A worktree whose directory has been deleted but whose admin entry remains."""
+    wt = _add_worktree(repo, name)
+    shutil.rmtree(wt)
+    return wt
+
+
 def _classify(main: Path, records: tuple[WorktreeRecord, ...]) -> tuple[ClassifiedWorktree, ...]:
     return classify_worktree_records(records, main, main / ".git")
 
@@ -88,12 +99,61 @@ class TestClassifyRecords:
         assert item.local_path == wt
         assert item.foreign_root == Path(FOREIGN_ROOT)
 
-    def test_missing_path_in_this_sides_own_form_is_truly_gone(self, main_repo: Path) -> None:
+    def test_missing_path_under_main_checkout_without_admin_entry_is_unverifiable(
+        self, main_repo: Path
+    ) -> None:
+        # A path prefix is not proof of origin: a host repo at <main>/proj with a
+        # sibling worktree at <main>/proj-wts/sib looks identical.
         gone = main_repo / "wts" / "nothing"
         result = _classify(main_repo, (_record(main_repo), _record(gone)))
-        assert result[1].side is WorktreeSide.TRULY_GONE
+        assert result[1].side is WorktreeSide.UNVERIFIABLE
         assert result[1].local_path is None
         assert result[1].foreign_root is None
+
+    def test_sibling_of_a_nested_host_repo_is_unverifiable(self, main_repo: Path) -> None:
+        sibling = main_repo / "proj-wts" / "sib"
+        result = _classify(main_repo, (_record(main_repo), _record(sibling)))
+        assert result[1].side is WorktreeSide.UNVERIFIABLE
+
+    def test_admin_entry_without_origin_marker_is_unverifiable(self, main_repo: Path) -> None:
+        wt = _gone_worktree(main_repo, "nomark")
+        result = _classify(main_repo, (_record(main_repo), _record(wt)))
+        assert result[1].side is WorktreeSide.UNVERIFIABLE
+
+    def test_origin_marker_naming_this_side_is_truly_gone(self, main_repo: Path) -> None:
+        wt = _gone_worktree(main_repo, "mine")
+        write_origin_marker(main_repo / ".git", "mine", main_repo)
+        result = _classify(main_repo, (_record(main_repo), _record(wt)))
+        assert result[1].side is WorktreeSide.TRULY_GONE
+        assert result[1].local_path is None
+
+    def test_origin_marker_naming_another_root_is_unverifiable(self, main_repo: Path) -> None:
+        wt = _gone_worktree(main_repo, "theirs")
+        write_origin_marker(main_repo / ".git", "theirs", Path("/home/u/Projects/repo"))
+        result = _classify(main_repo, (_record(main_repo), _record(wt)))
+        assert result[1].side is WorktreeSide.UNVERIFIABLE
+
+    def test_origin_marker_round_trips(self, main_repo: Path) -> None:
+        _gone_worktree(main_repo, "rt")
+        assert read_origin_marker(main_repo / ".git", "rt") is None
+        write_origin_marker(main_repo / ".git", "rt", main_repo)
+        assert read_origin_marker(main_repo / ".git", "rt") == main_repo
+
+    def test_write_origin_marker_requires_an_existing_admin_entry(self, main_repo: Path) -> None:
+        with pytest.raises(FileNotFoundError):
+            write_origin_marker(main_repo / ".git", "no-such-admin", main_repo)
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="chmod does not deny root")
+    def test_unreadable_origin_marker_raises(self, main_repo: Path) -> None:
+        wt = _gone_worktree(main_repo, "noread-mark")
+        write_origin_marker(main_repo / ".git", "noread-mark", main_repo)
+        marker = main_repo / ".git" / "worktrees" / "noread-mark" / ORIGIN_MARKER_FILE
+        marker.chmod(0)
+        try:
+            with pytest.raises(OSError):
+                _classify(main_repo, (_record(main_repo), _record(wt)))
+        finally:
+            marker.chmod(0o644)
 
     def test_missing_path_outside_this_side_without_counterpart_is_unverifiable(
         self, main_repo: Path
@@ -270,7 +330,7 @@ class TestReviewTwo:
 
     def test_path_below_a_file_is_missing(self, main_repo: Path) -> None:
         result = _classify(main_repo, (_record(main_repo), _record(main_repo / "f.txt" / "x")))
-        assert result[1].side is WorktreeSide.TRULY_GONE
+        assert result[1].side is WorktreeSide.UNVERIFIABLE
 
     def test_non_utf8_admin_gitdir_does_not_abort(self, main_repo: Path) -> None:
         wt = _add_worktree(main_repo, "good")
