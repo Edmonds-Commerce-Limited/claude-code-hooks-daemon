@@ -374,3 +374,33 @@ def test_a_manifest_less_session_restores_once_the_worktree_is_gone(main: Path) 
         == 0
     )
     assert (main / "untracked" / "scratch" / _SESSION / "work" / "a.txt").read_bytes() == b"alpha"
+
+
+def test_an_invalid_manifest_refuses_before_anything_is_archived(main: Path) -> None:
+    now = time.time() + 3 * _DAY
+    _old(_scratch(main) / _SESSION / "work" / "a.txt", b"alpha", now)
+    (_scratch(main) / _SESSION / MANIFEST_NAME).write_text("not json")
+
+    result = _evacuate(main, now)
+
+    assert not result.evacuated
+    assert any("manifest" in line for line in result.lines), result.lines
+    assert (_scratch(main) / _SESSION / "work" / "a.txt").is_file()
+    assert not (main / "untracked" / "scratch-archive").exists()
+
+
+def test_a_refused_removal_gives_a_manifest_less_session_no_manifest(main: Path) -> None:
+    now = time.time() + 3 * _DAY
+    _old(_scratch(main) / _SESSION / "work" / "a.txt", b"alpha", now)
+
+    def step(step_name: str, entry: str) -> None:
+        if step_name == "append" and entry == "work":
+            (_scratch(main) / _SESSION / "late.txt").write_bytes(b"late")
+
+    result = evacuate_scratch(
+        main, _Target(_NAME, main / _RELATIVE), reap=True, seams=_seams(now, step)
+    )
+
+    assert not result.evacuated
+    assert (_scratch(main) / _SESSION / "late.txt").is_file()
+    assert not (_scratch(main) / _SESSION / MANIFEST_NAME).exists()

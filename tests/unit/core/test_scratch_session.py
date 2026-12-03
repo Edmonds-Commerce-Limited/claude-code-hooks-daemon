@@ -430,3 +430,15 @@ class TestWriteMissingManifest:
     def test_a_missing_directory_is_a_session_error(self, tmp_path: Path) -> None:
         with pytest.raises(SessionError):
             write_missing_manifest(tmp_path / "gone", SID, now=NOW, checkout="/r", branch=None)
+
+    def test_a_directory_holding_anything_is_refused_and_gains_no_manifest(
+        self, tmp_path: Path
+    ) -> None:
+        directory = tmp_path / "s-20261121T093005Z-aaaaaaaa"
+        directory.mkdir()
+        (directory / "child.txt").write_text("x")
+
+        with pytest.raises(SessionError):
+            write_missing_manifest(directory, SID, now=NOW, checkout="/r", branch=None)
+
+        assert not (directory / MANIFEST_NAME).exists()
