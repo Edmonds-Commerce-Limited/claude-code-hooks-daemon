@@ -162,7 +162,7 @@ step the manual route has ("review the script before running it"), so it adds
 a check the attended route does not have: **the release tag's SSH signature
 must verify against a key a human put in the project**, and the code that runs
 is the code that tag signs. The trust model, the key's home, rotation,
-revocation and the owner's key step are ruling 2 in section 11a; the route
+revocation and the client's key registration are ruling 2 in section 11a; the route
 from the verified tag to the running script is ruling 3. The attended route is
 unchanged and still trusts GitHub and the origin URL.
 
@@ -385,6 +385,23 @@ carries an SSH signature that verifies against a key in the project's own
 signers file. No key ships with the daemon. Every install starts with no key
 and fails closed.**
 
+- **R2.0 Which key signs releases (owner's ruling, relayed by the
+  coordinator).** Release tags are signed by the release seat's EXISTING SSH
+  signing key, exactly as `/release` tags today: git on that seat already has
+  `tag.gpgsign true` and `gpg.format ssh`, and v3.76.0 already carries an SSH
+  signature. There is no new signing key, no release-bot key, no key held as
+  an environment or CI secret, no keyless or OIDC signing, and no CI workflow
+  that creates the tag; the tag is made in the release seat. The key every
+  client registers is:
+
+  ```text
+  SHA256:i9aGSnMM4wYTyIqRPAwjAQ3tf77uxCoK43OOqg+jf7o (ED25519)
+  ```
+
+  Each client registers it ONCE, with the R2.3 command. If the release seat's
+  key is ever rotated, every client re-registers the new key through the
+  planned re-registration step (R2.5); nothing else changes.
+
 - **R2.1 Where the trusted keys live.** `.claude/hooks-daemon-release-signers`
   in the project root, in git's allowed-signers format. It is usable only when
   ALL hold: it exists; it has at least one key line; its physical path is
@@ -411,8 +428,8 @@ and fails closed.**
   The lib has not been released, so its cross-version contract starts with
   the release that first ships it; these additions go in before that.
 
-- **R2.3 How the owner supplies a key.** One command, run by a human in their
-  own terminal: `hooks-daemon release-signers add <public-key-file>`. It
+- **R2.3 How a client registers the release key.** One command, run by a
+  human in their own terminal: `hooks-daemon release-signers add <public-key-file>`, given the release seat's public key (R2.0). It
 
   - takes the key only from a local file, never from standard input or a
     URL, and makes no network call;
@@ -441,8 +458,9 @@ and fails closed.**
   and a Bash command that runs `release-signers add` or `remove` is denied.
 
 - **R2.5 Rotation.** Trust is added only by the human step, never by a
-  release. The owner adds the new key to each project before the first
-  release signed with it; both keys stay listed during the overlap; the old
+  release. When the release seat's key rotates, a human re-registers the new
+  key on each client (the planned re-registration step, R2.3) before the
+  first release signed with it; both keys stay listed during the overlap; the old
   line is removed afterwards. A release signed by a key the project does not
   list is refused and recorded `needs-human` for that version, so it is not
   retried every session.
@@ -458,11 +476,11 @@ and fails closed.**
 
 - **R2.7 The daemon's own repository.** Auto-upgrade stays off here
   (`enabled: false` in the tracked config), the entry refuses self-install,
-  and no signers file exists. The release procedure gains one gate: the new
-  tag must verify against the owner's own allowed-signers file (the owner's
-  git `gpg.ssh.allowedSignersFile`, outside the repository) before the release
-  is published, so an unsigned or wrongly signed release is caught before
-  every install refuses it.
+  and no signers file exists. The release procedure gains one gate: before
+  the release is published, the new tag must verify against the release
+  seat's key named in R2.0 (an allowed-signers check pinned to that
+  fingerprint), so a tag the seat failed to sign, or signed with another key,
+  is caught before every install refuses it.
 
 **Residual risks.**
 
@@ -473,11 +491,19 @@ and fails closed.**
   forged tag, a hijacked repository or account, a network attacker.
 - **The signing key itself.** Whoever holds it can ship code to every install
   that trusts it, after the soak period. Nothing here limits that.
+- **A signature proves the seat, not a human (the owner's accepted
+  position, their answers to questions Q25 and Q30).** Any process able to
+  run the release flow's tag step on the release seat can sign. A valid
+  signature therefore proves "made with the release seat's key", not "a
+  human approved this release". Protection of the release seat and of its
+  key is the root of trust. The owner accepted this as the position; it is
+  recorded here as settled, not as an open question.
 - **Revocation is per project and manual.** There is no central switch; an
   install whose human does not act keeps trusting a stolen key.
 - **First trust is only as good as the channel the human used** to obtain the
-  fingerprint. How third parties obtain it is the owner's to publish; it is
-  not built here.
+  fingerprint. R2.0 records it; a client's human still compares it with a
+  copy from a channel other than the repository that publishes the tags
+  (R2.3). Publishing that second copy is not built here.
 - **git names commits by SHA-1.** The signature covers the tag object, which
   names the commit by SHA-1. Git's collision detection is the only defence.
 - **A project that does not track `.claude/`** can never satisfy R2.1 and so
@@ -618,10 +644,11 @@ long: `STANDING AUTHORISATION (the daemon's shipped default, not a request this 
 - **Settled in section 11a:** the skill's confirmation steps (ruling 4), the
   Layer 1 source (ruling 3), shared checkouts and the dirty-tree refusal
   (ruling 5), and the injected text (ruling 6).
-- **Still needed from the owner, and not blocking the build:** the
-  release-signing public key, added to each project with the R2.3 command;
-  and where third parties are to obtain its fingerprint. Until a project has
-  the key, its unattended upgrades refuse.
+- **The release key is settled (R2.0):** the release seat's existing SSH
+  signing key. What remains per client, not blocking the build: registering
+  that key once with the R2.3 command, and publishing its fingerprint
+  somewhere other than the repository. Until a client has registered it,
+  that client's unattended upgrades refuse.
 - **A waiter that takes the lock after the holder finished.** With
   `--lock-wait` and no VERSION, it resolves the latest release, which is now
   the installed one, and runs a same-version reinstall: wasteful, not
@@ -635,29 +662,30 @@ long: `STANDING AUTHORISATION (the daemon's shipped default, not a request this 
 ## 12. Threat model
 
 What is defended: the code an unattended run installs and executes, and the
-project's tracked files. Who is trusted: the holder of a release-signing key
-the project's human listed, the installed daemon version, and the human who
+project's tracked files. Who is trusted: the release seat's signing key
+(R2.0) as registered by the project's human, and so anything that can run
+the release flow's tag step on that seat; the installed daemon version, and the human who
 commits to the project. Not trusted: the repository host, the network, tag
 names, release text outside the signed commit, the environment of the agent,
 and other agents sharing the checkout. Out of scope: an attacker who already
 runs code as the user in the project (they need no upgrade to do harm).
 
-| Threat                                                            | Defence                                                                                                                                                   | What remains                                                                                           |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| T1 Hostile release notes or guides                                | Unattended reads upgrade material only from files inside the verified commit (R6t.1 below); the gate's decisions use manifests, not prose                 | A signed release can still carry bad instructions; that is the signing key's trust                     |
-| T2 Tag spoofing: forged, moved or re-pointed tag, hijacked origin | Signature against a project-held key (R2.1, R2.2); the fetched object must be the published one; replace objects off                                      | Theft of the signing key                                                                               |
-| T3 Renamed or replayed old signed tag                             | The tag header must name the tag; the commit's `version.py` must name the version                                                                         | None known                                                                                             |
-| T4 Downgrade or sideways install                                  | Strictly newer than the installed clone's version (R1.3); baseline never from the tracked stamp                                                           | Withholding the newest tags makes an install take an older, genuine, newer-than-installed release      |
-| T5 Freeze: newer tags hidden                                      | None; the install stays where it is                                                                                                                       | Same as today; `version_check` cannot tell                                                             |
-| T6 Check-to-use gap between verification and run                  | Verification repeated under the lock; target named by commit id from then on; Layer 1 byte-compared; Layer 2 bound to the id (R3.3, R3.4)                 | A local writer to the clone during the run                                                             |
-| T7 Hostile project config switches it on                          | Switching on is inert without a tracked, committed key (R1.1, R2.1); a hostile project that ships both still needs a tag on the daemon's origin it signed | A hostile repository that is opened with hooks enabled already runs its own code; not an escalation    |
-| T8 Agent adds its own key                                         | Built-in write guard, denied key command, no terminal (R2.4); key must be committed (R2.1)                                                                | A compromised agent with a shell; out of scope above, stated in ruling 2                               |
-| T9 Environment redirection                                        | Entry refuses the redirecting variables (R3.2); git config overrides in the environment removed; `ssh-keygen` from the system path (R2.2)                 | A hostile `git` earlier on `PATH`; that attacker already runs code                                     |
-| T10 Lock abuse                                                    | A held or forged lock only stops upgrades (exit 75); the lock grants nothing; a lock path that is not a regular file is refused (R6t.2)                   | Denial of upgrade by anyone who can write the git directory                                            |
-| T11 Rollback or retry loop                                        | One attempt per release, `started` record before deploy (R1.7); a failed rollback stops all unattended runs until a human clears it (R6t.3)               | Each new release gets one attempt; a run of bad releases costs one rollback each                       |
-| T12 Prompt injection into the agent running the skill             | T1's rule; the commit takes only owned paths (R5.3); no push; version strings validated before use; one fixed injected line (ruling 6)                    | Text in the signed tree is trusted like its code; the agent's other inputs in the session are not ours |
-| T13 Unsigned code fetched during the run                          | No fetch from `main`: shim, entry and self-bootstrap (R3.1, R3.2); dependencies from the signed lock file (R3.5)                                          | The package index and the `uv` binary                                                                  |
-| T14 A bad, honestly signed release                                | Soak period (R1.6); health check and rollback (section 7); MAJOR and breaking releases never unattended                                                   | A fault that passes the health check and is not withdrawn within a day                                 |
+| Threat                                                            | Defence                                                                                                                                                   | What remains                                                                                                          |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| T1 Hostile release notes or guides                                | Unattended reads upgrade material only from files inside the verified commit (R6t.1 below); the gate's decisions use manifests, not prose                 | A signed release can still carry bad instructions; that is the signing key's trust                                    |
+| T2 Tag spoofing: forged, moved or re-pointed tag, hijacked origin | Signature against a project-held key (R2.1, R2.2); the fetched object must be the published one; replace objects off                                      | Theft of the release seat's key, or any process on that seat that runs the tag step (R2.0, ruling 2's residual risks) |
+| T3 Renamed or replayed old signed tag                             | The tag header must name the tag; the commit's `version.py` must name the version                                                                         | None known                                                                                                            |
+| T4 Downgrade or sideways install                                  | Strictly newer than the installed clone's version (R1.3); baseline never from the tracked stamp                                                           | Withholding the newest tags makes an install take an older, genuine, newer-than-installed release                     |
+| T5 Freeze: newer tags hidden                                      | None; the install stays where it is                                                                                                                       | Same as today; `version_check` cannot tell                                                                            |
+| T6 Check-to-use gap between verification and run                  | Verification repeated under the lock; target named by commit id from then on; Layer 1 byte-compared; Layer 2 bound to the id (R3.3, R3.4)                 | A local writer to the clone during the run                                                                            |
+| T7 Hostile project config switches it on                          | Switching on is inert without a tracked, committed key (R1.1, R2.1); a hostile project that ships both still needs a tag on the daemon's origin it signed | A hostile repository that is opened with hooks enabled already runs its own code; not an escalation                   |
+| T8 Agent adds its own key                                         | Built-in write guard, denied key command, no terminal (R2.4); key must be committed (R2.1)                                                                | A compromised agent with a shell; out of scope above, stated in ruling 2                                              |
+| T9 Environment redirection                                        | Entry refuses the redirecting variables (R3.2); git config overrides in the environment removed; `ssh-keygen` from the system path (R2.2)                 | A hostile `git` earlier on `PATH`; that attacker already runs code                                                    |
+| T10 Lock abuse                                                    | A held or forged lock only stops upgrades (exit 75); the lock grants nothing; a lock path that is not a regular file is refused (R6t.2)                   | Denial of upgrade by anyone who can write the git directory                                                           |
+| T11 Rollback or retry loop                                        | One attempt per release, `started` record before deploy (R1.7); a failed rollback stops all unattended runs until a human clears it (R6t.3)               | Each new release gets one attempt; a run of bad releases costs one rollback each                                      |
+| T12 Prompt injection into the agent running the skill             | T1's rule; the commit takes only owned paths (R5.3); no push; version strings validated before use; one fixed injected line (ruling 6)                    | Text in the signed tree is trusted like its code; the agent's other inputs in the session are not ours                |
+| T13 Unsigned code fetched during the run                          | No fetch from `main`: shim, entry and self-bootstrap (R3.1, R3.2); dependencies from the signed lock file (R3.5)                                          | The package index and the `uv` binary                                                                                 |
+| T14 A bad, honestly signed release                                | Soak period (R1.6); health check and rollback (section 7); MAJOR and breaking releases never unattended                                                   | A fault that passes the health check and is not withdrawn within a day                                                |
 
 Requirements that arise only from the threat model:
 
