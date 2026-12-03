@@ -26,6 +26,7 @@ from claude_code_hooks_daemon.core.scratch_session import (
     remove_empty_session_dir,
     resolve_session_dir,
     session_dir_name,
+    write_missing_manifest,
 )
 
 SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -402,3 +403,42 @@ class TestRemoveEmptySessionDir:
         (tmp_path / "plain").mkdir()
         assert self._remove(tmp_path, "plain") != ""
         assert (tmp_path / "plain").is_dir()
+
+
+class TestWriteMissingManifest:
+    def test_writes_a_manifest_into_a_directory_without_one(self, tmp_path: Path) -> None:
+        directory = tmp_path / "s-20261121T093005Z-aaaaaaaa"
+        directory.mkdir()
+
+        write_missing_manifest(directory, SID, now=NOW, checkout="/repo", branch=None)
+
+        manifest = read_manifest(directory)
+        assert manifest is not None
+        assert manifest.session_id == SID
+        assert manifest.entries == {}
+
+    def test_an_existing_manifest_is_never_rewritten(self, tmp_path: Path) -> None:
+        directory = _ensure(tmp_path)
+
+        with pytest.raises(SessionError):
+            write_missing_manifest(directory, OTHER, now=LATER, checkout="/x", branch=None)
+
+        manifest = read_manifest(directory)
+        assert manifest is not None
+        assert manifest.session_id == SID
+
+    def test_a_missing_directory_is_a_session_error(self, tmp_path: Path) -> None:
+        with pytest.raises(SessionError):
+            write_missing_manifest(tmp_path / "gone", SID, now=NOW, checkout="/r", branch=None)
+
+    def test_a_directory_holding_anything_is_refused_and_gains_no_manifest(
+        self, tmp_path: Path
+    ) -> None:
+        directory = tmp_path / "s-20261121T093005Z-aaaaaaaa"
+        directory.mkdir()
+        (directory / "child.txt").write_text("x")
+
+        with pytest.raises(SessionError):
+            write_missing_manifest(directory, SID, now=NOW, checkout="/r", branch=None)
+
+        assert not (directory / MANIFEST_NAME).exists()
