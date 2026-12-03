@@ -1,6 +1,6 @@
 # Plan 00644: claude md compact rule list
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-12-02
 **Owner**: dev
 **Priority**: High
@@ -50,9 +50,11 @@ The client's owner asked for the block to be DESIGNED (progressive disclosure, d
   - Why block-report and the verdict log disagree is recorded in the design (section 2.3, item 3).
 - [x] ✅ **Task 2.7**: `claude_md.max_block_tokens` (default `DEFAULT_MAX_BLOCK_TOKENS`, 5,000), which the full-library budget test now reads. Above it, a SessionStart notice names the three largest parts of the block and the setting that trims each.
 - [x] ✅ **Task 2.8**: `block-report` advises `claude_md.hot_rules.add` per rule (`promotion.min_blocks` denies across `promotion.min_agents` agents). It no longer recommends promoted handlers. `min_sessions` is accepted and not read.
-- [ ] ⬜ **Task 2.6**: Regenerate this repository's CLAUDE.md block after merge. The daemon restart on a home-branch checkout does it; a linked worktree cannot.
+- [x] ✅ **Task 2.6**: Regenerate this repository's CLAUDE.md block after merge. Done: the main checkout fast-forwarded to `16bd56b4d`, the daemon restarted, and the CLAUDE.md block is tiered with `<hot-rules>` present.
 
-### Owner questions (open)
+### Owner questions (follow-ups, not completion blockers)
+
+Both are recorded as follow-ups in this plan's JOURNAL/; the plan's work is done without them.
 
 - **Q5, cross-project telemetry** (design 2.4 and 11): which client seats export with `block-report --export`, and whether sharing that file is acceptable. These wait on the answer: the `hooks-daemon` skill step that collects the exports, and regenerating `HOT_RULE_IDS` from merged data instead of this repository's numbers.
 - **Q4, this repository's promoted handlers**: about 8,500 tokens of prose puts this repository's block over the 5,000 budget, so the new size notice fires at every SessionStart here. Prune the list, or raise `max_block_tokens` in `.claude/hooks-daemon.yaml`.
@@ -66,4 +68,4 @@ The client's owner asked for the block to be DESIGNED (progressive disclosure, d
 
 ## Delivery & Milestones
 
-- Pull request 319 (pipe fix, merged), draft pull request 321 (quick option), pull request 322 (tiered block, merged), and the pull request from branch `claude-md-progressive-disclosure-design` for Tasks 2.5, 2.7 and 2.8.
+- Pull request 319 (pipe fix, merged), draft pull request 321 (quick option), pull request 322 (tiered block, merged), and pull request 333 (Tasks 2.5, 2.7 and 2.8, merged as `16bd56b4d`).
