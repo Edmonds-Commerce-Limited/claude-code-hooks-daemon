@@ -9604,4 +9604,4 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: HIGH: the pool fills with every merge and blocks new work for a day.
 
-**Status**: ✅ Fixed by Plan 00646 Task 2.9 (release note 148): a merged worktree's evacuation archives an entry held by its age alone (TTL, or REFERENCED and not yet due) once nothing in it has changed for `branches.evacuation_quiet_minutes` (default 60); an entry in use, and a KEPT, PROTECTED or STUCK one, still holds the worktree, and the check is repeated before packing. Plain `scratch-sweep --apply` keeps the TTL.
+**Status**: ✅ Fixed by Plan 00646 Task 2.9 (release note 148): a merged worktree's evacuation archives an entry held by its age alone (TTL) once nothing in it has changed for `branches.evacuation_quiet_minutes` (default 60); a REFERENCED entry, old or young, is archived as REFERENCED in a never-expiring archive; an entry in use, and a KEPT, PROTECTED or STUCK one, still holds the worktree, and the check is repeated before packing. Plain `scratch-sweep --apply` keeps the TTL.

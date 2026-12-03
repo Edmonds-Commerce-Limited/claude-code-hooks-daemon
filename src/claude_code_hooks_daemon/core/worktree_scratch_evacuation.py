@@ -15,10 +15,11 @@ session-named name that is not a plain directory (a link, a file, a
 repository), still refuses the worktree.
 
 An entry passes when its walk is complete and it is either due with an
-actionable verdict, or not due and held by its age alone (``ttl_hold`` set: LIVE
+actionable or REFERENCED verdict, or not due and held by its age alone (``ttl_hold`` set: LIVE
 because young, never because something uses it) and QUIET: nothing in it has
 changed for ``quiet_minutes`` (``branches.evacuation_quiet_minutes``). A young
-entry may then hold any actionable verdict or be REFERENCED; KEPT, PROTECTED and
+entry may then hold any actionable verdict or be REFERENCED. A REFERENCED entry
+(old or young) is archived into a never-expiring archive; KEPT, PROTECTED and
 STUCK still block, and so does an entry in use (LIVE with no ``ttl_hold``),
 whatever its age (Plan 00646 Task 2.9, N824). It must also have a
 readable birth stamp (the consent binds a not-due entry to its inode, fix A)
@@ -82,8 +83,8 @@ QUIET_BLOCKER = (
     "quiet window (branches.evacuation_quiet_minutes)"
 )
 _SECONDS_PER_MINUTE = 60.0
-#: What a young entry may hold underneath and still be evacuated once quiet.
-_YOUNG_EVACUABLE = ACTIONABLE | {Verdict.REFERENCED}
+#: What an entry may hold underneath and still be evacuated (a young one also once quiet).
+_EVACUABLE = ACTIONABLE | {Verdict.REFERENCED}
 
 
 @dataclass(frozen=True)
@@ -192,12 +193,12 @@ def _row_blocker(row: EntryRow, quiet_minutes: float) -> str:
     if not row.walk_complete:
         return f"{row.name}: walk incomplete"
     if row.due:
-        return "" if row.verdict in ACTIONABLE else f"{row.name}: {row.verdict.value}"
+        return "" if row.verdict in _EVACUABLE else f"{row.name}: {row.verdict.value}"
     if row.ttl_hold is None:
         # LIVE because something uses it (a process, an open file, a recorded
         # command, the minimum age): age never releases it.
         return f"{row.name}: {row.verdict.value}"
-    if row.ttl_hold not in _YOUNG_EVACUABLE:
+    if row.ttl_hold not in _EVACUABLE:
         return f"{row.name}: {row.ttl_hold.value} (not yet due)"
     if row.idle_for() < quiet_minutes * _SECONDS_PER_MINUTE:
         return QUIET_BLOCKER.format(

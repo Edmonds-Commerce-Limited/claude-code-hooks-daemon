@@ -22,7 +22,7 @@ DESIGN.md section 5.2. One run, under the store lock, in this order:
 REFERENCED, STUCK, PROTECTED and LIVE entries are never touched; that REFERENCED
 is not archived diverges from DESIGN 5.2 (recorded in DESIGN section 13). The one
 exception is a worktree evacuation of a merged branch (``Pressure.evacuating``),
-which also archives a REFERENCED entry held only by its age, as UNCERTAIN.
+which also archives a REFERENCED entry, old or young, into a never-expiring archive.
 """
 
 from __future__ import annotations
@@ -150,9 +150,10 @@ class Pressure:
     identities: frozenset[tuple[str, BirthStamp]] = frozenset()
     #: True only for a worktree evacuation of a merged branch (Plan 00646 Task 2.9):
     #: ``idle_hours`` is then the quiet window, a young entry a tracked file names
-    #: (``ttl_hold`` REFERENCED) is a candidate too, no reference holds such an
-    #: entry at claim time, and a young entry is archived under at least the
-    #: UNCERTAIN retention. Never set for ``scratch-sweep --apply``.
+    #: (``ttl_hold`` REFERENCED) is a candidate too, and a young entry is archived
+    #: under at least the UNCERTAIN retention. A REFERENCED entry, old or young, is
+    #: archived as REFERENCED with a null ``expires_at`` (never expires). Never set
+    #: for ``scratch-sweep --apply``.
     evacuating: bool = False
 
 
@@ -634,14 +635,27 @@ def _candidate(row: EntryRow, pressure: Pressure | None) -> bool:
     )
 
 
-def _reference_holds(row: EntryRow, pressure: Pressure | None) -> bool:
-    """False only for a young REFERENCED row of an evacuation: its reference is already judged."""
-    return not (
+def _evacuating_referenced(row: EntryRow, pressure: Pressure | None) -> bool:
+    """True for a REFERENCED row (old, or young by ``ttl_hold``) of a worktree evacuation."""
+    return (
         pressure is not None
         and pressure.evacuating
-        and not row.due
-        and row.ttl_hold is Verdict.REFERENCED
+        and row.walk_complete
+        # A session directory is a container judged by its children, never packed whole.
+        and not is_session_dir_name(row.name)
+        and pending_verdict(row) is Verdict.REFERENCED
     )
+
+
+def _reference_holds(row: EntryRow, pressure: Pressure | None) -> bool:
+    """False only for a REFERENCED row of an evacuation.
+
+    The claim-time reference re-check exists so that nothing a tracked file
+    cites is lost. Such a row is cited by definition, and its archive never
+    expires (:func:`_record`), so the re-check would only refuse what the
+    never-expiring archive already protects. Every other row is still checked.
+    """
+    return not _evacuating_referenced(row, pressure)
 
 
 def _pressured(row: EntryRow, pressure: Pressure | None, root: str | Path) -> bool:
@@ -658,7 +672,7 @@ def _actionable(row: EntryRow, pressure: Pressure | None, root: str | Path) -> b
     if not row.walk_complete:
         return False
     if row.due:
-        return row.verdict in ACTIONABLE
+        return row.verdict in ACTIONABLE or _evacuating_referenced(row, pressure)
     return _pressured(row, pressure, root)
 
 
@@ -798,17 +812,20 @@ def _archive_claimed(
 def _record(row: EntryRow, packed: PackResult, settings: ApplySettings) -> ArchiveRecord:
     verdict = pending_verdict(row)
     proofs = row.proofs if row.ttl_hold is None else row.ttl_hold_proofs
-    if settings.pressure is not None and settings.pressure.evacuating and not row.due:
-        # A young entry has not earned the short hold; REFERENCED has no retention of its own.
-        if verdict in (Verdict.DISPOSABLE, Verdict.REFERENCED):
-            verdict, proofs = Verdict.UNCERTAIN, ()
+    evacuating = settings.pressure is not None and settings.pressure.evacuating
+    if evacuating and not row.due and verdict is Verdict.DISPOSABLE:
+        # A young entry has not earned the short hold.
+        verdict, proofs = Verdict.UNCERTAIN, ()
     verdict_name = verdict.value
     packed_at = settings.clock()
-    hold = settings.retention_hours[verdict_name]
-    if settings.pressure is not None and not row.due:
-        # Packing early is not removing early: the TTL's remainder is added.
-        hold += max(0.0, settings.pressure.ttl_hours - row.age_hours)
-    expires_at = packed_at + timedelta(hours=hold)
+    expires_at: datetime | None = None
+    if not (evacuating and verdict is Verdict.REFERENCED):
+        # A cited entry's archive never expires (null ``expires_at``), however old it is.
+        hold = settings.retention_hours[verdict_name]
+        if settings.pressure is not None and not row.due:
+            # Packing early is not removing early: the TTL's remainder is added.
+            hold += max(0.0, settings.pressure.ttl_hours - row.age_hours)
+        expires_at = packed_at + timedelta(hours=hold)
     return ArchiveRecord(
         archive_id=packed.archive_id,
         original_path=str(PurePosixPath(settings.original_prefix) / row.name),
@@ -816,7 +833,7 @@ def _record(row: EntryRow, packed: PackResult, settings: ApplySettings) -> Archi
         verdict=verdict_name,
         proof_ids=tuple(proof.value for proof in proofs),
         packed_at=packed_at.isoformat(),
-        expires_at=expires_at.isoformat(),
+        expires_at=expires_at.isoformat() if expires_at is not None else None,
         counts=dict(packed.counts),
         archive_size=packed.size,
         sha256=packed.sha256,

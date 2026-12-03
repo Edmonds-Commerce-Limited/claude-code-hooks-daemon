@@ -173,7 +173,8 @@ the code.
 - [x] ✅ **Task 2.9**: A merged worktree is no longer held for a day by its own
   fresh scratch (N824). Evacuation archives an entry held by its age alone
   once it has been quiet for `branches.evacuation_quiet_minutes` (default 60),
-  including a REFERENCED one (archived as UNCERTAIN); in-use, KEPT, PROTECTED
+  and a REFERENCED entry, old or young, is archived as REFERENCED in a
+  never-expiring archive; in-use, KEPT, PROTECTED
   and STUCK entries still hold, and the check is repeated before packing.
 
 ### Phase 3: Worktree WIP visibility
