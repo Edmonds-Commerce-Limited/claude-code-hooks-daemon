@@ -1445,6 +1445,10 @@ handlers:
           # expired-scratch cleanup via `housekeeping --run scratch-sweep-apply` only.
           - id: scratch-expired-cleanup
             enabled: true
+          # Plan 00625: ships off. This repo is the rollout canary and is
+          # switched on in its own later step, after the feature merges.
+          - id: daemon-auto-upgrade
+            enabled: false
 
     # auto_continue:  # Auto-continues on 'continue' keyword
     #   enabled: false # Optional - enable for auto-continue behavior

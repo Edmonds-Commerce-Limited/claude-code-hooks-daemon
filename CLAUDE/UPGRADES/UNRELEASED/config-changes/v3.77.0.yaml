@@ -1,4 +1,4 @@
-# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard) and Plan 00644 (claude_md.rules_format, claude_md.hot_rules).
+# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard), Plan 00625 (daemon-auto-upgrade) and Plan 00644 (claude_md.rules_format, claude_md.hot_rules).
 version: "3.77.0"
 date: "UNRELEASED"
 
@@ -46,6 +46,39 @@ config_changes:
         scratch cleanup. Every removal is archived and restorable with
         `scratch-sweep restore` until its retention ends; the
         `scratch-sweep --apply` verb keeps its terminal confirmation either way.
+    - key: handlers.user_prompt_submit.standing_authorisations.options.authorisations.daemon-auto-upgrade
+      recommended: false
+      dormant: true
+      description: >-
+        NEW built-in standing-authorisation id `daemon-auto-upgrade` (Plan
+        00625). When a project enables it, the session-start version check
+        tells the agent to upgrade the hooks daemon to the latest published
+        release without asking, by running the hooks-daemon skill's upgrade
+        with --unattended. Unattended mode only adds refusals: never across a
+        MAJOR version, past READ THIS FIRST, while untracked/release-state.json
+        exists, with uncommitted changes to the paths the upgrade rewrites, or
+        to a version whose unattended attempt failed; it rolls back when the
+        new daemon does not start or fails validation. INERT IN THIS RELEASE:
+        until Plan 00625 Phase 9 wires release tag signature verification into
+        the unattended route, enabling it injects nothing, the version check
+        never invites an unattended upgrade, and scripts/upgrade.sh
+        --unattended itself refuses (exit 5) by every route, config or none;
+        attended upgrades are unaffected. Ships disabled like every standing
+        authorisation; only a plain YAML `true` turns it on. Also: two entries
+        for one id that disagree now leave that id off, for every id.
+      migration_note: >-
+        Nothing to do; enabling it has no effect until Phase 9 ships. Every
+        upgrade and provision sync now takes an upgrade lock at
+        <git common dir>/hooks-daemon-upgrade.lock; a background sync takes it
+        only once this upgrade has replaced your deployed .claude/provision.sh.
+      example_yaml: |
+        handlers:
+          user_prompt_submit:
+            standing_authorisations:
+              options:
+                authorisations:
+                  - id: daemon-auto-upgrade
+                    enabled: true
     - key: handlers.pre_tool_use.branch_reject_dispatch_gate
       recommended: true
       dormant: false
