@@ -2,10 +2,10 @@
 
 Settled before code. The six open design points are ruled in section 11a, and
 each ruling there is recorded as settled by a fable sub-agent under the owner's
-delegation, 2026-11-19. Apart from the two owner rulings named in section
-11a's "Standing" paragraph (R2.0 and the Q25/Q30 residual risk, both
-paraphrased), none of them is the owner's own words, and a later owner
-message can overturn any of them. Where an earlier section and section
+delegation, 2026-11-19, and none of them is the owner's own words. The
+exceptions are the two owner rulings named in section 11a's "Standing"
+paragraph (R2.0's signing route and the Q25/Q30 residual risk), which are
+paraphrased, not quoted. A later owner message can overturn any of them. Where an earlier section and section
 11a disagree, section 11a wins. The reasoning behind each ruling is in
 `subagent-reports/261119-fable-settle-and-threat-model.md`.
 
@@ -299,9 +299,9 @@ rule true if a client project ever adopts the same release workflow.
 ## 11a. The six rulings
 
 **Standing of this section.** The rulings below were settled by a fable
-sub-agent under the owner's delegation, 2026-11-19, and are not the owner's
-own words, with two exceptions that are owner rulings relayed by the
-coordinator and paraphrased here (not quoted): R2.0 (release tags are signed
+sub-agent under the owner's delegation, 2026-11-19, and none of them is the
+owner's own words. The exceptions are two owner rulings relayed by the
+coordinator, paraphrased, not quoted: R2.0's signing route (release tags are signed
 by the release seat's existing key, with no new key, bot key, secret,
 keyless signing or CI tagging) and ruling 2's residual risk that a signature
 proves the seat, not a human (the owner's answers to Q25 and Q30). Which
@@ -410,26 +410,33 @@ and fails closed.**
   `user.signingkey`. Its fingerprint is deliberately NOT written here as
   final, because one fact is open: whether that key file (a per-container
   key in the seat's SSH key directory) stays the same across container
-  rebuilds and restarts. If it does not, the fix is to make it stable for
-  this seat, not to create a new owner key. Where clients obtain the current
-  fingerprint from outside the repository is settled together with that
-  fact.
+  rebuilds and restarts. If it does not, the fix is to pin the seat's launch
+  to one fixed key file. That makes the seat's own key stable; it is not a
+  new KIND of key (no bot key, no owner personal key), so it does not
+  contradict "no new signing key" above. If the stable key has to be
+  generated fresh, it is still the seat's key. This whole choice is the
+  coordinator's decision, which the owner may overrule. Where clients
+  obtain the current fingerprint from outside the repository is settled
+  together with that fact.
 
-  Releases before the switch need not verify. An unattended upgrade verifies
-  only the release it is about to install, so tags signed by earlier keys
-  are never checked against the registered key. One consequence: on a client
-  whose installed release predates the switch, the seat's key does not
-  verify the installed tag, so the first registration needs `--rotation`
-  (R2.3).
+  **The switch** is the first release tagged after the seat's launch is
+  pinned to the fixed key; the coordinator announces the fingerprint then.
+  Until then no release is the first tag the client-side check applies to.
+  Releases before the switch need not verify: an unattended upgrade
+  verifies only the release it is about to install, so tags signed by
+  earlier keys are never checked against the registered key. A client
+  whose installed tag predates the switch is not verified by the seat's
+  key, so its first registration needs `--rotation` (R2.3).
 
   Evidence that the key has moved (`git verify-tag` on the published tags):
 
-  | Tags               | Signed by                                            |
-  | ------------------ | ---------------------------------------------------- |
-  | v3.72.0, v3.72.1   | `SHA256:ztn1x9SdAoLSz7f6Oy1Q2oH89wElG4t7136CWq4wOjM` |
-  | v3.73.0 to v3.76.0 | `SHA256:8GTFiekWFJPFejQum9yVvDJiZmeTZRK7zeaTm4KzBWA` |
+  | Tags                               | Signed by                                            |
+  | ---------------------------------- | ---------------------------------------------------- |
+  | v3.70.0, v3.71.0, v3.72.0, v3.72.1 | `SHA256:ztn1x9SdAoLSz7f6Oy1Q2oH89wElG4t7136CWq4wOjM` |
+  | v3.73.0 to v3.76.0                 | `SHA256:8GTFiekWFJPFejQum9yVvDJiZmeTZRK7zeaTm4KzBWA` |
 
-  The key configured in the release seat now differs from both. So
+  v3.7.0 is unsigned. The key configured in the release seat now differs
+  from both. So
   "registered once per client" holds only once the seat's key is shown (or
   made) stable across rebuilds; until then every rebuild of the seat could
   force a rotation (R2.5) on every client. The tasks that register a key on

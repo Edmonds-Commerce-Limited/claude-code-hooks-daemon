@@ -179,10 +179,10 @@ Signing key (DESIGN.md R2.0): clients trust the release seat's configured
 `user.signingkey` (coordinator decision, owner may overrule). No
 fingerprint is final: tasks that register a key on a client (8.3, the use
 of 9.9, the key step in 9.20) wait on one open fact, whether that key stays
-the same across rebuilds of the seat (if not, it is made stable for the
-seat, not replaced by a new owner key). Releases before the switch (v3.72.x to v3.76.0, signed by two other
-keys) need not verify: an unattended upgrade verifies only the release it
-is about to install.
+the same across rebuilds of the seat (if not, the seat's launch is pinned
+to one fixed key file, still the seat's own key). Releases before the
+switch (v3.70.0 to v3.76.0, signed by two other keys) need not verify; the
+switch and first registration are defined in R2.0.
 
 Already built and kept: `scripts/lib/release_tag_verify.sh`, the owned-path
 dirty check, the skill's ask-stop text.
