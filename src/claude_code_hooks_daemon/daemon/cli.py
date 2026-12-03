@@ -7910,10 +7910,14 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
 def cmd_branch_keep(args: argparse.Namespace) -> int:
     """``branch-keep <name> --reason ...``: keep a merged branch on purpose (Plan 00571).
 
+    With ``--lift`` it lifts a keep that no longer has a reason to stand, on a branch
+    in any state, so the branch is eligible for ``branch-sweep --clean`` again.
+
     Returns:
-        0 when the keep stands (a failed push is reported, with its retry command),
-        1 when it could not be written or the branch is not merged, 2 when the branch
-        is already kept with this exact reason.
+        0 when the keep (or lift) stands (a failed push is reported, with its retry
+        command), 1 when it could not be written or, for a keep, the branch is not
+        merged, 2 when the branch is already kept with this exact reason (or, for
+        ``--lift``, is not kept).
     """
     import time
 
@@ -7926,8 +7930,10 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
     )
     from claude_code_hooks_daemon.core.branch_keep import (
         BranchKeepError,
+        BranchKeepNotKept,
         BranchKeepSameReason,
         keep_branch,
+        lift_keep,
     )
 
     repo = get_project_path(getattr(args, "project_root", None))
@@ -7941,7 +7947,8 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
     if record is None:
         print(f"ERROR: branch-keep: no branch {args.name}", file=sys.stderr)
         return 1
-    if record.state not in CLEAN_STATES:
+    lifting = bool(getattr(args, "lift", False))
+    if not lifting and record.state not in CLEAN_STATES:
         print(
             f"ERROR: branch-keep: {args.name} is not merged ({record.state.value}); "
             f"park it instead: {daemon_cli_command_for_docs('branch-park')} {args.name} "
@@ -7951,6 +7958,27 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
         return 1
     tips = [tip for tip in (record.local_tip, record.remote_tip) if tip is not None]
     user = run_git(repo, "config", "user.name", timeout=Timeout.GIT_CONTEXT).stdout.strip()
+    if lifting:
+        try:
+            lifted = lift_keep(
+                repo,
+                tips,
+                reason=args.reason or "",
+                remote=branches.remote,
+                user=user or "unknown",
+                now=time.time(),
+            )
+        except BranchKeepNotKept as e:
+            print(f"ERROR: branch-keep: {args.name}: {e}", file=sys.stderr)
+            return 2
+        except BranchKeepError as e:
+            print(f"ERROR: branch-keep: {e}", file=sys.stderr)
+            return 1
+        print(f"Lifted the keep on {args.name}: {args.reason}")
+        if not lifted.pushed:
+            print(f"WARNING: the push failed ({lifted.push_error}); the local lift stands.")
+            print(f"Retry: {lifted.retry_command}")
+        return 0
     try:
         result = keep_branch(
             repo,
@@ -15504,10 +15532,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser_branch_keep = subparsers.add_parser(
         "branch-keep",
         help="Keep a merged branch on purpose (a note on its tip, pushed); an unkept merged "
-        "branch is stale, a keep lapses after branches.merged.max_age_days",
+        "branch is stale, a keep lapses after branches.merged.max_age_days. --lift removes a "
+        "keep that has no reason left to stand, so the branch is eligible for "
+        "`branch-sweep --clean` again",
     )
-    parser_branch_keep.add_argument("name", help="Merged branch to keep")
-    parser_branch_keep.add_argument("--reason", help="Why it is kept (one line)")
+    parser_branch_keep.add_argument("name", help="Merged branch to keep (any kept branch to lift)")
+    parser_branch_keep.add_argument(
+        "--reason", help="Why it is kept, or with --lift why the keep is lifted (one line)"
+    )
+    parser_branch_keep.add_argument(
+        "--lift",
+        action="store_true",
+        help="Lift the keep on the branch instead of adding one (exit 2 when it is not kept)",
+    )
     parser_branch_keep.set_defaults(func=cmd_branch_keep)
 
     # release-notes command

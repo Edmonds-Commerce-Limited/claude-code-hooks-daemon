@@ -165,6 +165,11 @@ the code.
   is archived through the same gate and apply path as a root entry, and the
   emptied session directory is removed. A keep marker or a held child still
   keeps the worktree. Restore after the worktree is gone is tested.
+- [x] ✅ **Task 2.8**: `branch-keep --lift <name> --reason` lifts a stale keep
+  (N813): a lift is appended to the keep note (`Lifted-Reason/By/At`), and the
+  newest event across the local and tracking refs decides (a lift wins a tie),
+  so the branch is eligible for the proof-based `branch-sweep --clean` again.
+  Exit 2 when the branch is not kept. Tests cover each ref combination.
 - [x] ✅ **Task 2.9**: A merged worktree is no longer held for a day by its own
   fresh scratch (N824). Evacuation archives an entry held by its age alone
   once it has been quiet for `branches.evacuation_quiet_minutes` (default 60),

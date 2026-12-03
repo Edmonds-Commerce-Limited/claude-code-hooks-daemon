@@ -9494,7 +9494,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: stale keeps hold pool slots the creation guard counts.
 
-**Status**: 🔄 In progress: [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.8, PR 358 (`branch-keep <name> --lift --reason ...`). A lift is a newer event in the keep note, so a remote copy cannot bring the keep back; it only makes a branch eligible for the proof-based sweep, so an agent may lift.
+**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.8, PR 358 (release note 147): `branch-keep <name> --lift --reason ...`. A lift is a newer event in the keep note, so a remote copy cannot bring the keep back; it only makes a branch eligible for the proof-based sweep, so an agent may lift.
 
 ### N814 — write_protected_paths denied a read-only `git notes show` loop
 
