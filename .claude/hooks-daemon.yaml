@@ -505,14 +505,15 @@ handlers:
           - .claude/ccy/ccy.env.local
           # Plan 00643 (review 3 F7): the coordinator release-call gate. Its
           # config, the Task 0.4 fail-open closure marker, the GitHub tag
-          # ruleset kept as code and the gate's own sources are human-changed.
+          # ruleset kept as code and the gate's source are human-changed.
+          # release_call.enabled: true is refused unless every one of these
+          # is listed here with this guard enabled, so removing an entry
+          # switches the route off. Each later Plan 00643 task adds its own
+          # sources in the PR that creates them.
           - .claude/release-call/release-call.yaml
           - .claude/release-call/fail-open-states-closed
           - .github/rulesets/release-tags.json
           - src/claude_code_hooks_daemon/config/release_call.py
-          - src/claude_code_hooks_daemon/utils/release_call.py
-          - src/claude_code_hooks_daemon/handlers/pre_tool_use/release_state_gate.py
-          - src/claude_code_hooks_daemon/handlers/pre_tool_use/release_outward_gate.py
 
     ask_user_question_blocker: # UNATTENDED: blocks EVERY AskUserQuestion, justified or not
       enabled: true

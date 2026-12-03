@@ -596,10 +596,14 @@ config_changes:
         .claude/release-call/release-call.yaml, so a project can write-protect
         it without freezing the rest of its config; a release_call key in
         .claude/hooks-daemon.yaml is a config error. enabled: true is refused
-        unless .github/rulesets/release-tags.json and the Task 0.4 marker
-        .claude/release-call/fail-open-states-closed are both regular files,
-        and needs at least one team. Nothing reads the block yet: the route it
-        gates is built by later Plan 00643 tasks.
+        unless .github/rulesets/release-tags.json (non-empty) and the Task 0.4
+        marker .claude/release-call/fail-open-states-closed are both regular
+        files, at least one team is listed, and
+        handlers.pre_tool_use.write_protected_paths is enabled and lists the
+        block's file, the marker and the ruleset file. A refused block keeps
+        the route off and is reported (daemon degraded mode, config validate,
+        a CLI warning); it never stops the daemon. Nothing reads the block
+        yet: the route it gates is built by later Plan 00643 tasks.
       migration_note: >-
         Nothing to do. Do not create the file: the route ships disabled and is
         enabled only by a human, after the tag ruleset is live on GitHub.
