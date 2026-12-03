@@ -174,11 +174,15 @@ def unprotected_gate_paths(project_root: Path, main_config: Mapping[str, Any]) -
     """
     # Imported here: the handler and registry modules import the config
     # models, which import this module.
+    from claude_code_hooks_daemon.config.models import handler_options
     from claude_code_hooks_daemon.handlers.pre_tool_use.write_protected_paths import (
         PATHS_OPTION,
         WriteProtectedPathsHandler,
     )
-    from claude_code_hooks_daemon.handlers.registry import handler_is_enabled
+    from claude_code_hooks_daemon.handlers.registry import (
+        apply_handler_options,
+        handler_is_enabled,
+    )
 
     required = list(gate_protected_paths(project_root))
     handlers = main_config.get(ConfigKey.HANDLERS)
@@ -186,12 +190,12 @@ def unprotected_gate_paths(project_root: Path, main_config: Mapping[str, Any]) -
     if not isinstance(event, Mapping):
         return required
     key = HandlerID.WRITE_PROTECTED_PATHS.config_key
-    guard = WriteProtectedPathsHandler()
-    if not handler_is_enabled(event, key, guard.tags, default_enabled=guard.get_default_enabled()):
+    options = handler_options(event.get(key))
+    if WriteProtectedPathsHandler.validate_options(options):
         return required
-    block = event.get(key)
-    options = block.get(ConfigKey.OPTIONS) if isinstance(block, Mapping) else None
-    if not isinstance(options, Mapping) or WriteProtectedPathsHandler.validate_options(options):
+    guard = WriteProtectedPathsHandler()
+    apply_handler_options(guard, options)
+    if not handler_is_enabled(event, key, guard.tags, default_enabled=guard.get_default_enabled()):
         return required
     listed = options.get(PATHS_OPTION)
     if not isinstance(listed, list):
