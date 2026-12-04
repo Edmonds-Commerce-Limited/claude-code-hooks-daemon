@@ -9635,3 +9635,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: LOW: the probe moved into a pytest test, which was the better home anyway; but any script that changes into a directory given as a variable is refused, which pushes work towards less checkable shapes.
 
 **Status**: ⬜ Open. Fix direction: when a `cd` target cannot be resolved, judge the later relative paths against the configured protected globs by their basenames and relative shapes, and deny only when one of them could match; for an authored script, a positional-parameter `cd` should not on its own make every path unresolvable; a shell variable assigned a literal path earlier in the same command should be substituted before the paths are judged. Test first.
+
+### N832 — `worktree-reap --reap` refuses a merged agent worktree whose only blocker is scratch
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `worktree-reap --reap --only <name>` on a merged agent worktree under `.claude/worktrees/` whose only blocker was `untracked/scratch/` printed `KEEP <name>: evacuation refused: no typed confirmation at a terminal (stdin and stdout both a TTY); nothing was changed; a human runs ...` and exited 1. `branch-sweep --clean` skips every such worktree and names exactly that command as the route, so the two never met.
+
+**Severity**: HIGH: merged agent worktrees fill the merged pool and need a human to clear them.
+
+**Status**: ✅ Fixed by Plan 00646 Task 2.3 follow-up (release note 155): under `--reap` a worktree that passes every keep check gets the sweep's machine consent once the branch is also judged started and merged by the sweep's reflog judgement (a never-committed worktree inside `branches.unstarted_grace_hours`, or a detached one, is still kept); the archive, restore lines, re-checks and live-process refusal are unchanged.
