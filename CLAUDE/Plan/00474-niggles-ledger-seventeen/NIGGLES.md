@@ -9999,3 +9999,23 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 - A depth or entry cap on the tree walks.
 - Spy on `git_repo.subprocess.run` in the shared-deadline test.
 - Match the time in the message with a pattern, not an exact number.
+
+### N859 — a merged worktree whose scratch holds test fixtures with deliberately broken git pointers is kept forever
+
+**Source**: the dogfood sweep after PR #411, worktree `fix-n846-merged-worktree-evacuation`.
+
+**Evidence**: "evacuation refused: classification incomplete: 6 git pointer(s) unknown (first: n846fix2/bt-red/test_an_unreadable_pointer_mak0/project/untracked/scratch/b/.git), so which entries other entries depend on is unknown". The directory is a pytest base-temp copy whose fixtures are built to hold unreadable `.git` pointers. Nothing changes them, so every later sweep refuses the same way.
+
+**Severity**: MEDIUM: one test capture in a worktree's scratch keeps a merged branch in the pool for good, with no route out but a human.
+
+**Status**: ⬜ Open. Fix direction: find out what an unknown pointer can actually depend on. If a pointer that cannot be read, or whose target is gone, can hold no work but the files beside it, judge it as such rather than failing the whole classification. Otherwise hold only the entry that contains it, not every entry. Test first, with a real unreadable pointer.
+
+### N860 — a merged worktree's loose `untracked/` file is held as live by a reference nothing running makes
+
+**Source**: the dogfood sweep after PR #411, worktree `fix-n846-pidless-record-release`.
+
+**Evidence**: "evacuation refused: untracked/green.txt: renamed-back (entry is live)", and the same for `untracked/qa.txt`. The other loose files and scratch entries of that worktree were archived in the same pass, and two scratch entries a background command named were released as quiet past the release window. Not yet established: what names these two files. Candidates are a pid-less background record from another worktree naming the same relative path, which the loose-entry liveness check may not release as the scratch path does, or a live process.
+
+**Severity**: MEDIUM: a merged branch stays in the pool while the false hold lasts.
+
+**Status**: ⬜ Open. Fix direction: find what holds them. If it is a record or process for another checkout, or a quiet pid-less record, apply the scratch path's release rules and the process working-directory check (N855) to loose entries too. A real hold stays a hold.
