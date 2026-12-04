@@ -17,7 +17,7 @@
 
   Locks already taken are released.
 
-- **Same time budget.** The whole sparing prune fits the single git-call slot the bare prune had: every call, the closing unlocks included, shares what is left of that slot. Neither event's time budget changes.
+- **Same time budget.** The whole sparing prune fits the single git-call slot the bare prune had. A spare lock is git's own `locked` file in the worktree's admin directory, written exclusively and removed only while it still holds this side's reason, so locking costs no git call. The prune makes five git calls (two listings and the prune) however many records it spares, sharing what is left of that slot. Neither event's time budget changes.
 
 - **Origin markers.** WorktreeCreate now writes `hooks-daemon-origin` into the new worktree's admin directory, naming this side's main checkout. That marker is what lets a later prune from the same side drop the record once its directory is gone. A worktree made without the daemon has no marker, so once missing it is spared by the daemon's prune; `git worktree prune` run by a human on the owning side still removes it.
 

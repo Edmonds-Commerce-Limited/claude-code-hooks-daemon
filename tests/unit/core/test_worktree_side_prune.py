@@ -134,16 +134,21 @@ class TestPruneSparingOtherSide:
     ) -> None:
         first = _foreign(main_repo, "wt-a")
         second = _foreign(main_repo, "wt-b")
-        real = worktree_side.run_git
+        real_place = worktree_side._place_lock
+        real_git = worktree_side.run_git
 
-        def failing(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "lock") and args[-1] == str(second):
-                return subprocess.CompletedProcess(list(args), 128, "", "fatal: injected")
+        def failing_place(admin_dir: Path, reason: str) -> None:
+            if admin_dir.name == "wt-b":
+                raise PermissionError(13, "injected", str(admin_dir))
+            real_place(admin_dir, reason)
+
+        def no_prune(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
             if args[:2] == ("worktree", "prune"):
                 raise AssertionError("prune must not run after a failed lock")
-            return real(cwd, *args, timeout=timeout)
+            return real_git(cwd, *args, timeout=timeout)
 
-        monkeypatch.setattr(worktree_side, "run_git", failing)
+        monkeypatch.setattr(worktree_side, "_place_lock", failing_place)
+        monkeypatch.setattr(worktree_side, "run_git", no_prune)
         outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
         assert outcome.pruned is False
         assert any("injected" in p for p in outcome.problems)
@@ -160,12 +165,13 @@ class TestPruneSparingOtherSide:
         assert outcome.problems
         assert wt in _records(main_repo)
 
-    def test_every_call_including_the_closing_unlocks_fits_the_deadline(
+    def test_five_git_calls_whatever_the_record_count_all_inside_the_deadline(
         self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Review finding: the unlocks must be budgeted, not run past the deadline.
-        foreign = [_foreign(main_repo, f"wt-b{n}") for n in range(3)]
-        _gone_marked(main_repo, "wt-bgone")
+        # Re-review finding A: locks are files, so the record count costs no
+        # git call, and a checkout with many spared records still prunes.
+        foreign = [_foreign(main_repo, f"wt-b{n}") for n in range(6)]
+        gone = _gone_marked(main_repo, "wt-bgone")
         real = worktree_side.run_git
         latest_ends: list[float] = []
 
@@ -175,30 +181,61 @@ class TestPruneSparingOtherSide:
             return real(cwd, *args, timeout=TIMEOUT)
 
         monkeypatch.setattr(worktree_side, "run_git", recording)
-        window = 10.0
+        window = 5.0
         deadline = time.monotonic() + window
         outcome = prune_sparing_other_side(main_repo, timeout=window, deadline=deadline)
         assert outcome.pruned is True
-        # 2 listing + 3 locks + 2 re-listing + prune + 3 unlocks.
-        assert len(latest_ends) == 11
+        assert len(outcome.spared) == 6
+        # listing (2) + re-listing (2) + prune.
+        assert len(latest_ends) == 5
         assert max(latest_ends) <= deadline
         assert all(_records(main_repo)[path] == (False, None) for path in foreign)
+        assert gone not in _records(main_repo)
 
-    def test_too_short_a_window_for_the_records_prunes_nothing(
+    def test_too_short_a_window_prunes_nothing(
         self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        for n in range(4):
-            _foreign(main_repo, f"wt-s{n}")
         wt = _gone_marked(main_repo, "wt-sgone")
         clock = [0.0]
-        monkeypatch.setattr(worktree_side, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-        # 5 s: the listing gets 1.25 s a call; the 11 calls after it would get
-        # 0.45 s each, under the 0.5 s floor.
-        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT, deadline=5.0)
+        monkeypatch.setattr(
+            worktree_side, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)
+        )
+        # 2 s over five calls is 0.4 s each, under the 0.5 s floor.
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT, deadline=2.0)
         assert outcome.pruned is False
         assert any("too little time" in p for p in outcome.problems)
         assert wt in _records(main_repo)
-        assert all(not locked for locked, _ in _records(main_repo).values())
+
+    def test_an_unreadable_admin_entry_cancels_instead_of_raising(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Re-review nit D: a read error is a cancelled prune, never an escape.
+        recorded = _foreign(main_repo, "wt-unread")
+        theirs = spare_lock_reason(Path(FOREIGN_ROOT))
+        _git(main_repo, "worktree", "lock", "--reason", theirs, str(recorded))
+
+        def unreadable(common: Path, record: WorktreeRecord) -> float | None:
+            raise PermissionError(13, "injected", str(record.path))
+
+        monkeypatch.setattr(worktree_side, "_lock_age", unreadable)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert outcome.pruned is False
+        assert any("injected" in p for p in outcome.problems)
+
+    def test_a_lock_placed_by_git_after_the_listing_is_never_overwritten(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorded = _foreign(main_repo, "wt-raced")
+        real = worktree_side._place_lock
+
+        def raced(admin_dir: Path, reason: str) -> None:
+            _git(main_repo, "worktree", "lock", "--reason", "owner hold", str(recorded))
+            real(admin_dir, reason)
+
+        monkeypatch.setattr(worktree_side, "_place_lock", raced)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert outcome.pruned is False
+        assert _records(main_repo)[recorded] == (True, "owner hold")
 
     def test_another_sides_fresh_spare_lock_cancels_the_prune(self, main_repo: Path) -> None:
         # Review finding: that lock goes when the other prune ends, maybe mid-way.
