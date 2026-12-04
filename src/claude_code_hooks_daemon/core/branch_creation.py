@@ -1181,7 +1181,10 @@ def creation_report(
         sections.append(
             ReportSection(
                 RuleID.BRANCH_PARKED_POOL,
-                config.parked.mode == "block",
+                # A cap is the number allowed: at it creation only warns (issue 387);
+                # a pool over it, or a stale park, refuses.
+                config.parked.mode == "block"
+                and (len(parked) > config.effective_pool_cap(Pool.PARKED) or bool(stale_parked)),
                 True,
                 tuple(lines),
                 tuple(fixes),
@@ -1192,7 +1195,9 @@ def creation_report(
         sections.append(
             ReportSection(
                 RuleID.BRANCH_MERGED_POOL,
-                config.merged.mode == "block",
+                # Same as the parked pool: at the cap it warns, over it or stale it refuses.
+                config.merged.mode == "block"
+                and (len(merged) > config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)),
                 True,
                 tuple(lines),
                 tuple(fixes),

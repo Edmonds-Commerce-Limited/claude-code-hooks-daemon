@@ -328,7 +328,7 @@ class TestDormancy:
 
     def test_wip_creation_grace_never_lifts_a_full_parked_pool(self, repo: Path) -> None:
         tree = _git(repo, "rev-parse", "main^{tree}").strip()
-        for name in ("park-a", "park-b"):
+        for name in ("park-a", "park-b", "park-c"):
             message = f"{name}\n\nParked-Reason: waiting\nParked-By: t"
             work = _git(repo, "commit-tree", tree, "-p", "main", "-m", f"{name} work").strip()
             sha = _git(repo, "commit-tree", tree, "-p", work, "-m", message).strip()
