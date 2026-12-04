@@ -9841,3 +9841,25 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 
 - branch `fix-n846-pidless-record-release`: release foreground and pid-less records by the quiet window; the live-process scan already proves a running command.
 - branch `fix-n846-merged-worktree-evacuation`: a merged worktree evacuates not-yet-due, STUCK and non-scratch `untracked/` notes into the archive, and `branch-preflight` names that route instead of a keep.
+
+### N847 — the secret guard does not follow a working directory reached through `$PWD`, `~+`, `$(pwd)` or a captured `cd` subshell
+
+**Source**: the independent security review of the GitHub #394 fix, 2026-12-04. These gaps are on main too; the #394 change neither added nor fixed them.
+
+**Evidence**: after a computed `cd` into a directory holding a link to a protected file, all of these are allowed:
+
+- `cat $PWD/<name>`;
+- `cat ~+/<name>`;
+- `cat "$(pwd)/<name>"`;
+- `s="$(cd "$D" && pwd)"; cat "$s/<name>"`.
+
+A `${X:-default}` word is never substituted with its default anywhere in the scan.
+
+**Severity**: HIGH: a script can reach a protected file through a link by naming the working directory in a form the scan does not resolve.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Treat `$PWD`, `~+` and `$(pwd)` as the computed working directory; when that can't be known, the word is unresolved and gets the honest unresolved deny.
+- Substitute a `${X:-default}` word's default as one of its possible values.
+
+Test first, with an adversarial probe for each form.
