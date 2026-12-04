@@ -3704,6 +3704,7 @@ def _mention_token_stream(
         )
     return itertools.chain(
         _with_option_value_forms(_tokenise(import_stripped)),
+        _parameter_lead_words(import_stripped),
         _brace_expansion_tokens(
             command, bash_tool_command=bash_tool_command, source_code=source_code
         ),
@@ -3712,6 +3713,29 @@ def _mention_token_stream(
         ),
         _file_url_path_tokens(import_stripped, deadline=deadline, words=words_for_file_url_stream),
     )
+
+
+def _parameter_lead_words(command: str) -> Iterator[str]:
+    """The path a quote-split ``"${NAME}"/rest`` reads, as a word relative to a computed directory.
+
+    GitHub #394 review: the crude split ends a token at a quote, so
+    ``"${PWD}"/zork`` arrives as ``{PWD}`` and ``/zork``, and the second reads as
+    an absolute path. Tokens joined only by quote characters are one shell
+    word; when it opens with ``{NAME}/``, its remainder (:func:`_without_parameter_lead`)
+    is yielded to be judged like any relative word.
+    """
+    previous_end = -1
+    word = ""
+    for token, start in _tokenise_with_offsets(command):
+        if previous_end >= 0 and set(command[previous_end:start]) <= {'"', "'"}:
+            word += token
+        else:
+            if word != _without_parameter_lead(word):
+                yield _without_parameter_lead(word)
+            word = token
+        previous_end = start + len(token)
+    if word != _without_parameter_lead(word):
+        yield _without_parameter_lead(word)
 
 
 def _brace_expansion_tokens(
@@ -4789,6 +4813,40 @@ def _holds_unexpanded_braces(word: str) -> bool:
             ):
                 return True
     return bool(opened)
+
+
+def _is_bare_parameter_component(component: str) -> bool:
+    """Is ``component`` exactly one bare parameter reference, ``{NAME}`` (``${NAME}`` split at ``$``)?"""
+    return (
+        len(component) > 2
+        and component.startswith("{")
+        and component.endswith("}")
+        and _BARE_PARAMETER_BODY.fullmatch(component[1:-1]) is not None
+    )
+
+
+def _without_parameter_lead(token: str) -> str:
+    """``token`` with its leading ``{NAME}`` components dropped, when a path follows them.
+
+    GitHub #394 review: ``${s}/zork`` after a computed ``cd`` reads ``zork`` from
+    the directory ``s`` names, so the rest is judged as a word read from the
+    computed directories; a literal ``{s}`` component is never resolved (it
+    exists nowhere, which allowed the word). A lone ``{NAME}`` is left as is.
+    """
+    if token.startswith("/"):
+        return token
+    parts = token.split("/")
+    lead = 0
+    dropped_parameter = False
+    while lead < len(parts) - 1 and (
+        _is_bare_parameter_component(parts[lead]) or parts[lead] in ("", ".")
+    ):
+        dropped_parameter = dropped_parameter or parts[lead] not in ("", ".")
+        lead += 1
+    rest = parts[lead:]
+    if not dropped_parameter or not any(rest):
+        return token
+    return "/".join(rest)
 
 
 def _resolvable_by_name(word: str) -> bool:
@@ -6141,7 +6199,10 @@ class CwdSet(tuple[str, ...]):
         if not _may_be_relative_path(token) or not _resolvable_by_name(token):
             return None
         components = [part for part in token.split("/") if part not in ("", ".")]
-        if _PARENT in components:
+        if _PARENT in components or (
+            len(components) > 1 and any(_is_bare_parameter_component(c) for c in components)
+        ):
+            # A `{NAME}` left in a path spells no directory: its value is unknown (fail closed).
             return None
         first = components[0]
         globbed = _component_is_pattern(first)
@@ -6742,6 +6803,7 @@ def _overflow_mention(
         raise IncompleteScanError(
             "a computed directory change's link scan stopped before it finished"
         )
+    token = _without_parameter_lead(token)
     if not cwds.overflowed or not cwds.could_be_link(token):
         return None
     bases = cwds.link_bases(token)

@@ -255,6 +255,64 @@ class TestALinkThatReachesAProtectedFile:
         assert _decision(_bash(project, 'cd "$D" && cat common/creds')) is Decision.DENY
 
 
+_CD_DIR = 'script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+
+
+class TestABracedVariableBeforeAPath:
+    """Review of #394: ``${s}/rest`` after a computed cd is ``rest`` read from that directory."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            's="$(cd "$D" && pwd)"; cat "${s}/zork"',
+            _CD_DIR + 'cat "${script_dir}/zork"',
+            'cd "$D" && cat "${PWD}/zork"',
+            'cd "$D" && cat "${PWD}"/zork',
+            'cd "$D" && cat ${PWD}/zork',
+            'cd "$D" && cat "${PWD}/./zork"',
+            'cd "$D" && cat "${A}/${B}/zork"',
+        ],
+    )
+    def test_a_link_to_a_protected_file_denies(self, project: Project, command: str) -> None:
+        (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        assert _decision(_bash(project, command)) is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            _CD_DIR + f'cat "${{script_dir}}/{_PLAY}"',
+            'cd "$D" && cat "${LOG_DIR}/x.log"',
+            _CD_DIR + 'cat "${script_dir}/zork"',
+        ],
+    )
+    def test_a_harmless_word_is_allowed(self, project: Project, command: str) -> None:
+        (project.root / "roles" / "common" / "zork").symlink_to(project.root / "r.md")
+        _built(project)
+        assert _decision(_bash(project, command)) is Decision.ALLOW
+
+    def test_a_braced_variable_mid_path_fails_closed(self, project: Project) -> None:
+        (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        assert _decision(_bash(project, 'cd "$D" && cat "x/${A}/zork"')) is Decision.DENY
+
+    @pytest.mark.parametrize(
+        ("word", "expected"),
+        [
+            ("{s}/zork", "zork"),
+            ("{PWD}/./a/b", "a/b"),
+            ("{A}/{B}/zork", "zork"),
+            ("{s}", "{s}"),
+            ("{s}/", "{s}/"),
+            ("/{s}/zork", "/{s}/zork"),
+            ("a/{s}/zork", "a/{s}/zork"),
+            ("{X:-c}/zork", "{X:-c}/zork"),
+        ],
+    )
+    def test_the_parameter_lead_is_dropped(self, word: str, expected: str) -> None:
+        assert sfm._without_parameter_lead(word) == expected
+
+
 class TestAWordThatCannotBeResolved:
     """A ``..`` is not followed by name: still denied, with its own reason."""
 
