@@ -69,7 +69,7 @@ from claude_code_hooks_daemon.core.usage_compaction import (
     projected_minutes,
     status_context_tokens,
 )
-from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWindow
+from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageTracker, UsageWindow
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.stop_failure_records import (
     default_records_path,
@@ -263,17 +263,22 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
         over = bool(current_breaches(hook_input, env))
         return [f"{_CRITICAL if over else _YELLOW}override until {when}{_RESET}"]
 
-    def _compaction_chip(
-        self, hook_input: dict[str, Any], now: float, snapshot: UsageSnapshot
-    ) -> str | None:
+    def _compaction_chip(self, hook_input: dict[str, Any], now: float) -> str | None:
         """``⏳ compact 7d 98%`` while a compaction is due before the account limit, else None.
 
         The same pure decision the context sidecar records for the supervisor
-        (``pre_limit_compaction_due``), so the marker and the supervisor agree. It
-        names the window and why: the percentage for the threshold trigger, else
-        ``~15m``, the projected minutes to the limit. A failure is no chip.
+        (``pre_limit_compaction_due``), on the same input: this payload's own
+        ``rate_limits`` (a payload without usage is never due), so the marker and
+        the supervisor agree. It names the window and why: the percentage for the
+        threshold trigger, else ``~15m``, the projected minutes to the limit. A
+        failure is no chip.
         """
         try:
+            tracker = UsageTracker()
+            tracker.update_from_status_event(hook_input, now=now)
+            snapshot = tracker.latest(now=now)
+            if snapshot is None:
+                return None
             config = self._config_loader()
             due = pre_limit_compaction_due(
                 snapshot,
@@ -340,7 +345,8 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
             )
             snapshot = None
         usage = self._render(snapshot, now, self._ceiling_text(hook_input)) if snapshot else None
-        if usage and snapshot and (compact := self._compaction_chip(hook_input, now, snapshot)):
+        # A live pause owns the compaction (Plan 00479 Task 9.3): no marker beside it.
+        if usage and not pause_chip and (compact := self._compaction_chip(hook_input, now)):
             usage = f"{usage} {compact}"
         override_chips = self._override_chips(hook_input, now, snapshot)
         parts = [part for part in (failure_chip, pause_chip, *override_chips, usage) if part]

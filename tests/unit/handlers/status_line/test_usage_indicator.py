@@ -755,6 +755,36 @@ class TestCompactionDueMarker:
         text = _plain(handler.handle(payload).context[0])
         assert text.endswith("⏳ compact 7d ~15m")
 
+    def test_no_marker_while_a_pause_owns_the_compaction(self, tmp_path: Path) -> None:
+        write_usage_pause(
+            tmp_path,
+            UsagePause(
+                session_id="sess-1",
+                paused_at=NOW - 60,
+                resume_at=NOW + 3 * 3600,
+                window=WINDOW_FIVE_HOUR,
+                used_percentage=91.0,
+                ceiling=80.0,
+                reason="five_hour window at 91% (ceiling 80%)",
+            ),
+        )
+        payload = self._payload(98)
+        payload["session_id"] = "sess-1"
+        with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
+            text = self._render_payload(payload)
+        assert "⏸ usage" in text
+        assert "compact" not in text
+
+    def test_no_marker_from_another_sessions_reading(self) -> None:
+        get_data_layer().usage.update_from_status_event(self._payload(98), now=NOW)
+        payload = self._payload(98)
+        del payload["rate_limits"]
+        handler = UsageIndicatorHandler()
+        handler._config_loader = Config
+        result = handler.handle(payload)
+        assert result.context
+        assert "compact" not in _plain(result.context[0])
+
     def test_explanation_mentions_the_marker(self) -> None:
         explanation = UsageIndicatorHandler().explain_segment()
         assert "⏳" in explanation.glyphs

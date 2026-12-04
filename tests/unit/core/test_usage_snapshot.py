@@ -11,6 +11,7 @@ from claude_code_hooks_daemon.core.data_layer import get_data_layer, latest_usag
 from claude_code_hooks_daemon.core.usage_snapshot import (
     HISTORY_FILE_NAME,
     MAX_HISTORY_LINES,
+    TRIMMED_HISTORY_LINES,
     UsageSnapshot,
     UsageTracker,
     UsageWindow,
@@ -568,18 +569,58 @@ class TestUsageHistory:
     def test_the_history_is_bounded_to_the_newest_lines(
         self, state_file: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr("claude_code_hooks_daemon.core.usage_snapshot.MAX_HISTORY_LINES", 5)
+        monkeypatch.setattr("claude_code_hooks_daemon.core.usage_snapshot.MAX_HISTORY_LINES", 6)
+        monkeypatch.setattr("claude_code_hooks_daemon.core.usage_snapshot.TRIMMED_HISTORY_LINES", 4)
         tracker = UsageTracker()
         for step in range(9):
-            payload = load_status_payload("main_thread_integer.json")
-            payload["rate_limits"]["seven_day"]["used_percentage"] = 10 + step
-            tracker.update_from_status_event(payload, now=NOW + step, state_file=state_file)
+            self._feed(tracker, state_file, step)
         lines = self._lines(state_file)
-        assert len(lines) == 5
-        assert [line["seven_day"]["used_percentage"] for line in lines] == [14, 15, 16, 17, 18]
+        assert len(lines) <= 6
+        assert [line["seven_day"]["used_percentage"] for line in lines] == [13, 14, 15, 16, 17, 18]
+
+    @staticmethod
+    def _feed(tracker: UsageTracker, state_file: Path, step: int) -> None:
+        payload = load_status_payload("main_thread_integer.json")
+        payload["rate_limits"]["seven_day"]["used_percentage"] = 10 + step
+        tracker.update_from_status_event(payload, now=NOW + step, state_file=state_file)
+
+    def test_trimming_leaves_headroom_so_the_next_append_does_not_rewrite(
+        self, state_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("claude_code_hooks_daemon.core.usage_snapshot.MAX_HISTORY_LINES", 6)
+        monkeypatch.setattr("claude_code_hooks_daemon.core.usage_snapshot.TRIMMED_HISTORY_LINES", 4)
+        tracker = UsageTracker()
+        for step in range(7):
+            self._feed(tracker, state_file, step)
+        history = state_file.parent / HISTORY_FILE_NAME
+        assert len(self._lines(state_file)) == 4
+        inode = history.stat().st_ino
+        self._feed(tracker, state_file, 7)
+        assert len(self._lines(state_file)) == 5
+        assert history.stat().st_ino == inode
+
+    def test_a_torn_last_line_does_not_swallow_the_next_record(self, state_file: Path) -> None:
+        state_file.parent.mkdir(parents=True)
+        history = state_file.parent / HISTORY_FILE_NAME
+        history.write_text('{"observed_at": 1, "weekly_res', encoding="utf-8")
+        UsageTracker().update_from_status_event(
+            load_status_payload("main_thread_integer.json"), now=NOW, state_file=state_file
+        )
+        lines = history.read_text("utf-8").splitlines()
+        assert lines[0] == '{"observed_at": 1, "weekly_res'
+        assert json.loads(lines[1])["seven_day"]["used_percentage"] == 3.0
+
+    def test_the_duplicate_check_reads_only_the_tail(self, state_file: Path) -> None:
+        payload = load_status_payload("main_thread_integer.json")
+        UsageTracker().update_from_status_event(payload, now=NOW, state_file=state_file)
+        history = state_file.parent / HISTORY_FILE_NAME
+        history.write_bytes(b"x" * 1_000_000 + b"\n" + history.read_bytes())
+        UsageTracker().update_from_status_event(payload, now=NOW + 5, state_file=state_file)
+        assert history.read_bytes().count(b"\n") == 2
 
     def test_the_bound_is_a_sane_default(self) -> None:
         assert MAX_HISTORY_LINES >= 1000
+        assert 0 < TRIMMED_HISTORY_LINES < MAX_HISTORY_LINES
 
     def test_a_history_failure_does_not_lose_the_snapshot_file(self, state_file: Path) -> None:
         state_file.parent.mkdir(parents=True)

@@ -80,6 +80,18 @@ HISTORY_FILE_NAME: Final[str] = "usage-history.jsonl"
 #: The history keeps at most this many lines; the oldest are trimmed first.
 MAX_HISTORY_LINES: Final[int] = 2000
 
+#: Once the history passes ``MAX_HISTORY_LINES`` it is rewritten down to this many lines,
+#: so the rewrite happens once per ``MAX - TRIMMED`` appends rather than on every append.
+TRIMMED_HISTORY_LINES: Final[int] = 1500
+
+#: The duplicate check reads this many bytes from the end of the file, which holds
+#: the whole last record.
+_TAIL_BYTES: Final[int] = 4096
+
+#: A record is never shorter than this, so a file smaller than
+#: ``MAX_HISTORY_LINES * _MIN_RECORD_BYTES`` cannot be over the bound and is not counted.
+_MIN_RECORD_BYTES: Final[int] = 64
+
 #: An unchanged reading is re-persisted after this many seconds, so the file's
 #: ``observed_at`` stays a usable freshness signal for a reader.
 PERSIST_HEARTBEAT_SECONDS: Final[float] = 60.0
@@ -269,27 +281,59 @@ def _same_readings(old: object, new: dict[str, Any]) -> bool:
     return all(old.get(key) == new.get(key) for key in (FIVE_HOUR_KEY, SEVEN_DAY_KEY))
 
 
-def _append_history(history_file: Path, record: dict[str, Any]) -> bool:
-    """Append ``record`` unless it repeats the last line; trim to the newest lines.
-
-    False when the disk refused; the failure is logged and never raised.
-    """
+def _read_tail(history_file: Path) -> tuple[bytes, int]:
+    """The last ``_TAIL_BYTES`` of the file and its size; ``(b"", 0)`` when it is absent."""
     try:
-        lines = history_file.read_text(encoding="utf-8").splitlines()
+        with history_file.open("rb") as handle:
+            size = handle.seek(0, 2)
+            handle.seek(max(size - _TAIL_BYTES, 0))
+            return handle.read(), size
     except FileNotFoundError:
-        lines = []
-    except OSError as exc:
-        return _history_failed(history_file, exc)
+        return b"", 0
+
+
+def _repeats_last_line(tail: bytes, record: dict[str, Any], history_file: Path) -> bool:
+    """True when the last complete line of ``tail`` holds the same readings as ``record``."""
+    last = tail.rstrip(b"\n").rsplit(b"\n", 1)[-1]
+    if not last:
+        return False
     try:
-        if lines and _same_readings(json.loads(lines[-1]), record):
-            return True
+        return _same_readings(json.loads(last), record)
     except ValueError:
         logger.debug("Usage history tail unreadable (%s); appending anyway", history_file)
-    new_line = json.dumps(record)
+        return False
+
+
+def _trimmed_lines(history_file: Path, size: int, new_line: str) -> list[str] | None:
+    """The lines to rewrite the file down to when ``new_line`` would pass the bound, else None.
+
+    The file is only read in full when it is large enough to be over the bound at all.
+    """
+    if size < MAX_HISTORY_LINES * _MIN_RECORD_BYTES:
+        return None
+    lines = history_file.read_text(encoding="utf-8").splitlines()
+    if len(lines) + 1 <= MAX_HISTORY_LINES:
+        return None
+    return [*lines[-(TRIMMED_HISTORY_LINES - 1) :], new_line]
+
+
+def _append_history(history_file: Path, record: dict[str, Any]) -> bool:
+    """Append ``record`` unless it repeats the last line; trim past the bound.
+
+    Only the file's tail is read for the duplicate check. A last line a crash left
+    without its newline gets one first, so the new record is a line of its own. Past
+    ``MAX_HISTORY_LINES`` the file is atomically rewritten down to
+    ``TRIMMED_HISTORY_LINES``. False when the disk refused; the failure is logged and
+    never raised.
+    """
     try:
+        tail, size = _read_tail(history_file)
+        if _repeats_last_line(tail, record, history_file):
+            return True
+        new_line = json.dumps(record)
         history_file.parent.mkdir(parents=True, exist_ok=True)
-        if len(lines) + 1 > MAX_HISTORY_LINES:
-            kept = [*lines[-(MAX_HISTORY_LINES - 1) :], new_line]
+        kept = _trimmed_lines(history_file, size, new_line) if size else None
+        if kept is not None:
             tmp_path = unique_temp_path(history_file)
             try:
                 tmp_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
@@ -298,8 +342,9 @@ def _append_history(history_file: Path, record: dict[str, Any]) -> bool:
                 _discard_temp_file(tmp_path)
                 raise
         else:
+            lead = "\n" if tail and not tail.endswith(b"\n") else ""
             with history_file.open("a", encoding="utf-8") as handle:
-                handle.write(new_line + "\n")
+                handle.write(lead + new_line + "\n")
     except OSError as exc:
         return _history_failed(history_file, exc)
     return True
