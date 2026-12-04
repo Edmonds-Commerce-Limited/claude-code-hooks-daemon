@@ -58,6 +58,7 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
     branch_ref,
+    git_deadline,
     parse_worktree_porcelain,
     run_git,
 )
@@ -196,8 +197,12 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
         if record is None:
             logger.warning("worktree_remove: %s is not a linked worktree; it is left alone", path)
             return
-        clock.timeout(branch_metadata_timeout(), "the loss check")
-        blockers = worktree_blockers(record.path, self._branches.cleanup_after_merge.regenerable)
+        slot = clock.timeout(branch_metadata_timeout(), "the loss check")
+        # The status retry (60 s) must not outrun this slot of the event's handler budget.
+        with git_deadline(time.monotonic() + slot):
+            blockers = worktree_blockers(
+                record.path, self._branches.cleanup_after_merge.regenerable
+            )
         if blockers:
             logger.warning(
                 "worktree_remove: %s is left in place; removing it would lose: %s",

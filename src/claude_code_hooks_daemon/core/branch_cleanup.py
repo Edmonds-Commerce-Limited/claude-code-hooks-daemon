@@ -23,7 +23,9 @@ import logging
 import os
 import shlex
 import stat
+import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal
@@ -84,9 +86,11 @@ from claude_code_hooks_daemon.utils.git_repo import (
     GitRepo,
     WorktreeRecord,
     branch_ref,
+    git_deadline,
     parse_worktree_porcelain,
     run_git,
     run_worktree_status,
+    worktree_status_seconds_allowed,
 )
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import (
@@ -538,11 +542,18 @@ _TIMED_OUT_MARK: Final = "<git status timed out"
 def status_timed_out_blocker(path: Path, seconds: float) -> str:
     """The blocker for a ``git status`` that timed out even on the longer limit.
 
-    Fails closed (an unread tree may hold work) and names the way through.
+    Fails closed (an unread tree may hold work) and names the ways through: the check
+    by hand, or the daemon's own CLI, which runs under no hook deadline and so waits
+    the full retry limit (``seconds`` is what THIS check was allowed, which a hook
+    deadline cuts short).
     """
+    sweep = daemon_cli_command_for_docs("branch-sweep", "--clean", "--apply")
+    reap = daemon_cli_command_for_docs("worktree-reap", "--reap")
     return (
         f"{_TIMED_OUT_MARK} after {seconds:g} s, so the worktree could not be checked: "
-        f"run `git -C {path} status --porcelain` yourself and retry>"
+        f"run `git -C {path} status --porcelain` yourself and retry, or run `{sweep}` "
+        f"(or `{reap}`), which wait up to {Timeout.GIT_WORKTREE_STATUS_RETRY} s for the "
+        "status outside a hook deadline>"
     )
 
 
@@ -565,20 +576,29 @@ def worktree_blockers(path: Path, regenerable: Sequence[str]) -> tuple[str, ...]
 
 
 def worktree_blocker_groups(
-    path: Path, regenerable: Sequence[str]
+    path: Path,
+    regenerable: Sequence[str],
+    *,
+    status_budget: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The ``(dirty, ignored)`` split of :func:`worktree_blockers`.
 
     ``ignored`` are the kept ignored entries (scratch and the like), which the
     agent may delete itself; ``dirty`` also carries a git failure, which no
     delete can clear.
+
+    ``status_budget`` bounds the ``git status`` (both tries) for a caller that runs
+    inside a hook deadline; git is killed when it ends. Without it the status gets
+    the full retry limit.
     """
-    status = run_worktree_status(run_git, path)
+    with ExitStack() as stack:
+        if status_budget is not None:
+            stack.enter_context(git_deadline(clock() + status_budget, clock))
+        allowed = worktree_status_seconds_allowed()
+        status = run_worktree_status(run_git, path)
     if status.returncode == GIT_TIMED_OUT:
-        return (
-            (status_timed_out_blocker(path, Timeout.GIT_WORKTREE_STATUS_RETRY),),
-            (),
-        )
+        return ((status_timed_out_blocker(path, allowed),), ())
     if status.returncode != 0:
         return ((f"<git status failed: {status.stderr.strip()}>",), ())
     dirty = [line[_STATUS_PREFIX:] for line in status.stdout.splitlines() if line]

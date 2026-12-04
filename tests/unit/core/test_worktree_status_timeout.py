@@ -21,9 +21,11 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     worktree_blocker_groups,
     worktree_blockers,
 )
+from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, run_worktree_status
 
 _DONE = subprocess.CompletedProcess
+_BOTH_TRIES = float(Timeout.GIT_CONTEXT + Timeout.GIT_WORKTREE_STATUS_RETRY)
 
 
 class _FakeGit:
@@ -89,7 +91,7 @@ def test_a_status_that_times_out_twice_is_a_failure_not_a_path(
     paths, failures = split_check_failures(blockers)
     assert paths == ()
     assert len(failures) == 1
-    assert "timed out after 60" in failures[0]
+    assert f"timed out after {_BOTH_TRIES:g} s" in failures[0]
     assert f"git -C {tmp_path} status --porcelain" in failures[0]
 
 
@@ -115,14 +117,14 @@ def worktree_blockers_for_timeout(path: Path) -> tuple[str, ...]:
 def test_the_reaper_retries_a_timed_out_status(tmp_path: Path) -> None:
     git = _FakeGit(long_status_stdout="")
     status = run_worktree_status(git, tmp_path)
-    assert worktree_reaping._work_paths(status, tmp_path, git) == ()
+    assert worktree_reaping._work_paths(status, tmp_path, git, _BOTH_TRIES) == ()
 
 
 def test_the_reaper_names_a_status_that_timed_out_twice(tmp_path: Path) -> None:
     git = _FakeGit(long_status_stdout=None)
     status = run_worktree_status(git, tmp_path)
-    (message,) = worktree_reaping._work_paths(status, tmp_path, git)
-    assert "timed out" in message
+    (message,) = worktree_reaping._work_paths(status, tmp_path, git, 7.0)
+    assert "timed out after 7 s" in message
 
 
 def test_the_proof_read_retries_a_timed_out_status(tmp_path: Path) -> None:
@@ -134,3 +136,63 @@ def test_the_proof_read_retries_a_timed_out_status(tmp_path: Path) -> None:
     proof = worktree_verdict.read_proof(tmp_path, run_fn=git)
     assert proof is not None
     assert proof.changed == ()
+
+
+class _SlowGit:
+    """Stands in for ``subprocess.run``: every status outlasts any limit it is given."""
+
+    def __init__(self) -> None:
+        self.limits: list[float] = []
+        self.now = 1000.0
+
+    def clock(self) -> float:
+        return self.now
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "status" not in argv:
+            return _DONE(argv, 0, "", "")
+        self.limits.append(float(kwargs["timeout"]))
+        # git ran for the whole limit it was given before subprocess killed it.
+        self.now += float(kwargs["timeout"])
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+
+def test_inside_a_hook_the_status_and_its_retry_share_the_hook_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow = _SlowGit()
+    monkeypatch.setattr(git_repo.subprocess, "run", slow)
+    budget = Timeout.GIT_WORKTREE_STATUS_HOOK_BUDGET
+    dirty, ignored = worktree_blocker_groups(tmp_path, (), status_budget=budget, clock=slow.clock)
+    assert ignored == ()
+    # The retry gets what remains of the budget, never the full 60 s: the chain is cut at 20 s.
+    assert slow.limits == [Timeout.GIT_CONTEXT, budget - Timeout.GIT_CONTEXT]
+    (message,) = dirty
+    assert f"timed out after {budget:g} s" in message
+    assert "branch-sweep --clean --apply" in message
+    assert "worktree-reap --reap" in message
+    assert f"{Timeout.GIT_WORKTREE_STATUS_RETRY} s" in message
+
+
+def test_a_hook_budget_below_the_chain_deadline(tmp_path: Path) -> None:
+    assert Timeout.GIT_WORKTREE_STATUS_HOOK_BUDGET < Timeout.CHAIN_DEADLINE_DEFAULT
+    assert Timeout.GIT_WORKTREE_STATUS_HOOK_BUDGET > Timeout.GIT_CONTEXT
+
+
+def test_outside_a_hook_the_retry_keeps_its_full_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow = _SlowGit()
+    monkeypatch.setattr(git_repo.subprocess, "run", slow)
+    dirty, _ignored = worktree_blocker_groups(tmp_path, ())
+    assert slow.limits == [Timeout.GIT_CONTEXT, Timeout.GIT_WORKTREE_STATUS_RETRY]
+    assert f"timed out after {_BOTH_TRIES:g} s" in dirty[0]
+
+
+def test_the_allowance_is_cut_by_an_enclosing_deadline() -> None:
+    now = [100.0]
+    assert git_repo.worktree_status_seconds_allowed() == _BOTH_TRIES
+    with git_repo.git_deadline(110.0, lambda: now[0]):
+        assert git_repo.worktree_status_seconds_allowed() == 10.0
+        now[0] = 120.0
+        assert git_repo.worktree_status_seconds_allowed() == 0.0

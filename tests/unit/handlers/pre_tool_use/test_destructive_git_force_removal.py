@@ -189,8 +189,10 @@ class TestWorktreeStatusTimeout:
     ) -> None:
         _status_times_out(monkeypatch, retry_answers=False)
         _rule, reason = _deny(handler, f"git worktree remove --force {wt}", repo)
-        assert "timed out after 60 s" in reason
+        # Inside a hook the check is bound by the hook budget, not the 60 s retry.
+        assert f"timed out after {Timeout.GIT_WORKTREE_STATUS_HOOK_BUDGET:g} s" in reason
         assert f"git -C {wt} status --porcelain" in reason
+        assert "branch-sweep --clean --apply" in reason
         assert "path(s) the removal would lose" not in reason
 
 

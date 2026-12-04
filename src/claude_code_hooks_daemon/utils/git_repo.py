@@ -406,6 +406,19 @@ class _HasReturncode(Protocol):
 _StatusResult = TypeVar("_StatusResult", bound=_HasReturncode)
 
 
+def worktree_status_seconds_allowed() -> float:
+    """Seconds :func:`run_worktree_status` may spend now: both tries, less any deadline.
+
+    Read BEFORE the status runs, so a timed-out message reports the time the check
+    really had, not the nominal limit an enclosing :func:`git_deadline` may have cut.
+    """
+    total = float(Timeout.GIT_CONTEXT + Timeout.GIT_WORKTREE_STATUS_RETRY)
+    active = _DEADLINE.get()
+    if active is None:
+        return total
+    return min(total, max(active[0] - active[1](), 0.0))
+
+
 def run_worktree_status(run_fn: Callable[..., _StatusResult], path: Path) -> _StatusResult:
     """``git status --porcelain`` of the worktree at ``path``, retried once on a timeout.
 

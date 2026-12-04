@@ -73,6 +73,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     run_git,
     run_worktree_status,
     strip_branch_ref,
+    worktree_status_seconds_allowed,
 )
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
@@ -474,7 +475,9 @@ def _ignored_in_main(
     return frozenset(line for line in result.stdout.splitlines() if line)
 
 
-def _work_paths(status: GitResult, repo_root: Path, run_fn: RunGit) -> tuple[str, ...]:
+def _work_paths(
+    status: GitResult, repo_root: Path, run_fn: RunGit, allowed_seconds: float
+) -> tuple[str, ...]:
     """Uncommitted paths that could be work, generated output excluded.
 
     An unreadable status is not an empty one, so it becomes a sentinel that
@@ -483,7 +486,7 @@ def _work_paths(status: GitResult, repo_root: Path, run_fn: RunGit) -> tuple[str
     """
     if status.returncode == GIT_TIMED_OUT:
         return (
-            f"<git status timed out after {Timeout.GIT_WORKTREE_STATUS_RETRY} s, so the "
+            f"<git status timed out after {allowed_seconds:g} s, so the "
             "worktree could not be checked: run `git status --porcelain` in it and retry>",
         )
     if status.returncode != 0:
@@ -549,8 +552,9 @@ def collect_worktree_states(
             continue
         # The tip first: a commit landing during the reads below then shows as a later tip.
         head = run_fn(path, "rev-parse", "HEAD")
+        allowed = worktree_status_seconds_allowed()
         status = run_worktree_status(run_fn, path)
-        uncommitted = _work_paths(status, repo_root, run_fn)
+        uncommitted = _work_paths(status, repo_root, run_fn, allowed)
         states.append(
             WorktreeState(
                 name=path.name,

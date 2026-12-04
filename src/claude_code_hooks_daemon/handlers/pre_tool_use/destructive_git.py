@@ -909,8 +909,12 @@ class _ForceRemovalJudge:
                 )
             )
             return
+        # The chain is cut at CHAIN_DEADLINE_DEFAULT, so the status (and its retry) gets a
+        # budget that fits inside it; git is killed when the budget ends.
         dirty, ignored = worktree_blocker_groups(
-            path, self._branches.cleanup_after_merge.regenerable
+            path,
+            self._branches.cleanup_after_merge.regenerable,
+            status_budget=Timeout.GIT_WORKTREE_STATUS_HOOK_BUDGET,
         )
         blockers = (*dirty, *ignored)
         self._deletable.extend(ignored)
