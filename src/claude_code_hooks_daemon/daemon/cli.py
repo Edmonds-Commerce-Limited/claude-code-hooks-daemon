@@ -11428,6 +11428,48 @@ def cmd_find_comment_blocks(args: argparse.Namespace) -> int:
     return 1 if findings else 0
 
 
+def cmd_worktree_prune(args: argparse.Namespace) -> int:
+    """``git worktree prune`` that spares the records the other side of a shared checkout may own.
+
+    The safe route the ``R-GIT-WORKTREE-PRUNE-OTHER-SIDE`` guard names. Prints each record
+    it spared and each it pruned.
+
+    Returns:
+        0 when the prune ran, 1 when it did not (the reasons go to stderr).
+    """
+    from claude_code_hooks_daemon.core.worktree_side import (
+        classify_worktrees,
+        prune_sparing_other_side,
+    )
+
+    repo_root = Path(getattr(args, "project_root", None) or get_project_path(None))
+    try:
+        before = {item.record.path for item in classify_worktrees(repo_root)}
+    except (RuntimeError, OSError) as exc:
+        print(
+            f"worktree-prune: not pruned: worktree records not classified: {exc}", file=sys.stderr
+        )
+        return 1
+    outcome = prune_sparing_other_side(repo_root, timeout=Timeout.GIT_WORKTREE)
+    for problem in outcome.problems:
+        print(f"worktree-prune: not pruned: {problem}", file=sys.stderr)
+    if not outcome.pruned:
+        return 1
+    try:
+        after = {item.record.path for item in classify_worktrees(repo_root)}
+    except (RuntimeError, OSError) as exc:
+        print(f"worktree-prune: pruned, but the result could not be listed: {exc}", file=sys.stderr)
+        return 1
+    pruned = sorted(before - after)
+    for path in outcome.spared:
+        print(f"spared: {path} (may be live on the other side)")
+    for path in pruned:
+        print(f"pruned: {path}")
+    if not outcome.spared and not pruned:
+        print("nothing to prune")
+    return 0
+
+
 def cmd_worktree_reap(
     args: argparse.Namespace,
     *,
@@ -14872,6 +14914,20 @@ def build_parser() -> argparse.ArgumentParser:
         "SKIPPED, never deleted here: branch-sweep --clean deletes them",
     )
     parser_worktree_reap.set_defaults(func=cmd_worktree_reap)
+
+    # worktree-prune command (Plan 00646 Task 1.3) — the safe route for a shared checkout
+    parser_worktree_prune = subparsers.add_parser(
+        "worktree-prune",
+        help="Prune worktree registrations, sparing records the other side of a shared "
+        "checkout (container vs host) may own",
+    )
+    parser_worktree_prune.add_argument(
+        "--project-root",
+        dest="project_root",
+        default=None,
+        help="Project root override (default: auto-detected)",
+    )
+    parser_worktree_prune.set_defaults(func=cmd_worktree_prune)
 
     # cache-gaps command (Plan 00452 Phase 2) — does warming pay for THIS project?
     parser_cache_gaps = subparsers.add_parser(
