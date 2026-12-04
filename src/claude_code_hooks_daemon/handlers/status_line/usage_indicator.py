@@ -62,7 +62,14 @@ from claude_code_hooks_daemon.core.acceptance_test import AcceptanceTest
 from claude_code_hooks_daemon.core.data_layer import latest_usage
 from claude_code_hooks_daemon.core.handler_bases import StatusLineHandlerBase
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
-from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWindow
+from claude_code_hooks_daemon.core.usage_compaction import (
+    TRIGGER_PROJECTED,
+    UsageRiseMeter,
+    pre_limit_compaction_due,
+    projected_minutes,
+    status_context_tokens,
+)
+from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageTracker, UsageWindow
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.stop_failure_records import (
     default_records_path,
@@ -96,6 +103,9 @@ _ICON: Final[str] = "📈"
 _PAUSE_ICON: Final[str] = "⏸"
 _CEILING_ICON: Final[str] = "⛔"
 _FAILURE_ICON: Final[str] = "⚠"
+_COMPACT_ICON: Final[str] = "⏳"
+#: Chip labels of the two subscription windows, by the name the snapshot uses.
+_WINDOW_LABELS: Final[dict[str, str]] = {"five_hour": "5h", "seven_day": "7d"}
 #: How each recorded StopFailure error reads in the chip; an error not named here shows as is.
 _FAILURE_LABELS: Final[dict[str, str]] = {
     "rate_limit": "usage limit",
@@ -139,6 +149,8 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
         self._critical_pct: float = _DEFAULT_CRITICAL_PCT
         # Injectable seam (tests substitute a fake); not a config option.
         self._config_loader: Callable[[], Config] = load_project_config
+        # Readings for the compaction marker's projection (one handler serves every session).
+        self._rise_meter = UsageRiseMeter()
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Always run for status line events."""
@@ -251,6 +263,48 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
         over = bool(current_breaches(hook_input, env))
         return [f"{_CRITICAL if over else _YELLOW}override until {when}{_RESET}"]
 
+    def _compaction_chip(self, hook_input: dict[str, Any], now: float) -> str | None:
+        """``⏳ compact 7d 98%`` while a compaction is due before the account limit, else None.
+
+        The same pure decision the context sidecar records for the supervisor
+        (``pre_limit_compaction_due``), on the same input: this payload's own
+        ``rate_limits`` (a payload without usage is never due), so the marker and
+        the supervisor agree. It names the window and why: the percentage for the
+        threshold trigger, else ``~15m``, the projected minutes to the limit. A
+        failure is no chip.
+        """
+        try:
+            tracker = UsageTracker()
+            tracker.update_from_status_event(hook_input, now=now)
+            snapshot = tracker.latest(now=now)
+            if snapshot is None:
+                return None
+            config = self._config_loader()
+            due = pre_limit_compaction_due(
+                snapshot,
+                status_context_tokens(hook_input),
+                config.usage_compaction,
+                session_ceiling(config, hook_input),
+                now=now,
+                minutes_to_limit=projected_minutes(self._rise_meter, snapshot, now),
+            )
+        except Exception as exc:
+            # Deliberately broad: the status line fails silent by contract.
+            log_and_continue(
+                logger,
+                exc,
+                reason="the compaction marker fails silent (None): the status line must never raise over an advisory chip",
+            )
+            return None
+        if due is None:
+            return None
+        label = _WINDOW_LABELS[due.window]
+        if due.trigger == TRIGGER_PROJECTED and due.minutes_to_limit is not None:
+            why = f"~{math.ceil(due.minutes_to_limit)}m"
+        else:
+            why = f"{math.floor(due.used_percent)}%"
+        return f"{_COMPACT_ICON} compact {label} {why}"
+
     @staticmethod
     def _failure_chip(hook_input: dict[str, Any]) -> str | None:
         """``⚠ usage limit HH:MM`` while this session's last turn ended on an API error.
@@ -291,6 +345,9 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
             )
             snapshot = None
         usage = self._render(snapshot, now, self._ceiling_text(hook_input)) if snapshot else None
+        # A live pause owns the compaction (Plan 00479 Task 9.3): no marker beside it.
+        if usage and not pause_chip and (compact := self._compaction_chip(hook_input, now)):
+            usage = f"{usage} {compact}"
         override_chips = self._override_chips(hook_input, now, snapshot)
         parts = [part for part in (failure_chip, pause_chip, *override_chips, usage) if part]
         if not parts:
@@ -318,7 +375,16 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
         else:
             current_value = f"Currently shows: {_ANSI.sub('', self._render(snapshot, now))}"
         return SegmentExplanation(
-            glyphs=(_ICON, "5h", "7d", _SPEND_LABEL, _PAUSE_ICON, _CEILING_ICON, _FAILURE_ICON),
+            glyphs=(
+                _ICON,
+                "5h",
+                "7d",
+                _SPEND_LABEL,
+                _PAUSE_ICON,
+                _CEILING_ICON,
+                _FAILURE_ICON,
+                _COMPACT_ICON,
+            ),
             name="Subscription Usage",
             what_it_is=(
                 "How much of the claude.ai subscription's 5-hour and weekly usage windows "
@@ -345,7 +411,13 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
                 "windows differ); it is absent when no ceiling applies. `⚠ usage limit 14:02` "
                 "in red means this session's last turn ended on an API error at that local "
                 "time (`usage limit`, `auth failed` or `cloud credential`) and the session has "
-                "not been prompted since; it is resolved, and disappears, at the next prompt."
+                "not been prompted since; it is resolved, and disappears, at the next prompt. "
+                "`⏳ compact 7d 98%` means a compaction is due before the account limit: that "
+                "window has reached its pre-limit threshold (or `⏳ compact 5h ~12m`: it is "
+                "projected to be full in about 12 minutes) and the context is large enough to "
+                "be worth compacting. A compaction is a model call and cannot run once a window "
+                "is full, so this is the time for it; it disappears when the window resets or "
+                "the context shrinks."
             ),
             current_value=current_value,
         )

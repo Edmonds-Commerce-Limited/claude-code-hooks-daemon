@@ -45,12 +45,10 @@ from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.core.usage_compaction import (
     UsageRiseMeter,
     pre_limit_compaction_due,
+    projected_minutes,
+    status_context_tokens,
 )
-from claude_code_hooks_daemon.core.usage_snapshot import (
-    FIVE_HOUR_KEY,
-    SEVEN_DAY_KEY,
-    UsageTracker,
-)
+from claude_code_hooks_daemon.core.usage_snapshot import UsageTracker
 from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     _CONTEXT_TIER_200K_CRITICAL_PCT,
     _CONTEXT_TIER_200K_ORANGE_PCT,
@@ -85,7 +83,6 @@ _SCHEMA_VERSION = 1
 # version is not bumped.
 COMPACT_BEFORE_LIMIT_FIELD = "compact_before_limit"
 
-_PERCENT_DIVISOR = 100
 
 # Filename stem used when the Status payload carries no usable session id.
 _SESSION_ID_FALLBACK = "unknown"
@@ -176,21 +173,19 @@ class ContextSidecarHandler(StatusLineHandlerBase):
             "ts": self._now(),
             "seq": self._seq,
             "writer_pid": os.getpid(),
-            COMPACT_BEFORE_LIMIT_FIELD: self._guarded_compact_before_limit(
-                hook_input, used_pct, window_size
-            ),
+            COMPACT_BEFORE_LIMIT_FIELD: self._guarded_compact_before_limit(hook_input),
         }
 
         self._write_sidecar(session_id, payload)
         return AdvisoryResult(context=[])
 
     def _guarded_compact_before_limit(
-        self, hook_input: dict[str, Any], used_pct: float, window_size: int
+        self, hook_input: dict[str, Any]
     ) -> dict[str, str | float | int] | None:
         """``_compact_before_limit``, or None when it fails, so the sidecar is still written."""
         due: dict[str, str | float | int] | None = None
         try:
-            due = self._compact_before_limit(hook_input, used_pct, window_size)
+            due = self._compact_before_limit(hook_input)
         except Exception as exc:
             log_and_continue(
                 logger,
@@ -203,14 +198,14 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         return due
 
     def _compact_before_limit(
-        self, hook_input: dict[str, Any], used_pct: float, window_size: int
+        self, hook_input: dict[str, Any]
     ) -> dict[str, str | float | int] | None:
         """The pre-limit compaction due record for this render, or None (Plan 00479 Task 9.2).
 
         Usage is read from this payload's own ``rate_limits`` through a throwaway
         tracker (the shared parser, nothing persisted); a payload without usable
-        usage is never due. The context size is the sidecar's own ``pct`` of
-        ``window_size``.
+        usage is never due. The context size is the payload's ``used_percentage``
+        of ``context_window_size``.
         """
         now = self._now()
         tracker = UsageTracker()
@@ -218,25 +213,11 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         snapshot = tracker.latest(now=now)
         if snapshot is None:
             return None
-        minutes: dict[str, float] = {}
-        for name, window in (
-            (FIVE_HOUR_KEY, snapshot.five_hour),
-            (SEVEN_DAY_KEY, snapshot.seven_day),
-        ):
-            if window is None:
-                continue
-            self._rise_meter.observe(
-                name, window.used_percentage, window.resets_at, window.observed_at
-            )
-            projected = self._rise_meter.minutes_to_limit(
-                name, window.used_percentage, window.resets_at, now
-            )
-            if projected is not None:
-                minutes[name] = projected
+        minutes = projected_minutes(self._rise_meter, snapshot, now)
         config = self._config_loader()
         due = pre_limit_compaction_due(
             snapshot,
-            used_pct * window_size / _PERCENT_DIVISOR,
+            status_context_tokens(hook_input),
             config.usage_compaction,
             session_ceiling(config, hook_input),
             now=now,

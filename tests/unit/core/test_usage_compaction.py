@@ -405,3 +405,36 @@ class TestRecord:
             "trigger": "projected",
             "minutes_to_limit": 12.3,
         }
+
+
+class TestProjectedMinutes:
+    """``projected_minutes``: feed a meter from a snapshot and read each window's projection."""
+
+    def test_observes_each_window_and_returns_the_projection(self) -> None:
+        from claude_code_hooks_daemon.core.usage_compaction import (
+            UsageRiseMeter,
+            projected_minutes,
+        )
+        from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWindow
+
+        now = 10_000.0
+        meter = UsageRiseMeter()
+        meter.observe("seven_day", 75.0, 99_999, now - 600)
+        window = UsageWindow(used_percentage=85.0, resets_at=99_999, observed_at=now)
+        snapshot = UsageSnapshot(five_hour=None, seven_day=window)
+        assert projected_minutes(meter, snapshot, now) == {"seven_day": pytest.approx(15.0)}
+        assert meter.sample_count("seven_day", 99_999) == 2
+
+
+class TestContextTokens:
+    def test_is_the_percentage_of_the_window(self) -> None:
+        from claude_code_hooks_daemon.core.usage_compaction import status_context_tokens
+
+        payload = {"context_window": {"used_percentage": 50, "context_window_size": 200_000}}
+        assert status_context_tokens(payload) == 100_000
+
+    def test_missing_figures_are_zero(self) -> None:
+        from claude_code_hooks_daemon.core.usage_compaction import status_context_tokens
+
+        assert status_context_tokens({}) == 0.0
+        assert status_context_tokens({"context_window": {"used_percentage": None}}) == 0.0

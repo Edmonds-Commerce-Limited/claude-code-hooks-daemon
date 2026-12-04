@@ -261,6 +261,12 @@
       "reason": "Contract-staleness advisory (Plan 00271): returns None when `claude --version` cannot be run or parsed (missing binary, timeout, non-zero exit), logged at debug. The advisory then stays silent — a broken probe must not fail session start."
     },
     {
+      "file": "handlers/status_line/usage_indicator.py",
+      "function": "_compaction_chip",
+      "rule": "return-none-on-error",
+      "reason": "Plan 00479 Task 9.5: the compaction-before-limit marker is an advisory chip on the status-line hot path. None means 'no chip', the same answer as 'not due'; the supervisor's own decision comes from the context sidecar, not this chip, so nothing acts on the missing marker. Status line handlers are fail-silent by contract (status_line/CLAUDE.md); a raise would blank the whole render. Logged through log_and_continue with its reason."
+    },
+    {
       "file": "handlers/status_line/supervisor_indicator.py",
       "function": "_scan_for_supervisor",
       "rule": "return-none-on-error",

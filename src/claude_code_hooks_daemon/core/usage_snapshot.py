@@ -33,6 +33,13 @@ first response, or on a plan that has no usage data, must not erase a good
 reading another session has already supplied. A payload carrying one window
 updates that window and leaves the other alone.
 
+**Usage history.** Each CHANGE of the subscription readings is also appended as one
+JSON line to ``usage-history.jsonl`` beside the snapshot file, keyed by the weekly
+window's ``resets_at`` (``weekly_resets_at``), which tells accounts apart without
+naming them: the file holds percentages and reset times only. An unchanged reading,
+a heartbeat and a restart that re-reads the same figures append nothing, and the
+file is trimmed to its newest ``MAX_HISTORY_LINES`` lines (Plan 00479 Task 9.6).
+
 **Persistence fails open.** The file is written atomically (private temp file
 then ``replace``), only when the reading changed or a heartbeat has elapsed
 (the Status event arrives about once a second), and an I/O failure is logged
@@ -66,6 +73,24 @@ _OBSERVED_AT: Final[str] = "observed_at"
 
 #: File name of the host-wide copy, directly under the daemon untracked dir.
 STATE_FILE_NAME: Final[str] = "usage-snapshot.json"
+
+#: File name of the append-only usage history, beside the snapshot file.
+HISTORY_FILE_NAME: Final[str] = "usage-history.jsonl"
+
+#: The history keeps at most this many lines; the oldest are trimmed first.
+MAX_HISTORY_LINES: Final[int] = 2000
+
+#: Once the history passes ``MAX_HISTORY_LINES`` it is rewritten down to this many lines,
+#: so the rewrite happens once per ``MAX - TRIMMED`` appends rather than on every append.
+TRIMMED_HISTORY_LINES: Final[int] = 1500
+
+#: The duplicate check reads this many bytes from the end of the file, which holds
+#: the whole last record.
+_TAIL_BYTES: Final[int] = 4096
+
+#: A record is never shorter than this, so a file smaller than
+#: ``MAX_HISTORY_LINES * _MIN_RECORD_BYTES`` cannot be over the bound and is not counted.
+_MIN_RECORD_BYTES: Final[int] = 64
 
 #: An unchanged reading is re-persisted after this many seconds, so the file's
 #: ``observed_at`` stays a usable freshness signal for a reader.
@@ -235,6 +260,113 @@ def _discard_temp_file(tmp_path: Path) -> bool:
     return True
 
 
+def _history_record(
+    five: UsageWindow | None, seven: UsageWindow | None, now: float
+) -> dict[str, Any]:
+    """One history line: the subscription readings and the weekly reset that keys them."""
+    record: dict[str, Any] = {
+        "observed_at": now,
+        "weekly_resets_at": seven.resets_at if seven else None,
+    }
+    for name, window in ((FIVE_HOUR_KEY, five), (SEVEN_DAY_KEY, seven)):
+        if window is not None:
+            record[name] = {_USED_PERCENTAGE: window.used_percentage, _RESETS_AT: window.resets_at}
+    return record
+
+
+def _same_readings(old: object, new: dict[str, Any]) -> bool:
+    """True when ``old`` (a parsed history line) holds the same readings as ``new``."""
+    if not isinstance(old, dict):
+        return False
+    return all(old.get(key) == new.get(key) for key in (FIVE_HOUR_KEY, SEVEN_DAY_KEY))
+
+
+def _read_tail(history_file: Path) -> tuple[bytes, int]:
+    """The last ``_TAIL_BYTES`` of the file and its size; ``(b"", 0)`` when it is absent."""
+    try:
+        with history_file.open("rb") as handle:
+            size = handle.seek(0, 2)
+            handle.seek(max(size - _TAIL_BYTES, 0))
+            return handle.read(), size
+    except FileNotFoundError:
+        return b"", 0
+
+
+def _repeats_last_line(tail: bytes, record: dict[str, Any], history_file: Path) -> bool:
+    """True when the last complete line of ``tail`` holds the same readings as ``record``."""
+    last = tail.rstrip(b"\n").rsplit(b"\n", 1)[-1]
+    if not last:
+        return False
+    try:
+        return _same_readings(json.loads(last), record)
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"usage history tail in {history_file} is not one JSON line (a torn write); appending the new record anyway",
+            level=logging.DEBUG,
+        )
+        return False
+
+
+def _trimmed_lines(history_file: Path, size: int, new_line: str) -> list[str] | None:
+    """The lines to rewrite the file down to when ``new_line`` would pass the bound, else None.
+
+    The file is only read in full when it is large enough to be over the bound at all.
+    """
+    if size < MAX_HISTORY_LINES * _MIN_RECORD_BYTES:
+        return None
+    lines = history_file.read_text(encoding="utf-8").splitlines()
+    if len(lines) + 1 <= MAX_HISTORY_LINES:
+        return None
+    return [*lines[-(TRIMMED_HISTORY_LINES - 1) :], new_line]
+
+
+def _append_history(history_file: Path, record: dict[str, Any]) -> bool:
+    """Append ``record`` unless it repeats the last line; trim past the bound.
+
+    Only the file's tail is read for the duplicate check. A last line a crash left
+    without its newline gets one first, so the new record is a line of its own. Past
+    ``MAX_HISTORY_LINES`` the file is atomically rewritten down to
+    ``TRIMMED_HISTORY_LINES``. False when the disk refused; the failure is logged and
+    never raised.
+    """
+    try:
+        tail, size = _read_tail(history_file)
+        if _repeats_last_line(tail, record, history_file):
+            return True
+        new_line = json.dumps(record)
+        history_file.parent.mkdir(parents=True, exist_ok=True)
+        kept = _trimmed_lines(history_file, size, new_line) if size else None
+        if kept is not None:
+            tmp_path = unique_temp_path(history_file)
+            try:
+                tmp_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+                tmp_path.replace(history_file)
+            except OSError:
+                _discard_temp_file(tmp_path)
+                raise
+        else:
+            lead = "\n" if tail and not tail.endswith(b"\n") else ""
+            with history_file.open("a", encoding="utf-8") as handle:
+                handle.write(lead + new_line + "\n")
+    except OSError as exc:
+        return _history_failed(history_file, exc)
+    return True
+
+
+def _history_failed(history_file: Path, exc: OSError) -> bool:
+    log_and_continue(
+        logger,
+        exc,
+        reason=(
+            f"Could not append to usage history {history_file}; the history is optional "
+            "and the snapshot file and memory copy are unaffected"
+        ),
+    )
+    return False
+
+
 def usage_state_file(daemon_untracked_dir: Path) -> Path:
     """The host-wide snapshot file inside the daemon's untracked directory."""
     return daemon_untracked_dir / STATE_FILE_NAME
@@ -312,7 +444,8 @@ class UsageTracker:
             (SPEND_LIMIT_KEY, self._spend_limit),
         )
         key = tuple((w.used_percentage, w.resets_at) if w else None for _, w in windows)
-        if key == self._persisted_key and now - self._persisted_at < PERSIST_HEARTBEAT_SECONDS:
+        changed = key != self._persisted_key
+        if not changed and now - self._persisted_at < PERSIST_HEARTBEAT_SECONDS:
             return
         # Recorded before the write, so a failing disk is retried once per
         # change or heartbeat rather than on every Status event.
@@ -320,6 +453,11 @@ class UsageTracker:
         self._persisted_at = now
         payload = {name: _window_to_json(window) for name, window in windows if window is not None}
         _write_state_file(state_file, payload)
+        if changed and (self._five_hour or self._seven_day):
+            _append_history(
+                state_file.parent / HISTORY_FILE_NAME,
+                _history_record(self._five_hour, self._seven_day, now),
+            )
 
     def latest(self, *, now: float, state_file: Path | None = None) -> UsageSnapshot | None:
         """The live usage windows, or None when there are none.
