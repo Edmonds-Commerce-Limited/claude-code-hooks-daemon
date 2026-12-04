@@ -3367,7 +3367,9 @@ class UsageCompactionConfig(BaseModel):
         projected_minutes: Due when a window is projected to hit its limit within
             this many minutes; 0 disables the projection.
         projection_floor_percent: The projection only counts at or above this
-            percentage, so a short early burst cannot compact a session.
+            percentage, so a short early burst cannot compact a session. At or
+            above a window's threshold the projection can never fire for that
+            window (not validated).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3397,7 +3399,8 @@ class UsageCompactionConfig(BaseModel):
     )
     projection_floor_percent: _CompactionPercent = Field(
         default=USAGE_COMPACTION_DEFAULT_PROJECTION_FLOOR_PERCENT,
-        description="The projection only counts once a window is at or above this (1 to 99)",
+        description="The projection only counts once a window is at or above this (1 to 99); "
+        "at or above a window's threshold it can never fire for that window",
     )
 
     @property

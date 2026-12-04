@@ -12,11 +12,13 @@ wins; the threshold takes the label when both apply):
 
 - ``threshold``: the window is at or above its percentage threshold.
 - ``projected``: the window is at or above ``projection_floor_percent`` and its
-  recent rise puts it at 100% in fewer than ``projected_minutes`` minutes.
+  recent rise puts it at 100% in fewer than ``projected_minutes`` minutes. A floor
+  at or above the window's threshold means this trigger can never fire for it.
 
 A missing or expired reading is never due. A window whose host usage ceiling is at
-or below the percentage that made it a candidate, or that is already at or above
-its ceiling, is left to the pause path, which compacts at the pause.
+or below its threshold, or that is already at or above its ceiling, is left to the
+pause path, which compacts at the pause. Any ceiling at all owns its window for the
+projection, which measures time to 100% while the pause comes sooner.
 
 ``UsageRiseMeter`` supplies the projection: a small in-memory, lock-guarded record
 of recent readings (status-line renders are concurrent).
@@ -48,6 +50,13 @@ LOOKBACK_SECONDS: Final[float] = 30 * 60.0
 MIN_SAMPLE_AGE_SECONDS: Final[float] = 5 * 60.0
 #: Upper bound on readings kept per (window, resets_at).
 MAX_SAMPLES_PER_KEY: Final[int] = 512
+#: An unchanged reading is stored at most this often. One handler serves every session
+#: and each render re-observes the same reading, so without this the bound above would
+#: push out the old samples the rate needs.
+MIN_SAMPLE_SPACING_SECONDS: Final[float] = 30.0
+#: A reading this many points above the key's last one is taken as another account
+#: sharing the reset time, not a climb; the key's samples are dropped.
+MAX_JUMP_POINTS: Final[float] = 25.0
 
 _SECONDS_PER_MINUTE: Final[float] = 60.0
 _FULL_PERCENT: Final[float] = 100.0
@@ -67,14 +76,28 @@ class UsageRiseMeter:
         self._lock = threading.Lock()
         self._samples: dict[_MeterKey, deque[tuple[float, float]]] = {}
 
-    def observe(self, window: str, used_percent: float, resets_at: int, now: float) -> None:
-        """Record a reading and forget everything older than the lookback."""
+    def observe(self, window: str, used_percent: float, resets_at: int, observed_at: float) -> None:
+        """Record a reading taken at ``observed_at`` and forget what is past the lookback.
+
+        An unchanged reading within ``MIN_SAMPLE_SPACING_SECONDS`` of the last one is
+        not stored. A reading below the last one, or above it by more than
+        ``MAX_JUMP_POINTS``, restarts the key (a reset or another account).
+        """
         with self._lock:
             samples = self._samples.setdefault(
                 (window, resets_at), deque(maxlen=MAX_SAMPLES_PER_KEY)
             )
-            samples.append((now, used_percent))
-            cutoff = now - LOOKBACK_SECONDS
+            if samples:
+                last_stamp, last_percent = samples[-1]
+                if used_percent < last_percent or used_percent - last_percent > MAX_JUMP_POINTS:
+                    samples.clear()
+                elif (
+                    used_percent == last_percent
+                    and observed_at - last_stamp < MIN_SAMPLE_SPACING_SECONDS
+                ):
+                    return
+            samples.append((observed_at, used_percent))
+            cutoff = observed_at - LOOKBACK_SECONDS
             for key in list(self._samples):
                 recent = self._samples[key]
                 while recent and recent[0][0] < cutoff:
@@ -151,18 +174,17 @@ def _trigger(
     threshold: float,
     minutes: float | None,
     config: UsageCompactionConfig,
-) -> tuple[str, float] | None:
-    """The trigger that fired with the percentage the host ceiling is judged against."""
+) -> str | None:
+    """The trigger that fired for the window, or None."""
     if window.used_percentage >= threshold:
-        return TRIGGER_THRESHOLD, threshold
-    floor = config.projection_floor_percent
+        return TRIGGER_THRESHOLD
     if (
         config.projected_minutes > 0
-        and window.used_percentage >= floor
+        and window.used_percentage >= config.projection_floor_percent
         and minutes is not None
         and minutes < config.projected_minutes
     ):
-        return TRIGGER_PROJECTED, floor
+        return TRIGGER_PROJECTED
     return None
 
 
@@ -182,8 +204,8 @@ def pre_limit_compaction_due(
         context_tokens: Tokens the session's context holds.
         config: The ``usage_compaction`` block.
         ceiling: The host's usage ceiling, when one applies; a window whose
-            ceiling is at or below the percentage that made it a candidate is left
-            to the pause path.
+            ceiling is at or below its threshold is left to the pause path, and a
+            window with any ceiling is never due on the projection.
         now: Epoch seconds, so a window past its ``resets_at`` reads as absent.
         minutes_to_limit: Projected minutes until each window (by name) is full.
 
@@ -217,9 +239,14 @@ def pre_limit_compaction_due(
         fired = _trigger(window, threshold, minutes, config)
         if fired is None:
             continue
-        trigger, reference = fired
-        if limit is not None and not (limit > reference and window.used_percentage < limit):
-            continue
+        trigger = fired
+        if limit is not None:
+            # The projection measures time to 100%, but any ceiling pauses earlier and
+            # the pause compacts, so a ceilinged window is never due on a projection.
+            if trigger == TRIGGER_PROJECTED:
+                continue
+            if not (limit > threshold and window.used_percentage < limit):
+                continue
         due.append(
             CompactionDue(
                 name,

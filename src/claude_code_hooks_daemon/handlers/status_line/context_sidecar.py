@@ -225,7 +225,9 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         ):
             if window is None:
                 continue
-            self._rise_meter.observe(name, window.used_percentage, window.resets_at, now)
+            self._rise_meter.observe(
+                name, window.used_percentage, window.resets_at, window.observed_at
+            )
             projected = self._rise_meter.minutes_to_limit(
                 name, window.used_percentage, window.resets_at, now
             )

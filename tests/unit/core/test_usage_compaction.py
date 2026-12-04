@@ -18,8 +18,10 @@ from claude_code_hooks_daemon.config.models import (
 )
 from claude_code_hooks_daemon.core.usage_compaction import (
     LOOKBACK_SECONDS,
+    MAX_JUMP_POINTS,
     MAX_SAMPLES_PER_KEY,
     MIN_SAMPLE_AGE_SECONDS,
+    MIN_SAMPLE_SPACING_SECONDS,
     TRIGGER_PROJECTED,
     TRIGGER_THRESHOLD,
     CompactionDue,
@@ -230,7 +232,7 @@ class TestProjectedTrigger:
     def test_threshold_wins_the_label_when_both_apply(self) -> None:
         due = _due(_snapshot(five=98.0), minutes={"five_hour": 2.0})
         assert due == CompactionDue("five_hour", 98.0, FUTURE, TRIGGER_THRESHOLD)
-        assert due is not None and due.minutes_to_limit is None
+        assert due.minutes_to_limit is None
 
     def test_projection_respects_the_context_floor_and_enabled_switch(self) -> None:
         minutes = {"five_hour": 5.0}
@@ -246,11 +248,27 @@ class TestProjectedTrigger:
         ceiling = HostUsageCeiling(five_hour=80.0, seven_day=None, matched_labels=("x",))
         assert _due(_snapshot(five=85.0), ceiling=ceiling, minutes={"five_hour": 5.0}) is None
 
-    def test_projection_at_or_above_the_ceiling_is_paused(self) -> None:
-        ceiling = HostUsageCeiling(five_hour=90.0, seven_day=None, matched_labels=("x",))
+    def test_any_ceiling_owns_the_window_for_the_projection(self) -> None:
         minutes = {"five_hour": 5.0}
-        assert _due(_snapshot(five=90.0), ceiling=ceiling, minutes=minutes) is None
-        assert _due(_snapshot(five=89.0), ceiling=ceiling, minutes=minutes) is not None
+        for limit in (80.0, 90.0, 99.0):
+            ceiling = HostUsageCeiling(five_hour=limit, seven_day=None, matched_labels=("x",))
+            assert _due(_snapshot(five=85.0), ceiling=ceiling, minutes=minutes) is None
+        ceiling = HostUsageCeiling(five_hour=90.0, seven_day=None, matched_labels=("x",))
+        assert _due(_snapshot(five=89.0), ceiling=ceiling, minutes=minutes) is None
+
+    def test_a_ceiling_on_one_window_leaves_the_projection_of_the_other(self) -> None:
+        ceiling = HostUsageCeiling(five_hour=90.0, seven_day=None, matched_labels=("x",))
+        due = _due(
+            _snapshot(five=85.0, seven=85.0),
+            ceiling=ceiling,
+            minutes={"five_hour": 5.0, "seven_day": 5.0},
+        )
+        assert due is not None and due.window == "seven_day"
+
+    def test_threshold_trigger_keeps_the_ceiling_rule_with_a_projection_present(self) -> None:
+        ceiling = HostUsageCeiling(five_hour=99.0, seven_day=None, matched_labels=("x",))
+        due = _due(_snapshot(five=98.0), ceiling=ceiling, minutes={"five_hour": 1.0})
+        assert due is not None and due.trigger == TRIGGER_THRESHOLD
 
     def test_highest_percent_wins_across_triggers(self) -> None:
         due = _due(_snapshot(five=85.0, seven=98.0), minutes={"five_hour": 3.0})
@@ -313,10 +331,56 @@ class TestRiseMeter:
     def test_observing_trims_the_lookback_and_bounds_the_count(self) -> None:
         meter = self._meter()
         for i in range(MAX_SAMPLES_PER_KEY * 3):
-            meter.observe("five_hour", 50.0, FUTURE, NOW - TEN_MINUTES + i * 0.01)
+            meter.observe("five_hour", 50.0 + i * 0.001, FUTURE, NOW - TEN_MINUTES + i * 0.01)
         assert meter.sample_count("five_hour", FUTURE) == MAX_SAMPLES_PER_KEY
-        meter.observe("five_hour", 51.0, FUTURE, NOW + LOOKBACK_SECONDS * 2)
+        meter.observe("five_hour", 52.0, FUTURE, NOW + LOOKBACK_SECONDS * 2)
         assert meter.sample_count("five_hour", FUTURE) == 1
+
+    def test_unchanged_readings_inside_the_spacing_are_not_stored(self) -> None:
+        meter = self._meter()
+        for i in range(10):
+            meter.observe("five_hour", 80.0, FUTURE, NOW + i)
+        assert meter.sample_count("five_hour", FUTURE) == 1
+
+    def test_unchanged_reading_is_stored_once_the_spacing_has_passed(self) -> None:
+        meter = self._meter()
+        meter.observe("five_hour", 80.0, FUTURE, NOW)
+        meter.observe("five_hour", 80.0, FUTURE, NOW + MIN_SAMPLE_SPACING_SECONDS)
+        assert meter.sample_count("five_hour", FUTURE) == 2
+
+    def test_a_changed_reading_is_stored_at_once(self) -> None:
+        meter = self._meter()
+        meter.observe("five_hour", 80.0, FUTURE, NOW)
+        meter.observe("five_hour", 80.5, FUTURE, NOW + 1)
+        assert meter.sample_count("five_hour", FUTURE) == 2
+
+    def test_a_flood_of_renders_does_not_push_out_the_old_sample(self) -> None:
+        meter = self._meter()
+        meter.observe("five_hour", 80.0, FUTURE, NOW - TEN_MINUTES)
+        # More than the sample bound of renders of one reading inside five minutes.
+        for i in range(MAX_SAMPLES_PER_KEY * 2):
+            meter.observe("five_hour", 90.0, FUTURE, NOW - 300 + i * 0.1)
+        assert meter.minutes_to_limit("five_hour", 90.0, FUTURE, NOW) == pytest.approx(10.0)
+
+    def test_a_fall_clears_the_key(self) -> None:
+        meter = self._meter()
+        meter.observe("five_hour", 90.0, FUTURE, NOW - TEN_MINUTES)
+        meter.observe("five_hour", 40.0, FUTURE, NOW - 1)
+        assert meter.sample_count("five_hour", FUTURE) == 1
+        assert meter.minutes_to_limit("five_hour", 40.0, FUTURE, NOW) is None
+
+    def test_a_jump_past_the_limit_clears_the_key(self) -> None:
+        meter = self._meter()
+        meter.observe("five_hour", 40.0, FUTURE, NOW - TEN_MINUTES)
+        meter.observe("five_hour", 40.0 + MAX_JUMP_POINTS + 1, FUTURE, NOW - 1)
+        assert meter.sample_count("five_hour", FUTURE) == 1
+        assert meter.minutes_to_limit("five_hour", 90.0, FUTURE, NOW) is None
+
+    def test_a_rise_of_exactly_the_jump_limit_is_kept(self) -> None:
+        meter = self._meter()
+        meter.observe("five_hour", 40.0, FUTURE, NOW - TEN_MINUTES)
+        meter.observe("five_hour", 40.0 + MAX_JUMP_POINTS, FUTURE, NOW - 1)
+        assert meter.sample_count("five_hour", FUTURE) == 2
 
     def test_unknown_key_has_no_samples(self) -> None:
         assert self._meter().sample_count("five_hour", FUTURE) == 0

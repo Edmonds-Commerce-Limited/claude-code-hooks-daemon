@@ -339,7 +339,10 @@ Tasks (TDD, red test first in each):
     `UsageRiseMeter` (an in-memory, lock-guarded record of recent readings, so
     it starts empty after a daemon restart), `usage_compaction.projected_minutes`
     (default 20; 0 disables) and `projection_floor_percent` (default 80), and
-    `trigger` / `minutes_to_limit` in the sidecar record. The persisted
+    `trigger` / `minutes_to_limit` in the sidecar record. Any host ceiling on a
+    window owns it for the projection; unchanged readings are stored at most every
+    30 seconds; a fall, or a rise of over 25 points, restarts a window's samples
+    (another account sharing the reset time). The persisted
     per-account history in the bullet above remains open.
 
   A small-allowance account or a burst of sub-agents climbs faster than a

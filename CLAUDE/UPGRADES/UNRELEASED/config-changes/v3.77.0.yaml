@@ -22,7 +22,10 @@ config_changes:
         projected to reach 100% in under projected_minutes (default 20; 0
         disables the projection) is due too, and the record then carries
         trigger projected and minutes_to_limit. Whichever trigger fires first
-        wins. The 97 default is the owner's call, replacing an earlier 80 and
+        wins. A window with any hosts: usage ceiling is never due on the
+        projection (the pause comes first), and a projection_floor_percent at
+        or above a window's threshold means the projection never fires for it.
+        The 97 default is the owner's call, replacing an earlier 80 and
         90 split; the owner said, relayed by the team coordinator on 4 Dec:
         "90% is way too soon. 10% of ultra is a lot, its not clear how much
         but I'd imagine this should kick in at 97% or someth9ing liek that".
