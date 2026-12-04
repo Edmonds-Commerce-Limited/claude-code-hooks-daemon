@@ -433,13 +433,15 @@ def session_facts(
     child_live: Callable[[str], bool],
     child_referenced: Callable[[str], bool],
     container_referenced: Callable[[], bool],
+    container_live: Callable[[], bool],
 ) -> ApplyFacts:
     """Fresh facts for one session directory's children, read through the parent's.
 
     The classification is the parent's fresh one, narrowed to ``session``'s
     sub-report; a session no longer listed gives an incomplete empty report, so
-    nothing acts. A child is held as live when it, or the session directory in
-    the parent root, is, or when ``session_dir`` holds a keep marker now
+    nothing acts. A child is held as live when it, or the session directory as
+    a container (``container_live``: the sweep's own judgement of what holds
+    every sibling), is, or when ``session_dir`` holds a keep marker now
     (:func:`_session_kept`); referenced when it is, or when anything names the
     container (``container_referenced``: the parent's root sites or an unknown
     reference set).
@@ -456,7 +458,7 @@ def session_facts(
     return ApplyFacts(
         classify=classify,
         entry_live=lambda name: (
-            _session_kept(session_dir) or child_live(name) or parent.entry_live(session)
+            _session_kept(session_dir) or child_live(name) or container_live()
         ),
         referenced=lambda name: container_referenced() or child_referenced(name),
     )

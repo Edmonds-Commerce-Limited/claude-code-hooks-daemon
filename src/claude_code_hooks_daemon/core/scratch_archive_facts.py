@@ -21,12 +21,16 @@ from claude_code_hooks_daemon.core.scratch_liveness import (
     BackgroundRecords,
     ProcessCwdReading,
     command_names_path,
+    session_hold_reasons,
 )
 from claude_code_hooks_daemon.core.scratch_references import ReferenceSet
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 _LOG = logging.getLogger(__name__)
+
+#: How long one process-table read is reused within an apply run.
+DEFAULT_SHARED_READING_SECONDS = 1.0
 
 
 def entry_in_use(
@@ -59,6 +63,65 @@ def entry_in_use(
         needles.extend(f"{relative_root}/{each}" for each in names)
     texts = (*background.commands, *reading.texts.values())
     return any(command_names_path(text, needle) for text in texts for needle in needles)
+
+
+def container_in_use(
+    session: str,
+    *,
+    root: Path,
+    relative_root: str | None,
+    reading: ProcessCwdReading,
+    background: BackgroundRecords,
+) -> bool:
+    """True when session directory ``session`` holds EVERY child live, by the sweep's own rule.
+
+    The same judgement the sweep report applies
+    (:func:`~claude_code_hooks_daemon.core.scratch_liveness.session_hold_reasons`),
+    so ``--apply`` and the report agree for the siblings of an entry something
+    names: work inside one child holds that child only (its own
+    :func:`entry_in_use` judges it), where a process at, or text naming, the
+    session itself holds all. Unknown liveness is "in use", as in
+    :func:`entry_in_use`.
+    """
+    if reading.unreadable or not reading.cwds or background.error:
+        return True
+    return bool(
+        session_hold_reasons(
+            resolved=root / session,
+            relative=f"{relative_root}/{session}" if relative_root else None,
+            cwds=reading.cwds,
+            commands=background.commands,
+            process_texts=reading.texts,
+        )
+    )
+
+
+class SharedReading:
+    """One process-table read reused while it is fresh, so a run reads ``/proc`` once.
+
+    Reading every process for every entry costs processes times entries. A
+    reading is reused until it is ``max_age_seconds`` old by ``clock``, then
+    read again: the claim's re-check still sees a process that appeared in the
+    last moments, but entries checked in the same instant share one read.
+    """
+
+    def __init__(
+        self,
+        read: Callable[[], ProcessCwdReading],
+        clock: Callable[[], float],
+        *,
+        max_age_seconds: float = DEFAULT_SHARED_READING_SECONDS,
+    ) -> None:
+        self._read = read
+        self._clock = clock
+        self._max_age = max_age_seconds
+        self._held: tuple[float, ProcessCwdReading] | None = None
+
+    def __call__(self) -> ProcessCwdReading:
+        now = self._clock()
+        if self._held is None or not 0 <= now - self._held[0] < self._max_age:
+            self._held = (now, self._read())
+        return self._held[1]
 
 
 class LazyReferences:
@@ -99,4 +162,10 @@ class LazyReferences:
         return self._set
 
 
-__all__ = ["LazyReferences", "entry_in_use"]
+__all__ = [
+    "DEFAULT_SHARED_READING_SECONDS",
+    "LazyReferences",
+    "SharedReading",
+    "container_in_use",
+    "entry_in_use",
+]

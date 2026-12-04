@@ -7352,6 +7352,29 @@ class _ScratchSources:
     store_checkout: Path | None = None
     #: Other checkouts' background records that may name this root (an evacuation).
     extra_background: tuple[Path, ...] = ()
+    #: When set, ``cwds`` reads the process table through it, so a run reads it once.
+    shared_reading: Callable[[], Any] | None = None
+
+    def with_shared_reading(self) -> "_ScratchSources":
+        """These sources, reading the process table once per run (:class:`SharedReading`)."""
+        import dataclasses
+
+        from claude_code_hooks_daemon.core.scratch_archive_facts import SharedReading
+
+        fresh = dataclasses.replace(self, shared_reading=None)
+        return dataclasses.replace(self, shared_reading=SharedReading(fresh.cwds, self.wall_clock))
+
+    def container_live(self, root: Path, relative_root: str, session: str) -> bool:
+        """True when session directory ``session`` holds every child, by the sweep's own rule."""
+        from claude_code_hooks_daemon.core.scratch_archive_facts import container_in_use
+
+        return container_in_use(
+            session,
+            root=root,
+            relative_root=relative_root,
+            reading=self.cwds(),
+            background=self.background(),
+        )
 
     @property
     def store_path(self) -> Path:
@@ -7394,6 +7417,8 @@ class _ScratchSources:
             read_process_cwds,
         )
 
+        if self.shared_reading is not None:
+            return self.shared_reading()
         if self.process_cwds is not None:
             return ProcessCwdReading(self.process_cwds(), ())
         return read_process_cwds()
@@ -7568,6 +7593,7 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         tar = find_gnu_tar()
     except PackRefused as exc:
         return str(exc)
+    sources = sources.with_shared_reading()
     resolved, relative = _scratch_relative_root(sources, sweep_root)
 
     def live_in(root: Path, relative_root: str) -> Callable[[str], bool]:
@@ -7600,6 +7626,7 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
             child_live=live_in(resolved / name, f"{relative}/{name}"),
             child_referenced=references_of(f"{relative}/{name}"),
             container_referenced=parent_references.root_named,
+            container_live=lambda: sources.container_live(resolved, relative, name),
         )
 
     settings = ApplySettings(

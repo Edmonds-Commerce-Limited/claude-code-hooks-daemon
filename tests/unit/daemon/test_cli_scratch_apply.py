@@ -487,3 +487,36 @@ class TestAnEntryRootMarkerOfAnyShapeIsNeverArchived:
         assert outcomes["old"]["outcome"] == "archived", outcomes
         assert outcomes["pinned"]["outcome"] != "archived"
         assert (tree.root / "pinned" / "a.txt").read_bytes() == b"pinned"
+
+
+class TestTheProcessTableIsReadOncePerRun:
+    """Plan 00646 Task 2.5: ``--apply`` reads ``/proc`` a fixed number of times, not per entry."""
+
+    @staticmethod
+    def _reads(tmp_path: Path, entries: int, capsys: pytest.CaptureFixture[str]) -> int:
+        tree = build_git_project(tmp_path).tree
+        (tmp_path / "project" / ".claude" / "hooks-daemon").mkdir(parents=True)
+        now = time.time() + 3 * _DAY
+        for number in range(entries):
+            tree.file(f"e{number}/f.txt", b"x")
+            tree.set_tree_mtime(f"e{number}", now - 5 * _DAY)
+        if entries > 1:
+            _session_children(tree, now)
+        reads: list[int] = []
+
+        def cwds() -> dict[int, Path]:
+            reads.append(1)
+            return {1: Path("/elsewhere")}
+
+        assert _run(_parse(_project(tree), "--apply", "--json"), now=now, cwds=cwds) == 0
+        document = json.loads(capsys.readouterr().out)
+        archived = [row for row in document["entries"] if row["outcome"] == "archived"]
+        assert len(archived) == entries, document
+        return len(reads)
+
+    def test_many_entries_cost_no_more_reads_than_one(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        one = self._reads(tmp_path / "one", 1, capsys)
+        many = self._reads(tmp_path / "many", 6, capsys)
+        assert many == one

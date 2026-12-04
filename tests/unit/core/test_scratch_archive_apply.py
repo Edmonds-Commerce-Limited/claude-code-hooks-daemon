@@ -665,6 +665,7 @@ class SessionWorld:
             child_live=lambda child: child in self.child_live,
             child_referenced=lambda child: False,
             container_referenced=lambda: self.container_referenced,
+            container_live=lambda: self.container_live,
         )
 
 

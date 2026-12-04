@@ -149,7 +149,9 @@ the code.
   path component, so a child path pins only that child; the inventory counts
   a session directory once; the maximum-lifetime backstop reads the
   filesystem birth time. Tests for each.
-- [ ] ⬜ **Task 2.5** (follow-ups from the Task 2.4 reviews):
+- [x] ✅ **Task 2.5** (follow-ups from the Task 2.4 reviews; release note 156: the
+  report and `--apply` share one session-container judgement, the `..` rule
+  is narrowed to the session path, and one process-table read serves a run):
   - The sweep report and `--apply` can disagree for the siblings of an entry
     that a live process names. Apply checks only the claimed name
     (`scratch_archive_apply.py` re-check, `itself=False`), and the sweep's
