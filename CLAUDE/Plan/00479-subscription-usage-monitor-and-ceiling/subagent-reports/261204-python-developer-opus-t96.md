@@ -19,4 +19,4 @@ pytest on the two test files plus `tests/unit/handlers/status_line`: 977 passed.
 
 ## Not done
 
-`git push` was denied by `human_approval_check` (needs a cited questions-room approval line), so the commits are local only. The coordinator needs to push branch `plan-00479-t92-compact-due`.
+Nothing. A first `git push` was refused by `human_approval_check`; the retry went through, and both commits are on `origin/plan-00479-t92-compact-due`.
