@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Protocol
 
+from claude_code_hooks_daemon.core.scratch_archive_facts import container_in_use, liveness_unknown
 from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
     EvacuationGate,
     evacuation_gate,
@@ -168,6 +169,9 @@ def evacuate_scratch(
             return keep(str(exc))
     sources = _sources(main, worktree, config, seams)
     report = sources.classify(sweep_root)
+    held = _live_holds(sources, Path(sweep_root.path).resolve(), report)
+    if held:
+        return keep(*held)
     gate = evacuation_gate(
         report,
         ttl_hours=float(sweep_root.ttl_hours),
@@ -195,6 +199,54 @@ def evacuate_scratch(
         return keep(f"before packing: {changed}; nothing was changed")
     packed = _pack(sources, sweep_root, gate, tar, name, seams.after_step)
     return dataclasses.replace(packed, lines=(*released, *packed.lines))
+
+
+#: Why liveness that cannot be read refuses before the gate releases STUCK and session holds.
+LIVENESS_UNKNOWN_BLOCKER: Final[str] = (
+    "liveness unknown ({detail}): a STUCK or session-held entry is only released while "
+    "every process and background record can be read"
+)
+#: A session directory a live process or a running background command uses.
+SESSION_IN_USE_BLOCKER: Final[str] = (
+    "{name}: a live process or a running background command uses the session directory"
+)
+
+
+def _live_holds(sources: Any, resolved: Path, report: Any) -> list[str]:
+    """What is in use now and must refuse, read before the gate releases any hold (N846).
+
+    The gate lets a STUCK entry, and one LIVE only through its session directory's
+    hold, be archived: those lose nothing restorable. That is safe only while the
+    live signals are known, so an unreadable process table or background record
+    refuses here, and every session directory is judged again on LIVE signals alone
+    (a working directory at it, a running command or process naming it), never on
+    a finished command's record. One reading serves every session directory.
+    """
+    reading, background = _live_reading(sources)
+    unknown = liveness_unknown(reading, background)
+    if unknown:
+        return [LIVENESS_UNKNOWN_BLOCKER.format(detail=unknown)]
+    return [
+        SESSION_IN_USE_BLOCKER.format(name=session)
+        for session in sorted(session_names(report))
+        if _session_in_use(resolved, session, reading, background)
+    ]
+
+
+def _live_reading(sources: Any) -> tuple[Any, Any]:
+    """A fresh process table and the RUNNING background commands: finished ones dropped."""
+    return sources.cwds(), dataclasses.replace(sources.background(), finished=())
+
+
+def _session_in_use(resolved: Path, session: str, reading: Any, background: Any) -> bool:
+    """Session directory ``session`` held by a live signal in ``reading`` and ``background``."""
+    return container_in_use(
+        session,
+        root=resolved,
+        relative_root=_SCRATCH_RELATIVE,
+        reading=reading,
+        background=background,
+    )
 
 
 def _released_notes(report: Any, name: str, *, archived: bool) -> tuple[str, ...]:
@@ -350,6 +402,8 @@ def _sources(main: Path, worktree: Path, config: Any, seams: EvacuateSeams) -> A
         repo=worktree,
         extra_background=(main_sources.background_file,),
         release_finished_after_minutes=float(config.branches.evacuation_quiet_minutes),
+        # A young repository is classified here only, so PROTECTED still refuses (N846).
+        classify_young_repos=True,
     )
 
 
@@ -403,7 +457,7 @@ def _pack(
                 lambda: build_references(sources.project_git(), relative)
             ),
             container_referenced=parent_references.root_named,
-            container_live=lambda: sources.container_live(resolved, _SCRATCH_RELATIVE, session),
+            container_live=lambda: _session_in_use(resolved, session, *_live_reading(sources)),
         )
 
     settings = ApplySettings(

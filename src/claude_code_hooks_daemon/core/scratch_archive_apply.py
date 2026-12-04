@@ -22,7 +22,11 @@ DESIGN.md section 5.2. One run, under the store lock, in this order:
 REFERENCED, STUCK, PROTECTED and LIVE entries are never touched; that REFERENCED
 is not archived diverges from DESIGN 5.2 (recorded in DESIGN section 13). The one
 exception is a worktree evacuation of a merged branch (``Pressure.evacuating``),
-which also archives a REFERENCED entry, old or young, into a never-expiring archive.
+which also archives a REFERENCED or STUCK entry, old or young, into a never-expiring
+archive, and one LIVE only through its session directory's hold under the UNCERTAIN
+retention (N846); the claim's fresh liveness reading still refuses one in use. STUCK
+never expires because the verdict ladder decides it before KEPT and PROTECTED: what
+it hides is unknown, so only an archive that is never removed loses nothing.
 """
 
 from __future__ import annotations
@@ -97,8 +101,10 @@ _LOG = logging.getLogger(__name__)
 #: The only verdicts an apply run acts on, and only when the entry is due.
 ACTIONABLE = frozenset({Verdict.DISPOSABLE, Verdict.UNCERTAIN})
 
-#: What a worktree evacuation may archive while the entry is held by its age alone.
-_EVACUABLE_YOUNG = ACTIONABLE | {Verdict.REFERENCED}
+#: What a worktree evacuation archives into a never-expiring archive (null ``expires_at``).
+#: REFERENCED: a tracked file cites it. STUCK: the sweep could not decide, and its rung
+#: comes before KEPT and PROTECTED, so it may hide either (N846).
+_NEVER_EXPIRING_ON_EVACUATION = frozenset({Verdict.REFERENCED, Verdict.STUCK})
 
 #: Step names passed to ``after_step`` (the crash-test seam).
 STEP_CLAIM = "claim"
@@ -640,35 +646,58 @@ def _candidate(row: EntryRow, pressure: Pressure | None) -> bool:
     What the ``--apply`` question counts and :func:`consent_to` binds. A row
     LIVE for a liveness reason carries no ``ttl_hold``, so it never matches.
     """
-    return (
-        pressure is not None
-        and not row.due
-        and row.ttl_hold in (_EVACUABLE_YOUNG if pressure.evacuating else ACTIONABLE)
-        and row.idle_for() >= pressure.idle_hours * 3600.0
-    )
+    if pressure is None or row.due:
+        return False
+    if pressure.evacuating and is_session_dir_name(row.name):
+        # A session directory is a container judged by its children, never packed whole.
+        eligible = row.ttl_hold in ACTIONABLE | {Verdict.REFERENCED}
+    elif pressure.evacuating:
+        eligible = row.ttl_hold in ACTIONABLE or _evacuation_releases(row, pressure)
+    else:
+        eligible = row.ttl_hold in ACTIONABLE
+    return eligible and row.idle_for() >= pressure.idle_hours * 3600.0
 
 
-def _evacuating_referenced(row: EntryRow, pressure: Pressure | None) -> bool:
-    """True for a REFERENCED row (old, or young by ``ttl_hold``) of a worktree evacuation."""
+def _evacuating(row: EntryRow, pressure: Pressure | None) -> bool:
+    """A worktree evacuation's row that is not a session directory, walked to the end."""
     return (
         pressure is not None
         and pressure.evacuating
         and row.walk_complete
         # A session directory is a container judged by its children, never packed whole.
         and not is_session_dir_name(row.name)
-        and pending_verdict(row) is Verdict.REFERENCED
     )
 
 
+def _evacuating_never_expiring(row: EntryRow, pressure: Pressure | None) -> bool:
+    """A REFERENCED or STUCK row (old, or young by ``ttl_hold``) of a worktree evacuation."""
+    return _evacuating(row, pressure) and pending_verdict(row) in _NEVER_EXPIRING_ON_EVACUATION
+
+
+def _evacuating_session_held(row: EntryRow, pressure: Pressure | None) -> bool:
+    """A row of a worktree evacuation LIVE only through its session directory's hold (N846)."""
+    return (
+        _evacuating(row, pressure)
+        and pending_verdict(row) is Verdict.LIVE
+        and row.held_by_container
+    )
+
+
+def _evacuation_releases(row: EntryRow, pressure: Pressure | None) -> bool:
+    """What an evacuation archives beyond the actionable verdicts."""
+    return _evacuating_never_expiring(row, pressure) or _evacuating_session_held(row, pressure)
+
+
 def _reference_holds(row: EntryRow, pressure: Pressure | None) -> bool:
-    """False only for a REFERENCED row of an evacuation.
+    """False only for a REFERENCED or STUCK row of an evacuation.
 
     The claim-time reference re-check exists so that nothing a tracked file
-    cites is lost. Such a row is cited by definition, and its archive never
-    expires (:func:`_record`), so the re-check would only refuse what the
-    never-expiring archive already protects. Every other row is still checked.
+    cites is lost. A REFERENCED row is cited by definition, and a STUCK one may
+    be (its reference scan may be what failed); both archives never expire
+    (:func:`_record`), so the re-check would only refuse what the never-expiring
+    archive already protects. Every other row is still checked.
     """
-    return not _evacuating_referenced(row, pressure)
+    return not _evacuating_never_expiring(row, pressure)
 
 
 def _pressured(row: EntryRow, pressure: Pressure | None, root: str | Path) -> bool:
@@ -685,7 +714,7 @@ def _actionable(row: EntryRow, pressure: Pressure | None, root: str | Path) -> b
     if not row.walk_complete:
         return False
     if row.due:
-        return row.verdict in ACTIONABLE or _evacuating_referenced(row, pressure)
+        return row.verdict in ACTIONABLE or _evacuation_releases(row, pressure)
     return _pressured(row, pressure, root)
 
 
@@ -712,8 +741,9 @@ def _safe_fresh(facts: ApplyFacts, name: str, *, check_references: bool) -> bool
 def _safe(facts: ApplyFacts, name: str, *, check_references: bool = True) -> bool:
     """A fresh liveness and reference reading both say the entry may go.
 
-    ``check_references`` is False only for a young REFERENCED row of a worktree
-    evacuation (:func:`_reference_holds`); liveness is always read.
+    ``check_references`` is False only for a REFERENCED or STUCK row of a worktree
+    evacuation, whose archive never expires (:func:`_reference_holds`); liveness is
+    always read.
     """
     return not facts.entry_live(name) and not (check_references and facts.referenced(name))
 
@@ -832,14 +862,21 @@ def _record(row: EntryRow, packed: PackResult, settings: ApplySettings) -> Archi
     verdict = pending_verdict(row)
     proofs = row.proofs if row.ttl_hold is None else row.ttl_hold_proofs
     evacuating = settings.pressure is not None and settings.pressure.evacuating
-    if evacuating and not row.due and verdict is Verdict.DISPOSABLE:
-        # A young entry has not earned the short hold.
+    never_expires = _evacuating_never_expiring(row, settings.pressure)
+    if never_expires:
+        # STUCK may hide KEPT or PROTECTED: what it hides keeps no proof either.
+        proofs = proofs if verdict is Verdict.REFERENCED else ()
+    elif evacuating and (
+        _evacuating_session_held(row, settings.pressure)
+        or (not row.due and verdict is Verdict.DISPOSABLE)
+    ):
+        # A young entry has not earned the short hold; a session-held one never proved it.
         verdict, proofs = Verdict.UNCERTAIN, ()
     verdict_name = verdict.value
     packed_at = settings.clock()
     expires_at: datetime | None = None
-    if not (evacuating and verdict is Verdict.REFERENCED):
-        # A cited entry's archive never expires (null ``expires_at``), however old it is.
+    if not never_expires:
+        # A cited or STUCK entry's archive never expires (null ``expires_at``), however old.
         hold = settings.retention_hours[verdict_name]
         if settings.pressure is not None and not row.due:
             # Packing early is not removing early: the TTL's remainder is added.

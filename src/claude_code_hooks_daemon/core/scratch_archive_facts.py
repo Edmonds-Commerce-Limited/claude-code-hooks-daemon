@@ -34,6 +34,21 @@ _LOG = logging.getLogger(__name__)
 DEFAULT_SHARED_READING_SECONDS = 1.0
 
 
+def liveness_unknown(reading: ProcessCwdReading, background: BackgroundRecords) -> str:
+    """Why nothing can be concluded from ``reading`` and ``background``; "" when it can.
+
+    An unreadable pid, an empty process map or unreadable background records
+    each leave liveness unknown, which every caller reads as "in use".
+    """
+    if background.error:
+        return background.error
+    if reading.unreadable:
+        return f"{len(reading.unreadable)} process(es) unreadable"
+    if not reading.cwds:
+        return "no process working directory could be read"
+    return ""
+
+
 def entry_in_use(
     name: str,
     *,
@@ -48,9 +63,9 @@ def entry_in_use(
     resolved). Both ``<root>/<name>`` and ``<root>/.sweeping-<name>`` count, as a
     working directory or as a file held open by a descriptor or a map. An
     unreadable pid, an empty process map or unreadable background records are
-    all "live": liveness is then unknown.
+    all "live": liveness is then unknown (:func:`liveness_unknown`).
     """
-    if reading.unreadable or not reading.cwds or background.error:
+    if liveness_unknown(reading, background):
         return True
     names = (name, f"{CLAIM_PREFIX}{name}")
     paths = tuple(root / each for each in names)
@@ -90,7 +105,7 @@ def container_in_use(
     session itself holds all. Unknown liveness is "in use", as in
     :func:`entry_in_use`.
     """
-    if reading.unreadable or not reading.cwds or background.error:
+    if liveness_unknown(reading, background):
         return True
     return bool(
         session_hold_reasons(
@@ -179,4 +194,5 @@ __all__ = [
     "SharedReading",
     "container_in_use",
     "entry_in_use",
+    "liveness_unknown",
 ]

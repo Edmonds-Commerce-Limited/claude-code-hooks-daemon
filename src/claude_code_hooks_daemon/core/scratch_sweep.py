@@ -201,6 +201,11 @@ class EntryRow:
     #: True when a finished background command (its recorded process exited) names the
     #: entry and the entry was quiet long enough for that command to be released.
     released_by_finished: bool = False
+    #: True when the row is LIVE only because its session directory is held, every
+    #: hold of that directory is LIVE and nothing about it is unproved
+    #: (:func:`_carried_down`), never because the entry itself is in use. A merged
+    #: worktree's evacuation re-reads that hold with live signals alone (N846).
+    held_by_container: bool = False
 
     def idle_for(self) -> float:
         """Seconds idle: the exact reading, else the rounded ``age_hours``."""
@@ -276,6 +281,7 @@ def run_sweep(
     scandir: ScandirFn = os.scandir,
     hash_budget: HashBudget | None = None,
     plan_dir: str | None = None,
+    classify_young_repos: bool = False,
 ) -> SweepReport:
     """Judge every entry of a resolved sweep root; read only.
 
@@ -286,6 +292,9 @@ def run_sweep(
     so every due entry is STUCK: nothing can be proved about tracked files).
     ``plan_dir`` is the project's plan directory, indexed once for filing
     proposals (None: no plan folder is proposed).
+    ``classify_young_repos`` classifies the repositories of entries still inside
+    their TTL as well; only a merged worktree's evacuation sets it (N846), so
+    plain pressure mode never finds a young repository eligible.
 
     Each real session directory that is not itself a repository is judged again
     as a sub-root of its own (``SweepReport.sessions``): its children are the
@@ -293,7 +302,17 @@ def run_sweep(
     """
     return _run(
         sweep_root,
-        _Context(config, now, budget, inputs, project_root, project_git, scandir, plan_dir),
+        _Context(
+            config,
+            now,
+            budget,
+            inputs,
+            project_root,
+            project_git,
+            scandir,
+            plan_dir,
+            classify_young_repos,
+        ),
         hash_budget or HashBudget(),
         None,
     )
@@ -311,6 +330,7 @@ class _Context:
     project_git: ProjectGit | None
     scandir: ScandirFn
     plan_dir: str | None
+    classify_young_repos: bool = False
 
 
 def _run(
@@ -376,6 +396,7 @@ def _run(
                 None if tracked is None else tracked.get(name, ()),
                 hashing,
                 references.for_entry(name),
+                ctx.classify_young_repos,
             ),
             filing,
         )
@@ -691,7 +712,13 @@ def _carried_down(row: EntryRow, container: _Container) -> EntryRow:
         return row
     if container.holds:
         verdict, reason = container.holds[0]
-        return _overruled(row, verdict, reason)
+        overruled = _overruled(row, verdict, reason)
+        # Marked releasable only when every hold is LIVE and nothing is unproved: a
+        # LIVE first in line must never hide a PROTECTED or REFERENCED hold (N846).
+        only_live = all(held is Verdict.LIVE for held, _ in container.holds)
+        if only_live and not container.unproved:
+            return dataclasses.replace(overruled, held_by_container=True)
+        return overruled
     if container.unproved:
         return _overruled(row, Verdict.STUCK, f"not judged: {container.unproved}")
     return row
@@ -822,6 +849,8 @@ class _EntryGit:
     tracked: tuple[str, ...] | None
     hashing: HashBudget
     references: References
+    #: Classify a young entry's repositories too (a merged worktree's evacuation only).
+    classify_young: bool = False
 
 
 @dataclass(frozen=True)
@@ -884,7 +913,15 @@ def _judge_entry(
         and not inputs.background.error
     )
     repos: RepoFindings | None = None
-    needs_git = not liveness and age.due and walk.complete and not stats.multi_linked
+    # A young entry's repositories are classified only for a merged worktree's
+    # evacuation, so its ``ttl_hold`` says what it would be when due; plain pressure
+    # mode keeps a young repository STUCK "not classified", never eligible (N846).
+    needs_git = (
+        not liveness
+        and (age.due or git.classify_young)
+        and walk.complete
+        and not stats.multi_linked
+    )
     if needs_git and git.project is not None:
         repos = classify_entry(
             root,
