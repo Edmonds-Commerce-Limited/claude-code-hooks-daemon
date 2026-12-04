@@ -169,6 +169,21 @@ jobs:
             echo "go not on this runner; the Go lint probe skips via required_tools"
           fi
 
+      # The Kotlin lint probe (#247) runs kotlinc, a JVM tool whose cold start
+      # outlived the 15 s lint budget on a busy runner and turned the blocking
+      # playbook harness gate red (ledger 00474 N822). One throwaway compile
+      # pulls its jars into the page cache first; the budget is not raised.
+      - name: Warm the Kotlin compiler
+        if: ${{ !cancelled() }}
+        run: |
+          if command -v kotlinc >/dev/null 2>&1; then
+            mkdir -p "${RUNNER_TEMP}/warm-kotlin"
+            printf 'fun main() { println("warm") }\n' > "${RUNNER_TEMP}/warm-kotlin/Warm.kt"
+            time kotlinc -nowarn -d "${RUNNER_TEMP}/warm-kotlin/out" "${RUNNER_TEMP}/warm-kotlin/Warm.kt"
+          else
+            echo "kotlinc not on this runner; the Kotlin lint probe skips via required_tools"
+          fi
+
       # Code tier: the same static gates as the qa job.
       - name: Format (black)
         if: "!cancelled() && env.TIER == 'code'"
