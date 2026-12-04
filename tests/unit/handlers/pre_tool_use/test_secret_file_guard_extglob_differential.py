@@ -28,11 +28,15 @@ from tests.unit.handlers.pre_tool_use.test_secret_file_guard_n720_plain_defects 
     project,
 )
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core import Decision
 
 __all__ = ["project"]
 
 _BASH = "/bin/bash"
+#: One local ``bash -c`` glob expansion answers in milliseconds; the ceiling only
+#: stops a wedged shell from hanging the suite.
+_BASH_EXPAND_TIMEOUT = Timeout.PROCESS_SAMPLE
 _DOT_PROTECTED = "." + "vault" + "-pass"
 _PROTECTED_NAMES = frozenset({_PROTECTED, _DOT_PROTECTED})
 _HARMLESS_NAMES = ("plain", ".zfoo", "x", "xy")
@@ -98,7 +102,7 @@ _REVIEWED = (
 
 
 def _corpus() -> list[str]:
-    patterns = list(_REVIEWED)
+    patterns: list[str] = list(_REVIEWED)
     for operator, atom in itertools.product(_OPERATORS, _ATOMS):
         patterns.append(f"{operator}({atom})")
     for atom, key in itertools.product(_ATOMS, _KEY_ATOMS):
@@ -120,7 +124,7 @@ def _bash_matches(pattern: str, cwd: str, *, dotglob: bool) -> set[str] | None:
         cwd=cwd,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=_BASH_EXPAND_TIMEOUT,
         check=False,
     )
     if done.returncode != 0:
@@ -197,7 +201,7 @@ def test_no_route_to_a_protected_file_is_allowed(project: Project) -> None:
             cwd=project.root,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=_BASH_EXPAND_TIMEOUT,
             check=False,
         )
         names = {Path(word).name for word in done.stdout.split()}
