@@ -586,14 +586,16 @@ class TestLeadingCdResolvesRelativeNeedle:
             f"just -d ../../.. clean {T_REL}",
             f"tool --dir=../.. {T_REL}",
             f"tool '..' {T_REL}",
+            f"just -d.. clean {T_REL}",
+            f"tool --dirs=a,.. {T_REL}",
+            f"cat a..b {T_REL}",
         ],
     )
-    def test_a_relative_dotdot_word_in_the_rest_pins(self, tool: str) -> None:
+    def test_any_dotdot_in_the_rest_pins(self, tool: str) -> None:
+        # Any `..` holds, even inside a name: a flag glued to `..` climbs, and a
+        # stray dotted name only delays cleanup.
         command = f"cd {T_OTHER} && {tool}"
         assert command_names_path(command, T_REL, root=T_ROOT)
-
-    def test_a_dotted_file_name_is_not_a_dotdot_component(self) -> None:
-        assert not command_names_path(f"cd {T_OTHER} && cat a..b {T_REL}", T_REL, root=T_ROOT)
 
     def test_a_symlinked_untracked_in_the_other_checkout_pins(self, tmp_path: Path) -> None:
         root = tmp_path / "root"

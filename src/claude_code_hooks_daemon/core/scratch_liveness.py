@@ -486,13 +486,13 @@ def _rest_may_name_root(rest: str, root: str) -> bool:
     return False
 
 
-#: What separates words and option values in a command, for the ``..`` check.
-_WORD_SPLIT = re.compile(r"""[\s'"=:;&|<>()]+""")
-
-
 def _has_dotdot_word(rest: str) -> bool:
-    """Whether any word of ``rest`` has a ``..`` path component (``-c ../..``, ``--dir=..``)."""
-    return any(".." in word.split("/") for word in _WORD_SPLIT.split(rest))
+    """Whether ``rest`` holds ``..`` anywhere (``-c ../..``, ``--dir=..``, ``-d..``, ``a,..``).
+
+    A substring test, not a component one: a flag glued to ``..`` climbs just
+    as a separate word does, and a dotted name held by mistake only delays cleanup.
+    """
+    return ".." in rest
 
 
 def _leading_cd_directory(command: str, root: str) -> str | None:
