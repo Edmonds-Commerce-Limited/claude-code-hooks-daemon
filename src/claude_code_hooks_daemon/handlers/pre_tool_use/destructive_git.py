@@ -882,7 +882,13 @@ class _ForceRemovalJudge:
         directory = self._place(removal.run)
         path = directory / Path(removal.path).expanduser()
         if not path_is_dir(path, unreadable_means=False):
-            missing = missing_registered_record(directory, removal.path)
+            try:
+                missing = missing_registered_record(directory, removal.path)
+            except (RuntimeError, OSError) as exc:
+                raise _Unverifiable(
+                    f"worktree `{path}` is not a directory and its record was not classified: "
+                    f"{exc}"
+                ) from exc
             if missing is None or missing.record.head is None:
                 raise _Unverifiable(f"worktree `{path}` is not a directory")
             # No files remain, but removing the registration deletes its admin entry (HEAD,

@@ -17,6 +17,7 @@ import pytest
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.core.worktree_side import mark_origin
+from claude_code_hooks_daemon.handlers.pre_tool_use import destructive_git
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
 FOREIGN_ROOT = "/nonexistent-root"
@@ -323,6 +324,23 @@ class TestRemove:
         shutil.rmtree(wt)
         decision, rule, _ = _judge(handler, f"git worktree remove {wt}", main_repo)
         assert (decision, rule) == (Decision.ALLOW, "")
+
+    def test_a_missing_record_that_cannot_be_classified_is_denied_with_the_cause(
+        self,
+        handler: DestructiveGitHandler,
+        main_repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        wt = _add(main_repo, "wt-unclassified")
+        shutil.rmtree(wt)
+
+        def failing(directory: Path, operand: str) -> None:
+            raise RuntimeError("injected listing failure")
+
+        monkeypatch.setattr(destructive_git, "missing_registered_record", failing)
+        decision, _, reason = _judge(handler, f"git worktree remove {wt}", main_repo)
+        assert decision == Decision.DENY
+        assert "injected listing failure" in reason
 
     def test_a_dotdot_operand_naming_an_unverifiable_record_is_allowed(
         self, handler: DestructiveGitHandler, main_repo: Path

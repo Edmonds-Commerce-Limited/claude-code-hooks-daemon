@@ -122,15 +122,15 @@ def missing_registered_record(directory: Path, operand: str) -> ClassifiedWorktr
 
     Such a record (``unverifiable``, or ``truly-gone``) holds no file, so removing it by
     name may be allowed; its admin entry still holds a HEAD, which the caller must prove
-    is held (``record.head``). None when nothing matches or the records cannot be
-    classified within :attr:`Timeout.GIT_WORKTREE_SIDE_GUARD`.
+    is held (``record.head``). None when nothing matches.
+
+    Raises:
+        RuntimeError: If the records cannot be classified within
+            :attr:`Timeout.GIT_WORKTREE_SIDE_GUARD`.
+        OSError: If the records cannot be read.
     """
-    try:
-        with git_deadline(time.monotonic() + Timeout.GIT_WORKTREE_SIDE_GUARD):
-            items = classify_worktrees(directory)
-    except (RuntimeError, OSError) as exc:
-        logger.warning("worktree_side_guard: %s not classified: %s", directory, exc)
-        return None
+    with git_deadline(time.monotonic() + Timeout.GIT_WORKTREE_SIDE_GUARD):
+        items = classify_worktrees(directory)
     return next(
         (
             item

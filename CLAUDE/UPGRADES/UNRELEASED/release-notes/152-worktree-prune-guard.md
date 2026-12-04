@@ -1,7 +1,7 @@
 # Callout: an agent can no longer run a bare `git worktree prune` over a worktree that may be live on the other side of a shared checkout
 
 **Plan**: 00646
-**Audience**: everyone who shares one checkout between a container and its host
+**Audience**: operators
 
 - **What was wrong.** The daemon's own prune spares the other side's worktree records (release note 151), but an agent running `git worktree prune` itself did not. Git marks every worktree made on the other side as prunable, so one prune deleted the registrations of live work. `git worktree remove` of such a record deleted the directory.
 
