@@ -74,6 +74,7 @@ from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileInd
 from claude_code_hooks_daemon.utils.resolution_failure import (
     LinkUnresolvedError,
     ResolutionFailedError,
+    UnscannedWordError,
     fail_closed_finding,
     refuse_process_view,
 )
@@ -197,6 +198,17 @@ _UNRESOLVED_LINK_CAUSE: Final[str] = (
     "denied rather than allowed. Use a path without `..`, an absolute path, or a literal "
     "`cd` to a known directory."
 )
+#: The pattern of a finding for a relative word read after a move the guard could not
+#: place (GitHub #406): the word is named, no protected pattern matched it.
+_UNSCANNED_WORD_PATTERN: Final[str] = "<unscanned-word>"
+_UNSCANNED_WORD_CAUSE: Final[str] = (
+    "Denied because this command moves to a directory the guard could not place (a `cd` "
+    "to a value only known at run time, or a project too large to scan for links in "
+    "full), so it cannot tell whether the relative path named below reaches a protected "
+    "file. No protected pattern matched it. Name the path from a literal `cd` or an "
+    "absolute path, or use `git -C <dir>` instead of `cd`. A `cd` that is followed only "
+    "by command names is not denied."
+)
 #: The token of a finding for a scan that gave up beside a search or glob (review 614c P2).
 _GAVE_UP_TOKEN: Final[str] = "<gave-up>"
 _GAVE_UP_CAUSE: Final[str] = (
@@ -214,6 +226,11 @@ _NO_INDEX_REASON: Final[str] = (
     "index of protected files is not available yet (the daemon has just started, or the "
     "project is not a git repository)"
 )
+#: The deny cause of each finding whose word no protected pattern matched, by its pattern.
+_UNPLACED_CAUSES: Final[dict[str, str]] = {
+    _UNRESOLVED_LINK_PATTERN: _UNRESOLVED_LINK_CAUSE,
+    _UNSCANNED_WORD_PATTERN: _UNSCANNED_WORD_CAUSE,
+}
 #: The deny cause of each finding that names no protected word.
 _CAUSE_BY_TOKEN: Final[dict[str, str]] = {
     _UNRESOLVED_TOKEN: _UNRESOLVED_CAUSE,
@@ -1509,6 +1526,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # The project's link scan is reused within this call only (review D5).
             with sfm.link_scan_scope():
                 return self._evaluate(hook_input)
+        except UnscannedWordError as exc:
+            logger.info("secret_file_guard: a word follows a move that could not be placed")
+            return self._unresolved_link_finding(
+                hook_input, exc.token, pattern=_UNSCANNED_WORD_PATTERN
+            )
         except LinkUnresolvedError as exc:
             logger.info("secret_file_guard: a word could not be resolved through a link (%s)", exc)
             return self._unresolved_link_finding(hook_input, exc.token)
@@ -1583,7 +1605,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         return None if finding is None else (*finding, _unplaced_route(hook_input))
 
     def _unresolved_link_finding(
-        self, hook_input: dict[str, Any], token: str
+        self,
+        hook_input: dict[str, Any],
+        token: str,
+        *,
+        pattern: str = _UNRESOLVED_LINK_PATTERN,
     ) -> tuple[str, str, str] | None:
         """A finding for ``token``, which could not be resolved through a link (GitHub #394).
 
@@ -1592,7 +1618,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """
         if not self._patterns():
             return None
-        return (_UNRESOLVED_LINK_PATTERN, token, _unplaced_route(hook_input))
+        return (pattern, token, _unplaced_route(hook_input))
 
     def prewarm_index(self) -> None:
         """Start building the protected-file and link indexes now; never waits for them."""
@@ -2032,11 +2058,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         except Exception:
             logger.exception("secret_file_guard: could not build the explanation of a real match")
             rule = _rules_by_route()["read" if route == _SEARCH_ROUTE else route]
-            explained = (
-                _UNRESOLVED_LINK_CAUSE
-                if pattern == _UNRESOLVED_LINK_PATTERN
-                else _class_line(pattern, self._patterns())
-            )
+            explained = _UNPLACED_CAUSES.get(pattern) or _class_line(pattern, self._patterns())
             return GatingResult(
                 decision=Decision.DENY,
                 reason=f"BLOCKED [{rule.rule_id}]: {rule.blocked}\n\n{explained}",
@@ -2057,11 +2079,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 reason=f"{message}\n\n{_CAUSE_BY_TOKEN[token]}",
                 rule=rule.rule_id,
             )
-        cause = (
-            _UNRESOLVED_LINK_CAUSE
-            if pattern == _UNRESOLVED_LINK_PATTERN
-            else self._link_cause(hook_input, token)
-        )
+        cause = _UNPLACED_CAUSES.get(pattern) or self._link_cause(hook_input, token)
         if cause is not None:
             # N759: a link, or a word not resolvable through one, denied it, not
             # a protected name, so no class is claimed for the word.

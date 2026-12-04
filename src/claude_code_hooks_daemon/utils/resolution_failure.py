@@ -54,6 +54,16 @@ class LinkUnresolvedError(ResolutionFailedError):
         self.token = token
 
 
+class UnscannedWordError(LinkUnresolvedError):
+    """A relative word read after a move the guard could not place; the caller must deny.
+
+    GitHub #406. The link scan the move needed stopped before it finished, so
+    ``token`` may lie on a link the scan never reached. A subclass of
+    :class:`LinkUnresolvedError` so a later real match is still reported by its
+    class, with ``token`` named so the caller knows which word to rewrite.
+    """
+
+
 class ProcessViewRefusedError(ResolutionFailedError):
     """A word leads through the calling process's own view (see :data:`_PROCESS_VIEWS`).
 

@@ -1,0 +1,8 @@
+# Callout: secret_file_guard no longer denies a literal cd inside `$( )`, or a bare command name after a cd it cannot place
+
+**Plan**: 00474
+**Audience**: operators
+
+- **What was wrong.** In a project whose link scan cannot finish (a large tree), `echo "$(cd d/repo-a && pwd)"` and `for r in a b; do (cd d/$r && pwd); done` were denied as "where this command's paths lead could not be worked out", although no protected path was involved and the same literal `cd` as a plain statement was allowed. Two causes. A `cd` inside a quoted `$( )` was read as a computed move even when its target was a literal path. And after any move the guard could not place, every relative word of the command was a finding, the `cd` operand and the command name (`pwd`) included.
+- **What changed.** (1) A literal `cd` in a quoted body is placed like any other literal `cd`, with the project root kept as a base, instead of being treated as computed. (2) After a move that could not be placed, the `cd` operand itself, a bare command name, the `for NAME in` syntax and a lone `$VAR` are no longer findings: they are not paths the shell opens. Every other relative word still is, including the words of a `for` list. (3) When a word is denied for this reason the message names that word and says a `cd` could not be placed, instead of the generic "could not be worked out" text.
+- **Unchanged.** A read of a protected path after `cd $VAR`, `cd` inside `$( )`, or through a glob or link is still denied, and a relative word that is also read anywhere in the command is never exempted. A word read after a move past the directory cap, or resolved through a link, is judged as before.

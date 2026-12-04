@@ -71,6 +71,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     LinkUnresolvedError,
     ProcessViewRefusedError,
     ResolutionFailedError,
+    UnscannedWordError,
     fails_closed,
     refuse_process_view,
 )
@@ -6008,6 +6009,10 @@ class CwdSet(tuple[str, ...]):
     overflowed: bool
     unscanned: bool
     named: LinkNames | None
+    #: Words every occurrence of which is a command's name or a ``cd`` operand
+    #: (GitHub #406): neither is a path the shell reads, so an unfinished scan
+    #: does not make them a finding.
+    not_read: frozenset[str]
     _by_name: dict[str, list[str]]
     _existing: tuple[str, ...]
     _listings: dict[str, dict[str, tuple[bool, bool]] | None]
@@ -6020,8 +6025,10 @@ class CwdSet(tuple[str, ...]):
         unscanned: bool = False,
         scanned: Sequence[str] = (),
         named: LinkNames | None = None,
+        not_read: frozenset[str] = frozenset(),
     ) -> "CwdSet":
         instance = super().__new__(cls, tuple(dict.fromkeys(lexical)))
+        instance.not_read = not_read
         instance.link_dirs = tuple(existing[:LINK_DIRECTORY_CAP])
         # Past the scan cap the holding directories are judged by name, never one by
         # one, so the set is past LINK_DIRECTORY_CAP whatever ``existing`` holds.
@@ -6215,6 +6222,10 @@ class _DirectoryWalk:
         self.scanned: dict[str, None] = {}
         # Past the scan cap: the project's link paths, judged by name (N669/N670).
         self.named: LinkNames | None = None
+        # Words seen as a bare command name or a cd operand, and words seen anywhere
+        # else (a read position): only the first kind that is never the second is kept.
+        self.named_only: set[str] = set()
+        self.read: set[str] = set()
         if cwd is not None and Path(cwd).is_absolute():
             self._add(cwd)
 
@@ -6247,6 +6258,20 @@ class _DirectoryWalk:
             for directory in scan.value.directories:
                 self._add(directory, exists=True)
                 self.scanned[directory] = None
+
+    def add_root(self) -> None:
+        """The project root as one more place the command may run from (GitHub #406).
+
+        A move read out of an unbalanced segment (``echo "$(cd d``) has lost its
+        quote context, so where it runs is uncertain between the directories
+        already kept and the root. Its literal target is placed as for any
+        move, and the root is kept as a base: a word read after it is judged
+        from there too. It is no computed move, so no link scan stands in for it
+        (a scan that cannot finish would deny every later word).
+        """
+        root = resolve_project_root()
+        if root:
+            self._add(os.path.normpath(root))
 
     def to_toplevel(self) -> None:
         """A move to git's top level: an ancestor of where the command is, each one kept.
@@ -6373,6 +6398,7 @@ class _DirectoryWalk:
             unscanned=self.unscanned,
             scanned=tuple(self.scanned),
             named=self.named,
+            not_read=frozenset(self.named_only - self.read),
         )
 
 
@@ -6449,6 +6475,32 @@ def chdir_wrapper_targets(name: str, words: list[str], start: int) -> list[str]:
     return targets
 
 
+def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
+    """Record the words of a segment that moves nowhere: its first is a command name, the rest are read.
+
+    GitHub #406. Only the first word of a balanced segment counts as a name; a
+    segment the split cannot read, or one that starts with an assignment, a
+    redirection or a path, makes every word a read position.
+    """
+    # Split at blanks only, never tokenised: a script of many lines must stay cheap, and a
+    # quoted or glued word then differs from the scan's token, so it is a read position.
+    words = segment.split()
+    if len(words) > 2 and words[0] == "for" and words[2] == "in":
+        # `for NAME in LIST`: the variable name and `in` are syntax. The LIST words stay
+        # read positions: they are what `$NAME` later names, so they are judged as paths.
+        walk.named_only.update((words[1], "in"))
+        words = [words[0], *words[3:]]
+    for index, word in enumerate(words):
+        _note_word_role(
+            walk,
+            word,
+            word,
+            is_head=index == 0 and not _is_redirection(words, index),
+            loose=False,
+            operands=[],
+        )
+
+
 def _walk_directory_changes(text: str, walk: _DirectoryWalk, depth: int) -> None:
     """Feed every directory change in ``text`` to ``walk``, wherever bash runs it."""
     for segment in _COMMAND_SEGMENT_SEPARATORS.split(text):
@@ -6461,6 +6513,7 @@ def _walk_directory_changes(text: str, walk: _DirectoryWalk, depth: int) -> None
             walk.assign(assignment.group(1), value)
             # The value is still walked: `x="$(env -C d cat l)"` moves inside it.
         if not _may_change_directory(segment):
+            _note_plain_segment(segment, walk)
             continue
         words = _shell_words(segment)
         loose = words is None
@@ -6502,6 +6555,52 @@ def _quote_opened_words(segment: str) -> frozenset[str]:
     return frozenset(opened)
 
 
+_WORD_EDGE_CHARACTERS: Final[str] = "();&|`"
+_OPERAND_PIECES: Final[re.Pattern[str]] = re.compile(r"[^\w./-]+")
+_WHOLE_VARIABLE_REFERENCE: Final[re.Pattern[str]] = re.compile(r"\$\{?(\w+)\}?")
+
+
+def _bare_word(word: str) -> str:
+    """``word`` without the operator characters the split leaves glued to it."""
+    return word.strip(_WORD_EDGE_CHARACTERS)
+
+
+def _note_word_role(
+    walk: _DirectoryWalk,
+    word: str,
+    head: str,
+    *,
+    is_head: bool,
+    loose: bool,
+    operands: list[str],
+) -> None:
+    """Record whether ``word`` is only a command's name or a ``cd`` operand, else a read position.
+
+    GitHub #406. A bare command name (``pwd``) is found on PATH, and the operand
+    of a ``cd`` is moved to, not read: neither is a relative path whose link the
+    shell opens, so an unfinished link scan need not deny it. Anything else
+    (an argument, a redirect file, a path-like or assigned head, any word of an
+    unbalanced segment) is a read position and stays judged. A word is exempt
+    only when ALL its occurrences in the command are of the first kind.
+    """
+    bare = _bare_word(word)
+    reference = _WHOLE_VARIABLE_REFERENCE.fullmatch(bare)
+    if reference is not None:
+        # `$LIST` alone: the scan sees the name `LIST`, which is no path (the computed
+        # value is not placed by it either way, and `$`-words are judged as such elsewhere).
+        walk.named_only.add(reference.group(1))
+    elif not loose and bare in operands:
+        operands.remove(bare)
+        # A computed operand (`fx/$R`) reaches the scan as the pieces it splits
+        # into at the expansion (`fx/`, `R`); they are the move's own spelling.
+        walk.named_only.update(piece for piece in _OPERAND_PIECES.split(bare) if piece)
+        walk.named_only.add(bare)
+    elif not loose and is_head and head and not set("/=") & set(head):
+        walk.named_only.add(_bare_word(head))
+    else:
+        walk.read.add(bare)
+
+
 def _walk_words(
     words: list[str],
     walk: _DirectoryWalk,
@@ -6515,6 +6614,7 @@ def _walk_words(
     redirect_file = False
     prefix_value = False
     wrapped_at = -1
+    operands: list[str] = []
     for index, word in enumerate(words):
         if " " in word and _may_change_directory(word):
             if depth >= _MAX_DIRECTORY_CHANGE_DEPTH:
@@ -6528,22 +6628,27 @@ def _walk_words(
         # as it was: `>/dev/null cd x` still runs cd (review 614b R3).
         if redirect_file:
             redirect_file = False
+            walk.read.add(_bare_word(word))
             continue
         if _is_redirection(words, index):
             redirect_file = word in _REDIRECTION_OPERATORS
+            walk.read.add(_bare_word(word))
             continue
         if word and all(char in _SHELL_OPERATOR_CHARS for char in word):
             at_start, prefixed = True, False
+            operands.clear()
             continue
         if word in restarts:
             at_start, prefixed, prefix_value = True, False, False
         if prefix_value:
             # The value of `exec -a NAME`: the command is the word after it.
             prefix_value = False
+            walk.read.add(_bare_word(word))
             continue
         if at_start and (word in _BUILTIN_PREFIXES or (prefixed and word.startswith("-"))):
             prefix_value = prefixed and word in _PREFIX_OPTIONS_WITH_VALUE
             prefixed = True
+            walk.read.add(_bare_word(word))
             continue
         prefixed = False
         head, opened = word, False
@@ -6552,6 +6657,9 @@ def _walk_words(
                 head, opened = head.rsplit(opener, 1)[1], True
         if index == wrapped_at:
             at_start = True
+        _note_word_role(
+            walk, word, head, is_head=at_start or opened, loose=loose, operands=operands
+        )
         if at_start or opened:
             moves: list[str | None] = []
             # `/usr/bin/env -C d` is env: the command is named by its last component.
@@ -6569,7 +6677,9 @@ def _walk_words(
             for move in moves:
                 walk.change(move)
                 if loose:
-                    walk.indeterminate()
+                    walk.add_root()
+            if head in _DIRECTORY_CHANGE_COMMANDS:
+                operands[:] = [_bare_word(move) for move in moves if move]
             if name in COMMAND_WRAPPERS:
                 # `sudo tar -C d`, `nice git -C d`: the wrapped command is at start too.
                 _names, offset = peel_command_wrappers([name, *words[index + 1 :]])
@@ -6772,13 +6882,15 @@ def _overflow_mention(
 
     Review D2: after a computed move whose link scan did not finish, any
     relative word may lie on a link the scan never reached, so it raises
-    :class:`IncompleteScanError`, which the guard denies.
+    :class:`UnscannedWordError`, which the guard denies naming the word.
+    GitHub #406: a word that is only a command's name or a ``cd`` operand
+    (:attr:`CwdSet.not_read`) is no such read and is not judged here.
     """
     if not patterns or not isinstance(cwds, CwdSet):
         return None
-    if cwds.unscanned and _may_be_relative_path(token):
-        raise IncompleteScanError(
-            "a computed directory change's link scan stopped before it finished"
+    if cwds.unscanned and token not in cwds.not_read and _may_be_relative_path(token):
+        raise UnscannedWordError(
+            token, "a computed directory change's link scan stopped before it finished"
         )
     if not cwds.overflowed or not cwds.could_be_link(token):
         return None
