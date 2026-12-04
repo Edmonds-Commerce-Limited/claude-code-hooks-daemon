@@ -561,8 +561,69 @@ def _bare_relative(before: str) -> bool:
     return before.endswith("./") and (len(before) == 2 or before[-3].isspace())
 
 
+#: ``PWD=<path>`` as a word of a process's command line and environment text.
+_PWD_WORD = re.compile(r"(?:^|(?<=\s))PWD=(\S+)")
+
+
+def _pwd_is_cwd(text: str, cwd: Path) -> bool:
+    """Whether the text's one ``PWD=`` names the same directory as the process's ``cwd``.
+
+    A process that called ``chdir()`` itself (a daemonising server moves to
+    ``/``) keeps the ``PWD`` it started with, so a ``PWD`` that differs from
+    the working directory read now shows the directory was left. A missing,
+    ambiguous, relative or differing ``PWD`` proves nothing: ``False``.
+    """
+    values: set[str] = {found.group(1) for found in _PWD_WORD.finditer(text)}
+    if len(values) != 1:
+        return False
+    (pwd,) = values
+    return pwd.startswith("/") and os.path.realpath(pwd) == os.path.realpath(cwd)
+
+
+def _cwd_elsewhere(command: str, needle: str, root: str, cwd: Path) -> bool:
+    """Whether a bare relative ``needle`` in a command running in ``cwd`` resolves outside ``root``.
+
+    Only a running process knows its working directory. The base the command's
+    relative words were resolved against is the working directory read now only
+    when the process has not changed it itself: its environment ``PWD`` must
+    name that same directory (:func:`_pwd_is_cwd`), else this holds. The command
+    must also hold nothing that can move the base directory
+    (:data:`_BASE_CHANGE`, ``..``).
+    The resolved needles are compared, so a symlinked ``untracked`` or ``scratch``
+    that lands both in one place still holds.
+    """
+    if not _pwd_is_cwd(command, cwd):
+        return False
+    settled = _without_cd_to(command, needle, cwd)
+    if settled is None or _BASE_CHANGE.search(settled) or _has_dotdot_word(settled):
+        return False
+    return os.path.realpath(cwd / needle) != os.path.realpath(Path(root) / needle)
+
+
+def _without_cd_to(command: str, needle: str, cwd: Path) -> str | None:
+    """``command`` with its first ``cd <cwd>`` taken out, or ``None`` when that is unsafe.
+
+    A tool's shell wrapper starts a command with ``cd`` into the very directory
+    the process is in now, so the ``cd`` moves nothing the reading has not seen.
+    Without one the command is returned as it is. ``None`` when the needle is
+    named before that ``cd`` (it was resolved against an earlier directory).
+    """
+    found = re.search(rf"\bcd\s+{re.escape(str(cwd))}(?=[\s&;'\"]|$)", command)
+    if found is None:
+        return command
+    first = command.find(needle)
+    if first != -1 and first < found.end():
+        return None
+    return command[: found.start()] + command[found.end() :]
+
+
 def command_names_path(
-    command: str, needle: str, *, itself: bool = False, root: str | None = None
+    command: str,
+    needle: str,
+    *,
+    itself: bool = False,
+    root: str | None = None,
+    cwd: Path | None = None,
 ) -> bool:
     """Whether ``command`` may name ``needle``; when unsure, it does.
 
@@ -587,6 +648,11 @@ def command_names_path(
     and never changes directory again resolves against that path
     (:func:`_leading_cd_directory`): it does not name the needle when that path
     is not ``root``. ``../`` is never resolved.
+
+    ``cwd`` is the working directory of the process whose text ``command`` is
+    (never given for a background record, which has none): a bare relative
+    token then resolves against it (:func:`_cwd_elsewhere`), so a process
+    running in the main checkout does not name the same-named path of a worktree.
     """
     relative = not needle.startswith("/")
     cd_elsewhere = False
@@ -597,6 +663,8 @@ def command_names_path(
         cd_elsewhere = cd_dir is not None and os.path.realpath(
             Path(cd_dir) / needle
         ) != os.path.realpath(Path(root) / needle)
+        if not cd_elsewhere and cwd is not None:
+            cd_elsewhere = _cwd_elsewhere(command, needle, root, cwd)
     start = command.find(needle)
     while start != -1:
         before = command[:start]
@@ -649,18 +717,21 @@ def _climbs_through(text: str, needle: str) -> bool:
     return False
 
 
-def text_names_session(text: str, needles: list[str], *, root: str | None = None) -> bool:
+def text_names_session(
+    text: str, needles: list[str], *, root: str | None = None, cwd: Path | None = None
+) -> bool:
     """Whether ``text`` reaches every child of the session directory ``needles`` name.
 
     Only text naming the directory itself does (Plan 00646): one naming
     ``<session>/<child>`` is judged against that child alone. Except when it
     also climbs with a ``..`` that may resolve through the session
     (``cd <session>/work && cat ../cache/x``): then it holds every sibling.
+    ``cwd`` is the working directory of the process the text belongs to, if any.
     """
     for needle in needles:
-        if command_names_path(text, needle, itself=True, root=root):
+        if command_names_path(text, needle, itself=True, root=root, cwd=cwd):
             return True
-        if command_names_path(text, needle, root=root) and _climbs_through(text, needle):
+        if command_names_path(text, needle, root=root, cwd=cwd) and _climbs_through(text, needle):
             return True
     return False
 
@@ -691,7 +762,7 @@ def session_hold_reasons(
     if any(text_names_session(command, needles, root=root) for command in commands):
         reasons.append("a tracked background command names the session directory")
     for pid, text in sorted(process_texts.items()):
-        if text_names_session(text, needles, root=root):
+        if text_names_session(text, needles, root=root, cwd=cwds.get(pid)):
             reasons.append(f"process {pid} names the session directory")
             break
     return tuple(reasons)
@@ -729,7 +800,8 @@ def entry_liveness(
     needles = [str(entry)] + ([relative] if relative else [])
     root = checkout_root(str(entry), relative)
     for pid, text in sorted(inputs.process_texts.items()):
-        if any(command_names_path(text, needle, root=root) for needle in needles):
+        process_cwd = inputs.cwds.get(pid)
+        if any(command_names_path(text, needle, root=root, cwd=process_cwd) for needle in needles):
             reasons.append(f"process {pid} names the entry in its command line or environment")
             break
     if inputs.background.error:

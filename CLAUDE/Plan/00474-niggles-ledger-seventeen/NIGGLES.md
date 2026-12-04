@@ -9826,3 +9826,33 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: MEDIUM: merged, valueless branches pile up until branch creation is refused, and the only routes offered are a keep (the wrong verdict) or a hand delete the rules forbid.
 
 **Status**: ⬜ Open. Fix direction: when a merged branch's tip is on the default branch, evacuate its worktree's untracked agent notes (briefs, scratch, QA caches under `untracked/`) into the session's scratch archive, where the TTL sweep owns them, then remove the worktree. Have `branch-preflight` name that route instead of `branch-keep`. Test first.
+
+### N851 — branch-sweep keeps a merged worktree forever when it holds ignored notes outside `untracked/scratch/`
+
+**Source**: the branch-hygiene dogfood sweep (`branch-sweep --clean --remote --apply`) on this repository.
+
+**Evidence**: two merged worktrees were skipped with "holds N path(s) a removal would lose". The paths were coordinator briefs and test captures written at the worktree's `untracked/` top level, such as `untracked/brief-x.md` and `untracked/qa.txt`. The evacuation archived only `untracked/scratch/`.
+
+**Severity**: MEDIUM: every seat that writes a brief or capture into a worktree's `untracked/` left a merged branch the sweep could never clear.
+
+**Status**: ✅ Fixed. A merged worktree's plain ignored files and ignored directories directly in `untracked/` are archived into the same store with a restore line each (`scratch-sweep --root untracked restore <id>`) and expire under the `UNCERTAIN` retention through `scratch-sweep --apply`; symlinks, directories over the inode cap, nested files and content outside `untracked/` still refuse. Release note 174.
+
+### N854 — a worktree scratch entry whose name is taken in the main checkout's session directory blocked evacuation and asked a human
+
+**Source**: the dogfood sweep, worktree `fix-secret-guard-extglob-quoted-jq`.
+
+**Evidence**: "evacuation refused: ...: the main checkout's session directory for this session already holds .../mv.txt; a worktree entry never replaces or is renamed over it: a human moves one of them aside ...".
+
+**Severity**: MEDIUM: a human step on a merged branch, repeated for every collision.
+
+**Status**: ✅ Fixed. The colliding entry is archived under its own archive id; the existing entry is never touched; the restore line says a restore never overwrites, so the existing one is moved aside first. Release note 174.
+
+### N855 — a worktree scratch directory named like the running session was held by a command run in the main checkout
+
+**Source**: the dogfood sweep, worktree `claude-md-progressive-disclosure-design`.
+
+**Evidence**: "session directory not removed: held: something still names a path inside it". The holders were the coordinator's `gh pr checks 410 --watch > untracked/scratch/<session>/ci/410-watch.txt` and its shell wrapper, both running in the main checkout. Their relative path matched the worktree's same-named directory because the liveness check did not use the process's working directory.
+
+**Severity**: MEDIUM: a false hold that kept a merged branch for as long as the command ran.
+
+**Status**: ✅ Fixed. A process's bare relative path is resolved against its own working directory; ambiguous texts (`..`, a `cd` elsewhere, a path named before the `cd`, quoted words) and background records still hold. Release note 174.
