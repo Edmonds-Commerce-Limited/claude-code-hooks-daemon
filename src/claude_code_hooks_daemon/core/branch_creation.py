@@ -915,11 +915,14 @@ def _stale_merged(merged: list[_Work]) -> list[_Work]:
     return [work for work in merged if work.stale]
 
 
-#: The route for a merged branch that has a worktree (N845): never a keep.
+#: The route for a merged branch that has a worktree (N845): the sweep first, a keep
+#: only for what the sweep still refuses (its KEEP line names the entry).
 MERGED_WORKTREE_ROUTE: Final[str] = (
-    "its worktree's untracked/scratch/ is no reason to keep it: `{sweep}` archives "
-    "that scratch into the main checkout's store (each entry restorable with "
-    "scratch-sweep restore), then removes the worktree and deletes the branch"
+    "`{sweep}` archives its worktree's untracked/scratch/ into the main checkout's "
+    "store (each entry restorable with scratch-sweep restore), then removes the "
+    "worktree and deletes the branch. The sweep still refuses a scratch entry that is "
+    "KEPT, PROTECTED or in use, and its KEEP line names it: resolve that entry, or "
+    "keep the branch on purpose with `{keep_fix}`"
 )
 
 
@@ -959,12 +962,13 @@ def _merged_pool_lines(
     for work in ordered[:DENY_LIST_LIMIT]:
         flag = "  [STALE]" if work.name in stale_names else ""
         lines.append(f"  - {_detail(work, now, worktrees)}{flag}")
-        if worktrees is not None and work.name in worktrees:
-            # N845: a merged worktree's scratch is no reason to keep it; the
-            # sweep archives it restorably, then removes and deletes.
-            lines.append(f"      -> {MERGED_WORKTREE_ROUTE.format(sweep=sweep)}")
-            continue
         keep_fix = f"{keep} {work.name} --reason ..."
+        if worktrees is not None and work.name in worktrees:
+            # N845: the sweep archives a merged worktree's scratch restorably; a keep
+            # is only the fallback for an entry the sweep still refuses.
+            route = MERGED_WORKTREE_ROUTE.format(sweep=sweep, keep_fix=keep_fix)
+            lines.append(f"      -> {route}")
+            continue
         fixes.append(keep_fix)
         lines.append(f"      -> keep it: {keep_fix}")
     if len(ordered) > DENY_LIST_LIMIT:

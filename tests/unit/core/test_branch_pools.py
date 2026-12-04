@@ -528,15 +528,20 @@ class TestMergedPool:
     def test_a_merged_branch_with_a_worktree_is_routed_to_the_sweep_never_a_keep(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        """N845: its worktree's untracked notes are archived by the sweep, so a keep is wrong."""
+        """N845: the sweep archives its worktree's scratch; a keep is only the named fallback."""
         for name in ("a", "held"):
             _merged_distinct(repo, name)
         _git(repo, "worktree", "add", "-q", str(tmp_path / "wt"), "held")
         verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
         text = "\n".join(verdict.lines)
-        assert "branch-keep held" not in text
+        assert "-> keep it: " not in next(
+            line for line in verdict.lines if "branch-keep held" in line
+        )
         held = next(line for line in verdict.lines if "-> " in line and "archives" in line)
         assert "branch-sweep --clean" in held and "--apply" in held
+        # The sweep comes first; a keep is offered only for what it still refuses.
+        assert held.index("branch-sweep --clean") < held.index("branch-keep held")
+        assert "KEPT, PROTECTED or in use" in held
         assert "branch-keep a --reason" in text
 
     def test_clean_line_names_remote_when_a_remote_copy_exists(self, repo: Path) -> None:

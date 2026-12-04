@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from tests.support.scratch_tree import git
+from tests.support.scratch_tree import commit_file, git
 from tests.unit.daemon.test_branch_sweep_scratch_evacuation import (
     _git_identity,
     _heads,
@@ -36,16 +36,18 @@ from tests.unit.daemon.test_branch_sweep_scratch_evacuation import (
 from tests.unit.daemon.test_branch_sweep_scratch_evacuation import main as _merged_main
 from tests.unit.daemon.test_worktree_evacuate_quiet import (
     _SESSION,
+    _expiries,
     _kept,
     _scratch,
     _sweep,
+    _verdicts,
 )
 
 from claude_code_hooks_daemon.core.branch_cleanup import render
 from claude_code_hooks_daemon.core.scratch_archive_apply import Pressure, pressured_count
 from claude_code_hooks_daemon.core.scratch_session import ensure_session_dir
 from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport
-from claude_code_hooks_daemon.core.scratch_verdict import RepositoryMarker, Verdict
+from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER, RepositoryMarker, Verdict
 from claude_code_hooks_daemon.core.scratch_walk import NodeKind
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_sweep
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
@@ -132,7 +134,7 @@ class TestSessionHeldByFinishedCommand:
             child.wait()
 
 
-def _young(name: str, held: Verdict) -> EntryRow:
+def _young(name: str, held: Verdict, *, by_session: bool = True) -> EntryRow:
     return EntryRow(
         name=name,
         kind=NodeKind.DIRECTORY,
@@ -150,6 +152,7 @@ def _young(name: str, held: Verdict) -> EntryRow:
         uncovered=(),
         uncovered_count=0,
         ttl_hold=held,
+        held_by_container=by_session and held is Verdict.LIVE,
     )
 
 
@@ -160,6 +163,12 @@ class TestOnlyAnEvacuationReleasesStuckAndSessionHolds:
 
         assert pressured_count(report, Pressure(idle_hours=0, ttl_hours=24)) == 0
         assert pressured_count(report, Pressure(idle_hours=0, ttl_hours=24, evacuating=True)) == 1
+
+    def test_a_live_hold_not_carried_by_a_wholly_live_session_is_never_counted(self) -> None:
+        row = _young("a", Verdict.LIVE, by_session=False)
+        report = SweepReport("r", (row,), True, (), ())
+
+        assert pressured_count(report, Pressure(idle_hours=0, ttl_hours=24, evacuating=True)) == 0
 
     def test_a_stuck_session_directory_is_never_a_candidate_itself(self) -> None:
         report = SweepReport("r", (_young(_SESSION, Verdict.STUCK),), True, (), ())
@@ -189,3 +198,71 @@ class TestYoungRepositoryEntry:
         report = _sweep(main, ahead=2 * _HOUR, classify_cwds={4242: entry.resolve()})
 
         assert "review-2.11: LIVE" in _kept(main, report)
+
+
+def _unpushed_clone(main: Path, rel: str) -> Path:
+    """A clone of the project's origin at ``rel`` under scratch, one commit ahead of it."""
+    target = _scratch(main) / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # file:// copies the objects: a local-path clone hard-links them (refused by pack).
+    git(main.parent, "clone", "-q", f"file://{main.parent / 'remote.git'}", str(target))
+    commit_file(target, "unpushed.txt", "only here\n", "unpushed")
+    return target
+
+
+#: Young (inside the 24h TTL) and due (past it): both reach the archive.
+_AGES = pytest.mark.parametrize("ahead", [2 * _HOUR, 2 * 24 * _HOUR], ids=["young", "due"])
+
+
+class TestStuckHidingProtectedOrKept:
+    """STUCK is decided before KEPT and PROTECTED, so it may hide either (N846 review).
+
+    A released STUCK row is archived with a null ``expires_at``: whatever its
+    STUCK hid, every byte stays in the store, restorable, and expiry never
+    removes it.
+    """
+
+    @_AGES
+    def test_a_clone_with_an_unpushed_commit_behind_a_broken_marker_never_expires(
+        self, main: Path, ahead: float
+    ) -> None:
+        _unpushed_clone(main, "e/work")
+        (_scratch(main) / "e" / "fake" / ".git").mkdir(parents=True)
+
+        report = _sweep(main, ahead=ahead)
+
+        lines = render(report)
+        assert not _worktree(main).exists(), lines
+        assert _verdicts(main) == ["STUCK"], lines
+        assert _expiries(main) == [None], lines
+        ids = _restore_ids(lines)
+        _restore(main, ids[0])
+        restored = main / "untracked" / "scratch" / "e" / "work"
+        assert git(restored, "log", "-1", "--format=%s") == "unpushed"
+
+    def test_without_the_broken_marker_the_unpushed_clone_still_refuses(self, main: Path) -> None:
+        _unpushed_clone(main, "e/work")
+
+        report = _sweep(main, ahead=2 * _HOUR)
+
+        assert "e: PROTECTED" in _kept(main, report)
+
+    @_AGES
+    def test_a_kept_entry_whose_name_cannot_be_searched_never_expires(
+        self, main: Path, ahead: float
+    ) -> None:
+        # A name the reference scan cannot search is STUCK before its keep marker is read.
+        entry = _scratch(main) / "pinned notes"
+        entry.mkdir(parents=True)
+        (entry / KEEP_MARKER).write_text("hold\n")
+        (entry / "a.txt").write_bytes(b"pinned")
+
+        report = _sweep(main, ahead=ahead)
+
+        lines = render(report)
+        assert not _worktree(main).exists(), lines
+        assert _verdicts(main) == ["STUCK"], lines
+        assert _expiries(main) == [None], lines
+        _restore(main, _restore_ids(lines)[0])
+        restored = main / "untracked" / "scratch" / "pinned notes"
+        assert (restored / KEEP_MARKER).read_text() == "hold\n"

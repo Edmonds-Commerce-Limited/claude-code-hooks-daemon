@@ -19,13 +19,14 @@ actionable, REFERENCED or STUCK verdict (or LIVE only through its session
 directory's hold), or not due and held by its age alone (``ttl_hold`` set: LIVE
 because young, never because something uses it) and QUIET: nothing in it has
 changed for ``quiet_minutes`` (``branches.evacuation_quiet_minutes``). A young
-entry may then hold any of those verdicts underneath. A REFERENCED entry
-(old or young) is archived into a never-expiring archive; KEPT and PROTECTED
-still block, and so does an entry in use (LIVE with no ``ttl_hold``, not held by
-its session), whatever its age (Plan 00646 Task 2.9, N824). STUCK and a session's
-hold are released for a merged branch because archiving keeps the entry
-restorable; the caller first refuses on unknown liveness and re-reads every
-session's hold with live signals only (N846). It must also have a
+entry may then hold any of those verdicts underneath. A REFERENCED or STUCK
+entry (old or young) is archived into a never-expiring archive: STUCK is decided
+before KEPT and PROTECTED, so it may hide either, and only an archive that never
+expires loses nothing whatever it hides. KEPT and PROTECTED still block, and so
+does an entry in use (LIVE with no ``ttl_hold``, not held by its session alone),
+whatever its age (Plan 00646 Task 2.9, N824). A session's hold is released only
+when every hold of the session is LIVE; the caller first refuses on unknown
+liveness and re-reads every session's hold with live signals only (N846). It must also have a
 readable birth stamp (the consent binds a not-due entry to its inode, fix A)
 and hold no inode another user owns (fix B). Every other row is a blocker
 named with its verdict.
@@ -92,12 +93,11 @@ QUIET_BLOCKER = (
 )
 _SECONDS_PER_MINUTE = 60.0
 #: What an entry may hold underneath and still be evacuated (a young one also once quiet).
-#: STUCK is the sweep not deciding: the archive keeps it restorable, so for a merged
-#: branch nothing is lost (N846). The live signals are read by the caller.
+#: STUCK is the sweep not deciding, and may hide KEPT or PROTECTED: it is archived
+#: never-expiring, so for a merged branch nothing is lost (N846). The live signals are
+#: read by the caller. A row LIVE only by its session's hold (``held_by_container``)
+#: also passes, the caller re-reading that hold with live signals.
 _EVACUABLE_MERGED = ACTIONABLE | {Verdict.REFERENCED, Verdict.STUCK}
-#: A young entry may also be LIVE underneath: only its session directory's hold
-#: puts LIVE on a ``ttl_hold``, and the caller re-reads that hold with live signals.
-_EVACUABLE_YOUNG = _EVACUABLE_MERGED | {Verdict.LIVE}
 
 
 @dataclass(frozen=True)
@@ -218,7 +218,8 @@ def _row_blocker(row: EntryRow, quiet_minutes: float) -> str:
         # LIVE because something uses it (a process, an open file, a recorded
         # command, the minimum age): age never releases it.
         return _holding(row)
-    if row.ttl_hold not in _EVACUABLE_YOUNG:
+    session_held = row.ttl_hold is Verdict.LIVE and row.held_by_container
+    if not session_held and row.ttl_hold not in _EVACUABLE_MERGED:
         return f"{row.name}: {row.ttl_hold.value} (not yet due)"
     if row.idle_for() < quiet_minutes * _SECONDS_PER_MINUTE:
         return QUIET_BLOCKER.format(

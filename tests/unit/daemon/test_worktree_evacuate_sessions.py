@@ -398,7 +398,7 @@ def test_evacuation_holds_a_session_child_by_the_containers_own_judgement(
     _old(_scratch(main) / _SESSION / "work" / "a.txt", b"alpha", now)
     asked: list[str] = []
 
-    def held(_sources: object, _root: Path, session: str) -> bool:
+    def held(_root: Path, session: str, _reading: object, _background: object) -> bool:
         asked.append(session)
         return True
 

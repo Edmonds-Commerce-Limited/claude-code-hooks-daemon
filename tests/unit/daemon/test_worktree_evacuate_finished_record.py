@@ -83,7 +83,7 @@ class TestFinishedRecordReleasedOnceQuiet:
         assert _NAME not in _heads(main), lines
         assert "restore" in lines, lines
         assert "RELEASED" in lines, lines
-        assert "process exited" in lines, lines
+        assert "no running process is recorded for it" in lines, lines
 
     def test_a_record_with_no_pid_still_holds(self, main: Path) -> None:
         entry = _entry(main)

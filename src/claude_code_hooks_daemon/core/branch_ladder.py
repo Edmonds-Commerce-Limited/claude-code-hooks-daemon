@@ -238,7 +238,7 @@ def _exit_advice(pool: Pool) -> str:
         return (
             "A merged branch leaves the pool by being deleted (the sweep above deletes only "
             "what its proof shows loses nothing, and first archives a merged worktree's "
-            "untracked/scratch/ restorably, so scratch is never a reason to keep) "
+            "untracked/scratch/ restorably when nothing in it is kept, protected or in use) "
             f"or kept on purpose with `{keep} <name> --reason ...`."
         )
     if pool == Pool.PARKED:

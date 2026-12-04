@@ -66,6 +66,11 @@ def not_due(
     return row(name, Verdict.LIVE, due=False, ttl_hold=held, idle_seconds=idle_seconds)
 
 
+def _session_held(young: EntryRow) -> EntryRow:
+    """``young``, marked LIVE only by a session whose every hold is LIVE when its hold is LIVE."""
+    return dataclasses.replace(young, held_by_container=young.ttl_hold is Verdict.LIVE)
+
+
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
     path = tmp_path / "scratch"
@@ -369,7 +374,8 @@ class TestQuietWindow:
     ) -> None:
         """N846: STUCK, or LIVE underneath (its session's hold), loses nothing once archived."""
         make(root, "a")
-        result = quiet_gate(report(root, not_due("a", verdict, idle_seconds=9 * _HOUR_SECONDS)))
+        young = _session_held(not_due("a", verdict, idle_seconds=9 * _HOUR_SECONDS))
+        result = quiet_gate(report(root, young))
         assert result.blockers == ()
 
     @pytest.mark.parametrize("verdict", [Verdict.STUCK, Verdict.LIVE])
@@ -377,8 +383,18 @@ class TestQuietWindow:
         self, root: Path, verdict: Verdict
     ) -> None:
         make(root, "a")
-        result = quiet_gate(report(root, not_due("a", verdict, idle_seconds=60.0)))
+        result = quiet_gate(report(root, _session_held(not_due("a", verdict, idle_seconds=60.0))))
         assert "quiet window" in result.blockers[0]
+
+    def test_a_young_live_hold_not_carried_by_a_wholly_live_session_blocks(
+        self, root: Path
+    ) -> None:
+        """A LIVE ``ttl_hold`` that may hide a PROTECTED or REFERENCED session hold (N846)."""
+        make(root, "a")
+        result = quiet_gate(
+            report(root, not_due("a", Verdict.LIVE, idle_seconds=9 * _HOUR_SECONDS))
+        )
+        assert result.blockers == ("a: LIVE (not yet due)",)
 
     def test_an_entry_in_use_blocks_whatever_its_quiet(self, root: Path) -> None:
         """LIVE with no ttl_hold is LIVE because something uses it, never because it is young."""

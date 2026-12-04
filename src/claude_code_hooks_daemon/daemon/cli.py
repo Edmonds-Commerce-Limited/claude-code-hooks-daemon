@@ -7393,6 +7393,8 @@ class _ScratchSources:
     #: Release a finished background command's hold on an entry once it has been quiet this
     #: many minutes (a merged worktree's evacuation); None keeps every record's hold.
     release_finished_after_minutes: float | None = None
+    #: Classify a young entry's repositories too (a merged worktree's evacuation, N846).
+    classify_young_repos: bool = False
     #: When set, ``cwds`` reads the process table through it, so a run reads it once.
     shared_reading: Any = None
 
@@ -7524,6 +7526,7 @@ class _ScratchSources:
             project_git=self.project_git(),
             scandir=self.scandir,
             plan_dir=self.config.plan_workflow.directory,
+            classify_young_repos=self.classify_young_repos,
         )
 
 

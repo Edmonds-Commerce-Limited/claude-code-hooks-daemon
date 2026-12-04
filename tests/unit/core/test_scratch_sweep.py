@@ -1191,6 +1191,31 @@ class TestSessionDirectoryIdentity:
 _WEEK = ScratchConfig.model_validate({"untracked_ttl": {"scratch": "7d"}})
 
 
+def _young_git_sweep(gp: GitProject, now: float, **kwargs: Any) -> SweepReport:
+    """A sweep of a real git project's scratch root under a 7-day TTL: its entries are young."""
+    project_git = build_project_git(gp.project, remote="origin", default_branch="main")
+    return run_sweep(
+        resolve_sweep_root(
+            gp.tree.root,
+            project_root=gp.project,
+            config=_WEEK,
+            reference_roots=("untracked/repos",),
+        ),
+        config=_WEEK,
+        now=now,
+        budget=WalkBudget(seconds=60, max_inodes=10_000),
+        inputs=LivenessInputs(
+            cwds={1: Path("/elsewhere")},
+            background=BackgroundRecords((), ""),
+            min_age_minutes=30,
+            now=now,
+        ),
+        project_root=gp.project,
+        project_git=project_git,
+        **kwargs,
+    )
+
+
 def _held(report: SweepReport, name: str) -> Verdict | None:
     row = next(row for row in report.rows if row.name == name)
     assert row.verdict is Verdict.LIVE
@@ -1238,11 +1263,30 @@ class TestTtlHold:
         assert _held(_sweep(tree, now=now, config=_WEEK), "pinned") is Verdict.KEPT
 
     def test_a_young_repository_is_never_pressure_eligible(self, tmp_path: Path) -> None:
-        tree = build_scratch_tree(tmp_path)
+        """A real repository: plain pressure mode never classifies a young one (N846 review)."""
+        from claude_code_hooks_daemon.core.scratch_archive_apply import (
+            Pressure,
+            pressured_count,
+        )
+
+        gp = build_git_project(tmp_path)
         now = _now()
-        tree.git_marker("clone")
-        _old(tree, now)
-        assert _held(_sweep(tree, now=now, config=_WEEK), "clone") is Verdict.STUCK
+        gp.standalone("clone")
+        _old(gp.tree, now)
+        report = _young_git_sweep(gp, now)
+        assert _held(report, "clone") is Verdict.STUCK
+        assert pressured_count(report, Pressure(idle_hours=0.5, ttl_hours=168.0)) == 0
+
+    def test_a_merged_worktree_evacuation_classifies_a_young_repository(
+        self, tmp_path: Path
+    ) -> None:
+        """Only the evacuation path asks for a young entry's repositories (N846)."""
+        gp = build_git_project(tmp_path)
+        now = _now()
+        gp.standalone("clone")
+        _old(gp.tree, now)
+        report = _young_git_sweep(gp, now, classify_young_repos=True)
+        assert _held(report, "clone") is Verdict.UNCERTAIN
 
     def test_unknown_liveness_holds_a_young_entry(self, tmp_path: Path) -> None:
         tree = build_scratch_tree(tmp_path)
@@ -1271,6 +1315,47 @@ class TestTtlHold:
         report = _sweep(tree, now=now, config=_WEEK)
         (sub,) = report.sessions
         assert _held(sub, "cache") is Verdict.KEPT
+
+    @pytest.mark.parametrize(
+        ("holds", "unproved", "released"),
+        [
+            (((Verdict.LIVE, "a process works in it"),), "", True),
+            (
+                (
+                    (Verdict.LIVE, "a process works in it"),
+                    (Verdict.PROTECTED, "another entry's repository depends on it"),
+                ),
+                "",
+                False,
+            ),
+            (
+                (
+                    (Verdict.LIVE, "a process works in it"),
+                    (Verdict.REFERENCED, "a tracked file names the root"),
+                ),
+                "",
+                False,
+            ),
+            (((Verdict.LIVE, "a process works in it"),), "references unknown", False),
+        ],
+    )
+    def test_a_session_hold_is_released_only_when_it_is_nothing_but_live(
+        self,
+        tmp_path: Path,
+        holds: tuple[tuple[Verdict, str], ...],
+        unproved: str,
+        released: bool,
+    ) -> None:
+        """A LIVE hold first in line must not hide a PROTECTED, REFERENCED or unproved one."""
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("cache/__pycache__/m.pyc", b"pyc")
+        _old(tree, now)
+        (row,) = _sweep(tree, now=now, config=_WEEK).rows
+        container = sweep_mod._Container(holds, unproved, {})
+        carried = sweep_mod._carried_down(row, container)
+        assert carried.ttl_hold is Verdict.LIVE
+        assert carried.held_by_container is released
 
 
 def _place_marker(directory: Path, shape: str) -> None:
