@@ -152,6 +152,17 @@ class TestTimes:
         stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
         assert stats.newest_mtime_ns == ctime_ns
 
+    def test_newest_ctime_sees_a_write_that_kept_the_old_mtime(self, tree: ScratchTree) -> None:
+        tree.file("e/deep/a", mtime=_OLD)
+        tree.set_tree_mtime("e", _OLD)
+        stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
+        assert stats.newest_mtime_ns == int(_OLD * 1e9)
+        # set_tree_mtime touches the directories after the file, so the newest
+        # ctime may be a directory's: compare with the maximum over every inode.
+        inodes = [tree.root / "e", tree.root / "e/deep", tree.root / "e/deep/a"]
+        assert stats.newest_ctime_ns == max(os.lstat(p).st_ctime_ns for p in inodes)
+        assert stats.newest_ctime_ns > stats.newest_mtime_ns
+
     def test_root_ctime_is_recorded(self, tree: ScratchTree) -> None:
         tree.directory("e")
         stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value

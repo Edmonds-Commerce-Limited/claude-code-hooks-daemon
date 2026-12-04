@@ -44,6 +44,10 @@ class BackgroundRecords:
     commands: tuple[str, ...]
     #: Non-empty when the records could not be read whole: every entry is then LIVE.
     error: str = ""
+    #: Commands whose recorded process has exited and that are held by age alone. Only
+    #: filled when the reader was asked to release them (a merged worktree's evacuation,
+    #: Plan 00474 N838); they hold an entry only until it has been quiet (``finished_quiet_seconds``).
+    finished: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,9 @@ class LivenessInputs:
     open_paths: Mapping[int, tuple[Path, ...]] = field(default_factory=dict)
     #: pid -> its command line and environment (``ProcessCwdReading.texts``).
     process_texts: Mapping[int, str] = field(default_factory=dict)
+    #: How long an entry must be unchanged for a ``background.finished`` command to stop
+    #: holding it; None means a finished command holds as any other record does.
+    finished_quiet_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -358,6 +365,7 @@ def read_background_records(
     now: float | None = None,
     max_age_hours: int = DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS,
     proc_root: Path = PROC_ROOT,
+    release_finished: bool = False,
 ) -> BackgroundRecords:
     """The commands of the tracker's records that may still be running.
 
@@ -366,6 +374,11 @@ def read_background_records(
     record, with a pid or not, holds until it is ``max_age_hours`` old: an
     exited pid may have been a wrapper whose child still runs. Any defect in
     the file is an error, never a skipped line: every entry is then LIVE.
+
+    With ``release_finished`` a record that names a pid known to have exited (or
+    whose start time no longer matches) is returned in ``finished`` instead of
+    ``commands``: the caller holds it only while the entry it names is not
+    quiet. A record with no pid, or whose process cannot be read, still holds.
     """
     try:
         text = state_file.read_text(encoding="utf-8")
@@ -388,13 +401,34 @@ def read_background_records(
             records.append(parsed)
     clock = time.time() if now is None else now
     limit = max_age_hours * _SECONDS_PER_HOUR
-    commands = [
-        record.command
-        for record, dated in zip(records, _dated(records, file_mtime), strict=True)
-        if clock - dated < limit
-        or (record.pid is not None and _process_alive(record.pid, record.pid_start, proc_root))
-    ]
-    return BackgroundRecords(tuple(commands))
+    commands: list[str] = []
+    finished: list[str] = []
+    for record, dated in zip(records, _dated(records, file_mtime), strict=True):
+        alive = record.pid is not None and _process_alive(record.pid, record.pid_start, proc_root)
+        if alive:
+            commands.append(record.command)
+        elif clock - dated < limit:
+            exited = record.pid is not None
+            (finished if release_finished and exited else commands).append(record.command)
+    return BackgroundRecords(tuple(commands), finished=tuple(finished))
+
+
+def finished_commands_name(finished: tuple[str, ...], entry: Path, relative: str | None) -> bool:
+    """Whether a finished command names ``entry`` (its path, or ``relative`` from the project root)."""
+    needles = [str(entry)] + ([relative] if relative else [])
+    root = checkout_root(str(entry), relative)
+    return any(
+        command_names_path(command, needle, root=root) for command in finished for needle in needles
+    )
+
+
+def finished_released(inputs: LivenessInputs, idle_seconds: float | None) -> bool:
+    """Whether an entry unchanged for ``idle_seconds`` is quiet enough to release finished records.
+
+    False when the caller asked for no release, or the idle time is unknown.
+    """
+    quiet = inputs.finished_quiet_seconds
+    return quiet is not None and idle_seconds is not None and idle_seconds >= quiet
 
 
 #: Characters that continue a file name: after the needle, only these make it another
@@ -665,8 +699,13 @@ def entry_liveness(
     root_ctime_ns: int,
     birth: float | None,
     inputs: LivenessInputs,
+    idle_seconds: float | None = None,
 ) -> tuple[str, ...]:
     """Why entry ``entry`` is LIVE; empty when nothing shows it in use.
+
+    ``idle_seconds`` is how long the entry has been unchanged. A command in
+    ``background.finished`` (its process exited) holds the entry until
+    ``inputs.finished_quiet_seconds`` of that; with either unknown it holds.
 
     ``entry`` is the resolved scratch root joined with the entry's name (the
     entry itself is never resolved: it may be a link). ``relative`` is the
@@ -697,6 +736,15 @@ def entry_liveness(
             for needle in needles
         ):
             reasons.append("a tracked background command names the entry")
+        if (
+            finished_commands_name(inputs.background.finished, entry, relative)
+            and not finished_released(inputs, idle_seconds)
+            and "a tracked background command names the entry" not in reasons
+        ):
+            reasons.append(
+                "a tracked background command names the entry (its process exited; "
+                "the entry changed inside the quiet window)"
+            )
     activity = root_ctime_ns / _NANOSECONDS
     if birth is not None:
         activity = max(activity, birth)
@@ -720,6 +768,8 @@ __all__ = [
     "checkout_root",
     "command_names_path",
     "entry_liveness",
+    "finished_commands_name",
+    "finished_released",
     "process_start_ticks",
     "read_background_records",
     "read_process_cwds",

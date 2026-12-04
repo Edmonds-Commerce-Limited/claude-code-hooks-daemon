@@ -71,6 +71,9 @@ class EntryStats:
     bytes: int = 0
     #: Newest mtime of any inode; an mtime after ``now`` counts as that inode's ctime.
     newest_mtime_ns: int = 0
+    #: Newest ctime of any inode, as read: it moves when a write keeps the old mtime
+    #: (``rsync -a``, ``cp -p``, ``tar -x``). Read only by the finished-record release.
+    newest_ctime_ns: int = 0
     nodes: list[Node] = field(default_factory=list)
     special_files: tuple[str, ...] = ()
     #: Files with more names than the walk saw inside the entry: another name is elsewhere.
@@ -176,6 +179,7 @@ class _Walk:
         kind = kind_of(info.st_mode)
         mtime_ns = info.st_ctime_ns if info.st_mtime_ns > self._now_ns else info.st_mtime_ns
         self.stats.newest_mtime_ns = max(self.stats.newest_mtime_ns, mtime_ns)
+        self.stats.newest_ctime_ns = max(self.stats.newest_ctime_ns, info.st_ctime_ns)
         if path.name == GIT_MARKER:
             self._markers.append(rel)
         if kind is not NodeKind.DIRECTORY:

@@ -3322,6 +3322,109 @@ class UsageCeilingConfig(BaseModel):
         return self.seven_day if self.seven_day is not None else self.max_used_percent
 
 
+#: Lowest and highest accepted pre-limit compaction threshold (exclusive of 0 and 100).
+USAGE_COMPACTION_MIN_PERCENT: Final[int] = 1
+USAGE_COMPACTION_MAX_PERCENT: Final[int] = 99
+USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT: Final[int] = 97
+USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT: Final[int] = 97
+USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS: Final[int] = 100_000
+#: Compact when a window is projected to reach its limit within this many minutes (0 disables).
+USAGE_COMPACTION_DEFAULT_PROJECTED_MINUTES: Final[int] = 20
+#: The projection only counts once a window is at or above this percentage.
+USAGE_COMPACTION_DEFAULT_PROJECTION_FLOOR_PERCENT: Final[int] = 80
+
+
+#: A real number in range; strict, so a bool or a numeric string is refused.
+_CompactionPercent = Annotated[
+    float, Field(strict=True, ge=USAGE_COMPACTION_MIN_PERCENT, le=USAGE_COMPACTION_MAX_PERCENT)
+]
+
+
+class UsageCompactionConfig(BaseModel):
+    """Compact a large session before the account's usage limit (Plan 00479 Phase 9).
+
+    A compaction is a model call, so it must run while head-room remains: once a
+    window reaches its limit a session with a large context stays down and costs a
+    full uncached re-read to resume. This block is top-level, not per host, because
+    it applies to every session on the account whatever host ceiling it has.
+
+    Both windows default to 97%: the owner judged 90% far too soon, since 10% of a
+    large allowance is a lot of usage (Plan 00479 Phase 9 owner override). A fast
+    climb can still outrun a fixed percentage, so a second trigger projects the
+    window's recent rise: a window at or above ``projection_floor_percent`` that is
+    on course to reach 100% within ``projected_minutes`` is due too. Whichever
+    trigger fires first wins.
+
+    Attributes:
+        enabled: Switch for the whole feature; on by default.
+        threshold_percent: When set, the threshold for BOTH windows that have no
+            override of their own. Unset by default, so each window uses its own default.
+        five_hour: Threshold for the 5-hour window; unset means ``threshold_percent``,
+            else 97.
+        seven_day: Threshold for the 7-day window; unset means ``threshold_percent``,
+            else 97.
+        min_context_tokens: Contexts smaller than this are not worth compacting.
+        projected_minutes: Due when a window is projected to hit its limit within
+            this many minutes; 0 disables the projection.
+        projection_floor_percent: The projection only counts at or above this
+            percentage, so a short early burst cannot compact a session. At or
+            above a window's threshold the projection can never fire for that
+            window (not validated).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Compact before the account limit")
+    threshold_percent: _CompactionPercent | None = Field(
+        default=None,
+        description="Threshold for both windows without an override (1 to 99); "
+        "unset: each window's own default",
+    )
+    five_hour: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 5-hour window (default 97)"
+    )
+    seven_day: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 7-day window (default 97)"
+    )
+    min_context_tokens: int = Field(
+        default=USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS,
+        ge=0,
+        description="Smallest context, in tokens, worth compacting",
+    )
+    projected_minutes: int = Field(
+        default=USAGE_COMPACTION_DEFAULT_PROJECTED_MINUTES,
+        ge=0,
+        description="Compact when a window is projected to hit its limit within this many "
+        "minutes (0 disables the projection)",
+    )
+    projection_floor_percent: _CompactionPercent = Field(
+        default=USAGE_COMPACTION_DEFAULT_PROJECTION_FLOOR_PERCENT,
+        description="The projection only counts once a window is at or above this (1 to 99); "
+        "at or above a window's threshold it can never fire for that window",
+    )
+
+    @property
+    def effective_five_hour(self) -> float:
+        """The 5-hour threshold: its override, else ``threshold_percent``, else 97."""
+        return _first_set(
+            self.five_hour, self.threshold_percent, USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT
+        )
+
+    @property
+    def effective_seven_day(self) -> float:
+        """The 7-day threshold: its override, else ``threshold_percent``, else 97."""
+        return _first_set(
+            self.seven_day, self.threshold_percent, USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT
+        )
+
+
+def _first_set(override: float | None, shared: float | None, default: float) -> float:
+    """The override if set, else the shared value if set, else the default."""
+    if override is not None:
+        return override
+    return default if shared is None else shared
+
+
 class HostConfig(BaseModel):
     """Settings for the hosts one ``hosts:`` entry matches (Plan 00479).
 
@@ -3682,6 +3785,8 @@ class Config(BaseModel):
             facade (``core/project_layout.py``)
         hosts: Per-host settings keyed by label, matched against the effective
             session hostname (Plan 00479)
+        usage_compaction: Compact a large session before the account usage
+            limit (Plan 00479 Phase 9)
         claude_md: Injected ``<hooksdaemon>`` block configuration, currently
             the handler-promotion policy (Plan 00116 Decision I)
         team_seat: The teamchat role probe's detection and TTL (Plan 00631)
@@ -3719,6 +3824,10 @@ class Config(BaseModel):
     hosts: dict[str, HostConfig] = Field(
         default_factory=dict,
         description="Per-host settings keyed by label (Plan 00479)",
+    )
+    usage_compaction: UsageCompactionConfig = Field(
+        default_factory=UsageCompactionConfig,
+        description="Compact a large session before the account usage limit (Plan 00479)",
     )
     pseudo_events: dict[str, dict[str, Any]] = Field(
         default_factory=dict,
