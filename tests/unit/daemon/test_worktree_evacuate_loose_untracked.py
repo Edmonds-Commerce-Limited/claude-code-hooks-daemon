@@ -16,6 +16,7 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tests.support.scratch_tree import build_git_project, git
@@ -337,6 +338,31 @@ class TestLooseDirectories:
         assert _ids(result) == []
         assert "untracked/pinned: held, KEPT" in "\n".join(result.lines)
         assert (pinned / "a.txt").exists()
+
+    def test_a_keep_marker_dropped_after_judging_is_held_not_archived(
+        self, main: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import claude_code_hooks_daemon.daemon.worktree_evacuate as module
+
+        now = time.time() + 3 * _DAY
+        late = _worktree(main) / "untracked" / "late-pin"
+        _old(late / "a.txt", b"a", now)
+        original = module._judge_directories
+
+        def judge_then_pin(walked: Any) -> Any:
+            judged = original(walked)
+            (late / ".scratch-keep").write_text("pinned just now")
+            return judged
+
+        monkeypatch.setattr(module, "_judge_directories", judge_then_pin)
+
+        result = _evacuate(main, now)
+
+        assert not result.evacuated
+        assert _ids(result) == []
+        assert "untracked/late-pin: held, KEPT" in "\n".join(result.lines)
+        assert (late / "a.txt").exists()
+        assert _worktree(main).exists()
 
     def test_a_directory_with_a_hard_linked_file_is_held(self, main: Path, tmp_path: Path) -> None:
         now = time.time() + 3 * _DAY

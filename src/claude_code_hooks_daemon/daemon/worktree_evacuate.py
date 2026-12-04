@@ -313,8 +313,20 @@ def _archive_loose(
     judged = _judge_directories(walked)
     held = {each: why for each, why in _held_reasons(judged).items() if each not in oversize}
     packable = tuple(each for each in names if each not in oversize and each not in held)
+    pinned_late: dict[str, str] = {}
+
+    def classify() -> Any:
+        # Runs under the store lock, just before the pack: a keep marker dropped since
+        # the judgement is read afresh, as ``_session_kept`` does for a session.
+        pinned_late.update(
+            _pinned_since_judged(root, tuple(each for each in packable if each in judged))
+        )
+        return _loose_report(
+            root, tuple(each for each in packable if each not in pinned_late), walked, judged
+        )
+
     facts = ApplyFacts(
-        classify=lambda: _loose_report(root, packable, walked, judged),
+        classify=classify,
         entry_live=_live_in(sources, root.resolve(), LOOSE_ROOT),
         referenced=LazyReferences(lambda: build_references(sources.project_git(), LOOSE_ROOT)),
     )
@@ -341,6 +353,7 @@ def _archive_loose(
     done = {entry for entry, _ in archived}
     unfinished.extend(f"{LOOSE_ROOT}/{each}: {reason}" for each, reason in oversize.items())
     unfinished.extend(f"{LOOSE_ROOT}/{each}: {reason}" for each, reason in held.items())
+    unfinished.extend(f"{LOOSE_ROOT}/{each}: {reason}" for each, reason in pinned_late.items())
     unfinished.extend(
         f"{LOOSE_ROOT}/{each}: not archived (it is no longer a plain file or a directory)"
         for each in packable
@@ -416,6 +429,20 @@ def _held_reasons(judged: Mapping[str, Judgement]) -> Mapping[str, str]:
         each: f"held, {judgement.verdict.name}: {'; '.join(judgement.reasons)}"
         for each, judgement in judged.items()
         if judgement.verdict not in archivable
+    }
+
+
+def _pinned_since_judged(root: Path, names: Sequence[str]) -> Mapping[str, str]:
+    """The directories of ``names`` that hold a keep marker now, each with its held reason.
+
+    ``names`` are directories only: a plain file has no marker to read.
+    """
+    from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER, keep_marker_present
+
+    return {
+        each: f"held, KEPT: pinned by {KEEP_MARKER} (added since it was judged)"
+        for each in names
+        if keep_marker_present(root / each)
     }
 
 
