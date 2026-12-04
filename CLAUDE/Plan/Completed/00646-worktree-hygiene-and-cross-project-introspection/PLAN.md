@@ -150,8 +150,9 @@ the code.
 - [x] ✅ **Task 2.4**: Scratch that holds nothing in use is archived without a
   human step (investigation:
   `subagent-reports/261203-scratch-live-investigation-opus.md`). A background
-  record holds only while its pid runs, or with no pid for
-  `scratch.background_record_max_age_hours`; commands are matched by whole
+  record holds until it is `scratch.background_record_max_age_hours` old, and
+  past that only while its recorded pid still runs (an exited record's day-long
+  hold is N838); commands are matched by whole
   path component, so a child path pins only that child; the inventory counts
   a session directory once; the maximum-lifetime backstop reads the
   filesystem birth time. Tests for each.
@@ -253,6 +254,9 @@ the code.
   only a human (today's N774 behaviour)? **Answered** (owner direction relayed by
   the coordinator, 2026-12-03): the daemon, for a branch proven merged, through
   `branch-sweep --clean --apply`; `worktree-reap --reap` keeps its typed phrase.
+  (Superseded for merged branches by N832, release note 155: `--reap` gives
+  the same machine consent to a worktree whose branch is judged started and
+  merged.)
   A tracked test-fixture line naming a scratch path still marks it referenced,
   so that entry still keeps its worktree.
 - **Q2**: Which project list does the census use: a hand-kept per-machine

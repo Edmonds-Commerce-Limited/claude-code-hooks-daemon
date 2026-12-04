@@ -114,9 +114,10 @@ deletes one by hand.
   (`scratch-sweep restore <id>`).
 - **After every merge** run `bin/hooks-daemon branch-sweep --clean --remote --apply`.
   A merged worktree it keeps names its reason, usually scratch that a live
-  process or a recorded background command still names. That hold lapses by
-  itself (`scratch.background_record_max_age_hours`), and the next sweep
-  clears the worktree.
+  process or a recorded background command still names. A live process
+  holds it while it runs. A finished command's record holds it until the record
+  is `scratch.background_record_max_age_hours` old (N838), and the next sweep
+  after that clears the worktree.
 - **This checkout is shared by a container and its host.** Worktree links are
   recorded under `/workspace/...`, so from the host every container worktree
   looks `prunable`. Such a record is `foreign-side`: it is judged and removed

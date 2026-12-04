@@ -790,10 +790,16 @@ cat {worktree}/.claude/hooks-daemon/untracked/daemon-*.pid
 # Kill the daemon
 kill <PID>
 
-# Force-remove the worktree
-git worktree remove --force untracked/worktrees/worktree-child-plan-stuck
-git branch -D worktree-child-plan-stuck
+# Let the daemon judge the worktree: it is removed only when nothing would be lost
+.claude/hooks-daemon/bin/hooks-daemon worktree-reap --reap --only worktree-child-plan-stuck
 ```
+
+Never force-remove a teammate's worktree or force-delete its branch
+(`worktree remove --force`, `branch -D`): both lose unmerged or uncommitted
+work, and `destructive_git` denies them. A worktree the reaper keeps names
+its reason (unmerged, unpushed, dirty, live process). Push or merge that
+work first, or drop the branch through the no-value route
+(`branch-reject request <branch>`).
 
 ### Avoiding Conflicts Between Teammates
 

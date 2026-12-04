@@ -233,9 +233,11 @@ config_changes:
       recommended: false
       dormant: false
       description: >-
-        NEW (Plan 00646). How long a tracked background command that has no
-        recorded pid keeps the scratch entries it names LIVE. Default 24
-        (minimum 1). A record with a pid holds while that process runs. Before
+        NEW (Plan 00646). How long a tracked background command keeps the
+        scratch entries it names LIVE. Default 24 (minimum 1). A record whose
+        recorded pid is still running also holds past it, until that process
+        ends; a record whose process has exited still holds until it is this
+        old, because an exited wrapper's child may still run (N838). Before
         this, every record held its entries for ever, so one stale command
         pinned a whole session directory and the sweep never archived it.
       migration_note: >-

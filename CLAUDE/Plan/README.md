@@ -214,7 +214,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
-- [00646: worktree hygiene and cross project introspection](Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) - Complete at merges of PRs 356 to 372 (last `23645e8c2`, PR 371) + the archiving commit (00474 N805: each worktree judged from the side its path resolves on, so neither the daemon nor an agent prunes or removes another side's live worktree; one keep/remove/human verdict with a proof re-read before removal; merged worktrees holding only scratch cleared without a human (N774, N776); a read-only `project-census`; release notes 142 to 160 and 162; follow-up N838 open)
+- [00646: worktree hygiene and cross project introspection](Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) - Complete at merges of PRs 356 to 372 (last `23645e8c2`, PR 371) + the archiving commit (00474 N805: each worktree judged from the side its path resolves on, so neither the daemon nor an agent prunes or removes another side's live worktree; one keep/remove/human verdict with a proof re-read before removal; merged worktrees holding only scratch cleared without a human (N774, N776); a read-only `project-census`; release notes 142 to 152, 154 to 160 and 162; follow-up N838 open)
 
 - [00644: claude md compact rule list](Completed/00644-claude-md-compact-rule-list/PLAN.md) - Complete at merges of PR 319, 322 and 333 (`16bd56b4d`) + the archiving commit (the injected CLAUDE.md block is tiered, with a token budget and per-rule block-report; release notes 135, 136, 139; owner questions Q4 and Q5 left as journalled follow-ups)
 
