@@ -65,7 +65,7 @@ from claude_code_hooks_daemon.core.worktree_verdict import (
     proof_change,
     read_proof,
 )
-from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
+from claude_code_hooks_daemon.daemon.branch_safety import checked_out_refusal, delete_branches
 from claude_code_hooks_daemon.utils.git_repo import (
     AGENT_BRANCH_PREFIX,
     GIT_TIMED_OUT,
@@ -719,6 +719,17 @@ def reap_worktree(
     # `refs/heads/` and REJECTS an already-qualified `refs/heads/<name>`
     # outright — verified live (Plan 00372) after a full-ref argument here
     # made every branch delete fail with "not found", never once succeeding.
+    #
+    # Asked AFTER the removal, so this worktree no longer counts: any other worktree
+    # still holding the branch, one `git worktree list` cannot see included, keeps it.
+    held = checked_out_refusal(repo_root, state.branch, run_fn=run_fn)
+    if held is not None:
+        return ReapOutcome(
+            state.name,
+            removed=True,
+            branch_removed=False,
+            detail=f"removed {state.path}{audit}, but kept the branch {state.branch}: {held}",
+        )
     branch = run_fn(
         repo_root,
         "branch",

@@ -200,10 +200,12 @@ class Timeout:
     GIT_WORKTREE_CLEANUP_MAX = 10
     # The calls made at the cleanup budget. One branch pre-check, then per
     # failed add the undo: lock read, unlock, remove, prune, the second prune
-    # after a partial directory is deleted, branch delete, and the leftover
-    # probe's lock read and branch read.
+    # after a partial directory is deleted, the branch-held check's worktree
+    # list and git-dir read (branch_safety.checked_out_refusal, run at the
+    # cleanup budget), branch delete, and the leftover probe's lock read and
+    # branch read.
     GIT_WORKTREE_PRECHECK_CALLS = 1
-    GIT_WORKTREE_UNDO_CALLS = 8
+    GIT_WORKTREE_UNDO_CALLS = 10
     # A timed-out add is undone and then retried ONCE, so the event can make
     # two adds and two undos. The event budget below is sized for both.
     GIT_WORKTREE_ADD_ATTEMPTS = 2

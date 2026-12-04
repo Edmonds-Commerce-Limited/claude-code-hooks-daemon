@@ -50,6 +50,7 @@ from claude_code_hooks_daemon.core.worktree_seed import (
     parse_seed_config,
 )
 from claude_code_hooks_daemon.core.worktree_side import mark_origin, prune_sparing_other_side
+from claude_code_hooks_daemon.daemon.branch_safety import checked_out_refusal
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -493,8 +494,21 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         if WorktreeCreateHandler._remove_unregistered_directory(cwd, path):
             WorktreeCreateHandler._prune(cwd)
         if not branch_preexisted:
-            WorktreeCreateHandler._run_undo_steps(cwd, [("branch", "-D", branch)])
+            WorktreeCreateHandler._delete_created_branch(cwd, branch)
         return WorktreeCreateHandler._left_behind(cwd, path, branch, branch_preexisted)
+
+    @staticmethod
+    def _delete_created_branch(cwd: str, branch: str) -> None:
+        """Undo the branch this handler created, unless a worktree holds it now.
+
+        The same check every daemon branch delete makes, so even this one never
+        removes a branch out from under a worktree, one git cannot list included.
+        """
+        held = checked_out_refusal(Path(cwd), branch, timeout=_cleanup_budget())
+        if held is not None:
+            logger.warning("worktree_create: keeping the branch %s: %s", branch, held)
+            return
+        WorktreeCreateHandler._run_undo_steps(cwd, [("branch", "-D", branch)])
 
     @staticmethod
     def _prune(cwd: str) -> None:
