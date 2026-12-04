@@ -33,6 +33,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
 from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding, judge_stop
 from claude_code_hooks_daemon.core.branch_sweep import dormant_action
+from claude_code_hooks_daemon.core.worktree_judging import worktree_summary_lines
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_load import (
@@ -64,6 +65,8 @@ _NOISY_STAGES: Final[frozenset[DormancyStage]] = frozenset(
     {DormancyStage.NOISY, DormancyStage.BLOCK}
 )
 _MAX_NOISY_NAMES: Final[int] = 10
+#: State key: when the worktree verdict line was last read.
+_WORKTREES_KEY: Final[str] = "worktrees_last"
 #: Branches whose only finding is "no remote holds the commits": nothing is lost.
 _UNPUSHED_KEY: Final[str] = "unpushed"
 _UNPUSHED_RECORD: Final[str] = "left unpushed"
@@ -184,6 +187,28 @@ def _noisy_context(
         return ()
     state["noisy_last"] = now
     return (line,)
+
+
+def _worktree_context(
+    repo: Path, branches: BranchesConfig, state: dict[str, Any], *, now: float
+) -> tuple[str, ...]:
+    """Plan 00646 Task 3.1: worktrees by verdict, at most once per ``NOISY_INTERVAL_SECONDS``.
+
+    The read spends git time, so a common stop must not pay it every time: the
+    attempt itself is throttled, whether or not it found anything to say. Context
+    only, read after the decision, and it cannot raise.
+    """
+    last = state.get(_WORKTREES_KEY)
+    if isinstance(last, (int, float)) and now - last < NOISY_INTERVAL_SECONDS:
+        return ()
+    state[_WORKTREES_KEY] = now
+    return tuple(
+        worktree_summary_lines(
+            repo,
+            branches,
+            budget_seconds=min(branches.sweep.budget_ms / 1000, Timeout.STOP_WORKTREE_LINE_BUDGET),
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -526,6 +551,7 @@ def decide_stop(
             context.extend(_record_given_way(state, blocking))
     if reason is None and agent_id is None:
         context.extend(_noisy_context(inventory, state, now=now))
+        context.extend(_worktree_context(repo, branches, state, now=now))
     if state or state_changed:
         write_state(state_file, state)
     if agent_id is None:

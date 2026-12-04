@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import branch_stop_gate
 from claude_code_hooks_daemon.core.agent_ownership import RunningHolds, ownership_refusal
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command
@@ -855,3 +858,75 @@ class TestRefusalSequenceMatrix:
         assert [b and not c for c, b in zip(current, baseline, strict=True)] == [False] * len(
             current
         )
+
+
+class TestWorktreeVerdictLines:
+    """The stop names worktrees by verdict and the command that clears them (Plan 00646 Task 3.1)."""
+
+    def _removable_worktree(self, repo: Path) -> None:
+        path = repo / ".claude" / "worktrees" / "agent-old"
+        _git(repo, "worktree", "add", "-q", "-b", "agent-old", str(path))
+        past = time.time() - 3600
+        os.utime(path / ".git", (past, past))
+
+    def test_the_main_thread_stop_counts_them_in_context(self, repo: Path, untracked: Path) -> None:
+        self._removable_worktree(repo)
+        decision = _decide(repo, untracked)
+        text = "\n".join(decision.context)
+        assert "Worktrees: 0 kept, 1 removable, 0 human, 0 foreign-side" in text
+        assert "worktree-reap --reap" in text
+
+    def test_a_sub_agent_stop_does_not(self, repo: Path, untracked: Path) -> None:
+        self._removable_worktree(repo)
+        decision = _decide(repo, untracked, agent=AGENT)
+        assert "Worktrees:" not in "\n".join(decision.context)
+
+    def test_the_lines_never_hold_the_stop(self, repo: Path, untracked: Path) -> None:
+        self._removable_worktree(repo)
+        assert _decide(repo, untracked).reason is None
+
+    def test_two_stops_in_a_row_read_the_worktrees_once(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads: list[int] = []
+
+        def counted(*_args: object, **_kwargs: object) -> list[str]:
+            reads.append(1)
+            return ["Worktrees: 0 kept, 1 removable, 0 human, 0 foreign-side."]
+
+        monkeypatch.setattr(branch_stop_gate, "worktree_summary_lines", counted)
+        first = _decide(repo, untracked, now=1_000_000.0)
+        second = _decide(repo, untracked, now=1_000_060.0)
+        assert len(reads) == 1
+        assert any("Worktrees:" in line for line in first.context)
+        assert not any("Worktrees:" in line for line in second.context)
+        _decide(repo, untracked, now=1_000_000.0 + NOISY_INTERVAL_SECONDS + 1)
+        assert len(reads) == 2
+
+    def test_the_stop_line_spends_at_most_its_own_small_budget(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        budgets: list[float] = []
+
+        def counted(*_args: object, budget_seconds: float, **_kwargs: object) -> list[str]:
+            budgets.append(budget_seconds)
+            return []
+
+        monkeypatch.setattr(branch_stop_gate, "worktree_summary_lines", counted)
+        _decide(repo, untracked)
+        assert budgets
+        assert budgets[0] <= Timeout.STOP_WORKTREE_LINE_BUDGET
+
+    def test_a_denied_stop_does_not_read_the_worktrees(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads: list[int] = []
+
+        def counted(*_args: object, **_kwargs: object) -> list[str]:
+            reads.append(1)
+            return []
+
+        monkeypatch.setattr(branch_stop_gate, "worktree_summary_lines", counted)
+        _unpushed_branch(repo, "feat-a")
+        assert _decide(repo, untracked).reason is not None
+        assert reads == []
