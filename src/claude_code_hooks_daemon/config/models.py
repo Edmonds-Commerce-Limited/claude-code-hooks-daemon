@@ -3425,6 +3425,59 @@ def _first_set(override: float | None, shared: float | None, default: float) -> 
     return default if shared is None else shared
 
 
+#: Default spawn cutoff for both windows: the owner's 95% (Plan 00479 Task 7.1, #104).
+USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT: Final[int] = 95
+
+
+class UsageSpawnCutoffConfig(BaseModel):
+    """Stop new parallel work near the account's usage limit (Plan 00479 Task 7.1).
+
+    Once either window reaches its threshold, a main-thread ``Agent``/``Task``,
+    ``Workflow`` or background ``Bash`` call is denied and the main thread is told to
+    wind up; running sub-agents and single-threaded work carry on. On by default for
+    every host (owner decision, 2026-12-04). The top-level block applies everywhere;
+    a ``hosts:`` entry may carry its own block, which replaces it for matching hosts.
+
+    Attributes:
+        enabled: Switch for the cutoff; on by default.
+        threshold_percent: When set, the threshold for BOTH windows that have no
+            override of their own.
+        five_hour: Threshold for the 5-hour window; unset means ``threshold_percent``,
+            else 95.
+        seven_day: Threshold for the 7-day window; unset means ``threshold_percent``,
+            else 95.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Deny new spawns near the usage limit")
+    threshold_percent: _CompactionPercent | None = Field(
+        default=None,
+        description="Threshold for both windows without an override (1 to 99); "
+        "unset: each window's own default",
+    )
+    five_hour: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 5-hour window (default 95)"
+    )
+    seven_day: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 7-day window (default 95)"
+    )
+
+    @property
+    def effective_five_hour(self) -> float:
+        """The 5-hour threshold: its override, else ``threshold_percent``, else 95."""
+        return _first_set(
+            self.five_hour, self.threshold_percent, USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT
+        )
+
+    @property
+    def effective_seven_day(self) -> float:
+        """The 7-day threshold: its override, else ``threshold_percent``, else 95."""
+        return _first_set(
+            self.seven_day, self.threshold_percent, USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT
+        )
+
+
 class HostConfig(BaseModel):
     """Settings for the hosts one ``hosts:`` entry matches (Plan 00479).
 
@@ -3435,6 +3488,8 @@ class HostConfig(BaseModel):
         pattern: Case-sensitive fnmatch glob matched against the effective
             hostname (``utils.cron_hosts``). None: the label is the exact hostname.
         usage_ceiling: Subscription-usage ceiling, or None for none.
+        usage_spawn_cutoff: This host's spawn cutoff, replacing the top-level
+            ``usage_spawn_cutoff`` block; None to use the top-level block.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3444,6 +3499,10 @@ class HostConfig(BaseModel):
     )
     usage_ceiling: UsageCeilingConfig | None = Field(
         default=None, description="Subscription-usage ceiling for matching hosts"
+    )
+    usage_spawn_cutoff: UsageSpawnCutoffConfig | None = Field(
+        default=None,
+        description="Spawn cutoff for matching hosts; replaces the top-level block",
     )
 
     @field_validator("pattern")
@@ -3787,6 +3846,8 @@ class Config(BaseModel):
             session hostname (Plan 00479)
         usage_compaction: Compact a large session before the account usage
             limit (Plan 00479 Phase 9)
+        usage_spawn_cutoff: Deny new sub-agent, workflow and background spawns
+            near the account usage limit (Plan 00479 Task 7.1)
         claude_md: Injected ``<hooksdaemon>`` block configuration, currently
             the handler-promotion policy (Plan 00116 Decision I)
         team_seat: The teamchat role probe's detection and TTL (Plan 00631)
@@ -3828,6 +3889,10 @@ class Config(BaseModel):
     usage_compaction: UsageCompactionConfig = Field(
         default_factory=UsageCompactionConfig,
         description="Compact a large session before the account usage limit (Plan 00479)",
+    )
+    usage_spawn_cutoff: UsageSpawnCutoffConfig = Field(
+        default_factory=UsageSpawnCutoffConfig,
+        description="Deny new spawns near the account usage limit (Plan 00479 Task 7.1)",
     )
     pseudo_events: dict[str, dict[str, Any]] = Field(
         default_factory=dict,
