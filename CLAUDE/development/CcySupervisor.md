@@ -479,6 +479,29 @@ still apply and are the only part that sees the input box.
 relaunch; a worker newer than its host receives `true_idle` False and does
 nothing.
 
+## Compaction before a usage limit (Plan 00479 Task 9.3)
+
+The daemon writes `compact_before_limit` (`window`, `used_percent`, `resets_at`)
+into the context sidecar when a usage window is at its pre-limit threshold and
+the context is large. The supervisor injects ONE plain `/compact` that
+continues the work (the pause compact, by contrast, says to wait).
+
+- **Once** per (session, window, reset): the key rides in the machine state
+  (`pre_limit_compacted_for`, so a worker hot-reload keeps it) and is written
+  to `pre-limit-compact.<digest>.json` beside the decision log, so a supervisor
+  restart keeps it too. An absent or malformed field reads as no record.
+- **Safe point**: the red band's settled gate (`work_idle`, Plan 00152), an
+  empty input box, and no tool call, sub-agent or background task (`true_idle`
+  and Claude Code's own records). No Plan 00603 ten-minute settle. Until then
+  the tick logs `compaction before the limit deferred (<window> window at N% (resets ...)): <why>`; the deferral is not spent.
+- **Never stacked**: a band compaction due, one in flight, or the compaction
+  cooldown wins; a live usage pause returns first and owns the compaction.
+- Dry-run logs "would compact before the limit" once and types nothing.
+
+**Reload.** Decision and state live in the worker and hot-reload; verify the
+reload per the rules above. Needs the daemon's `compact_before_limit` field
+(Task 9.2) to do anything.
+
 ## The rate-limit dialog: answer it, then resume after the reset (Plan 00523)
 
 When Claude Code hits a usage limit it shows a `What do you want to do?` menu.
