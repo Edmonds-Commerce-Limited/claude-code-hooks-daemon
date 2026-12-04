@@ -43,7 +43,6 @@ from claude_code_hooks_daemon.daemon.install_layout import (
 )
 from claude_code_hooks_daemon.daemon.worktree_evacuate import (
     EvacuateSeams,
-    confirm_evacuate_interactively,
     evacuate_scratch,
 )
 
@@ -230,23 +229,36 @@ class TestMinimum:
         assert (main_scratch / "old" / "sub" / "b.txt").read_bytes() == b"beta"
         assert (main_scratch / "young.txt").read_bytes() == b"not yet due"
 
-    def test_no_terminal_keeps_the_worktree_and_creates_no_store(
+    def test_a_merged_scratch_only_worktree_is_reaped_with_no_terminal(
         self,
         tree: ScratchTree,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         now = _due_and_young(tree)
-        monkeypatch.setattr("sys.stdin", _Stream(f"evacuate {_RELATIVE}\n", tty=False))
+        monkeypatch.setattr("sys.stdin", _Stream("", tty=False))
+
+        rc = _reap(tree, reap=True, now=now)
+
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert not _worktree(tree).exists(), out
+        assert len(_restore_ids(out)) == 2, out
+        assert "terminal" not in out
+
+    def test_a_worktree_with_a_commit_ahead_is_kept_and_not_archived(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        now = _due_and_young(tree)
+        commit_file(_worktree(tree), "ahead.txt", "unmerged\n", "unmerged work")
 
         rc = _reap(tree, reap=True, now=now)
 
         out = capsys.readouterr().out
         assert rc == 1
         assert _worktree(tree).is_dir()
-        assert (_scratch(tree) / "young.txt").read_bytes() == b"not yet due"
         assert not _store(tree).exists()
-        assert f"worktree-reap --reap --only {_NAME}" in out
+        assert "KEEP" in out
 
     def test_a_session_named_link_keeps_the_worktree_without_asking(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
@@ -277,6 +289,9 @@ class TestMinimum:
         out = capsys.readouterr().out
         assert "would remove" not in out.lower()
         assert "young.txt" in out or "2 entr" in out
+        assert "OFFER" in out
+        assert "terminal" not in out
+        assert "--reap archives" in out
 
 
 class TestTheQuestion:
@@ -288,49 +303,6 @@ class TestTheQuestion:
             not_due=1,
             by_verdict=(("DISPOSABLE", 2),),
         )
-
-    @pytest.mark.parametrize(
-        ("stdin_tty", "stdout_tty", "typed", "expected"),
-        [
-            (True, True, f"evacuate {_RELATIVE}\n", True),
-            (False, True, f"evacuate {_RELATIVE}\n", False),
-            (True, False, f"evacuate {_RELATIVE}\n", False),
-            (True, True, "yes\n", False),
-            (True, True, f"evacuate {_RELATIVE}/\n", False),
-            (True, True, "\n", False),
-            (True, True, "", False),
-        ],
-    )
-    def test_only_the_exact_phrase_at_a_terminal_consents(
-        self, stdin_tty: bool, stdout_tty: bool, typed: str, expected: bool
-    ) -> None:
-        prompt = io.StringIO()
-        answer = confirm_evacuate_interactively(
-            _RELATIVE,
-            self._gate(),
-            stdin=_Stream(typed, tty=stdin_tty),
-            stdout=_Stream(tty=stdout_tty),
-            prompt_stream=prompt,
-        )
-        assert answer is expected
-
-    def test_the_prompt_states_what_happens(self) -> None:
-        prompt = io.StringIO()
-        confirm_evacuate_interactively(
-            _RELATIVE,
-            self._gate(),
-            stdin=_Stream("no\n", tty=True),
-            stdout=_Stream(tty=True),
-            prompt_stream=prompt,
-        )
-        text = prompt.getvalue()
-        assert _RELATIVE in text
-        assert "2 entries" in text
-        assert "1 not yet due" in text
-        assert "DISPOSABLE 2" in text
-        assert "restore" in text
-        assert "removed" in text
-        assert f"evacuate {_RELATIVE}" in text
 
     def test_no_option_stands_in_for_the_question(self) -> None:
         args = build_parser().parse_args(["worktree-reap"])
@@ -443,43 +415,6 @@ def _store_records(tree: ScratchTree) -> dict[str, ArchiveRecord]:
 
 def _store_ids(tree: ScratchTree) -> list[str]:
     return sorted(record.archive_id for record in _store_records(tree).values())
-
-
-class TestThroughTheRealPrompt:
-    @pytest.mark.parametrize(
-        "typed",
-        [f"evacuate {_RELATIVE}x\n", "evacuate\n", "\n", ""],
-        ids=["wrong-phrase", "bare-word", "empty-line", "end-of-input"],
-    )
-    def test_anything_but_the_phrase_keeps_everything(
-        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch, typed: str
-    ) -> None:
-        now = _due_and_young(tree)
-        before = _inodes(_worktree(tree))
-        prompt = io.StringIO()
-        out = _Stream(tty=True)
-        monkeypatch.setattr("sys.stdin", _Stream(typed, tty=True))
-        monkeypatch.setattr("sys.stdout", out)
-        monkeypatch.setattr("sys.stderr", prompt)
-
-        rc = _reap(tree, reap=True, now=now)
-
-        assert f"Type 'evacuate {_RELATIVE}'" in prompt.getvalue()
-        assert rc == 1
-        assert _inodes(_worktree(tree)) == before
-        assert not _store(tree).exists()
-        assert f"worktree-reap --reap --only {_NAME}" in out.getvalue()
-
-    def test_the_phrase_itself_reaps(
-        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        now = _due_and_young(tree)
-        monkeypatch.setattr("sys.stdin", _Stream(f"evacuate {_RELATIVE}\n", tty=True))
-        monkeypatch.setattr("sys.stdout", _Stream(tty=True))
-        monkeypatch.setattr("sys.stderr", io.StringIO())
-
-        assert _reap(tree, reap=True, now=now) == 0
-        assert not _worktree(tree).exists()
 
 
 def _state(tree: ScratchTree) -> WorktreeState:
@@ -727,7 +662,7 @@ def _add_worktree(tree: ScratchTree, name: str) -> Path:
 
 
 class TestTheHousekeepingStep:
-    def test_with_no_terminal_it_reaps_a_clean_worktree_and_keeps_one_with_scratch(
+    def test_with_no_terminal_it_reaps_a_clean_worktree_and_archives_the_scratch_one(
         self,
         tree: ScratchTree,
         monkeypatch: pytest.MonkeyPatch,
@@ -742,8 +677,7 @@ class TestTheHousekeepingStep:
         step = next(step for step in mutating_steps() if step.name == "worktree-reap-reap")
         args = build_parser().parse_args(list(step.cli_argv))
         args.project_root = str(_main(tree))
-        # The phrase is on stdin, but stdin is no terminal: it must not count.
-        monkeypatch.setattr("sys.stdin", _Stream(f"evacuate {_RELATIVE}\n", tty=False))
+        monkeypatch.setattr("sys.stdin", _Stream("", tty=False))
 
         cmd_worktree_reap(
             args,
@@ -755,11 +689,10 @@ class TestTheHousekeepingStep:
         out = capsys.readouterr().out
         assert not clean.exists(), out
         assert any(line.startswith("REAPED") and _OTHER in line for line in out.splitlines()), out
-        assert _worktree(tree).is_dir()
-        for relative, content in files.items():
-            assert (_scratch(tree) / relative).read_bytes() == content
-        assert not _store(tree).exists()
-        assert f"worktree-reap --reap --only {_NAME}" in _keep_text(out), out
+        assert not _worktree(tree).exists(), out
+        assert files
+        assert _store(tree).is_dir()
+        assert _restore_ids(out), out
 
 
 class TestEvacuationExpiresNothing:

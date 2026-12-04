@@ -8,18 +8,19 @@ the same-named session directory is made in the main checkout (so each restores
 there), and the emptied session directory is then removed (Plan 00646 Task 2.7).
 
 Order, per worktree: preconditions, GNU tar, one fresh classification and the
-all-or-nothing gate, then the typed question at a terminal. Only after a yes
+all-or-nothing gate, then machine consent (the caller has proven the branch
+merged). Only after consent
 is the main checkout's store opened (opening creates it, so no refusal path
 reaches it), and one ``apply_sweep`` runs with expiry off, bound to the consent
-decided before the question. Every entry must come back ``archived``;
+decided before packing. Every entry must come back ``archived``;
 otherwise the worktree is kept and each archive made is named with its
-restore command. The question can wait indefinitely, so every keep predicate
+restore command. Time passes before packing, so every keep predicate
 (live processes, work-queue holds, git locks, reapability) is read again after
 the answer, before packing, and again with the blockers before removal: only a
 worktree nothing keeps reaches ``git worktree remove``.
 
-A TTY does not prove a human (DESIGN.md section 13, F-BYPS F2): this gate has
-the same limit as ``scratch-sweep --apply``'s and does not widen it.
+The consent is the merged proof, not a typed phrase (Plan 00646 Q1); the
+``scratch-sweep --apply`` confirmation is a separate route and is unchanged.
 """
 
 from __future__ import annotations
@@ -29,7 +30,6 @@ import logging
 import math
 import os
 import shlex
-import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -99,45 +99,13 @@ def only_scratch(blockers: Sequence[str]) -> bool:
     )
 
 
-def human_command(name: str) -> str:
-    """The command a human runs at a terminal to evacuate and reap ``name``.
+def machine_consent(_relative: str, _gate: EvacuationGate) -> bool:
+    """The consent given for a branch already proven merged (Plan 00646 Q1).
 
-    The builder joins words with spaces and quotes nothing, and the line is
-    pasted into a shell, so the outside name is quoted here.
+    Callers reach the archive only after proving the worktree loses nothing but
+    ``untracked/scratch/``: merged, no uncommitted path, no live process.
     """
-    return daemon_cli_command_for_docs("worktree-reap", "--reap", "--only", shlex.quote(name))
-
-
-def confirm_evacuate_interactively(
-    relative_worktree: str,
-    gate: EvacuationGate,
-    *,
-    stdin: Any = None,
-    stdout: Any = None,
-    prompt_stream: Any = None,
-) -> bool:
-    """True only when a human at a terminal types ``evacuate <relative_worktree>``.
-
-    The rules of ``confirm_apply_interactively``: both stdin and stdout must be
-    terminals; end of input, any other text or a non-terminal stream is a
-    refusal. No flag, variable, file or config key stands in for it.
-    """
-    stdin = stdin if stdin is not None else sys.stdin
-    stdout = stdout if stdout is not None else sys.stdout
-    prompt_stream = prompt_stream if prompt_stream is not None else sys.stderr
-    if not (stdin.isatty() and stdout.isatty()):
-        return False
-    phrase = f"evacuate {relative_worktree}"
-    verdicts = ", ".join(f"{verdict} {count}" for verdict, count in gate.by_verdict)
-    prompt_stream.write(
-        f"worktree-reap --reap evacuates the scratch of {relative_worktree}: "
-        f"{gate.entries} entries ({gate.not_due} not yet due; {verdicts}) are archived "
-        "into the main checkout's store, each printed with its restore command, and the "
-        "worktree is then removed.\n"
-        f"Type '{phrase}' to go ahead: "
-    )
-    prompt_stream.flush()
-    return bool(stdin.readline().strip() == phrase)
+    return True
 
 
 def evacuate_scratch(
@@ -150,7 +118,9 @@ def evacuate_scratch(
 ) -> Evacuation:
     """Evacuate ``state``'s scratch root into ``main``'s store, or say why not.
 
-    ``recheck`` runs after a yes and before anything is packed: the question
+    The caller has proven the worktree merged and otherwise clean, so consent is
+    :func:`machine_consent` unless a test seam answers instead.
+    ``recheck`` runs after consent and before anything is packed: the question
     waits as long as the human takes, so the caller's keep predicates are read
     again, and any reason it returns keeps the scratch untouched.
     """
@@ -202,15 +172,12 @@ def evacuate_scratch(
         return Evacuation(
             False,
             (
-                f"{_OFFER}{name}: --reap at a terminal asks to archive {gate.entries} scratch "
-                f"entries ({gate.not_due} not yet due) into the main checkout's store: {names}",
+                f"{_OFFER}{name}: --reap archives {gate.entries} scratch entries "
+                f"({gate.not_due} not yet due) into the main checkout's store: {names}",
             ),
         )
-    if not (seams.confirm or confirm_evacuate_interactively)(relative, gate):
-        return keep(
-            "no typed confirmation at a terminal (stdin and stdout both a TTY); nothing was "
-            f"changed; a human runs `{human_command(name)}`"
-        )
+    if not (seams.confirm or machine_consent)(relative, gate):
+        return keep("consent was withheld; nothing was changed")
     changed = recheck() if recheck is not None else None
     if changed:
         return keep(f"after the answer: {changed}; nothing was changed")
@@ -223,11 +190,6 @@ class _SweepTarget:
 
     name: str
     path: Path
-
-
-def _machine_consent(_relative: str, _gate: EvacuationGate) -> bool:
-    """The sweep's consent: given only for a branch already proven merged (Plan 00646 Q1)."""
-    return True
 
 
 def sweep_evacuator(
@@ -255,7 +217,7 @@ def sweep_evacuator(
     )
 
     read_cwds = process_cwds or default_process_cwds
-    machine = dataclasses.replace(seams or EvacuateSeams(), confirm=_machine_consent)
+    machine = dataclasses.replace(seams or EvacuateSeams(), confirm=machine_consent)
 
     def live(worktree: Path) -> str | None:
         cwds = read_cwds()

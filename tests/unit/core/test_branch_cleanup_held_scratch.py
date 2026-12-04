@@ -3,7 +3,7 @@
 The cleanup prints and nothing else: when the holding worktree's
 ``untracked/scratch`` has a child, the bare ``git worktree remove`` line (which
 the guard would deny, and which would lose the notes) is replaced by the human
-route, ``worktree-reap --reap --only <name>`` at a terminal. Real repositories.
+route, ``worktree-reap --reap --only <name>`` (no typed phrase for a merged branch). Real repositories.
 """
 
 from __future__ import annotations
@@ -158,7 +158,9 @@ class TestCleanupAfterMergeWithScratch:
         assert report.deleted == ()
         assert _reap_command(_NAME) in report.commands
         assert not any(c.startswith("git worktree remove") for c in report.commands)
-        assert any("holds scratch" in line and "terminal" in line for line in report.skipped)
+        assert any(
+            "holds scratch" in line and "worktree-reap --reap" in line for line in report.skipped
+        )
         assert (worktree / "untracked" / "scratch" / "notes.md").read_text() == "keep me\n"
 
     def test_the_branch_delete_line_is_kept(self, repo: Path) -> None:

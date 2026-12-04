@@ -11621,8 +11621,8 @@ def cmd_worktree_reap(
 
     holds, locked_paths = read_holds()
     refused = 0
-    # F-BYPS L1: the typed question waits as long as the human takes, so after
-    # one, nothing read before it is trusted: each later worktree is read again.
+    # F-BYPS L1: an evacuation takes time, so after one, nothing read before it
+    # is trusted: each later worktree is read again.
     asked = False
     for state in states:
         reason = keep_reason(state, holds, locked_paths)
@@ -11635,7 +11635,8 @@ def cmd_worktree_reap(
             continue
         blockers = blockers_of(state.path)
         if worktree_evacuate.only_scratch(blockers):
-            # Plan 00627 Task 6.2: scratch alone may be evacuated, on a typed phrase.
+            # Plan 00627 Task 6.2: scratch alone may be evacuated; every keep predicate
+            # above is the merged proof, so consent is the machine's (Plan 00646).
             evacuation = worktree_evacuate.evacuate_scratch(
                 repo_root,
                 state,
