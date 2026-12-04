@@ -493,3 +493,38 @@ class TestRejectDigestCount:
     def test_claude_md_names_the_digest_count(self) -> None:
         text = BranchSweepHandler().get_claude_md() or ""
         assert "branch-reject digest" in text
+
+
+class TestWorktreeVerdictLines:
+    """Worktrees counted by verdict, with the command that clears the removable (Plan 00646 Task 3.1)."""
+
+    def _worktree(self, repo: Path, name: str, *, age_minutes: float) -> Path:
+        path = repo / ".claude" / "worktrees" / name
+        _git(repo, "worktree", "add", "-q", "-b", name, str(path))
+        past = time.time() - age_minutes * 60
+        os.utime(path / ".git", (past, past))
+        return path
+
+    def test_a_new_session_counts_the_removable_and_names_the_command(self, repo: Path) -> None:
+        self._worktree(repo, "agent-old", age_minutes=60)
+        text = "\n".join(_run(BranchSweepHandler(), repo, _new()))
+        assert "Worktrees: 0 kept, 1 removable, 0 human, 0 foreign-side" in text
+        assert "worktree-reap --reap" in text
+
+    def test_a_resumed_session_does_not_repeat_it(self, repo: Path, tmp_path: Path) -> None:
+        self._worktree(repo, "agent-old", age_minutes=60)
+        hook_input = _resume(tmp_path)
+        Path(hook_input[HookInputField.TRANSCRIPT_PATH]).write_text('{"type": "user"}\n' * 2000)
+        text = "\n".join(_run(BranchSweepHandler(), repo, hook_input))
+        assert "Worktrees:" not in text
+
+    def test_worktrees_all_in_flight_are_silent(self, repo: Path) -> None:
+        self._worktree(repo, "agent-new", age_minutes=0)
+        text = "\n".join(_run(BranchSweepHandler(), repo, _new()))
+        assert "Worktrees:" not in text
+
+    def test_a_failing_count_does_not_break_the_summary(self, repo: Path) -> None:
+        target = "claude_code_hooks_daemon.core.worktree_judging.collect_verdicts"
+        with patch(target, side_effect=OSError("boom")):
+            text = "\n".join(_run(BranchSweepHandler(), repo, _new()))
+        assert "Worktrees:" not in text

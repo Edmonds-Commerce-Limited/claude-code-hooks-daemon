@@ -55,6 +55,14 @@ from claude_code_hooks_daemon.core.worktree_side import (
     other_side_note,
     read_common_git_dir,
 )
+from claude_code_hooks_daemon.core.worktree_verdict import (
+    WorktreeFacts,
+    WorktreeProof,
+    WorktreeVerdict,
+    judge_worktree,
+    proof_change,
+    read_proof,
+)
 from claude_code_hooks_daemon.daemon.branch_safety import (
     TIER_MERGED,
     TIER_MERGED_NOT_IN_HEAD,
@@ -176,6 +184,8 @@ class CleanupReport:
 
     deleted: tuple[str, ...] = ()
     removed_worktrees: tuple[Path, ...] = ()
+    #: For each removed worktree, the proof its removal rested on (tip, changes, untracked set).
+    removal_proofs: Mapping[Path, str] = field(default_factory=dict)
     skipped: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
     deleted_remote: tuple[str, ...] = ()
@@ -485,6 +495,29 @@ WorktreeBlockersFn = Callable[[Path, Sequence[str]], tuple[str, ...]]
 #: the ``branch-sweep`` CLI: core never imports or names the evacuating modules, so
 #: only that explicit command can reach them (Plan 00627 Task 3.8's fence).
 ScratchEvacuator = Callable[[str, Path, bool], tuple[bool, tuple[str, ...]]]
+
+
+def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdict:
+    """The verdict on a worktree whose branch the sweep has already proven merged.
+
+    The merge proof, ownership and keeps are the sweep's own; what is left to read is
+    the worktree's content (:func:`worktree_blockers`), judged by the same
+    :func:`judge_worktree` the reaper uses. ``remove`` with ``scratch_first`` means
+    scratch alone can be archived (restorably) and then lose nothing (Plan 00646
+    Task 2.1, 2.3).
+    """
+    return judge_worktree(
+        WorktreeFacts(
+            name=path.name,
+            problems=(),
+            problems_text="",
+            blockers=lambda: worktree_blockers(path, regenerable),
+            scratch_only=lambda: scratch_only(path, regenerable),
+            describe_blockers=lambda found: blockers_line(path, found),
+            unstarted=lambda: None,
+            unpushed=lambda: False,
+        )
+    )
 
 
 def scratch_only(path: Path, regenerable: Sequence[str]) -> bool:
@@ -1096,6 +1129,7 @@ def clean_sweep(
     proven: list[str] = []
     skipped: list[str] = []
     commands: list[str] = []
+    proofs: dict[str, WorktreeProof] = {}
     for name in candidates:
         if name in spared:
             skipped.append(f"{name}: {spared[name]}")
@@ -1111,12 +1145,19 @@ def clean_sweep(
         held_by = worktrees.get(name)
         archive_first = False
         if held_by is not None:
-            regenerable = config.cleanup_after_merge.regenerable
-            blockers = worktree_blockers(held_by, regenerable)
-            archive_first = evacuate is not None and scratch_only(held_by, regenerable)
-            if blockers and not archive_first:
-                skipped.append(f"{name}: {blockers_line(held_by, blockers)}")
+            worktree = worktree_verdict_of(held_by, config.cleanup_after_merge.regenerable)
+            archive_first = evacuate is not None and worktree.scratch_first
+            if worktree.blockers and not archive_first:
+                skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers)}")
                 continue
+            # What the removal rests on, read now and compared again at the removal.
+            proof = read_proof(held_by)
+            if proof is None:
+                skipped.append(
+                    f"{name}: the tip and status of {held_by} could not be read, so no proof"
+                )
+                continue
+            proofs[name] = proof
         verdict = _classify(
             repo,
             name,
@@ -1194,6 +1235,7 @@ def clean_sweep(
         worktrees=worktrees,
         evacuate=evacuate,
         untracked=untracked_dir,
+        proofs={name: proofs[name] for name in proven if name in proofs},
     )
     return _apply_in_batches(plan, sorted({*proven, *remote_tips}), skipped, apply_command)
 
@@ -1218,6 +1260,8 @@ class _BulkPlan:
     evacuate: ScratchEvacuator | None = None
     #: Where the running work-queue holds are read again just before an archive.
     untracked: Path | None = None
+    #: The proof each held worktree's removal rests on, compared again at the removal.
+    proofs: Mapping[str, WorktreeProof] = field(default_factory=dict)
 
 
 @dataclass
@@ -1226,6 +1270,8 @@ class _Outcome:
 
     deleted: list[str] = field(default_factory=list)
     removed: list[Path] = field(default_factory=list)
+    #: Each removed worktree with the proof its removal rested on, for the audit line.
+    removal_proofs: dict[Path, str] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
     commands: list[str] = field(default_factory=list)
     deleted_remote: list[str] = field(default_factory=list)
@@ -1266,6 +1312,7 @@ def _apply_in_batches(
     return CleanupReport(
         deleted=tuple(outcome.deleted),
         removed_worktrees=tuple(outcome.removed),
+        removal_proofs=dict(outcome.removal_proofs),
         skipped=tuple(outcome.skipped),
         commands=tuple(outcome.commands),
         deleted_remote=tuple(outcome.deleted_remote),
@@ -1318,7 +1365,10 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 continue
             # The proof ran long ago; work may have landed in the worktree since.
             regenerable = config.cleanup_after_merge.regenerable
-            if plan.evacuate is not None and scratch_only(held_by, regenerable):
+            if (
+                plan.evacuate is not None
+                and worktree_verdict_of(held_by, regenerable).scratch_first
+            ):
                 # A live agent may have claimed it since the plan: ask again first.
                 claimed = _owned_now(plan, name)
                 if claimed is not None:
@@ -1329,15 +1379,30 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                     outcome.skipped += [f"{name}: {line.strip()}" for line in lines]
                     continue
                 outcome.commands += [line.strip() for line in lines]
-            blockers = worktree_blockers(held_by, regenerable)
-            if blockers:
-                outcome.skipped.append(f"{name}: {blockers_line(held_by, blockers)}")
+            remaining = worktree_verdict_of(held_by, regenerable).blockers
+            if remaining:
+                outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
+                continue
+            proof = plan.proofs.get(name)
+            if proof is None:
+                # Fail closed: a removal with nothing to compare against is not proven.
+                outcome.skipped.append(
+                    f"{name}: the plan holds no proof of {held_by}, so it was kept"
+                )
+                continue
+            moved = proof_change(proof, read_proof(held_by))
+            if moved is not None:
+                outcome.skipped.append(
+                    f"{name}: the proof ({proof.describe()}) of {held_by} changed before "
+                    f"the removal: {moved}"
+                )
                 continue
             refused = _remove_worktree(repo, held_by)
             if refused is not None:
                 outcome.skipped.append(f"{name}: git refused to remove {held_by}: {refused}")
                 continue
             outcome.removed.append(held_by)
+            outcome.removal_proofs[held_by] = proof.describe()
         local.append(name)
     tips = {name: plan.remote_tips[name] for name in batch if name in plan.remote_tips}
     deleted: tuple[str, ...] = ()
@@ -1605,7 +1670,9 @@ def _push_deletes(repo: Path, remote: str, tips: Mapping[str, str]) -> tuple[lis
 def render(report: CleanupReport) -> list[str]:
     """Human lines for a report; empty when there is nothing to say."""
     lines: list[str] = []
-    lines += [f"Removed worktree: {path}" for path in report.removed_worktrees]
+    for path in report.removed_worktrees:
+        proof = report.removal_proofs.get(path)
+        lines.append(f"Removed worktree: {path}" + (f" (proof: {proof})" if proof else ""))
     if report.deleted:
         lines.append(f"Deleted branch(es): {', '.join(report.deleted)}")
     for cleared in report.park_cleared:
@@ -1657,4 +1724,5 @@ __all__ = [
     "sweep_clean_command",
     "sweep_clean_line",
     "worktree_blockers",
+    "worktree_verdict_of",
 ]

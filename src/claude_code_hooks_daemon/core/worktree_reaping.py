@@ -58,6 +58,13 @@ from claude_code_hooks_daemon.core.worktree_side import (
     other_side_note,
     read_common_git_dir,
 )
+from claude_code_hooks_daemon.core.worktree_verdict import (
+    KeepReason,
+    Problem,
+    WorktreeProof,
+    proof_change,
+    read_proof,
+)
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
 from claude_code_hooks_daemon.utils.git_repo import (
     AGENT_BRANCH_PREFIX,
@@ -241,14 +248,102 @@ class WorktreeState:
     unlanded_patches: int
     live_process_pids: tuple[int, ...]
     age_seconds: float | None
+    #: ``git rev-parse HEAD`` when the state was read (None when git could not say). A
+    #: removal's proof must be at this tip: a commit landing after the read is not
+    #: something the verdict judged.
+    tip: str | None = None
     side: WorktreeSide = WorktreeSide.LIVE
+
+
+def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
+    """Every reason this worktree must be kept, each with its :class:`KeepReason`.
+
+    Every applicable problem is reported, not just the first: a caller that
+    fixed one and re-ran to discover the next would spend a cycle per problem.
+    """
+    problems: list[Problem] = []
+
+    if state.uncommitted_paths:
+        listed = ", ".join(state.uncommitted_paths)
+        problems.append(
+            Problem(
+                KeepReason.DIRTY, f"{len(state.uncommitted_paths)} uncommitted path(s): {listed}"
+            )
+        )
+
+    # A negative count cannot come from git; it means the collector failed and
+    # substituted a sentinel. Reading that as "zero commits ahead" would turn a
+    # collection failure into a deletion.
+    if state.commits_ahead_of_base != 0:
+        problems.append(
+            Problem(
+                KeepReason.UNMERGED,
+                f"{state.commits_ahead_of_base} commit(s) not on the base branch",
+            )
+        )
+
+    if state.unlanded_patches != 0:
+        problems.append(
+            Problem(
+                KeepReason.UNMERGED,
+                f"{state.unlanded_patches} patch(es) git cherry cannot find on the base",
+            )
+        )
+
+    if state.live_process_pids:
+        pids = ", ".join(str(pid) for pid in state.live_process_pids)
+        noun = "pid" if len(state.live_process_pids) == 1 else "pids"
+        problems.append(
+            Problem(
+                KeepReason.LIVE_PROCESS,
+                f"a live process has its working directory inside it ({noun} {pids})",
+            )
+        )
+
+    # None means the collector could not determine an age — treated the same
+    # as "too young", not as "old enough", for the same reason a negative
+    # count above is never read as "nothing to lose".
+    if state.age_seconds is None:
+        problems.append(Problem(KeepReason.YOUNG, "its creation time could not be determined"))
+    elif state.age_seconds < MINIMUM_AGE_SECONDS:
+        problems.append(
+            Problem(
+                KeepReason.YOUNG,
+                f"created {int(state.age_seconds)}s ago, under the {MINIMUM_AGE_SECONDS}s "
+                "minimum age a worktree with no history of its own needs before it "
+                "can be told apart from one that just started",
+            )
+        )
+    return tuple(problems)
+
+
+_REFUSAL_ADVICE = (
+    ". This is a refusal by THIS command, not a reservation for a human: "
+    "`git worktree remove --force <path>` is allowed only when nothing would "
+    "be lost (R-GIT-WORKTREE-REMOVE-FORCE names any path that blocks it), so "
+    "whoever is reading this — agent or human — can inspect, deal with each "
+    "listed path, and remove it. It is accounted for when "
+    "`git log --oneline <base>..<branch>` is empty AND every path listed "
+    "above is generated output or a change already on the base. The reason "
+    "this command will not decide that for you is that a rebased commit "
+    "which already landed looks exactly like one that did not."
+)
+
+
+def problems_text(state: WorktreeState, problems: Sequence[Problem]) -> str:
+    """The refusal text for ``problems`` of ``state`` (what ``reap_refusal_reason`` returns)."""
+    return (
+        f"{state.name} is not safe to reap: "
+        + "; ".join(problem.text for problem in problems)
+        + _REFUSAL_ADVICE
+    )
 
 
 def reap_refusal_reason(state: WorktreeState) -> str | None:
     """Why this worktree must be kept, or ``None`` when it is safe to remove.
 
-    Every applicable problem is reported, not just the first: a caller that
-    fixed one and re-ran to discover the next would spend a cycle per problem.
+    The side is read first: a worktree the other side of a shared checkout made is
+    never reaped from here, whatever its placeholder counts say.
     """
     note = other_side_note(state.side, state.path)
     if note is not None:
@@ -258,55 +353,8 @@ def reap_refusal_reason(state: WorktreeState) -> str | None:
             "missing from here and is not stale; reaping or pruning it would delete "
             "work the other side may still be using."
         )
-
-    problems: list[str] = []
-
-    if state.uncommitted_paths:
-        listed = ", ".join(state.uncommitted_paths)
-        problems.append(f"{len(state.uncommitted_paths)} uncommitted path(s): {listed}")
-
-    # A negative count cannot come from git; it means the collector failed and
-    # substituted a sentinel. Reading that as "zero commits ahead" would turn a
-    # collection failure into a deletion.
-    if state.commits_ahead_of_base != 0:
-        problems.append(f"{state.commits_ahead_of_base} commit(s) not on the base branch")
-
-    if state.unlanded_patches != 0:
-        problems.append(f"{state.unlanded_patches} patch(es) git cherry cannot find on the base")
-
-    if state.live_process_pids:
-        pids = ", ".join(str(pid) for pid in state.live_process_pids)
-        noun = "pid" if len(state.live_process_pids) == 1 else "pids"
-        problems.append(f"a live process has its working directory inside it ({noun} {pids})")
-
-    # None means the collector could not determine an age — treated the same
-    # as "too young", not as "old enough", for the same reason a negative
-    # count above is never read as "nothing to lose".
-    if state.age_seconds is None:
-        problems.append("its creation time could not be determined")
-    elif state.age_seconds < MINIMUM_AGE_SECONDS:
-        problems.append(
-            f"created {int(state.age_seconds)}s ago, under the {MINIMUM_AGE_SECONDS}s "
-            "minimum age a worktree with no history of its own needs before it "
-            "can be told apart from one that just started"
-        )
-
-    if not problems:
-        return None
-
-    return (
-        f"{state.name} is not safe to reap: "
-        + "; ".join(problems)
-        + ". This is a refusal by THIS command, not a reservation for a human: "
-        "`git worktree remove --force <path>` is allowed only when nothing would "
-        "be lost (R-GIT-WORKTREE-REMOVE-FORCE names any path that blocks it), so "
-        "whoever is reading this — agent or human — can inspect, deal with each "
-        "listed path, and remove it. It is accounted for when "
-        "`git log --oneline <base>..<branch>` is empty AND every path listed "
-        "above is generated output or a change already on the base. The reason "
-        "this command will not decide that for you is that a rebased commit "
-        "which already landed looks exactly like one that did not."
-    )
+    problems = reap_problems(state)
+    return problems_text(state, problems) if problems else None
 
 
 def is_reapable(state: WorktreeState) -> bool:
@@ -494,6 +542,8 @@ def collect_worktree_states(
                 )
             )
             continue
+        # The tip first: a commit landing during the reads below then shows as a later tip.
+        head = run_fn(path, "rev-parse", "HEAD")
         status = run_fn(path, "status", "--porcelain", SEE_SUBMODULES)
         uncommitted = _work_paths(status, repo_root, run_fn)
         states.append(
@@ -508,6 +558,7 @@ def collect_worktree_states(
                 unlanded_patches=_unlanded(run_fn(path, "cherry", base_branch, "HEAD")),
                 live_process_pids=live_pids_under(path, process_cwds),
                 age_seconds=age_fn(path),
+                tip=head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None,
             )
         )
     return tuple(states)
@@ -536,6 +587,7 @@ def reap_worktree(
     blockers_fn: BlockersFn,
     run_fn: RunGit = run_git,
     dry_run: bool = False,
+    proof: WorktreeProof | None = None,
 ) -> ReapOutcome:
     """Remove one worktree and its branch, if the predicate cleared it.
 
@@ -564,6 +616,10 @@ def reap_worktree(
     Both the worktree and the branch are addressed with what the collector read
     out of git, never with anything rebuilt from the directory name — see
     :class:`WorktreeState`.
+
+    With a ``proof`` (Plan 00646 Task 2.2) the tip, status and untracked set are read
+    again right after the blockers, and any change keeps the worktree (``blocked``);
+    a removal's detail names the proof it rested on.
     """
     refusal = reap_refusal_reason(state)
     if refusal is not None:
@@ -594,6 +650,20 @@ def reap_worktree(
             detail=f"{state.name}: a removal would now lose {', '.join(blockers)}",
             blocked=True,
         )
+    if proof is not None:
+        moved = proof_change(proof, read_proof(state.path, run_fn=run_fn))
+        if moved is not None:
+            return ReapOutcome(
+                state.name,
+                removed=False,
+                branch_removed=False,
+                detail=(
+                    f"{state.name}: the proof ({proof.describe()}) changed before the "
+                    f"removal: {moved}"
+                ),
+                blocked=True,
+            )
+    audit = f" (proof: {proof.describe()})" if proof is not None else ""
     removal = run_fn(repo_root, "worktree", "remove", str(state.path), timeout=removal_budget)
     if removal.returncode == GIT_TIMED_OUT:
         # git was killed part-way through deleting the tree, so what is on disk
@@ -638,7 +708,7 @@ def reap_worktree(
             state.name,
             removed=True,
             branch_removed=False,
-            detail=f"removed {state.path}; it had no branch attached, so none was deleted",
+            detail=f"removed {state.path}{audit}; it had no branch attached, so none was deleted",
         )
 
     # Task 2.3: a removed worktree that leaves its branch behind has only moved
@@ -662,7 +732,7 @@ def reap_worktree(
             removed=True,
             branch_removed=False,
             detail=(
-                f"removed {state.path}, but git kept the branch {state.branch}: "
+                f"removed {state.path}{audit}, but git kept the branch {state.branch}: "
                 f"{branch.stderr.strip()}"
             ),
         )
@@ -671,7 +741,7 @@ def reap_worktree(
         state.name,
         removed=True,
         branch_removed=True,
-        detail=f"removed {state.path} and its branch {state.branch}",
+        detail=f"removed {state.path} and its branch {state.branch}{audit}",
     )
 
 
