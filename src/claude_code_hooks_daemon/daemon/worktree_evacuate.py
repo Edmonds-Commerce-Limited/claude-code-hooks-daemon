@@ -174,10 +174,14 @@ def evacuate_scratch(
     if gate.blockers:
         return keep(*gate.blockers)
     names = ", ".join(row.name for row in report.rows)
+    released = _released_notes(
+        sources, report, worktree, name, config.branches.evacuation_quiet_minutes
+    )
     if not reap or tar is None:
         return Evacuation(
             False,
             (
+                *released,
                 f"{_OFFER}{name}: --reap archives {gate.entries} scratch entries "
                 f"({gate.not_due} not yet due) into the main checkout's store: {names}",
             ),
@@ -187,7 +191,37 @@ def evacuate_scratch(
     changed = recheck() if recheck is not None else None
     if changed:
         return keep(f"before packing: {changed}; nothing was changed")
-    return _pack(sources, sweep_root, gate, tar, name, seams.after_step)
+    packed = _pack(sources, sweep_root, gate, tar, name, seams.after_step)
+    return dataclasses.replace(packed, lines=(*released, *packed.lines))
+
+
+def _released_notes(
+    sources: Any, report: Any, worktree: Path, name: str, quiet_minutes: float
+) -> tuple[str, ...]:
+    """One line per entry a finished background command named but no longer holds (N838).
+
+    Its recorded process exited and the entry has been unchanged for the quiet window.
+    """
+    from claude_code_hooks_daemon.core.scratch_liveness import finished_commands_name
+
+    finished = sources.background().finished
+    if not finished:
+        return ()
+    split = session_names(report)
+    notes: list[str] = []
+    for part in (report, *report.sessions):
+        for row in part.rows:
+            path = Path(part.root).resolve() / row.name
+            if (part is report and row.name in split) or not finished_commands_name(
+                finished, path, path_relative_to(path, worktree.resolve()).as_posix()
+            ):
+                continue
+            notes.append(
+                f"RELEASED {name}: {row.name}: a finished background command (its recorded "
+                f"process exited) names it, and it was unchanged for {quiet_minutes:g} minute(s); "
+                "archived restorable"
+            )
+    return tuple(notes)
 
 
 @dataclass(frozen=True)
@@ -318,7 +352,10 @@ def _sources(main: Path, worktree: Path, config: Any, seams: EvacuateSeams) -> A
         store_checkout=main,
     )
     return dataclasses.replace(
-        main_sources, repo=worktree, extra_background=(main_sources.background_file,)
+        main_sources,
+        repo=worktree,
+        extra_background=(main_sources.background_file,),
+        release_finished_after_minutes=float(config.branches.evacuation_quiet_minutes),
     )
 
 

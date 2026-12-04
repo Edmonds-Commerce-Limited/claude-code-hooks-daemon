@@ -6823,6 +6823,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
 
 #: ``scratch-sweep``'s default budget: the whole run, not one entry (Plan 00627 Task 1.7).
 SCRATCH_SWEEP_DEFAULT_SECONDS: Final[float] = 300.0
+SECONDS_PER_MINUTE: Final[float] = 60.0
 SCRATCH_SWEEP_DEFAULT_MAX_INODES: Final[int] = 5_000_000
 
 
@@ -7352,6 +7353,9 @@ class _ScratchSources:
     store_checkout: Path | None = None
     #: Other checkouts' background records that may name this root (an evacuation).
     extra_background: tuple[Path, ...] = ()
+    #: Release a finished background command's hold on an entry once it has been quiet this
+    #: many minutes (a merged worktree's evacuation); None keeps every record's hold.
+    release_finished_after_minutes: float | None = None
     #: When set, ``cwds`` reads the process table through it, so a run reads it once.
     shared_reading: Any = None
 
@@ -7398,12 +7402,18 @@ class _ScratchSources:
 
         max_age = self.config.scratch.background_record_max_age_hours
         readings = [
-            read_background_records(path, now=self.wall_clock(), max_age_hours=max_age)
+            read_background_records(
+                path,
+                now=self.wall_clock(),
+                max_age_hours=max_age,
+                release_finished=self.release_finished_after_minutes is not None,
+            )
             for path in (self.background_file, *self.extra_background)
         ]
         return BackgroundRecords(
             commands=tuple(command for reading in readings for command in reading.commands),
             error="; ".join(reading.error for reading in readings if reading.error),
+            finished=tuple(command for reading in readings for command in reading.finished),
         )
 
     def now(self) -> datetime.datetime:
@@ -7456,6 +7466,11 @@ class _ScratchSources:
             unreadable_pids=reading.unreadable,
             open_paths=reading.open_paths,
             process_texts=reading.texts,
+            finished_quiet_seconds=(
+                None
+                if self.release_finished_after_minutes is None
+                else self.release_finished_after_minutes * SECONDS_PER_MINUTE
+            ),
         )
         return scratch_sweep.run_sweep(
             sweep_root,

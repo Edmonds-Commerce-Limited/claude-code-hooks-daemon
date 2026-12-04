@@ -935,3 +935,82 @@ class TestSessionHoldIsOneJudgement:
             process_texts={},
         )
         assert len(reasons) == 1
+
+
+class TestFinishedRecordsAreSetApart:
+    """N838: with ``release_finished`` an exited-pid record is returned apart, never dropped."""
+
+    def _read(
+        self, tmp_path: Path, record: dict[str, object], proc: Path | None = None
+    ) -> BackgroundRecords:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, record)
+        root = proc or tmp_path / "proc"
+        root.mkdir(exist_ok=True)
+        return read_background_records(
+            state, now=_NOW, max_age_hours=24, proc_root=root, release_finished=True
+        )
+
+    def test_an_exited_pid_goes_to_finished(self, tmp_path: Path) -> None:
+        records = self._read(tmp_path, {"command": "x &", "pid": 77, "recorded_at": _NOW - 60})
+        assert records.commands == ()
+        assert records.finished == ("x &",)
+
+    def test_a_reused_pid_goes_to_finished(self, tmp_path: Path) -> None:
+        proc = _proc_with(tmp_path, 77, start_ticks=_START_TICKS)
+        record = {"command": "x &", "pid": 77, "pid_start": 1, "recorded_at": _NOW - 60}
+        assert self._read(tmp_path, record, proc).finished == ("x &",)
+
+    def test_a_running_pid_stays_in_commands(self, tmp_path: Path) -> None:
+        proc = _proc_with(tmp_path, 77)
+        record = {"command": "x &", "pid": 77, "pid_start": _START_TICKS, "recorded_at": _NOW - 60}
+        records = self._read(tmp_path, record, proc)
+        assert records.commands == ("x &",)
+        assert records.finished == ()
+
+    def test_an_unreadable_process_stays_in_commands(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        (proc / "77" / "stat").mkdir(parents=True)
+        record = {"command": "x &", "pid": 77, "recorded_at": _NOW - 60}
+        assert self._read(tmp_path, record, proc).commands == ("x &",)
+
+    def test_a_record_with_no_pid_stays_in_commands(self, tmp_path: Path) -> None:
+        records = self._read(tmp_path, {"command": "x &", "recorded_at": _NOW - 60})
+        assert records.commands == ("x &",)
+        assert records.finished == ()
+
+    def test_the_default_read_is_unchanged(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "x &", "pid": 77, "recorded_at": _NOW - 60})
+        (tmp_path / "proc").mkdir()
+        records = read_background_records(state, now=_NOW, proc_root=tmp_path / "proc")
+        assert records == BackgroundRecords(("x &",), "")
+
+
+class TestFinishedCommandHoldsUntilQuiet:
+    def _liveness(self, idle: float | None, quiet: float | None) -> tuple[str, ...]:
+        inputs = LivenessInputs(
+            cwds={},
+            background=BackgroundRecords((), finished=(f"tail {ENTRY}/a",)),
+            min_age_minutes=0,
+            now=_NOW,
+            finished_quiet_seconds=quiet,
+        )
+        return entry_liveness(
+            ENTRY,
+            relative=None,
+            root_ctime_ns=_OLD_CTIME_NS,
+            birth=None,
+            inputs=inputs,
+            idle_seconds=idle,
+        )
+
+    def test_it_holds_inside_the_window(self) -> None:
+        assert self._liveness(idle=10.0, quiet=60.0)
+
+    def test_it_is_released_once_quiet(self) -> None:
+        assert self._liveness(idle=60.0, quiet=60.0) == ()
+
+    def test_it_holds_when_the_window_or_idle_time_is_unknown(self) -> None:
+        assert self._liveness(idle=1e9, quiet=None)
+        assert self._liveness(idle=None, quiet=60.0)

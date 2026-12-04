@@ -663,7 +663,7 @@ def _container_holds(
             resolved=parent.resolved_root / name,
             relative=f"{parent.relative_root}/{name}" if parent.relative_root else None,
             cwds=inputs.cwds,
-            commands=inputs.background.commands,
+            commands=(*inputs.background.commands, *inputs.background.finished),
             process_texts=inputs.process_texts,
         )
     )
@@ -868,6 +868,7 @@ def _judge_entry(
         root_ctime_ns=stats.root_ctime_ns,
         birth=clock.birth,
         inputs=inputs,
+        idle_seconds=age.age_seconds,
     )
     repos: RepoFindings | None = None
     needs_git = not liveness and age.due and walk.complete and not stats.multi_linked
