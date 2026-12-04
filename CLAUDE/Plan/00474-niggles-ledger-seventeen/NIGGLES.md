@@ -10029,3 +10029,17 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW: a false deny with a clear workaround (an absolute path). The opposite direction matters more: a `cd` out of the repository followed by a relative write may be judged against the wrong base and wrongly allowed. Not yet checked.
 
 **Status**: ✅ Not a defect (fact-check `subagent-reports/261204-plan-fact-checker-n861` reply, and a re-read of the command). The denied command was `cd X && git status --short | head -5; git merge ... > ../../...`: the `;` puts the merge in its own statement, which runs from the start directory if the `cd` fails. The guard reads a statement after `;` or `||` from the start directory on purpose (`tests/unit/handlers/pre_tool_use/test_project_containment.py:1630-1634`), and joins targets to the `cd` directory only along a `&&` chain (`project_containment.py:583-626`). The outward case is denied (`:1637`). The deny was correct.
+
+### N862 — branch stop guard: three loose ends from the PR #415 review
+
+**Source**: the independent re-review of PR #415 (issue #379).
+
+**Evidence**:
+
+- No test covers the path where the worktree listing fails or the budget runs out after the merged check, and the merged finding must stand (`core/branch_stop_guard.py:127-136`). `TestBudget` covers only a zero budget, which stops earlier.
+- The keep-lapse arithmetic in `_is_kept` (`branch_stop_guard.py:173-187`) is copied from `core/branch_inventory.py:1627`. It belongs in one helper.
+- `kept_at is None` returning lapsed (`branch_stop_guard.py:182`) cannot happen, because the inventory sets `kept_reason` and `kept_at` together.
+
+**Severity**: LOW: test coverage and duplication. The behaviour is correct.
+
+**Status**: ⬜ Open. Fix direction: add the failing-listing test, extract a `keep_lapsed(kept_at, max_age, now)` helper used by both modules, and remove or document the dead branch.
