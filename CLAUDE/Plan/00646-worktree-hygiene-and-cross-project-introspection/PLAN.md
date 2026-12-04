@@ -93,7 +93,7 @@ the code.
   not exist here but its gitdir back-link names a root known to be the other
   side, for example `/workspace` from a host checkout) or `truly-gone`. Tests
   with a fixture repo whose links are rewritten to a foreign root.
-- [ ] ⬜ **Task 1.2**: The `WorktreeRemove` handler and `worktree_create`
+- [x] ✅ **Task 1.2**: The `WorktreeRemove` handler and `worktree_create`
   undo stop running a bare `git worktree prune` while any record is
   `foreign-side`. `git worktree prune` has no per-path form, and `--expire`
   filters by age, so it cannot spare a live foreign-side record. The workable

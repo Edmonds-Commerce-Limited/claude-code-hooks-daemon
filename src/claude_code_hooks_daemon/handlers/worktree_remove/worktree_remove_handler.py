@@ -17,8 +17,11 @@ an empty allow. What it did, and what it left, goes to the daemon log.
    creator record at all, the ``<slug>-<8 hex>`` name) is deleted through
    :func:`delete_if_merged` when the default or an integration line holds every
    commit. Anything else is left for ``branch-sweep --clean``.
-4. Always ``git worktree prune`` (only drops registrations whose directory is
-   already gone).
+4. Always prune through :func:`prune_sparing_other_side`: it drops only
+   registrations whose directory is gone from THIS side and spares any the
+   other side of a shared checkout may own (Plan 00646 Task 1.2), inside the
+   one metadata slot a bare prune had. A worktree carrying either side's
+   spare lock is unlocked before step 2 removes it.
 
 Every git call is timed against the event's handler budget; when it runs out,
 the remaining steps are skipped and logged rather than overrunning the chain.
@@ -46,6 +49,11 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
 )
 from claude_code_hooks_daemon.core.branch_records import worktree_branch_deletable
 from claude_code_hooks_daemon.core.handler_bases import WorktreeRemoveHandlerBase
+from claude_code_hooks_daemon.core.worktree_side import (
+    is_spare_lock,
+    prune_sparing_other_side,
+    release_spare_lock,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
@@ -156,9 +164,17 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
                     f"{path} and its branch are left for branch-sweep --clean",
                 )
         # Prune last so registrations for just-removed / externally-deleted
-        # worktrees are dropped regardless of how the directory went away.
+        # worktrees are dropped regardless of how the directory went away,
+        # sparing every record the other side of a shared checkout may own.
         if clock.left() > 0:
-            self._run_git(str(cwd), "worktree", "prune")
+            # The whole sparing prune fits the one metadata slot the bare
+            # prune had, so the event budget is unchanged.
+            slot = min(branch_metadata_timeout(), clock.left())
+            outcome = prune_sparing_other_side(
+                Path(cwd), timeout=slot, deadline=time.monotonic() + slot
+            )
+            for problem in outcome.problems:
+                logger.warning("worktree_remove: %s", problem)
         else:
             logger.warning("worktree_remove: the handler budget ran out before git worktree prune")
         return AdvisoryResult()
@@ -199,6 +215,13 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
                 record.path,
             )
             return
+        if is_spare_lock(record.lock_reason):
+            # Another side's prune (running or interrupted) never blocks a
+            # removal this side owns. Rare, so it borrows from the removal's
+            # share of the clock rather than a budget slot of its own.
+            release_spare_lock(
+                cwd, record, timeout=clock.timeout(branch_metadata_timeout(), "the unlock")
+            )
         args = ["worktree", "remove"]
         if contained:
             args.append("--force")
@@ -267,19 +290,6 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
             if isinstance(value, str) and value:
                 return Path(value)
         return None
-
-    @staticmethod
-    def _run_git(cwd: str, *args: str) -> None:
-        """Run a cheap git subcommand from ``cwd``, reporting a failure.
-
-        WorktreeRemove is non-blocking, so a git error (not a repo, worktree
-        already gone) must not propagate; it is logged, never discarded.
-        """
-        result = run_git(Path(cwd), *args, timeout=branch_metadata_timeout())
-        if result.returncode != 0:
-            logger.warning(
-                "worktree_remove: git %s failed: %s", " ".join(args), result.stderr.strip()
-            )
 
     def get_claude_md(self) -> str | None:
         """No agent-facing guidance — silent housekeeping."""
