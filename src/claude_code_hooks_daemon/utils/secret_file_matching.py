@@ -3547,9 +3547,15 @@ def _dequoted(text: str, start: int, end: int, closes: dict[int, int]) -> str:
     out: list[str] = []
     index = start
     while index < end:
+        quoted = text[index] in "\\'\"" or text.startswith("$'", index)
         piece, _body, index = _word_piece(text, index, closes)
-        out.append(piece)
+        # A paren the shell took literally (escaped or quoted) must not close or
+        # open a group in the word handed on, so it keeps a backslash.
+        out.append(piece.translate(_LITERAL_PAREN) if quoted else piece)
     return "".join(out)
+
+
+_LITERAL_PAREN: Final[dict[int, str]] = {ord("("): "\\(", ord(")"): "\\)"}
 
 
 def _with_option_value_forms(tokens: Iterable[str]) -> Iterator[str]:
@@ -5227,15 +5233,20 @@ def _glob_components(word: str) -> list[str]:
     """``word`` split at each ``/`` outside an extglob group, empty and ``.`` parts dropped.
 
     Bash reads an extglob group that holds a ``/`` (``@(/|*)``) as ONE path
-    component, so the ``/`` is not a split point. A group that never closes
-    keeps the rest of the word as one component, which
-    :func:`_component_regex` reads as unreadable.
+    component, so the ``/`` is not a split point. Inside a group an escaped
+    character, a quoted span and a bracket expression are literal text, so a
+    ``\\)`` or ``[)]`` does not close it. A group that never closes keeps the
+    rest of the word as one component, which :func:`_component_regex` reads
+    as unreadable.
     """
     components: list[str] = []
     start = 0
     depth = 0
     index = 0
     while index < len(word):
+        if depth and (span_end := _literal_span_end(word, index)) is not None:
+            index = span_end
+            continue
         if _EXTGLOB_OPENER.match(word, index) is not None:
             depth += 1
             index += 2
@@ -5251,6 +5262,46 @@ def _glob_components(word: str) -> list[str]:
         index += 1
     components.append(word[start:])
     return [part for part in components if part not in ("", ".")]
+
+
+def _literal_span_end(text: str, index: int) -> int | None:
+    """Where the escape, quoted span or bracket expression at ``text[index]`` ends, else None.
+
+    Inside an extglob group each is literal text as far as the group's own
+    parens go: ``\\)``, ``")"`` and ``[)]`` do not close it. An unterminated
+    quote runs to the end of the text; a ``[`` with no ``]`` is a plain character.
+    """
+    char = text[index]
+    if char == "\\":
+        return min(index + 2, len(text))
+    if char in "'\"":
+        end = index + 1
+        while end < len(text) and text[end] != char:
+            end += 2 if char == '"' and text[end] == "\\" else 1
+        return min(end + 1, len(text))
+    if char == "[":
+        start = index + 1
+        if text[start : start + 1] in tuple(_BRACKET_NEGATORS):
+            start += 1
+        if text[start : start + 1] == "]":
+            start += 1
+        close = text.find("]", start)
+        return None if close == -1 else close + 1
+    return None
+
+
+def _group_close(component: str, start: int) -> int:
+    """Index of the ``)`` that closes the extglob group whose body begins at ``start``; -1 if none."""
+    index = start
+    while index < len(component):
+        span_end = _literal_span_end(component, index)
+        if span_end is not None:
+            index = span_end
+        elif component[index] == ")":
+            return index
+        else:
+            index += 1
+    return -1
 
 
 def _extglob_regex(component: str) -> str | None:
@@ -5274,13 +5325,20 @@ def _extglob_regex(component: str) -> str | None:
             parts.append(_shell_glob_regex(component[index]))
             index += 1
             continue
-        close = component.find(")", opener.end())
+        close = _group_close(component, opener.end())
         if close == -1:
             return None
         body = component[opener.end() : close]
         if "(" in body:
             return _ANY_NAME_REGEX
-        options = [option for option in body.split("|") if "/" not in option]
+        # A slash option is dropped only when it is plain text: one holding an
+        # escape, quote or bracket is not read with certainty, so it is kept
+        # and widens the group to any name.
+        options = [
+            option
+            for option in body.split("|")
+            if "/" not in option or any(char in option for char in _UNTRANSLATED_IN_EXTGLOB)
+        ]
         widened = widened or any(
             char in option for option in options for char in _UNTRANSLATED_IN_EXTGLOB
         )

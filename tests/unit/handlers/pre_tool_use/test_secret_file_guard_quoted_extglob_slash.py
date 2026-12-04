@@ -43,6 +43,25 @@ _SLASH_OPTION_BYPASSES = [
     "bash -O extglob -c 'cat kit/lib/@(x|/|.*)'",
 ]
 
+# An escaped or quoted paren is a literal: it does not close the group.
+_ESCAPED_PAREN_BYPASSES = [
+    "bash -O extglob -c 'cat kit/lib/@(x\\)/|*)'",
+    "bash -O extglob -c 'cat kit/lib/@(x\\)/|.*)'",
+    "bash -O extglob -c 'cat kit/lib/@(x\")\"/|*)'",
+    "bash -O extglob -c \"cat kit/lib/@(x')'/|.*)\"",
+]
+
+# The reviewer's other shapes: all still denied.
+_OTHER_DENIED = [
+    "bash -O extglob -c 'cat kit/lib/!(/)'",
+    "bash -O extglob -c 'cat kit/lib/.!(/)'",
+    "bash -O extglob -c 'cat kit/lib/!(x|/)'",
+    "bash -O extglob -c 'cat kit/lib/@([)]/|*)'",
+    "bash -O extglob -c 'cat kit/lib/@(\\/|.*)'",
+    "bash -O extglob -c 'cat kit/lib/@(\"/\"|.*)'",
+    "bash -O extglob -c 'cat kit/lib/@(@(a|b)|*)'",
+]
+
 
 class TestSlashInsideAGroup:
     @pytest.mark.parametrize("command", _JQ_SHAPES)
@@ -53,6 +72,13 @@ class TestSlashInsideAGroup:
 
     @pytest.mark.parametrize("command", _SLASH_OPTION_BYPASSES)
     def test_a_group_with_a_slash_option_and_a_matching_option_is_denied(
+        self, project: Project, command: str
+    ) -> None:
+        (project.kit / "lib" / _DOT_PROTECTED).write_bytes(b"DUMMY\n")
+        assert _bash(command, project.root) == Decision.DENY
+
+    @pytest.mark.parametrize("command", _ESCAPED_PAREN_BYPASSES + _OTHER_DENIED)
+    def test_an_escaped_paren_or_another_unreadable_group_is_denied(
         self, project: Project, command: str
     ) -> None:
         (project.kit / "lib" / _DOT_PROTECTED).write_bytes(b"DUMMY\n")
@@ -84,6 +110,12 @@ class TestComponents:
     def test_a_nested_paren_keeps_the_group_open(self) -> None:
         assert sfm._glob_components("@(a|(b/c))/d") == ["@(a|(b/c))", "d"]
 
+    def test_an_escaped_paren_does_not_close_the_group(self) -> None:
+        assert sfm._glob_components("kit/@(x\\)/|*)/y") == ["kit", "@(x\\)/|*)", "y"]
+
+    def test_a_bracketed_paren_does_not_close_the_group(self) -> None:
+        assert sfm._glob_components("@([)]/|*)/y") == ["@([)]/|*)", "y"]
+
     def test_a_group_that_never_closes_keeps_the_rest_as_one_component(self) -> None:
         assert sfm._glob_components("kit/+(a/b") == ["kit", "+(a/b"]
 
@@ -96,10 +128,16 @@ class TestRegex:
         assert pattern.match("y") is None
 
     def test_a_group_left_with_no_option_matches_nothing(self) -> None:
-        pattern = sfm._component_regex('+(.b//"")')
+        """The word reaches here dequoted, so ``""`` is already gone."""
+        pattern = sfm._component_regex("+(.b//)")
         assert pattern is not None
         assert pattern.match("") is None
         assert pattern.match(".b") is None
+
+    def test_a_group_holding_a_quote_is_not_dropped_for_its_slash(self) -> None:
+        pattern = sfm._component_regex('@(".b/")')
+        assert pattern is not None
+        assert pattern.match("anything") is not None
 
     def test_an_optional_group_left_with_no_option_matches_the_empty_name(self) -> None:
         pattern = sfm._component_regex("a?(/)b")
@@ -108,6 +146,17 @@ class TestRegex:
 
     def test_a_negated_group_left_with_no_option_matches_any_name(self) -> None:
         pattern = sfm._component_regex("!(/)")
+        assert pattern is not None
+        assert pattern.match("anything") is not None
+
+    def test_a_group_holding_an_escaped_paren_matches_any_name(self) -> None:
+        pattern = sfm._component_regex("@(x\\)/|*)")
+        assert pattern is not None
+        assert pattern.match("anything") is not None
+        assert pattern.match(".dot") is not None
+
+    def test_a_slash_option_holding_an_escape_is_kept_and_widens(self) -> None:
+        pattern = sfm._component_regex("@(\\/)")
         assert pattern is not None
         assert pattern.match("anything") is not None
 
