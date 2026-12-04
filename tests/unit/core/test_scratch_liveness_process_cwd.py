@@ -1,0 +1,98 @@
+"""A process's relative path resolves against its own working directory (N855).
+
+The coordinator's ``gh pr checks --watch > untracked/scratch/<session>/ci/x.txt``
+runs in the MAIN checkout. A worktree holding a scratch directory of the same
+session id must not be held by it: the relative path never reaches the worktree.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.core.scratch_archive_facts import container_in_use, entry_in_use
+from claude_code_hooks_daemon.core.scratch_liveness import (
+    BackgroundRecords,
+    ProcessCwdReading,
+    command_names_path,
+)
+
+SESSION = "s-20261125T122917Z-897a829a"
+MAIN = Path("/main")
+WORKTREE = Path("/main/untracked/worktrees/wt")
+ROOT = WORKTREE / "untracked" / "scratch"
+RELATIVE = f"untracked/scratch/{SESSION}"
+NO_BACKGROUND = BackgroundRecords(())
+WATCH = f"bash -c gh pr checks 410 --watch > untracked/scratch/{SESSION}/ci/watch.txt 2>&1"
+
+
+def reading(text: str, cwd: Path) -> ProcessCwdReading:
+    return ProcessCwdReading({7: cwd}, (), {}, {7: text})
+
+
+def container(text: str, cwd: Path) -> bool:
+    return container_in_use(
+        SESSION,
+        root=ROOT,
+        relative_root="untracked/scratch",
+        reading=reading(text, cwd),
+        background=NO_BACKGROUND,
+    )
+
+
+def entry(text: str, cwd: Path) -> bool:
+    return entry_in_use(
+        SESSION,
+        root=ROOT,
+        relative_root="untracked/scratch",
+        reading=reading(text, cwd),
+        background=NO_BACKGROUND,
+    )
+
+
+class TestRelativePathResolvesAgainstProcessCwd:
+    def test_a_process_in_the_main_checkout_does_not_hold_the_worktree_session(self) -> None:
+        assert entry(WATCH, MAIN) is False
+        assert container(f"ls {RELATIVE}", MAIN) is False
+
+    def test_a_process_in_the_worktree_holds_it(self) -> None:
+        assert entry(WATCH, WORKTREE) is True
+        assert container(f"ls {RELATIVE}", WORKTREE) is True
+
+    def test_a_wrapper_cd_to_its_own_directory_changes_nothing(self) -> None:
+        wrapped = f"/bin/bash -c eval 'cd {MAIN} && {WATCH}' && pwd -P"
+        assert entry(wrapped, MAIN) is False
+
+    def test_a_cd_to_another_directory_holds(self) -> None:
+        moved = f"bash -c cd {WORKTREE} && cat {RELATIVE}/x"
+        assert entry(moved, MAIN) is True
+
+    def test_the_path_named_before_the_cd_holds(self) -> None:
+        early = f"bash -c cat {RELATIVE}/x; cd {MAIN}"
+        assert entry(early, MAIN) is True
+
+    def test_a_dotdot_holds(self) -> None:
+        assert entry(f"bash -c cat ../{RELATIVE}/x", MAIN) is True
+
+    def test_a_quoted_relative_path_holds(self) -> None:
+        assert entry(f"bash -c cat '{RELATIVE}/x'", MAIN) is True
+
+    def test_a_background_record_has_no_cwd_and_still_holds(self) -> None:
+        held = entry_in_use(
+            SESSION,
+            root=ROOT,
+            relative_root="untracked/scratch",
+            reading=ProcessCwdReading({7: MAIN}, ()),
+            background=BackgroundRecords((WATCH,)),
+        )
+        assert held is True
+
+    @pytest.mark.parametrize("cwd", [None, MAIN])
+    def test_command_names_path_without_a_cwd_keeps_the_old_answer(self, cwd: Path | None) -> None:
+        named = command_names_path(WATCH, RELATIVE, root=str(WORKTREE), cwd=cwd)
+        assert named is (cwd is None)
+
+    def test_an_absolute_path_of_the_worktree_holds_whatever_the_cwd(self) -> None:
+        text = f"bash -c cat {ROOT}/{SESSION}/x"
+        assert entry(text, MAIN) is True
