@@ -3363,6 +3363,22 @@ def iter_protected_mentions(
             return None
         return found
 
+    def judge_extglob(word: str) -> str | None:
+        """The pattern extglob ``word`` reaches, through a link or past the directory cap."""
+        found = _glob_link_mention(
+            word, effective, patterns, project_root, default_semantics=default_globs()
+        )
+        if found is None:
+            # GitHub #394: past the directory cap the word is resolved from every
+            # directory it may meet a link in, like any other word; the ordinary
+            # stream only sees the pieces the word splits into at `(`.
+            found = _overflow_mention(word, effective, patterns, project_root)
+        return found
+
+    # GitHub #394: the first word that cannot be resolved through a link is held
+    # back, so a later real match is reported by its class; it is raised (and
+    # denied) only when the scan finds nothing else.
+    unresolved: LinkUnresolvedError | None = None
     if context == "bash":
         # Ledger 00474 N720 item 4: judged BEFORE the token streams, whose brace
         # stream can stop at a size limit first; a `b?n` word in the ordinary
@@ -3370,14 +3386,11 @@ def iter_protected_mentions(
         for word in _extglob_words(command):
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
-            pattern = _glob_link_mention(
-                word, effective, patterns, project_root, default_semantics=default_globs()
-            )
-            if pattern is None:
-                # GitHub #394: past the directory cap the word is resolved from every
-                # directory it may meet a link in, like any other word; the ordinary
-                # stream only sees the pieces the word splits into at `(`.
-                pattern = _overflow_mention(word, effective, patterns, project_root)
+            try:
+                pattern = judge_extglob(word)
+            except LinkUnresolvedError as exc:
+                unresolved = unresolved or exc
+                continue
             if pattern is not None and word not in yielded_tokens:
                 yielded_tokens.add(word)
                 yield (pattern, word)
@@ -3387,18 +3400,24 @@ def iter_protected_mentions(
         if token in mention_cache:
             pattern = mention_cache[token]
         else:
-            pattern = judge(token)
-            if pattern is not None and _is_spaced_word(token):
-                # A quoted multi-word argument: its words are judged one by one
-                # (the ordinary stream yields them too), so one that names no
-                # file does not make the whole string a mention.
-                pattern = next((p for p in map(judge, token.split()) if p is not None), None)
+            try:
+                pattern = judge(token)
+                if pattern is not None and _is_spaced_word(token):
+                    # A quoted multi-word argument: its words are judged one by one
+                    # (the ordinary stream yields them too), so one that names no
+                    # file does not make the whole string a mention.
+                    pattern = next((p for p in map(judge, token.split()) if p is not None), None)
+            except LinkUnresolvedError as exc:
+                unresolved = unresolved or exc
+                pattern = None
             mention_cache[token] = pattern
         if views_only and pattern != PROCESS_VIEW_PATTERN:
             continue
         if pattern is not None and token not in yielded_tokens:
             yielded_tokens.add(token)
             yield (pattern, token)
+    if unresolved is not None:
+        raise unresolved
 
 
 #: What ends an unquoted shell word outside an extglob group.
@@ -4731,6 +4750,52 @@ GLOB_WORD_FRONTIER_CAP: Final[int] = 4096
 GLOB_WORD_MATCH_CAP: Final[int] = 4096
 _GIT_DIRECTORY: Final[str] = ".git"
 _PARENT: Final[str] = ".."
+#: GitHub #394: a word holding this is not resolved by name; only a pure brace expansion is.
+_PARAMETER_EXPANSION: Final[str] = "$"
+#: The body of a brace sequence bash expands: ``{1..3}``, ``{a..e..2}``.
+_BRACE_SEQUENCE_BODY: Final[re.Pattern[str]] = re.compile(
+    r"(?:-?\d+\.\.-?\d+|[A-Za-z]\.\.[A-Za-z])(?:\.\.-?\d+)?"
+)
+#: The body of a bare parameter reference: ``${NAME}``, ``${NAME[0]}``, ``${#NAME}``.
+#: Its value is unknown and it spells no path, like ``$NAME``; an operator form
+#: (``${X:-creds}``) carries text the shell may read, and is not one.
+_BARE_PARAMETER_BODY: Final[re.Pattern[str]] = re.compile(
+    r"[#!]?(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]{}]*\])?|[0-9@*#?$!-])"
+)
+
+
+def _holds_unexpanded_braces(word: str) -> bool:
+    """Does ``word`` hold a ``{`` or ``}`` that is not part of a brace expansion bash makes?
+
+    GitHub #394: the tokeniser splits at ``$``, so ``${X:-creds}`` arrives as
+    ``{X:-creds}``; read literally it names nothing, though the shell reads
+    ``creds``. A group with no top-level comma that is neither a sequence nor
+    a bare parameter reference, or a brace left unpaired, is such a remnant
+    (fail closed).
+    """
+    opened: list[tuple[int, bool]] = []
+    for position, char in enumerate(word):
+        if char == "{":
+            opened.append((position, False))
+        elif char == "," and opened:
+            opened[-1] = (opened[-1][0], True)
+        elif char == "}":
+            if not opened:
+                return True
+            start, has_comma = opened.pop()
+            body = word[start + 1 : position]
+            if not has_comma and not (
+                _BRACE_SEQUENCE_BODY.fullmatch(body) or _BARE_PARAMETER_BODY.fullmatch(body)
+            ):
+                return True
+    return bool(opened)
+
+
+def _resolvable_by_name(word: str) -> bool:
+    """Can ``word`` be expanded as written? Not when it holds a ``$`` or an unexpanded brace."""
+    return _PARAMETER_EXPANSION not in word and not _holds_unexpanded_braces(word)
+
+
 #: A component holding one of these is matched as any name (extglob, brace, escape).
 _UNREADABLE_PATTERN_CHARACTERS: Final[frozenset[str]] = frozenset("({\\")
 
@@ -5709,7 +5774,7 @@ def _glob_link_mention(
         for base in _glob_bases(form, cwds):
             if extglob:
                 components = _glob_components(form)
-                found = _glob_spelling_mention(base, components, patterns, project_root)
+                found = _glob_spelling_mention(base, components, patterns, project_root, form)
                 if found is not None:
                     return found
             expanded = expand_word_glob(base, form, default_semantics=default_semantics)
@@ -6068,10 +6133,12 @@ class CwdSet(tuple[str, ...]):
         spells, so the verdict is the one a smaller project gets rather than
         "could be a link". In a project judged by name only (GitHub #394), each
         directory an indexed link hangs from that the word reaches
-        (:meth:`LinkNames.bases`) is a base too. A ``..`` or a directory that
-        cannot be listed is None, and the caller fails closed.
+        (:meth:`LinkNames.bases`) is a base too. A ``..``, a directory that
+        cannot be listed, or a parameter expansion (a ``${X:-creds}`` default is
+        never substituted, so expanding its text literally would match nothing,
+        :func:`_resolvable_by_name`) is None, and the caller fails closed.
         """
-        if not _may_be_relative_path(token):
+        if not _may_be_relative_path(token) or not _resolvable_by_name(token):
             return None
         components = [part for part in token.split("/") if part not in ("", ".")]
         if _PARENT in components:
@@ -6722,7 +6789,7 @@ def _overflow_glob_mention(
         if not expanded.complete:
             raise LinkUnresolvedError(token, "a glob read through a link could not be expanded")
         # A match through no link is judged by its own spelling (PR 312 review).
-        matched = _glob_spelling_mention(base, components, patterns, project_root)
+        matched = _glob_spelling_mention(base, components, patterns, project_root, token)
         if matched is not None:
             return matched
         for match in expanded.value:
@@ -6741,15 +6808,17 @@ def _glob_spelling_mention(
     components: list[str],
     patterns: tuple[str, ...],
     project_root: str | None,
+    token: str,
 ) -> str | None:
-    """The protected glob a match of ``components`` from ``base`` spells, links or not.
+    """The protected glob a match of ``components`` (word ``token``) from ``base`` spells.
 
-    Every match of :func:`_every_glob_match` is judged by its own path; a walk
-    that cannot finish is a finding (fail closed).
+    Every match of :func:`_every_glob_match` is judged by its own path, links
+    or not. A walk that cannot finish raises :class:`LinkUnresolvedError`
+    (fail closed, GitHub #394: no deny names a pattern that did not match).
     """
     every = _every_glob_match(base, components)
     if every is None:
-        return patterns[0]
+        raise LinkUnresolvedError(token, "a glob's every match could not be listed")
     for match in every:
         matched = first_matching_glob(match, patterns, project_root=project_root)
         if matched is not None:

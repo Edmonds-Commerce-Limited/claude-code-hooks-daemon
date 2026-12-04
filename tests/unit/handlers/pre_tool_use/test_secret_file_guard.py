@@ -720,7 +720,9 @@ class TestContentContextThroughTheHandler:
         )
         assert handler.matches(hook_input)
 
-    @pytest.mark.parametrize("name", ["notes.txt", "README.md", "data.json", "plan.yml"])
+    @pytest.mark.parametrize(
+        "name", ["notes.txt", "README.md", "data.json", "plan.yml", "plan.yaml", "NOTES.TXT"]
+    )
     def test_a_prose_or_data_file_led_by_a_shell_shebang_is_not_shell_scanned(
         self, name: str
     ) -> None:
@@ -735,12 +737,28 @@ class TestContentContextThroughTheHandler:
         assert not handler.matches(hook_input)
 
     @pytest.mark.parametrize(
-        "name", ["install", ".envrc", "run.sh", "run.bash", "run.zsh", "run.ksh", "tool.py"]
+        "name",
+        [
+            "install",
+            ".envrc",
+            "run.sh",
+            "run.bash",
+            "run.zsh",
+            "run.ksh",
+            "tool.py",
+            "run.command",
+            "deploy.sh.j2",
+            "start.prod",
+            "hook.local",
+            "run.tmpl",
+            "install.run",
+        ],
     )
     def test_a_script_led_by_a_shell_shebang_is_still_shell_scanned(self, name: str) -> None:
-        """Control for the scope above: no extension, a shell extension, or a
-        script extension keeps the shebang's bash reading (`cat id_rs?` is a
-        glob only a shell reading finds)."""
+        """Control for the scope above: only the named prose/data extensions
+        drop the shebang's bash reading (`cat id_rs?` is a glob only a shell
+        reading finds). `.command`, `.run` and an Ansible `.sh.j2` template are
+        shell scripts the extension alone does not name."""
         handler = _handler()
         hook_input = _hook_input(
             "Write",

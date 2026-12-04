@@ -433,10 +433,10 @@ _GITHUB_EXPRESSION_PLACEHOLDER: Final[str] = "GITHUB_EXPRESSION"
 _SHEBANG_SHELL_RE: Final[re.Pattern[str]] = re.compile(
     r"^#!\s*\S*/(?:env\s+)?(?:sh|bash|zsh|dash|ksh|ash)\b"
 )
-#: GitHub #394: shell extensions a shebang script may carry, beyond `_SCRIPT_EXTENSIONS`.
-#: Any other extension (`.txt`, `.md`, `.json`) names prose or data, not a script.
-_SHEBANG_SHELL_EXTENSIONS: Final[frozenset[str]] = frozenset(
-    {".sh", ".bash", ".zsh", ".ksh", ".dash", ".ash"}
+#: GitHub #394: extensions naming prose or data; a shebang there does not make a script.
+#: Every other extension (`.command`, `.run`, `.sh.j2`) may carry a shell script.
+_SHEBANG_PROSE_EXTENSIONS: Final[frozenset[str]] = frozenset(
+    {".txt", ".md", ".json", ".yml", ".yaml"}
 )
 
 
@@ -471,15 +471,14 @@ def _has_shell_shebang(content: str) -> bool:
 
 
 def _may_be_shebang_script(path: str) -> bool:
-    """Can ``path`` be a script its shebang identifies: no extension, a shell one, or a script one?
+    """Can ``path`` be a script its shebang identifies: any extension but a prose or data one?
 
     GitHub #394: a `.txt` or `.md` led by a shebang is prose or data, judged
-    like the same file without it. A dot file (`.envrc`) has no extension.
+    like the same file without it. Only the named set is skipped, so a shell
+    script under an extension no list names (`run.command`) is still scanned.
     """
-    extension = Path(_path_basename(path)).suffix
-    return (
-        not extension or extension in _SHEBANG_SHELL_EXTENSIONS or extension in _SCRIPT_EXTENSIONS
-    )
+    extension = Path(_path_basename(path)).suffix.lower()
+    return extension not in _SHEBANG_PROSE_EXTENSIONS
 
 
 # review 6 item 3: a `.py`/`.rb`/`.php`/`.pl`/`.js`/`.mjs`/`.ts` file is not
@@ -1776,18 +1775,24 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         # The consumer and encrypted-target exemptions vouch for a file the
         # command OPENS; a process-view word is one the daemon cannot place,
         # so neither may clear a command holding one (release review F2).
-        opens_a_view = mention[0] == sfm.PROCESS_VIEW_PATTERN or any(
-            pattern == sfm.PROCESS_VIEW_PATTERN
-            for pattern, _token in sfm.iter_protected_mentions(
-                command,
-                patterns,
-                deadline=deadline,
-                cwd=cwd,
-                normalised_words=shared_words,
-                bash_tool_command=True,
-                index=index,
+        try:
+            opens_a_view = mention[0] == sfm.PROCESS_VIEW_PATTERN or any(
+                pattern == sfm.PROCESS_VIEW_PATTERN
+                for pattern, _token in sfm.iter_protected_mentions(
+                    command,
+                    patterns,
+                    deadline=deadline,
+                    cwd=cwd,
+                    normalised_words=shared_words,
+                    bash_tool_command=True,
+                    index=index,
+                )
             )
-        )
+        except LinkUnresolvedError as exc:
+            # GitHub #394: another word could not be resolved through a link, so no
+            # exemption may clear the command; the real match found above names it.
+            logger.info("secret_file_guard: a word could not be resolved through a link (%s)", exc)
+            return (mention[0], mention[1], "bash")
         # The EFFECTIVE patterns are passed through (review finding 1):
         # the flag-position check re-tests bare consumer arguments, and
         # testing the shipped defaults there would blind it to every

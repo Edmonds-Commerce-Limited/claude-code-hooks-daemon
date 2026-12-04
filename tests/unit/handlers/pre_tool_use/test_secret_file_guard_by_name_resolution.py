@@ -228,6 +228,26 @@ class TestALinkThatReachesAProtectedFile:
         command = f'shopt -s extglob\ncd "$D" && cat {word}'
         assert _decision(_bash(project, command)) is Decision.DENY
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'cd "$D" && cat ${X:-creds}',
+            'cd "$D" && cat "${X:-creds}"',
+            'cd "$D" && cat ${X-creds}',
+            'cd "$D" && cat ${X:=creds}',
+            'cd "$D" && cat ${X:+creds}',
+            'cd "$D" && cat ${X:-common/creds}',
+            'cd "$D" && cat ${X:-cr}eds',
+            'cd "$D" && cat ./${X:-creds}',
+            'K="${X:-creds}"; cd "$D" && cat "$K"',
+        ],
+    )
+    def test_a_parameter_expansion_word_denies(self, project: Project, command: str) -> None:
+        """A ``${...}`` default is never substituted, so the word cannot be resolved: deny."""
+        (project.root / "roles" / "common" / "creds").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        assert _decision(_bash(project, command)) is Decision.DENY
+
     def test_a_word_that_matches_a_link_only_deeper_denies(self, project: Project) -> None:
         """``common/creds`` reaches the link from ``roles``, not from ``roles/common``."""
         (project.root / "roles" / "common" / "creds").symlink_to(project.outside / _PROTECTED)
@@ -263,6 +283,67 @@ class TestAWordThatCannotBeResolved:
         assert "Matched protected-path class" in reason
         assert "moves into more than" not in reason
         assert "could not be resolved through a link" not in reason
+
+    def test_a_real_match_after_an_unresolvable_word_names_its_class(
+        self, project: Project
+    ) -> None:
+        """The first unresolvable word does not hide a later real match's class."""
+        (project.root / "roles" / "common" / "creds").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        command = f'cd "$D" && cat playbooks/../{_PLAY} && cat creds'
+        result = SecretFileGuardHandler().handle(_bash(project, command))
+        assert result.decision is Decision.DENY
+        reason = result.reason or ""
+        assert "Matched protected-path class" in reason
+        assert "could not be resolved through a link" not in reason
+
+    def test_an_unfinished_glob_spelling_walk_is_unresolved_not_a_pattern(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No deny names a pattern that did not match: an unfinished walk raises."""
+        monkeypatch.setattr(sfm, "_every_glob_match", lambda *args, **kwargs: None)
+        with pytest.raises(sfm.LinkUnresolvedError) as raised:
+            sfm._glob_spelling_mention("/nowhere", ["c*"], ("**/x",), None, "c*")
+        assert raised.value.token == "c*"
+
+
+class TestResolvableByName:
+    """Which words past the cap are expanded as written, and which fail closed."""
+
+    @pytest.mark.parametrize(
+        "word",
+        [
+            "creds",
+            "{creds,nothing}",
+            "cre{d,}s",
+            "f{1..3}",
+            "f{a..c..2}",
+            "{BASH_SOURCE[0]}",
+            "{X}creds",
+            "{#X}",
+            "{a,{b,c}}",
+        ],
+    )
+    def test_expanded_as_written(self, word: str) -> None:
+        assert sfm._resolvable_by_name(word)
+
+    @pytest.mark.parametrize(
+        "word",
+        [
+            "${X:-creds}",
+            "{X:-creds}",
+            "{X-creds}",
+            "{X:=creds}",
+            "{X:+creds}",
+            "{X:-cr}eds",
+            "{X//a/b}creds",
+            "{X",
+            "X}",
+            "$X",
+        ],
+    )
+    def test_not_resolvable(self, word: str) -> None:
+        assert not sfm._resolvable_by_name(word)
 
 
 class TestLinkNamesBases:
