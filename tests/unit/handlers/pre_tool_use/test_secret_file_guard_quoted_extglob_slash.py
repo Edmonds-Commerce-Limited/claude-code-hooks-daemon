@@ -49,6 +49,28 @@ _ESCAPED_PAREN_BYPASSES = [
     "bash -O extglob -c 'cat kit/lib/@(x\\)/|.*)'",
     "bash -O extglob -c 'cat kit/lib/@(x\")\"/|*)'",
     "bash -O extglob -c \"cat kit/lib/@(x')'/|.*)\"",
+    # A `bash -c` body built from adjacent quoted pieces is one word, not each piece alone.
+    "bash -O extglob -c 'cat kit/lib/@(x'\"'\"')'\"'\"'/|.*)'",
+    # Round 3: inside double quotes a backslash before a paren is a literal backslash.
+    "bash -O extglob -c 'cat kit/lib/@(x\"\\)\"/|*)'",
+    "bash -O extglob -c 'cat kit/lib/@(x\"\\)\"/|.*)'",
+    "bash -O extglob -c 'cat kit/lib/@(\"\\)/\"|.*)'",
+]
+
+# raw group -> canonical form: a literal syntax character is written with a backslash.
+_CANONICAL_FORMS = [
+    ("@(a|b)", "@(a|b)"),
+    ("@(x\\)/|*)", "@(x\\)/|*)"),
+    ('@(x"\\)"/|*)', "@(x\\\\\\)/|*)"),
+    ("@('a)b'|c)", "@(a\\)b|c)"),
+    ('@("a|b")', "@(a\\|b)"),
+    ("@($'a)b'|c)", "@(a\\)b|c)"),
+    ("@($'a\\n'|c)", "@($|c)"),
+    ('@("$x"|c)', "@($x|c)"),
+    ("@(`x`|c)", "@($x$|c)"),
+    ("@('abc", "@($"),
+    ('@("abc', "@(abc$"),
+    ('@("a\\$b")', "@(a\\$b)"),
 ]
 
 # The reviewer's other shapes: all still denied.
@@ -100,6 +122,14 @@ class TestSlashInsideAGroup:
         assert _bash(f"bash -O extglob -c 'cat {word}'", project.root) == Decision.DENY
 
 
+class TestCanonicalForm:
+    @pytest.mark.parametrize(("raw", "canonical"), _CANONICAL_FORMS)
+    def test_a_group_is_written_with_each_literal_syntax_character_escaped(
+        self, raw: str, canonical: str
+    ) -> None:
+        assert sfm._canonical_group(raw) == canonical
+
+
 class TestComponents:
     def test_a_slash_inside_a_group_does_not_split_the_word(self) -> None:
         assert sfm._glob_components("kit/@(a/|b)/x") == ["kit", "@(a/|b)", "x"]
@@ -134,10 +164,11 @@ class TestRegex:
         assert pattern.match("") is None
         assert pattern.match(".b") is None
 
-    def test_a_group_holding_a_quote_is_not_dropped_for_its_slash(self) -> None:
-        pattern = sfm._component_regex('@(".b/")')
+    def test_a_group_holding_an_expansion_matches_any_name(self) -> None:
+        pattern = sfm._component_regex("@(a$)")
         assert pattern is not None
         assert pattern.match("anything") is not None
+        assert pattern.match(".dot") is not None
 
     def test_an_optional_group_left_with_no_option_matches_the_empty_name(self) -> None:
         pattern = sfm._component_regex("a?(/)b")
@@ -155,10 +186,23 @@ class TestRegex:
         assert pattern.match("anything") is not None
         assert pattern.match(".dot") is not None
 
-    def test_a_slash_option_holding_an_escape_is_kept_and_widens(self) -> None:
+    def test_an_escaped_slash_option_matches_no_name(self) -> None:
         pattern = sfm._component_regex("@(\\/)")
         assert pattern is not None
-        assert pattern.match("anything") is not None
+        assert pattern.match("anything") is None
+
+    def test_a_literal_character_is_escaped_in_the_regex(self) -> None:
+        pattern = sfm._component_regex("@(a\\)b|c\\|d)")
+        assert pattern is not None
+        assert pattern.match("a)b") is not None
+        assert pattern.match("c|d") is not None
+        assert pattern.match("ab") is None
+        assert pattern.match("c") is None
+
+    def test_a_bracket_option_with_a_slash_widens_instead_of_dropping(self) -> None:
+        pattern = sfm._component_regex("@([/x])")
+        assert pattern is not None
+        assert pattern.match("x") is not None
 
     def test_an_unclosed_group_is_unreadable(self) -> None:
         assert sfm._component_regex("+(.b") is None

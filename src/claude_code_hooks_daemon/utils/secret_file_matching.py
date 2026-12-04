@@ -3444,27 +3444,32 @@ def _scan_extglob_words(text: str, bodies: list[str]) -> list[str]:
     words: list[str] = []
     current: list[str] = []
     grouped = False
+    quoted_pieces = 0
     index = 0
-    while index < len(text):
-        char = text[index]
+    while index <= len(text):
+        char = text[index] if index < len(text) else " "
         if char in _WORD_BREAKS:
             if grouped and current:
                 words.append("".join(current))
-            current, grouped = [], False
+            if quoted_pieces > 1 and "(" in "".join(current):
+                # `'a'"'"'b'` is ONE word: a `bash -c` body is the pieces joined,
+                # not each piece alone, so a group can span a quote seam.
+                bodies.append("".join(current))
+            current, grouped, quoted_pieces = [], False, 0
             index += 1
             continue
         end = closes.get(index + 1) if char in _EXTGLOB_OPERATORS else None
         if end is not None:
-            current.append(_dequoted(text, index, end, closes))
+            current.append(_dequoted(text, index, end))
             grouped = True
             index = end
             continue
         piece, body, index = _word_piece(text, index, closes)
         current.append(piece)
-        if body is not None and "(" in body:
-            bodies.append(body)
-    if grouped and current:
-        words.append("".join(current))
+        if body is not None:
+            quoted_pieces += 1
+            if "(" in body:
+                bodies.append(body)
     return words
 
 
@@ -3542,20 +3547,88 @@ def _double_quoted(raw: str) -> str:
     return "".join(out)
 
 
-def _dequoted(text: str, start: int, end: int, closes: dict[int, int]) -> str:
-    """The extglob group ``text[start:end]`` with its quotes and escapes removed, as bash matches it."""
+#: A literal character the glob scanners would otherwise read as syntax: it is
+#: written with a backslash in a group's canonical form.
+_STRUCTURAL_LITERALS: Final[frozenset[str]] = frozenset("\\()|[]'\"$`")
+#: Written for text the tokeniser does not model (an expansion, an unbalanced
+#: quote); a literal ``$`` is ``\$``, so a bare one always means "unknown".
+_UNMODELLED: Final[str] = "$"
+_DOUBLE_QUOTE_ESCAPES: Final[str] = '$`"\\\n'
+
+
+def _canonical_group(raw: str) -> str:
+    """The raw text of an extglob group in canonical form: one tokeniser pass.
+
+    Each character is either syntax (written as is) or literal (written with
+    a backslash when it is one the glob scanners read as syntax), so every
+    later scan skips ``\\c`` and nothing else decides what a paren or a ``|``
+    is. Models unquoted text and backslash escapes, ``'...'``, ``$'...'`` (a
+    body with a backslash is unmodelled) and ``"..."`` (where only ``\\$``,
+    ``\\```, ``\\"``, ``\\\\`` and backslash-newline are escapes). An expansion
+    (``$``, a backtick) or an unbalanced quote is written as
+    :data:`_UNMODELLED`, which widens the component to any name.
+    """
     out: list[str] = []
-    index = start
-    while index < end:
-        quoted = text[index] in "\\'\"" or text.startswith("$'", index)
-        piece, _body, index = _word_piece(text, index, closes)
-        # A paren the shell took literally (escaped or quoted) must not close or
-        # open a group in the word handed on, so it keeps a backslash.
-        out.append(piece.translate(_LITERAL_PAREN) if quoted else piece)
+
+    def literal(char: str) -> None:
+        out.append("\\" + char if char in _STRUCTURAL_LITERALS else char)
+
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char == "\\":
+            if raw[index + 1 : index + 2] != "\n":
+                literal(raw[index + 1 : index + 2] or "\\")
+            index += 2
+        elif char == "'":
+            end = raw.find("'", index + 1)
+            if end == -1:
+                out.append(_UNMODELLED)
+                break
+            for inner in raw[index + 1 : end]:
+                literal(inner)
+            index = end + 1
+        elif char == '"':
+            index += 1
+            while index < len(raw) and raw[index] != '"':
+                if raw[index] in "$`":
+                    out.append(_UNMODELLED)
+                elif raw[index] == "\\" and raw[index + 1 : index + 2] in tuple(
+                    _DOUBLE_QUOTE_ESCAPES
+                ):
+                    if raw[index + 1] != "\n":
+                        literal(raw[index + 1])
+                    index += 1
+                else:
+                    literal(raw[index])
+                index += 1
+            if index >= len(raw):
+                out.append(_UNMODELLED)
+            index += 1
+        elif raw.startswith("$'", index):
+            end = raw.find("'", index + 2)
+            body = raw[index + 2 : end]
+            if end == -1:
+                out.append(_UNMODELLED)
+                break
+            if "\\" in body:
+                out.append(_UNMODELLED)
+            else:
+                for inner in body:
+                    literal(inner)
+            index = end + 1
+        elif char in "$`":
+            out.append(_UNMODELLED)
+            index += 1
+        else:
+            out.append(char)
+            index += 1
     return "".join(out)
 
 
-_LITERAL_PAREN: Final[dict[int, str]] = {ord("("): "\\(", ord(")"): "\\)"}
+def _dequoted(text: str, start: int, end: int) -> str:
+    """The extglob group ``text[start:end]`` in canonical form (see :func:`_canonical_group`)."""
+    return _canonical_group(text[start:end])
 
 
 def _with_option_value_forms(tokens: Iterable[str]) -> Iterator[str]:
@@ -5233,25 +5306,31 @@ def _glob_components(word: str) -> list[str]:
     """``word`` split at each ``/`` outside an extglob group, empty and ``.`` parts dropped.
 
     Bash reads an extglob group that holds a ``/`` (``@(/|*)``) as ONE path
-    component, so the ``/`` is not a split point. Inside a group an escaped
-    character, a quoted span and a bracket expression are literal text, so a
-    ``\\)`` or ``[)]`` does not close it. A group that never closes keeps the
-    rest of the word as one component, which :func:`_component_regex` reads
-    as unreadable.
+    component, so the ``/`` is not a split point. The word is in the canonical
+    form of :func:`_canonical_group`: a backslash escape and, inside a group,
+    a bracket expression are literal text, so a ``\\)`` or ``[)]`` does not
+    close it. A group that never closes keeps the rest of the word as one
+    component, which :func:`_component_regex` reads as unreadable.
     """
     components: list[str] = []
     start = 0
     depth = 0
     index = 0
     while index < len(word):
-        if depth and (span_end := _literal_span_end(word, index)) is not None:
+        char = word[index]
+        # Outside a group an escaped slash still separates path components.
+        slash_escape = char == "\\" and word[index + 1 : index + 2] == "/" and not depth
+        if (
+            not slash_escape
+            and (depth or char == "\\")
+            and (span_end := _literal_span_end(word, index)) is not None
+        ):
             index = span_end
             continue
         if _EXTGLOB_OPENER.match(word, index) is not None:
             depth += 1
             index += 2
             continue
-        char = word[index]
         if depth and char == "(":
             depth += 1
         elif depth and char == ")":
@@ -5265,20 +5344,15 @@ def _glob_components(word: str) -> list[str]:
 
 
 def _literal_span_end(text: str, index: int) -> int | None:
-    """Where the escape, quoted span or bracket expression at ``text[index]`` ends, else None.
+    """Where the escape or bracket expression at ``text[index]`` ends, else None.
 
     Inside an extglob group each is literal text as far as the group's own
-    parens go: ``\\)``, ``")"`` and ``[)]`` do not close it. An unterminated
-    quote runs to the end of the text; a ``[`` with no ``]`` is a plain character.
+    parens go: ``\\)`` and ``[)]`` do not close it. A ``[`` with no ``]`` is
+    a plain character. Quotes never reach here: the canonical form has none.
     """
     char = text[index]
     if char == "\\":
         return min(index + 2, len(text))
-    if char in "'\"":
-        end = index + 1
-        while end < len(text) and text[end] != char:
-            end += 2 if char == '"' and text[end] == "\\" else 1
-        return min(end + 1, len(text))
     if char == "[":
         start = index + 1
         if text[start : start + 1] in tuple(_BRACKET_NEGATORS):
@@ -5307,14 +5381,18 @@ def _group_close(component: str, start: int) -> int:
 def _extglob_regex(component: str) -> str | None:
     """Regex for a component holding extglob groups; None when a group does not close.
 
-    No name holds a ``/``, so an option that does can never match: each is
-    dropped here and the rest is compiled;
-    a group left with no option reads by :data:`_EMPTY_GROUP_REGEX` (the jq
-    ``+(.b//"")`` matches nothing). A group that does not close anywhere in
-    the word is a bash syntax error (None, so the caller fails closed). A
-    nested group, or a bracket, an escape or a quote beside a group, is not
-    read here and is widened to anything.
+    The component is in canonical form (:func:`_canonical_group`), so ``\\c`` is
+    a literal ``c`` and every other paren, ``|`` and ``/`` is syntax. No name
+    holds a ``/``, so an option that does can never match: it is dropped and
+    the rest compiled, a literal character escaped in the regex. A group left
+    with no option reads by :data:`_EMPTY_GROUP_REGEX` (the jq ``+(.b//"")``
+    matches nothing). A group that does not close anywhere in the word is a
+    bash syntax error (None, so the caller fails closed). Anything not
+    modelled (an expansion, a nested group, a bracket expression) widens the
+    component to any name.
     """
+    if _has_unescaped(component, _UNMODELLED):
+        return _ANY_NAME_REGEX
     parts: list[str] = []
     widened = False
     index = 0
@@ -5329,27 +5407,77 @@ def _extglob_regex(component: str) -> str | None:
         if close == -1:
             return None
         body = component[opener.end() : close]
-        if "(" in body:
+        if _has_unescaped(body, "("):
             return _ANY_NAME_REGEX
-        # A slash option is dropped only when it is plain text: one holding an
-        # escape, quote or bracket is not read with certainty, so it is kept
-        # and widens the group to any name.
-        options = [
-            option
-            for option in body.split("|")
-            if "/" not in option or any(char in option for char in _UNTRANSLATED_IN_EXTGLOB)
-        ]
-        widened = widened or any(
-            char in option for option in options for char in _UNTRANSLATED_IN_EXTGLOB
-        )
+        alternatives: list[str] = []
+        for option in _split_options(body):
+            regex = _option_regex(option)
+            if regex is None:
+                widened = True
+            elif "/" not in option:
+                alternatives.append(regex)
         operator = component[index]
-        if not options:
+        if not alternatives:
             parts.append(_EMPTY_GROUP_REGEX[operator])
         else:
-            alternatives = "|".join(_shell_glob_regex(option) for option in options)
-            parts.append(_EXTGLOB_REGEX[operator].format(alternatives))
+            parts.append(_EXTGLOB_REGEX[operator].format("|".join(alternatives)))
         index = close + 1
     return _ANY_NAME_REGEX if widened else "".join(parts)
+
+
+def _has_unescaped(text: str, chars: str) -> bool:
+    """Does ``text`` hold any of ``chars`` outside a ``\\c`` escape?"""
+    index = 0
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+        elif text[index] in chars:
+            return True
+        else:
+            index += 1
+    return False
+
+
+def _split_options(body: str) -> list[str]:
+    """``body`` split at each ``|`` that is not escaped."""
+    options: list[str] = []
+    start = 0
+    index = 0
+    while index < len(body):
+        if body[index] == "\\":
+            index += 2
+        else:
+            if body[index] == "|":
+                options.append(body[start:index])
+                start = index + 1
+            index += 1
+    options.append(body[start:])
+    return options
+
+
+def _option_regex(option: str) -> str | None:
+    """Regex for one canonical group option; None when it holds a bracket expression.
+
+    A bracket expression is not read here (the caller widens), and an option
+    holding a ``/`` is returned as is: the caller drops it, since no name
+    holds one.
+    """
+    if _has_unescaped(option, _UNTRANSLATED_IN_EXTGLOB):
+        return None
+    parts: list[str] = []
+    run: list[str] = []
+    index = 0
+    while index < len(option):
+        if option[index] == "\\":
+            parts.append(_shell_glob_regex("".join(run)))
+            run = []
+            parts.append(re.escape(option[index + 1 : index + 2]))
+            index += 2
+        else:
+            run.append(option[index])
+            index += 1
+    parts.append(_shell_glob_regex("".join(run)))
+    return "".join(parts)
 
 
 #: Distinct word components whose translation is kept; a command repeats few of them.
