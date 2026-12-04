@@ -42,7 +42,7 @@ from claude_code_hooks_daemon.core import scratch_liveness
 from claude_code_hooks_daemon.core.branch_cleanup import CleanupReport, clean_sweep, render
 from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading
 from claude_code_hooks_daemon.core.scratch_session import ensure_session_dir
-from claude_code_hooks_daemon.daemon.cli import _daemon_untracked_dir
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.daemon.worktree_evacuate import EvacuateSeams, sweep_evacuator
 
 __all__ = ["_git_identity"]
@@ -63,7 +63,7 @@ def _exited_pid() -> int:
 
 def _record(main: Path, entry: Path, **extra: object) -> None:
     """A tracker record in the main checkout whose command names ``entry``, written now."""
-    path = _daemon_untracked_dir(main) / "background-processes.jsonl"
+    path = get_untracked_dir(main) / "background-processes.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     line = {"command": f"tail -f {entry.resolve()}/a.txt", "recorded_at": time.time(), **extra}
     path.write_text(json.dumps(line) + "\n", encoding="utf-8")
