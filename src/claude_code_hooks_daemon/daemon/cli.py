@@ -6864,6 +6864,16 @@ FINISHED_RELEASE_MIN_QUIET_SECONDS: Final[float] = SECONDS_PER_MINUTE
 SCRATCH_SWEEP_DEFAULT_MAX_INODES: Final[int] = 5_000_000
 
 
+def finished_release_minutes(config: Config) -> float:
+    """The quiet window after which a background record not shown running stops holding.
+
+    One window for every scratch classification (sweep, apply, inventory and a
+    merged worktree's evacuation): a record with no pid, or an exited one, holds
+    an entry only while the entry changes or a running process names it (N846).
+    """
+    return float(config.branches.evacuation_quiet_minutes)
+
+
 def cmd_scratch_sweep(
     args: argparse.Namespace,
     *,
@@ -6920,6 +6930,7 @@ def cmd_scratch_sweep(
         budget_clock=budget_clock,
         process_cwds=process_cwds,
         git_runner=git_runner,
+        release_finished_after_minutes=finished_release_minutes(config),
     )
     if action == "status" and not applying:
         return _scratch_status(args, sources)
@@ -7030,6 +7041,7 @@ def run_scratch_sweep_apply_step(
         process_cwds=process_cwds,
         git_runner=git_runner,
         store_checkout=_scratch_checkout(repo, repo)[1],
+        release_finished_after_minutes=finished_release_minutes(config),
     )
     fresh = sources.classify(sweep_root)
     if not fresh.complete:
@@ -7247,6 +7259,7 @@ def start_scratch_inventory_refresh(repo: Path) -> Any:
         budget_clock=time.monotonic,
         process_cwds=None,
         git_runner=None,
+        release_finished_after_minutes=finished_release_minutes(config),
     )
     return scratch_inventory.refresh_in_background(
         repo / "untracked" / scratch_inventory.INVENTORY_FILE,
@@ -7390,8 +7403,8 @@ class _ScratchSources:
     store_checkout: Path | None = None
     #: Other checkouts' background records that may name this root (an evacuation).
     extra_background: tuple[Path, ...] = ()
-    #: Release a finished background command's hold on an entry once it has been quiet this
-    #: many minutes (a merged worktree's evacuation); None keeps every record's hold.
+    #: Release the hold of a background command not shown running once its entry has been
+    #: quiet this many minutes (:func:`finished_release_minutes`); None keeps every hold.
     release_finished_after_minutes: float | None = None
     #: When set, ``cwds`` reads the process table through it, so a run reads it once.
     shared_reading: Any = None

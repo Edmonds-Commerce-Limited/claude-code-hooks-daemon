@@ -1,0 +1,10 @@
+# Callout: a background-command record with no pid stops pinning a quiet scratch entry
+
+**Plan**: 00474
+**Audience**: operators
+
+- **What was wrong.** The background tracker records a command, its session and its time, but it can record a pid only when the tool response carries one, and neither a `run_in_background` task nor a `&`/`nohup` command does. So in practice no record has a pid. A record with no pid held every scratch entry its command named as LIVE ("a tracked background command names the entry") for `scratch.background_record_max_age_hours` (24). Short test captures written by commands that finished hours earlier kept every merged branch's worktree from being evacuated by `branch-sweep --clean --apply`, and the branch pool filled until creating a branch was refused. The earlier fix for a record whose pid has exited (release note 164) never applied, because no record had a pid.
+- **What changed.** A record with no pid is now judged like one whose pid has exited. It stops holding an entry once nothing in the entry has changed for `branches.evacuation_quiet_minutes` (60 by default, never less than 1 minute). This applies to the evacuation of a merged worktree and also to `scratch-sweep` (the report, `--apply` and the SessionStart inventory), which now use the same quiet window for a record whose pid has exited. A released entry is archived as before and stays restorable.
+- **What still holds.** A record whose pid is running or cannot be read; any process whose working directory, command line, environment, open files or memory maps name the entry (these process scans are what show that a background command is still running); an entry changed inside the quiet window; a record naming a session directory itself, which still holds every child of that session.
+- **Cost and residual limit.** These are the same as in release note 164. A detached child that none of those scans can see, and that writes less often than the window, is not protected. Its data is in the archive, and `scratch-sweep restore` brings it back.
+- **Nothing to do.** No option.

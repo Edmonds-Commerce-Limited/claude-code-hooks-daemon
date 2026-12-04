@@ -5,7 +5,9 @@ inside it, when a tracked background command that may still be running names
 its path (as whole path components), or when it is younger than
 ``scratch.min_age_minutes`` by its birth or its root's ctime. A background
 record may still be running while its pid is alive, or, with no pid, until it
-is ``scratch.background_record_max_age_hours`` old (Plan 00646).
+is ``scratch.background_record_max_age_hours`` old (Plan 00646). A reader asked
+to release finished records sets every record not shown running apart, held only
+until the entry it names has been quiet (Plan 00474 N838, N846).
 
 Every signal fails towards LIVE. Background-process records that cannot be
 read whole (an unreadable file, undecodable bytes, a line that is not a JSON
@@ -44,9 +46,9 @@ class BackgroundRecords:
     commands: tuple[str, ...]
     #: Non-empty when the records could not be read whole: every entry is then LIVE.
     error: str = ""
-    #: Commands whose recorded process has exited and that are held by age alone. Only
-    #: filled when the reader was asked to release them (a merged worktree's evacuation,
-    #: Plan 00474 N838); they hold an entry only until it has been quiet (``finished_quiet_seconds``).
+    #: Commands with no process shown running (exited, or no pid recorded). Only filled
+    #: when the reader was asked to release them (Plan 00474 N838, N846); they hold an
+    #: entry only until it has been quiet (``finished_quiet_seconds``).
     finished: tuple[str, ...] = ()
 
 
@@ -375,10 +377,14 @@ def read_background_records(
     exited pid may have been a wrapper whose child still runs. Any defect in
     the file is an error, never a skipped line: every entry is then LIVE.
 
-    With ``release_finished`` a record that names a pid known to have exited (or
-    whose start time no longer matches) is returned in ``finished`` instead of
-    ``commands``: the caller holds it only while the entry it names is not
-    quiet. A record with no pid, or whose process cannot be read, still holds.
+    With ``release_finished`` every record not shown running is returned in
+    ``finished`` instead of ``commands``: the caller holds it only while the
+    entry it names is not quiet, and the ``/proc`` scans of :func:`entry_liveness`
+    still hold an entry a running process works in, holds open or names. That
+    covers a pid known to have exited (or whose start time no longer matches)
+    and a record with no pid at all, which the tracker writes for every
+    ``run_in_background`` task and ``&`` command (Plan 00474 N846). Only a
+    process that is alive, or cannot be read, stays in ``commands``.
     """
     try:
         text = state_file.read_text(encoding="utf-8")
@@ -408,8 +414,7 @@ def read_background_records(
         if alive:
             commands.append(record.command)
         elif clock - dated < limit:
-            exited = record.pid is not None
-            (finished if release_finished and exited else commands).append(record.command)
+            (finished if release_finished else commands).append(record.command)
     return BackgroundRecords(tuple(commands), finished=tuple(finished))
 
 
@@ -704,7 +709,7 @@ def entry_liveness(
     """Why entry ``entry`` is LIVE; empty when nothing shows it in use.
 
     ``idle_seconds`` is how long the entry has been unchanged. A command in
-    ``background.finished`` (its process exited) holds the entry until
+    ``background.finished`` (no running process recorded for it) holds the entry until
     ``inputs.finished_quiet_seconds`` of that; with either unknown it holds.
 
     ``entry`` is the resolved scratch root joined with the entry's name (the
@@ -742,8 +747,8 @@ def entry_liveness(
             and "a tracked background command names the entry" not in reasons
         ):
             reasons.append(
-                "a tracked background command names the entry (its process exited; "
-                "the entry changed inside the quiet window)"
+                "a tracked background command names the entry (no running process is "
+                "recorded for it; the entry changed inside the quiet window)"
             )
     activity = root_ctime_ns / _NANOSECONDS
     if birth is not None:

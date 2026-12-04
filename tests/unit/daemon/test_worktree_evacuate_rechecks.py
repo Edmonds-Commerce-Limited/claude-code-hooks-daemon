@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -190,8 +191,13 @@ class TestTheAskedWorktree:
             record.parent.mkdir(parents=True, exist_ok=True)
             command = f"tail -f {_scratch(tree).resolve()}/two.txt"
             # The tracker dates every record; written now on _run's clock (a day
-            # ahead, so the entries are due), it is seconds old, not a day old.
-            line = {"command": command, "recorded_at": time.time() + _DAY + 60}
+            # ahead, so the entries are due), it is seconds old, not a day old. Its
+            # pid is running: a record not shown running releases a quiet entry (N846).
+            line = {
+                "command": command,
+                "recorded_at": time.time() + _DAY + 60,
+                "pid": os.getpid(),
+            }
             record.write_text(json.dumps(line) + "\n", encoding="utf-8")
             return True
 

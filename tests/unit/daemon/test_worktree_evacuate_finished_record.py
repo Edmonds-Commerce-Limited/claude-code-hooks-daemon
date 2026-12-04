@@ -85,11 +85,42 @@ class TestFinishedRecordReleasedOnceQuiet:
         assert "RELEASED" in lines, lines
         assert "process exited" in lines, lines
 
-    def test_a_record_with_no_pid_still_holds(self, main: Path) -> None:
+    def test_a_record_with_no_pid_on_a_quiet_entry_is_released_and_archived(
+        self, main: Path
+    ) -> None:
+        """N846: no record carries a pid, so a pid-less one must not pin the branch for a day."""
         entry = _entry(main)
         _record(main, entry)
 
         report = _sweep(main, ahead=2 * _HOUR)
+
+        lines = "\n".join(render(report))
+        assert not _worktree(main).exists(), lines
+        assert "RELEASED" in lines, lines
+
+    def test_a_shell_backgrounded_record_on_a_quiet_entry_is_released(self, main: Path) -> None:
+        entry = _entry(main)
+        _record(main, entry, run_in_background=False)
+
+        report = _sweep(main, ahead=2 * _HOUR)
+
+        assert not _worktree(main).exists(), "\n".join(render(report))
+
+    def test_a_record_with_no_pid_on_an_entry_changed_inside_the_window_holds(
+        self, main: Path
+    ) -> None:
+        entry = _entry(main)
+        _record(main, entry)
+
+        report = _sweep(main, ahead=30 * _MINUTE)
+
+        assert "quiet window" in _kept(main, report)
+
+    def test_a_record_with_no_pid_and_a_live_process_in_the_entry_holds(self, main: Path) -> None:
+        entry = _entry(main)
+        _record(main, entry)
+
+        report = _sweep(main, ahead=2 * _HOUR, classify_cwds={4242: entry.resolve()})
 
         assert "fresh: LIVE" in _kept(main, report)
 
@@ -181,7 +212,7 @@ class TestTheQuietWindowIsThisHoldsOwn:
         report = _sweep(main, ahead=90 * _MINUTE)
 
         text = _kept(main, report)
-        assert "its process exited; the entry changed inside the quiet window" in text
+        assert "no running process is recorded for it; the entry changed inside the quiet" in text
 
     def test_a_zero_minute_window_does_not_release_inside_the_one_minute_floor(
         self, main: Path
@@ -192,7 +223,7 @@ class TestTheQuietWindowIsThisHoldsOwn:
 
         report = _sweep(main, ahead=20.0)
 
-        assert "its process exited; the entry changed inside the quiet window" in _kept(
+        assert "no running process is recorded for it; the entry changed inside" in _kept(
             main, report
         )
 
