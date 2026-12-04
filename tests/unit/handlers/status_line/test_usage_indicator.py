@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.utils.stop_failure_records import (
     resolve_session,
 )
 from claude_code_hooks_daemon.utils.usage_pause import (
+    SIGNAL_SUFFIX,
     WINDOW_FIVE_HOUR,
     UsagePause,
     write_usage_override,
@@ -346,11 +347,20 @@ class TestPausedSession:
 
     def test_an_unreadable_record_shows_no_pause_and_does_not_raise(self, tmp_path: Path) -> None:
         self._pause(tmp_path)
-        with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+        real_read_text = Path.read_text
+
+        def deny_pause_record(
+            path: Path, encoding: str | None = None, errors: str | None = None
+        ) -> str:
+            # Only the pause record fails: a blanket failure would also make the
+            # absent override marker unreadable, which shows a chip of its own.
+            if path.name.endswith(SIGNAL_SUFFIX):
+                raise PermissionError("denied")
+            return real_read_text(path, encoding=encoding, errors=errors)
+
+        with patch.object(Path, "read_text", deny_pause_record):
             text = self._render_paused(tmp_path)
-        # A blanket read failure also makes the (absent) override marker unreadable;
-        # only the pause chip is under test here.
-        assert text is None or "⏸" not in text
+        assert text is None
 
     def test_another_session_shows_no_pause(self, tmp_path: Path) -> None:
         self._pause(tmp_path, session="someone-else")
