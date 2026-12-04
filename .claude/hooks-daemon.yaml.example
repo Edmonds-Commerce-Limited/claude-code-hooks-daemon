@@ -113,7 +113,7 @@ handlers:
       priority: 9
 
     usage_spawn_cutoff:     # Near the usage limit, no new Agent/Task, Workflow or background Bash (Plan 00479)
-      enabled: true         # Threshold: top-level usage_spawn_cutoff (95% default) or a hosts: entry's.
+      enabled: true         # Threshold: top-level usage_spawn_cutoff (97% default) or a hosts: entry's.
       priority: 10          # Main thread only; lifted by the owner's usage-pause clear override.
 
     subagent_worktree_write_guard:  # A SUBAGENT working in a linked worktree writes only in it (N264)
@@ -1431,8 +1431,8 @@ pseudo_events:
 # usage_spawn_cutoff block, which replaces this one for matching hosts.
 # usage_spawn_cutoff:
 #   enabled: true
-#   five_hour: 95                  # default 95 (1 to 99)
-#   seven_day: 95                  # default 95; threshold_percent sets both
+#   five_hour: 97                  # default 97 (1 to 99)
+#   seven_day: 97                  # default 97; threshold_percent sets both
 
 # Teamchat seats (Plans 00631, 00474). The team-only handlers stay enabled
 # and are silent in any session that resolves no team seat; this block only

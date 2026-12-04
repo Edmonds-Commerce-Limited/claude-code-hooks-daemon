@@ -262,16 +262,16 @@ which the ccy supervisor also reads
 ### Below the pause: the spawn cutoff
 
 A softer tier applies on every host, with or without a ceiling (Plan 00479
-Task 7.1). Once either window reaches its spawn cutoff, 95% by default, the
+Task 7.1). Once either window reaches its spawn cutoff, 97% by default, the
 `usage_spawn_cutoff` handler denies a main-thread `Agent`/`Task`, `Workflow`
 or background `Bash` and tells the session to wind up; everything else, and
-every running subagent, carries on. The status line adds `🧵 no spawns 7d 96%`.
+every running subagent, carries on. The status line adds `🧵 no spawns 7d 98%`.
 
 ```yaml
 usage_spawn_cutoff:             # top level; on by default
   enabled: true
-  five_hour: 95                 # 1 to 99; threshold_percent sets both
-  seven_day: 95
+  five_hour: 97                 # 1 to 99; threshold_percent sets both
+  seven_day: 97
 hosts:
   dev-laptop:
     usage_spawn_cutoff:         # replaces the top-level block on this host

@@ -99,3 +99,18 @@ The fix keeps the guards off the inventory by moving the neutral seam out of the
 - I checked the other tests that keep handler lists (`test_guards_identical_in_every_mode`,
   `test_default_enabled_template_consistency`, `test_pretooluse_fail_closed_tagging`,
   `test_wrapper_name_client_mode`). None of them needed the new handler added, and they pass.
+
+## Default raised to 97% (owner ruling, relayed by the coordinator)
+
+The owner ruled that the cutoff is on for everyone at 97% by default, and that projects can override it.
+`USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT` is now 97. Every statement of the old 95% default was updated: the
+model docstrings, handler and status-line text, `init_config`, both yaml configs, `CONFIGURATION.md`,
+`HANDLER_REFERENCE.md`, `CcySupervisor.md`, the v3.77.0 config-changes entry and release note 169. The
+`🧵 no spawns` examples now show 98%, because 96% no longer trips the cutoff. Tests that used readings
+of 95 to 96.9 to trip the cutoff now use readings at or above 97.
+
+Per-window override: a project already sets `usage_spawn_cutoff.five_hour` and `seven_day` (or
+`threshold_percent` for both) at the top level, or in a `hosts:` entry. Two tests now go through
+`Config.model_validate`, as a project's yaml does:
+`test_a_project_config_overrides_each_window` (core) and
+`test_a_project_threshold_below_the_default_applies` (utils).

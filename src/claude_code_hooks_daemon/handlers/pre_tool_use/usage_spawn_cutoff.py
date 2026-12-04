@@ -1,7 +1,7 @@
 """UsageSpawnCutoffHandler - no new parallel work near the account usage limit.
 
 Plan 00479 Task 7.1 (#104), a softer tier below the usage pause. Once either
-subscription window (5-hour or 7-day) is at or above its spawn cutoff (95% by
+subscription window (5-hour or 7-day) is at or above its spawn cutoff (97% by
 default, ``usage_spawn_cutoff`` at the top level or under a ``hosts:`` entry), a
 MAIN-thread call that starts new parallel work is denied:
 
@@ -65,7 +65,7 @@ def _rule() -> Rule:
         verbose=(
             "WHY BLOCKED:\n"
             "A subscription usage window is at or above its spawn cutoff (Plan 00479,\n"
-            "`usage_spawn_cutoff`, 95% by default). New parallel work started now is\n"
+            "`usage_spawn_cutoff`, 97% by default). New parallel work started now is\n"
             "likely to be cut off by the account limit part-way through.\n\n"
             "DO INSTEAD (wind up):\n"
             "  1. Do not start new sub-agents, workflows or background commands.\n"
@@ -152,12 +152,12 @@ class UsageSpawnCutoffHandler(PreToolUseHandlerBase):
         return (
             "## usage_spawn_cutoff — no new parallel work near the usage limit\n\n"
             "Once either subscription usage window (5-hour or 7-day) reaches its spawn "
-            "cutoff (`usage_spawn_cutoff`, 95% by default, per host under `hosts:`), a "
+            "cutoff (`usage_spawn_cutoff`, 97% by default, per host under `hosts:`), a "
             "main-thread `Agent`/`Task`, `Workflow` or `Bash` with `run_in_background` is "
             "denied. Foreground Bash and every other tool still work, and running "
             "sub-agents are never touched. When it fires, wind up: let running sub-agents "
             "finish and harvest them, commit and push, journal. The status line shows "
-            "`🧵 no spawns 5h 96%` while it is active. It lifts at the window reset or under "
+            "`🧵 no spawns 5h 98%` while it is active. It lifts at the window reset or under "
             "the owner's `usage-pause clear` override, stands down for a window whose host "
             "`usage_ceiling` is at or below the cutoff (the pause owns it), and never fires "
             "on a stale or missing usage reading."
@@ -174,7 +174,7 @@ class UsageSpawnCutoffHandler(PreToolUseHandlerBase):
         return [
             AcceptanceTest(
                 title="usage spawn cutoff - a sub-agent dispatch is denied near the limit",
-                command="Dispatch an Agent while a usage window is at or above 95%",
+                command="Dispatch an Agent while a usage window is at or above 97%",
                 description=(
                     "With a fresh usage reading at or above the spawn cutoff, a main-thread "
                     "Agent call is denied with a wind-up instruction; foreground Bash is allowed."

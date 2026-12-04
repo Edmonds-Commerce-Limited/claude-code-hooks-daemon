@@ -49,7 +49,7 @@ config_changes:
       description: >-
         NEW (Plan 00479 Task 7.1, #104). Deny new parallel work near the
         account's usage limit. On by default: once a usage window reaches its
-        cutoff (five_hour and seven_day both default 95, each valid 1 to 99;
+        cutoff (five_hour and seven_day both default 97, each valid 1 to 99;
         threshold_percent, when set, replaces the default of a window with no
         override), a main-thread Agent/Task, Workflow or Bash with
         run_in_background is denied with a wind-up instruction. Foreground
@@ -59,15 +59,15 @@ config_changes:
         entry with a block wins. Lifted by the owner's usage-pause clear
         override; stands down for a window whose hosts: usage ceiling is at or
         below its cutoff; never fires on a reading older than 15 minutes or a
-        missing one. The 95 default and default-on are the owner's decision.
+        missing one. The 97 default and default-on are the owner's decision.
       migration_note: >-
         Nothing to do. Set enabled: false (top level, or under one hosts:
         entry) to switch it off, or change the thresholds.
       example_yaml: |
         usage_spawn_cutoff:
           enabled: true
-          five_hour: 95
-          seven_day: 95
+          five_hour: 97
+          seven_day: 97
     - key: handlers.pre_tool_use.usage_spawn_cutoff
       recommended: true
       dormant: false

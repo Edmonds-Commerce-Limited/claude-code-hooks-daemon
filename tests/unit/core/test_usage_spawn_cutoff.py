@@ -59,12 +59,20 @@ def _due(
 
 
 class TestConfig:
-    def test_on_by_default_at_ninety_five_for_both_windows(self) -> None:
+    def test_on_by_default_at_ninety_seven_for_both_windows(self) -> None:
         config = Config().usage_spawn_cutoff
         assert config.enabled is True
-        assert USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT == 95
-        assert config.effective_five_hour == 95
-        assert config.effective_seven_day == 95
+        assert USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT == 97
+        assert config.effective_five_hour == 97
+        assert config.effective_seven_day == 97
+
+    def test_a_project_config_overrides_each_window(self) -> None:
+        """A project's ``hooks-daemon.yaml`` sets each window's threshold on its own."""
+        config = Config.model_validate(
+            {"version": "2.0", "usage_spawn_cutoff": {"five_hour": 90, "seven_day": 99}}
+        )
+        resolved = resolve_spawn_cutoff_config(config, "box")
+        assert (resolved.effective_five_hour, resolved.effective_seven_day) == (90, 99)
 
     def test_general_threshold_applies_to_both_windows_without_an_override(self) -> None:
         config = UsageSpawnCutoffConfig(threshold_percent=90)
@@ -102,7 +110,7 @@ class TestResolveForHost:
         )
         resolved = resolve_spawn_cutoff_config(config, "box")
         assert resolved.enabled is False
-        assert resolved.effective_five_hour == 95
+        assert resolved.effective_five_hour == 97
 
     def test_a_host_that_does_not_match_is_ignored(self) -> None:
         config = Config(
@@ -166,19 +174,19 @@ class TestSpawnKind:
 
 class TestDecision:
     def test_five_hour_at_the_threshold_is_due(self) -> None:
-        due = _due(_snapshot(five=95))
-        assert due == SpawnCutoff("five_hour", 95.0, 95.0, FUTURE)
+        due = _due(_snapshot(five=97))
+        assert due == SpawnCutoff("five_hour", 97.0, 97.0, FUTURE)
 
     def test_seven_day_at_the_threshold_is_due(self) -> None:
-        due = _due(_snapshot(five=10, seven=96.5))
+        due = _due(_snapshot(five=10, seven=98.5))
         assert due is not None
-        assert (due.window, due.used_percent, due.threshold) == ("seven_day", 96.5, 95.0)
+        assert (due.window, due.used_percent, due.threshold) == ("seven_day", 98.5, 97.0)
 
     def test_below_the_threshold_is_not_due(self) -> None:
-        assert _due(_snapshot(five=94.9, seven=94.9)) is None
+        assert _due(_snapshot(five=96.9, seven=96.9)) is None
 
     def test_the_higher_window_is_reported_when_both_cross(self) -> None:
-        due = _due(_snapshot(five=96, seven=98))
+        due = _due(_snapshot(five=97.5, seven=98))
         assert due is not None
         assert due.window == "seven_day"
 
@@ -209,7 +217,7 @@ class TestDecision:
     def test_a_stale_window_does_not_hide_a_fresh_one(self) -> None:
         snapshot = UsageSnapshot(
             five_hour=_window(99, observed_at=NOW - MAX_AGE - 1),
-            seven_day=_window(96, resets_at=FUTURE + 1),
+            seven_day=_window(98, resets_at=FUTURE + 1),
         )
         due = _due(snapshot)
         assert due is not None
@@ -225,23 +233,23 @@ class TestCeilingInteraction:
     """A ceiling at or below the cutoff means the pause owns that window (as Task 9.4)."""
 
     def test_a_ceiling_at_the_threshold_stands_the_cutoff_down(self) -> None:
-        ceiling = HostUsageCeiling(95, None, ("box",))
+        ceiling = HostUsageCeiling(97, None, ("box",))
         assert _due(_snapshot(five=99), ceiling=ceiling) is None
 
     def test_a_ceiling_below_the_threshold_stands_the_cutoff_down(self) -> None:
         ceiling = HostUsageCeiling(80, None, ("box",))
-        assert _due(_snapshot(five=96), ceiling=ceiling) is None
+        assert _due(_snapshot(five=98), ceiling=ceiling) is None
 
     def test_a_ceiling_above_the_threshold_leaves_the_cutoff_below_it(self) -> None:
         ceiling = HostUsageCeiling(98, None, ("box",))
-        assert _due(_snapshot(five=96), ceiling=ceiling) is not None
+        assert _due(_snapshot(five=97.5), ceiling=ceiling) is not None
 
     def test_the_stand_down_is_per_window(self) -> None:
         ceiling = HostUsageCeiling(80, None, ("box",))
-        due = _due(_snapshot(five=99, seven=96), ceiling=ceiling)
+        due = _due(_snapshot(five=99, seven=98), ceiling=ceiling)
         assert due is not None
         assert due.window == "seven_day"
 
     def test_a_ceiling_on_the_other_window_changes_nothing(self) -> None:
         ceiling = HostUsageCeiling(None, 80, ("box",))
-        assert _due(_snapshot(five=96), ceiling=ceiling) is not None
+        assert _due(_snapshot(five=98), ceiling=ceiling) is not None

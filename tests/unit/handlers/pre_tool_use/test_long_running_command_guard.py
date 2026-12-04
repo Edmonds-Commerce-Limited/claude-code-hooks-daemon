@@ -377,7 +377,7 @@ class TestUnderTheUsageSpawnCutoff:
     def test_a_long_command_is_allowed_in_the_foreground_with_the_cutoff_named(
         self, handler: LongRunningCommandGuardHandler, mode: str
     ) -> None:
-        result = self._decide(handler, 96.0, mode)
+        result = self._decide(handler, 98.0, mode)
         assert result.decision == Decision.ALLOW
         text = " ".join([result.guidance or "", *result.context])
         assert RuleID.USAGE_SPAWN_CUTOFF in text

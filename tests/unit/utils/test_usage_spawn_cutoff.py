@@ -26,7 +26,7 @@ SESSION = "sess-1"
 
 
 def _env(
-    five: float | None = 96.0,
+    five: float | None = 98.0,
     *,
     config: Config | None = None,
     observed_at: float = NOW,
@@ -58,12 +58,18 @@ def _active(tmp_path: Path, env: UsageEnvironment, hook: dict[str, Any] | None =
 
 class TestActive:
     def test_a_window_at_the_cutoff_is_active(self, tmp_path: Path) -> None:
-        cutoff = _active(tmp_path, _env(96.0))
+        cutoff = _active(tmp_path, _env(98.0))
         assert cutoff is not None
-        assert (cutoff.window, cutoff.threshold) == ("five_hour", 95.0)
+        assert (cutoff.window, cutoff.threshold) == ("five_hour", 97.0)
 
     def test_below_the_cutoff_is_not(self, tmp_path: Path) -> None:
-        assert _active(tmp_path, _env(94.0)) is None
+        assert _active(tmp_path, _env(96.0)) is None
+
+    def test_a_project_threshold_below_the_default_applies(self, tmp_path: Path) -> None:
+        config = Config.model_validate({"usage_spawn_cutoff": {"five_hour": 90}})
+        cutoff = _active(tmp_path, _env(92.0, config=config))
+        assert cutoff is not None
+        assert cutoff.threshold == 90.0
 
     def test_no_snapshot_is_not(self, tmp_path: Path) -> None:
         env = UsageEnvironment(
@@ -81,9 +87,9 @@ class TestActive:
 
     def test_a_host_block_replaces_the_top_level_threshold(self, tmp_path: Path) -> None:
         config = Config(
-            hosts={"runner": HostConfig(usage_spawn_cutoff=UsageSpawnCutoffConfig(five_hour=97))}
+            hosts={"runner": HostConfig(usage_spawn_cutoff=UsageSpawnCutoffConfig(five_hour=99))}
         )
-        assert _active(tmp_path, _env(96.0, config=config)) is None
+        assert _active(tmp_path, _env(98.0, config=config)) is None
 
     def test_the_handler_switched_off_means_no_cutoff(self, tmp_path: Path) -> None:
         """Review I2: the handler's own switch turns the cutoff off everywhere it is read."""
@@ -108,7 +114,7 @@ class TestActive:
         config = Config(
             hosts={"runner": HostConfig(usage_ceiling=UsageCeilingConfig(max_used_percent=90))}
         )
-        assert _active(tmp_path, _env(96.0, config=config)) is None
+        assert _active(tmp_path, _env(98.0, config=config)) is None
 
 
 class TestOverride:

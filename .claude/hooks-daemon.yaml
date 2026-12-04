@@ -185,7 +185,7 @@ handlers:
       enabled: true
       priority: 9
 
-    # Plan 00479 Task 7.1: once a usage window reaches its spawn cutoff (95% by
+    # Plan 00479 Task 7.1: once a usage window reaches its spawn cutoff (97% by
     # default, top-level usage_spawn_cutoff), a main-thread Agent/Task, Workflow
     # or background Bash is denied and the session winds up.
     usage_spawn_cutoff:

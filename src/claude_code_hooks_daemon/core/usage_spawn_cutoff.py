@@ -1,7 +1,7 @@
 """Decide whether new parallel work is cut off near the account usage limit (Plan 00479 Task 7.1).
 
 Below the usage pause sits a softer tier (#104): once either subscription window
-reaches its spawn cutoff (95% by default), the main thread may not start NEW
+reaches its spawn cutoff (97% by default), the main thread may not start NEW
 parallel work: a sub-agent (``Agent``/``Task``), a ``Workflow``, or a ``Bash`` call
 with ``run_in_background``. Single-threaded work carries on and running sub-agents
 are never touched; the main thread winds up instead.

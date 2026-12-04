@@ -37,7 +37,7 @@ SESSION = "sess-1"
 
 
 def _handler(
-    five: float | None = 96.0,
+    five: float | None = 98.0,
     seven: float | None = None,
     *,
     config: Config | None = None,
@@ -99,7 +99,7 @@ class TestSpawnsAreDenied:
     def test_each_spawn_kind_is_denied_at_the_cutoff(
         self, tmp_path: Path, hook: dict[str, Any], kind: str
     ) -> None:
-        result = _decide(tmp_path, _handler(95.0), hook)
+        result = _decide(tmp_path, _handler(97.0), hook)
         assert result is not None
         assert result.decision == Decision.DENY
         assert kind in result.reason
@@ -112,13 +112,13 @@ class TestSpawnsAreDenied:
     def test_the_reason_names_window_percent_threshold_and_the_wind_up(
         self, tmp_path: Path
     ) -> None:
-        result = _decide(tmp_path, _handler(five=10.0, seven=97.4), _hook())
+        result = _decide(tmp_path, _handler(five=10.0, seven=98.4), _hook())
         assert result is not None
         reason = result.reason
         assert RuleID.USAGE_SPAWN_CUTOFF in reason
         assert "7-day" in reason
+        assert "98%" in reason
         assert "97%" in reason
-        assert "95%" in reason
         for step in ("harvest", "commit and push", "journal"):
             assert step in reason
 
@@ -141,7 +141,7 @@ class TestAllowed:
         assert _decide(tmp_path, _handler(99.0), hook) is None
 
     def test_below_the_threshold_is_allowed(self, tmp_path: Path) -> None:
-        assert _decide(tmp_path, _handler(94.9), _hook()) is None
+        assert _decide(tmp_path, _handler(96.9), _hook()) is None
 
     def test_a_stale_snapshot_is_allowed(self, tmp_path: Path) -> None:
         stale = NOW - EARLY_READING_MAX_AGE_SECONDS - 1
@@ -192,7 +192,7 @@ class TestNoLoopWithTheLongRunningGuard:
             LongRunningCommandGuardHandler,
         )
 
-        cutoff = _handler(96.0)
+        cutoff = _handler(98.0)
         guard = LongRunningCommandGuardHandler()
         guard._spawn_env = cutoff._env
         decisions: list[Decision] = []
@@ -214,7 +214,7 @@ class TestNoLoopWithTheLongRunningGuard:
 
     def test_the_background_deny_names_the_foreground_way_out(self, tmp_path: Path) -> None:
         hook = _hook("Bash", command="pytest tests/unit -q", run_in_background=True)
-        result = _decide(tmp_path, _handler(96.0), hook)
+        result = _decide(tmp_path, _handler(98.0), hook)
         assert result is not None
         assert "foreground" in result.reason
         assert "long_running_command_guard" in result.reason
@@ -227,7 +227,7 @@ class TestGuidance:
 
     def test_claude_md_guidance_names_the_spawns_and_the_override(self) -> None:
         text = UsageSpawnCutoffHandler().get_claude_md() or ""
-        for term in ("Agent", "Workflow", "run_in_background", "usage-pause clear", "95%"):
+        for term in ("Agent", "Workflow", "run_in_background", "usage-pause clear", "97%"):
             assert term in text
 
     def test_acceptance_tests_are_declared(self) -> None:

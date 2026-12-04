@@ -730,11 +730,11 @@ class TestSpawnCutoffMarker:
         return _plain(result.context[0]), payload
 
     def test_marker_names_the_window_and_percentage(self, tmp_path: Path) -> None:
-        text, _ = self._render(tmp_path, 96)
-        assert text.endswith("7d 96% 6d 22h 🧵 no spawns 7d 96%")
+        text, _ = self._render(tmp_path, 98)
+        assert text.endswith("7d 98% 6d 22h 🧵 no spawns 7d 98%")
 
     def test_no_marker_below_the_cutoff(self, tmp_path: Path) -> None:
-        assert "no spawns" not in self._render(tmp_path, 94)[0]
+        assert "no spawns" not in self._render(tmp_path, 96)[0]
 
     def test_no_marker_when_the_cutoff_is_off(self, tmp_path: Path) -> None:
         config = Config(usage_spawn_cutoff=UsageSpawnCutoffConfig(enabled=False))

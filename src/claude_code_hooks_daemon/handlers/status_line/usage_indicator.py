@@ -41,7 +41,7 @@ cannot be read shows ``override (end unknown)`` in red. Like the pause chip it s
 when there is no usage snapshot.
 
 **Spawn cutoff.** While a window is at or above its spawn cutoff (Plan 00479 Task 7.1)
-the segment adds ``🧵 no spawns 7d 96%``, so the reason a sub-agent, workflow or
+the segment adds ``🧵 no spawns 7d 98%``, so the reason a sub-agent, workflow or
 background Bash is refused is visible. It is hidden beside a live pause, which refuses
 every spawn itself.
 
@@ -280,7 +280,7 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
     def _spawn_cutoff_chip(
         self, hook_input: dict[str, Any], now: float, snapshot: UsageSnapshot
     ) -> str | None:
-        """``🧵 no spawns 7d 96%`` while new spawns are cut off near the limit, else None.
+        """``🧵 no spawns 7d 98%`` while new spawns are cut off near the limit, else None.
 
         The same decision the ``usage_spawn_cutoff`` handler denies on
         (``active_spawn_cutoff``), read against the snapshot this render shows, so the
@@ -458,8 +458,8 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
                 "projected to be full in about 12 minutes) and the context is large enough to "
                 "be worth compacting. A compaction is a model call and cannot run once a window "
                 "is full, so this is the time for it; it disappears when the window resets or "
-                "the context shrinks. `🧵 no spawns 7d 96%` means that window has reached its "
-                "spawn cutoff (`usage_spawn_cutoff`, 95% by default): new sub-agents, workflows "
+                "the context shrinks. `🧵 no spawns 7d 98%` means that window has reached its "
+                "spawn cutoff (`usage_spawn_cutoff`, 97% by default): new sub-agents, workflows "
                 "and background Bash commands are refused, so wind up single-threaded. It "
                 "disappears when the window resets or under the owner's `usage-pause clear` "
                 "override."

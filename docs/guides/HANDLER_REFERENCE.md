@@ -1052,13 +1052,13 @@ handlers:
 | **Type**       | Blocking (terminal)  |
 | **Event**      | PreToolUse           |
 
-**Description:** A softer tier below the usage pause (Plan 00479 Task 7.1, `R-USAGE-SPAWN-CUTOFF`). Once either subscription window (5-hour or 7-day) is at or above its spawn cutoff, a main-thread call that starts new parallel work is denied: `Agent`/`Task`, `Workflow`, and `Bash` with `run_in_background: true`. Foreground Bash and every other tool are allowed, the turn is not halted, and running sub-agents are never touched. The deny names the window, its percentage and the threshold, and tells the main thread to wind up: let running sub-agents finish and harvest them, commit and push, journal. The status line shows `🧵 no spawns 5h 96%` while it is active.
+**Description:** A softer tier below the usage pause (Plan 00479 Task 7.1, `R-USAGE-SPAWN-CUTOFF`). Once either subscription window (5-hour or 7-day) is at or above its spawn cutoff, a main-thread call that starts new parallel work is denied: `Agent`/`Task`, `Workflow`, and `Bash` with `run_in_background: true`. Foreground Bash and every other tool are allowed, the turn is not halted, and running sub-agents are never touched. The deny names the window, its percentage and the threshold, and tells the main thread to wind up: let running sub-agents finish and harvest them, commit and push, journal. The status line shows `🧵 no spawns 5h 98%` while it is active.
 
 **With `long_running_command_guard`:** while the cutoff is active, that guard allows a long foreground command with an advisory naming the cutoff, instead of sending it to `run_in_background`, so the two never send the agent in a circle. The cutoff's background-Bash deny says so.
 
 **Stands down:** when the handler itself is off (its `enabled: false`, or excluded by the event's tag filters), which also hides the status-line marker; under the owner's `usage-pause clear` override; for a window whose host `usage_ceiling` is at or below its cutoff (the pause owns that window); on a reading older than 15 minutes, past its reset, or absent; and on any read failure (fails open).
 
-**Options:** none on the handler. The thresholds are the top-level `usage_spawn_cutoff` block (`enabled`, default true; `five_hour` and `seven_day`, default 95; `threshold_percent` for both), and a `hosts:` entry may carry its own `usage_spawn_cutoff` block, which replaces the top-level one for matching hosts (the first matching entry that has one wins).
+**Options:** none on the handler. The thresholds are the top-level `usage_spawn_cutoff` block (`enabled`, default true; `five_hour` and `seven_day`, default 97; `threshold_percent` for both), and a `hosts:` entry may carry its own `usage_spawn_cutoff` block, which replaces the top-level one for matching hosts (the first matching entry that has one wins).
 
 **Config example:**
 

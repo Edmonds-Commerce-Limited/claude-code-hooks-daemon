@@ -3425,8 +3425,8 @@ def _first_set(override: float | None, shared: float | None, default: float) -> 
     return default if shared is None else shared
 
 
-#: Default spawn cutoff for both windows: the owner's 95% (Plan 00479 Task 7.1, #104).
-USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT: Final[int] = 95
+#: Default spawn cutoff for both windows: the owner's 97% (Plan 00479 Task 7.1, #104).
+USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT: Final[int] = 97
 
 
 class UsageSpawnCutoffConfig(BaseModel):
@@ -3443,9 +3443,9 @@ class UsageSpawnCutoffConfig(BaseModel):
         threshold_percent: When set, the threshold for BOTH windows that have no
             override of their own.
         five_hour: Threshold for the 5-hour window; unset means ``threshold_percent``,
-            else 95.
+            else 97.
         seven_day: Threshold for the 7-day window; unset means ``threshold_percent``,
-            else 95.
+            else 97.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3457,22 +3457,22 @@ class UsageSpawnCutoffConfig(BaseModel):
         "unset: each window's own default",
     )
     five_hour: _CompactionPercent | None = Field(
-        default=None, description="Threshold for the 5-hour window (default 95)"
+        default=None, description="Threshold for the 5-hour window (default 97)"
     )
     seven_day: _CompactionPercent | None = Field(
-        default=None, description="Threshold for the 7-day window (default 95)"
+        default=None, description="Threshold for the 7-day window (default 97)"
     )
 
     @property
     def effective_five_hour(self) -> float:
-        """The 5-hour threshold: its override, else ``threshold_percent``, else 95."""
+        """The 5-hour threshold: its override, else ``threshold_percent``, else 97."""
         return _first_set(
             self.five_hour, self.threshold_percent, USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT
         )
 
     @property
     def effective_seven_day(self) -> float:
-        """The 7-day threshold: its override, else ``threshold_percent``, else 95."""
+        """The 7-day threshold: its override, else ``threshold_percent``, else 97."""
         return _first_set(
             self.seven_day, self.threshold_percent, USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT
         )
