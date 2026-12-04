@@ -37,6 +37,7 @@ from pathlib import Path, PurePath
 from typing import Final
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
     parse_worktree_porcelain,
@@ -326,13 +327,13 @@ class _Listing:
 
 
 def _lock_age(common_git_dir: Path, record: WorktreeRecord) -> float | None:
-    """Seconds since ``record``'s lock was written, or None when it cannot be read."""
+    """Seconds since ``record``'s lock was written, or None when no admin entry names it.
+
+    Raises:
+        OSError: If the lock cannot be read; the prune is cancelled rather than run.
+    """
     for name in _admin_names_for(record.path, common_git_dir):
-        try:
-            written = (common_git_dir / _WORKTREES_DIR / name / _LOCKED_FILE).stat().st_mtime
-        except OSError as exc:
-            logger.warning("worktree_side: lock age of %s unreadable: %s", record.path, exc)
-            return None
+        written = (common_git_dir / _WORKTREES_DIR / name / _LOCKED_FILE).stat().st_mtime
         return time.time() - written
     return None
 
@@ -502,11 +503,14 @@ def _release_held(
             try:
                 _lift_lock(_admin_dir(common_git_dir, item.record), own)
             except OSError as exc:
-                logger.warning(
-                    "worktree_side: this side's spare lock on %s stays until its next "
-                    "prune or the owner's removal: %s",
-                    item.record.path,
+                log_and_continue(
+                    logger,
                     exc,
+                    reason=(
+                        f"worktree_side: this side's spare lock on {item.record.path} stays "
+                        "until its next prune or the owner's removal; a lock left in place "
+                        "only delays a prune, and every other held lock must still be lifted"
+                    ),
                 )
 
 

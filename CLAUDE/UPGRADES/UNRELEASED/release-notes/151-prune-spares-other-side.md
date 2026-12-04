@@ -1,7 +1,7 @@
 # Callout: the daemon's worktree prune no longer drops a worktree that may be live on the other side of a shared checkout
 
 **Plan**: 00646
-**Audience**: everyone who shares one checkout between a container and its host
+**Audience**: operators
 
 - **What was wrong.** The WorktreeRemove handler and the WorktreeCreate undo ran a bare `git worktree prune`. Git records a worktree path in the form of the side that made it, so from the other side every worktree made over there looks missing and prunable. One prune from the wrong side deleted the admin entries of live work.
 
