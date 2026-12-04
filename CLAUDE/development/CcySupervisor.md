@@ -511,6 +511,11 @@ continues the work (the pause compact, by contrast, says to wait).
 - **Never stacked**: a band compaction due, one in flight, or the compaction
   cooldown wins; a live usage pause returns first and owns the compaction.
 - Dry-run logs "would compact before the limit" and types nothing.
+- **Status-line marker (Task 9.5).** While a compaction is due, the usage
+  segment ends with `⏳ compact 7d 98%` (or `⏳ compact 5h ~12m` when the
+  projection tripped it). The usage indicator computes it from the same pure
+  `pre_limit_compaction_due` as the sidecar, so the marker works even where the
+  sidecar handler is off, and `status-line-explained` describes it.
 
 **Reload.** Decision and state live in the worker and hot-reload; verify the
 reload per the rules above. Needs the daemon's `compact_before_limit` field
