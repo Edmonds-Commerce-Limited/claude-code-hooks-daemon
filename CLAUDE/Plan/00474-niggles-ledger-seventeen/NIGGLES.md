@@ -9645,3 +9645,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: LOW: self-limiting (the hold lapses within a day), but each merge during that window leaves a branch in the merged pool.
 
 **Status**: ⬜ Open. Fix direction: an undated record whose process is not alive (no matching pid, or a pid reused by another command) is ignored by the use check; keep the conservative date only when liveness cannot be decided. Test first.
+
+### N831 — a long-lived session's own scratch directory holds the scratch cap, because the sweep judges it as one entry
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `scratch-sweep --json` gave the session directory of a nine-day session one verdict, LIVE ("process holds a file inside the entry open", "a tracked background command names the entry"). Beneath it, five review copies and measurement trees of about 25,000 directories, quiet for days, kept the directory cap at BLOCK. `housekeeping --run scratch-sweep-apply` removed nothing, and the session may not `rm` scratch.
+
+**Severity**: MEDIUM: a long session fills the cap with its own finished work and cannot clear it; R-SCRATCH-CAP then blocks new scratch trees for every session.
+
+**Status**: ⬜ Open. Fix direction: judge a live session directory's children one by one (TTL, in-use, referenced), so a quiet child is archived while the session runs; keep the session directory itself. Test first.
