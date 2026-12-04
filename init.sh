@@ -2273,8 +2273,27 @@ _hooks_daemon_drop_foreign_override() {
     # but this one can write is usable.
     if [[ "$value" =~ ^/run/user/([0-9]+)(/|$) ]] && [[ "${BASH_REMATCH[1]}" != "$EUID" ]]; then
         reason="it is under /run/user/${BASH_REMATCH[1]}, another user's runtime directory"
-    elif [[ -d "${value%/*}" ]] && [[ ! -w "${value%/*}" ]]; then
-        reason="its directory ${value%/*} is not writable by uid $EUID"
+    else
+        # The parent as paths.foreign_override_reason computes it (Path.parent):
+        # "/" for "/x.sock", "." for a bare "x.sock".
+        local parent="${value%/*}" probe
+        [[ "$value" == */* ]] || parent="."
+        [[ -n "$parent" ]] || parent="/"
+        if [[ -d "$parent" ]]; then
+            [[ -w "$parent" ]] || reason="its directory $parent is not writable by uid $EUID"
+        else
+            # A parent that is missing is fine (the daemon creates it), but one
+            # whose nearest existing ancestor cannot be searched cannot be
+            # inspected: stat fails with EACCES, which paths treats as foreign.
+            probe="$parent"
+            while [[ ! -d "$probe" && "$probe" == */* ]]; do
+                probe="${probe%/*}"
+                [[ -n "$probe" ]] || probe="/"
+            done
+            if [[ -d "$probe" && ! -x "$probe" ]]; then
+                reason="its directory $parent cannot be inspected"
+            fi
+        fi
     fi
     [[ -n "$reason" ]] || return 0
     echo "WARNING: ignoring ${var}=${value}: ${reason}. Using the computed default path instead. A stale override in .claude/hooks-daemon.env is the likely cause; remove it." >&2
@@ -2286,6 +2305,12 @@ _hooks_daemon_drop_foreign_override CLAUDE_HOOKS_PID_PATH
 # Allow environment variable overrides (for testing)
 SOCKET_PATH="${CLAUDE_HOOKS_SOCKET_PATH:-$_untracked_dir/daemon${_hostname_suffix}.sock}"
 PID_PATH="${CLAUDE_HOOKS_PID_PATH:-$_untracked_dir/daemon${_hostname_suffix}.pid}"
+# What the caller asked for. Discovery steers only this forwarder's connect and
+# readiness poll; `cli start` is handed these, so a deliberately changed
+# override takes effect even when a crashed daemon left a socket file at the
+# discovered path (Plan 00647 round 2).
+_HOOKS_DAEMON_REQUESTED_SOCKET_PATH="$SOCKET_PATH"
+_HOOKS_DAEMON_REQUESTED_PID_PATH="$PID_PATH"
 
 # Socket discovery file: when the socket path exceeds the AF_UNIX length
 # limit (104 = paths._UNIX_SOCKET_PATH_LIMIT), the daemon binds a short
@@ -2298,6 +2323,11 @@ _hooks_daemon_follow_discovery() {
     # ${#var} counts BYTES only in the C locale; the AF_UNIX limit is in bytes,
     # as paths._over_socket_limit measures it.
     local LC_ALL=C
+    # Decided afresh from what was requested on every call: the poll calls this
+    # again, and a path adopted earlier must not stick once the requested one
+    # has a socket of its own.
+    SOCKET_PATH="$_HOOKS_DAEMON_REQUESTED_SOCKET_PATH"
+    PID_PATH="$_HOOKS_DAEMON_REQUESTED_PID_PATH"
     [[ -S "$SOCKET_PATH" ]] && return 0
     # A pinned override that fits but has no socket is followed to the
     # discovery file's live socket (Plan 00647): the daemon of this project is
@@ -2307,8 +2337,13 @@ _hooks_daemon_follow_discovery() {
     [[ -n "${CLAUDE_HOOKS_SOCKET_PATH:-}" ]] && override_abandoned=true
     local discovery_file="$_untracked_dir/daemon${_hostname_suffix}.socket-path"
     [[ -f "$discovery_file" ]] || return 0
-    local discovered
-    discovered=$(cat "$discovery_file" 2>/dev/null)
+    # `read` is a builtin (no fork on every hook call). It returns non-zero at
+    # EOF without a trailing newline yet still fills the variable, so only a
+    # failure that left nothing (an unreadable file) ends the follow.
+    local discovered=""
+    if ! read -r discovered 2>/dev/null < "$discovery_file" && [[ -z "$discovered" ]]; then
+        return 0
+    fi
     if [[ -z "$discovered" ]] || [[ ! -S "$discovered" ]]; then
         return 0
     fi
@@ -2825,8 +2860,8 @@ start_daemon() {
     # publishes once bound (Plan 00628).
     local launch_fd launch_output="" launch_done=false
     exec {launch_fd}< <(export -fn _hooks_daemon_recovery_py
-        CLAUDE_HOOKS_SOCKET_PATH="$SOCKET_PATH" \
-            CLAUDE_HOOKS_PID_PATH="$PID_PATH" \
+        CLAUDE_HOOKS_SOCKET_PATH="$_HOOKS_DAEMON_REQUESTED_SOCKET_PATH" \
+            CLAUDE_HOOKS_PID_PATH="$_HOOKS_DAEMON_REQUESTED_PID_PATH" \
             CLAUDE_HOOKS_DAEMON_CALLER_ROOT="$PROJECT_PATH" \
             $PYTHON_CMD -m claude_code_hooks_daemon.daemon.cli \
             --project-root "$physical_root" start < /dev/null 2>&1)
