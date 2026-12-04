@@ -9911,3 +9911,23 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM: every seat that writes a brief or capture into a worktree's `untracked/` leaves a merged branch the sweep can never clear, which fills the merged-branch pool.
 
 **Status**: ⬜ Open. Fix direction: once the branch is proven merged, archive ignored files under `untracked/` into the same restorable store the scratch evacuation uses, with a restore line per entry. Keep refusing for ignored content outside `untracked/` (venvs, build output). Briefing guidance should also point captures at the session scratch directory.
+
+### N852 — after a computed `cd`, an unbraced variable-led word that needs decoding is allowed past the secret guard's directory cap
+
+**Source**: the fifth security review of GitHub #394 (PR #410). The same gap exists on main before #410.
+
+**Evidence**: in a project over the link-directory cap, after `cd "$D" &&`, the words `$A/\zork`, `$A/zo{r..r}k`, `"$A"/zork`, `$A/z$(echo o)rk` and `$A/$B/\zork` are allowed on both main and the branch, where `zork` stands for a protected name. The braced `${A}/` forms of the same words are denied. #410's allow-list keeps these words on main's path by design, so it does not change them.
+
+**Severity**: MEDIUM: these are obfuscated spellings, but the guard exists to deny any word that could reach a protected file.
+
+**Status**: ⬜ Open. Fix direction: on main's path, treat an unbraced `$NAME` lead the same as the braced one, so that a rest needing decoding fails closed after a computed move.
+
+### N853 — the secret guard denies common backslash and glob-plus-brace words past the directory cap after a computed `cd`
+
+**Source**: the fifth security review of GitHub #394 (PR #410).
+
+**Evidence**: in a project over the link-directory cap, after a computed `cd`, these commands are denied as unresolvable: `grep 'a\.b' f`, `cat play\.yml`, `printf '%s\n' x`, `find . -name '*.{py,md}'` and `ls dir/*.{yml,yaml}`. Main denies most of them too. The resolver gives up on a backslash, and on a glob combined with a brace.
+
+**Severity**: LOW: these are false positives in large projects only; the workaround is to drop the backslash or split the glob.
+
+**Status**: ⬜ Open. Fix direction: decode `\X` to `X` before resolving a word by name, and brace-expand before expanding each glob, so that the word is resolved instead of failing closed.
