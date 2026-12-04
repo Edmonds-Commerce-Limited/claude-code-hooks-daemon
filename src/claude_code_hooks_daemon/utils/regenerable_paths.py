@@ -87,10 +87,29 @@ def is_loose_untracked_file(entry: str) -> bool:
     """True for an ignored ``git ls-files --directory`` entry that is a plain top-level file.
 
     A directory (trailing ``/``), a path below ``untracked/`` and anything outside
-    ``untracked/`` are not: venvs and build output stay blockers (N851).
+    ``untracked/`` are not (:func:`is_loose_untracked_dir` takes the directory).
     """
     found = _LOOSE_UNTRACKED.fullmatch(entry)
     return found is not None and found.group("name") not in _NEVER_LOOSE
+
+
+def is_loose_untracked_dir(entry: str) -> bool:
+    """True for an ignored ``git ls-files --directory`` entry that is a top-level directory.
+
+    One safe segment directly in ``untracked/``, ending ``/``, never one of the
+    names the sweep leaves alone (``scratch``). Regenerable stores (venvs, build
+    output) never reach this: they are filtered out of the ignored entries before
+    it is asked, and an unlisted one stays a blocker as before (N851).
+    """
+    if not entry.endswith("/"):
+        return False
+    found = _LOOSE_UNTRACKED.fullmatch(entry.removesuffix("/"))
+    return found is not None and found.group("name") not in _NEVER_LOOSE
+
+
+def is_loose_untracked_entry(entry: str) -> bool:
+    """True for a top-level plain file or directory of ``untracked/`` a merged worktree may archive."""
+    return is_loose_untracked_file(entry) or is_loose_untracked_dir(entry)
 
 
 #: Entries checked to prove a pattern list leaves the scratch directory alone.
@@ -277,6 +296,8 @@ __all__ = [
     "SELF_INSTALL_RUNTIME_STORES",
     "LockRegeneratedRule",
     "clone_probe_globs",
+    "is_loose_untracked_dir",
+    "is_loose_untracked_entry",
     "is_loose_untracked_file",
     "is_regenerable",
     "lock_regenerated_dirs",

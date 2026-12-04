@@ -31,7 +31,10 @@ from claude_code_hooks_daemon.daemon.worktree_evacuate import (
     Evacuation,
     evacuate_scratch,
 )
-from claude_code_hooks_daemon.utils.regenerable_paths import is_loose_untracked_file
+from claude_code_hooks_daemon.utils.regenerable_paths import (
+    is_loose_untracked_dir,
+    is_loose_untracked_file,
+)
 
 _DAY = 86400.0
 _NAME = "loose-notes"
@@ -152,10 +155,16 @@ class TestVerdict:
         assert "build/" in worktree_blockers(_worktree(main), ())
         assert scratch_only(_worktree(main), ()) is False
 
-    def test_an_ignored_directory_under_untracked_still_refuses(self, main: Path) -> None:
+    def test_an_ignored_directory_under_untracked_is_evacuable(self, main: Path) -> None:
         _old(_worktree(main) / "untracked" / "brief.md", b"brief", time.time())
         _old(_worktree(main) / "untracked" / "keep-dir" / "a.txt", b"a", time.time())
-        assert scratch_only(_worktree(main), ()) is False
+        assert scratch_only(_worktree(main), ()) is True
+
+    def test_a_directory_below_a_directory_is_not_a_loose_name(self, main: Path) -> None:
+        assert is_loose_untracked_dir("untracked/sub/deep/") is False
+        assert is_loose_untracked_dir("untracked/scratch/") is False
+        assert is_loose_untracked_dir("untracked/probe/") is True
+        assert is_loose_untracked_dir("untracked/probe") is False
 
 
 class TestEvacuation:
@@ -232,3 +241,69 @@ class TestEvacuation:
         assert not result.evacuated
         assert (_worktree(main) / "untracked" / "brief.md").read_bytes() == b"brief"
         assert _ids(result) == []
+
+
+class TestLooseDirectories:
+    def test_a_directory_is_archived_restorable_and_the_worktree_goes(self, main: Path) -> None:
+        now = time.time() + 3 * _DAY
+        _old(_worktree(main) / "untracked" / "probe" / "a.txt", b"a", now)
+        _old(_worktree(main) / "untracked" / "probe" / "sub" / "b.txt", b"b", now)
+
+        result = _evacuate(main, now)
+
+        assert result.evacuated, result.lines
+        (archive_id,) = _ids(result)
+        assert "untracked/probe" in "\n".join(result.lines)
+        assert not (_worktree(main) / "untracked" / "probe").exists()
+        assert worktree_blockers(_worktree(main), ()) == ()
+        assert _restore(main, archive_id) == 0
+        assert (main / "untracked" / "probe" / "sub" / "b.txt").read_bytes() == b"b"
+
+    def test_a_symlinked_directory_is_held(self, main: Path, tmp_path: Path) -> None:
+        now = time.time() + 3 * _DAY
+        target = tmp_path / "elsewhere"
+        target.mkdir()
+        (target / "x.txt").write_text("x")
+        (_worktree(main) / "untracked").mkdir(parents=True, exist_ok=True)
+        (_worktree(main) / "untracked" / "linked").symlink_to(target, target_is_directory=True)
+
+        result = _evacuate(main, now)
+
+        assert not result.evacuated
+        assert _ids(result) == []
+        assert (_worktree(main) / "untracked" / "linked").is_symlink()
+        assert (target / "x.txt").exists()
+
+    def test_a_regenerable_directory_is_neither_archived_nor_a_blocker(self, main: Path) -> None:
+        now = time.time() + 3 * _DAY
+        _old(_worktree(main) / "untracked" / "venv-x" / "lib.py", b"v", now)
+        _old(_worktree(main) / "untracked" / "brief.md", b"brief", now)
+        regenerable = ("untracked/venv-*/",)
+        assert worktree_blockers(_worktree(main), regenerable) == ("untracked/brief.md",)
+        assert scratch_only(_worktree(main), regenerable) is True
+
+    def test_an_unlisted_venv_like_directory_is_not_special_cased(self, main: Path) -> None:
+        # Not regenerable by the configured list: judged like any other ignored directory.
+        assert is_loose_untracked_dir("untracked/venv-x/") is True
+
+    def test_an_oversize_directory_is_refused_naming_its_size(
+        self, main: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import claude_code_hooks_daemon.daemon.worktree_evacuate as module
+
+        now = time.time() + 3 * _DAY
+        for index in range(6):
+            _old(_worktree(main) / "untracked" / "big" / f"f{index}.txt", b"data", now)
+        original = module._walk_directories
+        monkeypatch.setattr(
+            module,
+            "_walk_directories",
+            lambda root, names, _cap, when: original(root, names, 3, when),
+        )
+
+        result = _evacuate(main, now)
+
+        assert not result.evacuated
+        text = "\n".join(result.lines)
+        assert "untracked/big: too large to archive (inode cap of 3 reached)" in text
+        assert (_worktree(main) / "untracked" / "big" / "f0.txt").exists()

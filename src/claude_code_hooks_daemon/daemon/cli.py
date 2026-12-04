@@ -7646,6 +7646,7 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         StoreRefused,
     )
     from claude_code_hooks_daemon.core.scratch_archive_apply import (
+        LOOSE_ROOT,
         ApplyFacts,
         ApplySettings,
         apply_sessions,
@@ -7687,6 +7688,8 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         entry_live=live_in(resolved, relative),
         referenced=parent_references,
         discard_shared_reading=sources.discard_shared_reading,
+        # Loose files a worktree evacuation archived (N851) expire with the rest.
+        loose_referenced=references_of(LOOSE_ROOT),
     )
 
     def for_session(name: str) -> ApplyFacts:

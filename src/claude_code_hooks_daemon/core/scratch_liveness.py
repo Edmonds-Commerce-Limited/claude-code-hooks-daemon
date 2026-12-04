@@ -561,15 +561,39 @@ def _bare_relative(before: str) -> bool:
     return before.endswith("./") and (len(before) == 2 or before[-3].isspace())
 
 
+#: ``PWD=<path>`` as a word of a process's command line and environment text.
+_PWD_WORD = re.compile(r"(?:^|(?<=\s))PWD=(\S+)")
+
+
+def _pwd_is_cwd(text: str, cwd: Path) -> bool:
+    """Whether the text's one ``PWD=`` names the same directory as the process's ``cwd``.
+
+    A process that called ``chdir()`` itself (a daemonising server moves to
+    ``/``) keeps the ``PWD`` it started with, so a ``PWD`` that differs from
+    the working directory read now shows the directory was left. A missing,
+    ambiguous, relative or differing ``PWD`` proves nothing: ``False``.
+    """
+    values: set[str] = {found.group(1) for found in _PWD_WORD.finditer(text)}
+    if len(values) != 1:
+        return False
+    (pwd,) = values
+    return pwd.startswith("/") and os.path.realpath(pwd) == os.path.realpath(cwd)
+
+
 def _cwd_elsewhere(command: str, needle: str, root: str, cwd: Path) -> bool:
     """Whether a bare relative ``needle`` in a command running in ``cwd`` resolves outside ``root``.
 
-    Only a running process knows its working directory. The command must hold
-    nothing that can move the base directory (:data:`_BASE_CHANGE`, ``..``): the
-    working directory read now is then where every relative word was resolved.
+    Only a running process knows its working directory. The base the command's
+    relative words were resolved against is the working directory read now only
+    when the process has not changed it itself: its environment ``PWD`` must
+    name that same directory (:func:`_pwd_is_cwd`), else this holds. The command
+    must also hold nothing that can move the base directory
+    (:data:`_BASE_CHANGE`, ``..``).
     The resolved needles are compared, so a symlinked ``untracked`` or ``scratch``
     that lands both in one place still holds.
     """
+    if not _pwd_is_cwd(command, cwd):
+        return False
     settled = _without_cd_to(command, needle, cwd)
     if settled is None or _BASE_CHANGE.search(settled) or _has_dotdot_word(settled):
         return False

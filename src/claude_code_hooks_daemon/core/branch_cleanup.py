@@ -96,7 +96,7 @@ from claude_code_hooks_daemon.utils.regenerable_paths import (
     NEVER_REGENERABLE,
     SELF_INSTALL_RUNTIME_STORES,
     clone_probe_globs,
-    is_loose_untracked_file,
+    is_loose_untracked_entry,
     is_regenerable,
     lock_regenerated_dirs,
     under_any,
@@ -524,22 +524,26 @@ def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdi
 def scratch_only(path: Path, regenerable: Sequence[str]) -> bool:
     """True when a removal of ``path`` would lose only archivable notes.
 
-    Those are its ``untracked/scratch/`` and plain files directly in ``untracked/``
-    (N851). No dirty or untracked path and no other kept ignored entry: the notes
-    can be archived (restorably) and then lose nothing (Plan 00646 Task 2.3, N774).
+    Those are its ``untracked/scratch/`` and the plain files and directories directly
+    in ``untracked/`` (N851). No dirty or untracked path and no other kept ignored
+    entry: the notes can be archived (restorably) and then lose nothing (Plan 00646
+    Task 2.3, N774).
     """
     dirty, ignored = worktree_blocker_groups(path, regenerable)
     return (
         not dirty
         and bool(ignored)
-        and all(entry == NEVER_REGENERABLE or is_loose_untracked_file(entry) for entry in ignored)
+        and all(entry == NEVER_REGENERABLE or is_loose_untracked_entry(entry) for entry in ignored)
     )
 
 
 def loose_untracked_blockers(path: Path, regenerable: Sequence[str]) -> tuple[str, ...]:
-    """The kept ignored entries of ``path`` that are plain files directly in ``untracked/``."""
+    """The kept ignored entries of ``path`` that are files or directories directly in ``untracked/``.
+
+    A directory keeps its trailing ``/``.
+    """
     _, ignored = worktree_blocker_groups(path, regenerable)
-    return tuple(entry for entry in ignored if is_loose_untracked_file(entry))
+    return tuple(entry for entry in ignored if is_loose_untracked_entry(entry))
 
 
 def worktree_blockers(path: Path, regenerable: Sequence[str]) -> tuple[str, ...]:

@@ -564,6 +564,57 @@ class TestResumeReclaimExpireOrder:
         result = apply_sweep(store, FakeFacts([]).facts(), other)
         assert [(o.archive_id, o.outcome) for o in result.expired] == [(archive_id, "held")]
 
+    def _loose_archive(self, root: Path, store: ArchiveStore, tar: TarTool) -> str:
+        """Archive ``e1`` the way a worktree evacuation records a loose file (prefix ``untracked``)."""
+        entry(root, "e1")
+        loose = dataclasses.replace(settings(root, tar), original_prefix="untracked", expire=False)
+        packed = apply_sweep(store, FakeFacts([row("e1", Verdict.UNCERTAIN)]).facts(), loose)
+        (record,) = store.read_index().records
+        assert record.original_path == "untracked/e1"
+        assert record.expires_at is not None
+        return outcome_of(packed, "e1").archive_id
+
+    def _loose_facts(self, referenced: set[str] | None) -> ApplyFacts:
+        fake = FakeFacts([])
+        facts = fake.facts()
+        if referenced is None:
+            return facts
+        return dataclasses.replace(facts, loose_referenced=lambda name: name in referenced)
+
+    def test_a_past_due_loose_archive_is_expired_by_the_scratch_sweep(
+        self, root: Path, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        archive_id = self._loose_archive(root, store, tar)
+        result = apply_sweep(
+            store, self._loose_facts(set()), settings(root, tar, later(24 * 7 + 1))
+        )
+        assert [(o.archive_id, o.outcome) for o in result.expired] == [(archive_id, "expired")]
+        assert archive_id in expired_ids(store.read_events())
+
+    def test_a_young_loose_archive_is_kept(
+        self, root: Path, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        archive_id = self._loose_archive(root, store, tar)
+        result = apply_sweep(store, self._loose_facts(set()), settings(root, tar, later(24)))
+        assert [(o.archive_id, o.outcome) for o in result.expired] == [(archive_id, "held")]
+        assert archive_id not in expired_ids(store.read_events())
+
+    def test_a_loose_archive_a_tracked_file_names_is_held(
+        self, root: Path, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        archive_id = self._loose_archive(root, store, tar)
+        result = apply_sweep(
+            store, self._loose_facts({"e1"}), settings(root, tar, later(24 * 7 + 1))
+        )
+        assert [(o.archive_id, o.outcome) for o in result.expired] == [(archive_id, "held")]
+
+    def test_a_loose_archive_with_no_reference_source_is_held(
+        self, root: Path, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        archive_id = self._loose_archive(root, store, tar)
+        result = apply_sweep(store, self._loose_facts(None), settings(root, tar, later(24 * 7 + 1)))
+        assert [(o.archive_id, o.outcome) for o in result.expired] == [(archive_id, "held")]
+
     def test_an_archive_from_a_sub_root_is_held_by_the_parent_root(
         self, root: Path, project: Path, store: ArchiveStore, tar: TarTool
     ) -> None:

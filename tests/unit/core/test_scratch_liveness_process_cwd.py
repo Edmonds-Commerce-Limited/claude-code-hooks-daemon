@@ -27,8 +27,13 @@ NO_BACKGROUND = BackgroundRecords(())
 WATCH = f"bash -c gh pr checks 410 --watch > untracked/scratch/{SESSION}/ci/watch.txt 2>&1"
 
 
-def reading(text: str, cwd: Path) -> ProcessCwdReading:
-    return ProcessCwdReading({7: cwd}, (), {}, {7: text})
+SAME = "same as the cwd"
+
+
+def reading(text: str, cwd: Path, pwd: str | None = SAME) -> ProcessCwdReading:
+    """A process whose environment holds ``PWD`` (the cwd by default; None: no ``PWD`` at all)."""
+    environ = "" if pwd is None else f"PWD={cwd if pwd == SAME else pwd} HOME=/root"
+    return ProcessCwdReading({7: cwd}, (), {}, {7: f"{text}\n{environ}"})
 
 
 def container(text: str, cwd: Path) -> bool:
@@ -41,14 +46,51 @@ def container(text: str, cwd: Path) -> bool:
     )
 
 
-def entry(text: str, cwd: Path) -> bool:
+def entry(text: str, cwd: Path, pwd: str | None = SAME) -> bool:
     return entry_in_use(
         SESSION,
         root=ROOT,
         relative_root="untracked/scratch",
-        reading=reading(text, cwd),
+        reading=reading(text, cwd, pwd),
         background=NO_BACKGROUND,
     )
+
+
+class TestOnlyAProvenBaseReleases:
+    def test_a_daemonised_server_that_left_the_worktree_is_held(self) -> None:
+        # Started in the worktree (PWD), then chdir("/"): the cwd read now is not the base.
+        assert entry(WATCH, Path("/"), pwd=str(WORKTREE)) is True
+
+    def test_a_pwd_that_matches_the_cwd_releases(self) -> None:
+        assert entry(WATCH, MAIN, pwd=str(MAIN)) is False
+
+    def test_a_pwd_naming_the_cwd_through_a_symlink_releases(self, tmp_path: Path) -> None:
+        real = tmp_path / "real"
+        real.mkdir()
+        link = tmp_path / "link"
+        link.symlink_to(real, target_is_directory=True)
+        assert entry(WATCH, real, pwd=str(link)) is False
+
+    def test_a_missing_pwd_is_held(self) -> None:
+        assert entry(WATCH, MAIN, pwd=None) is True
+
+    def test_a_relative_pwd_is_held(self) -> None:
+        assert entry(WATCH, MAIN, pwd="main") is True
+
+    def test_an_unreadable_environ_is_held(self) -> None:
+        unreadable = ProcessCwdReading({7: MAIN}, (7,), {}, {})
+        held = entry_in_use(
+            SESSION,
+            root=ROOT,
+            relative_root="untracked/scratch",
+            reading=unreadable,
+            background=NO_BACKGROUND,
+        )
+        assert held is True
+
+    def test_two_different_pwd_words_are_held(self) -> None:
+        text = f"{WATCH}\nPWD={MAIN} PWD={WORKTREE}"
+        assert command_names_path(text, RELATIVE, root=str(WORKTREE), cwd=MAIN) is True
 
 
 class TestRelativePathResolvesAgainstProcessCwd:
@@ -90,7 +132,7 @@ class TestRelativePathResolvesAgainstProcessCwd:
 
     @pytest.mark.parametrize("cwd", [None, MAIN])
     def test_command_names_path_without_a_cwd_keeps_the_old_answer(self, cwd: Path | None) -> None:
-        named = command_names_path(WATCH, RELATIVE, root=str(WORKTREE), cwd=cwd)
+        named = command_names_path(f"{WATCH}\nPWD={cwd}", RELATIVE, root=str(WORKTREE), cwd=cwd)
         assert named is (cwd is None)
 
     def test_an_absolute_path_of_the_worktree_holds_whatever_the_cwd(self) -> None:

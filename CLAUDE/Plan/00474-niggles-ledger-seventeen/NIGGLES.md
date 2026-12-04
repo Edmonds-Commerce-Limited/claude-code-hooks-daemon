@@ -9835,7 +9835,7 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 
 **Severity**: MEDIUM: every seat that writes a brief or capture into a worktree's `untracked/` left a merged branch the sweep could never clear.
 
-**Status**: ✅ Fixed. A merged worktree's plain ignored files directly in `untracked/` are archived into the same store with a restore line each (`scratch-sweep --root untracked restore <id>`); ignored directories, nested files and content outside `untracked/` still refuse. Release note 174.
+**Status**: ✅ Fixed. A merged worktree's plain ignored files and ignored directories directly in `untracked/` are archived into the same store with a restore line each (`scratch-sweep --root untracked restore <id>`) and expire under the `UNCERTAIN` retention through `scratch-sweep --apply`; symlinks, directories over the inode cap, nested files and content outside `untracked/` still refuse. Release note 174.
 
 ### N854 — a worktree scratch entry whose name is taken in the main checkout's session directory blocked evacuation and asked a human
 

@@ -38,6 +38,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
+from typing import Final
 
 from claude_code_hooks_daemon.config.models import ScratchCapsConfig
 from claude_code_hooks_daemon.core.scratch_archive import (
@@ -98,6 +99,10 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 _LOG = logging.getLogger(__name__)
 
+#: The root a worktree evacuation records the loose files of a merged worktree's
+#: ``untracked/`` under (N851); ``scratch-sweep --root untracked restore`` puts one back.
+LOOSE_ROOT: Final[str] = "untracked"
+
 #: The only verdicts an apply run acts on, and only when the entry is due.
 ACTIONABLE = frozenset({Verdict.DISPOSABLE, Verdict.UNCERTAIN})
 
@@ -134,6 +139,10 @@ class ApplyFacts:
     #: Called just before the post-rename liveness check: drops any shared process
     #: reading, so that check always reads the process table fresh.
     discard_shared_reading: Callable[[], None] = lambda: None
+    #: ``referenced(name)`` for the project's ``untracked/`` itself, where a worktree
+    #: evacuation records the loose files it archives (:data:`LOOSE_ROOT`). Expiry
+    #: judges those records by it; None: they are held, as any record of another root.
+    loose_referenced: Callable[[str], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -915,14 +924,21 @@ def _expire(
 ) -> tuple[ExpiryOutcome, ...]:
     """Expire due archives LAST; hold any whose entry is still claimed or still named.
 
-    A record of another root cannot be checked from this one (neither its claim
-    nor its references), so it is held.
+    A loose-file record (:data:`LOOSE_ROOT`) is judged by the project's reference
+    set for ``untracked/`` alone: it has no claim here. A record of any other
+    root cannot be checked from this one (neither its claim nor its references),
+    so it is held.
     """
     prefix = PurePosixPath(settings.original_prefix)
+    loose = PurePosixPath(LOOSE_ROOT)
 
     def still_referenced(records: tuple[ArchiveRecord, ...]) -> bool:
         for record in records:
             path = PurePosixPath(record.original_path)
+            if path.parent == loose and prefix != loose:
+                if facts.loose_referenced is None or facts.loose_referenced(path.name):
+                    return True
+                continue
             if path.parent != prefix:
                 return True
             if _claim_present(root_fd, path.name) or facts.referenced(path.name):

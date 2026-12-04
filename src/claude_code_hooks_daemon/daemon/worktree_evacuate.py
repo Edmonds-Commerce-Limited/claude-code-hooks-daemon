@@ -38,7 +38,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Protocol
 
+from claude_code_hooks_daemon.core.scratch_archive_apply import LOOSE_ROOT
 from claude_code_hooks_daemon.core.scratch_archive_facts import container_in_use, liveness_unknown
+from claude_code_hooks_daemon.core.scratch_walk import EntryStats
 from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
     EvacuationGate,
     evacuation_gate,
@@ -49,6 +51,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     other_side_note,
     read_common_git_dir,
 )
+from claude_code_hooks_daemon.utils.bounded_walk import Bounded
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, parse_worktree_porcelain, run_git
@@ -73,6 +76,8 @@ _KEEP: Final[str] = "KEEP   "
 _OFFER: Final[str] = "OFFER   "
 #: A leftover claim is done when removed after its archive, or renamed back
 #: (then judged again, and required to be archived, as an entry).
+#: The most seconds one loose directory's size walk may take.
+_LOOSE_WALK_SECONDS: Final[float] = 60.0
 _RESUME_DONE: Final[frozenset[str]] = frozenset({"removed", "renamed-back"})
 
 Confirm = Callable[[str, EvacuationGate], bool]
@@ -174,12 +179,12 @@ def _keep(name: str, *reasons: str) -> Evacuation:
 
 
 def _loose_names(worktree: Path, config: Any) -> tuple[str, ...]:
-    """The plain files directly in ``untracked/`` a removal would lose (N851), by name."""
+    """The files and directories directly in ``untracked/`` a removal would lose (N851), by name."""
     from claude_code_hooks_daemon.core.branch_cleanup import loose_untracked_blockers
 
     prefix = "untracked/"
     return tuple(
-        entry.removeprefix(prefix)
+        entry.removeprefix(prefix).removesuffix("/")
         for entry in loose_untracked_blockers(
             worktree, config.branches.cleanup_after_merge.regenerable
         )
@@ -257,11 +262,6 @@ def _evacuate_root(
     return dataclasses.replace(packed, lines=(*released, *packed.lines))
 
 
-#: The root the loose files are recorded under; ``scratch-sweep --root untracked restore``
-#: puts one back into the main checkout's ``untracked/``.
-LOOSE_ROOT: Final[str] = "untracked"
-
-
 def _archive_loose(
     main: Path,
     state: EvacuationTarget,
@@ -270,13 +270,15 @@ def _archive_loose(
     seams: EvacuateSeams,
     recheck: Callable[[], str | None] | None,
 ) -> Evacuation:
-    """Archive the plain files ``names`` of the worktree's ``untracked/`` into the main store (N851).
+    """Archive the files and directories ``names`` of the worktree's ``untracked/`` into the main store (N851).
 
-    The caller has proven the branch merged and that these files are all a removal
+    The caller has proven the branch merged and that these entries are all a removal
     would still lose. They go through the same claim, pack, verify, record and
     remove steps as scratch entries (``apply_sweep``), each with a restore line.
-    A file something names (a live process, a background command) or a tracked
-    file cites is left in place, and the worktree is kept.
+    An entry something names (a live process, a background command) or a tracked
+    file cites is left in place, and the worktree is kept. So is a directory
+    over the archive's inode cap (``scratch.archive`` walks no more than
+    ``max_inodes``): the refusal names its size.
     """
     from claude_code_hooks_daemon.core.scratch_archive import (
         ArchiveStore,
@@ -303,8 +305,13 @@ def _archive_loose(
         return _keep(name, f"before packing: {changed}; nothing was changed")
     sources = _sources(main, worktree, config, seams)
     root = worktree / "untracked"
+    walked = _walk_directories(root, names, sources.max_inodes, sources.now().timestamp())
+    oversize = {
+        each: _oversize_reason(found) for each, found in walked.items() if not found.complete
+    }
+    packable = tuple(each for each in names if each not in oversize)
     facts = ApplyFacts(
-        classify=lambda: _loose_report(root, names),
+        classify=lambda: _loose_report(root, packable, walked),
         entry_live=_live_in(sources, root.resolve(), LOOSE_ROOT),
         referenced=LazyReferences(lambda: build_references(sources.project_git(), LOOSE_ROOT)),
     )
@@ -317,20 +324,25 @@ def _archive_loose(
         retention_hours=sources.retention_hours(),
         clock=sources.now,
         empty_session_hours=None,
+        # The prefix is the main checkout's too, so this pass would judge its archives by
+        # the worktree's claims; ``scratch-sweep --apply`` from the main checkout expires them.
         expire=False,
     )
     try:
         with ArchiveStore.open(sources.store_path) as store, store.lock():
             result = apply_sweep(store, facts, settings, after_step=seams.after_step or _no_step)
     except (StoreRefused, StoreBusy, OSError) as exc:
-        _LOG.warning("evacuation of %s loose files refused: %s", name, exc)
+        _LOG.warning("evacuation of %s loose entries refused: %s", name, exc)
         return _keep(name, str(exc))
     archived, unfinished, _acted = _read_result(f"{LOOSE_ROOT}/", result, frozenset())
     done = {entry for entry, _ in archived}
+    unfinished.extend(f"{LOOSE_ROOT}/{each}: {reason}" for each, reason in oversize.items())
     unfinished.extend(
-        f"{LOOSE_ROOT}/{each}: not archived (it is no longer a plain file)"
-        for each in names
-        if os.path.lexists(root / each) and f"{LOOSE_ROOT}/{each}" not in done
+        f"{LOOSE_ROOT}/{each}: not archived (it is no longer a plain file or a directory)"
+        for each in packable
+        if os.path.lexists(root / each)
+        and f"{LOOSE_ROOT}/{each}" not in done
+        and not any(line.startswith(f"{LOOSE_ROOT}/{each}:") for line in unfinished)
     )
     restore = daemon_cli_command_for_docs("scratch-sweep", "--root", LOOSE_ROOT, "restore")
     lines = [
@@ -342,11 +354,44 @@ def _archive_loose(
     return Evacuation(not unfinished, tuple(lines))
 
 
-def _loose_report(root: Path, names: Sequence[str]) -> Any:
-    """A fresh report of the loose files still plain files, each due and actionable.
+def _walk_directories(
+    root: Path, names: Sequence[str], max_inodes: int, now: float
+) -> Mapping[str, Bounded[EntryStats]]:
+    """The bounded walk of each of ``names`` that is a real directory of ``root`` (never a link)."""
+    from claude_code_hooks_daemon.core.scratch_walk import WalkBudget, walk_entry
 
-    The consent is the merged proof the caller holds, so a file is judged UNCERTAIN
-    and due: archived under the shorter-lived retention, never deleted outright.
+    found: dict[str, Bounded[EntryStats]] = {}
+    for each in names:
+        try:
+            info = os.lstat(root / each)
+        except FileNotFoundError as exc:
+            log_and_continue(
+                _LOG,
+                exc,
+                reason=f"{each} is gone: there is nothing left to walk",
+                level=logging.DEBUG,
+            )
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            budget = WalkBudget(seconds=_LOOSE_WALK_SECONDS, max_inodes=max_inodes)
+            found[each] = walk_entry(root, each, now=now, budget=budget)
+    return found
+
+
+def _oversize_reason(walked: Bounded[EntryStats]) -> str:
+    """Why a directory the walk could not finish is refused: the cap or deadline it hit."""
+    return f"too large to archive ({walked.reason}): move it aside or archive it by hand"
+
+
+def _loose_report(
+    root: Path, names: Sequence[str], walked: Mapping[str, Bounded[EntryStats]]
+) -> Any:
+    """A fresh report of the loose entries still plain files or directories, each due and actionable.
+
+    The consent is the merged proof the caller holds, so an entry is judged UNCERTAIN
+    and due: archived under the ``scratch.archive`` UNCERTAIN retention, which the
+    scratch sweep's expiry (``scratch-sweep --apply``) honours, never kept for ever.
+    A link or special file is not listed; ``walked`` holds each directory's walk.
     """
     from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport
     from claude_code_hooks_daemon.core.scratch_verdict import RepositoryMarker, Verdict
@@ -364,21 +409,23 @@ def _loose_report(root: Path, names: Sequence[str]) -> Any:
                 level=logging.DEBUG,
             )
             continue
-        if not stat.S_ISREG(info.st_mode):
+        is_dir = stat.S_ISDIR(info.st_mode)
+        if not (is_dir or stat.S_ISREG(info.st_mode)):
             continue
+        counted = walked.get(each)
         rows.append(
             EntryRow(
                 name=each,
-                kind=NodeKind.FILE,
+                kind=NodeKind.DIRECTORY if is_dir else NodeKind.FILE,
                 verdict=Verdict.UNCERTAIN,
-                reasons=("an ignored file of a merged worktree's untracked/",),
+                reasons=("an ignored entry of a merged worktree's untracked/",),
                 proofs=(),
                 repository=RepositoryMarker.NONE,
                 git_markers=(),
                 walk_complete=True,
-                directories=0,
-                files=1,
-                bytes=info.st_size,
+                directories=counted.value.directories if counted else 0,
+                files=counted.value.files if counted else 1,
+                bytes=counted.value.bytes if counted else info.st_size,
                 age_hours=0.0,
                 due=True,
                 uncovered=(),
