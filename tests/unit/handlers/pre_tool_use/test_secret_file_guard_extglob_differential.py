@@ -152,6 +152,61 @@ def test_no_pattern_bash_expands_to_a_protected_file_is_allowed(
         if _bash(command, project.root) != Decision.DENY:
             missed.append(pattern)
     assert reachable > 20, "the corpus must reach a protected file through many patterns"
+    assert missed == [], f"bash reads a protected file through these: {missed}"
+
+
+#: Whole commands reaching the group through other routes: a quote seam, a nested
+#: ``bash -c``, ``eval`` with single- and double-quoted bodies. Tokens: OP ``(``,
+#: CP ``)``, ST ``*``, BS backslash, DQ double quote, SQ single quote.
+_ROUTE_SHAPES = (
+    "bash -O extglob -c SQcat kit/lib/@OPxSQDQSQDQSQCPSQDQSQDQSQ/|.STCPSQ",
+    "bash -O extglob -c SQcat kit/lib/@OPxSQDQSQDQSQCPSQDQSQDQSQ/|STCPSQ",
+    "bash -O extglob -c SQcat kit/lib/@OPxSQDQCPDQSQ/|.STCPSQ",
+    "shopt -s extglob; cat kit/lib/@OPxDQBSCPDQ/|.STCP",
+    "bash -c DQbash -O extglob -c SQcat kit/lib/@OPxBSDQBSBSCPBSDQ/|.STCPSQDQ",
+    "bash -c DQbash -O extglob -c SQcat kit/lib/@OP/|.STCPSQDQ",
+    "bash -O extglob -c SQeval DQcat kit/lib/@OPxBSBSCP/|.STCPDQSQ",
+    "bash -O extglob -c SQeval DQcat kit/lib/@OP/|.STCPDQSQ",
+    "bash -O extglob -c SQeval SQBSSQSQcat kit/lib/@OP/|STCPSQBSSQSQSQ",
+    "bash -O extglob -c SQcat kit/lib/@OPx`echo`/|.STCPSQ",
+    "bash -O extglob -c SQcat kit/lib/@OPx$HOME/|.STCPSQ",
+    "bash -O extglob -c SQcat kit/lib/@OPx[a-z]/|.STCPSQ",
+    "bash -O extglob -c SQcat kit/lib/.!OP/|zfooCPSQ",
+    "bash -O extglob -c SQcat kit/lib/@OP.STCP@OP/|xCPSQ",
+)
+_TOKENS = (("OP", "("), ("CP", ")"), ("ST", "*"), ("BS", "\\"), ("DQ", '"'), ("SQ", "'"))
+
+
+def _rendered(shape: str) -> str:
+    for token, text in _TOKENS:
+        shape = shape.replace(token, text)
+    return shape
+
+
+@pytest.mark.skipif(not Path(_BASH).exists(), reason="no /bin/bash")
+def test_no_route_to_a_protected_file_is_allowed(project: Project) -> None:
+    lib = project.kit / "lib"
+    for name in (*_HARMLESS_NAMES, _DOT_PROTECTED):
+        (lib / name).write_bytes(b"DUMMY\n")
+    reachable = 0
+    missed: list[str] = []
+    for shape in _ROUTE_SHAPES:
+        command = _rendered(shape)
+        done = subprocess.run(
+            [_BASH, "-c", command.replace("cat ", "echo ")],
+            cwd=project.root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        names = {Path(word).name for word in done.stdout.split()}
+        if done.returncode != 0 or not names & _PROTECTED_NAMES:
+            continue
+        reachable += 1
+        if _bash(command, project.root) != Decision.DENY:
+            missed.append(command)
+    assert reachable >= 5, "the routes must reach a protected file through several shapes"
     assert (
         missed == []
     ), f"bash reads a protected file through these, the guard allowed them: {missed}"
