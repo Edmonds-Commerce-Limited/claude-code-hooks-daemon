@@ -12,26 +12,34 @@ config_changes:
       description: >-
         NEW (Plan 00479 Task 9.2). Compact a large session before the account's
         usage limit. On by default: when a usage window reaches its threshold
-        (five_hour default 80, seven_day default 90, each valid 1 to 99;
+        (five_hour and seven_day both default 97, each valid 1 to 99;
         threshold_percent, when set, replaces the default of a window with no
         override) and the context holds at least min_context_tokens (default
         100000), the context sidecar's new compact_before_limit field carries
-        the window, its percentage and its reset time, for the supervisor to
-        act on. The defaults differ because a small-allowance account's 5-hour
-        window rose about 50 points per hour near the limit, so 90% left about
-        10 minutes for the turn in flight plus the compaction, while the
-        weekly window rose at 1 point per hour or less. A window whose hosts:
-        usage ceiling is at or below its threshold is left to the pause path.
-        A missing or expired usage reading is never due.
+        the window, its percentage, its reset time and the trigger, for the
+        supervisor to act on. A second trigger fires earlier on a fast climb:
+        a window at or above projection_floor_percent (default 80) that is
+        projected to reach 100% in under projected_minutes (default 20; 0
+        disables the projection) is due too, and the record then carries
+        trigger projected and minutes_to_limit. Whichever trigger fires first
+        wins. The 97 default is the owner's call, replacing an earlier 80 and
+        90 split; the owner said, relayed by the team coordinator on 4 Dec:
+        "90% is way too soon. 10% of ultra is a lot, its not clear how much
+        but I'd imagine this should kick in at 97% or someth9ing liek that".
+        A window whose hosts: usage ceiling is at or below its threshold is
+        left to the pause path. A missing or expired usage reading is never
+        due.
       migration_note: >-
         Nothing to do. Set enabled: false to switch it off, or change the
-        thresholds or the floor.
+        thresholds, the projection or the floor.
       example_yaml: |
         usage_compaction:
           enabled: true
-          five_hour: 80
-          seven_day: 90
+          five_hour: 97
+          seven_day: 97
           min_context_tokens: 100000
+          projected_minutes: 20
+          projection_floor_percent: 80
     - key: branches.evacuation_quiet_minutes
       recommended: false
       dormant: false

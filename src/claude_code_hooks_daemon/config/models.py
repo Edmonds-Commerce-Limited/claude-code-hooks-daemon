@@ -3325,9 +3325,13 @@ class UsageCeilingConfig(BaseModel):
 #: Lowest and highest accepted pre-limit compaction threshold (exclusive of 0 and 100).
 USAGE_COMPACTION_MIN_PERCENT: Final[int] = 1
 USAGE_COMPACTION_MAX_PERCENT: Final[int] = 99
-USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT: Final[int] = 80
-USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT: Final[int] = 90
+USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT: Final[int] = 97
+USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT: Final[int] = 97
 USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS: Final[int] = 100_000
+#: Compact when a window is projected to reach its limit within this many minutes (0 disables).
+USAGE_COMPACTION_DEFAULT_PROJECTED_MINUTES: Final[int] = 20
+#: The projection only counts once a window is at or above this percentage.
+USAGE_COMPACTION_DEFAULT_PROJECTION_FLOOR_PERCENT: Final[int] = 80
 
 
 #: A real number in range; strict, so a bool or a numeric string is refused.
@@ -3344,21 +3348,26 @@ class UsageCompactionConfig(BaseModel):
     full uncached re-read to resume. This block is top-level, not per host, because
     it applies to every session on the account whatever host ceiling it has.
 
-    The defaults differ per window because the windows rise at very different
-    speeds (Plan 00479 Task 9.1): a small-allowance account's 5-hour window rose
-    about 50 points per hour near the limit, so 90% left about 10 minutes for the
-    turn in flight plus the compaction, while the weekly window rose at 1 point per
-    hour or less. So the 5-hour window defaults to 80% and the weekly window to 90%.
+    Both windows default to 97%: the owner judged 90% far too soon, since 10% of a
+    large allowance is a lot of usage (Plan 00479 Phase 9 owner override). A fast
+    climb can still outrun a fixed percentage, so a second trigger projects the
+    window's recent rise: a window at or above ``projection_floor_percent`` that is
+    on course to reach 100% within ``projected_minutes`` is due too. Whichever
+    trigger fires first wins.
 
     Attributes:
         enabled: Switch for the whole feature; on by default.
         threshold_percent: When set, the threshold for BOTH windows that have no
             override of their own. Unset by default, so each window uses its own default.
         five_hour: Threshold for the 5-hour window; unset means ``threshold_percent``,
-            else 80.
+            else 97.
         seven_day: Threshold for the 7-day window; unset means ``threshold_percent``,
-            else 90.
+            else 97.
         min_context_tokens: Contexts smaller than this are not worth compacting.
+        projected_minutes: Due when a window is projected to hit its limit within
+            this many minutes; 0 disables the projection.
+        projection_floor_percent: The projection only counts at or above this
+            percentage, so a short early burst cannot compact a session.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3370,27 +3379,37 @@ class UsageCompactionConfig(BaseModel):
         "unset: each window's own default",
     )
     five_hour: _CompactionPercent | None = Field(
-        default=None, description="Threshold for the 5-hour window (default 80)"
+        default=None, description="Threshold for the 5-hour window (default 97)"
     )
     seven_day: _CompactionPercent | None = Field(
-        default=None, description="Threshold for the 7-day window (default 90)"
+        default=None, description="Threshold for the 7-day window (default 97)"
     )
     min_context_tokens: int = Field(
         default=USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS,
         ge=0,
         description="Smallest context, in tokens, worth compacting",
     )
+    projected_minutes: int = Field(
+        default=USAGE_COMPACTION_DEFAULT_PROJECTED_MINUTES,
+        ge=0,
+        description="Compact when a window is projected to hit its limit within this many "
+        "minutes (0 disables the projection)",
+    )
+    projection_floor_percent: _CompactionPercent = Field(
+        default=USAGE_COMPACTION_DEFAULT_PROJECTION_FLOOR_PERCENT,
+        description="The projection only counts once a window is at or above this (1 to 99)",
+    )
 
     @property
     def effective_five_hour(self) -> float:
-        """The 5-hour threshold: its override, else ``threshold_percent``, else 80."""
+        """The 5-hour threshold: its override, else ``threshold_percent``, else 97."""
         return _first_set(
             self.five_hour, self.threshold_percent, USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT
         )
 
     @property
     def effective_seven_day(self) -> float:
-        """The 7-day threshold: its override, else ``threshold_percent``, else 90."""
+        """The 7-day threshold: its override, else ``threshold_percent``, else 97."""
         return _first_set(
             self.seven_day, self.threshold_percent, USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT
         )

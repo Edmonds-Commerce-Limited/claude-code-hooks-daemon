@@ -7,15 +7,28 @@ fix: a PURE decision that the status-line context sidecar records for the
 supervisor, which alone decides when it is safe to inject ``/compact``.
 
 Due means all of: the feature is enabled, the context is at or above the floor,
-and a live subscription window is at or above its threshold. A missing or
-expired reading is never due. A window whose host usage ceiling is at or below
-that window's threshold, or that is already at or above its ceiling, is left to
-the pause path, which compacts at the pause.
+and a live subscription window trips one of two triggers (whichever fires first
+wins; the threshold takes the label when both apply):
+
+- ``threshold``: the window is at or above its percentage threshold.
+- ``projected``: the window is at or above ``projection_floor_percent`` and its
+  recent rise puts it at 100% in fewer than ``projected_minutes`` minutes.
+
+A missing or expired reading is never due. A window whose host usage ceiling is at
+or below the percentage that made it a candidate, or that is already at or above
+its ceiling, is left to the pause path, which compacts at the pause.
+
+``UsageRiseMeter`` supplies the projection: a small in-memory, lock-guarded record
+of recent readings (status-line renders are concurrent).
 """
 
 from __future__ import annotations
 
+import threading
+from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Final
 
 from claude_code_hooks_daemon.config.models import UsageCompactionConfig
 from claude_code_hooks_daemon.core.usage_snapshot import (
@@ -26,28 +39,131 @@ from claude_code_hooks_daemon.core.usage_snapshot import (
 )
 from claude_code_hooks_daemon.utils.host_usage_ceiling import HostUsageCeiling
 
+TRIGGER_THRESHOLD: Final[str] = "threshold"
+TRIGGER_PROJECTED: Final[str] = "projected"
+
+#: Readings older than this are forgotten; the rate is taken over this span at most.
+LOOKBACK_SECONDS: Final[float] = 30 * 60.0
+#: A reading must be at least this old to give a rate; a shorter span is too noisy.
+MIN_SAMPLE_AGE_SECONDS: Final[float] = 5 * 60.0
+#: Upper bound on readings kept per (window, resets_at).
+MAX_SAMPLES_PER_KEY: Final[int] = 512
+
+_SECONDS_PER_MINUTE: Final[float] = 60.0
+_FULL_PERCENT: Final[float] = 100.0
+_MINUTES_DECIMALS: Final[int] = 1
+
+_MeterKey = tuple[str, int]
+
+
+class UsageRiseMeter:
+    """Thread-safe record of recent usage readings, giving minutes until a window is full.
+
+    Samples are keyed by ``(window, resets_at)``, so a window reset, or a different
+    account (a different reset time), starts from nothing.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._samples: dict[_MeterKey, deque[tuple[float, float]]] = {}
+
+    def observe(self, window: str, used_percent: float, resets_at: int, now: float) -> None:
+        """Record a reading and forget everything older than the lookback."""
+        with self._lock:
+            samples = self._samples.setdefault(
+                (window, resets_at), deque(maxlen=MAX_SAMPLES_PER_KEY)
+            )
+            samples.append((now, used_percent))
+            cutoff = now - LOOKBACK_SECONDS
+            for key in list(self._samples):
+                recent = self._samples[key]
+                while recent and recent[0][0] < cutoff:
+                    recent.popleft()
+                if not recent:
+                    del self._samples[key]
+
+    def sample_count(self, window: str, resets_at: int) -> int:
+        """How many readings are held for the window."""
+        with self._lock:
+            return len(self._samples.get((window, resets_at), ()))
+
+    def minutes_to_limit(
+        self, window: str, used_percent: float, resets_at: int, now: float
+    ) -> float | None:
+        """Minutes until the window reaches 100% at its recent rate, or None.
+
+        The rate runs from the oldest reading inside the lookback that is at least
+        ``MIN_SAMPLE_AGE_SECONDS`` old. No such reading, or a flat or falling
+        window, gives None.
+        """
+        with self._lock:
+            samples = list(self._samples.get((window, resets_at), ()))
+        oldest = next(
+            (
+                (stamp, percent)
+                for stamp, percent in samples
+                if now - LOOKBACK_SECONDS <= stamp <= now - MIN_SAMPLE_AGE_SECONDS
+            ),
+            None,
+        )
+        if oldest is None:
+            return None
+        stamp, percent = oldest
+        rate_per_minute = (used_percent - percent) / ((now - stamp) / _SECONDS_PER_MINUTE)
+        if rate_per_minute <= 0:
+            return None
+        return (_FULL_PERCENT - used_percent) / rate_per_minute
+
 
 @dataclass(frozen=True, slots=True)
 class CompactionDue:
-    """The window that crossed its pre-limit threshold.
+    """The window that tripped a pre-limit compaction trigger.
 
     Attributes:
         window: ``five_hour`` or ``seven_day``.
         used_percent: The window's used percentage when it was read.
         resets_at: Epoch seconds at which the window rolls over.
+        trigger: ``threshold`` or ``projected`` (threshold wins when both apply).
+        minutes_to_limit: The projection in minutes; set only when projected.
     """
 
     window: str
     used_percent: float
     resets_at: int
+    trigger: str = TRIGGER_THRESHOLD
+    minutes_to_limit: float | None = None
 
     def as_dict(self) -> dict[str, str | float | int]:
         """The record as written into the context sidecar."""
-        return {
+        record: dict[str, str | float | int] = {
             "window": self.window,
             "used_percent": self.used_percent,
             "resets_at": self.resets_at,
+            "trigger": self.trigger,
         }
+        if self.minutes_to_limit is not None:
+            record["minutes_to_limit"] = round(self.minutes_to_limit, _MINUTES_DECIMALS)
+        return record
+
+
+def _trigger(
+    window: UsageWindow,
+    threshold: float,
+    minutes: float | None,
+    config: UsageCompactionConfig,
+) -> tuple[str, float] | None:
+    """The trigger that fired with the percentage the host ceiling is judged against."""
+    if window.used_percentage >= threshold:
+        return TRIGGER_THRESHOLD, threshold
+    floor = config.projection_floor_percent
+    if (
+        config.projected_minutes > 0
+        and window.used_percentage >= floor
+        and minutes is not None
+        and minutes < config.projected_minutes
+    ):
+        return TRIGGER_PROJECTED, floor
+    return None
 
 
 def pre_limit_compaction_due(
@@ -57,6 +173,7 @@ def pre_limit_compaction_due(
     ceiling: HostUsageCeiling | None = None,
     *,
     now: float,
+    minutes_to_limit: Mapping[str, float] | None = None,
 ) -> CompactionDue | None:
     """The due record, or None when no compaction is due.
 
@@ -65,16 +182,19 @@ def pre_limit_compaction_due(
         context_tokens: Tokens the session's context holds.
         config: The ``usage_compaction`` block.
         ceiling: The host's usage ceiling, when one applies; a window whose
-            ceiling is at or below its threshold is left to the pause path.
+            ceiling is at or below the percentage that made it a candidate is left
+            to the pause path.
         now: Epoch seconds, so a window past its ``resets_at`` reads as absent.
+        minutes_to_limit: Projected minutes until each window (by name) is full.
 
     Returns:
-        The crossed window (the higher percentage when both crossed; an exact tie
+        The tripped window (the higher percentage when both tripped; an exact tie
         goes to ``five_hour``, the first candidate), or None. A window already at
         or above its ceiling is paused, and the pause owns that compaction.
     """
     if snapshot is None or not config.enabled or context_tokens < config.min_context_tokens:
         return None
+    projections = minutes_to_limit or {}
     candidates: tuple[tuple[str, UsageWindow | None, float, float | None], ...] = (
         (
             FIVE_HOUR_KEY,
@@ -89,12 +209,24 @@ def pre_limit_compaction_due(
             None if ceiling is None else ceiling.seven_day,
         ),
     )
-    due: list[CompactionDue] = [
-        CompactionDue(name, window.used_percentage, window.resets_at)
-        for name, window, threshold, limit in candidates
-        if window is not None
-        and window.resets_at > now
-        and window.used_percentage >= threshold
-        and (limit is None or (limit > threshold and window.used_percentage < limit))
-    ]
+    due: list[CompactionDue] = []
+    for name, window, threshold, limit in candidates:
+        if window is None or window.resets_at <= now:
+            continue
+        minutes = projections.get(name)
+        fired = _trigger(window, threshold, minutes, config)
+        if fired is None:
+            continue
+        trigger, reference = fired
+        if limit is not None and not (limit > reference and window.used_percentage < limit):
+            continue
+        due.append(
+            CompactionDue(
+                name,
+                window.used_percentage,
+                window.resets_at,
+                trigger,
+                minutes if trigger == TRIGGER_PROJECTED else None,
+            )
+        )
     return max(due, key=lambda record: record.used_percent) if due else None

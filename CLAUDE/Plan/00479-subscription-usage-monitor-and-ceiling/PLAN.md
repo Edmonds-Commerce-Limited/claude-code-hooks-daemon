@@ -297,18 +297,19 @@ Tasks (TDD, red test first in each):
   - At 100% every request, `/compact` included, is refused until the reset.
   - A compaction costs about 1 to 3 points warm.
 
-  So the defaults are 80% for the 5-hour window (90% left about ten minutes)
-  and 90% for the weekly window. The coordinator agreed.
+  This measurement first set the defaults at 80% for the 5-hour window and 90%
+  for the weekly window. The owner overrode both: the defaults are 97% on both
+  windows (see the owner override under Task 9.6).
 
 - [x] ✅ **Task 9.2** (`b39d69a1d`; release note 163): Daemon:
 
   - A top-level `usage_compaction` config block: on by default, `five_hour`
-    80, `seven_day` 90, an optional `threshold_percent` for both, and
-    `min_context_tokens` 100,000.
+    97, `seven_day` 97 (the owner override, Task 9.6), an optional
+    `threshold_percent` for both, and `min_context_tokens` 100,000.
   - A pure function `core/usage_compaction.py` `pre_limit_compaction_due`.
   - The status-line context sidecar (`handlers/status_line/context_sidecar.py`)
-    writes `compact_before_limit` (`window`, `used_percent`, `resets_at`) or
-    null.
+    writes `compact_before_limit` (`window`, `used_percent`, `resets_at`,
+    `trigger`, and `minutes_to_limit` when projected) or null.
 
   A missing, stale or malformed reading is never due (Task 4.7's rule).
 
@@ -333,14 +334,25 @@ Tasks (TDD, red test first in each):
   - Append each usage change to a bounded JSONL history, keyed by the weekly
     reset time, which tells accounts apart without naming them
     (`UsageTracker._persist_locked`; see the Task 9.1 report).
-  - Add a second trigger: the projected time to the limit at the recent rate
-    is under 20 minutes. Whichever trigger fires first wins.
+  - [x] Add a second trigger: the projected time to the limit at the recent rate
+    is under 20 minutes. Whichever trigger fires first wins. Done in PR 376:
+    `UsageRiseMeter` (an in-memory, lock-guarded record of recent readings, so
+    it starts empty after a daemon restart), `usage_compaction.projected_minutes`
+    (default 20; 0 disables) and `projection_floor_percent` (default 80), and
+    `trigger` / `minutes_to_limit` in the sidecar record. The persisted
+    per-account history in the bullet above remains open.
 
   A small-allowance account or a burst of sub-agents climbs faster than a
   fixed percent allows for.
 
-Owner question 7 (below) is resolved: on by default; after Task 9.1, 80% of
-the 5-hour window and 90% of the weekly window.
+  **Owner override of the thresholds.** The owner said, relayed by the team
+  coordinator on 4 Dec: "90% is way too soon. 10% of ultra is a lot, its not
+  clear how much but I'd imagine this should kick in at 97% or someth9ing liek
+  that". That is the source of 97% on both windows, replacing the earlier 80% and
+  90% split from Task 9.1.
+
+Owner question 7 (below) is resolved: on by default; 97% of both windows, by the
+owner override above.
 
 ## Open questions for the owner
 
@@ -378,11 +390,12 @@ the 5-hour window and 90% of the weekly window.
 7. **Resolved (owner's own words, read by the coordinator)**: Phase 9's
    default. The request says a session approaching the limit "must" be
    compacted before it runs out, so it is on by default for every session, at
-   90% of either window, with the 100,000-token context floor. Task 9.1's
-   measurement may move the 90%: set it from the data and report the new value
-   and why to the coordinator; no owner question is needed. The rise is
+   97% of either window, with the 100,000-token context floor. The 97% is the
+   owner's override of the earlier 90% ("90% is way too soon. 10% of ultra is a
+   lot, its not clear how much but I'd imagine this should kick in at 97% or
+   someth9ing liek that", relayed by the team coordinator on 4 Dec). The rise is
    measured per account, not as one estate figure, because an account with a
-   small allowance reaches 90% faster.
+   small allowance climbs faster than a fixed percent allows for.
 
 ## Success Criteria
 

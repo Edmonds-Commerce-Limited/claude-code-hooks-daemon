@@ -1,4 +1,4 @@
-"""The context sidecar records a pre-limit compaction as due (Plan 00479 Task 9.2)."""
+"""The context sidecar records a pre-limit compaction as due (Plan 00479 Tasks 9.2 and 9.6)."""
 
 import json
 from collections.abc import Iterator
@@ -17,6 +17,7 @@ from claude_code_hooks_daemon.handlers.status_line.context_sidecar import (
 NOW = 1_000_000.0
 RESETS_AT = int(NOW) + 3600
 SESSION = "sess-due"
+TEN_MINUTES = 600
 
 
 def _payload(
@@ -48,7 +49,9 @@ class TestCompactBeforeLimitField:
             "ProjectContext.daemon_untracked_dir",
             classmethod(lambda cls: tmp_path),
         )
-        monkeypatch.setattr(ContextSidecarHandler, "_now", lambda self: NOW)
+        self._clock = {"now": NOW}
+        clock = self._clock
+        monkeypatch.setattr(ContextSidecarHandler, "_now", lambda self: clock["now"])
         self._dir = tmp_path
         yield
 
@@ -66,12 +69,46 @@ class TestCompactBeforeLimitField:
     def test_due_record_is_written_when_a_window_crosses_the_threshold(
         self, handler: ContextSidecarHandler
     ) -> None:
-        handler.handle(_payload(used_pct=60.0, five_hour_pct=92.0))
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=98.0))
         assert self._written()["compact_before_limit"] == {
             "window": "five_hour",
-            "used_percent": 92.0,
+            "used_percent": 98.0,
             "resets_at": RESETS_AT,
+            "trigger": "threshold",
         }
+
+    def test_two_renders_with_a_fast_climb_record_a_projected_trigger(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=80.0))
+        assert self._written()["compact_before_limit"] is None
+        self._clock["now"] = NOW + TEN_MINUTES
+        # 10 points in 10 minutes leaves 10 minutes, under the 20 minute default.
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=90.0))
+        assert self._written()["compact_before_limit"] == {
+            "window": "five_hour",
+            "used_percent": 90.0,
+            "resets_at": RESETS_AT,
+            "trigger": "projected",
+            "minutes_to_limit": 10.0,
+        }
+
+    def test_a_slow_climb_is_not_projected(self, handler: ContextSidecarHandler) -> None:
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=85.0))
+        self._clock["now"] = NOW + TEN_MINUTES
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=85.5))
+        assert self._written()["compact_before_limit"] is None
+
+    def test_a_fast_climb_is_ignored_when_projection_is_disabled(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        handler._config_loader = lambda: Config.model_validate(
+            {"usage_compaction": {"projected_minutes": 0}}
+        )
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=80.0))
+        self._clock["now"] = NOW + TEN_MINUTES
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=90.0))
+        assert self._written()["compact_before_limit"] is None
 
     def test_null_without_usage(self, handler: ContextSidecarHandler) -> None:
         handler.handle(_payload(used_pct=60.0))
@@ -102,9 +139,9 @@ class TestCompactBeforeLimitField:
     ) -> None:
         monkeypatch.setenv("HOOKS_DAEMON_HOSTNAME", "box")
         handler._config_loader = lambda: Config.model_validate(
-            {"hosts": {"box": {"usage_ceiling": {"max_used_percent": 75}}}}
+            {"hosts": {"box": {"usage_ceiling": {"max_used_percent": 90}}}}
         )
-        handler.handle(_payload(used_pct=60.0, five_hour_pct=92.0))
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=98.0))
         assert self._written()["compact_before_limit"] is None
 
     def test_a_ceiling_above_the_threshold_does_not_stop_it(
@@ -112,9 +149,9 @@ class TestCompactBeforeLimitField:
     ) -> None:
         monkeypatch.setenv("HOOKS_DAEMON_HOSTNAME", "box")
         handler._config_loader = lambda: Config.model_validate(
-            {"hosts": {"box": {"usage_ceiling": {"max_used_percent": 97}}}}
+            {"hosts": {"box": {"usage_ceiling": {"max_used_percent": 99}}}}
         )
-        handler.handle(_payload(used_pct=60.0, five_hour_pct=92.0))
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=98.0))
         assert self._written()["compact_before_limit"] is not None
 
     def test_a_failing_config_loader_still_writes_the_sidecar(
@@ -124,7 +161,7 @@ class TestCompactBeforeLimitField:
             raise TypeError("loader broke")
 
         handler._config_loader = failing_loader
-        handler.handle(_payload(used_pct=95.0, five_hour_pct=92.0))
+        handler.handle(_payload(used_pct=95.0, five_hour_pct=98.0))
         written = self._written()
         assert written["compact_before_limit"] is None
         assert written["red"] is True
@@ -135,11 +172,11 @@ class TestCompactBeforeLimitField:
         project = tmp_path / "project"
         (project / ".claude").mkdir(parents=True)
         (project / ".claude" / "hooks-daemon.yaml").write_text(
-            "version: '1.0'\nusage_compaction:\n  five_hour: 95\n", encoding="utf-8"
+            "version: '1.0'\nusage_compaction:\n  five_hour: 98.5\n", encoding="utf-8"
         )
         monkeypatch.setattr(ProjectContext, "project_root", classmethod(lambda cls: project))
         handler = ContextSidecarHandler()
-        handler.handle(_payload(used_pct=60.0, five_hour_pct=92.0))
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=98.0))
         assert self._written()["compact_before_limit"] is None
-        handler.handle(_payload(used_pct=60.0, five_hour_pct=96.0))
-        assert self._written()["compact_before_limit"]["used_percent"] == 96.0
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=99.0))
+        assert self._written()["compact_before_limit"]["used_percent"] == 99.0

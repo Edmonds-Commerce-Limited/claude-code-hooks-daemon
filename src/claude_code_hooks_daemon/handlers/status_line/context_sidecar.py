@@ -42,8 +42,15 @@ from claude_code_hooks_daemon.core import AdvisoryResult
 from claude_code_hooks_daemon.core.handler_bases import StatusLineHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
-from claude_code_hooks_daemon.core.usage_compaction import pre_limit_compaction_due
-from claude_code_hooks_daemon.core.usage_snapshot import UsageTracker
+from claude_code_hooks_daemon.core.usage_compaction import (
+    UsageRiseMeter,
+    pre_limit_compaction_due,
+)
+from claude_code_hooks_daemon.core.usage_snapshot import (
+    FIVE_HOUR_KEY,
+    SEVEN_DAY_KEY,
+    UsageTracker,
+)
 from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     _CONTEXT_TIER_200K_CRITICAL_PCT,
     _CONTEXT_TIER_200K_ORANGE_PCT,
@@ -124,6 +131,9 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         self._seq: int = 0
         # Injectable seam (tests substitute a fake); not a config option.
         self._config_loader: Callable[[], Config] = load_project_config
+        # Recent usage readings for the projected-time compaction trigger; lock-guarded
+        # inside the meter because status-line renders are concurrent.
+        self._rise_meter = UsageRiseMeter()
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Run on every status event (writing is cheap and idempotent)."""
@@ -208,6 +218,19 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         snapshot = tracker.latest(now=now)
         if snapshot is None:
             return None
+        minutes: dict[str, float] = {}
+        for name, window in (
+            (FIVE_HOUR_KEY, snapshot.five_hour),
+            (SEVEN_DAY_KEY, snapshot.seven_day),
+        ):
+            if window is None:
+                continue
+            self._rise_meter.observe(name, window.used_percentage, window.resets_at, now)
+            projected = self._rise_meter.minutes_to_limit(
+                name, window.used_percentage, window.resets_at, now
+            )
+            if projected is not None:
+                minutes[name] = projected
         config = self._config_loader()
         due = pre_limit_compaction_due(
             snapshot,
@@ -215,6 +238,7 @@ class ContextSidecarHandler(StatusLineHandlerBase):
             config.usage_compaction,
             session_ceiling(config, hook_input),
             now=now,
+            minutes_to_limit=minutes,
         )
         return None if due is None else due.as_dict()
 
