@@ -9786,3 +9786,13 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: LOW: a false alarm right after every slow restart. It sent the session into a daemon-outage investigation, and a script that gates on `status` would fail.
 
 **Status**: ⬜ Open. Fix direction: make `restart` (and `start`) wait until the socket accepts a connection before printing success, within a bounded time. Also check where the "27 event sockets failed to bind" figure comes from, since it does not match the new daemon's log. It may be the dead daemon's record. Test first.
+
+### N843 — a sub-agent's worktree fence is the parent's working directory at dispatch, not the worktree its brief names, and a Bash write crosses it
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: the main thread had last changed directory into worktree A, then dispatched a developer agent whose brief said to work only in worktree B. R-SUBAGENT-CROSS-WORKTREE-WRITE denied every Write/Edit into B. Before it saw the guard, the agent had edited a test file in B through a Bash `python3` heredoc. That edit went through unexamined and was left half-applied and uncommitted. The agent then stopped. Re-dispatching after changing directory into B fixed the fence.
+
+**Severity**: MEDIUM: a wasted dispatch and a corrupted uncommitted file. The Bash route defeats the fence the guard exists to keep.
+
+**Status**: ⬜ Open. Fix direction: (a) a SubagentStart/PreToolUse advisory when a dispatch prompt names a worktree path other than the parent's current one ("change directory there before dispatching"); (b) judge a sub-agent's Bash command that writes a file (the same `get_written_file_paths` accessor `lint_on_edit` uses) against the same fence. Test first.
