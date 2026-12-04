@@ -17,7 +17,11 @@ from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import agent_ownership
-from claude_code_hooks_daemon.core.branch_cleanup import blockers_line, worktree_blockers
+from claude_code_hooks_daemon.core.branch_cleanup import (
+    blockers_line,
+    scratch_only,
+    worktree_blockers,
+)
 from claude_code_hooks_daemon.core.worktree_reaping import (
     GitResult,
     ProcessCwdsFn,
@@ -121,6 +125,7 @@ def facts_for_state(
     locked_paths: frozenset[Path] | None,
     liveness_known: bool,
     blockers: Callable[[Path], Sequence[str]],
+    scratch_only_fn: Callable[[Path], bool],
     unstarted: Callable[[], str | None],
     run_fn: RunGit = run_git,
     foreign_side: bool = False,
@@ -151,6 +156,7 @@ def facts_for_state(
         problems=problems,
         problems_text=problems_text(state, problems),
         blockers=lambda: blockers(state.path),
+        scratch_only=lambda: scratch_only_fn(state.path),
         describe_blockers=lambda found: blockers_line(state.path, found),
         unstarted=unstarted,
         unpushed=lambda: not tip_on_a_remote(state.path, run_fn=run_fn),
@@ -267,6 +273,8 @@ def _judge_all(
     out_of_time: Callable[[], bool],
 ) -> _Judged | None:
     """The verdicts for ``repo``'s linked worktrees; None when they cannot be listed."""
+    classified: tuple[ClassifiedWorktree, ...] = ()
+    base: str | None = None
     try:
         classified = classify_fn(repo)
         base = git_sync.resolve_default_branch(config, repo)
@@ -274,7 +282,6 @@ def _judge_all(
         log_and_continue(
             logger, exc, reason="the worktrees cannot be listed, so none can be judged"
         )
-        return None
     if base is None:
         return None
     judged = _Judged(_other_side_verdicts(classified))
@@ -300,6 +307,7 @@ def _judge_all(
             locked_paths=locked,
             liveness_known=bool(cwds),
             blockers=lambda path: worktree_blockers(path, regenerable),
+            scratch_only_fn=lambda path: scratch_only(path, regenerable),
             unstarted=_unstarted_of(repo, state, config.unstarted_grace_hours),
             run_fn=budgeted,
         )

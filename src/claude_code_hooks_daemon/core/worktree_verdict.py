@@ -25,9 +25,6 @@ from typing import Final, Protocol
 
 from claude_code_hooks_daemon.utils.git_repo import SEE_SUBMODULES, run_git
 
-#: The one ignored root a removal may archive first (``regenerable_paths.NEVER_REGENERABLE``).
-_SCRATCH_ROOT: Final[str] = "untracked/scratch/"
-
 
 class VerdictKind(StrEnum):
     """What is done with a worktree."""
@@ -84,6 +81,10 @@ class WorktreeFacts:
     problems_text: str
     #: Paths a removal would lose (:func:`branch_cleanup.worktree_blockers`).
     blockers: Callable[[], Sequence[str]]
+    #: Whether ``blockers`` is scratch alone (:func:`branch_cleanup.scratch_only`: nothing
+    #: dirty, and the one kept ignored entry is ``untracked/scratch/``); asked only when
+    #: ``blockers`` is not empty.
+    scratch_only: Callable[[], bool]
     #: The words for ``blockers`` after ``<name>: `` (:func:`branch_cleanup.blockers_line`).
     describe_blockers: Callable[[Sequence[str]], str]
     #: Why the branch is not proven started-and-merged (:func:`worktree_evacuate.unstarted_refusal`).
@@ -215,7 +216,7 @@ def judge_worktree(facts: WorktreeFacts) -> WorktreeVerdict:
     if facts.problems:
         return _problem_keep(facts)
     blockers = tuple(facts.blockers())
-    scratch = bool(blockers) and all(item.startswith(_SCRATCH_ROOT) for item in blockers)
+    scratch = bool(blockers) and facts.scratch_only()
     if blockers and not scratch:
         return WorktreeVerdict(
             VerdictKind.KEEP,

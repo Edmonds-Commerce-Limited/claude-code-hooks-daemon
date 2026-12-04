@@ -11604,6 +11604,9 @@ def cmd_worktree_reap(
                 locked_paths=locked_paths,
                 liveness_known=bool((process_cwds_fn or default_process_cwds)()),
                 blockers=blockers_of,
+                scratch_only_fn=lambda path: branch_cleanup.scratch_only(
+                    path, reap_config.cleanup_after_merge.regenerable
+                ),
                 unstarted=lambda: unstarted_refusal(
                     repo_root,
                     state.branch,
@@ -11657,6 +11660,14 @@ def cmd_worktree_reap(
         if reap and proof is None:
             refused += 1
             print(f"KEEP    {state.name}: its tip and status could not be read, so no proof")
+            continue
+        if proof is not None and proof.tip != state.tip:
+            refused += 1
+            print(
+                f"KEEP    {state.name}: the tip it was judged at "
+                f"({(state.tip or 'unreadable')[:12]}) is not the tip now ({proof.tip[:12]}), "
+                "so nothing was removed"
+            )
             continue
         if verdict.scratch_first:
             # Plan 00627 Task 6.2: scratch alone may be evacuated. The verdict already

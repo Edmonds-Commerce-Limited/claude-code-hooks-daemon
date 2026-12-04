@@ -236,6 +236,10 @@ class WorktreeState:
     unlanded_patches: int
     live_process_pids: tuple[int, ...]
     age_seconds: float | None
+    #: ``git rev-parse HEAD`` when the state was read (None when git could not say). A
+    #: removal's proof must be at this tip: a commit landing after the read is not
+    #: something the verdict judged.
+    tip: str | None = None
 
 
 def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
@@ -462,6 +466,8 @@ def collect_worktree_states(
     states = []
     for entry in _worktree_entries(listing.stdout, repo_root):
         path = entry.path
+        # The tip first: a commit landing during the reads below then shows as a later tip.
+        head = run_fn(path, "rev-parse", "HEAD")
         status = run_fn(path, "status", "--porcelain", SEE_SUBMODULES)
         uncommitted = _work_paths(status, repo_root, run_fn)
         states.append(
@@ -476,6 +482,7 @@ def collect_worktree_states(
                 unlanded_patches=_unlanded(run_fn(path, "cherry", base_branch, "HEAD")),
                 live_process_pids=live_pids_under(path, process_cwds),
                 age_seconds=age_fn(path),
+                tip=head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None,
             )
         )
     return tuple(states)

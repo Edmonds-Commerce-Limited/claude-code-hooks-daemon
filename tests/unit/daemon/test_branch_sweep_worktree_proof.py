@@ -16,6 +16,9 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_cleanup import (
     CleanupReport,
     ScratchEvacuator,
+    _BulkPlan,
+    _Outcome,
+    _run_batch,
     clean_sweep,
     render,
 )
@@ -78,6 +81,31 @@ def test_a_commit_landed_after_the_plan_keeps_the_worktree(main: Path) -> None:
     assert worktree.exists(), lines
     assert worktree not in report.removed_worktrees
     assert any("proof" in line and "tip" in line for line in report.skipped), lines
+
+
+def test_a_plan_with_no_proof_for_a_held_worktree_refuses_the_removal(main: Path) -> None:
+    worktree = main / _RELATIVE
+    for child in (worktree / "untracked" / "scratch").iterdir():
+        child.unlink()
+    plan = _BulkPlan(
+        repo=main,
+        config=BranchesConfig(),
+        default="main",
+        targets=("main",),
+        line_targets=(),
+        never_work=(),
+        proven=frozenset({_NAME}),
+        remote_tips={},
+        worktrees={_NAME: worktree},
+        proofs={},
+    )
+    outcome = _Outcome()
+
+    _run_batch(plan, [_NAME], outcome)
+
+    assert worktree.exists()
+    assert outcome.removed == []
+    assert any("holds no proof" in line for line in outcome.skipped), outcome.skipped
 
 
 def test_an_unchanged_worktree_is_removed_and_the_report_names_its_proof(main: Path) -> None:

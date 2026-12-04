@@ -30,12 +30,15 @@ def _facts(
     held: str | None = None,
     foreign_side: bool = False,
     unpushed: bool = False,
+    scratch_only: bool | None = None,
 ) -> WorktreeFacts:
+    only = blockers == (_SCRATCH,) if scratch_only is None else scratch_only
     return WorktreeFacts(
         name="wt",
         problems=problems,
         problems_text="wt is not safe to reap: " + "; ".join(p.text for p in problems),
         blockers=lambda: blockers,
+        scratch_only=lambda: only,
         describe_blockers=_describe,
         unstarted=lambda: unstarted,
         unpushed=lambda: unpushed,
@@ -125,6 +128,12 @@ class TestRemoveVerdicts:
         assert verdict.label == "remove: lossless"
         assert verdict.scratch_first is True
         assert verdict.blockers == (_SCRATCH,)
+
+    def test_a_path_under_scratch_is_not_scratch_alone_unless_the_predicate_says_so(self) -> None:
+        verdict = judge_worktree(_facts(blockers=(_SCRATCH + "x.txt",), scratch_only=False))
+        assert verdict.kind is VerdictKind.KEEP
+        assert verdict.keep is KeepReason.DIRTY
+        assert verdict.scratch_first is False
 
 
 class TestHumanVerdicts:

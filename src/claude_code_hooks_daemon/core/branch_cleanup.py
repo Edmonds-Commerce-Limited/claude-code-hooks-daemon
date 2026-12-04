@@ -87,6 +87,7 @@ from claude_code_hooks_daemon.utils.path_containment import (
     path_relative_to,
 )
 from claude_code_hooks_daemon.utils.regenerable_paths import (
+    NEVER_REGENERABLE,
     SELF_INSTALL_RUNTIME_STORES,
     clone_probe_globs,
     is_regenerable,
@@ -473,11 +474,22 @@ def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdi
             problems=(),
             problems_text="",
             blockers=lambda: worktree_blockers(path, regenerable),
+            scratch_only=lambda: scratch_only(path, regenerable),
             describe_blockers=lambda found: blockers_line(path, found),
             unstarted=lambda: None,
             unpushed=lambda: False,
         )
     )
+
+
+def scratch_only(path: Path, regenerable: Sequence[str]) -> bool:
+    """True when the one thing a removal of ``path`` would lose is its ``untracked/scratch/``.
+
+    No dirty or untracked path and no other kept ignored entry: scratch alone can be
+    archived (restorably) and then lose nothing (Plan 00646 Task 2.3, N774).
+    """
+    dirty, ignored = worktree_blocker_groups(path, regenerable)
+    return not dirty and ignored == (NEVER_REGENERABLE,)
 
 
 def worktree_blockers(path: Path, regenerable: Sequence[str]) -> tuple[str, ...]:
@@ -1322,21 +1334,25 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
                 continue
             proof = plan.proofs.get(name)
-            if proof is not None:
-                moved = proof_change(proof, read_proof(held_by))
-                if moved is not None:
-                    outcome.skipped.append(
-                        f"{name}: the proof ({proof.describe()}) of {held_by} changed before "
-                        f"the removal: {moved}"
-                    )
-                    continue
+            if proof is None:
+                # Fail closed: a removal with nothing to compare against is not proven.
+                outcome.skipped.append(
+                    f"{name}: the plan holds no proof of {held_by}, so it was kept"
+                )
+                continue
+            moved = proof_change(proof, read_proof(held_by))
+            if moved is not None:
+                outcome.skipped.append(
+                    f"{name}: the proof ({proof.describe()}) of {held_by} changed before "
+                    f"the removal: {moved}"
+                )
+                continue
             refused = _remove_worktree(repo, held_by)
             if refused is not None:
                 outcome.skipped.append(f"{name}: git refused to remove {held_by}: {refused}")
                 continue
             outcome.removed.append(held_by)
-            if proof is not None:
-                outcome.removal_proofs[held_by] = proof.describe()
+            outcome.removal_proofs[held_by] = proof.describe()
         local.append(name)
     tips = {name: plan.remote_tips[name] for name in batch if name in plan.remote_tips}
     deleted: tuple[str, ...] = ()
@@ -1654,6 +1670,7 @@ __all__ = [
     "proven_remote_only",
     "remote_delete_advice",
     "render",
+    "scratch_only",
     "sweep_clean_command",
     "sweep_clean_line",
     "worktree_blockers",

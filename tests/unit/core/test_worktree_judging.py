@@ -42,6 +42,7 @@ def test_a_clean_unheld_worktree_is_removable() -> None:
         locked_paths=frozenset(),
         liveness_known=True,
         blockers=_no_blockers,
+        scratch_only_fn=lambda _path: False,
         unstarted=lambda: None,
     )
     assert judge_worktree(facts).kind is VerdictKind.REMOVE
@@ -54,6 +55,7 @@ def test_an_unreadable_worktree_list_is_for_a_human() -> None:
         locked_paths=None,
         liveness_known=True,
         blockers=_no_blockers,
+        scratch_only_fn=lambda _path: False,
         unstarted=lambda: None,
     )
     verdict = judge_worktree(facts)
@@ -68,6 +70,7 @@ def test_an_unreadable_process_table_is_for_a_human() -> None:
         locked_paths=frozenset(),
         liveness_known=False,
         blockers=_no_blockers,
+        scratch_only_fn=lambda _path: False,
         unstarted=lambda: None,
     )
     assert judge_worktree(facts).detail.startswith("liveness unknown")
@@ -81,6 +84,7 @@ def test_a_locked_worktree_is_kept_as_live() -> None:
         locked_paths=frozenset({path}),
         liveness_known=True,
         blockers=_no_blockers,
+        scratch_only_fn=lambda _path: False,
         unstarted=lambda: None,
     )
     verdict = judge_worktree(facts)
@@ -101,6 +105,7 @@ def test_the_blockers_are_read_for_the_path_of_the_state() -> None:
         locked_paths=frozenset(),
         liveness_known=True,
         blockers=blockers,
+        scratch_only_fn=lambda _path: False,
         unstarted=lambda: None,
     )
     verdict = judge_worktree(facts)
@@ -135,6 +140,7 @@ def test_commits_no_remote_holds_are_kept_as_unpushed(tmp_path: Path) -> None:
         locked_paths=frozenset(),
         liveness_known=True,
         blockers=_no_blockers,
+        scratch_only_fn=lambda _path: False,
         unstarted=lambda: None,
     )
     assert judge_worktree(facts).keep is KeepReason.UNPUSHED
