@@ -9833,6 +9833,11 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 
 **Evidence**: `branch-sweep --clean --remote --apply` skipped all 8 merged branches. For each one: "evacuation refused: <file>: LIVE (a tracked background command names the entry)", or "LIVE (not yet due)" / "STUCK (not yet due)". The files are short test and QA captures (`t7.txt`, `eh.txt`, `n838-mypy2.txt`). The commands that wrote them finished hours or days ago. A single stale background-command record keeps a merged, valueless branch in the pool, and the pool stays at 8 of 10.
 
-**Severity**: MEDIUM: an exited background command pins scratch with no TTL, so it pins the branch, and the branch pool fills up. Related: \[[N845]\] and N838 (an exited record holding an entry).
+**Root cause**: none of the 200 records in `untracked/background-processes.jsonl` carries a pid; the tracker writes only command, time, session, task id and `run_in_background`. `read_background_records` holds every pid-less record as "may still be running" for 24 hours. It does this even for FOREGROUND commands, which finished before their tool call returned. N838's release covers only records with a pid, so it never applies.
 
-**Status**: ⬜ Open. Fix direction: when judging LIVE, count a background-command record only while its process is alive (or for one TTL after it exits). Evacuation of a merged branch's worktree should also accept entries that are merely "not yet due", because moving them into the session archive keeps their TTL. Test first.
+**Severity**: HIGH (raised on the owner's word: "its seriously problematic … costing a huge amount across the teams and seats"): every merged branch whose worktree scratch any recent command named stays in the pool, until creating a branch is refused, in every repository the daemon runs in. Related: \[[N845]\] and N838.
+
+**Status**: 🔄 In progress. Two parallel fixes, both to be dogfooded on this repository's 8 held branches and then released:
+
+- branch `fix-n846-pidless-record-release`: release foreground and pid-less records by the quiet window; the live-process scan already proves a running command.
+- branch `fix-n846-merged-worktree-evacuation`: a merged worktree evacuates not-yet-due, STUCK and non-scratch `untracked/` notes into the archive, and `branch-preflight` names that route instead of a keep.
