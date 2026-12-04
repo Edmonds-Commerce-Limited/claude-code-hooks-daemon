@@ -9766,3 +9766,43 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: MEDIUM: a dispatched agent spends its whole run blocked and returns nothing, and the coordinator cannot see the cause until the agent reports it.
 
 **Status**: ⬜ Open. Fix direction: bind the agent to the worktree its dispatch prompt names (a single absolute worktree path, or `isolation: worktree`), falling back to the main thread's checkout only when the prompt names none; or warn at dispatch time when the prompt names a worktree other than the one the agent will be bound to. Test first.
+
+### N840 — a stand-in re-rules and re-journals the same unchanged question on every awaiting-human stop
+
+**Source**: observed in another checkout of this repository, reported by a teammate seat, 2026-12-04.
+
+**Evidence**: a checkout whose seat was blocked on one owner question for several days accumulated 42 plan-journal commits, each a stand-in ruling of "declined" on the same question with the same options. Each `[awaiting-human]` stop must schedule a one-off `[tick:stand-in]` cron (R-STOP-STAND-IN-MISSING). A seat that stops awaiting the human on each tick therefore runs a stand-in every few hours, and each run journals a ruling identical to the last.
+
+**Severity**: LOW: journal noise and a model turn per stand-in, with nothing new decided. In that checkout the noise also kept commits local that nobody wanted to publish.
+
+**Status**: ⬜ Open. Fix direction: read the stand-in scheduler first. Then either skip scheduling a stand-in when the question and options are unchanged since the last stand-in ruling on them, or let it rule without writing a new journal entry. Test first.
+
+### N841 — the cron stop gate reports a declared job "missing" when a re-flowed copy of it is listed
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: after a session restore, both declared persistent crons were created with their prompt text re-flowed into single paragraphs. `CronList` showed both, each led by its `[tick:failsafe]` / `[tick:watchdog]` sentinel. The Stop was still denied R-CRON-STOP-DECLARED with "DECLARED PERSISTENT CRONS MISSING (2 jobs)", and the session had to delete and re-create both with the exact text.
+
+**Severity**: LOW: a misleading message; the fix it gives (re-create) works, but "missing" sent the session looking for a lost record instead of a text mismatch.
+
+**Status**: ⬜ Open. Fix direction: when a listed cron carries the declared job's sentinel but its prompt differs, name the job as "present with a different prompt", not "missing", and keep the same fix.
+
+### N842 — `restart` reports success before the socket is listening, so an immediate `status` says the socket is missing
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a `restart && status` chain after a merge. The old daemon needed SIGKILL after 8 seconds. Then `restart` printed "Daemon started successfully" with the socket path. The `status` that ran next printed "Daemon running but socket not found", "Socket: … (MISSING)" and "27 event socket(s) failed to bind", and exited 1. A second `status` a few seconds later showed the socket present. The new daemon's log says it bound all 31 event sockets.
+
+**Severity**: LOW: a false alarm right after every slow restart. It sent the session into a daemon-outage investigation, and a script that gates on `status` would fail.
+
+**Status**: ⬜ Open. Fix direction: make `restart` (and `start`) wait until the socket accepts a connection before printing success, within a bounded time. Also check where the "27 event sockets failed to bind" figure comes from, since it does not match the new daemon's log. It may be the dead daemon's record. Test first.
+
+### N843 — a sub-agent's Bash write crosses the worktree fence that denies its Write/Edit
+
+**Source**: self-observed in this repository, 2026-12-04. A second occurrence of N839's mis-bound fence, which this entry does not repeat.
+
+**Evidence**: a developer agent bound (as N839 describes) to worktree A, briefed to work only in worktree B, edited a test file in B through a Bash `python3` heredoc before its first Write/Edit into B was denied R-SUBAGENT-CROSS-WORKTREE-WRITE. That Bash edit went through unexamined and was left half-applied and uncommitted. The agent then stopped and reported it.
+
+**Severity**: MEDIUM: the Bash route defeats the fence the guard exists to keep, and leaves a corrupted uncommitted file for the next agent.
+
+**Status**: ⬜ Open. Fix direction: judge a sub-agent's Bash command that writes a file (the same `get_written_file_paths` accessor `lint_on_edit` uses) against the same fence. Test first.

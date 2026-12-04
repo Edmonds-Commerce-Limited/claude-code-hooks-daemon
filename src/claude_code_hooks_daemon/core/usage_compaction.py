@@ -257,3 +257,34 @@ def pre_limit_compaction_due(
             )
         )
     return max(due, key=lambda record: record.used_percent) if due else None
+
+
+def projected_minutes(
+    meter: UsageRiseMeter, snapshot: UsageSnapshot, now: float
+) -> dict[str, float]:
+    """Feed the snapshot's subscription windows to ``meter``; minutes until each is full.
+
+    A window with no usable rate (too few readings, or flat) is left out.
+    """
+    minutes: dict[str, float] = {}
+    for name, window in (
+        (FIVE_HOUR_KEY, snapshot.five_hour),
+        (SEVEN_DAY_KEY, snapshot.seven_day),
+    ):
+        if window is None:
+            continue
+        meter.observe(name, window.used_percentage, window.resets_at, window.observed_at)
+        projected = meter.minutes_to_limit(name, window.used_percentage, window.resets_at, now)
+        if projected is not None:
+            minutes[name] = projected
+    return minutes
+
+
+def status_context_tokens(hook_input: Mapping[str, object]) -> float:
+    """Tokens the session's context holds, from the Status payload; 0 when it carries none."""
+    context = hook_input.get("context_window")
+    if not isinstance(context, Mapping):
+        return 0.0
+    used = float(context.get("used_percentage") or 0)
+    size = int(context.get("context_window_size") or 0)
+    return used * size / _FULL_PERCENT

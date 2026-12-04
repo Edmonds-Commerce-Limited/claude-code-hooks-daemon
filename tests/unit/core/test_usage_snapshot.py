@@ -9,6 +9,9 @@ import pytest
 
 from claude_code_hooks_daemon.core.data_layer import get_data_layer, latest_usage, reset_data_layer
 from claude_code_hooks_daemon.core.usage_snapshot import (
+    HISTORY_FILE_NAME,
+    MAX_HISTORY_LINES,
+    TRIMMED_HISTORY_LINES,
     UsageSnapshot,
     UsageTracker,
     UsageWindow,
@@ -20,6 +23,11 @@ from tests.support.status_usage import (
     SEVEN_DAY_RESETS_AT,
     load_status_payload,
 )
+
+
+def _without_history(state_file: Path) -> list[str]:
+    """File names beside the state file, less the usage history file."""
+    return [p.name for p in state_file.parent.iterdir() if p.name != HISTORY_FILE_NAME]
 
 
 @pytest.fixture
@@ -205,7 +213,7 @@ class TestPersistence:
         tracker.update_from_status_event(
             load_status_payload("main_thread_integer.json"), now=NOW, state_file=state_file
         )
-        assert [p.name for p in state_file.parent.iterdir()] == [state_file.name]
+        assert _without_history(state_file) == [state_file.name]
 
     def test_failed_rename_leaves_no_temp_file_behind(
         self, state_file: Path, caplog: pytest.LogCaptureFixture
@@ -219,7 +227,7 @@ class TestPersistence:
                 load_status_payload("main_thread_integer.json"), now=NOW, state_file=state_file
             )
         assert "usage snapshot" in caplog.text.lower()
-        assert [p.name for p in state_file.parent.iterdir()] == [state_file.name]
+        assert _without_history(state_file) == [state_file.name]
 
     def test_fresh_tracker_reads_the_file(self, state_file: Path) -> None:
         UsageTracker().update_from_status_event(
@@ -514,3 +522,117 @@ class TestDataLayerAccessor:
         snap = latest_usage(now=NOW + 1)
         assert snap is not None and snap.seven_day is not None
         assert snap.seven_day.used_percentage == 3.0
+
+
+class TestUsageHistory:
+    """Plan 00479 Task 9.6: each usage change is appended to a bounded JSONL history."""
+
+    @staticmethod
+    def _lines(state_file: Path) -> list[dict[str, Any]]:
+        path = state_file.parent / HISTORY_FILE_NAME
+        return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+
+    def test_a_change_appends_one_line_keyed_by_the_weekly_reset(self, state_file: Path) -> None:
+        UsageTracker().update_from_status_event(
+            load_status_payload("main_thread_integer.json"), now=NOW, state_file=state_file
+        )
+        (line,) = self._lines(state_file)
+        assert line["weekly_resets_at"] == SEVEN_DAY_RESETS_AT
+        assert line["observed_at"] == NOW
+        assert line["seven_day"]["used_percentage"] == 3.0
+        assert line["five_hour"]["used_percentage"] == 13.0
+
+    def test_unchanged_readings_and_heartbeats_append_nothing(self, state_file: Path) -> None:
+        tracker = UsageTracker()
+        payload = load_status_payload("main_thread_integer.json")
+        tracker.update_from_status_event(payload, now=NOW, state_file=state_file)
+        tracker.update_from_status_event(payload, now=NOW + 1, state_file=state_file)
+        tracker.update_from_status_event(payload, now=NOW + 61, state_file=state_file)
+        assert len(self._lines(state_file)) == 1
+
+    def test_a_changed_reading_appends_another_line(self, state_file: Path) -> None:
+        tracker = UsageTracker()
+        tracker.update_from_status_event(
+            load_status_payload("main_thread_integer.json"), now=NOW, state_file=state_file
+        )
+        tracker.update_from_status_event(
+            load_status_payload("main_thread_fractional.json"), now=NOW + 1, state_file=state_file
+        )
+        assert len(self._lines(state_file)) == 2
+
+    def test_a_restart_does_not_repeat_the_last_reading(self, state_file: Path) -> None:
+        payload = load_status_payload("main_thread_integer.json")
+        UsageTracker().update_from_status_event(payload, now=NOW, state_file=state_file)
+        UsageTracker().update_from_status_event(payload, now=NOW + 5, state_file=state_file)
+        assert len(self._lines(state_file)) == 1
+
+    def test_the_history_is_bounded_to_the_newest_lines(
+        self, state_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("claude_code_hooks_daemon.core.usage_snapshot.MAX_HISTORY_LINES", 6)
+        monkeypatch.setattr("claude_code_hooks_daemon.core.usage_snapshot.TRIMMED_HISTORY_LINES", 4)
+        tracker = UsageTracker()
+        for step in range(9):
+            self._feed(tracker, state_file, step)
+        lines = self._lines(state_file)
+        assert len(lines) <= 6
+        assert [line["seven_day"]["used_percentage"] for line in lines] == [13, 14, 15, 16, 17, 18]
+
+    @staticmethod
+    def _feed(tracker: UsageTracker, state_file: Path, step: int) -> None:
+        payload = load_status_payload("main_thread_integer.json")
+        payload["rate_limits"]["seven_day"]["used_percentage"] = 10 + step
+        tracker.update_from_status_event(payload, now=NOW + step, state_file=state_file)
+
+    def test_trimming_leaves_headroom_so_the_next_append_does_not_rewrite(
+        self, state_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("claude_code_hooks_daemon.core.usage_snapshot.MAX_HISTORY_LINES", 6)
+        monkeypatch.setattr("claude_code_hooks_daemon.core.usage_snapshot.TRIMMED_HISTORY_LINES", 4)
+        tracker = UsageTracker()
+        for step in range(7):
+            self._feed(tracker, state_file, step)
+        history = state_file.parent / HISTORY_FILE_NAME
+        assert len(self._lines(state_file)) == 4
+        inode = history.stat().st_ino
+        self._feed(tracker, state_file, 7)
+        assert len(self._lines(state_file)) == 5
+        assert history.stat().st_ino == inode
+
+    def test_a_torn_last_line_does_not_swallow_the_next_record(self, state_file: Path) -> None:
+        state_file.parent.mkdir(parents=True)
+        history = state_file.parent / HISTORY_FILE_NAME
+        history.write_text('{"observed_at": 1, "weekly_res', encoding="utf-8")
+        UsageTracker().update_from_status_event(
+            load_status_payload("main_thread_integer.json"), now=NOW, state_file=state_file
+        )
+        lines = history.read_text("utf-8").splitlines()
+        assert lines[0] == '{"observed_at": 1, "weekly_res'
+        assert json.loads(lines[1])["seven_day"]["used_percentage"] == 3.0
+
+    def test_the_duplicate_check_reads_only_the_tail(self, state_file: Path) -> None:
+        payload = load_status_payload("main_thread_integer.json")
+        UsageTracker().update_from_status_event(payload, now=NOW, state_file=state_file)
+        history = state_file.parent / HISTORY_FILE_NAME
+        history.write_bytes(b"x" * 1_000_000 + b"\n" + history.read_bytes())
+        UsageTracker().update_from_status_event(payload, now=NOW + 5, state_file=state_file)
+        assert history.read_bytes().count(b"\n") == 2
+
+    def test_the_bound_is_a_sane_default(self) -> None:
+        assert MAX_HISTORY_LINES >= 1000
+        assert 0 < TRIMMED_HISTORY_LINES < MAX_HISTORY_LINES
+
+    def test_a_history_failure_does_not_lose_the_snapshot_file(self, state_file: Path) -> None:
+        state_file.parent.mkdir(parents=True)
+        (state_file.parent / HISTORY_FILE_NAME).mkdir()
+        UsageTracker().update_from_status_event(
+            load_status_payload("main_thread_integer.json"), now=NOW, state_file=state_file
+        )
+        assert json.loads(state_file.read_text("utf-8"))["seven_day"]["used_percentage"] == 3.0
+
+    def test_the_file_carries_no_identity(self, state_file: Path) -> None:
+        UsageTracker().update_from_status_event(
+            load_status_payload("main_thread_integer.json"), now=NOW, state_file=state_file
+        )
+        keys = set(self._lines(state_file)[0])
+        assert keys == {"observed_at", "weekly_resets_at", "five_hour", "seven_day"}
