@@ -9906,11 +9906,11 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Source**: the branch-hygiene dogfood sweep (`branch-sweep --clean --remote --apply`) on this repository.
 
-**Evidence**: two merged worktrees were skipped with "holds N path(s) a removal would lose". The paths were coordinator briefs and test captures written at the worktree's `untracked/` top level, such as `untracked/brief-x.md` and `untracked/qa.txt`. The evacuation path archives only `untracked/scratch/`, so these notes block removal with no automatic route out. The remote branches were deleted; the local branch and the worktree stay.
+**Evidence**: two merged worktrees were skipped with "holds N path(s) a removal would lose". The paths were coordinator briefs and test captures written at the worktree's `untracked/` top level, such as `untracked/brief-x.md` and `untracked/qa.txt`. The evacuation archived only `untracked/scratch/`.
 
-**Severity**: MEDIUM: every seat that writes a brief or capture into a worktree's `untracked/` leaves a merged branch the sweep can never clear, which fills the merged-branch pool.
+**Severity**: MEDIUM: every seat that writes a brief or capture into a worktree's `untracked/` left a merged branch the sweep could never clear.
 
-**Status**: ⬜ Open. Fix direction: once the branch is proven merged, archive ignored files under `untracked/` into the same restorable store the scratch evacuation uses, with a restore line per entry. Keep refusing for ignored content outside `untracked/` (venvs, build output). Briefing guidance should also point captures at the session scratch directory.
+**Status**: ✅ Fixed. A merged worktree's plain ignored files and ignored directories directly in `untracked/` are archived into the same store with a restore line each (`scratch-sweep --root untracked restore <id>`) and expire under the `UNCERTAIN` retention through `scratch-sweep --apply`; symlinks, directories over the inode cap, nested files and content outside `untracked/` still refuse. Release note 174.
 
 ### N852 — after a computed `cd`, an unbraced variable-led word that needs decoding is allowed past the secret guard's directory cap
 
@@ -9931,6 +9931,26 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW: these are false positives in large projects only; the workaround is to drop the backslash or split the glob.
 
 **Status**: ⬜ Open. Fix direction: decode `\X` to `X` before resolving a word by name, and brace-expand before expanding each glob, so that the word is resolved instead of failing closed.
+
+### N854 — a worktree scratch entry whose name is taken in the main checkout's session directory blocked evacuation and asked a human
+
+**Source**: the dogfood sweep, worktree `fix-secret-guard-extglob-quoted-jq`.
+
+**Evidence**: "evacuation refused: ...: the main checkout's session directory for this session already holds .../mv.txt; a worktree entry never replaces or is renamed over it: a human moves one of them aside ...".
+
+**Severity**: MEDIUM: a human step on a merged branch, repeated for every collision.
+
+**Status**: ✅ Fixed. The colliding entry is archived under its own archive id; the existing entry is never touched; the restore line says a restore never overwrites, so the existing one is moved aside first. Release note 174.
+
+### N855 — a worktree scratch directory named like the running session was held by a command run in the main checkout
+
+**Source**: the dogfood sweep, worktree `claude-md-progressive-disclosure-design`.
+
+**Evidence**: "session directory not removed: held: something still names a path inside it". The holders were the coordinator's `gh pr checks 410 --watch > untracked/scratch/<session>/ci/410-watch.txt` and its shell wrapper, both running in the main checkout. Their relative path matched the worktree's same-named directory because the liveness check did not use the process's working directory.
+
+**Severity**: MEDIUM: a false hold that kept a merged branch for as long as the command ran.
+
+**Status**: ✅ Fixed. A process's bare relative path is resolved against its own working directory; ambiguous texts (`..`, a `cd` elsewhere, a path named before the `cd`, quoted words) and background records still hold. Release note 174.
 
 ### N856 — the reaper's hidden-holder test does not exercise the admin-dir check, and its git fake reads the real disk
 

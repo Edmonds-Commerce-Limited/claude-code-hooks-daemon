@@ -199,16 +199,22 @@ class TestScratchOnlyWorktree:
 
 
 class TestStillRefused:
-    def test_a_note_outside_scratch_keeps_it_and_touches_no_scratch(self, main: Path) -> None:
+    def test_ignored_content_outside_untracked_keeps_it_and_touches_no_scratch(
+        self, main: Path
+    ) -> None:
         _old_scratch(main)
-        (_worktree(main) / "untracked" / "pr-body.md").write_text("agent notes\n")
+        exclude = main / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text("notes/\n")
+        (_worktree(main) / "notes").mkdir()
+        (_worktree(main) / "notes" / "pr-body.md").write_text("agent notes\n")
 
         report = _sweep(main)
 
         assert _worktree(main).is_dir()
         assert (_worktree(main) / "untracked" / "scratch" / "old" / "a.txt").is_file()
         assert not (main / "untracked" / "scratch-archive").exists()
-        assert any("untracked/pr-body.md" in line for line in report.skipped)
+        assert any("notes/" in line for line in report.skipped)
 
     def test_a_stray_untracked_file_keeps_it(self, main: Path) -> None:
         _old_scratch(main)

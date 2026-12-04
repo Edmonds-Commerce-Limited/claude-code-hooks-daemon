@@ -6895,7 +6895,10 @@ def cmd_scratch_sweep(
     import dataclasses
 
     from claude_code_hooks_daemon.core import scratch_sweep
-    from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
+    from claude_code_hooks_daemon.core.untracked_roots import (
+        loose_restore_root,
+        resolve_sweep_root,
+    )
 
     repo = get_project_path(getattr(args, "project_root", None))
     config = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml")
@@ -6910,6 +6913,9 @@ def cmd_scratch_sweep(
         config=config.scratch,
         reference_roots=tuple(config.reference_repos.roots),
     )
+    if action == "restore":
+        # Files archived from a merged worktree's untracked/ come back to untracked/ (N851).
+        sweep_root = loose_restore_root(root, project_root=repo) or sweep_root
     sources = _ScratchSources(
         repo=repo,
         config=config,
@@ -7640,6 +7646,7 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         StoreRefused,
     )
     from claude_code_hooks_daemon.core.scratch_archive_apply import (
+        LOOSE_ROOT,
         ApplyFacts,
         ApplySettings,
         apply_sessions,
@@ -7681,6 +7688,8 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         entry_live=live_in(resolved, relative),
         referenced=parent_references,
         discard_shared_reading=sources.discard_shared_reading,
+        # Loose files a worktree evacuation archived (N851) expire with the rest.
+        loose_referenced=references_of(LOOSE_ROOT),
     )
 
     def for_session(name: str) -> ApplyFacts:

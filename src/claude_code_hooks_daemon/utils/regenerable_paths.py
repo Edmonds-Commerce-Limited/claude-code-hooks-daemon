@@ -21,6 +21,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
+import re
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 
@@ -73,6 +74,43 @@ SELF_INSTALL_RUNTIME_STORES: tuple[str, ...] = (
 
 #: The scratch notes directory: always a blocker, whatever a project lists.
 NEVER_REGENERABLE = "untracked/scratch/"
+
+#: A plain file directly in ``untracked/``: a brief or a capture left beside the scratch
+#: directory. One safe path segment (the archive's own entry-name rule), not hidden.
+_LOOSE_UNTRACKED = re.compile(r"untracked/(?P<name>[A-Za-z0-9_+@~][A-Za-z0-9._+@~-]{0,99})")
+
+#: ``untracked/`` names the sweep never judges, so never a loose file to archive.
+_NEVER_LOOSE = frozenset({"scratch", "repos", "scratch-archive"})
+
+
+def is_loose_untracked_file(entry: str) -> bool:
+    """True for an ignored ``git ls-files --directory`` entry that is a plain top-level file.
+
+    A directory (trailing ``/``), a path below ``untracked/`` and anything outside
+    ``untracked/`` are not (:func:`is_loose_untracked_dir` takes the directory).
+    """
+    found = _LOOSE_UNTRACKED.fullmatch(entry)
+    return found is not None and found.group("name") not in _NEVER_LOOSE
+
+
+def is_loose_untracked_dir(entry: str) -> bool:
+    """True for an ignored ``git ls-files --directory`` entry that is a top-level directory.
+
+    One safe segment directly in ``untracked/``, ending ``/``, never one of the
+    names the sweep leaves alone (``scratch``). Regenerable stores (venvs, build
+    output) never reach this: they are filtered out of the ignored entries before
+    it is asked, and an unlisted one stays a blocker as before (N851).
+    """
+    if not entry.endswith("/"):
+        return False
+    found = _LOOSE_UNTRACKED.fullmatch(entry.removesuffix("/"))
+    return found is not None and found.group("name") not in _NEVER_LOOSE
+
+
+def is_loose_untracked_entry(entry: str) -> bool:
+    """True for a top-level plain file or directory of ``untracked/`` a merged worktree may archive."""
+    return is_loose_untracked_file(entry) or is_loose_untracked_dir(entry)
+
 
 #: Entries checked to prove a pattern list leaves the scratch directory alone.
 _NEVER_REGENERABLE_PROBES = (NEVER_REGENERABLE, f"{NEVER_REGENERABLE}notes.md")
@@ -258,6 +296,9 @@ __all__ = [
     "SELF_INSTALL_RUNTIME_STORES",
     "LockRegeneratedRule",
     "clone_probe_globs",
+    "is_loose_untracked_dir",
+    "is_loose_untracked_entry",
+    "is_loose_untracked_file",
     "is_regenerable",
     "lock_regenerated_dirs",
     "never_regenerable_violations",

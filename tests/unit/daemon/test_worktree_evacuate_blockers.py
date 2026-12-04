@@ -193,14 +193,17 @@ class TestEachBlockingVerdictKeepsTheWorktree:
     def test_a_blocker_outside_the_scratch_root(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Ignored content beside scratch is not evacuation's to pack: no question."""
+        """Ignored content outside untracked/ is not packed (a top-level directory of it now is)."""
         _due_entry(tree)
-        _write(_worktree(tree) / "untracked" / "other.txt", b"beside", time.time())
+        exclude = _main(tree) / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text("build/\n")
+        _write(_worktree(tree) / "build" / "a.txt", b"beside", time.time())
         before = _inodes(_scratch(tree))
 
         rc, out = _run(tree, capsys)
 
-        _assert_kept(tree, rc, out, before, "untracked/other.txt")
+        _assert_kept(tree, rc, out, before, "build/")
         assert "evacuation refused" not in out, out
 
     def test_incomplete_walk(

@@ -190,4 +190,24 @@ def resolve_sweep_root(
     return SweepRoot(Path(root), ttl, "", ordered, notes, apply_refusal)
 
 
-__all__ = ["NEVER_SWEPT", "SCRATCH_KEY", "SweepRoot", "resolve_sweep_root"]
+def loose_restore_root(root: Path, *, project_root: Path) -> SweepRoot | None:
+    """The project's ``untracked/`` itself as a ``restore`` target, or None for any other root.
+
+    Plain files archived from a merged worktree's ``untracked/`` (N851) are recorded
+    under ``untracked`` and come back there. The directory is never judged, applied
+    to or expired (no TTL), so this is for ``restore`` only: the caller keeps
+    every other action on :func:`resolve_sweep_root`'s refusal.
+    """
+    project = _forms(project_root)
+    if not all(form in {p / _UNTRACKED for p in project} for form in _forms(root)):
+        return None
+    return SweepRoot(Path(root), 0, "")
+
+
+__all__ = [
+    "NEVER_SWEPT",
+    "SCRATCH_KEY",
+    "SweepRoot",
+    "loose_restore_root",
+    "resolve_sweep_root",
+]
