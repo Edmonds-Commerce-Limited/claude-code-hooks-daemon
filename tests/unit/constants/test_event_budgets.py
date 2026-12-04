@@ -98,7 +98,7 @@ class TestBudgetOrdering:
             Timeout.GIT_WORKTREE_UNDO_CALLS
         )
         assert Timeout.GIT_WORKTREE_CLEANUP_CALLS == cleanup_calls
-        # Seven undo calls plus the branch-held check's two (worktree list, rev-parse).
+        # Eight undo calls plus the branch-held check's two (worktree list, rev-parse).
         assert Timeout.GIT_WORKTREE_UNDO_CALLS == 10
         expected = (
             attempts * Timeout.GIT_WORKTREE_ADD_MAX
@@ -141,6 +141,24 @@ class TestBudgetOrdering:
         assert adds == Timeout.GIT_WORKTREE_ADD_ATTEMPTS
         verdict = Timeout.GIT_BRANCH_METADATA_MAX * Timeout.GIT_BRANCH_CREATION_CALLS
         assert sum(timeouts) + verdict <= Timeout.EVENT_HANDLER_BUDGET[EventType.WORKTREE_CREATE]
+
+    def test_checked_out_refusal_passes_its_timeout_to_both_git_calls(self, tmp_path: Path) -> None:
+        """The listing succeeds empty, so the admin-dir pass's rev-parse runs and is bounded too."""
+        calls: list[tuple[tuple[str, ...], float]] = []
+
+        def fake_run_git(cwd: Path, *args: str, timeout: float = 0, **_: Any) -> Any:
+            calls.append((args, timeout))
+            if args[:2] == ("worktree", "list"):
+                return subprocess.CompletedProcess(["git", *args], 0, "", "")
+            return subprocess.CompletedProcess(["git", *args], 1, "", "boom")
+
+        with patch.object(branch_safety, "run_git", fake_run_git):
+            refusal = branch_safety.checked_out_refusal(
+                tmp_path, "b", timeout=Timeout.GIT_WORKTREE_CLEANUP_MAX
+            )
+        assert refusal is not None
+        assert [args[0] for args, _ in calls] == ["worktree", "rev-parse"]
+        assert all(value <= Timeout.GIT_WORKTREE_CLEANUP_MAX for _, value in calls)
 
     def test_creation_verdict_calls_are_short(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.config.models import BranchesConfig, BranchWipConfig
