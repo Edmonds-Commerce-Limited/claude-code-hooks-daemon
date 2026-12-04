@@ -723,6 +723,7 @@ def _sources(main: Path, worktree: Path, config: Any, seams: EvacuateSeams) -> A
         release_finished_after_minutes=float(config.branches.evacuation_quiet_minutes),
         # A young repository is classified here only, so PROTECTED still refuses (N846).
         classify_young_repos=True,
+        evacuating=True,
     )
 
 

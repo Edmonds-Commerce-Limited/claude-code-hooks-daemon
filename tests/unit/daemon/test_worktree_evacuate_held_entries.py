@@ -176,6 +176,30 @@ class TestOnlyAnEvacuationReleasesStuckAndSessionHolds:
         assert pressured_count(report, Pressure(idle_hours=0, ttl_hours=24, evacuating=True)) == 0
 
 
+class TestUnreadableGitPointer:
+    """N859: a pytest base-temp copy holding an unreadable ``.git`` pointer is still evacuated."""
+
+    def test_the_entry_is_archived_never_expiring_and_restores_intact(self, main: Path) -> None:
+        entry = _scratch(main) / "bt-red" / "b"
+        entry.mkdir(parents=True)
+        (entry / "data.txt").write_bytes(b"fixture data")
+        (entry / ".git").write_bytes(b"not a gitdir pointer\n")
+
+        report = _sweep(main, ahead=2 * _HOUR)
+
+        lines = render(report)
+        assert not _worktree(main).exists(), lines
+        assert _NAME not in _heads(main), lines
+        assert _verdicts(main) == ["STUCK"], lines
+        assert _expiries(main) == [None], lines
+        ids = _restore_ids(lines)
+        assert len(ids) == 1, lines
+        _restore(main, ids[0])
+        restored = main / "untracked" / "scratch" / "bt-red" / "b"
+        assert (restored / "data.txt").read_bytes() == b"fixture data"
+        assert (restored / ".git").read_bytes() == b"not a gitdir pointer\n"
+
+
 class TestYoungRepositoryEntry:
     def test_it_is_evacuated_restorable_and_the_branch_deleted(self, main: Path) -> None:
         _young_repository(main)

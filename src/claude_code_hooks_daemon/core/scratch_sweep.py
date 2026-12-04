@@ -282,6 +282,7 @@ def run_sweep(
     hash_budget: HashBudget | None = None,
     plan_dir: str | None = None,
     classify_young_repos: bool = False,
+    evacuating: bool = False,
 ) -> SweepReport:
     """Judge every entry of a resolved sweep root; read only.
 
@@ -295,6 +296,9 @@ def run_sweep(
     ``classify_young_repos`` classifies the repositories of entries still inside
     their TTL as well; only a merged worktree's evacuation sets it (N846), so
     plain pressure mode never finds a young repository eligible.
+    ``evacuating`` marks a worktree evacuation, which archives every entry
+    restorably and never deletes one; only then does an unreadable git pointer
+    stop being a refusal of the whole sweep (N859).
 
     Each real session directory that is not itself a repository is judged again
     as a sub-root of its own (``SweepReport.sessions``): its children are the
@@ -312,6 +316,7 @@ def run_sweep(
             scandir,
             plan_dir,
             classify_young_repos,
+            evacuating,
         ),
         hash_budget or HashBudget(),
         None,
@@ -331,6 +336,7 @@ class _Context:
     scandir: ScandirFn
     plan_dir: str | None
     classify_young_repos: bool = False
+    evacuating: bool = False
 
 
 def _run(
@@ -440,7 +446,7 @@ def _run(
     if references.unknown:
         reasons.append(references.unknown)
     if dependency_unknown:
-        if ctx.classify_young_repos:
+        if ctx.evacuating:
             # A worktree evacuation archives every entry restorably and never deletes one,
             # and an unread pointer leaves each actionable row STUCK (archived
             # never-expiring) while every real hold still holds; what the pointer could
@@ -598,7 +604,7 @@ def _with_dependencies(
         reason = (
             f"{len(unknown)} git pointer(s) unknown (first: {unknown[0]}), so which "
             "entries other entries depend on is unknown; repair or delete that pointer "
-            "file by hand, or evacuate the worktree, which archives it restorably"
+            "file by hand (a worktree evacuation instead archives it restorably)"
         )
     rows: list[EntryRow] = []
     for row, _pointers in judged:

@@ -741,20 +741,24 @@ def _skip_reason(row: EntryRow) -> str:
     return f"{pending_verdict(row).value} (not yet due: within its TTL)"
 
 
-def _safe_fresh(facts: ApplyFacts, name: str, *, check_references: bool) -> bool:
-    """:func:`_safe` after the claim's rename, on a process table read now, never an older one."""
+def _safe_fresh(facts: ApplyFacts, name: str, *, check_references: bool) -> str | None:
+    """:func:`_refusal` after the claim's rename, on a process table read now, never an older one."""
     facts.discard_shared_reading()
-    return _safe(facts, name, check_references=check_references)
+    return _refusal(facts, name, check_references=check_references)
 
 
-def _safe(facts: ApplyFacts, name: str, *, check_references: bool = True) -> bool:
-    """A fresh liveness and reference reading both say the entry may go.
+def _refusal(facts: ApplyFacts, name: str, *, check_references: bool = True) -> str | None:
+    """None when a fresh liveness and reference reading both say the entry may go; else why not.
 
     ``check_references`` is False only for a REFERENCED or STUCK row of a worktree
     evacuation, whose archive never expires (:func:`_reference_holds`); liveness is
     always read.
     """
-    return not facts.entry_live(name) and not (check_references and facts.referenced(name))
+    if facts.entry_live(name):
+        return "entry is live"
+    if check_references and facts.referenced(name):
+        return "entry is referenced by a tracked file (or its references cannot be read)"
+    return None
 
 
 def _apply_row(
@@ -798,7 +802,7 @@ def _apply_row(
             expected,
             max_inodes=settings.max_inodes,
             max_depth=settings.max_depth,
-            liveness_ok=lambda: _safe_fresh(
+            liveness_check=lambda: _safe_fresh(
                 facts, name, check_references=_reference_holds(row, settings.pressure)
             ),
         )

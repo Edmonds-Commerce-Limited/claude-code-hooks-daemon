@@ -394,10 +394,14 @@ def claim(
     *,
     max_inodes: int,
     max_depth: int = DEFAULT_MAX_DEPTH,
-    liveness_ok: Callable[[], bool] | None = None,
+    liveness_check: Callable[[], str | None] | None = None,
     clock: Callable[[], int] = time.time_ns,
 ) -> Claimed | RenamedBack:
-    """Claim ``name`` and re-check it; return the claim, or the reason it was renamed back."""
+    """Claim ``name`` and re-check it; return the claim, or the reason it was renamed back.
+
+    ``liveness_check`` returns None when the entry may go, else the reason it
+    may not (live, referenced, ...), which is carried to :class:`RenamedBack`.
+    """
     check_entry_name(name)
     try:
         rename_noreplace(parent_fd, name, CLAIM_PREFIX + name)
@@ -413,13 +417,13 @@ def claim(
         return release(handle, f"the claimed entry could not be walked: {exc}")
     if actual != expected:
         return release(handle, "fingerprint changed since classification")
-    if liveness_ok is not None:
+    if liveness_check is not None:
         try:
-            live_ok = liveness_ok()
+            refusal = liveness_check()
         except Exception as exc:
             return release(handle, f"liveness check failed: {exc!r}")
-        if not live_ok:
-            return release(handle, "entry is live")
+        if refusal is not None:
+            return release(handle, refusal)
     return handle
 
 

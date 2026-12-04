@@ -827,7 +827,7 @@ class TestCrossEntryDependencies:
         os.mkfifo(gp.tree.root / "b" / ".git")
         now = _now()
         _old(gp.tree, now)
-        report = _git_sweep(gp, now, classify_young_repos=True)
+        report = _git_sweep(gp, now, evacuating=True)
         assert report.complete
         assert not report.incomplete_reasons
         verdicts = _verdicts(report)
@@ -845,9 +845,34 @@ class TestCrossEntryDependencies:
         os.mkfifo(gp.tree.root / "b" / ".git")
         now = _now()
         _old(gp.tree, now)
-        report = _git_sweep(gp, now, classify_young_repos=True)
+        report = _git_sweep(gp, now, evacuating=True)
         assert report.complete
         assert _verdicts(report)["a"] == "PROTECTED"
+
+    def test_n859_classifying_young_repositories_alone_does_not_relax_the_refusal(
+        self, tmp_path: Path
+    ) -> None:
+        """Only an evacuation relaxes it: the young-repository flag is a different question."""
+        gp = build_git_project(tmp_path)
+        gp.tree.file("a.log")
+        gp.tree.directory("b")
+        os.mkfifo(gp.tree.root / "b" / ".git")
+        now = _now()
+        _old(gp.tree, now)
+        report = _git_sweep(gp, now, classify_young_repos=True)
+        assert not report.complete
+        assert any("b/.git" in reason for reason in report.incomplete_reasons)
+
+    def test_n859_the_refusal_advice_is_true_for_any_checkout(self, tmp_path: Path) -> None:
+        """A plain sweep may be the main checkout's own scratch: no 'evacuate' instruction."""
+        gp = build_git_project(tmp_path)
+        gp.tree.directory("b")
+        os.mkfifo(gp.tree.root / "b" / ".git")
+        now = _now()
+        _old(gp.tree, now)
+        text = " ".join(_git_sweep(gp, now).incomplete_reasons)
+        assert "repair or delete that pointer" in text
+        assert "evacuate the worktree" not in text
 
     def test_n1_an_entry_lending_its_objects_is_protected(self, tmp_path: Path) -> None:
         """N1: ``git clone --shared`` leaves the borrower needing the lender's objects."""
