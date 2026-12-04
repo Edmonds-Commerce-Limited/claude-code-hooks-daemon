@@ -183,6 +183,16 @@ class TestBlockers:
         result = gate(report(root, row("a", Verdict.LIVE, due=False)))
         assert result.blockers == ("a: LIVE",)
 
+    @pytest.mark.parametrize("due", [True, False])
+    def test_a_holding_row_names_its_first_reason(self, root: Path, due: bool) -> None:
+        make(root, "a")
+        held = dataclasses.replace(
+            row("a", Verdict.LIVE, due=due),
+            reasons=("a tracked background command names the entry", "second"),
+        )
+        result = gate(report(root, held))
+        assert result.blockers == ("a: LIVE (a tracked background command names the entry)",)
+
     def test_a_not_due_row_held_as_kept_blocks(self, root: Path) -> None:
         make(root, "a")
         result = gate(report(root, not_due("a", Verdict.KEPT)))
