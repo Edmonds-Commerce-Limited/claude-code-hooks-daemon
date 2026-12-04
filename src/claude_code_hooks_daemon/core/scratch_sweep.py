@@ -44,8 +44,8 @@ from claude_code_hooks_daemon.core.scratch_filing import (
 )
 from claude_code_hooks_daemon.core.scratch_liveness import (
     LivenessInputs,
-    command_names_path,
     entry_liveness,
+    session_hold_reasons,
 )
 from claude_code_hooks_daemon.core.scratch_references import (
     References,
@@ -657,22 +657,16 @@ def _container_holds(
     session = root / name
     if keep_marker_present(session):
         holds.append((Verdict.KEPT, "the session directory holds a keep marker"))
-    resolved = parent.resolved_root / name
-    for pid, cwd in sorted(inputs.cwds.items()):
-        if Path(cwd) == resolved:
-            holds.append(
-                (Verdict.LIVE, f"process {pid} has its working directory at the session directory")
-            )
-            break
-    needles = [str(resolved)]
-    if parent.relative_root:
-        needles.append(f"{parent.relative_root}/{name}")
-    if any(_names_session(command, needles) for command in inputs.background.commands):
-        holds.append((Verdict.LIVE, "a tracked background command names the session directory"))
-    for pid, text in sorted(inputs.process_texts.items()):
-        if _names_session(text, needles):
-            holds.append((Verdict.LIVE, f"process {pid} names the session directory"))
-            break
+    holds.extend(
+        (Verdict.LIVE, reason)
+        for reason in session_hold_reasons(
+            resolved=parent.resolved_root / name,
+            relative=f"{parent.relative_root}/{name}" if parent.relative_root else None,
+            cwds=inputs.cwds,
+            commands=inputs.background.commands,
+            process_texts=inputs.process_texts,
+        )
+    )
     if parent.references.root_sites:
         holds.append((Verdict.REFERENCED, "a tracked file names the root above the session"))
     if name in parent.depended_on:
@@ -684,26 +678,6 @@ def _container_holds(
     recorded = {} if manifest is None else manifest.entries
     ttls = {key: record.ttl_hours for key, record in recorded.items() if record.ttl_hours}
     return _Container(tuple(holds), unproved, ttls)
-
-
-#: A path component that climbs out of the directory it is written under.
-_PARENT_DIR = ".."
-
-
-def _names_session(text: str, needles: list[str]) -> bool:
-    """Whether ``text`` reaches every child of the session directory ``needles`` name.
-
-    Only text naming the directory itself does (Plan 00646): one naming
-    ``<session>/<child>`` is judged against that child alone. Except when it
-    also climbs with ``..`` (``cd <session>/work && cat ../cache/x``), which
-    may reach any sibling: then it holds them all.
-    """
-    for needle in needles:
-        if command_names_path(text, needle, itself=True):
-            return True
-        if _PARENT_DIR in text and command_names_path(text, needle):
-            return True
-    return False
 
 
 def _carried_down(row: EntryRow, container: _Container) -> EntryRow:

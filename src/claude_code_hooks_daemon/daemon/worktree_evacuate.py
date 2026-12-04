@@ -400,6 +400,7 @@ def _pack(
                 lambda: build_references(sources.project_git(), relative)
             ),
             container_referenced=parent_references.root_named,
+            container_live=lambda: sources.container_live(resolved, _SCRATCH_RELATIVE, session),
         )
 
     settings = ApplySettings(
