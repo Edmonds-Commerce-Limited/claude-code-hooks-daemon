@@ -486,6 +486,15 @@ def _rest_may_name_root(rest: str, root: str) -> bool:
     return False
 
 
+#: What separates words and option values in a command, for the ``..`` check.
+_WORD_SPLIT = re.compile(r"""[\s'"=:;&|<>()]+""")
+
+
+def _has_dotdot_word(rest: str) -> bool:
+    """Whether any word of ``rest`` has a ``..`` path component (``-c ../..``, ``--dir=..``)."""
+    return any(".." in word.split("/") for word in _WORD_SPLIT.split(rest))
+
+
 def _leading_cd_directory(command: str, root: str) -> str | None:
     """The literal absolute directory a command ``cd``s into first and never leaves, else ``None``.
 
@@ -501,7 +510,7 @@ def _leading_cd_directory(command: str, root: str) -> str | None:
     target, rest = found.groups()
     if not target.startswith("/") or _DYNAMIC_PREFIX.search(target) or ".." in target.split("/"):
         return None
-    if _BASE_CHANGE.search(rest) or _rest_may_name_root(rest, root):
+    if _BASE_CHANGE.search(rest) or _has_dotdot_word(rest) or _rest_may_name_root(rest, root):
         return None
     return target
 
@@ -544,7 +553,11 @@ def command_names_path(
     cd_elsewhere = False
     if relative and root is not None:
         cd_dir = _leading_cd_directory(command, root)
-        cd_elsewhere = cd_dir is not None and os.path.realpath(cd_dir) != os.path.realpath(root)
+        # The resolved needle, not the directories: a symlinked ``untracked`` or
+        # ``scratch`` in the other checkout can land the relative path in this one.
+        cd_elsewhere = cd_dir is not None and os.path.realpath(
+            Path(cd_dir) / needle
+        ) != os.path.realpath(Path(root) / needle)
     start = command.find(needle)
     while start != -1:
         before = command[:start]

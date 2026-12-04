@@ -579,6 +579,45 @@ class TestLeadingCdResolvesRelativeNeedle:
         assert command_names_path(f"cd {T_OTHER}/../wt && cat {T_REL}", T_REL, root=T_ROOT)
         assert command_names_path(f"cd {T_OTHER}/.. && cat {T_REL}", T_REL, root=T_ROOT)
 
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            f'tmux new -d -c ../../.. "rm -rf {T_REL}"',
+            f"just -d ../../.. clean {T_REL}",
+            f"tool --dir=../.. {T_REL}",
+            f"tool '..' {T_REL}",
+        ],
+    )
+    def test_a_relative_dotdot_word_in_the_rest_pins(self, tool: str) -> None:
+        command = f"cd {T_OTHER} && {tool}"
+        assert command_names_path(command, T_REL, root=T_ROOT)
+
+    def test_a_dotted_file_name_is_not_a_dotdot_component(self) -> None:
+        assert not command_names_path(f"cd {T_OTHER} && cat a..b {T_REL}", T_REL, root=T_ROOT)
+
+    def test_a_symlinked_untracked_in_the_other_checkout_pins(self, tmp_path: Path) -> None:
+        root = tmp_path / "root"
+        (root / "untracked" / "scratch").mkdir(parents=True)
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "untracked").symlink_to(root / "untracked")
+        assert command_names_path(f"cd {other} && cat {T_REL}", T_REL, root=str(root))
+
+    def test_a_symlinked_scratch_in_the_other_checkout_pins(self, tmp_path: Path) -> None:
+        root = tmp_path / "root"
+        (root / "untracked" / "scratch").mkdir(parents=True)
+        other = tmp_path / "other"
+        (other / "untracked").mkdir(parents=True)
+        (other / "untracked" / "scratch").symlink_to(root / "untracked" / "scratch")
+        assert command_names_path(f"cd {other} && cat {T_REL}", T_REL, root=str(root))
+
+    def test_a_separate_real_checkout_still_releases(self, tmp_path: Path) -> None:
+        root = tmp_path / "root"
+        (root / "untracked" / "scratch").mkdir(parents=True)
+        other = tmp_path / "other"
+        (other / "untracked" / "scratch").mkdir(parents=True)
+        assert not command_names_path(f"cd {other} && cat {T_REL}", T_REL, root=str(root))
+
     def test_a_dot_slash_token_resolves_the_same(self) -> None:
         assert not command_names_path(f"cd {T_OTHER} && cat ./{T_REL}", T_REL, root=T_ROOT)
 
