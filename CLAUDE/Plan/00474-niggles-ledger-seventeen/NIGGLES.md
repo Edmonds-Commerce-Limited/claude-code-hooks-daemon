@@ -9931,3 +9931,21 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW: these are false positives in large projects only; the workaround is to drop the backslash or split the glob.
 
 **Status**: ⬜ Open. Fix direction: decode `\X` to `X` before resolving a word by name, and brace-expand before expanding each glob, so that the word is resolved instead of failing closed.
+
+### N856 — the reaper's hidden-holder test does not exercise the admin-dir check, and its git fake reads the real disk
+
+**Source**: the independent review of PR #409 (GitHub #404), commit 419d46c02.
+
+**Evidence**:
+
+- In `tests/unit/daemon/test_cli_worktree_reap.py`, the test whose holder is named `/elsewhere/hidden` puts that holder in the git listing. The admin-dir `HEAD` path of `checked_out_refusal` is never reached, so the test also passes on the old code.
+- The fake's common dir is `/repo/.git`, so the check reads the real disk.
+- In `daemon/branch_safety.py`, `GitOutcome` duplicates the `GitResult` protocol in `core/worktree_reaping.py`.
+
+**Severity**: LOW. The behaviour is covered by `test_branch_sweep_checked_out_survives.py` on real repositories, but this test's name claims coverage it does not give.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Give the fake a `tmp_path` common dir.
+- Add a test whose only holder is an admin-dir `HEAD`, and rename the listed-holder test.
+- Move one shared git-result protocol into `utils/git_repo` and import it in both places.
