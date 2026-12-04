@@ -9979,3 +9979,23 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. The window is short and the store lock is held, but a marker dropped in it is still archived and expires after retention.
 
 **Status**: ⬜ Open. Fix direction: re-check the keep marker per row inside `_apply_row`, just before packing, and hold the row as KEPT.
+
+### N858 — destructive_git's worktree-removal judgement can still overrun the 20 s chain deadline, and two of its tests are loose
+
+**Source**: the third independent review of PR #412 (GitHub #405), commit c41c3050a. It approved: none of these fail open.
+
+**Evidence**:
+
+- `destructive_git.py` runs `worktree_side_denial` under its own 10 s deadline (`worktree_side_guard.py:214`) before the judge's 15 s (`Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET`). The worst case is 25 s, over `CHAIN_DEADLINE_DEFAULT` (20 s). The chain deadline then denies with "not judged in time", which fails closed, but the timed-out message is lost. The `timeout.py` comment and release note 175 also leave out time that other handlers in the chain spend.
+- The judgement's filesystem work (`_empty_tree`, `_links_only_tree`, `seed_copy_is_identical`, `branch_cleanup.py:386-430`, `:659`) is not bounded by the deadline. This code is older than #412.
+- `test_every_removal_of_a_command_shares_one_judge_wide_deadline` spies only `branch_cleanup.run_git`, so it would miss a containment proof or `_commit_of` that runs outside the deadline.
+- An assertion on "timed out after 15 s" passes only because `round()` rounds up the remaining time.
+
+**Severity**: LOW. Every path fails closed; the cost is a less helpful message on a very slow repository.
+
+**Status**: ⬜ Open. Fix direction:
+
+- One handler-wide deadline that spans both the side check and the judge.
+- A depth or entry cap on the tree walks.
+- Spy on `git_repo.subprocess.run` in the shared-deadline test.
+- Match the time in the message with a pattern, not an exact number.
