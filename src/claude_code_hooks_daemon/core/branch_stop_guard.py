@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
@@ -43,9 +43,15 @@ from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_refl
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import SEE_SUBMODULES, run_git
+from claude_code_hooks_daemon.utils.git_repo import (
+    SEE_SUBMODULES,
+    parse_worktree_porcelain,
+    run_git,
+)
 
 logger = logging.getLogger(__name__)
+
+_SECONDS_PER_DAY: Final[float] = 86400.0
 
 _DONE_STATES = frozenset(
     {BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE, BranchState.PATCH_EQUIVALENT}
@@ -112,8 +118,22 @@ class _GitResult(Protocol):
 class _Budget:
     """A deadline shared by every git call of one judgement."""
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, seconds: float, repo: Path | None = None) -> None:
         self._deadline = time.monotonic() + seconds
+        self._repo = repo
+        self._main: Path | None = None
+        self._main_read = False
+
+    def main_worktree(self) -> Path | None:
+        """The main worktree, read once under this budget; None when it cannot be read."""
+        if not self._main_read and self._repo is not None:
+            self._main_read = True
+            result = self.git(self._repo, "worktree", "list", "--porcelain")
+            if result is not None and result.returncode == 0:
+                records = parse_worktree_porcelain(result.stdout)
+                if records:
+                    self._main = records[0].path.resolve()
+        return self._main
 
     def git(self, cwd: Path, *args: str) -> _GitResult | None:
         """Run git, or None when the budget is spent."""
@@ -148,6 +168,36 @@ def _merged_commands(record: BranchRecord, remote: str) -> tuple[str, ...]:
     if record.remote_tip is not None:
         commands.append(f"git push {shlex.quote(remote)} --delete {name}")
     return tuple(commands)
+
+
+def _is_kept(record: BranchRecord, config: BranchesConfig) -> bool:
+    """Whether a live ``branch-keep`` note holds the merged branch.
+
+    The lapse is computed here from the note's age, not read from ``record.stale``:
+    that is never set while ``branches.merged.mode`` is ``off``, which would leave a
+    keep live forever.
+    """
+    if record.kept_reason is None:
+        return False
+    if record.kept_at is None:
+        return True
+    max_age = config.effective_pool_max_age(Pool.MERGED)
+    # A keep stamped by a fast clock counts as made now: its age is never negative.
+    age_days = max(0.0, time.time() - record.kept_at) / _SECONDS_PER_DAY
+    return age_days < max_age
+
+
+def _in_main_worktree(record: BranchRecord, budget: _Budget) -> bool:
+    """Whether the branch is checked out in the repository's MAIN worktree.
+
+    That checkout cannot be removed and its checked-out branch cannot be deleted, so a
+    merged branch held there has no remedy a stopping session could run (issue 379).
+    An unreadable listing or an exhausted budget answers False: the finding stands.
+    """
+    if record.worktree is None:
+        return False
+    main = budget.main_worktree()
+    return main is not None and record.worktree.resolve() == main
 
 
 def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
@@ -302,7 +352,7 @@ def judge_stop(
         )
         return StopJudgement((), {}, incomplete=True)
     own, owned = _scope(touches, agent_id)
-    clock = _Budget(budget)
+    clock = _Budget(budget, repo)
     findings: list[StopFinding] = []
     tips: dict[str, str] = {}
     incomplete = False
@@ -378,7 +428,12 @@ def _judge_branch(
                 )
             )
     if merged:
-        if not handoff and not _never_worked(repo, record.name, budget):
+        if (
+            not handoff
+            and not _is_kept(record, config)
+            and not _in_main_worktree(record, budget)
+            and not _never_worked(repo, record.name, budget)
+        ):
             findings.append(
                 StopFinding(
                     record.name,

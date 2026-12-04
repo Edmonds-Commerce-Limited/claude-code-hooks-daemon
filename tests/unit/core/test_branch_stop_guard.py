@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
+from claude_code_hooks_daemon.core.branch_keep import keep_branch
 from claude_code_hooks_daemon.core.branch_park import park_branch
 from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY, touched_by_session
 from claude_code_hooks_daemon.core.branch_stop_guard import (
@@ -289,6 +291,92 @@ class TestMerged:
         commands = " ".join(judgement.findings[0].commands)
         assert "git branch -d work" in commands
         assert "git push origin --delete work" in commands
+
+    def test_merged_branch_checked_out_in_the_main_worktree_is_not_a_finding(
+        self, repo: Path
+    ) -> None:
+        # Issue 379: the main checkout cannot be removed and its checked-out branch cannot
+        # be deleted, so no remedy exists; the stop must not name one.
+        _branch(repo, "work", push=True)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "switch", "-q", "work")
+        _touch(repo, "work")
+        judgement = _judge(repo)
+        assert ("work", StopCheck.MERGED) not in _checks(judgement)
+        assert all(str(repo) not in " ".join(f.commands) for f in judgement.findings)
+
+    def test_merged_branch_in_a_linked_worktree_still_names_the_removal(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _branch(repo, "work", push=True)
+        wt = tmp_path / "wt"
+        _git(repo, "worktree", "add", "-q", str(wt), "work")
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _touch(repo, "work")
+        findings = _judge(repo).findings
+        assert any("git worktree remove" in " ".join(f.commands) for f in findings)
+
+    def test_a_kept_merged_branch_is_not_a_finding(self, repo: Path) -> None:
+        _branch(repo, "work", push=True)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _touch(repo, "work")
+        keep_branch(
+            repo,
+            [_git(repo, "rev-parse", "work").strip()],
+            reason="kept for the test",
+            remote="origin",
+            user="t",
+            now=time.time(),
+        )
+        assert ("work", StopCheck.MERGED) not in _checks(_judge(repo))
+
+    def test_a_lapsed_keep_is_still_a_finding_even_with_the_merged_pool_off(
+        self, repo: Path
+    ) -> None:
+        _branch(repo, "work", push=True)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _touch(repo, "work")
+        keep_branch(
+            repo,
+            [_git(repo, "rev-parse", "work").strip()],
+            reason="kept long ago",
+            remote="origin",
+            user="t",
+            now=time.time() - 100000 * 86400,
+        )
+        config = BranchesConfig.model_validate({"merged": {"mode": "off"}})
+        assert ("work", StopCheck.MERGED) in _checks(_judge(repo, config=config))
+
+    def test_dirty_merged_branch_in_the_main_worktree_is_still_reported(self, repo: Path) -> None:
+        _branch(repo, "work", push=True)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "switch", "-q", "work")
+        (repo / "new.txt").write_text("x")
+        _touch(repo, "work")
+        assert _checks(_judge(repo)) == {("work", StopCheck.DIRTY)}
+
+    def test_unpushed_branch_in_the_main_worktree_is_still_reported(self, repo: Path) -> None:
+        _branch(repo, "work")
+        _git(repo, "switch", "-q", "work")
+        _touch(repo, "work")
+        assert ("work", StopCheck.UNPUSHED) in _checks(_judge(repo))
+
+    def test_merged_branch_in_the_linked_worktree_the_guard_runs_from_is_still_reported(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        # Run from a linked worktree: it is not the main worktree, so its finding stands.
+        _branch(repo, "work", push=True)
+        wt = tmp_path / "wt"
+        _git(repo, "worktree", "add", "-q", str(wt), "work")
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _touch(repo, "work")
+        assert ("work", StopCheck.MERGED) in _checks(_judge(wt))
 
     def test_handoff_waives_merged_only(self, repo: Path) -> None:
         _branch(repo, "work", push=True)
