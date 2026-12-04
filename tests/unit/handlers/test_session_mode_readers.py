@@ -75,6 +75,10 @@ MODE_READERS: Final[dict[str, str]] = {
     ),
     "session_start/failsafe_cron_session_advisor.py": "driver: no cron while usage-paused",
     "session_start/persistent_cron_assertor.py": "driver: no cron while usage-paused",
+    "status_line/context_sidecar.py": (
+        "reads the host usage-ceiling config only, never the pause record: the "
+        "projected compaction trigger stands down where a ceiling will pause and compact"
+    ),
     "status_line/environment_indicator.py": "displays the autonomy verdict",
     "status_line/session_mode_indicator.py": "displays the session's modes",
     "status_line/usage_indicator.py": "displays the usage pause",
