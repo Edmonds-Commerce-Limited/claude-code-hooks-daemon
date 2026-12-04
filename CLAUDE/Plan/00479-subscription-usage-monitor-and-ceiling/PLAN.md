@@ -333,8 +333,8 @@ Tasks (TDD, red test first in each):
   `status-line-explained`; documented in `CLAUDE/development/CcySupervisor.md`.
   No config option, so no `config-changes` entry.
 
-- [ ] ⬜ **Task 9.6** (the coordinator's suggestion, adopted): per-account
-  rise.
+- [x] ✅ **Task 9.6** (the coordinator's suggestion, adopted; merged in PRs
+  376, 388 and 392): per-account rise.
 
   - [x] Append each usage change to a bounded JSONL history, keyed by the weekly
     reset time, which tells accounts apart without naming them
@@ -354,8 +354,8 @@ Tasks (TDD, red test first in each):
     `trigger` / `minutes_to_limit` in the sidecar record. Any host ceiling on a
     window owns it for the projection; unchanged readings are stored at most every
     30 seconds; a fall, or a rise of over 25 points, restarts a window's samples
-    (another account sharing the reset time). The persisted
-    per-account history in the bullet above remains open.
+    (another account sharing the reset time). After a restart the meter is
+    seeded from the persisted history (the bullet above).
 
   A small-allowance account or a burst of sub-agents climbs faster than a
   fixed percent allows for.
