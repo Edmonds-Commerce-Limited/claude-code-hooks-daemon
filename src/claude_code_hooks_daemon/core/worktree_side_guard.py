@@ -24,6 +24,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     WorktreeSide,
     classify_worktrees,
 )
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, git_invocations
 from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
@@ -33,8 +34,9 @@ from claude_code_hooks_daemon.utils.git_repo import git_deadline
 
 logger = logging.getLogger(__name__)
 
-#: The command the denial names as the safe route for a prune.
-SAFE_PRUNE_COMMAND: Final[str] = "bin/hooks-daemon worktree-prune"
+#: The command the denial names as the safe route for a prune, in the wrapper path
+#: this install uses (self-install and client installs differ).
+SAFE_PRUNE_COMMAND: Final[str] = daemon_cli_command_for_docs("worktree-prune")
 
 _WORKTREE: Final[str] = "worktree"
 _PRUNE: Final[str] = "prune"

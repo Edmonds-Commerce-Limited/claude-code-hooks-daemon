@@ -3184,7 +3184,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "`foreign-side` or `unverifiable` (may be live on the other side of a checkout "
             "shared by a container and its host) and not locked; a remove when the path is a "
             "`foreign-side` record; either when the repository's records cannot be verified. "
-            "The denial names the records. Run `bin/hooks-daemon worktree-prune` to prune "
+            f"The denial names the records. Run `{SAFE_PRUNE_COMMAND}` to prune "
             "while sparing them; `--dry-run` is allowed; remove a foreign-side worktree from "
             "the side whose path it is; `git worktree remove <path>` of one `unverifiable` "
             "record you know is gone is allowed |\n"
