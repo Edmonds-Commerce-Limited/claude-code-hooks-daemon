@@ -209,8 +209,8 @@ feedback loop.
   never denies), and the chip (red over the ceiling, yellow under it, `override (end unknown)` for an unreadable
   marker). Release note 012. The pause-chip test in `test_usage_indicator.py` now fails
   the read for the pause record alone and asserts `is None` (Phase 9 branch).
-- [ ] ⬜ **Task 6.2**: A backstop the override cannot suppress. Blocked on owner question 5, asked on 2026-12-04
-  as Q1 in the hooks-daemon team's questions room (recommended: a hard backstop at 95%). Also covers the resume
+- [x] 🚫 **Task 6.2** (won't do, owner decision 2026-12-04, option B: running the account to the limit is
+  allowed; see [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md)): A backstop the override cannot suppress. Also covered the resume
   tick under an override, which lifts the pause without the Task 6.1 notice (the next ordinary prompt carries it).
   And an unreadable override marker: it counts as an override with no end, so it never expires while the file stays
   unreadable (existing behaviour on main; Task 6.1 makes it visible but does not change it).
@@ -218,8 +218,8 @@ feedback loop.
 ### Phase 7: A single-thread cutoff below the pause (#104)
 
 - [ ] ⬜ **Task 7.1**: Deny new sub-agent and background spawns at a usage threshold below the pause, and tell
-  the main thread to wind up. Blocked on owner question 6, asked on 2026-12-04 as Q2 in the hooks-daemon team's
-  questions room (recommended: opt-in per host at 95%). Proposal, relations and questions:
+  the main thread to wind up. Owner decided 2026-12-04: on by default at 95% of either window, background
+  `Bash` included, cleared by the override. Proposal and the decision:
   [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md).
 
 ### Phase 8: Re-evaluate a pause before its resume time (#132)
