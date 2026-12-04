@@ -71,10 +71,15 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     reflogs_args,
 )
 from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
+from claude_code_hooks_daemon.core.worktree_side import (
+    ClassifiedWorktree,
+    classify_listing,
+    read_common_git_dir,
+)
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout, scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import (
     RemoteRefs,
@@ -284,6 +289,8 @@ class BranchRecord:
     reason: str | None = None
     #: False when ``git worktree list`` failed: ``worktree`` is then unknown, not absent.
     worktree_known: bool = True
+    #: ``WorktreeSide`` value of the worktree holding it (None with no worktree).
+    worktree_side: str | None = None
     same_tip_as: tuple[str, ...] = ()
     dormancy_stage: DormancyStage | None = None
     containment: Containment | None = None
@@ -518,20 +525,51 @@ def _default_ref(repo: Path, remote: str, default: str | None) -> str | None:
 # --- step 2: worktrees ----------------------------------------------------------
 
 
-def _worktrees(repo: Path) -> dict[str, Path] | None:
-    """Branch name to worktree path; None (unknown, never "none") when git fails."""
+def _worktree_listing(repo: Path) -> tuple[dict[str, Path], dict[str, str]] | None:
+    """Branch to worktree path, and branch to the side that made the worktree.
+
+    None (unknown, never "none") when git cannot list worktrees or name the
+    common git dir. The listing is classified ONCE here (Plan 00646): a path
+    recorded by the other side of a shared checkout looks missing from this one.
+    """
     result = run_git(repo, "worktree", "list", "--porcelain", timeout=branch_metadata_timeout())
     if result.returncode != 0:
         logger.info("branch_inventory: worktree list failed: %s", result.stderr.strip())
         return None
+    common = read_common_git_dir(
+        repo, lambda cwd, *args: run_git(cwd, *args, timeout=branch_metadata_timeout())
+    )
+    if common is None:
+        logger.info("branch_inventory: git common dir unreadable; worktrees unknown")
+        return None
+    classified: tuple[ClassifiedWorktree, ...] | None
+    try:
+        classified = classify_listing(parse_worktree_porcelain(result.stdout), common)
+    except OSError as exc:
+        # The caller records worktree_known=False, which every surface prints as
+        # "worktree unknown": the unreadable listing is reported, never read as "none".
+        log_and_continue(
+            logger,
+            exc,
+            reason="a worktree .git or gitdir file is unreadable, so the worktree listing "
+            "cannot be classified; branches are reported with worktree unknown",
+        )
+        classified = None
+    if classified is None:
+        return None
     found: dict[str, Path] = {}
-    path: Path | None = None
-    for line in result.stdout.splitlines():
-        if line.startswith("worktree "):
-            path = Path(line.removeprefix("worktree ")).resolve()
-        elif line.startswith("branch ") and path is not None:
-            found[line.removeprefix("branch ").removeprefix(_HEADS)] = path
-    return found
+    sides: dict[str, str] = {}
+    for item in classified:
+        if item.record.branch is not None:
+            found[item.record.branch] = item.record.path.resolve()
+            sides[item.record.branch] = item.side.value
+    return found, sides
+
+
+def _worktrees(repo: Path) -> dict[str, Path] | None:
+    """Branch name to worktree path; None (unknown, never "none") when git fails."""
+    listing = _worktree_listing(repo)
+    return None if listing is None else listing[0]
 
 
 # --- step 3: bulk ancestry ------------------------------------------------------
@@ -1062,6 +1100,8 @@ class _Context:
     refs_hash: str
     moment: float
     owners: OwnerRule
+    #: Branch to the side (``WorktreeSide`` value) that made its worktree.
+    worktree_sides: dict[str, str] = field(default_factory=dict)
 
 
 class OwnerRule:
@@ -1184,15 +1224,17 @@ def build_inventory(
         for ref in (f"{_REMOTES}{remote}/{default}", f"{_HEADS}{default}"):
             if ref in sha_of:
                 merged_default.append((ref, _merged_refs(repo, ref, remote)))
+    listing = _worktree_listing(repo)
     context = _Context(
         default=default,
         targets=targets,
         merged_default=merged_default,
         merged_lines=[(t, _merged_refs(repo, t.ref, remote)) for t in targets if not t.is_default],
-        worktrees=_worktrees(repo),
+        worktrees=None if listing is None else listing[0],
         refs_hash=refs_hash,
         moment=moment,
         owners=OwnerRule(repo),
+        worktree_sides={} if listing is None else listing[1],
     )
     resolved_cache = repo / CACHE_RELATIVE_PATH if cache_path == "default" else cache_path
     cache = _Cache() if resolved_cache is None else _load_cache(resolved_cache)
@@ -1273,6 +1315,7 @@ def _classify(
         "upstream": local.upstream if isinstance(local, _RefRow) else None,
         "worktree": context.worktrees.get(name) if context.worktrees is not None else None,
         "worktree_known": context.worktrees is not None,
+        "worktree_side": context.worktree_sides.get(name),
         "plan": plan,
         "issue": issue,
     }
