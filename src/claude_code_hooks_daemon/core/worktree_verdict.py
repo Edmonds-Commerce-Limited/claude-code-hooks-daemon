@@ -87,7 +87,7 @@ class WorktreeFacts:
     scratch_only: Callable[[], bool]
     #: The words for ``blockers`` after ``<name>: `` (:func:`branch_cleanup.blockers_line`).
     describe_blockers: Callable[[Sequence[str]], str]
-    #: Why the branch is not proven started-and-merged (:func:`worktree_evacuate.unstarted_refusal`).
+    #: Why the branch is not proven started-and-merged (:func:`worktree_judging.unstarted_refusal`).
     unstarted: Callable[[], str | None]
     #: Whether the branch's commits are on no remote; read only when commits are unmerged.
     unpushed: Callable[[], bool]
