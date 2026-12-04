@@ -9776,3 +9776,13 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: LOW: a misleading message; the fix it gives (re-create) works, but "missing" sent the session looking for a lost record instead of a text mismatch.
 
 **Status**: ⬜ Open. Fix direction: when a listed cron carries the declared job's sentinel but its prompt differs, name the job as "present with a different prompt", not "missing", and keep the same fix.
+
+### N842 — `restart` reports success before the socket is listening, so an immediate `status` says the socket is missing
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a `restart && status` chain after a merge. The old daemon needed SIGKILL after 8 seconds. Then `restart` printed "Daemon started successfully" with the socket path. The `status` that ran next printed "Daemon running but socket not found", "Socket: … (MISSING)" and "27 event socket(s) failed to bind", and exited 1. A second `status` a few seconds later showed the socket present. The new daemon's log says it bound all 31 event sockets.
+
+**Severity**: LOW: a false alarm right after every slow restart. It sent the session into a daemon-outage investigation, and a script that gates on `status` would fail.
+
+**Status**: ⬜ Open. Fix direction: make `restart` (and `start`) wait until the socket accepts a connection before printing success, within a bounded time. Also check where the "27 event sockets failed to bind" figure comes from, since it does not match the new daemon's log. It may be the dead daemon's record. Test first.
