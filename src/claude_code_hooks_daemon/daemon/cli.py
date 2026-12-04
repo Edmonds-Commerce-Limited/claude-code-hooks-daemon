@@ -11543,7 +11543,11 @@ def cmd_worktree_reap(
         one needs a human. The refusals are the actionable output.
     """
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
-    from claude_code_hooks_daemon.core.worktree_judging import facts_for_state, unstarted_refusal
+    from claude_code_hooks_daemon.core.worktree_judging import (
+        facts_for_state,
+        is_other_side,
+        unstarted_refusal,
+    )
     from claude_code_hooks_daemon.core.worktree_reaping import (
         PruneOutcome,
         WorktreeState,
@@ -11556,7 +11560,6 @@ def cmd_worktree_reap(
         reap_refusal_reason,
         reap_worktree,
     )
-    from claude_code_hooks_daemon.core.worktree_side import WorktreeSide
     from claude_code_hooks_daemon.core.worktree_verdict import (
         VerdictKind,
         WorktreeVerdict,
@@ -11679,14 +11682,12 @@ def cmd_worktree_reap(
         locked_paths: frozenset[Path] | None,
     ) -> WorktreeVerdict:
         """The one verdict (Plan 00646 Task 2.1); an empty process read is liveness unknown."""
-        if state.side is not WorktreeSide.LIVE:
+        refusal = reap_refusal_reason(state) if is_other_side(state.side) else None
+        if refusal is not None:
             # Made on the other side (or of unknown side): only that side can judge it,
             # and the refusal names that side and its route.
             return WorktreeVerdict(
-                VerdictKind.HUMAN,
-                reap_refusal_reason(state) or "",
-                foreign_side=True,
-                names_worktree=True,
+                VerdictKind.HUMAN, refusal, foreign_side=True, names_worktree=True
             )
         return judge_worktree(
             facts_for_state(

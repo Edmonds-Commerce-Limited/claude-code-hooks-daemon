@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -9,9 +10,11 @@ from pathlib import Path
 from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.worktree_judging import facts_for_state, tip_on_a_remote
 from claude_code_hooks_daemon.core.worktree_reaping import MINIMUM_AGE_SECONDS, WorktreeState
+from claude_code_hooks_daemon.core.worktree_side import WorktreeSide
 from claude_code_hooks_daemon.core.worktree_verdict import (
     KeepReason,
     VerdictKind,
+    WorktreeVerdict,
     judge_worktree,
 )
 
@@ -46,6 +49,35 @@ def test_a_clean_unheld_worktree_is_removable() -> None:
         unstarted=lambda: None,
     )
     assert judge_worktree(facts).kind is VerdictKind.REMOVE
+
+
+def _judged_at_side(side: WorktreeSide) -> WorktreeVerdict:
+    state = dataclasses.replace(_state(Path("/repo/.claude/worktrees/wt")), side=side)
+    return judge_worktree(
+        facts_for_state(
+            state,
+            holds=_NO_HOLDS,
+            locked_paths=frozenset(),
+            liveness_known=True,
+            blockers=_no_blockers,
+            scratch_only_fn=lambda _path: False,
+            unstarted=lambda: None,
+        )
+    )
+
+
+def test_a_worktree_the_other_side_made_is_foreign_side() -> None:
+    for side in (WorktreeSide.FOREIGN_SIDE, WorktreeSide.UNVERIFIABLE):
+        verdict = _judged_at_side(side)
+        assert verdict.kind is VerdictKind.HUMAN
+        assert verdict.foreign_side
+
+
+def test_a_worktree_whose_directory_is_gone_is_for_a_human_not_foreign_side() -> None:
+    verdict = _judged_at_side(WorktreeSide.TRULY_GONE)
+    assert verdict.kind is VerdictKind.HUMAN
+    assert not verdict.foreign_side
+    assert "its directory is gone" in verdict.detail
 
 
 def test_an_unreadable_worktree_list_is_for_a_human() -> None:

@@ -66,6 +66,11 @@ _OTHER_SIDE: Final[frozenset[WorktreeSide]] = frozenset(
 )
 
 
+def is_other_side(side: WorktreeSide) -> bool:
+    """True for a record only the other side of a shared checkout can judge."""
+    return side in _OTHER_SIDE
+
+
 def unstarted_refusal(
     repo: Path, branch: str | None, worktree: Path, *, grace_hours: int
 ) -> str | None:
@@ -138,7 +143,10 @@ def facts_for_state(
     """
     human: str | None = None
     held: str | None = None
-    if locked_paths is None:
+    if state.side is WorktreeSide.TRULY_GONE:
+        # Nothing at the path to read: the record is a human's (prune), never a removal.
+        human = _GONE
+    elif locked_paths is None:
         human = _LIST_FAILED
     elif not liveness_known:
         human = _LIVENESS_UNKNOWN
@@ -163,7 +171,7 @@ def facts_for_state(
         human=human,
         held=held,
         # A state collected from the other side's record is never judged removable here.
-        foreign_side=foreign_side or state.side is not WorktreeSide.LIVE,
+        foreign_side=foreign_side or is_other_side(state.side),
     )
 
 
