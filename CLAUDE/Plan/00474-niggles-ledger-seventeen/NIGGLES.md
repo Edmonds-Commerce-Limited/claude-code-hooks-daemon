@@ -9950,11 +9950,11 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 - Add a test whose only holder is an admin-dir `HEAD`, and rename the listed-holder test.
 - Move one shared git-result protocol into `utils/git_repo` and import it in both places.
 
-### N857 — a keep marker added after classify but before the pack is missed by scratch and loose-entry evacuation
+### N857 — a keep marker added after classify but before the pack is missed for loose entries and non-session scratch-root entries
 
 **Source**: the independent review of PR #411, commit e99f3e1ec.
 
-**Evidence**: `classify` re-reads `.scratch-keep` under the archive store lock (`daemon/worktree_evacuate.py:318-327`), but `apply_sweep` packs each row later in `_apply_row` (`core/scratch_archive_apply.py`) without reading the marker again. The session-directory path has the same window.
+**Evidence**: `classify` re-reads `.scratch-keep` under the archive store lock (`daemon/worktree_evacuate.py:318-327`), but `apply_sweep` packs each row later in `_apply_row` (`core/scratch_archive_apply.py`) without reading the marker again. Non-session scratch-root entries have the same window. Session children do not: `session_facts` re-reads the marker through `_session_kept` in its `entry_live` check, after the claim and before the pack (`scratch_archive_apply.py:478-493`).
 
 **Severity**: LOW. The window is short and the store lock is held, but a marker dropped in it is still archived and expires after retention.
 
