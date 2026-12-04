@@ -9826,3 +9826,13 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: MEDIUM: merged, valueless branches pile up until branch creation is refused, and the only routes offered are a keep (the wrong verdict) or a hand delete the rules forbid.
 
 **Status**: ⬜ Open. Fix direction: when a merged branch's tip is on the default branch, evacuate its worktree's untracked agent notes (briefs, scratch, QA caches under `untracked/`) into the session's scratch archive, where the TTL sweep owns them, then remove the worktree. Have `branch-preflight` name that route instead of `branch-keep`. Test first.
+
+### N846 — a merged branch's worktree evacuation is refused for scratch notes that a long-finished background command once named
+
+**Source**: self-observed in this repository, 2026-12-04, after the authorised `scratch-sweep-apply` (it removed 1 entry; 187 archives held, 66 absent).
+
+**Evidence**: `branch-sweep --clean --remote --apply` skipped all 8 merged branches. For each one: "evacuation refused: <file>: LIVE (a tracked background command names the entry)", or "LIVE (not yet due)" / "STUCK (not yet due)". The files are short test and QA captures (`t7.txt`, `eh.txt`, `n838-mypy2.txt`). The commands that wrote them finished hours or days ago. A single stale background-command record keeps a merged, valueless branch in the pool, and the pool stays at 8 of 10.
+
+**Severity**: MEDIUM: an exited background command pins scratch with no TTL, so it pins the branch, and the branch pool fills up. Related: \[[N845]\] and N838 (an exited record holding an entry).
+
+**Status**: ⬜ Open. Fix direction: when judging LIVE, count a background-command record only while its process is alive (or for one TTL after it exits). Evacuation of a merged branch's worktree should also accept entries that are merely "not yet due", because moving them into the session archive keeps their TTL. Test first.
