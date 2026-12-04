@@ -65,7 +65,7 @@ Both are tracked in the niggles ledger (`CLAUDE/Plan/00474-niggles-ledger-sevent
 
 - [x] No generated table row has more or fewer than four cells.
 - [x] Every rule ID is resident in the tiered block, and the full-library block is under 5,000 estimated tokens (`tests/integration/test_claude_md_tiered_rendering.py`).
-- [x] Release-bound consequences are in the holding area: `CLAUDE/UPGRADES/UNRELEASED/release-notes/135-claude-md-rule-table-keeps-a-pipe-in-its-cell.md`, `136-claude-md-block-in-tiers.md`, `config-changes/v3.77.0.yaml` (`claude_md.rules_format`, `claude_md.hot_rules`) and `truth-changes/v3.76.0.yaml` (generated-docs).
+- [x] Release-bound consequences are in the holding area: `CLAUDE/UPGRADES/UNRELEASED/release-notes/135-claude-md-rule-table-keeps-a-pipe-in-its-cell.md`, `136-claude-md-block-in-tiers.md`, `config-changes/v3.77.0.yaml` (`claude_md.rules_format`, `claude_md.hot_rules`) and `truth-changes/v3.77.0.yaml` (generated-docs).
 - [x] The size budget, per-rule block-report and telemetry are in the holding area: `CLAUDE/UPGRADES/UNRELEASED/release-notes/139-claude-md-block-size-budget-and-per-rule-block-report.md` and `config-changes/v3.77.0.yaml` (`claude_md.max_block_tokens`, `claude_md.promotion.min_agents`).
 
 ## Delivery & Milestones
