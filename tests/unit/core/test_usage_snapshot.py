@@ -15,6 +15,7 @@ from claude_code_hooks_daemon.core.usage_snapshot import (
     UsageSnapshot,
     UsageTracker,
     UsageWindow,
+    read_recent_history,
     usage_state_file,
 )
 from tests.support.status_usage import (
@@ -636,3 +637,79 @@ class TestUsageHistory:
         )
         keys = set(self._lines(state_file)[0])
         assert keys == {"observed_at", "weekly_resets_at", "five_hour", "seven_day"}
+
+
+class TestReadRecentHistory:
+    """Plan 00479 Task 9.6: the history's recent lines for one account, read from the tail."""
+
+    @staticmethod
+    def _line(observed_at: float, weekly: int | None, pct: float = 50.0) -> str:
+        return json.dumps(
+            {
+                "observed_at": observed_at,
+                "weekly_resets_at": weekly,
+                "seven_day": {"used_percentage": pct, "resets_at": weekly},
+            }
+        )
+
+    @pytest.fixture
+    def history(self, tmp_path: Path) -> Path:
+        return tmp_path / HISTORY_FILE_NAME
+
+    def test_keeps_only_the_account_and_window_asked_for(self, history: Path) -> None:
+        history.write_text(
+            "\n".join(
+                [
+                    self._line(100.0, 7),
+                    self._line(200.0, 8),
+                    self._line(300.0, 7),
+                    self._line(400.0, 7),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        records = read_recent_history(history, weekly_resets_at=7, since=150.0)
+        assert [record["observed_at"] for record in records] == [300.0, 400.0]
+
+    def test_a_missing_file_gives_nothing(self, tmp_path: Path) -> None:
+        assert read_recent_history(tmp_path / "absent.jsonl", 7, 0.0) == []
+
+    def test_an_unreadable_file_gives_nothing(self, tmp_path: Path) -> None:
+        directory = tmp_path / HISTORY_FILE_NAME
+        directory.mkdir()
+        assert read_recent_history(directory, 7, 0.0) == []
+
+    def test_torn_and_malformed_lines_are_skipped(self, history: Path) -> None:
+        history.write_text(
+            "\n".join(
+                [
+                    '{"observed_at": 1, "weekly_res',
+                    "[1, 2]",
+                    '{"observed_at": "late", "weekly_resets_at": 7}',
+                    self._line(300.0, 7),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        records = read_recent_history(history, 7, 0.0)
+        assert [record["observed_at"] for record in records] == [300.0]
+
+    def test_only_the_tail_of_a_large_file_is_read(self, history: Path) -> None:
+        history.write_text(
+            self._line(1.0, 7) + "\n" + "x" * 1_000_000 + "\n" + self._line(900.0, 7) + "\n",
+            encoding="utf-8",
+        )
+        records = read_recent_history(history, 7, 0.0)
+        assert [record["observed_at"] for record in records] == [900.0]
+
+    def test_a_line_cut_by_the_tail_boundary_is_dropped(self, history: Path) -> None:
+        history.write_text(
+            "".join(self._line(float(step), 7) + "\n" for step in range(5000)),
+            encoding="utf-8",
+        )
+        records = read_recent_history(history, 7, 0.0)
+        assert records
+        assert records[-1]["observed_at"] == 4999.0
+        assert records[0]["observed_at"] > 0.0

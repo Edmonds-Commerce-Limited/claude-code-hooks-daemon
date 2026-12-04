@@ -93,6 +93,48 @@ class TestCompactBeforeLimitField:
             "minutes_to_limit": 10.0,
         }
 
+    def test_a_fresh_handler_projects_from_the_usage_history(
+        self, handler: ContextSidecarHandler, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        weekly = RESETS_AT + 7 * 86_400
+        history = self._dir / "seed-history" / "usage-history.jsonl"
+        history.parent.mkdir()
+        history.write_text(
+            "".join(
+                json.dumps(
+                    {
+                        "observed_at": NOW - age,
+                        "weekly_resets_at": weekly,
+                        "five_hour": {"used_percentage": used, "resets_at": RESETS_AT},
+                    }
+                )
+                + "\n"
+                for age, used in ((TEN_MINUTES, 80.0), (120, 88.0))
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.handlers.status_line.context_sidecar."
+            "resolve_usage_history_file",
+            lambda: history,
+        )
+        handler.handle(
+            _payload(
+                used_pct=60.0,
+                rate_limits={
+                    "five_hour": {"used_percentage": 90.0, "resets_at": RESETS_AT},
+                    "seven_day": {"used_percentage": 10.0, "resets_at": weekly},
+                },
+            )
+        )
+        assert self._written()["compact_before_limit"] == {
+            "window": "five_hour",
+            "used_percent": 90.0,
+            "resets_at": RESETS_AT,
+            "trigger": "projected",
+            "minutes_to_limit": 10.0,
+        }
+
     def test_a_slow_climb_is_not_projected(self, handler: ContextSidecarHandler) -> None:
         handler.handle(_payload(used_pct=60.0, five_hour_pct=85.0))
         self._clock["now"] = NOW + TEN_MINUTES

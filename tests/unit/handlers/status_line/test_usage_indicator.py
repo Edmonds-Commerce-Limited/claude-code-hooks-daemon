@@ -7,6 +7,7 @@ its label and floored percentage run together (``📈 5h13%|7d3%``); a window at
 spaced and adds its reset countdown (``📈 5h 67% 3h 0m|7d 81% 6d 22h``).
 """
 
+import json
 import re
 from collections.abc import Iterator
 from datetime import datetime
@@ -757,6 +758,39 @@ class TestCompactionDueMarker:
         assert window is not None and window.seven_day is not None
         resets = window.seven_day.resets_at
         handler._rise_meter.observe("seven_day", 75.0, resets, NOW - 600)
+        text = _plain(handler.handle(payload).context[0])
+        assert text.endswith("⏳ compact 7d ~15m")
+
+    def test_a_fresh_handler_projects_from_the_usage_history(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        payload = self._payload(85)
+        get_data_layer().usage.update_from_status_event(payload, now=NOW)
+        window = get_data_layer().usage.latest(now=NOW)
+        assert window is not None and window.seven_day is not None
+        weekly = window.seven_day.resets_at
+        history = tmp_path / "usage-history.jsonl"
+        history.write_text(
+            "".join(
+                json.dumps(
+                    {
+                        "observed_at": NOW - age,
+                        "weekly_resets_at": weekly,
+                        "seven_day": {"used_percentage": used, "resets_at": weekly},
+                    }
+                )
+                + "\n"
+                for age, used in ((600, 75.0), (120, 83.0))
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.handlers.status_line.usage_indicator."
+            "resolve_usage_history_file",
+            lambda: history,
+        )
+        handler = UsageIndicatorHandler()
+        handler._config_loader = Config
         text = _plain(handler.handle(payload).context[0])
         assert text.endswith("⏳ compact 7d ~15m")
 

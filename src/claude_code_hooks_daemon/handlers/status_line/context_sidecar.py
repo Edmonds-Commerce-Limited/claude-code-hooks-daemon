@@ -48,7 +48,7 @@ from claude_code_hooks_daemon.core.usage_compaction import (
     projected_minutes,
     status_context_tokens,
 )
-from claude_code_hooks_daemon.core.usage_snapshot import UsageTracker
+from claude_code_hooks_daemon.core.usage_snapshot import UsageTracker, resolve_usage_history_file
 from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     _CONTEXT_TIER_200K_CRITICAL_PCT,
     _CONTEXT_TIER_200K_ORANGE_PCT,
@@ -213,7 +213,9 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         snapshot = tracker.latest(now=now)
         if snapshot is None:
             return None
-        minutes = projected_minutes(self._rise_meter, snapshot, now)
+        minutes = projected_minutes(
+            self._rise_meter, snapshot, now, history_file=resolve_usage_history_file
+        )
         config = self._config_loader()
         due = pre_limit_compaction_due(
             snapshot,

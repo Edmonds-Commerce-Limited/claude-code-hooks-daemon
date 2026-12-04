@@ -28,8 +28,9 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.config.models import UsageCompactionConfig
@@ -38,6 +39,7 @@ from claude_code_hooks_daemon.core.usage_snapshot import (
     SEVEN_DAY_KEY,
     UsageSnapshot,
     UsageWindow,
+    read_recent_history,
 )
 from claude_code_hooks_daemon.utils.host_usage_ceiling import HostUsageCeiling
 
@@ -65,6 +67,19 @@ _MINUTES_DECIMALS: Final[int] = 1
 _MeterKey = tuple[str, int]
 
 
+def _history_reading(raw: object) -> tuple[float, int] | None:
+    """``(used_percentage, resets_at)`` from one window of a history line, or None."""
+    if not isinstance(raw, Mapping):
+        return None
+    used = raw.get("used_percentage")
+    resets_at = raw.get("resets_at")
+    if isinstance(used, bool) or not isinstance(used, int | float):
+        return None
+    if isinstance(resets_at, bool) or not isinstance(resets_at, int):
+        return None
+    return float(used), resets_at
+
+
 class UsageRiseMeter:
     """Thread-safe record of recent usage readings, giving minutes until a window is full.
 
@@ -73,8 +88,44 @@ class UsageRiseMeter:
     """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        # Re-entrant because seeding holds the lock while it feeds ``observe``, so a
+        # concurrent render cannot slip a live reading in ahead of the older seeded ones.
+        self._lock = threading.RLock()
         self._samples: dict[_MeterKey, deque[tuple[float, float]]] = {}
+        self._seeded = False
+
+    @property
+    def seeded(self) -> bool:
+        """True once ``seed_from_history`` has run, so the history is not read again."""
+        with self._lock:
+            return self._seeded
+
+    def seed_from_history(self, history_file: Path, weekly_resets_at: int, now: float) -> None:
+        """Start from this account's recent history lines; only the first call reads.
+
+        Only the history file's tail is read, and only lines for ``weekly_resets_at``
+        inside the lookback count. Each line's readings go through ``observe``, so the
+        meter's fall and jump rules apply to them. A reading older than the newest one
+        the meter already holds for its window is skipped, so seeding after live
+        readings never lands behind them. A missing or torn history seeds nothing and
+        never raises.
+        """
+        with self._lock:
+            if self._seeded:
+                return
+            self._seeded = True
+            for record in read_recent_history(
+                history_file, weekly_resets_at, now - LOOKBACK_SECONDS
+            ):
+                observed_at = float(record["observed_at"])
+                for name in (FIVE_HOUR_KEY, SEVEN_DAY_KEY):
+                    reading = _history_reading(record.get(name))
+                    if reading is None:
+                        continue
+                    held = self._samples.get((name, reading[1]))
+                    if held and observed_at < held[-1][0]:
+                        continue
+                    self.observe(name, reading[0], reading[1], observed_at)
 
     def observe(self, window: str, used_percent: float, resets_at: int, observed_at: float) -> None:
         """Record a reading taken at ``observed_at`` and forget what is past the lookback.
@@ -260,12 +311,24 @@ def pre_limit_compaction_due(
 
 
 def projected_minutes(
-    meter: UsageRiseMeter, snapshot: UsageSnapshot, now: float
+    meter: UsageRiseMeter,
+    snapshot: UsageSnapshot,
+    now: float,
+    history_file: Callable[[], Path | None] | None = None,
 ) -> dict[str, float]:
     """Feed the snapshot's subscription windows to ``meter``; minutes until each is full.
 
-    A window with no usable rate (too few readings, or flat) is left out.
+    A window with no usable rate (too few readings, or flat) is left out. With a
+    ``history_file`` resolver and a weekly window, a meter that has not been seeded yet
+    starts from that account's recent history (once per meter), so the projection works
+    straight after a daemon restart. The resolver is only called while the meter is
+    unseeded, so a seeded meter does no path work; one that returns None leaves the
+    meter unseeded.
     """
+    if history_file is not None and snapshot.seven_day is not None and not meter.seeded:
+        path = history_file()
+        if path is not None:
+            meter.seed_from_history(path, snapshot.seven_day.resets_at, now)
     minutes: dict[str, float] = {}
     for name, window in (
         (FIVE_HOUR_KEY, snapshot.five_hour),

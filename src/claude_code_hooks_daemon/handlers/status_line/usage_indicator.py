@@ -69,7 +69,12 @@ from claude_code_hooks_daemon.core.usage_compaction import (
     projected_minutes,
     status_context_tokens,
 )
-from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageTracker, UsageWindow
+from claude_code_hooks_daemon.core.usage_snapshot import (
+    UsageSnapshot,
+    UsageTracker,
+    UsageWindow,
+    resolve_usage_history_file,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.stop_failure_records import (
     default_records_path,
@@ -286,7 +291,9 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
                 config.usage_compaction,
                 session_ceiling(config, hook_input),
                 now=now,
-                minutes_to_limit=projected_minutes(self._rise_meter, snapshot, now),
+                minutes_to_limit=projected_minutes(
+                    self._rise_meter, snapshot, now, history_file=resolve_usage_history_file
+                ),
             )
         except Exception as exc:
             # Deliberately broad: the status line fails silent by contract.
