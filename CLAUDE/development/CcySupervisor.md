@@ -516,6 +516,11 @@ continues the work (the pause compact, by contrast, says to wait).
   projection tripped it). The usage indicator computes it from the same pure
   `pre_limit_compaction_due` as the sidecar, so the marker works even where the
   sidecar handler is off, and `status-line-explained` describes it.
+- **The spawn cutoff is daemon-only (Task 7.1).** At 97% of either window by
+  default (`usage_spawn_cutoff`, the same default as compaction, below any
+  ceiling), the `usage_spawn_cutoff` handler denies new main-thread sub-agents,
+  workflows and background Bash, and the segment shows `🧵 no spawns 7d 98%` before any
+  `⏳ compact` marker. The supervisor reads nothing for it and injects nothing.
 
 **Reload.** Decision and state live in the worker and hot-reload; verify the
 reload per the rules above. Needs the daemon's `compact_before_limit` field

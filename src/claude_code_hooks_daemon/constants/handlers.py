@@ -1348,6 +1348,14 @@ class HandlerID:
         config_key="usage_pause_stop_gate",
         display_name="usage-pause-stop-gate",
     )
+    # Spawn cutoff (Plan 00479 Task 7.1, #104): a softer tier below the pause.
+    # Near the account usage limit the main thread starts no new sub-agent,
+    # workflow or background Bash; it winds up instead.
+    USAGE_SPAWN_CUTOFF = HandlerIDMeta(
+        class_name="UsageSpawnCutoffHandler",
+        config_key="usage_spawn_cutoff",
+        display_name="usage-spawn-cutoff",
+    )
     # Goal-loop detector (Stop handler) -- Plan 00501 Phase 6.
     GOAL_LOOP_DETECTOR = HandlerIDMeta(
         class_name="GoalLoopDetectorHandler",

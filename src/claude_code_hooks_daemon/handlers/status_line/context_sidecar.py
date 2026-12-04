@@ -65,7 +65,8 @@ from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
-from claude_code_hooks_daemon.utils.usage_pause_gate import load_project_config, session_ceiling
+from claude_code_hooks_daemon.utils.usage_environment import load_project_config
+from claude_code_hooks_daemon.utils.usage_pause_gate import session_ceiling
 
 logger = logging.getLogger(__name__)
 
