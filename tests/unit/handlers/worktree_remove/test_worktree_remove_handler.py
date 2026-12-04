@@ -313,6 +313,30 @@ class TestLosslessRemoval:
         assert _has_branch(main_repo, _ELIGIBLE)
         assert "untracked/scratch/" in caplog.text
 
+    def test_a_status_timeout_keeps_the_worktree_and_is_not_called_a_loss(
+        self,
+        main_repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from claude_code_hooks_daemon.core import branch_cleanup
+        from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
+
+        real = branch_cleanup.run_git
+
+        def fake(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if args and args[0] == "status":
+                return subprocess.CompletedProcess(["git", *args], GIT_TIMED_OUT, "", "timed out")
+            return real(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(branch_cleanup, "run_git", fake)
+        wt = _work(main_repo, _ELIGIBLE, merge=True)
+        with caplog.at_level("WARNING"):
+            _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
+        assert wt.exists()
+        assert "could not be checked" in caplog.text
+        assert "would lose: <git status timed out" not in caplog.text
+
     def test_an_untracked_file_keeps_the_worktree(self, main_repo: Path) -> None:
         wt = _work(main_repo, _ELIGIBLE, merge=True)
         (wt / "new.txt").write_text("x\n", encoding="utf-8")
