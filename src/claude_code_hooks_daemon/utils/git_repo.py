@@ -177,6 +177,7 @@ def strip_branch_ref(refname: str) -> str:
 
 _WORKTREE_LINE_PREFIX: Final[str] = "worktree "
 _BRANCH_LINE_PREFIX: Final[str] = "branch " + HEADS_PREFIX
+_HEAD_LINE_PREFIX: Final[str] = "HEAD "
 _LOCKED_MARKER: Final[str] = "locked"
 _PRUNABLE_MARKER: Final[str] = "prunable"
 _BARE_MARKER: Final[str] = "bare"
@@ -194,6 +195,8 @@ class WorktreeRecord:
         bare: Whether it is the bare repository itself (a ``bare`` line).
         lock_reason: The text after ``locked`` (``""`` for a lock with no
             reason), or None when the record is not locked.
+        head: The commit its ``HEAD`` line names (read from git's admin entry,
+            so present even when the directory is gone), or None.
     """
 
     path: Path
@@ -202,6 +205,7 @@ class WorktreeRecord:
     prunable: bool
     bare: bool = False
     lock_reason: str | None = None
+    head: str | None = None
 
 
 _C_ESCAPES: Final[dict[str, int]] = {
@@ -264,6 +268,8 @@ def parse_worktree_porcelain(listing: str) -> tuple[WorktreeRecord, ...]:
             records.append(WorktreeRecord(path=path, branch=None, locked=False, prunable=False))
         elif not records:
             continue
+        elif line.startswith(_HEAD_LINE_PREFIX):
+            records[-1] = replace(records[-1], head=line[len(_HEAD_LINE_PREFIX) :].strip() or None)
         elif line.startswith(_BRANCH_LINE_PREFIX):
             branch = line[len(_BRANCH_LINE_PREFIX) :].strip()
             records[-1] = replace(records[-1], branch=branch)

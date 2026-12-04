@@ -65,6 +65,10 @@ class RuleID:
     #: A patch saved where git does not track it, then the worktree/branch destroyed.
     GIT_EVACUATE_THEN_DESTROY: str = "R-GIT-EVACUATE-THEN-DESTROY"
 
+    #: git worktree prune, or worktree remove of a record the other side of a shared
+    #: checkout may own — deletes that side's live worktree registration.
+    GIT_WORKTREE_PRUNE_OTHER_SIDE: str = "R-GIT-WORKTREE-PRUNE-OTHER-SIDE"
+
     #: git commit --amend — rewrites the previous commit.
     GIT_COMMIT_AMEND: str = "R-GIT-COMMIT-AMEND"
 
