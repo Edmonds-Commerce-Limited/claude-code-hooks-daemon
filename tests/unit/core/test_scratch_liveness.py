@@ -11,6 +11,7 @@ import pytest
 from claude_code_hooks_daemon.core.scratch_liveness import (
     BackgroundRecords,
     LivenessInputs,
+    checkout_root,
     command_names_path,
     entry_liveness,
     read_background_records,
@@ -412,16 +413,19 @@ MINE = "/workspace/untracked/worktrees/wt/untracked/scratch/s-X"
 class TestRelativeNeedleStaysInItsCheckout:
     """A relative needle matches a relative token only, never a path into another checkout."""
 
+    ROOT = "/workspace/untracked/worktrees/wt"
+
     @pytest.mark.parametrize(
         "command",
         [
             f"python {OTHER_CHECKOUT}",
-            "cat foo/untracked/scratch/s-X/a",
+            "cat /srv/other/foo/untracked/scratch/s-X/a",
             "PYTHONPATH=/workspace/untracked/scratch/s-X:src pytest",
+            "cat '/workspace/untracked/scratch/s-X/a'",
         ],
     )
-    def test_a_path_leading_into_another_checkout_does_not_name_it(self, command: str) -> None:
-        assert not command_names_path(command, REL)
+    def test_a_literal_path_into_another_checkout_does_not_name_it(self, command: str) -> None:
+        assert not command_names_path(command, REL, root=self.ROOT)
 
     @pytest.mark.parametrize(
         "command",
@@ -430,12 +434,35 @@ class TestRelativeNeedleStaysInItsCheckout:
             "cd untracked/scratch/s-X && ls",
             "python ./untracked/scratch/s-X/job.py",
             "cat ../untracked/scratch/s-X/a",
+            "cat foo/untracked/scratch/s-X/a",
             "-v $PWD/untracked/scratch/s-X:/d",
             "--dir=untracked/scratch/s-X",
+            "cat ${PWD}/untracked/scratch/s-X",
+            "cat ${ROOT}/untracked/scratch/s-X/a",
+            "cat $(pwd)/untracked/scratch/s-X",
+            'cat "$PWD"/untracked/scratch/s-X',
+            "cat `pwd`/untracked/scratch/s-X",
+            "cat ~/untracked/scratch/s-X",
+            f"cat {ROOT}/untracked/scratch/s-X/a",
         ],
     )
-    def test_a_relative_token_still_names_it(self, command: str) -> None:
-        assert command_names_path(command, REL)
+    def test_anything_not_proven_elsewhere_names_it(self, command: str) -> None:
+        assert command_names_path(command, REL, root=self.ROOT)
+
+    def test_a_symlink_alias_of_this_checkout_names_it(self, tmp_path: Path) -> None:
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real)
+        command = f"cat {alias}/untracked/scratch/s-X/a"
+        assert command_names_path(command, REL, root=str(real))
+
+    def test_without_a_known_checkout_root_nothing_is_proven_elsewhere(self) -> None:
+        assert command_names_path(f"python {OTHER_CHECKOUT}", REL)
+
+    def test_the_root_comes_from_the_entry_and_its_relative_path(self) -> None:
+        assert checkout_root(MINE, REL) == self.ROOT
+        assert checkout_root("/elsewhere/s-X", REL) is None
 
     def test_the_absolute_needle_is_unchanged(self) -> None:
         assert command_names_path(f"cat {MINE}/a", MINE)

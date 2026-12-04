@@ -402,24 +402,50 @@ def read_background_records(
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
 
-def _relative_token_prefix(before: str) -> bool:
-    """Whether the path token ending at ``before`` leaves a relative needle in this checkout.
+#: Text in a shell word that makes the directory before a relative needle unknowable.
+_DYNAMIC_PREFIX = re.compile(r"""[$`({~'"]""")
 
-    ``before`` is the text ahead of a match. The part of its last token after the
-    final break character is what the needle is written under: nothing, a name
-    fragment (``x``), dot segments (``./``, ``../``) or a variable (``$PWD/``)
-    keep it relative to a directory the text does not give. Any other path
-    component (``/workspace/``, ``foo/``) makes it a path into some other
-    directory, which is not this entry.
+#: What ends a literal path inside one shell word (``VAR=/p``, ``PATH=/a:/b``).
+_WORD_PATH_BREAKS = re.compile(r"[=:,;<>|&]")
+
+
+def checkout_root(entry: str, relative: str | None) -> str | None:
+    """The project root ``entry`` sits in, from its path and its project-relative path.
+
+    ``None`` when ``relative`` is empty or is not the tail of ``entry``: the root
+    is then unknown, and :func:`command_names_path` proves nothing about where a
+    path points.
     """
-    prefix = _TOKEN_BREAKS.split(before)[-1]
-    if not prefix.endswith("/"):
-        return True
-    components = prefix.split("/")[:-1]
-    return all(part in (".", PARENT_DIR) for part in components) or components[0].startswith("$")
+    if relative and entry.endswith(f"/{relative}"):
+        return entry[: -len(relative) - 1] or "/"
+    return None
 
 
-def command_names_path(command: str, needle: str, *, itself: bool = False) -> bool:
+def _points_elsewhere(before: str, root: str | None) -> bool:
+    """Whether ``before``, the text ahead of a relative needle, PROVES it names another directory.
+
+    Only a literal absolute path does, and only when it is not this checkout:
+    the last shell word (whole, not split on quotes or brackets) starts with
+    ``/`` (after any opening quote and a ``VAR=`` or ``:`` list separator),
+    holds no ``$``, backtick, ``(``, ``{``, ``~`` or quote, and its real path
+    differs from the real path of ``root``. A relative or dynamic prefix, or an
+    unknown ``root``, proves nothing, so the needle is still held.
+    """
+    if root is None:
+        return False
+    words = before.split()
+    word = words[-1].lstrip("'\"") if words and not before[-1:].isspace() else ""
+    if _DYNAMIC_PREFIX.search(word):
+        return False
+    segment = _WORD_PATH_BREAKS.split(word)[-1]
+    if not segment.startswith("/"):
+        return False
+    return os.path.realpath(segment.rstrip("/") or "/") != os.path.realpath(root)
+
+
+def command_names_path(
+    command: str, needle: str, *, itself: bool = False, root: str | None = None
+) -> bool:
     """Whether ``command`` may name ``needle``; when unsure, it does.
 
     A false hold costs disk until the next sweep; a false release can break a
@@ -434,11 +460,16 @@ def command_names_path(command: str, needle: str, *, itself: bool = False) -> bo
     ``needle/`` followed by anything but a file-name character, such as a
     glob), so a command writing one child of a directory is no hold on its
     siblings.
+
+    A relative ``needle`` (one not starting with ``/``) is held wherever it
+    appears unless the text before it is a literal absolute path that is not the
+    checkout ``root`` (:func:`_points_elsewhere`): that path leads into another
+    checkout that merely shares the tail.
     """
     relative = not needle.startswith("/")
     start = command.find(needle)
     while start != -1:
-        if relative and not _relative_token_prefix(command[:start]):
+        if relative and _points_elsewhere(command[:start], root):
             start = command.find(needle, start + 1)
             continue
         end = start + len(needle)
@@ -485,7 +516,7 @@ def _climbs_through(text: str, needle: str) -> bool:
     return False
 
 
-def text_names_session(text: str, needles: list[str]) -> bool:
+def text_names_session(text: str, needles: list[str], *, root: str | None = None) -> bool:
     """Whether ``text`` reaches every child of the session directory ``needles`` name.
 
     Only text naming the directory itself does (Plan 00646): one naming
@@ -494,9 +525,9 @@ def text_names_session(text: str, needles: list[str]) -> bool:
     (``cd <session>/work && cat ../cache/x``): then it holds every sibling.
     """
     for needle in needles:
-        if command_names_path(text, needle, itself=True):
+        if command_names_path(text, needle, itself=True, root=root):
             return True
-        if command_names_path(text, needle) and _climbs_through(text, needle):
+        if command_names_path(text, needle, root=root) and _climbs_through(text, needle):
             return True
     return False
 
@@ -523,10 +554,11 @@ def session_hold_reasons(
             reasons.append(f"process {pid} has its working directory at the session directory")
             break
     needles = [str(resolved)] + ([relative] if relative else [])
-    if any(text_names_session(command, needles) for command in commands):
+    root = checkout_root(str(resolved), relative)
+    if any(text_names_session(command, needles, root=root) for command in commands):
         reasons.append("a tracked background command names the session directory")
     for pid, text in sorted(process_texts.items()):
-        if text_names_session(text, needles):
+        if text_names_session(text, needles, root=root):
             reasons.append(f"process {pid} names the session directory")
             break
     return tuple(reasons)
@@ -557,15 +589,16 @@ def entry_liveness(
             reasons.append(f"process {pid} holds a file inside the entry open")
             break
     needles = [str(entry)] + ([relative] if relative else [])
+    root = checkout_root(str(entry), relative)
     for pid, text in sorted(inputs.process_texts.items()):
-        if any(command_names_path(text, needle) for needle in needles):
+        if any(command_names_path(text, needle, root=root) for needle in needles):
             reasons.append(f"process {pid} names the entry in its command line or environment")
             break
     if inputs.background.error:
         reasons.append(f"background-process records could not be read ({inputs.background.error})")
     else:
         if any(
-            command_names_path(command, needle)
+            command_names_path(command, needle, root=root)
             for command in inputs.background.commands
             for needle in needles
         ):
@@ -590,6 +623,7 @@ __all__ = [
     "BackgroundRecords",
     "LivenessInputs",
     "ProcessCwdReading",
+    "checkout_root",
     "command_names_path",
     "entry_liveness",
     "process_start_ticks",
