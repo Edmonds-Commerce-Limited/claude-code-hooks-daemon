@@ -57,7 +57,7 @@ class _FakeGit:
         dirty = "agent-dirty-2" in str(cwd)
         if args[0] == "worktree" and args[1] == "list":
             return subprocess.CompletedProcess([], 0, self._listing, "")
-        if args[0] == "rev-parse":
+        if args[0] == "rev-parse" and "--git-common-dir" in args:
             return subprocess.CompletedProcess([], 0, "/repo/.git\n", "")
         if args[0] == "status":
             return subprocess.CompletedProcess([], 0, "A  x.py\n" if dirty else "", "")
@@ -65,6 +65,9 @@ class _FakeGit:
             return subprocess.CompletedProcess([], 0, "9\n" if dirty else "0\n", "")
         if args[0] == "cherry":
             return subprocess.CompletedProcess([], 0, "+ abc s\n" if dirty else "", "")
+        if args[0] == "rev-parse":
+            # The removal's proof reads the tip (Plan 00646 Task 2.2).
+            return subprocess.CompletedProcess([], 0, "0123456789abcdef\n", "")
         # worktree remove / branch -d
         return subprocess.CompletedProcess([], 0, "", "")
 
@@ -170,6 +173,56 @@ class TestActingRequiresTheFlag:
     def test_its_branch_goes_too(self, git: _FakeGit, capsys: pytest.CaptureFixture[str]) -> None:
         _reap(_args(reap=True), run_fn=git)
         assert any(call[0] == "branch" and "-d" in call for call in git.mutations)
+
+    def test_the_audit_line_names_the_proof_the_removal_rested_on(
+        self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _reap(_args(reap=True), run_fn=git)
+        out = capsys.readouterr().out
+        assert "REAPED" in out
+        assert "(proof: tip 0123456789ab, 0 changed, 0 untracked)" in out
+
+
+class _CommitLandsAfterTheRead(_FakeGit):
+    """A worktree whose tip moves after its state was read, before its proof is."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tip = "a" * 40
+
+    def commit_lands(self, _path: Path) -> float:
+        """The age read is the last of a worktree's state reads: the commit lands after it."""
+        self.tip = "b" * 40
+        return _old_enough(_path)
+
+    def __call__(self, cwd: Path, *args: str, **kw: object) -> subprocess.CompletedProcess[str]:
+        if args[0] == "rev-parse" and "agent-clean-1" in str(cwd):
+            self.calls.append(args)
+            return subprocess.CompletedProcess([], 0, self.tip + "\n", "")
+        return super().__call__(cwd, *args, **kw)
+
+
+class TestACommitBetweenTheReadAndTheProof:
+    def test_a_commit_landing_after_the_state_was_read_keeps_the_worktree(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        git = _CommitLandsAfterTheRead()
+        cmd_worktree_reap(
+            _args(reap=True),
+            run_fn=git,
+            age_fn=git.commit_lands,
+            process_cwds_fn=_nobody_home,
+            blockers_fn=lambda _path, _regenerable: (),
+        )
+        out = capsys.readouterr().out
+        assert not any(call[0] == "worktree" for call in git.mutations)
+        assert "KEEP" in out
+        assert "agent-clean-1" in out
+        assert "tip" in out
+
+    def test_a_tip_that_did_not_move_is_still_removed(self, git: _FakeGit) -> None:
+        _reap(_args(reap=True), run_fn=git)
+        assert any(call[0] == "worktree" for call in git.mutations)
 
 
 class _RefusingGit(_FakeGit):
