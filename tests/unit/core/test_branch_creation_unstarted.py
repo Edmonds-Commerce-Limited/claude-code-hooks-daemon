@@ -114,9 +114,11 @@ class TestReadPoolsUnstarted:
     def test_a_failed_reflog_read_holds_a_branch_open_only_while_young(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        _git(repo, "branch", "young")
+        # Distinct tips, so one same-tip group does not carry both verdicts.
         _git(repo, "branch", "old")
         _age_ref_file(repo, "old", hours=25)
+        _commit(repo, "advance")
+        _git(repo, "branch", "young")
         real = branch_creation.run_git
 
         def failing(repo_path: Path, *args: str, **kwargs: Any) -> Any:

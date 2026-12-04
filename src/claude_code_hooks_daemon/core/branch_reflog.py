@@ -14,12 +14,14 @@ reflog tells the two apart. Two predicates read it, with opposite safe defaults:
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
+
+from claude_code_hooks_daemon.utils.git_repo import run_git
 
 #: Reflog subjects that move a branch without adding work of its own: its
 #: creation, a fast-forward onto commits that already exist, a reset, a rename.
@@ -145,6 +147,36 @@ def worktree_created_at(worktree: Path) -> int | None:
             stamp = admin / "gitdir"
             return int((stamp if stamp.exists() else admin).stat().st_mtime)
     return None
+
+
+def read_common_dir(repo: Path, *, timeout: float) -> Path | None:
+    """The repository's common git directory; None when git cannot say."""
+    result = run_git(
+        repo, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=timeout
+    )
+    found = result.stdout.strip() if result.returncode == 0 else ""
+    return Path(found) if found else None
+
+
+def creation_time(
+    name: str,
+    committed_at: float,
+    *,
+    worktrees: Mapping[str, Path] | None,
+    common_dir: Path | None,
+) -> int:
+    """When the branch was made, for one with no reflog to say: the one ageing rule.
+
+    The linked worktree's creation, else the loose ref file's time, else the tip
+    commit's date. The inventory and the creation guard both age a reflog-less branch
+    through this, so they cannot read it differently.
+    """
+    tree = worktrees.get(name) if worktrees is not None else None
+    stamps = (
+        worktree_created_at(tree) if tree is not None else None,
+        loose_ref_mtime(common_dir, name) if common_dir is not None else None,
+    )
+    return next((stamp for stamp in stamps if stamp is not None), int(committed_at))
 
 
 def never_worked(entries: tuple[ReflogEntry, ...]) -> bool:
