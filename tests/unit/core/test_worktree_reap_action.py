@@ -41,7 +41,7 @@ def _no_other_holder(monkeypatch: pytest.MonkeyPatch) -> None:
     it" here; its real behaviour is tested against real repositories in
     ``test_branch_sweep_checked_out_survives.py``.
     """
-    monkeypatch.setattr(worktree_reaping, "checked_out_refusal", lambda _repo, _name: None)
+    monkeypatch.setattr(worktree_reaping, "checked_out_refusal", lambda _repo, _name, **_: None)
 
 
 def _no_blockers(_path: Path) -> Sequence[str]:

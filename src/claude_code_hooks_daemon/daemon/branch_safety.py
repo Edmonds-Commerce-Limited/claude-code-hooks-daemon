@@ -48,10 +48,11 @@ from __future__ import annotations
 import logging
 import shlex
 import subprocess  # nosec B404 - trusted system tool (git), list form, no shell
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -503,9 +504,40 @@ def worktree_branches(repo: Path) -> set[str]:
 _SYMREF_PREFIX = "ref: "
 
 
-def _listed_holder(repo: Path, name: str, *, timeout: float | None = None) -> str | None:
+class GitOutcome(Protocol):
+    """The three fields the holder checks read off a finished git command.
+
+    Structural, so a caller's runner need not return a ``CompletedProcess``
+    (``core.worktree_reaping.GitResult`` has the same shape).
+    """
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+#: A caller's own git runner, ``(cwd, *args, timeout=...) -> GitOutcome``.
+GitRunner = Callable[..., GitOutcome]
+
+
+def _holder_git(
+    repo: Path, *args: str, run_fn: GitRunner | None, timeout: float | None
+) -> GitOutcome:
+    """Run one of the holder checks' git calls: the caller's runner when given, else :func:`_git`.
+
+    A caller that removed a worktree through its own runner must ask the SAME runner
+    whether the branch is still held, or the answer describes a different git.
+    """
+    if run_fn is None:
+        return _git(repo, *args, check=False, timeout=timeout)
+    return run_fn(repo, *args, timeout=_safety_timeout() if timeout is None else timeout)
+
+
+def _listed_holder(
+    repo: Path, name: str, *, timeout: float | None = None, run_fn: GitRunner | None = None
+) -> str | None:
     """The ``git worktree list`` record holding ``name``, locked and prunable included."""
-    listing = _git(repo, "worktree", "list", "--porcelain", check=False, timeout=timeout)
+    listing = _holder_git(repo, "worktree", "list", "--porcelain", run_fn=run_fn, timeout=timeout)
     if listing.returncode != 0:
         return f"could not list the worktrees: {listing.stderr.strip() or 'no detail'}"
     for record in parse_worktree_porcelain(listing.stdout):
@@ -553,7 +585,9 @@ def _admin_dir_holder(admin: Path, name: str) -> str | None:
     return None
 
 
-def _admin_holder(repo: Path, name: str, *, timeout: float | None = None) -> str | None:
+def _admin_holder(
+    repo: Path, name: str, *, timeout: float | None = None, run_fn: GitRunner | None = None
+) -> str | None:
     """The worktree admin dir (the common dir included) holding ``name``; None if none.
 
     One pass over the common dir and ``worktrees/*``, asking :func:`_admin_dir_holder`
@@ -563,12 +597,12 @@ def _admin_holder(repo: Path, name: str, *, timeout: float | None = None) -> str
     UTF-8 included, is returned as a reason. Such a file could name any branch, so
     it refuses every branch rather than crashing the caller.
     """
-    common = _git(
+    common = _holder_git(
         repo,
         "rev-parse",
         "--path-format=absolute",
         "--git-common-dir",
-        check=False,
+        run_fn=run_fn,
         timeout=timeout,
     )
     if common.returncode != 0:
@@ -588,7 +622,9 @@ def _admin_holder(repo: Path, name: str, *, timeout: float | None = None) -> str
     return None
 
 
-def checked_out_refusal(repo: Path, name: str, *, timeout: float | None = None) -> str | None:
+def checked_out_refusal(
+    repo: Path, name: str, *, timeout: float | None = None, run_fn: GitRunner | None = None
+) -> str | None:
     """Why a worktree holds ``name`` so it must not be deleted; None when none does.
 
     The one check every branch delete in this module makes, at classification and
@@ -608,8 +644,12 @@ def checked_out_refusal(repo: Path, name: str, *, timeout: float | None = None) 
     ``timeout`` bounds each of the two git calls (default: the branch-safety
     budget). A call that times out is a failed call, which is a refusal, so a
     short budget can only refuse a delete, never allow one.
+
+    ``run_fn`` replaces the git runner for both calls (default: this module's own).
     """
-    return _listed_holder(repo, name, timeout=timeout) or _admin_holder(repo, name, timeout=timeout)
+    return _listed_holder(repo, name, timeout=timeout, run_fn=run_fn) or _admin_holder(
+        repo, name, timeout=timeout, run_fn=run_fn
+    )
 
 
 def _has_merge_commits(repo: Path, target: str, tip: str) -> bool | None:

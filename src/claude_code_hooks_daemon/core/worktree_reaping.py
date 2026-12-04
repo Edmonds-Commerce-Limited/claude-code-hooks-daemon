@@ -722,7 +722,7 @@ def reap_worktree(
     #
     # Asked AFTER the removal, so this worktree no longer counts: any other worktree
     # still holding the branch, one `git worktree list` cannot see included, keeps it.
-    held = checked_out_refusal(repo_root, state.branch)
+    held = checked_out_refusal(repo_root, state.branch, run_fn=run_fn)
     if held is not None:
         return ReapOutcome(
             state.name,

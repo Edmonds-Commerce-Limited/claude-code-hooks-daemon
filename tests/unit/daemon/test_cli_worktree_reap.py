@@ -57,6 +57,9 @@ class _FakeGit:
         dirty = "agent-dirty-2" in str(cwd)
         if args[0] == "worktree" and args[1] == "list":
             return subprocess.CompletedProcess([], 0, self._listing, "")
+        if args[0] == "worktree" and args[1] == "remove":
+            self._forget(args)
+            return subprocess.CompletedProcess([], 0, "", "")
         if args[0] == "rev-parse" and "--git-common-dir" in args:
             return subprocess.CompletedProcess([], 0, "/repo/.git\n", "")
         if args[0] == "status":
@@ -70,6 +73,12 @@ class _FakeGit:
             return subprocess.CompletedProcess([], 0, "0123456789abcdef\n", "")
         # worktree remove / branch -d
         return subprocess.CompletedProcess([], 0, "", "")
+
+    def _forget(self, args: tuple[str, ...]) -> None:
+        """Drop the removed worktree's record, as git does: `worktree list` no longer shows it."""
+        records = self._listing.strip().split("\n\n")
+        kept = [r for r in records if not any(f"worktree {a}\n" in f"{r}\n" for a in args)]
+        self._listing = "\n\n".join(kept) + "\n"
 
     @property
     def mutations(self) -> list[tuple[str, ...]]:
@@ -173,6 +182,17 @@ class TestActingRequiresTheFlag:
     def test_its_branch_goes_too(self, git: _FakeGit, capsys: pytest.CaptureFixture[str]) -> None:
         _reap(_args(reap=True), run_fn=git)
         assert any(call[0] == "branch" and "-d" in call for call in git.mutations)
+
+    def test_a_branch_another_worktree_still_holds_is_kept(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        shared = _LISTING + (
+            "\nworktree /elsewhere/hidden\nHEAD ddd\nbranch refs/heads/agent-clean-1\n"
+        )
+        git = _FakeGit(shared)
+        _reap(_args(reap=True), run_fn=git)
+        assert not any(call[0] == "branch" and "-d" in call for call in git.mutations)
+        assert "kept the branch agent-clean-1" in capsys.readouterr().out
 
     def test_the_audit_line_names_the_proof_the_removal_rested_on(
         self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
