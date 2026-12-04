@@ -203,12 +203,12 @@ the code.
 
 ### Phase 4: Cross-project introspection (read-only)
 
-- [ ] ⬜ **Task 4.1**: Design note `DESIGN-census.md`: where the project list
-  comes from (a gitignored per-machine registry the user maintains, or
-  discovered daemon installs under declared roots), what is read
-  (`git worktree list`, branch pools, remote state already fetched; no fetch
-  into another project), output shape. Owner sign-off before code.
-- [ ] ⬜ **Task 4.2** (depends on Task 1.1): `hooks-daemon project-census`: for each project, run
+- [x] ✅ **Task 4.1**: Design written in [DESIGN-census.md](DESIGN-census.md),
+  signed off by the coordinator 2026-12-04 with the local-file change: discovered daemon installs under declared
+  roots (Q2), seat scoping (Q3), what is read (`git worktree list`, branch
+  pools, remote state already fetched; no fetch into another project), output
+  shape and budget.
+- [x] ✅ **Task 4.2** (depends on Task 1.1; release note 157): `hooks-daemon project-census`: for each project, run
   read-only git commands with that project as cwd, judge each worktree with
   Phase 1's side model from that project's own resolution, and print counts
   plus verdicts. Output goes to stdout or a gitignored file only; project
@@ -250,10 +250,19 @@ the code.
   so that entry still keeps its worktree.
 - **Q2**: Which project list does the census use: a hand-kept per-machine
   registry, or every daemon install found under declared roots?
+  **Answered** (coordinator decision, 2026-12-04, reversible by the owner):
+  every daemon install discovered under roots declared in config; no
+  hand-kept registry.
 - **Q3**: May the census show other teams' project names in a seat's output,
-  or only in the human's own terminal?
+  or only in the human's own terminal? **Answered** (coordinator decision,
+  2026-12-04, reversible by the owner): a teamchat seat sees only its own
+  team's projects; the full cross-team census prints only in the human's own
+  terminal (no seat). Nothing from one team reaches another team's seat.
 - **Q4**: Is a `foreign-side` worktree ever removable from this side, or only
-  from the side it resolves on?
+  from the side it resolves on? **Answered** (coordinator decision,
+  2026-12-04, reversible by the owner): only the side that created it may
+  remove it; today's deny stays. The census reports a stale foreign-side
+  worktree naming the side that owns it.
 
 ## Success Criteria
 

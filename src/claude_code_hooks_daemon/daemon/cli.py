@@ -9646,6 +9646,25 @@ def cmd_team_seat(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_project_census(args: argparse.Namespace) -> int:
+    """Print the daemon installs under the locally declared roots (Plan 00646); read-only.
+
+    Returns:
+        0 complete, 2 bad ``--output``, 3 a project skipped or unreadable, 4 invalid config.
+    """
+    from claude_code_hooks_daemon.daemon.project_census_cli import main as project_census_main
+
+    project_root = Path(getattr(args, "project_root", None) or get_project_path(None))
+    return project_census_main(
+        project_root=project_root,
+        environ=os.environ,
+        as_json=args.json,
+        output=args.output,
+        stdout=sys.stdout,
+        stderr=sys.stderr,
+    )
+
+
 def _loaded_handler_keys(
     args: argparse.Namespace, project_root: Path, event_config_key: str
 ) -> set[str]:
@@ -15870,6 +15889,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--project-root", type=Path, help="Project root (auto-detected by default)"
     )
     parser_team_seat.set_defaults(func=cmd_team_seat)
+
+    # project-census (Plan 00646 Task 4.2) — read-only: daemon installs under local roots
+    parser_project_census = subparsers.add_parser(
+        "project-census",
+        help=(
+            "Read-only census of the daemon installs under the roots in the local, gitignored "
+            "census file: worktree sides and branch pools per project, scoped to this "
+            "session's team seat"
+        ),
+    )
+    parser_project_census.add_argument("--json", action="store_true", help="Emit JSON")
+    parser_project_census.add_argument(
+        "--output",
+        type=Path,
+        help="Write the census to this file instead of stdout (inside the untracked dir only)",
+    )
+    parser_project_census.add_argument(
+        "--project-root", type=Path, help="Project root (auto-detected by default)"
+    )
+    parser_project_census.set_defaults(func=cmd_project_census)
 
     # probe (Plan 00466 N12) — a hand-built payload, marked as synthetic traffic
     parser_probe = subparsers.add_parser(
