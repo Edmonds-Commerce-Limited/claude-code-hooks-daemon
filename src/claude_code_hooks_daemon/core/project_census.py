@@ -301,8 +301,7 @@ def _walk_root(
         directory, depth = pending.pop()
         reason = budget.spend()
         if reason:
-            text = f"walk stopped under {top}: {reason}"
-            problems.append(RootProblem(root, text, True, directory))
+            problems.append(RootProblem(root, reason, True, directory))
             return
         children, error = _children(directory)
         if error:
@@ -335,7 +334,13 @@ def discover_projects(roots: list[CensusRoot], *, max_depth: int, budget: WalkBu
         key = (problem.path, problem.text)
         if key not in seen:
             seen.add(key)
-            out.problems.append(replace(problem, root=owner or problem.root))
+            named = owner or problem.root
+            text = (
+                f"walk stopped under {named.resolved()}: {problem.text}"
+                if problem.walk_stopped
+                else problem.text
+            )
+            out.problems.append(replace(problem, root=named, text=text))
     projects = [
         Project(path, owner.team if (owner := deepest_root(path, roots)) else None)
         for path in found.values()

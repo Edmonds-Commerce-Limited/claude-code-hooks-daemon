@@ -469,3 +469,20 @@ class TestNestedRootBudgetAndProblems:
         runner = _whoami(teamchat.whoami(teamchat.seat("alpha", "worker")))
         _, out, _ = _run(home, environ=_SEAT_ENV, under_claude_code=True, runner=runner)
         assert "locked-dir" not in out
+
+
+class TestStopTextNamesTheOwner:
+    def test_a_stop_inside_a_nested_root_does_not_name_the_outer_root_to_its_seat(
+        self, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        outer = tmp_path / "alpha-root"
+        make_project(outer, "alpha-proj")
+        inner = outer / "deeper"
+        make_project(inner, "beta-proj")
+        (inner / "sub").mkdir()
+        _write_file(home, [(outer, "alpha"), (inner, "beta")])
+        monkeypatch.setattr("claude_code_hooks_daemon.daemon.project_census_cli.WALK_MAX_INODES", 2)
+        runner = _whoami(teamchat.whoami(teamchat.seat("beta", "worker")))
+        _, out, _ = _run(home, environ=_SEAT_ENV, under_claude_code=True, runner=runner)
+        assert f"under {outer}:" not in out
+        assert f"walk stopped under {inner}" in out
