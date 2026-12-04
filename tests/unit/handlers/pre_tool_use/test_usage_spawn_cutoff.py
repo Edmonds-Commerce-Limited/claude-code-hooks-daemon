@@ -28,11 +28,9 @@ from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWin
 from claude_code_hooks_daemon.handlers.pre_tool_use.usage_spawn_cutoff import (
     UsageSpawnCutoffHandler,
 )
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause import write_usage_override
-from claude_code_hooks_daemon.utils.usage_pause_gate import (
-    EARLY_READING_MAX_AGE_SECONDS,
-    PauseEnvironment,
-)
+from claude_code_hooks_daemon.utils.usage_pause_gate import EARLY_READING_MAX_AGE_SECONDS
 
 NOW = 1_790_000_000.0
 SESSION = "sess-1"
@@ -51,7 +49,7 @@ def _handler(
     )
     loaded = config or Config()
     handler = UsageSpawnCutoffHandler()
-    handler._env = PauseEnvironment(
+    handler._env = UsageEnvironment(
         clock=lambda: NOW, config_loader=lambda: loaded, usage_loader=lambda _n: snapshot
     )
     return handler
@@ -171,7 +169,7 @@ class TestAllowed:
             raise RuntimeError("config")
 
         handler = UsageSpawnCutoffHandler()
-        handler._env = PauseEnvironment(
+        handler._env = UsageEnvironment(
             clock=lambda: NOW, config_loader=boom, usage_loader=lambda _n: None
         )
         assert _decide(tmp_path, handler, _hook()) is None

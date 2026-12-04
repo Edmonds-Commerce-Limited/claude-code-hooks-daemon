@@ -75,17 +75,19 @@ from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_do
 from claude_code_hooks_daemon.utils.cron_hosts import effective_hostname
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_modes import UsagePauseView
+from claude_code_hooks_daemon.utils.usage_environment import (
+    UsageEnvironment,
+    default_usage_loader,
+    load_project_config,
+)
 from claude_code_hooks_daemon.utils.usage_pause import CAUSE_HARD_LIMIT, UsagePause
 from claude_code_hooks_daemon.utils.usage_pause_gate import (
-    PauseEnvironment,
     active_usage_pause,
     clear_pause,
     current_breaches,
-    default_usage_loader,
     fresh_breaches,
     hard_limit_holds,
     is_resume_tick,
-    load_project_config,
     override_notices,
     rebase_pause,
     render_lift_not_recorded_note,
@@ -205,8 +207,8 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
         """On by default; inert for a host with no usage ceiling."""
         return True
 
-    def _env(self) -> PauseEnvironment:
-        return PauseEnvironment(self._clock, self._config_loader, self._usage_loader)
+    def _env(self) -> UsageEnvironment:
+        return UsageEnvironment(self._clock, self._config_loader, self._usage_loader)
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Every prompt: the ceiling check is cheap and each skip logs its reason."""
@@ -236,7 +238,7 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
         return BlockingResult(decision=Decision.ALLOW, context=[render_pause_directive(pause)])
 
     def _hold_or_lift(
-        self, hook_input: dict[str, Any], session_id: str, held: UsagePause, env: PauseEnvironment
+        self, hook_input: dict[str, Any], session_id: str, held: UsagePause, env: UsageEnvironment
     ) -> BlockingResult:
         """Re-resolve the ceiling for a held prompt: lift if it no longer applies.
 
@@ -275,7 +277,7 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
         return BlockingResult(decision=Decision.DENY, reason=reason)
 
     def _resume(
-        self, hook_input: dict[str, Any], session_id: str, env: PauseEnvironment
+        self, hook_input: dict[str, Any], session_id: str, env: UsageEnvironment
     ) -> BlockingResult:
         """The resume cron fired: drop it if early, else pause again if still over, else lift.
 
@@ -307,7 +309,7 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
         hook_input: dict[str, Any],
         session_id: str,
         record: UsagePause,
-        env: PauseEnvironment,
+        env: UsageEnvironment,
     ) -> BlockingResult:
         """A resume tick before ``resume_at``: consult the snapshot, which costs no model turn.
 
@@ -337,7 +339,7 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
         hook_input: dict[str, Any],
         session_id: str,
         record: UsagePause | None,
-        env: PauseEnvironment,
+        env: UsageEnvironment,
         *,
         verified_under_ceiling: bool,
     ) -> BlockingResult:

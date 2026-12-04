@@ -70,7 +70,7 @@ from claude_code_hooks_daemon.utils.long_running_command import (
     LongRunningPolicy,
     classify,
 )
-from claude_code_hooks_daemon.utils.usage_pause_gate import PauseEnvironment
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_spawn_cutoff import active_spawn_cutoff
 
 logger = logging.getLogger(__name__)
@@ -237,7 +237,7 @@ class LongRunningCommandGuardHandler(PreToolUseHandlerBase):
         self._extra_fast_programs: Any = []
         self._exempt_patterns: Any = []
         # Reads the usage spawn cutoff (Plan 00479 Task 7.1); tests substitute fakes.
-        self._spawn_env = PauseEnvironment()
+        self._spawn_env = UsageEnvironment()
 
     @staticmethod
     def validate_options(options: Mapping[str, Any]) -> dict[str, str]:

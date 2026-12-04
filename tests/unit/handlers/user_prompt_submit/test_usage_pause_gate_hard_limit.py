@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.handlers.user_prompt_submit.usage_pause_gate impor
     clear_in_session,
 )
 from claude_code_hooks_daemon.utils import usage_pause_gate as gate
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause import (
     CAUSE_CEILING,
     CAUSE_HARD_LIMIT,
@@ -179,7 +180,7 @@ class TestRebaseKeepsTheCause:
         self, tmp_path: Path
     ) -> None:
         record = _hard_limit_record(tmp_path)
-        env = gate.PauseEnvironment(clock=lambda: _NOW)
+        env = UsageEnvironment(clock=lambda: _NOW)
         breach = gate.UsageBreach(WINDOW_FIVE_HOUR, 95.0, 80.0, int(_NOW + 86400))
         with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
             assert gate.rebase_pause(record, [breach], env) is True

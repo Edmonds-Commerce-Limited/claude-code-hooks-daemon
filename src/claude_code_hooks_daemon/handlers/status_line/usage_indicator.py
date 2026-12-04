@@ -85,12 +85,14 @@ from claude_code_hooks_daemon.utils.stop_failure_records import (
     default_records_path,
     latest_unresolved,
 )
+from claude_code_hooks_daemon.utils.usage_environment import (
+    UsageEnvironment,
+    load_project_config,
+)
 from claude_code_hooks_daemon.utils.usage_pause import read_usage_override
 from claude_code_hooks_daemon.utils.usage_pause_gate import (
-    PauseEnvironment,
     active_usage_pause,
     current_breaches,
-    load_project_config,
     session_ceiling,
     untracked_dir,
 )
@@ -267,7 +269,7 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
         end = datetime.fromtimestamp(override.until)
         same_day = end.date() == datetime.fromtimestamp(now).date()
         when = f"{end:%H:%M}" if same_day else f"{end:%m-%d %H:%M}"
-        env = PauseEnvironment(
+        env = UsageEnvironment(
             clock=lambda: now,
             config_loader=self._config_loader,
             usage_loader=lambda _now: snapshot,
@@ -284,7 +286,7 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
         (``active_spawn_cutoff``), read against the snapshot this render shows, so the
         marker and the deny agree. It fails open on its own (None).
         """
-        env = PauseEnvironment(
+        env = UsageEnvironment(
             clock=lambda: now,
             config_loader=self._config_loader,
             usage_loader=lambda _now: snapshot,

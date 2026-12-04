@@ -43,7 +43,7 @@ from claude_code_hooks_daemon.core.usage_spawn_cutoff import (
     spawn_kind,
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
-from claude_code_hooks_daemon.utils.usage_pause_gate import PauseEnvironment
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_spawn_cutoff import (
     SPAWN_CUTOFF_HANDLER_TAGS,
     active_spawn_cutoff,
@@ -113,7 +113,7 @@ class UsageSpawnCutoffHandler(PreToolUseHandlerBase):
             tags=list(SPAWN_CUTOFF_HANDLER_TAGS),
         )
         # The seams the cutoff reads the world through; tests substitute fakes.
-        self._env = PauseEnvironment()
+        self._env = UsageEnvironment()
 
     def get_default_enabled(self) -> bool:
         """On by default (owner decision); inert below the cutoff."""

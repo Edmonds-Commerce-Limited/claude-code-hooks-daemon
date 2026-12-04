@@ -1,6 +1,6 @@
 """Whether a session's new spawns are cut off near the usage limit (Plan 00479 Task 7.1).
 
-Reads the world the usage pause reads (``utils.usage_pause_gate.PauseEnvironment``:
+Reads the world the usage pause reads (``utils.usage_environment.UsageEnvironment``:
 the clock, the project config and the in-memory usage snapshot) and hands it to the
 pure decision in ``core.usage_spawn_cutoff``. The one "is the cutoff active" answer,
 shared by the PreToolUse handler that denies spawns, the status-line marker, and
@@ -42,10 +42,10 @@ from claude_code_hooks_daemon.handlers.registry import (
 )
 from claude_code_hooks_daemon.utils.cron_hosts import effective_hostname
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause import read_usage_override
 from claude_code_hooks_daemon.utils.usage_pause_gate import (
     EARLY_READING_MAX_AGE_SECONDS,
-    PauseEnvironment,
     session_ceiling,
     untracked_dir,
 )
@@ -70,7 +70,7 @@ def spawn_cutoff_handler_enabled(config: Config) -> bool:
     )
 
 
-def active_spawn_cutoff(hook_input: Mapping[str, Any], env: PauseEnvironment) -> SpawnCutoff | None:
+def active_spawn_cutoff(hook_input: Mapping[str, Any], env: UsageEnvironment) -> SpawnCutoff | None:
     """The tripped window when this session's new spawns are cut off, else None.
 
     Total: any exception (an unreadable snapshot included) is logged at warning and
@@ -90,7 +90,7 @@ def active_spawn_cutoff(hook_input: Mapping[str, Any], env: PauseEnvironment) ->
     return cutoff
 
 
-def _active(hook_input: Mapping[str, Any], env: PauseEnvironment) -> SpawnCutoff | None:
+def _active(hook_input: Mapping[str, Any], env: UsageEnvironment) -> SpawnCutoff | None:
     session_id = str(hook_input.get(HookInputField.SESSION_ID) or "")
     if not session_id or is_synthetic_event(hook_input):
         return None

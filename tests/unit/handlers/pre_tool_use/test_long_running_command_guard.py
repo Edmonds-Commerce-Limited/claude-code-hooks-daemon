@@ -344,12 +344,12 @@ _CUTOFF_NOW = 1_790_000_000.0
 def _cutoff_env(five: float) -> Any:
     from claude_code_hooks_daemon.config.models import Config
     from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWindow
-    from claude_code_hooks_daemon.utils.usage_pause_gate import PauseEnvironment
+    from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 
     snapshot = UsageSnapshot(
         five_hour=UsageWindow(five, int(_CUTOFF_NOW + 3600), _CUTOFF_NOW), seven_day=None
     )
-    return PauseEnvironment(
+    return UsageEnvironment(
         clock=lambda: _CUTOFF_NOW, config_loader=Config, usage_loader=lambda _n: snapshot
     )
 

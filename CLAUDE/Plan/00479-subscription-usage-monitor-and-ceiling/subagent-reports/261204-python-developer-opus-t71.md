@@ -59,3 +59,43 @@ status line, docs), and the commit carrying this report (CLAUDE.md enforced-hand
   the new row.
 - No live probe. The deny needs a real reading at 95% or above, which a probe cannot create. The
   acceptance test is declared `harness_cannot_produce`.
+
+## CI fixes (PR #393)
+
+### Tool-call guards and session modes
+
+`tests/unit/handlers/test_session_mode_readers.py` failed: both `usage_spawn_cutoff` and
+`long_running_command_guard` were reported as mode readers. The rule there (Plan 00501) is that a
+session mode turns off work-driving machinery and never a guard, so a guard must decide the same in
+every mode. The only PreToolUse exception is `usage_pause_tool_gate`, because it IS the usage-paused
+mode's own gate, and it reads the pause record only.
+
+Neither guard reads a mode. The scan flagged them only because they imported `PauseEnvironment` (a
+clock, a config loader and a usage-snapshot loader) from `utils.usage_pause_gate`, which also holds the
+pause record logic. The shared `utils.usage_spawn_cutoff` reads the usage reading, the config and the
+owner's override marker (`.usage-override`). It never reads the pause record (`.usage-paused`) or the
+session-modes registry, and the override is not a `SessionMode`. So adding the two guards to the
+exception list would have been wrong: a general guard such as `long_running_command_guard` is exactly
+what the rule exists to keep out.
+
+The fix keeps the guards off the inventory by moving the neutral seam out of the pause module:
+
+- New `utils/usage_environment.py` holds `UsageEnvironment` (renamed from `PauseEnvironment`),
+  `load_project_config` and `default_usage_loader`. `utils.usage_pause_gate` imports them. Every caller
+  was updated, with no alias left behind.
+- The two guards, `utils.usage_spawn_cutoff`, the pause gates, the CLI, `usage_indicator` and
+  `context_sidecar` now import the seam from the new module. `context_sidecar` still imports
+  `session_ceiling` from the pause module, so its existing inventory entry stays.
+- New test `test_the_shared_spawn_cutoff_reads_no_mode_state`. The handler scan cannot see
+  `utils/usage_spawn_cutoff.py`, so this test checks that it references no registry or pause-record
+  accessor. A future change that makes the cutoff depend on a mode will fail there.
+
+### Other failures
+
+- `tests/integration/test_handler_scope_defaults.py`: `usage-spawn-cutoff` was added to `_EXPECTED_MAIN`.
+- `.claude/HOOKS-DAEMON.md` was regenerated with this checkout's generator. The command is the same one
+  the drift checker runs: `python -m claude_code_hooks_daemon.daemon.cli generate-docs` with the
+  worktree `src` on `PYTHONPATH`.
+- I checked the other tests that keep handler lists (`test_guards_identical_in_every_mode`,
+  `test_default_enabled_template_consistency`, `test_pretooluse_fail_closed_tagging`,
+  `test_wrapper_name_client_mode`). None of them needed the new handler added, and they pass.

@@ -16,11 +16,9 @@ from claude_code_hooks_daemon.config.models import (
 )
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWindow
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause import override_path, write_usage_override
-from claude_code_hooks_daemon.utils.usage_pause_gate import (
-    EARLY_READING_MAX_AGE_SECONDS,
-    PauseEnvironment,
-)
+from claude_code_hooks_daemon.utils.usage_pause_gate import EARLY_READING_MAX_AGE_SECONDS
 from claude_code_hooks_daemon.utils.usage_spawn_cutoff import active_spawn_cutoff
 
 NOW = 1_790_000_000.0
@@ -32,13 +30,13 @@ def _env(
     *,
     config: Config | None = None,
     observed_at: float = NOW,
-) -> PauseEnvironment:
+) -> UsageEnvironment:
     snapshot = UsageSnapshot(
         five_hour=None if five is None else UsageWindow(five, int(NOW + 3600), observed_at),
         seven_day=None,
     )
     loaded = config or Config()
-    return PauseEnvironment(
+    return UsageEnvironment(
         clock=lambda: NOW, config_loader=lambda: loaded, usage_loader=lambda _n: snapshot
     )
 
@@ -53,7 +51,7 @@ def _hook(**extra: Any) -> dict[str, Any]:
     }
 
 
-def _active(tmp_path: Path, env: PauseEnvironment, hook: dict[str, Any] | None = None) -> Any:
+def _active(tmp_path: Path, env: UsageEnvironment, hook: dict[str, Any] | None = None) -> Any:
     with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
         return active_spawn_cutoff(hook or _hook(), env)
 
@@ -68,7 +66,7 @@ class TestActive:
         assert _active(tmp_path, _env(94.0)) is None
 
     def test_no_snapshot_is_not(self, tmp_path: Path) -> None:
-        env = PauseEnvironment(
+        env = UsageEnvironment(
             clock=lambda: NOW, config_loader=Config, usage_loader=lambda _n: None
         )
         assert _active(tmp_path, env) is None
@@ -156,7 +154,7 @@ class TestFailsOpen:
         def boom(_now: float) -> UsageSnapshot | None:
             raise OSError("disk")
 
-        env = PauseEnvironment(clock=lambda: NOW, config_loader=Config, usage_loader=boom)
+        env = UsageEnvironment(clock=lambda: NOW, config_loader=Config, usage_loader=boom)
         assert _active(tmp_path, env) is None
 
     @pytest.mark.parametrize("error", [RuntimeError("x"), ValueError("y"), KeyError("z")])
@@ -166,6 +164,6 @@ class TestFailsOpen:
         def boom() -> Config:
             raise error
 
-        env = PauseEnvironment(clock=lambda: NOW, config_loader=boom, usage_loader=lambda _n: None)
+        env = UsageEnvironment(clock=lambda: NOW, config_loader=boom, usage_loader=lambda _n: None)
         assert _active(tmp_path, env) is None
         assert any("spawn cutoff" in record.getMessage() for record in caplog.records)
