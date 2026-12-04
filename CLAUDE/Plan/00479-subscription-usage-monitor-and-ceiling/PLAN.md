@@ -209,7 +209,8 @@ feedback loop.
   never denies), and the chip (red over the ceiling, yellow under it, `override (end unknown)` for an unreadable
   marker). Release note 012. The pause-chip test in `test_usage_indicator.py` now fails
   the read for the pause record alone and asserts `is None` (Phase 9 branch).
-- [ ] ⬜ **Task 6.2**: A backstop the override cannot suppress. Blocked on owner question 5. Also covers the resume
+- [ ] ⬜ **Task 6.2**: A backstop the override cannot suppress. Blocked on owner question 5, asked on 2026-12-04
+  as Q1 in the hooks-daemon team's questions room (recommended: a hard backstop at 95%). Also covers the resume
   tick under an override, which lifts the pause without the Task 6.1 notice (the next ordinary prompt carries it).
   And an unreadable override marker: it counts as an override with no end, so it never expires while the file stays
   unreadable (existing behaviour on main; Task 6.1 makes it visible but does not change it).
@@ -217,7 +218,8 @@ feedback loop.
 ### Phase 7: A single-thread cutoff below the pause (#104)
 
 - [ ] ⬜ **Task 7.1**: Deny new sub-agent and background spawns at a usage threshold below the pause, and tell
-  the main thread to wind up. Blocked on owner question 6. Proposal, relations and questions:
+  the main thread to wind up. Blocked on owner question 6, asked on 2026-12-04 as Q2 in the hooks-daemon team's
+  questions room (recommended: opt-in per host at 95%). Proposal, relations and questions:
   [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md).
 
 ### Phase 8: Re-evaluate a pause before its resume time (#132)
@@ -339,8 +341,11 @@ Tasks (TDD, red test first in each):
     (`UsageTracker._persist_locked`; see the Task 9.1 report). Done in
     `69505217b` (release note 167): `usage-history.jsonl` beside the snapshot,
     2,000 lines, changes only.
-  - [ ] Seed `UsageRiseMeter` from that history after a daemon restart (it
-    starts empty today). Open; the report names why it was left.
+  - [x] Seed `UsageRiseMeter` from that history after a daemon restart. Done in
+    `91a9e871f` (release note 168): the first `projected_minutes` call per meter
+    reads the history's tail (64 KiB), keeps this account's lines (same
+    `weekly_resets_at`) inside the 30-minute lookback, and feeds them through
+    `observe`; a missing or torn history seeds nothing.
   - [x] Add a second trigger: the projected time to the limit at the recent rate
     is under 20 minutes. Whichever trigger fires first wins. Done in PR 376:
     `UsageRiseMeter` (an in-memory, lock-guarded record of recent readings, so

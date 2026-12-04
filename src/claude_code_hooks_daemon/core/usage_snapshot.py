@@ -88,6 +88,10 @@ TRIMMED_HISTORY_LINES: Final[int] = 1500
 #: the whole last record.
 _TAIL_BYTES: Final[int] = 4096
 
+#: Seeding the rise meter reads this many bytes from the end of the file: several
+#: hundred records, far more than the meter's thirty-minute lookback holds.
+_SEED_TAIL_BYTES: Final[int] = 65536
+
 #: A record is never shorter than this, so a file smaller than
 #: ``MAX_HISTORY_LINES * _MIN_RECORD_BYTES`` cannot be over the bound and is not counted.
 _MIN_RECORD_BYTES: Final[int] = 64
@@ -281,15 +285,64 @@ def _same_readings(old: object, new: dict[str, Any]) -> bool:
     return all(old.get(key) == new.get(key) for key in (FIVE_HOUR_KEY, SEVEN_DAY_KEY))
 
 
-def _read_tail(history_file: Path) -> tuple[bytes, int]:
-    """The last ``_TAIL_BYTES`` of the file and its size; ``(b"", 0)`` when it is absent."""
+def _read_tail(history_file: Path, tail_bytes: int = _TAIL_BYTES) -> tuple[bytes, int]:
+    """The last ``tail_bytes`` of the file and its size; ``(b"", 0)`` when it is absent."""
     try:
         with history_file.open("rb") as handle:
             size = handle.seek(0, 2)
-            handle.seek(max(size - _TAIL_BYTES, 0))
+            handle.seek(max(size - tail_bytes, 0))
             return handle.read(), size
     except FileNotFoundError:
         return b"", 0
+
+
+def _history_line_record(raw: bytes, weekly_resets_at: int, since: float) -> dict[str, Any] | None:
+    """The parsed history line when it is one of this account's readings since ``since``."""
+    record: object = None
+    try:
+        record = json.loads(raw)
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a usage history line is torn or malformed; it is skipped when seeding the rise meter",
+            level=logging.DEBUG,
+        )
+    if not isinstance(record, dict) or record.get("weekly_resets_at") != weekly_resets_at:
+        return None
+    observed_at = record.get(_OBSERVED_AT)
+    if isinstance(observed_at, bool) or not isinstance(observed_at, int | float):
+        return None
+    return record if observed_at >= since else None
+
+
+def read_recent_history(
+    history_file: Path, weekly_resets_at: int, since: float
+) -> list[dict[str, Any]]:
+    """This account's history lines observed at or after ``since``, oldest first.
+
+    Only the last ``_SEED_TAIL_BYTES`` of the file are read, never the whole file, and a
+    first line the tail cut in half is dropped. Lines for another weekly reset (another
+    account) and torn or malformed lines are skipped. A missing or unreadable file gives
+    an empty list; the failure is logged and never raised, because the history is optional.
+    """
+    try:
+        tail, size = _read_tail(history_file, _SEED_TAIL_BYTES)
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                f"Could not read usage history {history_file}; the rise meter starts empty, "
+                "as it did before the history existed"
+            ),
+        )
+        return []
+    lines = tail.splitlines()
+    if size > _SEED_TAIL_BYTES and lines:
+        lines = lines[1:]
+    records = (_history_line_record(line, weekly_resets_at, since) for line in lines if line)
+    return [record for record in records if record is not None]
 
 
 def _repeats_last_line(tail: bytes, record: dict[str, Any], history_file: Path) -> bool:
@@ -372,6 +425,11 @@ def usage_state_file(daemon_untracked_dir: Path) -> Path:
     return daemon_untracked_dir / STATE_FILE_NAME
 
 
+def usage_history_file(state_file: Path) -> Path:
+    """The usage history file, beside the snapshot file."""
+    return state_file.parent / HISTORY_FILE_NAME
+
+
 def resolve_usage_state_file() -> Path | None:
     """The snapshot file for the running project, or None before ProjectContext exists."""
     from claude_code_hooks_daemon.core.project_context import ProjectContext
@@ -380,6 +438,12 @@ def resolve_usage_state_file() -> Path | None:
         logger.debug("No project context; usage snapshot is memory-only")
         return None
     return usage_state_file(ProjectContext.daemon_untracked_dir())
+
+
+def resolve_usage_history_file() -> Path | None:
+    """The usage history file for the running project, or None before ProjectContext exists."""
+    state_file = resolve_usage_state_file()
+    return None if state_file is None else usage_history_file(state_file)
 
 
 class UsageTracker:
@@ -455,7 +519,7 @@ class UsageTracker:
         _write_state_file(state_file, payload)
         if changed and (self._five_hour or self._seven_day):
             _append_history(
-                state_file.parent / HISTORY_FILE_NAME,
+                usage_history_file(state_file),
                 _history_record(self._five_hour, self._seven_day, now),
             )
 
