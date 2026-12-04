@@ -214,7 +214,7 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         if snapshot is None:
             return None
         minutes = projected_minutes(
-            self._rise_meter, snapshot, now, history_file=resolve_usage_history_file()
+            self._rise_meter, snapshot, now, history_file=resolve_usage_history_file
         )
         config = self._config_loader()
         due = pre_limit_compaction_due(

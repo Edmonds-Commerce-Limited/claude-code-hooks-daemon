@@ -292,7 +292,7 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
                 session_ceiling(config, hook_input),
                 now=now,
                 minutes_to_limit=projected_minutes(
-                    self._rise_meter, snapshot, now, history_file=resolve_usage_history_file()
+                    self._rise_meter, snapshot, now, history_file=resolve_usage_history_file
                 ),
             )
         except Exception as exc:
