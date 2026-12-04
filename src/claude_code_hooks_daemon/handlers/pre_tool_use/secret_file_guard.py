@@ -72,6 +72,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
+    LinkUnresolvedError,
     ResolutionFailedError,
     fail_closed_finding,
     refuse_process_view,
@@ -184,6 +185,18 @@ _UNRESOLVED_CAUSE: Final[str] = (
     "checked is denied rather than allowed. Rewrite the command with plain paths, or "
     "split it into smaller commands."
 )
+#: The pattern of a finding whose word could not be resolved through a link (GitHub #394):
+#: no protected pattern matched it, so none is named.
+_UNRESOLVED_LINK_PATTERN: Final[str] = "<unresolved-link>"
+_UNRESOLVED_LINK_CAUSE: Final[str] = (
+    "Denied because a path in this command could not be resolved through a link: the "
+    "command moves to directories the guard resolves words from by the links they hold, "
+    "and this word holds a `..`, meets a directory that cannot be listed, or meets a link "
+    "that does not resolve (a loop), or is a glob there that cannot be expanded in full. "
+    "No protected pattern matched it; a read that cannot be followed through a link is "
+    "denied rather than allowed. Use a path without `..`, an absolute path, or a literal "
+    "`cd` to a known directory."
+)
 #: The token of a finding for a scan that gave up beside a search or glob (review 614c P2).
 _GAVE_UP_TOKEN: Final[str] = "<gave-up>"
 _GAVE_UP_CAUSE: Final[str] = (
@@ -253,6 +266,16 @@ def _judged_bash_command(command: str) -> str:
     One source for the decision and for the deny reason's cause (review 2 F4 c).
     """
     return strip_quoted_heredoc_bodies(command, text_readers_only=True)
+
+
+def _unplaced_route(hook_input: dict[str, Any]) -> str:
+    """The route a finding whose words could not be placed is denied on, by the tool."""
+    tool_name = hook_input.get(HookInputField.TOOL_NAME)
+    if tool_name == ToolName.BASH:
+        return "bash"
+    if tool_name in (ToolName.WRITE, ToolName.EDIT):
+        return "script"
+    return "read"
 
 
 def _class_line(pattern: str, patterns: tuple[str, ...]) -> str:
@@ -410,6 +433,11 @@ _GITHUB_EXPRESSION_PLACEHOLDER: Final[str] = "GITHUB_EXPRESSION"
 _SHEBANG_SHELL_RE: Final[re.Pattern[str]] = re.compile(
     r"^#!\s*\S*/(?:env\s+)?(?:sh|bash|zsh|dash|ksh|ash)\b"
 )
+#: GitHub #394: extensions naming prose or data; a shebang there does not make a script.
+#: Every other extension (`.command`, `.run`, `.sh.j2`) may carry a shell script.
+_SHEBANG_PROSE_EXTENSIONS: Final[frozenset[str]] = frozenset(
+    {".txt", ".md", ".json", ".yml", ".yaml"}
+)
 
 
 def _path_basename(path: str) -> str:
@@ -440,6 +468,17 @@ def _has_shell_shebang(content: str) -> bool:
     """
     first_line = content.splitlines()[0] if content else ""
     return bool(_SHEBANG_SHELL_RE.match(first_line.strip()))
+
+
+def _may_be_shebang_script(path: str) -> bool:
+    """Can ``path`` be a script its shebang identifies: any extension but a prose or data one?
+
+    GitHub #394: a `.txt` or `.md` led by a shebang is prose or data, judged
+    like the same file without it. Only the named set is skipped, so a shell
+    script under an extension no list names (`run.command`) is still scanned.
+    """
+    extension = Path(_path_basename(path)).suffix.lower()
+    return extension not in _SHEBANG_PROSE_EXTENSIONS
 
 
 # review 6 item 3: a `.py`/`.rb`/`.php`/`.pl`/`.js`/`.mjs`/`.ts` file is not
@@ -1470,6 +1509,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # The project's link scan is reused within this call only (review D5).
             with sfm.link_scan_scope():
                 return self._evaluate(hook_input)
+        except LinkUnresolvedError as exc:
+            logger.info("secret_file_guard: a word could not be resolved through a link (%s)", exc)
+            return self._unresolved_link_finding(hook_input, exc.token)
         except ResolutionFailedError:
             logger.exception("secret_file_guard: placing the command's words raised; denying")
             return self._unresolved_finding(hook_input)
@@ -1537,16 +1579,20 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
 
         None when no pattern is protected: there is nothing a placement could reach.
         """
-        patterns = self._patterns()
-        tool_name = hook_input.get(HookInputField.TOOL_NAME)
-        if tool_name == ToolName.BASH:
-            route = "bash"
-        elif tool_name in (ToolName.WRITE, ToolName.EDIT):
-            route = "script"
-        else:
-            route = "read"
-        finding = fail_closed_finding(patterns, _UNRESOLVED_TOKEN)
-        return None if finding is None else (*finding, route)
+        finding = fail_closed_finding(self._patterns(), _UNRESOLVED_TOKEN)
+        return None if finding is None else (*finding, _unplaced_route(hook_input))
+
+    def _unresolved_link_finding(
+        self, hook_input: dict[str, Any], token: str
+    ) -> tuple[str, str, str] | None:
+        """A finding for ``token``, which could not be resolved through a link (GitHub #394).
+
+        Denied under :data:`_UNRESOLVED_LINK_PATTERN`, never a protected glob:
+        none matched. None when no pattern is protected, as for any placement.
+        """
+        if not self._patterns():
+            return None
+        return (_UNRESOLVED_LINK_PATTERN, token, _unplaced_route(hook_input))
 
     def prewarm_index(self) -> None:
         """Start building the protected-file and link indexes now; never waits for them."""
@@ -1729,18 +1775,24 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         # The consumer and encrypted-target exemptions vouch for a file the
         # command OPENS; a process-view word is one the daemon cannot place,
         # so neither may clear a command holding one (release review F2).
-        opens_a_view = mention[0] == sfm.PROCESS_VIEW_PATTERN or any(
-            pattern == sfm.PROCESS_VIEW_PATTERN
-            for pattern, _token in sfm.iter_protected_mentions(
-                command,
-                patterns,
-                deadline=deadline,
-                cwd=cwd,
-                normalised_words=shared_words,
-                bash_tool_command=True,
-                index=index,
+        try:
+            opens_a_view = mention[0] == sfm.PROCESS_VIEW_PATTERN or any(
+                pattern == sfm.PROCESS_VIEW_PATTERN
+                for pattern, _token in sfm.iter_protected_mentions(
+                    command,
+                    patterns,
+                    deadline=deadline,
+                    cwd=cwd,
+                    normalised_words=shared_words,
+                    bash_tool_command=True,
+                    index=index,
+                )
             )
-        )
+        except LinkUnresolvedError as exc:
+            # GitHub #394: another word could not be resolved through a link, so no
+            # exemption may clear the command; the real match found above names it.
+            logger.info("secret_file_guard: a word could not be resolved through a link (%s)", exc)
+            return (mention[0], mention[1], "bash")
         # The EFFECTIVE patterns are passed through (review finding 1):
         # the flag-position check re-tests bare consumer arguments, and
         # testing the shipped defaults there would blind it to every
@@ -1875,7 +1927,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         is_extension_script = any(path.endswith(extension) for extension in _SCRIPT_EXTENSIONS)
         is_makefile = _is_makefile_path(path)
         is_ci_yaml = _is_ci_yaml_path(path)
-        is_shebang_shell = _has_shell_shebang(content)
+        is_shebang_shell = _may_be_shebang_script(path) and _has_shell_shebang(content)
         if not (is_extension_script or is_makefile or is_ci_yaml or is_shebang_shell):
             return None
         if handler_excludes_path(
@@ -1980,9 +2032,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         except Exception:
             logger.exception("secret_file_guard: could not build the explanation of a real match")
             rule = _rules_by_route()["read" if route == _SEARCH_ROUTE else route]
+            explained = (
+                _UNRESOLVED_LINK_CAUSE
+                if pattern == _UNRESOLVED_LINK_PATTERN
+                else _class_line(pattern, self._patterns())
+            )
             return GatingResult(
                 decision=Decision.DENY,
-                reason=f"BLOCKED [{rule.rule_id}]: {rule.blocked}\n\n{_class_line(pattern, self._patterns())}",
+                reason=f"BLOCKED [{rule.rule_id}]: {rule.blocked}\n\n{explained}",
                 rule=rule.rule_id,
             )
 
@@ -2000,10 +2057,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 reason=f"{message}\n\n{_CAUSE_BY_TOKEN[token]}",
                 rule=rule.rule_id,
             )
-        cause = self._link_cause(hook_input, token)
+        cause = (
+            _UNRESOLVED_LINK_CAUSE
+            if pattern == _UNRESOLVED_LINK_PATTERN
+            else self._link_cause(hook_input, token)
+        )
         if cause is not None:
-            # N759: a link or the directory cap denied it, not a protected name,
-            # so no class is claimed for the word.
+            # N759: a link, or a word not resolvable through one, denied it, not
+            # a protected name, so no class is claimed for the word.
             message += f"\n\n{cause}"
         else:
             message += f"\n\n{_class_line(pattern, self._patterns())}"
@@ -2032,7 +2093,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         return GatingResult(decision=Decision.DENY, reason=message, rule=rule.rule_id)
 
     def _link_cause(self, hook_input: dict[str, Any], token: str) -> str | None:
-        """Why a deny that no protected NAME caused was given: a link out, or too many cds.
+        """Why a deny that no protected NAME caused was given: a link out of the project.
+
+        Past the directory cap a relative word is resolved through the links it
+        may pass, so a deny there is a real match and names its class; one that
+        cannot be resolved carries :data:`_UNRESOLVED_LINK_PATTERN` (GitHub #394).
 
         Review F4, message only: the decision was already taken. A token that
         spells a protected path needs no other cause. The link is found by the
@@ -2064,12 +2129,6 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 "project, so a glob or search through that link cannot be checked, and it is "
                 "denied whether or not the target holds a protected file. To read it, run the "
                 "command from the checkout that holds the target."
-            )
-        if isinstance(bases, sfm.CwdSet) and bases.overflowed and not token.startswith("/"):
-            return (
-                f"Denied because the command moves into more than {sfm.LINK_DIRECTORY_CAP} "
-                "existing directories, so a relative word that could pass through a link is "
-                "denied rather than resolved from each. Split the command into smaller ones."
             )
         return None
 

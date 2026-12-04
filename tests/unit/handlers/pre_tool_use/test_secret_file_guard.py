@@ -720,6 +720,52 @@ class TestContentContextThroughTheHandler:
         )
         assert handler.matches(hook_input)
 
+    @pytest.mark.parametrize(
+        "name", ["notes.txt", "README.md", "data.json", "plan.yml", "plan.yaml", "NOTES.TXT"]
+    )
+    def test_a_prose_or_data_file_led_by_a_shell_shebang_is_not_shell_scanned(
+        self, name: str
+    ) -> None:
+        """GitHub #394: a `.txt`/`.md` that happens to start with a shebang is
+        not a script; it is judged as the content it is, like the same file
+        without the shebang."""
+        handler = _handler()
+        hook_input = _hook_input(
+            "Write",
+            {"file_path": f"/proj/{name}", "content": "#!/usr/bin/env bash\ncat id_rs?\n"},
+        )
+        assert not handler.matches(hook_input)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "install",
+            ".envrc",
+            "run.sh",
+            "run.bash",
+            "run.zsh",
+            "run.ksh",
+            "tool.py",
+            "run.command",
+            "deploy.sh.j2",
+            "start.prod",
+            "hook.local",
+            "run.tmpl",
+            "install.run",
+        ],
+    )
+    def test_a_script_led_by_a_shell_shebang_is_still_shell_scanned(self, name: str) -> None:
+        """Control for the scope above: only the named prose/data extensions
+        drop the shebang's bash reading (`cat id_rs?` is a glob only a shell
+        reading finds). `.command`, `.run` and an Ansible `.sh.j2` template are
+        shell scripts the extension alone does not name."""
+        handler = _handler()
+        hook_input = _hook_input(
+            "Write",
+            {"file_path": f"/proj/{name}", "content": "#!/usr/bin/env bash\ncat id_rs?\n"},
+        )
+        assert handler.matches(hook_input)
+
     def test_an_extensionless_python_shebang_script_stays_unaffected(self) -> None:
         """Control: a non-shell shebang (`python3`) does not trip shell
         classification, and an extensionless file with no script marker at
@@ -2879,8 +2925,8 @@ _PREFILTER_PINNED_FINDINGS: dict[tuple[str, str], tuple[str, ...]] = {
     ("write-sh", "cat config/app.secret"): ("*.secret*", "config/app.secret", "script"),
     ("write-sh", "cat app.secret.env"): ("*.secret*", "app.secret.env", "script"),
     ("write-sh", "source ~/.app.secret"): ("*.secret*", "~/.app.secret", "script"),
-    ("write-sh", 'cat "$HOME/x.secret"'): ("*.secret*", "HOME/x.secret", "script"),
-    ("write-sh", "cat ${HOME}/x.secret"): ("*.secret*", "{HOME}/x.secret", "script"),
+    ("write-sh", 'cat "$HOME/x.secret"'): ("*.secret*", "x.secret", "script"),
+    ("write-sh", "cat ${HOME}/x.secret"): ("*.secret*", "x.secret", "script"),
     ("write-sh", "cat x.se'cr'et"): ("*.secret*", "x.secret", "script"),
     ("write-sh", 'cat x.se"cr"et'): ("*.secret*", "x.secret", "script"),
     ("write-sh", "cat x.sec\\ret"): ("*.secret*", "x.secret", "script"),
@@ -2889,9 +2935,9 @@ _PREFILTER_PINNED_FINDINGS: dict[tuple[str, str], tuple[str, ...]] = {
     ("write-sh", "cat ./conf/../a.secret"): ("*.secret*", "./conf/../a.secret", "script"),
     ("write-sh", "cat .vault-pass"): (".vault-pass*", ".vault-pass", "script"),
     ("write-sh", "cat ~/.vault-pass"): (".vault-pass*", "~/.vault-pass", "script"),
-    ("write-sh", "cat $HOME/.vault-pass"): (".vault-pass*", "HOME/.vault-pass", "script"),
-    ("write-sh", "cat ${HOME}/.vault-pass"): (".vault-pass*", "{HOME}/.vault-pass", "script"),
-    ("write-sh", "cat $PWD/.vault-pass"): (".vault-pass*", "PWD/.vault-pass", "script"),
+    ("write-sh", "cat $HOME/.vault-pass"): (".vault-pass*", ".vault-pass", "script"),
+    ("write-sh", "cat ${HOME}/.vault-pass"): (".vault-pass*", ".vault-pass", "script"),
+    ("write-sh", "cat $PWD/.vault-pass"): (".vault-pass*", ".vault-pass", "script"),
     ("write-sh", "cat ./.vault-pass"): (".vault-pass*", "./.vault-pass", "script"),
     ("write-sh", "cat ../.vault-pass"): (".vault-pass*", "../.vault-pass", "script"),
     ("write-sh", "cat .vault-p*"): (".vault-pass*", ".vault-p*", "script"),
@@ -2947,8 +2993,8 @@ _PREFILTER_PINNED_FINDINGS: dict[tuple[str, str], tuple[str, ...]] = {
     ("write-py", "cat config/app.secret"): ("*.secret*", "config/app.secret", "script"),
     ("write-py", "cat app.secret.env"): ("*.secret*", "app.secret.env", "script"),
     ("write-py", "source ~/.app.secret"): ("*.secret*", "~/.app.secret", "script"),
-    ("write-py", 'cat "$HOME/x.secret"'): ("*.secret*", "HOME/x.secret", "script"),
-    ("write-py", "cat ${HOME}/x.secret"): ("*.secret*", "{HOME}/x.secret", "script"),
+    ("write-py", 'cat "$HOME/x.secret"'): ("*.secret*", "x.secret", "script"),
+    ("write-py", "cat ${HOME}/x.secret"): ("*.secret*", "x.secret", "script"),
     ("write-py", "cat x.se'cr'et"): ("*.secret*", "x.secret", "script"),
     ("write-py", 'cat x.se"cr"et'): ("*.secret*", "x.secret", "script"),
     ("write-py", "cat x.sec\\ret"): ("*.secret*", "x.secret", "script"),
@@ -2956,9 +3002,9 @@ _PREFILTER_PINNED_FINDINGS: dict[tuple[str, str], tuple[str, ...]] = {
     ("write-py", "cat ./conf/../a.secret"): ("*.secret*", "./conf/../a.secret", "script"),
     ("write-py", "cat .vault-pass"): (".vault-pass*", ".vault-pass", "script"),
     ("write-py", "cat ~/.vault-pass"): (".vault-pass*", "~/.vault-pass", "script"),
-    ("write-py", "cat $HOME/.vault-pass"): (".vault-pass*", "HOME/.vault-pass", "script"),
-    ("write-py", "cat ${HOME}/.vault-pass"): (".vault-pass*", "{HOME}/.vault-pass", "script"),
-    ("write-py", "cat $PWD/.vault-pass"): (".vault-pass*", "PWD/.vault-pass", "script"),
+    ("write-py", "cat $HOME/.vault-pass"): (".vault-pass*", ".vault-pass", "script"),
+    ("write-py", "cat ${HOME}/.vault-pass"): (".vault-pass*", ".vault-pass", "script"),
+    ("write-py", "cat $PWD/.vault-pass"): (".vault-pass*", ".vault-pass", "script"),
     ("write-py", "cat ./.vault-pass"): (".vault-pass*", "./.vault-pass", "script"),
     ("write-py", "cat ../.vault-pass"): (".vault-pass*", "../.vault-pass", "script"),
     ("write-py", "cat .vault-pa[s]s"): (".vault-pass*", ".vault-pa[s]s", "script"),
@@ -2997,8 +3043,8 @@ _PREFILTER_PINNED_FINDINGS: dict[tuple[str, str], tuple[str, ...]] = {
     ("bash", "cat config/app.secret"): ("*.secret*", "config/app.secret", "bash"),
     ("bash", "cat app.secret.env"): ("*.secret*", "app.secret.env", "bash"),
     ("bash", "source ~/.app.secret"): ("*.secret*", "~/.app.secret", "bash"),
-    ("bash", 'cat "$HOME/x.secret"'): ("*.secret*", "HOME/x.secret", "bash"),
-    ("bash", "cat ${HOME}/x.secret"): ("*.secret*", "{HOME}/x.secret", "bash"),
+    ("bash", 'cat "$HOME/x.secret"'): ("*.secret*", "x.secret", "bash"),
+    ("bash", "cat ${HOME}/x.secret"): ("*.secret*", "x.secret", "bash"),
     ("bash", "cat x.se'cr'et"): ("*.secret*", "x.secret", "bash"),
     ("bash", 'cat x.se"cr"et'): ("*.secret*", "x.secret", "bash"),
     ("bash", "cat x.sec\\ret"): ("*.secret*", "x.secret", "bash"),
@@ -3007,9 +3053,9 @@ _PREFILTER_PINNED_FINDINGS: dict[tuple[str, str], tuple[str, ...]] = {
     ("bash", "cat ./conf/../a.secret"): ("*.secret*", "./conf/../a.secret", "bash"),
     ("bash", "cat .vault-pass"): (".vault-pass*", ".vault-pass", "bash"),
     ("bash", "cat ~/.vault-pass"): (".vault-pass*", "~/.vault-pass", "bash"),
-    ("bash", "cat $HOME/.vault-pass"): (".vault-pass*", "HOME/.vault-pass", "bash"),
-    ("bash", "cat ${HOME}/.vault-pass"): (".vault-pass*", "{HOME}/.vault-pass", "bash"),
-    ("bash", "cat $PWD/.vault-pass"): (".vault-pass*", "PWD/.vault-pass", "bash"),
+    ("bash", "cat $HOME/.vault-pass"): (".vault-pass*", ".vault-pass", "bash"),
+    ("bash", "cat ${HOME}/.vault-pass"): (".vault-pass*", ".vault-pass", "bash"),
+    ("bash", "cat $PWD/.vault-pass"): (".vault-pass*", ".vault-pass", "bash"),
     ("bash", "cat ./.vault-pass"): (".vault-pass*", "./.vault-pass", "bash"),
     ("bash", "cat ../.vault-pass"): (".vault-pass*", "../.vault-pass", "bash"),
     ("bash", "cat .vault-p*"): (".vault-pass*", ".vault-p*", "bash"),
