@@ -262,6 +262,10 @@ class Timeout:
     # N758: the wall-clock seconds the stop guard spends reading sub-agent
     # transcripts; an agent left unread is not live, so the stop is judged.
     STOP_GUARD_LIVE_AGENT_READ_BUDGET = 2.0
+    # Plan 00646 Task 3.1: the most the main-thread stop spends (once an hour) on
+    # its informational worktree line. Small, because the whole Stop chain shares
+    # one dispatch deadline; past it the line says "partial".
+    STOP_WORKTREE_LINE_BUDGET = 1.0
     # N758: a transcript written up to this many seconds "in the future" is
     # clock skew; further ahead, a strict liveness reading does not trust it.
     TRANSCRIPT_CLOCK_SKEW = 5

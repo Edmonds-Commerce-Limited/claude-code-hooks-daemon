@@ -203,7 +203,11 @@ def _worktree_context(
         return ()
     state[_WORKTREES_KEY] = now
     return tuple(
-        worktree_summary_lines(repo, branches, budget_seconds=branches.sweep.budget_ms / 1000)
+        worktree_summary_lines(
+            repo,
+            branches,
+            budget_seconds=min(branches.sweep.budget_ms / 1000, Timeout.STOP_WORKTREE_LINE_BUDGET),
+        )
     )
 
 

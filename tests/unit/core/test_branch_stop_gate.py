@@ -14,6 +14,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import branch_stop_gate
 from claude_code_hooks_daemon.core.agent_ownership import RunningHolds, ownership_refusal
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command
@@ -901,6 +902,20 @@ class TestWorktreeVerdictLines:
         assert not any("Worktrees:" in line for line in second.context)
         _decide(repo, untracked, now=1_000_000.0 + NOISY_INTERVAL_SECONDS + 1)
         assert len(reads) == 2
+
+    def test_the_stop_line_spends_at_most_its_own_small_budget(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        budgets: list[float] = []
+
+        def counted(*_args: object, budget_seconds: float, **_kwargs: object) -> list[str]:
+            budgets.append(budget_seconds)
+            return []
+
+        monkeypatch.setattr(branch_stop_gate, "worktree_summary_lines", counted)
+        _decide(repo, untracked)
+        assert budgets
+        assert budgets[0] <= Timeout.STOP_WORKTREE_LINE_BUDGET
 
     def test_a_denied_stop_does_not_read_the_worktrees(
         self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
