@@ -9756,3 +9756,23 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: MEDIUM: every merge in a busy day leaves a branch in the merged pool for up to a day, and a session that merges often reaches the creation cap on held branches alone.
 
 **Status**: ⬜ Open. Fix direction: measure which wrapper shapes leave a child that the `/proc` scans miss. If none is found, release an exited-pid record's hold on an entry in a merged worktree once the entry has been quiet for `branches.evacuation_quiet_minutes`, the rule Task 2.9 applies to age-held entries. Test first.
+
+### N840 — a stand-in re-rules and re-journals the same unchanged question on every awaiting-human stop
+
+**Source**: observed in another checkout of this repository, reported by a teammate seat, 2026-12-04.
+
+**Evidence**: a checkout whose seat was blocked on one owner question for several days accumulated 42 plan-journal commits, each a stand-in ruling of "declined" on the same question with the same options. Each `[awaiting-human]` stop must schedule a one-off `[tick:stand-in]` cron (R-STOP-STAND-IN-MISSING). A seat that stops awaiting the human on each tick therefore runs a stand-in every few hours, and each run journals a ruling identical to the last.
+
+**Severity**: LOW: journal noise and a model turn per stand-in, with nothing new decided. In that checkout the noise also kept commits local that nobody wanted to publish.
+
+**Status**: ⬜ Open. Fix direction: read the stand-in scheduler first. Then either skip scheduling a stand-in when the question and options are unchanged since the last stand-in ruling on them, or let it rule without writing a new journal entry. Test first.
+
+### N841 — the cron stop gate reports a declared job "missing" when a re-flowed copy of it is listed
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: after a session restore, both declared persistent crons were created with their prompt text re-flowed into single paragraphs. `CronList` showed both, each led by its `[tick:failsafe]` / `[tick:watchdog]` sentinel. The Stop was still denied R-CRON-STOP-DECLARED with "DECLARED PERSISTENT CRONS MISSING (2 jobs)", and the session had to delete and re-create both with the exact text.
+
+**Severity**: LOW: a misleading message; the fix it gives (re-create) works, but "missing" sent the session looking for a lost record instead of a text mismatch.
+
+**Status**: ⬜ Open. Fix direction: when a listed cron carries the declared job's sentinel but its prompt differs, name the job as "present with a different prompt", not "missing", and keep the same fix.

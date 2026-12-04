@@ -24,7 +24,8 @@ coordinator), asking why tag creation had become a GitHub workflow: the
 existing `/release` process "is clear and robust and works - all that needs
 to happen is that a coordinator can trigger a /release", and the release
 seat "should be the single hooks daemon seat that can run releases". Per the
-coordinator's relay, that seat is the one this daemon runs in.
+coordinator's relay, that seat is the one this daemon runs in: the
+hooks-daemon team's coordinator seat, and only that seat (O-S, below).
 
 **Design record, revision 6** ([DESIGN.md](DESIGN.md); what changed and why
 is at its top). The release seat starts `/release` itself for a minor or
@@ -170,8 +171,10 @@ own.
   HUMAN-GATED" for both routes, the `authorisation` block and the DESIGN.md
   section 9 table. No `team=`/`call=` arguments.
 - [ ] ⬜ **Task 2.5**: Re-scoped: amend Plan 00631's role-gate invariant and
-  Plan 00634's "role as approval" non-goal only if O-S identifies the release
-  seat by a role; otherwise drop this task.
+  Plan 00634's "role as approval" non-goal. This is in scope while O-S's
+  proposal stands, because it recognises the release seat by its role,
+  coordinator of team `hooks-daemon`. Drop the task if O-S settles on
+  another mechanism.
 
 ### Phase 3: Enable (human)
 
@@ -206,10 +209,16 @@ Open:
 - **O-R** (to confirm with the owner): the residual risk in DESIGN.md
   section 6 is the planner's reading of the owner's direction, not an
   acceptance the owner stated.
-- **O-S**: how the daemon recognises the release seat (the one session
-  allowed the agent route), and its team and signing key: settled in the
-  coordinator's separate seat/team plan (lts-infra); tracked by this plan's
-  owner question until it lands. Phase 2 and enable wait on it.
+- **O-S**: which session is the release seat (the one session allowed the
+  agent route) is settled. It is the hooks-daemon team's coordinator seat,
+  and only that seat runs `/release`. Source: the lts-infra coordinator's
+  seat/team plan (lts-infra Plan 00212, Task 6.2), relayed by that
+  coordinator on 2026-12-04. These are not the owner's own words, so they
+  are recorded as a relay. Still open: how the daemon recognises that seat.
+  The proposal is by its teamchat role, the coordinator of team
+  `hooks-daemon` as `teamchat status --team hooks-daemon` reports it, which
+  brings Task 2.5 into scope. Also open: its signing key. Phase 2 and the
+  enable step wait on the recognition mechanism.
 
 ## Dependencies
 
