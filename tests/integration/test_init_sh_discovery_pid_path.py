@@ -127,6 +127,8 @@ def _run_init(
     if unprivileged:
         # The fixture tree is created by the test's own uid; open it for reading.
         subprocess.run(["chmod", "-R", "a+rX", str(project.parent)], check=True)
+        # init.sh keeps its own bookkeeping files in the untracked dir.
+        (project / ".claude" / "hooks-daemon" / "untracked").chmod(0o777)
         cmd = _unprivileged(cmd)
     return subprocess.run(
         cmd,

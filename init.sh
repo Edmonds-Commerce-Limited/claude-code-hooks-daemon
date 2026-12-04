@@ -2266,11 +2266,15 @@ _hostname_suffix=$(_get_hostname_suffix)
 _hooks_daemon_drop_foreign_override() {
     local var="$1" value="${!1:-}" reason=""
     [[ -n "$value" ]] || return 0
-    # No subprocess: EUID is a builtin and -O tests ownership by the effective uid.
+    # Root can bind anywhere: nothing to reject.
+    [[ "$EUID" -ne 0 ]] || return 0
+    # No subprocess: EUID is a builtin and -w tests writability by the effective
+    # uid. Writability, not ownership: a bind-mounted directory another uid owns
+    # but this one can write is usable.
     if [[ "$value" =~ ^/run/user/([0-9]+)(/|$) ]] && [[ "${BASH_REMATCH[1]}" != "$EUID" ]]; then
         reason="it is under /run/user/${BASH_REMATCH[1]}, another user's runtime directory"
-    elif [[ -d "${value%/*}" ]] && [[ ! -O "${value%/*}" ]]; then
-        reason="its directory ${value%/*} is not owned by uid $EUID"
+    elif [[ -d "${value%/*}" ]] && [[ ! -w "${value%/*}" ]]; then
+        reason="its directory ${value%/*} is not writable by uid $EUID"
     fi
     [[ -n "$reason" ]] || return 0
     echo "WARNING: ignoring ${var}=${value}: ${reason}. Using the computed default path instead. A stale override in .claude/hooks-daemon.env is the likely cause; remove it." >&2
@@ -2295,9 +2299,12 @@ _hooks_daemon_follow_discovery() {
     # as paths._over_socket_limit measures it.
     local LC_ALL=C
     [[ -S "$SOCKET_PATH" ]] && return 0
-    if [[ -n "${CLAUDE_HOOKS_SOCKET_PATH:-}" ]] && ((${#SOCKET_PATH} <= 104)); then
-        return 0
-    fi
+    # A pinned override that fits but has no socket is followed to the
+    # discovery file's live socket (Plan 00647): the daemon of this project is
+    # healthy elsewhere, and waiting on the stale pinned path would report
+    # daemon_startup_failed for a working daemon. Cheap file tests only.
+    local override_abandoned=false
+    [[ -n "${CLAUDE_HOOKS_SOCKET_PATH:-}" ]] && override_abandoned=true
     local discovery_file="$_untracked_dir/daemon${_hostname_suffix}.socket-path"
     [[ -f "$discovery_file" ]] || return 0
     local discovered
@@ -2316,7 +2323,9 @@ _hooks_daemon_follow_discovery() {
     # exactly the limit the socket falls back while the PID file stays in the
     # untracked dir, and following the socket would look where nothing was
     # written. A pinned PID path that fits is the caller's and stays.
-    if ((${#PID_PATH} > 104)); then
+    # An abandoned socket override takes its PID path with it unless the pinned
+    # PID file really exists.
+    if ((${#PID_PATH} > 104)) || { [[ "$override_abandoned" == true ]] && [[ ! -f "$PID_PATH" ]]; }; then
         PID_PATH="${discovered%.sock}.pid"
     fi
 }
