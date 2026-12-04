@@ -3645,20 +3645,25 @@ def _finite_number(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _parse_compact_before_limit(value: object) -> CompactBeforeLimit | None:
-    """Parse the sidecar's ``compact_before_limit``; anything malformed is None."""
+def _parse_compact_before_limit(value: object, *, now: float) -> CompactBeforeLimit | None:
+    """Parse the sidecar's ``compact_before_limit``; malformed or past-reset is None.
+
+    A ``resets_at`` at or before ``now`` is a stale record: the window it names
+    has already reset, so compacting for it would be pointless.
+    """
     if not isinstance(value, dict):
         return None
     window = value.get("window")
     used = _finite_number(value.get("used_percent"))
     resets_at = _finite_number(value.get("resets_at"))
-    if window not in _PRE_LIMIT_WINDOWS or used is None or resets_at is None or resets_at <= 0.0:
+    if window not in _PRE_LIMIT_WINDOWS or used is None or resets_at is None or resets_at <= now:
         return None
     return CompactBeforeLimit(window=str(window), used_percent=used, resets_at=resets_at)
 
 
 _PRE_LIMIT_DONE_PREFIX = "pre-limit-compact"
 _PRE_LIMIT_DONE_KEY_FIELD = "done_for"
+_PRE_LIMIT_DONE_RESETS_FIELD = "resets_at"
 _PRE_LIMIT_SESSION_DIGEST_CHARS = 16
 _PRE_LIMIT_TIME_FORMAT = "%Y-%m-%d %H:%M UTC"
 
@@ -3693,14 +3698,49 @@ def _read_pre_limit_done(status_dir: Path, session_id: str) -> str | None:
     return key if isinstance(key, str) else None
 
 
-def _write_pre_limit_done(status_dir: Path, session_id: str, key: str) -> str | None:
-    """Persist the done-key; returns an error text when the write failed, else None."""
+def _write_pre_limit_done(
+    status_dir: Path, session_id: str, key: str, resets_at: float
+) -> str | None:
+    """Persist the done-key; returns an error text when the write failed, else None.
+
+    ``resets_at`` rides along so the record can be reaped once its window is over.
+    """
     path = _pre_limit_done_path(status_dir, session_id)
+    record = {_PRE_LIMIT_DONE_KEY_FIELD: key, _PRE_LIMIT_DONE_RESETS_FIELD: resets_at}
     try:
-        path.write_text(json.dumps({_PRE_LIMIT_DONE_KEY_FIELD: key}), encoding="utf-8")
+        path.write_text(json.dumps(record), encoding="utf-8")
     except OSError as exc:
         return f"could not record the pre-limit compaction in {path}: {exc}"
     return None
+
+
+def reap_pre_limit_done(status_dir: Path, *, now: float, log: DecisionLog | None = None) -> None:
+    """Delete done records whose window has reset (best-effort, bounded growth).
+
+    A record with no readable ``resets_at`` is reaped by file age instead, so a
+    malformed one cannot linger forever.
+    """
+    for path in status_dir.glob(f"{_PRE_LIMIT_DONE_PREFIX}.*.json"):
+        try:
+            data = json.loads(path.read_text("utf-8"))
+            resets_at = _finite_number(data.get(_PRE_LIMIT_DONE_RESETS_FIELD))
+            if resets_at is None:
+                expired = now - path.stat().st_mtime > _DEFAULT_REAP_TTL_SECONDS
+            else:
+                expired = resets_at <= now
+        except (OSError, ValueError, AttributeError):
+            # Unreadable, not JSON, or not an object: judge it by age alone.
+            try:
+                expired = now - path.stat().st_mtime > _DEFAULT_REAP_TTL_SECONDS
+            except OSError:
+                continue
+        if not expired:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            if log is not None:
+                log.write_noop(f"{_NOOP_LOG_PREFIX}: could not reap {path}: {exc}")
 
 
 def _build_sidecar_reading(
@@ -3721,7 +3761,7 @@ def _build_sidecar_reading(
         stale=(now - ts) > freshness_seconds,
         model_id=str(data.get("model_id", "")),
         window_size=_coerce_int(data.get("window_size")),
-        compact_before_limit=_parse_compact_before_limit(data.get("compact_before_limit")),
+        compact_before_limit=_parse_compact_before_limit(data.get("compact_before_limit"), now=now),
     )
 
 
@@ -4690,6 +4730,13 @@ _CRON_WATCHDOG_QUIET_SECONDS = 2 * 60 * 60.0
 # Runaway backstop. Each prompt also waits a full quiet window after the last
 # one, so this only bounds a session that never answers for ever.
 _MAX_CRON_RECONCILE_INJECTIONS = 10
+
+# Plan 00479 Task 9.3: pre-limit `/compact`s decided per (session, window, reset)
+# before the key is latched, and the longest the compaction yields to queued
+# reminders (seconds) -- there is no usage-pause backstop without a `hosts:` ceiling.
+_PRE_LIMIT_MAX_ATTEMPTS = 2
+_PRE_LIMIT_MAX_YIELD_SECONDS = 120.0
+_PRE_LIMIT_AWAIT_FIELDS = 3
 _CRON_RECONCILE_HEADER = (
     "🤖 [ccy-supervisor] cron check — machine-generated, NOT a human "
     "instruction and NOT human authorisation for anything"
@@ -6932,10 +6979,26 @@ class CompactStateMachine:
         # /compact has been decided (None while no pause has been compacted).
         # Round-tripped, so a worker restart cannot type a second one.
         self._pause_compacted_for: float | None = None
-        # Plan 00479 Task 9.3: the (session, window, reset) of the last pre-limit
-        # compaction decided. Rides in export_state for the worker hot-reload;
-        # a supervisor restart re-reads the file `_pre_limit_done_path` names.
-        self._pre_limit_compacted_for: str | None = None
+        # Plan 00479 Task 9.3: per session, the (session, window, reset) key of
+        # the last pre-limit compaction CONFIRMED (the daemon's `.compacting`
+        # signal arrived out of a pre-limit AWAIT episode). Rides in
+        # export_state for the worker hot-reload; a supervisor restart re-reads
+        # the file `_pre_limit_done_path` names.
+        self._pre_limit_compacted_for: dict[str, str] = {}
+        # The key being attempted and how many `/compact`s were decided for it.
+        # An injection can be lost (focus hold, host suppression, a PTY write
+        # that failed, a compaction that never starts), so a decision is only an
+        # ATTEMPT; `_PRE_LIMIT_MAX_ATTEMPTS` of them latch the key.
+        self._pre_limit_attempt_key: str | None = None
+        self._pre_limit_attempts = 0
+        # (session, key, resets_at) of the AWAIT episode a pre-limit `/compact`
+        # opened; None for every other episode. Cleared by `_enter_monitor`.
+        self._pre_limit_await: tuple[str, str, float] | None = None
+        # The same triple once the compaction is confirmed, until `decide_once`
+        # has persisted it (`take_pre_limit_confirmed`).
+        self._pre_limit_confirmed: tuple[str, str, float] | None = None
+        # When the compaction first yielded to queued reminders (bounded).
+        self._pre_limit_yield_since: float | None = None
         # Audit items owed to the chat: one entry per silent injection
         # (/model) since the last flush. Flushed as ONE visible bot-prefixed
         # message on the next injectable tick; bounded FIFO.
@@ -7133,60 +7196,100 @@ class CompactStateMachine:
     def pre_limit_pending(self, reading: SidecarReading | None) -> CompactBeforeLimit | None:
         """The daemon's pre-limit record when it still wants a compaction, else None.
 
-        Fresh reading, no compaction already under way, and this
-        (session, window, reset) not yet compacted.
+        Fresh reading, no compaction already under way, this (session, window,
+        reset) neither confirmed compacted nor latched after too many attempts.
         """
         if reading is None or reading.stale or reading.compacting:
             return None
         record = reading.compact_before_limit
-        if record is None or self._pre_limit_compacted_for == _pre_limit_key(reading, record):
+        if record is None:
+            return None
+        key = _pre_limit_key(reading, record)
+        if self._pre_limit_compacted_for.get(reading.session_id) == key:
+            return None
+        if self.pre_limit_exhausted(key):
             return None
         return record
 
-    def pre_limit_compact_due(
-        self, reading: SidecarReading | None, *, work_idle: bool, now: float
-    ) -> str | None:
+    def pre_limit_exhausted(self, key: str) -> bool:
+        """True once ``_PRE_LIMIT_MAX_ATTEMPTS`` compactions were decided for ``key``."""
+        return (
+            self._pre_limit_attempt_key == key
+            and self._pre_limit_attempts >= _PRE_LIMIT_MAX_ATTEMPTS
+        )
+
+    def pre_limit_held_by(self, now: float) -> str | None:
+        """Why the injection cap or the cooldown holds a pre-limit compaction back."""
+        if self._injections >= self._policy.max_injections:
+            return f"injection cap reached ({self._injections}/{self._policy.max_injections})"
+        if not self._cooldown_elapsed(now):
+            return "cooldown after the last action"
+        return None
+
+    def pre_limit_compact_due(self, reading: SidecarReading | None, *, now: float) -> str | None:
         """The reason a pre-limit compaction should be injected now, else None.
 
-        ``work_idle`` is the red band's "settled" gate (Plan 00152), widened by
-        the caller to cover tool calls, sub-agents and background tasks. There
-        is deliberately no idle settle period (Plan 00603's ten minutes): a
-        session burning toward a limit may never be idle that long. A usage
+        There is deliberately no idle settle period (Plan 00603's ten minutes):
+        a session burning toward a limit may never be idle that long. A usage
         pause never reaches here -- ``decide_once`` hands the whole tick to the
         pause before any family is decided. Every other compaction in flight, or
         inside the cooldown, or past the injection cap, holds it back.
         """
         record = self.pre_limit_pending(reading)
-        if record is None or not work_idle:
-            return None
-        if self._injections >= self._policy.max_injections or not self._cooldown_elapsed(now):
+        if record is None or self.pre_limit_held_by(now) is not None:
             return None
         return (
             f"{record.window} window at {record.used_percent:.0f}% "
             f"(resets {_format_utc(record.resets_at)}), compacting before the limit"
         )
 
+    def pre_limit_yield_expired(self, now: float) -> bool:
+        """Note one more tick yielding to queued reminders; True once the budget is spent.
+
+        Reminders are TTL-bounded, so a compaction typed over them can lose
+        them; but with no usage-pause backstop a session near its limit must
+        not wait on them forever, so the yielding is capped at
+        ``_PRE_LIMIT_MAX_YIELD_SECONDS`` from the first yield.
+        """
+        if self._pre_limit_yield_since is None:
+            self._pre_limit_yield_since = now
+        return now - self._pre_limit_yield_since >= _PRE_LIMIT_MAX_YIELD_SECONDS
+
     def mark_pre_limit_compaction(
         self, reading: SidecarReading, *, now: float, armed: bool
     ) -> None:
-        """Record a decided pre-limit compaction so it is never repeated for its window.
+        """Record a decided pre-limit `/compact` as an ATTEMPT (armed only).
 
-        Armed: enter AWAIT_COMPACTING like every supervisor `/compact`.
-        Dry-run: only the once-latch, so the would-be firing is logged once.
+        Not the window done: that waits for the compaction's confirmation
+        (``_evaluate`` on the daemon's `.compacting` signal). Armed: count the
+        attempt and enter AWAIT_COMPACTING like every supervisor `/compact`.
+        Dry-run changes nothing, so arming later in the window still fires.
         """
         record = reading.compact_before_limit
         if record is None:
             raise ValueError("no pre-limit record to mark")
-        self._pre_limit_compacted_for = _pre_limit_key(reading, record)
-        if armed:
-            self._injections += 1
-            self._last_action_ts = now
-            self._enter_await(is_human=False)
+        if not armed:
+            return
+        key = _pre_limit_key(reading, record)
+        self._pre_limit_attempts = (
+            self._pre_limit_attempts + 1 if (self._pre_limit_attempt_key == key) else 1
+        )
+        self._pre_limit_attempt_key = key
+        self._pre_limit_yield_since = None
+        self._injections += 1
+        self._last_action_ts = now
+        self._enter_await(is_human=False)
+        self._pre_limit_await = (reading.session_id, key, record.resets_at)
 
-    def seed_pre_limit_done(self, key: str | None) -> None:
-        """Adopt a persisted done-key when this machine holds none (supervisor restart)."""
-        if self._pre_limit_compacted_for is None:
-            self._pre_limit_compacted_for = key
+    def take_pre_limit_confirmed(self) -> tuple[str, str, float] | None:
+        """The just-confirmed (session, key, resets_at) to persist, once."""
+        confirmed, self._pre_limit_confirmed = self._pre_limit_confirmed, None
+        return confirmed
+
+    def seed_pre_limit_done(self, session_id: str, key: str | None) -> None:
+        """Adopt a persisted done-key for ``session_id`` the machine does not know yet."""
+        if key is not None and session_id not in self._pre_limit_compacted_for:
+            self._pre_limit_compacted_for[session_id] = key
 
     @property
     def idle_compact_enabled(self) -> bool:
@@ -7893,7 +7996,13 @@ class CompactStateMachine:
             "true_idle_since": self._true_idle_since,
             "idle_compact_last_ts": self._idle_compact_last_ts,
             "pause_compacted_for": self._pause_compacted_for,
-            "pre_limit_compacted_for": self._pre_limit_compacted_for,
+            "pre_limit_compacted_for": dict(self._pre_limit_compacted_for),
+            "pre_limit_attempt_key": self._pre_limit_attempt_key,
+            "pre_limit_attempts": self._pre_limit_attempts,
+            "pre_limit_await": (
+                None if self._pre_limit_await is None else list(self._pre_limit_await)
+            ),
+            "pre_limit_yield_since": self._pre_limit_yield_since,
             "audit_pending": list(self._audit_pending),
             "plugin_notices_pending": list(self._plugin_notices_pending),
             "plugin_noticed": list(self._plugin_noticed),
@@ -8014,7 +8123,24 @@ class CompactStateMachine:
             self._pause_compacted_for = None if raw is None else _coerce_float(raw)
         if "pre_limit_compacted_for" in state:
             raw = state["pre_limit_compacted_for"]
-            self._pre_limit_compacted_for = None if raw is None else str(raw)
+            self._pre_limit_compacted_for = (
+                {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+            )
+        if "pre_limit_attempt_key" in state:
+            raw = state["pre_limit_attempt_key"]
+            self._pre_limit_attempt_key = None if raw is None else str(raw)
+        if "pre_limit_attempts" in state:
+            self._pre_limit_attempts = _coerce_int(state["pre_limit_attempts"])
+        if "pre_limit_await" in state:
+            raw = state["pre_limit_await"]
+            self._pre_limit_await = (
+                (str(raw[0]), str(raw[1]), _coerce_float(raw[2]))
+                if isinstance(raw, list) and len(raw) == _PRE_LIMIT_AWAIT_FIELDS
+                else None
+            )
+        if "pre_limit_yield_since" in state:
+            raw = state["pre_limit_yield_since"]
+            self._pre_limit_yield_since = None if raw is None else _coerce_float(raw)
         if "audit_pending" in state:
             raw_items = state["audit_pending"]
             if isinstance(raw_items, list):
@@ -8224,6 +8350,12 @@ class CompactStateMachine:
             # `_enter_monitor` (the AWAIT-timeout give-up path also calls it, and a
             # wedged session's failed injections MUST keep accumulating).
             self._injections = 0
+            if self._pre_limit_await is not None:
+                # The compaction a pre-limit `/compact` asked for: only now is
+                # the window done (decide_once persists it).
+                session_id, key, _ = self._pre_limit_await
+                self._pre_limit_compacted_for[session_id] = key
+                self._pre_limit_confirmed = self._pre_limit_await
             self._enter_monitor()
             # Plan 00399: name whose compaction this was when the daemon's
             # record says, so a human `/compact` the keystrokes missed is
@@ -8404,6 +8536,7 @@ class CompactStateMachine:
         self.state = SupervisorState.MONITOR
         self._escapes_sent = 0
         self._await_is_human = False
+        self._pre_limit_await = None
 
     def _cooldown_elapsed(self, now: float, *, critical: bool = False) -> bool:
         if critical:
@@ -9761,6 +9894,7 @@ def decide_once(
     (empty-input-box guard, human-compact edge, work-idle band gating, reaping).
     """
     reap_stale_sidecars(sidecar_dir, now=facts.now_wall, ttl_seconds=reap_ttl_seconds, log=log)
+    reap_pre_limit_done(sidecar_dir.parent, now=facts.now_wall, log=log)
     # Plan 00160: resolve the FOREGROUND sidecar and whether it is ambiguous (a
     # recent Agent-View thread switch left two still-fresh sidecars). Ambiguity
     # gates only the compact path in the machine below. Plan 00166: scoped to
@@ -9921,6 +10055,14 @@ def decide_once(
         now_wall=facts.now_wall,
         abandoned_box_flush=evaluation.abandoned_box_flush,
     )
+    # Plan 00479 Task 9.3: a pre-limit `/compact` was just confirmed (the
+    # daemon's compaction signal) -- only now is its window recorded as done.
+    confirmed_pre_limit = machine.take_pre_limit_confirmed()
+    if confirmed_pre_limit is not None:
+        done_session, done_key, done_resets_at = confirmed_pre_limit
+        done_error = _write_pre_limit_done(status_dir, done_session, done_key, done_resets_at)
+        if done_error is not None and log is not None:
+            log.write_noop(f"{_NOOP_LOG_PREFIX}: {done_error}")
     # Plan 00501 Ruling 07: under BLOCKED the post-compact `continue` is not
     # typed. The machine has already latched this compaction as handled, so the
     # skip is not retried; the compaction signal is left to expire, as the usage
@@ -10539,8 +10681,21 @@ def decide_once(
         and reading is not None
         and reading.compact_before_limit is not None
     ):
-        machine.seed_pre_limit_done(_read_pre_limit_done(status_dir, reading.session_id))
+        machine.seed_pre_limit_done(
+            reading.session_id, _read_pre_limit_done(status_dir, reading.session_id)
+        )
         pending = machine.pre_limit_pending(reading)
+        exhausted_key = (
+            _pre_limit_key(reading, reading.compact_before_limit)
+            if pending is None and reading.compact_before_limit is not None
+            else None
+        )
+        if exhausted_key is not None and machine.pre_limit_exhausted(exhausted_key):
+            noop_reason_log = (
+                f"{_NOOP_LOG_PREFIX}: compaction before the limit given up after "
+                f"{_PRE_LIMIT_MAX_ATTEMPTS} attempts that never compacted "
+                f"({reading.compact_before_limit.window} window)"
+            )
         if pending is not None:
             what = (
                 f"{pending.window} window at {pending.used_percent:.0f}% "
@@ -10557,8 +10712,27 @@ def decide_once(
                 internal_idle, internal_why = session_internal_idle(reading.session_id)
                 if not internal_idle:
                     wait_reason = internal_why or "Claude Code reports the session busy"
+            if wait_reason is None:
+                wait_reason = machine.pre_limit_held_by(facts.now_wall)
+            # A queued reminder (standing-auth, session-actions, cron-reconcile) is
+            # TTL-bounded and a compaction would swallow it, so it goes first --
+            # but only for `_PRE_LIMIT_MAX_YIELD_SECONDS`: unlike idle
+            # compaction this one races a usage limit, and without a `hosts:`
+            # ceiling no pause backstops it.
+            if (
+                wait_reason is None
+                and _idle_compact_yields_to(
+                    machine,
+                    facts,
+                    sidecar_dir=sidecar_dir,
+                    ttl_seconds=goal_signal_ttl_seconds,
+                    own_sessions=own_sessions,
+                )
+                and not machine.pre_limit_yield_expired(facts.now_wall)
+            ):
+                wait_reason = "a queued reminder goes first"
             pre_limit_reason = (
-                machine.pre_limit_compact_due(reading, work_idle=True, now=facts.now_wall)
+                machine.pre_limit_compact_due(reading, now=facts.now_wall)
                 if wait_reason is None
                 else None
             )
@@ -10571,8 +10745,6 @@ def decide_once(
                 armed = not dry_run
                 machine.mark_pre_limit_compaction(reading, now=facts.now_wall, armed=armed)
                 if armed:
-                    done_key = _pre_limit_key(reading, pending)
-                    write_error = _write_pre_limit_done(status_dir, reading.session_id, done_key)
                     decision_value = Decision.WOULD_COMPACT.value
                     reason = f"{pre_limit_reason} -> would inject /compact"
                     payload = (
@@ -10581,9 +10753,7 @@ def decide_once(
                     machine.arm_audit("/compact (before the usage limit)")
                     submit = True
                     deferred_log = None
-                    noop_reason_log = (
-                        f"{_NOOP_LOG_PREFIX}: {write_error}" if write_error is not None else None
-                    )
+                    noop_reason_log = None
                 else:
                     noop_reason_log = (
                         f"{_NOOP_LOG_PREFIX}: would compact before the limit (dry-run, "

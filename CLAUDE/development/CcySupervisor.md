@@ -486,17 +486,31 @@ into the context sidecar when a usage window is at its pre-limit threshold and
 the context is large. The supervisor injects ONE plain `/compact` that
 continues the work (the pause compact, by contrast, says to wait).
 
-- **Once** per (session, window, reset): the key rides in the machine state
-  (`pre_limit_compacted_for`, so a worker hot-reload keeps it) and is written
-  to `pre-limit-compact.<digest>.json` beside the decision log, so a supervisor
-  restart keeps it too. An absent or malformed field reads as no record.
+- **A decision is an attempt; confirmation spends the window.** Deciding a
+  pre-limit `/compact` only counts an attempt for its (session, window, reset)
+  key. The window is recorded done (`pre_limit_compacted_for`, per session, plus
+  `pre-limit-compact.<digest>.json` beside the decision log so a supervisor
+  restart keeps it) only when the daemon's `.compacting` signal arrives out of
+  that AWAIT episode. A lost injection (focus hold or host suppression at apply
+  time, a failed PTY write, an AWAIT give-up) leaves the window open and is
+  retried, up to `_PRE_LIMIT_MAX_ATTEMPTS` (2) per key, then latched with a
+  "given up" log line. A new reset gets a fresh budget. Dry-run changes
+  nothing, so arming later in the window still fires. A `resets_at` already in
+  the past parses as no record, and done files whose window has reset are
+  reaped. An absent or malformed field reads as no record.
 - **Safe point**: the red band's settled gate (`work_idle`, Plan 00152), an
   empty input box, and no tool call, sub-agent or background task (`true_idle`
   and Claude Code's own records). No Plan 00603 ten-minute settle. Until then
-  the tick logs `compaction before the limit deferred (<window> window at N% (resets ...)): <why>`; the deferral is not spent.
+  the tick logs `compaction before the limit deferred (<window> window at N% (resets ...)): <why>`,
+  which also names the cooldown and the injection cap; a deferral is not spent.
+- **Yields to queued reminders, boundedly**: like idle compaction it waits for
+  a queued standing-auth, session-actions or cron-reconcile prompt (they are
+  TTL-bounded and a compaction would swallow them), but only for
+  `_PRE_LIMIT_MAX_YIELD_SECONDS` (120). This one races a usage limit and,
+  without a `hosts:` ceiling, no usage pause backstops it.
 - **Never stacked**: a band compaction due, one in flight, or the compaction
   cooldown wins; a live usage pause returns first and owns the compaction.
-- Dry-run logs "would compact before the limit" once and types nothing.
+- Dry-run logs "would compact before the limit" and types nothing.
 
 **Reload.** Decision and state live in the worker and hot-reload; verify the
 reload per the rules above. Needs the daemon's `compact_before_limit` field
