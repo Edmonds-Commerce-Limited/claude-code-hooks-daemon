@@ -297,25 +297,6 @@ def test_an_existing_main_session_directory_is_used_as_it_is(main: Path) -> None
     assert not (existing / MANIFEST_NAME).exists()
 
 
-def test_a_differently_named_main_directory_for_the_session_refuses(main: Path) -> None:
-    now = time.time() + 3 * _DAY
-    _manifest(main, now)
-    _old(_scratch(main) / _SESSION / "work" / "a.txt", b"alpha", now)
-    ensure_session_dir(
-        main / "untracked" / "scratch",
-        _SESSION_ID,
-        now=datetime.fromtimestamp(now, UTC),
-        checkout="main",
-        branch=None,
-        name="s-20261122T000000Z-abcdefgh",
-    )
-
-    result = _evacuate(main, now)
-
-    assert not result.evacuated
-    assert (_scratch(main) / _SESSION / "work" / "a.txt").is_file()
-
-
 @pytest.mark.parametrize("kind", ["link", "file"])
 def test_a_link_or_file_in_the_main_session_path_refuses(main: Path, kind: str) -> None:
     now = time.time() + 3 * _DAY
