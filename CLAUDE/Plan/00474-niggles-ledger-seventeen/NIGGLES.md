@@ -9876,6 +9876,8 @@ Test first, with an adversarial probe for each form.
 
 An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It is not established whether hooks in a sub-agent's worktree see the worktree as `$CLAUDE_PROJECT_DIR`.
 
-**Severity**: LOW until observed: a second daemon only means extra memory, and it idles out.
+**Measured** (2026-12-04, self-install checkout): a session ran 4 sub-agents in hand-made worktrees plus 1 sub-agent under Claude Code's worktree isolation (`.claude/worktrees/agent-*`). The session still had exactly one daemon server, rooted at the main checkout. The isolated worktree held no daemon, socket or PID file, and `$CLAUDE_PROJECT_DIR` was empty in the sub-agent's shell. A client install's worktree would not have the gitignored `.claude/hooks-daemon/` either, so it has nothing to start a daemon from. That was not measured on a client install.
+
+**Severity**: LOW: not reproduced. The source path exists, but nothing in the observed set-up takes it.
 
 **Status**: ⬜ Open. Fix direction: confirm with a sub-agent in a worktree whether any hook starts a daemon there. If one does, resolve a worktree to its main checkout's root (git common dir) before choosing the socket. Related: GitHub #401 (memory ceiling).
