@@ -10019,3 +10019,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM: a merged branch stays in the pool while the false hold lasts.
 
 **Status**: ⬜ Open. Fix direction: find what holds them. If it is a record or process for another checkout, or a quiet pid-less record, apply the scratch path's release rules and the process working-directory check (N855) to loose entries too. A real hold stays a hold.
+
+### N861 — project_containment resolves a relative redirect target against the project root, ignoring a leading `cd`
+
+**Source**: coordinator session, syncing a PR branch inside its worktree.
+
+**Evidence**: `cd /workspace/untracked/worktrees/<branch> && git merge ... > ../../scratch/<session>/ci/x.txt` was denied R-WRITE-OUTSIDE-PROJECT-ROOT naming `/workspace/../../scratch/...`. After the `cd`, the target is `/workspace/untracked/scratch/...`, inside the repository. The guard resolved the relative path against the project root, not the directory the command had changed into. The same command with an absolute target was allowed.
+
+**Severity**: LOW: a false deny with a clear workaround (an absolute path). The opposite direction matters more: a `cd` out of the repository followed by a relative write may be judged against the wrong base and wrongly allowed. Not yet checked.
+
+**Status**: ⬜ Open. Fix direction: resolve redirect and write targets against the working directory the command reaches, as secret_file_guard places `cd` targets. Check the outward case first.
