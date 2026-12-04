@@ -9636,6 +9636,46 @@ The review's harmless main gaps are recorded as N771.
 
 **Status**: ⬜ Open. Fix direction: when a `cd` target cannot be resolved, judge the later relative paths against the configured protected globs by their basenames and relative shapes, and deny only when one of them could match; for an authored script, a positional-parameter `cd` should not on its own make every path unresolvable; a shell variable assigned a literal path earlier in the same command should be substituted before the paths are judged. Test first.
 
+### N828 — write_protected_paths denies a redirect to a loop-variable path inside the session's scratch directory
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a `for j in ...; do gh run view --job $j --log-failed > <session scratch dir>/r-$j.log; done` command was denied under R-WRITE-PROTECTED-PATH, naming a protected source file the command never mentions. The literal prefix of the target already placed it under `untracked/scratch/`, which holds no protected path; only the loop variable in the file name was unknown.
+
+**Severity**: LOW: spelling each job id out worked; but the deny names an unrelated file, which reads as a wrong diagnosis.
+
+**Status**: ⬜ Open. Fix direction: when a write target is partly unknown, match the protected list against the known directory prefix, and deny only when a protected path could lie under it; never name a protected path the target cannot reach. Test first.
+
+### N829 — secret_file_guard reads an unexpanded file-list variable as a recursive search
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `F=$(git diff --name-only origin/main...HEAD -- '*.py'); black --check $F; ruff check $F` was denied under R-SECRET-READ as "a recursive search would read a protected file under its roots". The variable held only changed Python files; neither tool was given a directory. The same command with the files written out was allowed.
+
+**Severity**: LOW: writing the list out works, but a whole class of "lint what changed" commands is refused. Same family as N827 (an unresolved variable makes the guard assume the worst shape).
+
+**Status**: ⬜ Open. Fix direction: an unexpanded word in argument position of a formatter or linter is an unknown file list, not a recursion root; judge it like N827's unresolved paths rather than as the working directory. Test first.
+
+### N830 — legacy undated background-process records hold merged worktrees' scratch for a day
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: after merges, `branch-sweep --clean --remote --apply` kept two merged worktrees because older records in the background-process ledger, written before records carried a start time, still named their scratch. Those records are dated to the ledger's first dated record, so they count as recent for up to a day, though no process from them is alive.
+
+**Severity**: LOW: self-limiting (the hold lapses within a day), but each merge during that window leaves a branch in the merged pool.
+
+**Status**: ⬜ Open. Fix direction: an undated record whose process is not alive (no matching pid, or a pid reused by another command) is ignored by the use check; keep the conservative date only when liveness cannot be decided. Test first.
+
+### N831 — a long-lived session's own scratch directory holds the scratch cap, because the sweep judges it as one entry
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `scratch-sweep --json` gave the session directory of a nine-day session one verdict, LIVE ("process holds a file inside the entry open", "a tracked background command names the entry"). Beneath it, five review copies and measurement trees of about 25,000 directories, quiet for days, kept the directory cap at BLOCK. `housekeeping --run scratch-sweep-apply` removed nothing, and the session may not `rm` scratch.
+
+**Severity**: MEDIUM: a long session fills the cap with its own finished work and cannot clear it; R-SCRATCH-CAP then blocks new scratch trees for every session.
+
+**Status**: ⬜ Open. Fix direction: judge a live session directory's children one by one (TTL, in-use, referenced), so a quiet child is archived while the session runs; keep the session directory itself. Test first.
+
 ### N832 — `worktree-reap --reap` refuses a merged agent worktree whose only blocker is scratch
 
 **Source**: self-observed in this repository, 2026-12-04.

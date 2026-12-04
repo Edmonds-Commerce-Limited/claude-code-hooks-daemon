@@ -18,17 +18,24 @@ _LISTING = (
 
 def test_every_record_carries_path_branch_and_markers() -> None:
     assert parse_worktree_porcelain(_LISTING) == (
-        WorktreeRecord(Path("/repo"), "main", locked=False, prunable=False),
+        WorktreeRecord(Path("/repo"), "main", locked=False, prunable=False, head="aaa"),
         WorktreeRecord(
             Path("/repo/untracked/worktrees/a"),
             "feat/a",
             locked=True,
             prunable=False,
             lock_reason="reason",
+            head="bbb",
         ),
-        WorktreeRecord(Path("/gone"), "old", locked=False, prunable=True),
-        WorktreeRecord(Path("/repo/detached"), None, locked=False, prunable=False),
+        WorktreeRecord(Path("/gone"), "old", locked=False, prunable=True, head="ccc"),
+        WorktreeRecord(Path("/repo/detached"), None, locked=False, prunable=False, head="ddd"),
     )
+
+
+def test_a_record_with_no_head_line_has_no_head() -> None:
+    (record,) = parse_worktree_porcelain("worktree /a\nbare\n")
+
+    assert record.head is None
 
 
 def test_a_c_quoted_lock_reason_is_unquoted() -> None:
