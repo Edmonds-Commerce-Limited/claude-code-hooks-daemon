@@ -16,7 +16,12 @@ from unittest.mock import patch
 import pytest
 from tests.support.status_usage import NOW, load_status_payload
 
-from claude_code_hooks_daemon.config.models import Config, HostConfig, UsageCeilingConfig
+from claude_code_hooks_daemon.config.models import (
+    Config,
+    HostConfig,
+    UsageCeilingConfig,
+    UsageCompactionConfig,
+)
 from claude_code_hooks_daemon.constants import HookInputField
 from claude_code_hooks_daemon.core.data_layer import get_data_layer, reset_data_layer
 from claude_code_hooks_daemon.core.project_context import ProjectContext
@@ -735,7 +740,7 @@ class TestCompactionDueMarker:
         assert "compact" not in self._render_payload(self._payload(98, tokens_pct=1.0))
 
     def test_no_marker_when_the_feature_is_off(self) -> None:
-        config = Config(usage_compaction={"enabled": False})
+        config = Config(usage_compaction=UsageCompactionConfig(enabled=False))
         assert "compact" not in self._render_payload(self._payload(98), config)
 
     def test_no_marker_without_context_figures(self) -> None:

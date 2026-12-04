@@ -299,8 +299,13 @@ def _repeats_last_line(tail: bytes, record: dict[str, Any], history_file: Path) 
         return False
     try:
         return _same_readings(json.loads(last), record)
-    except ValueError:
-        logger.debug("Usage history tail unreadable (%s); appending anyway", history_file)
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"usage history tail in {history_file} is not one JSON line (a torn write); appending the new record anyway",
+            level=logging.DEBUG,
+        )
         return False
 
 
