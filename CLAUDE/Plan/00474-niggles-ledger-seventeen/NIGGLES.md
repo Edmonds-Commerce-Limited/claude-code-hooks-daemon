@@ -9891,3 +9891,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW: no loss of committed work, and no field case seen.
 
 **Status**: ⬜ Open. Fix direction: before removing a worktree, also treat it as live when a process has its directory as its working directory (the same `/proc` cwd check scratch liveness uses), not only when a work-queue record names it.
+
+### N850 — a timing-based growth test in the full-QA blocker's suite fails under CI load on a branch that does not touch it
+
+**Source**: PR #393's CI (Plan 00479 Task 7.1), the `unit-handlers-pre-tool-use` shard.
+
+**Evidence**: `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py::TestGrowthCheckProof::test_a_quadratic_cost_in_the_handlers_parse_walk_is_caught` failed with "DID NOT RAISE AssertionError" (1 failed, 16,840 passed). The branch changes neither the handler nor the test. The same class passed locally on the same branch (4 passed). The test proves that a growth check catches a deliberately quadratic parse. Under load, the timing noise apparently hides the quadratic signal.
+
+**Severity**: MEDIUM: a red CI shard on unrelated work costs a re-run and a diagnosis each time.
+
+**Status**: ⬜ Open. Fix direction: make the growth proof count operations (or use input sizes far enough apart that load cannot hide the curve) instead of measuring wall-clock time.
