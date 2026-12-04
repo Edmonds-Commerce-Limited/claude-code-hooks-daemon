@@ -339,8 +339,11 @@ Tasks (TDD, red test first in each):
     (`UsageTracker._persist_locked`; see the Task 9.1 report). Done in
     `69505217b` (release note 167): `usage-history.jsonl` beside the snapshot,
     2,000 lines, changes only.
-  - [ ] Seed `UsageRiseMeter` from that history after a daemon restart (it
-    starts empty today). Open; the report names why it was left.
+  - [x] Seed `UsageRiseMeter` from that history after a daemon restart. Done in
+    `91a9e871f` (release note 168): the first `projected_minutes` call per meter
+    reads the history's tail (64 KiB), keeps this account's lines (same
+    `weekly_resets_at`) inside the 30-minute lookback, and feeds them through
+    `observe`; a missing or torn history seeds nothing.
   - [x] Add a second trigger: the projected time to the limit at the recent rate
     is under 20 minutes. Whichever trigger fires first wins. Done in PR 376:
     `UsageRiseMeter` (an in-memory, lock-guarded record of recent readings, so
