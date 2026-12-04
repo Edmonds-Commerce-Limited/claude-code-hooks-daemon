@@ -1,6 +1,6 @@
 # Callout: a jq expression with `//` in a quoted argument is no longer denied as an unreadable glob
 
-**Plan**: 00474 (ledger N837)
+**Plan**: 00474
 **Audience**: operators
 
 - **What was wrong.** A read-only command carrying a jq alternative operator inside a quoted `+(...)` group, such as `gh pr view N --json state,mergedAt --jq '.state+" "+(.mergedAt//"")'`, was denied by the secret file guard (R-SECRET-BASH-MENTION, "where this command's paths lead could not be worked out"). The guard rescans a quoted body for extglob words because `bash -c` may run it, and it split that word at the `/` of `//`, so the group never closed and the guard failed closed.
