@@ -479,14 +479,19 @@ def apply_sessions(
     for_session: Callable[[str], ApplyFacts],
     *,
     after_step: Callable[[str, str], None] = _no_step,
+    record_names: Mapping[str, str] | None = None,
 ) -> tuple[tuple[str, ApplyResult], ...]:
     """One apply pass per session directory a fresh ``facts`` classification lists.
 
     Run after the root's own pass with the same lock held. Each session
     directory is a root of its own whose entries are its children; the
     directory itself is never an entry here. ``for_session(name)`` supplies
-    the facts (normally :func:`session_facts`).
+    the facts (normally :func:`session_facts`). ``record_names`` maps a session
+    directory to the directory its children's records name, for a worktree's
+    session whose restore directory in the main checkout has another name
+    (the same session id); a session not in it is recorded under its own name.
     """
+    names = record_names or {}
     store.require_lock("apply")
     listed = [(Path(sub.root).name, sub.identity) for sub in facts.classify().sessions]
     results: list[tuple[str, ApplyResult]] = []
@@ -499,7 +504,7 @@ def apply_sessions(
         sub_settings = dataclasses.replace(
             settings,
             root=settings.root / name,
-            original_prefix=f"{settings.original_prefix}/{name}",
+            original_prefix=f"{settings.original_prefix}/{names.get(name, name)}",
             expected_identity=identity,
         )
         try:
