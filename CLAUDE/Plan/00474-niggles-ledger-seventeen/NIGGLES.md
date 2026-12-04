@@ -9584,7 +9584,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: a blocking release gate goes red on runner speed, unrelated to the change.
 
-**Status**: ⬜ Open. Fix direction: warm the Kotlin linter once before the harness runs (or give it a load-scaled timeout in the harness), and report a linter timeout as an environment skip with its own counter, separate from a handler failure. Test first.
+**Status**: ✅ Fixed: it recurred on 2026-12-04 (a Plan 00646 Task 1.2 pull request). Both jobs that run the harness against a live daemon (`qa.yml` targeted, `test-shards.yml` tests) now warm the Kotlin compiler with one throwaway compile before the tests, as they already warmed Swift and Go; the 15 s budget is not raised. `tests/integration/test_ci_warms_slow_linters.py` fails if either job stops warming `kotlinc`, `swiftc` or `go vet` before its test step. A linter timeout still reads INCONCLUSIVE, which the blocking gate rightly refuses.
 
 ### N823 — secret_file_guard denies a git pathspec that excludes secret-named files
 
@@ -9625,3 +9625,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: HIGH: a branch made for new work fills the merged pool and blocks the next creation.
 
 **Status**: ✅ Fixed by Plan 00646 Task 2.11 (release note 150): the guard's merged set applies the inventory's rule through one shared judgement (`branch_reflog.judge_branch`/`unstarted_names`) over one batched reflog read, and a cross-check test pins the inventory's and the guard's pool membership together.
+
+### N827 — secret_file_guard denies a throwaway script whose `cd` target is a variable
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a probe of `git worktree lock` was refused twice. A `bash -c` command starting `cd $d` (a scratch entry path from `scratch new`) was denied under R-SECRET-BASH-MENTION, and a `Write` of the same steps as a script taking the directory as `$1` was denied under R-SECRET-SCRIPT-AUTHOR. Both said "where this command's paths lead could not be worked out". Neither named a protected path; the script wrote only into a fresh temporary repository. A third instance followed: `f=<ledger path> && awk ... $f > $f.new && mv $f.new $f`, resolving a merge conflict in this ledger, was denied under R-SECRET-READ ("a secret-named file"), although the only file named was this ledger; the same change through the Edit tool was allowed.
+
+**Severity**: LOW: the probe moved into a pytest test, which was the better home anyway; but any script that changes into a directory given as a variable is refused, which pushes work towards less checkable shapes.
+
+**Status**: ⬜ Open. Fix direction: when a `cd` target cannot be resolved, judge the later relative paths against the configured protected globs by their basenames and relative shapes, and deny only when one of them could match; for an authored script, a positional-parameter `cd` should not on its own make every path unresolvable; a shell variable assigned a literal path earlier in the same command should be substituted before the paths are judged. Test first.

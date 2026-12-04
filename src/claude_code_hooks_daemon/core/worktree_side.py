@@ -29,19 +29,25 @@ remainder) is then tried, longest ``S`` first, and the candidate
 
 from __future__ import annotations
 
+import logging
 import shlex
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePath
 from typing import Final, Protocol
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
-    git_output,
     parse_worktree_porcelain,
     read_gitdir_value,
+    run_git,
 )
+
+logger = logging.getLogger(__name__)
 
 #: File in a worktree's admin dir naming the main checkout of the side that made it.
 ORIGIN_MARKER_FILE: Final[str] = "hooks-daemon-origin"
@@ -283,22 +289,349 @@ def classify_listing(
     return classify_worktree_records(records, main_checkout, common_git_dir)
 
 
-def _required_git_output(repo: Path, *args: str) -> str:
-    output = git_output(repo, *args)
-    if output is None:
+def mark_origin(worktree: Path, main_checkout: Path) -> None:
+    """Write the origin marker for the worktree just created at ``worktree``.
+
+    The admin entry is the one its ``.git`` file names, so a name git suffixed
+    to avoid a clash is still found.
+
+    Raises:
+        FileNotFoundError: If ``worktree`` has no ``.git`` file naming an admin entry.
+    """
+    raw = read_gitdir_value(worktree)
+    if raw is None:
+        raise FileNotFoundError(f"no worktree .git file naming an admin entry: {worktree}")
+    admin_dir = (worktree / raw).resolve()
+    write_origin_marker(admin_dir.parent.parent, admin_dir.name, main_checkout)
+
+
+#: How every spare lock's reason starts; :func:`spare_lock_reason` adds the side.
+SPARE_LOCK_PREFIX: Final[str] = "hooks-daemon: may be live on the other side of a shared checkout"
+#: A spare lock older than this outlived any prune (each runs inside one
+#: handler budget, minutes at most), so its prune is gone and it holds for good.
+SPARE_LOCK_STALE_SECONDS: Final[float] = 600.0
+#: Below this per-call share of the deadline a prune is not started.
+_MIN_STEP_SECONDS: Final[float] = 0.5
+#: Git calls a sparing prune makes, whatever the record count: two listings of
+#: two calls each, then the prune. Locks are files, so they cost none.
+_GIT_CALLS: Final[int] = 5
+#: Sides a prune from here must spare: either may be live on the other side.
+_SPARED_SIDES: Final[frozenset[WorktreeSide]] = frozenset(
+    {WorktreeSide.FOREIGN_SIDE, WorktreeSide.UNVERIFIABLE}
+)
+#: The admin-dir file git writes for a locked worktree.
+_LOCKED_FILE: Final[str] = "locked"
+
+
+def spare_lock_reason(main_checkout: Path | None) -> str:
+    """The spare-lock reason of the side whose main checkout is ``main_checkout``.
+
+    Each side's locks carry its own root, so a prune only ever counts on, and
+    releases, the locks it placed itself.
+    """
+    return f"{SPARE_LOCK_PREFIX}; pruning from {main_checkout}"
+
+
+def is_spare_lock(reason: str | None) -> bool:
+    """Whether ``reason`` is a spare lock placed by either side's prune."""
+    return reason is not None and reason.startswith(SPARE_LOCK_PREFIX)
+
+
+@dataclass(frozen=True)
+class PruneOutcome:
+    """What :func:`prune_sparing_other_side` did.
+
+    Attributes:
+        pruned: Whether ``git worktree prune`` ran and succeeded.
+        spared: Record paths locked for the prune (each unlocked again after).
+        problems: Each failure, for the caller to log.
+    """
+
+    pruned: bool
+    spared: tuple[Path, ...] = ()
+    problems: tuple[str, ...] = ()
+
+
+def _git_step(repo: Path, timeout: float, *args: str) -> str | None:
+    """Run one git step; the failure text, or None on success."""
+    result = run_git(repo, *args, timeout=timeout)
+    if result.returncode == 0:
+        return None
+    return f"git {' '.join(args)}: {result.stderr.strip() or f'exit {result.returncode}'}"
+
+
+class _OutOfTime(Exception):
+    """Too little of the caller's deadline is left for the next steps."""
+
+
+@dataclass(frozen=True)
+class _Budget:
+    """Shares what is left of a deadline out between the git calls still to make."""
+
+    timeout: float
+    deadline: float | None
+
+    def share(self, calls: int, step: str) -> float:
+        """A per-call timeout so ``calls`` more calls all fit before the deadline.
+
+        Raises:
+            _OutOfTime: When each share would be under :data:`_MIN_STEP_SECONDS`.
+        """
+        if self.deadline is None:
+            return self.timeout
+        per_call = min(self.timeout, (self.deadline - time.monotonic()) / calls)
+        if per_call < _MIN_STEP_SECONDS:
+            raise _OutOfTime(step)
+        return per_call
+
+
+@dataclass(frozen=True)
+class _Listing:
+    """One classified listing with the paths it was judged from."""
+
+    classified: tuple[ClassifiedWorktree, ...]
+    main_checkout: Path | None
+    common_git_dir: Path
+
+
+def _lock_age(common_git_dir: Path, record: WorktreeRecord) -> float | None:
+    """Seconds since ``record``'s lock was written, or None when no admin entry names it.
+
+    Raises:
+        OSError: If the lock cannot be read; the prune is cancelled rather than run.
+    """
+    for name in _admin_names_for(record.path, common_git_dir):
+        written = (common_git_dir / _WORKTREES_DIR / name / _LOCKED_FILE).stat().st_mtime
+        return time.time() - written
+    return None
+
+
+def _not_held(item: ClassifiedWorktree, own_reason: str, common_git_dir: Path) -> str | None:
+    """Why a record the prune must spare is not safely held by a lock, else None.
+
+    Held: this side's own spare lock, any lock that is not a spare lock (a
+    deliberate hold no prune lifts), or another side's spare lock old enough
+    that its prune has ended. Another side's fresh spare lock is released when
+    that prune finishes, possibly mid-way through this one.
+    """
+    path = item.record.path
+    if not item.record.locked:
+        return f"{path} is not locked"
+    reason = item.record.lock_reason
+    if reason == own_reason or not is_spare_lock(reason):
+        return None
+    age = _lock_age(common_git_dir, item.record)
+    if age is not None and age >= SPARE_LOCK_STALE_SECONDS:
+        return None
+    return f"another side's prune holds {path}; this prune waits for a later run"
+
+
+def prune_sparing_other_side(
+    repo: Path, *, timeout: float, deadline: float | None = None
+) -> PruneOutcome:
+    """``git worktree prune`` for ``repo``, sparing every record the other side may own.
+
+    Prune has no per-path form, and git skips a locked record, so each
+    ``foreign-side`` or ``unverifiable`` record that is not already locked is
+    locked with this side's :func:`spare_lock_reason` for the length of the
+    prune and unlocked straight after, whatever the prune did. A lock is git's
+    ``locked`` file, written and removed directly (:func:`_place_lock`), so the
+    run makes :data:`_GIT_CALLS` git calls however many records it spares. A
+    lock that is not a spare lock is never touched. A ``truly-gone`` record
+    still carrying a spare lock (an interrupted run) is unlocked first so it is
+    pruned, and this side's own leftover spare lock on a spared record is
+    released after.
+
+    Nothing is pruned when the records cannot be classified or read, a lock
+    cannot be placed, another side's prune is running, the records listed again
+    just before the prune show a spared record without a lock, or the deadline
+    leaves under :data:`_MIN_STEP_SECONDS` per call. Two races remain, each
+    needing the other side to act in the moment between the second listing and
+    the prune: a record it adds then is not protected, and a stale spare lock of
+    its own that this side relies on may be lifted by its next prune then.
+
+    ``timeout`` bounds each git call. With a ``deadline`` (a
+    ``time.monotonic()`` value) the time left is shared between the git calls
+    still to make, so the whole run fits before it.
+    """
+    budget = _Budget(timeout, deadline)
+    try:
+        # Five git calls in all: this listing (2), the second listing (2), the prune.
+        listing = _list_and_classify(repo, budget.share(_GIT_CALLS, "the classification"))
+    except _OutOfTime as exc:
+        return PruneOutcome(
+            pruned=False, problems=(f"too little time left before {exc}; nothing was pruned",)
+        )
+    except (RuntimeError, OSError) as exc:
+        return PruneOutcome(pruned=False, problems=(f"worktree records not classified: {exc}",))
+    own = spare_lock_reason(listing.main_checkout)
+    common = listing.common_git_dir
+    spared = [item for item in listing.classified if item.side in _SPARED_SIDES]
+    problems: list[str] = []
+    held: list[Path] = []
+    try:
+        for item in spared:
+            if item.record.locked:
+                why = _not_held(item, own, common)
+                if why is not None:
+                    return PruneOutcome(pruned=False, problems=(why,))
+        step = budget.share(_GIT_CALLS - 2, "the prune")
+        for item in listing.classified:
+            if item.side is WorktreeSide.TRULY_GONE and is_spare_lock(item.record.lock_reason):
+                _lift_lock(_admin_dir(common, item.record), item.record.lock_reason)
+        for item in spared:
+            if item.record.lock_reason == own:
+                held.append(item.record.path)
+            elif not item.record.locked:
+                _place_lock(_admin_dir(common, item.record), own)
+                held.append(item.record.path)
+        again = _list_and_classify(repo, step)
+        for item in again.classified:
+            if item.side in _SPARED_SIDES:
+                why = _not_held(item, own, again.common_git_dir)
+                if why is not None:
+                    problems.append(why)
+                    return PruneOutcome(pruned=False, problems=tuple(problems))
+        failure = _git_step(repo, step, "worktree", "prune")
+        if failure is not None:
+            problems.append(failure)
+        return PruneOutcome(pruned=failure is None, spared=tuple(held), problems=tuple(problems))
+    except _OutOfTime as exc:
+        problems.append(f"too little time left before {exc}; nothing was pruned")
+        return PruneOutcome(pruned=False, problems=tuple(problems))
+    except (RuntimeError, OSError) as exc:
+        problems.append(f"the prune was cancelled: {exc}")
+        return PruneOutcome(pruned=False, problems=tuple(problems))
+    finally:
+        _release_held(common, listing.classified, held, own)
+
+
+def _admin_dir(common_git_dir: Path, record: WorktreeRecord) -> Path:
+    """The one admin dir of ``record``.
+
+    Raises:
+        FileNotFoundError: If no admin entry, or more than one, names the record.
+    """
+    names = _admin_names_for(record.path, common_git_dir)
+    if len(names) != 1:
+        raise FileNotFoundError(f"no single worktree admin entry names {record.path}: {names}")
+    return common_git_dir / _WORKTREES_DIR / names[0]
+
+
+def _place_lock(admin_dir: Path, reason: str) -> None:
+    """Lock the worktree as ``git worktree lock --reason`` does, never over another lock.
+
+    Git keeps a worktree's lock as the ``locked`` file in its admin dir, the
+    reason as its content (gitrepository-layout). Writing it directly costs no
+    git call per record; exclusive creation refuses when anybody locked it first.
+
+    Raises:
+        FileExistsError: If the worktree was locked after it was listed.
+        OSError: If the file cannot be written.
+    """
+    lock = admin_dir / _LOCKED_FILE
+    try:
+        with lock.open("x", encoding="utf-8") as handle:
+            handle.write(f"{reason}\n")
+    except FileExistsError:
+        raise
+    except OSError:
+        # An empty or partial `locked` file reads to git as a deliberate hold
+        # nobody owns; never leave one.
+        lock.unlink(missing_ok=True)
+        raise
+
+
+def _lift_lock(admin_dir: Path, reason: str | None) -> bool:
+    """Remove ``admin_dir``'s lock when its reason is still exactly ``reason``.
+
+    Returns whether it was removed. A lock changed since it was read is left.
+
+    Raises:
+        OSError: If the lock cannot be read or removed (a missing one is not an error).
+    """
+    lock = admin_dir / _LOCKED_FILE
+    try:
+        current = lock.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return False
+    if current != reason:
+        return False
+    lock.unlink()
+    return True
+
+
+def _release_held(
+    common_git_dir: Path, classified: tuple[ClassifiedWorktree, ...], held: list[Path], own: str
+) -> None:
+    """Lift this side's lock from every record in ``held``; log, never raise."""
+    wanted = set(held)
+    for item in classified:
+        if item.record.path in wanted:
+            try:
+                _lift_lock(_admin_dir(common_git_dir, item.record), own)
+            except OSError as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason=(
+                        f"worktree_side: this side's spare lock on {item.record.path} stays "
+                        "until its next prune or the owner's removal; a lock left in place "
+                        "only delays a prune, and every other held lock must still be lifted"
+                    ),
+                )
+
+
+def release_spare_lock(repo: Path, record: WorktreeRecord, *, timeout: float) -> bool:
+    """Unlock ``record`` when it carries a spare lock from either side's prune.
+
+    The owning side calls this before removing its worktree, so another side's
+    prune, interrupted or running, never blocks that removal. Any other lock is
+    left alone. Returns whether a lock was released.
+    """
+    if not is_spare_lock(record.lock_reason):
+        return False
+    failure = _git_step(repo, timeout, "worktree", "unlock", str(record.path))
+    if failure is not None:
+        logger.warning("worktree_side: %s", failure)
+        return False
+    return True
+
+
+def _required_git_output(repo: Path, timeout: float, *args: str) -> str:
+    result = run_git(repo, *args, timeout=timeout)
+    output = result.stdout.strip() if result.returncode == 0 else ""
+    if not output:
         raise RuntimeError(f"git {' '.join(args)} gave no output in {repo}")
     return output
 
 
-def classify_worktrees(repo: Path) -> tuple[ClassifiedWorktree, ...]:
+def _list_and_classify(repo: Path, timeout: float) -> _Listing:
+    """Two git calls, each bounded by ``timeout``: list, then the common git dir."""
+    records = parse_worktree_porcelain(
+        _required_git_output(repo, timeout, "worktree", "list", "--porcelain")
+    )
+    common = Path(
+        _required_git_output(
+            repo, timeout, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+    )
+    main_checkout = None if records[0].bare else records[0].path
+    return _Listing(
+        classified=classify_worktree_records(records, main_checkout, common),
+        main_checkout=main_checkout,
+        common_git_dir=common,
+    )
+
+
+def classify_worktrees(
+    repo: Path, *, timeout: float = Timeout.GIT_CONTEXT
+) -> tuple[ClassifiedWorktree, ...]:
     """Run git for ``repo`` (any of its worktrees) and classify every record.
+
+    ``timeout`` applies to each of the two git calls.
 
     Raises:
         RuntimeError: If git cannot list the worktrees or find the git dir.
     """
-    records = parse_worktree_porcelain(
-        _required_git_output(repo, "worktree", "list", "--porcelain")
-    )
-    common = _required_git_output(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    main_checkout = None if records[0].bare else records[0].path
-    return classify_worktree_records(records, main_checkout, Path(common))
+    return _list_and_classify(repo, timeout).classified

@@ -37,6 +37,7 @@ import pytest
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
+from claude_code_hooks_daemon.core.worktree_side import PruneOutcome
 
 _MARKER: Final[str] = "UNREADABLE"
 _UNREADABLE_PY: Final[str] = "/root/UNREADABLE/src/module.py"
@@ -251,17 +252,24 @@ class TestWorktreeRemove:
         the unconditional ``worktree prune`` do the cleanup."""
         from claude_code_hooks_daemon.handlers.worktree_remove import worktree_remove_handler
 
-        calls: list[tuple[str, ...]] = []
+        git_calls: list[tuple[str, ...]] = []
+        prunes: list[Path] = []
         monkeypatch.setattr(
-            worktree_remove_handler.WorktreeRemoveHandler,
-            "_run_git",
-            staticmethod(lambda cwd, *args: calls.append(args)),
+            worktree_remove_handler,
+            "run_git",
+            lambda cwd, *args, **_: git_calls.append(args),
+        )
+        monkeypatch.setattr(
+            worktree_remove_handler,
+            "prune_sparing_other_side",
+            lambda repo, **_: prunes.append(repo) or PruneOutcome(pruned=True),
         )
         handler = worktree_remove_handler.WorktreeRemoveHandler()
 
         handler.handle({"cwd": "/workspace", "worktree_path": "/root/UNREADABLE/wt"})
 
-        assert calls == [("worktree", "prune")]
+        assert git_calls == []
+        assert prunes == [Path("/workspace")]
 
 
 class TestCommentSize:
