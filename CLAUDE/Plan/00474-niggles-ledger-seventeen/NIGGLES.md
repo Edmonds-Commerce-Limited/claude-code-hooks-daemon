@@ -9685,3 +9685,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: HIGH: merged agent worktrees fill the merged pool and need a human to clear them.
 
 **Status**: ✅ Fixed by Plan 00646 Task 2.3 follow-up (release note 155): under `--reap` a worktree that passes every keep check gets the sweep's machine consent once the branch is also judged started and merged by the sweep's reflog judgement (a never-committed worktree inside `branches.unstarted_grace_hours`, or a detached one, is still kept); the archive, restore lines, re-checks and live-process refusal are unchanged.
+
+### N834 — `run_semgrep_check.sh` completes its scan in a worktree, then fails formatting the result
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: in a worktree under `untracked/worktrees/` (no venv of its own), `bash scripts/qa/run_semgrep_check.sh` ran the pinned semgrep and wrote a complete `untracked/qa/semgrep-raw.json`, then failed at the normalisation step with `line 164: : command not found` and exit 127: `resolve_venv_python` returned an empty string, so the script ran an empty command instead of the interpreter. The result was a failed check with no verdict, so a semgrep rule broken by a branch was found only in CI (two `pathlib-quadratic-containment` hits).
+
+**Severity**: MEDIUM: semgrep is the QA layer for project-specific defect shapes; when it cannot report locally, those shapes reach CI before anyone sees them.
+
+**Status**: ⬜ Open. Fix direction: fail closed with a clear message when `resolve_venv_python` returns nothing (name the paths tried), and let a worktree resolve the main checkout's venv as the other QA scripts do. Test: run the script with a repo root that has no venv and assert a named error, not exit 127. Test first.
