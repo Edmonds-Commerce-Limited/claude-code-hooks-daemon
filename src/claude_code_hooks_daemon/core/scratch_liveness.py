@@ -776,8 +776,8 @@ def entry_liveness(
     needles = [str(entry)] + ([relative] if relative else [])
     root = checkout_root(str(entry), relative)
     for pid, text in sorted(inputs.process_texts.items()):
-        cwd = inputs.cwds.get(pid)
-        if any(command_names_path(text, needle, root=root, cwd=cwd) for needle in needles):
+        process_cwd = inputs.cwds.get(pid)
+        if any(command_names_path(text, needle, root=root, cwd=process_cwd) for needle in needles):
             reasons.append(f"process {pid} names the entry in its command line or environment")
             break
     if inputs.background.error:

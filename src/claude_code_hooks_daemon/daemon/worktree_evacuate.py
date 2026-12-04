@@ -30,6 +30,7 @@ import logging
 import math
 import os
 import shlex
+import stat
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -49,6 +50,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     read_common_git_dir,
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
@@ -136,18 +138,72 @@ def evacuate_scratch(
     """
     seams = seams or EvacuateSeams()
     name = state.name
-
-    def keep(*reasons: str) -> Evacuation:
-        return Evacuation(False, tuple(f"{_KEEP} {name}: evacuation refused: {r}" for r in reasons))
-
     refusal, relative = _precondition_refusal(main, state.path, seams)
     if refusal:
-        return keep(refusal)
+        return _keep(name, refusal)
     from claude_code_hooks_daemon.config.models import Config
+
+    config = Config.load_or_default(main / ".claude" / "hooks-daemon.yaml")
+    loose = _loose_names(state.path, config)
+    problem = _scratch_root_problem(state.path)
+    if problem and not (loose and not os.path.lexists(state.path / "untracked" / "scratch")):
+        return _keep(name, problem)
+    scratch = (
+        Evacuation(False, (), offered=True)
+        if problem
+        else _evacuate_root(main, state, config, relative, reap, seams, recheck)
+    )
+    if not loose or not (scratch.evacuated or scratch.offered):
+        return scratch
+    if not reap:
+        offer = (
+            f"{_OFFER}{name}: --reap archives {len(loose)} loose ignored file(s) of untracked/ "
+            f"into the main checkout's store: {', '.join(f'{LOOSE_ROOT}/{each}' for each in loose)}"
+        )
+        return dataclasses.replace(scratch, lines=(*scratch.lines, offer))
+    archived = _archive_loose(main, state, config, loose, seams, recheck)
+    return Evacuation(
+        archived.evacuated and (scratch.evacuated or bool(problem)),
+        (*scratch.lines, *archived.lines),
+    )
+
+
+def _keep(name: str, *reasons: str) -> Evacuation:
+    """A refusal: the worktree is kept and nothing was changed by this call."""
+    return Evacuation(False, tuple(f"{_KEEP} {name}: evacuation refused: {r}" for r in reasons))
+
+
+def _loose_names(worktree: Path, config: Any) -> tuple[str, ...]:
+    """The plain files directly in ``untracked/`` a removal would lose (N851), by name."""
+    from claude_code_hooks_daemon.core.branch_cleanup import loose_untracked_blockers
+
+    prefix = "untracked/"
+    return tuple(
+        entry.removeprefix(prefix)
+        for entry in loose_untracked_blockers(
+            worktree, config.branches.cleanup_after_merge.regenerable
+        )
+    )
+
+
+def _evacuate_root(
+    main: Path,
+    state: EvacuationTarget,
+    config: Any,
+    relative: str,
+    reap: bool,
+    seams: EvacuateSeams,
+    recheck: Callable[[], str | None] | None,
+) -> Evacuation:
+    """Evacuate ``state``'s ``untracked/scratch`` once the preconditions hold."""
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
 
+    name = state.name
+
+    def keep(*reasons: str) -> Evacuation:
+        return _keep(name, *reasons)
+
     worktree = state.path
-    config = Config.load_or_default(main / ".claude" / "hooks-daemon.yaml")
     root = worktree / "untracked" / "scratch"
     sweep_root = resolve_sweep_root(
         root,
@@ -199,6 +255,137 @@ def evacuate_scratch(
         return keep(f"before packing: {changed}; nothing was changed")
     packed = _pack(sources, sweep_root, gate, tar, name, seams.after_step)
     return dataclasses.replace(packed, lines=(*released, *packed.lines))
+
+
+#: The root the loose files are recorded under; ``scratch-sweep --root untracked restore``
+#: puts one back into the main checkout's ``untracked/``.
+LOOSE_ROOT: Final[str] = "untracked"
+
+
+def _archive_loose(
+    main: Path,
+    state: EvacuationTarget,
+    config: Any,
+    names: Sequence[str],
+    seams: EvacuateSeams,
+    recheck: Callable[[], str | None] | None,
+) -> Evacuation:
+    """Archive the plain files ``names`` of the worktree's ``untracked/`` into the main store (N851).
+
+    The caller has proven the branch merged and that these files are all a removal
+    would still lose. They go through the same claim, pack, verify, record and
+    remove steps as scratch entries (``apply_sweep``), each with a restore line.
+    A file something names (a live process, a background command) or a tracked
+    file cites is left in place, and the worktree is kept.
+    """
+    from claude_code_hooks_daemon.core.scratch_archive import (
+        ArchiveStore,
+        StoreBusy,
+        StoreRefused,
+    )
+    from claude_code_hooks_daemon.core.scratch_archive_apply import (
+        ApplyFacts,
+        ApplySettings,
+        apply_sweep,
+    )
+    from claude_code_hooks_daemon.core.scratch_archive_facts import LazyReferences
+    from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, find_gnu_tar
+    from claude_code_hooks_daemon.core.scratch_references import build_references
+
+    name = state.name
+    worktree = state.path
+    try:
+        tar = find_gnu_tar(seams.tar_path)
+    except PackRefused as exc:
+        return _keep(name, str(exc))
+    changed = recheck() if recheck is not None else None
+    if changed:
+        return _keep(name, f"before packing: {changed}; nothing was changed")
+    sources = _sources(main, worktree, config, seams)
+    root = worktree / "untracked"
+    facts = ApplyFacts(
+        classify=lambda: _loose_report(root, names),
+        entry_live=_live_in(sources, root.resolve(), LOOSE_ROOT),
+        referenced=LazyReferences(lambda: build_references(sources.project_git(), LOOSE_ROOT)),
+    )
+    settings = ApplySettings(
+        root=root,
+        original_prefix=LOOSE_ROOT,
+        checkout=str(worktree.resolve()),
+        tar=tar,
+        max_inodes=sources.max_inodes,
+        retention_hours=sources.retention_hours(),
+        clock=sources.now,
+        empty_session_hours=None,
+        expire=False,
+    )
+    try:
+        with ArchiveStore.open(sources.store_path) as store, store.lock():
+            result = apply_sweep(store, facts, settings, after_step=seams.after_step or _no_step)
+    except (StoreRefused, StoreBusy, OSError) as exc:
+        _LOG.warning("evacuation of %s loose files refused: %s", name, exc)
+        return _keep(name, str(exc))
+    archived, unfinished, _acted = _read_result(f"{LOOSE_ROOT}/", result, frozenset())
+    done = {entry for entry, _ in archived}
+    unfinished.extend(
+        f"{LOOSE_ROOT}/{each}: not archived (it is no longer a plain file)"
+        for each in names
+        if os.path.lexists(root / each) and f"{LOOSE_ROOT}/{each}" not in done
+    )
+    restore = daemon_cli_command_for_docs("scratch-sweep", "--root", LOOSE_ROOT, "restore")
+    lines = [
+        f"ARCHIVED {name}: {entry} archive {archive_id}; restore it from the "
+        f"main checkout with `{restore} {shlex.quote(archive_id)}`"
+        for entry, archive_id in archived
+    ]
+    lines.extend(f"{_KEEP} {name}: evacuation refused: {reason}" for reason in unfinished)
+    return Evacuation(not unfinished, tuple(lines))
+
+
+def _loose_report(root: Path, names: Sequence[str]) -> Any:
+    """A fresh report of the loose files still plain files, each due and actionable.
+
+    The consent is the merged proof the caller holds, so a file is judged UNCERTAIN
+    and due: archived under the shorter-lived retention, never deleted outright.
+    """
+    from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport
+    from claude_code_hooks_daemon.core.scratch_verdict import RepositoryMarker, Verdict
+    from claude_code_hooks_daemon.core.scratch_walk import NodeKind
+
+    rows: list[EntryRow] = []
+    for each in names:
+        try:
+            info = os.lstat(root / each)
+        except FileNotFoundError as exc:
+            log_and_continue(
+                _LOG,
+                exc,
+                reason=f"{each} is gone: there is nothing left to archive",
+                level=logging.DEBUG,
+            )
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        rows.append(
+            EntryRow(
+                name=each,
+                kind=NodeKind.FILE,
+                verdict=Verdict.UNCERTAIN,
+                reasons=("an ignored file of a merged worktree's untracked/",),
+                proofs=(),
+                repository=RepositoryMarker.NONE,
+                git_markers=(),
+                walk_complete=True,
+                directories=0,
+                files=1,
+                bytes=info.st_size,
+                age_hours=0.0,
+                due=True,
+                uncovered=(),
+                uncovered_count=0,
+            )
+        )
+    return SweepReport(str(root), tuple(rows), True, (), ())
 
 
 #: Why liveness that cannot be read refuses before the gate releases STUCK and session holds.
@@ -371,10 +558,15 @@ def _precondition_refusal(main: Path, worktree: Path, seams: EvacuateSeams) -> t
         relative = path_relative_to(worktree.resolve(), main.resolve()).as_posix()
     except ValueError:
         return f"{worktree} is not inside {main}, so it has no path relative to it", ""
+    return "", relative
+
+
+def _scratch_root_problem(worktree: Path) -> str:
+    """Why ``untracked/scratch`` cannot be evacuated ("" when it is a real directory)."""
     root = worktree / "untracked" / "scratch"
     if (worktree / "untracked").is_symlink() or root.is_symlink() or not root.is_dir():
-        return f"{root} is not a real directory", ""
-    return "", relative
+        return f"{root} is not a real directory"
+    return ""
 
 
 def _sources(main: Path, worktree: Path, config: Any, seams: EvacuateSeams) -> Any:
