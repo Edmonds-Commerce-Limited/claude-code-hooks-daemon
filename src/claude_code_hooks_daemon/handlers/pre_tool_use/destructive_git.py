@@ -47,7 +47,7 @@ from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.core.worktree_side_guard import (
     SAFE_PRUNE_COMMAND,
-    is_missing_registered_record,
+    missing_registered_record,
     names_worktree_prune_or_remove,
     unverified_denial,
     worktree_side_denial,
@@ -882,11 +882,23 @@ class _ForceRemovalJudge:
         directory = self._place(removal.run)
         path = directory / Path(removal.path).expanduser()
         if not path_is_dir(path, unreadable_means=False):
-            if is_missing_registered_record(directory, removal.path):
-                # A registration whose directory is gone holds no file to lose; naming it
-                # is the deliberate route that clears a record no prune may touch.
-                return
-            raise _Unverifiable(f"worktree `{path}` is not a directory")
+            missing = missing_registered_record(directory, removal.path)
+            if missing is None or missing.record.head is None:
+                raise _Unverifiable(f"worktree `{path}` is not a directory")
+            # No files remain, but removing the registration deletes its admin entry (HEAD,
+            # index, reflog): the HEAD it names must still be held by a surviving ref. The
+            # directory is never read; the commit comes from git's own listing.
+            self._hold(
+                _HeldTip(
+                    label=f"worktree `{missing.record.path}` HEAD",
+                    rule_id=RuleID.GIT_WORKTREE_REMOVE_FORCE,
+                    directory=directory,
+                    tip=missing.record.head,
+                    advice=f"hold it with a tag: `git -C {directory} tag <name> "
+                    f"{missing.record.head}`, then push the tag",
+                )
+            )
+            return
         dirty, ignored = worktree_blocker_groups(
             path, self._branches.cleanup_after_merge.regenerable
         )

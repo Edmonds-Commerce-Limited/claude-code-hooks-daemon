@@ -117,21 +117,28 @@ def _resolved_forms(path: Path) -> frozenset[str]:
     return frozenset({os.path.normpath(path), os.path.realpath(path)})
 
 
-def is_missing_registered_record(directory: Path, operand: str) -> bool:
-    """Whether ``operand`` names a registered worktree whose directory is gone and that no side vouches for.
+def missing_registered_record(directory: Path, operand: str) -> ClassifiedWorktree | None:
+    """The registered worktree ``operand`` names whose directory is gone and no side vouches for.
 
-    Such a record (``unverifiable``, or ``truly-gone``) holds no file to lose, so removing
-    it by name is allowed. Anything that cannot be classified is not one.
+    Such a record (``unverifiable``, or ``truly-gone``) holds no file, so removing it by
+    name may be allowed; its admin entry still holds a HEAD, which the caller must prove
+    is held (``record.head``). None when nothing matches or the records cannot be
+    classified within :attr:`Timeout.GIT_WORKTREE_SIDE_GUARD`.
     """
     try:
-        items = classify_worktrees(directory)
+        with git_deadline(time.monotonic() + Timeout.GIT_WORKTREE_SIDE_GUARD):
+            items = classify_worktrees(directory)
     except (RuntimeError, OSError) as exc:
         logger.warning("worktree_side_guard: %s not classified: %s", directory, exc)
-        return False
-    return any(
-        item.side in (WorktreeSide.UNVERIFIABLE, WorktreeSide.TRULY_GONE)
-        and _names_record(item, operand, directory)
-        for item in items
+        return None
+    return next(
+        (
+            item
+            for item in items
+            if item.side in (WorktreeSide.UNVERIFIABLE, WorktreeSide.TRULY_GONE)
+            and _names_record(item, operand, directory)
+        ),
+        None,
     )
 
 

@@ -300,6 +300,30 @@ class TestRemove:
         decision, rule, _ = _judge(handler, command, tmp_path)
         assert (decision, rule) == (Decision.DENY, RULE)
 
+    def test_a_missing_detached_record_holding_an_unreferenced_commit_is_denied(
+        self, handler: DestructiveGitHandler, main_repo: Path
+    ) -> None:
+        wt = main_repo / "wts" / "wt-detached"
+        _git(main_repo, "worktree", "add", "-q", "--detach", str(wt))
+        (wt / "g.txt").write_text("only here")
+        _git(wt, "add", "g.txt")
+        _git(wt, "-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-q", "-m", "orphan")
+        shutil.rmtree(wt)
+        decision, rule, reason = _judge(handler, f"git worktree remove {wt}", main_repo)
+        assert (decision, rule) == (Decision.DENY, RuleID.GIT_WORKTREE_REMOVE_FORCE)
+        assert "wt-detached" in reason
+
+    def test_a_missing_record_whose_head_a_branch_holds_is_allowed(
+        self, handler: DestructiveGitHandler, main_repo: Path
+    ) -> None:
+        wt = main_repo / "wts" / "wt-held"
+        _git(main_repo, "worktree", "add", "-q", "--detach", str(wt))
+        head = _git(wt, "rev-parse", "HEAD").strip()
+        _git(main_repo, "branch", "holder", head)
+        shutil.rmtree(wt)
+        decision, rule, _ = _judge(handler, f"git worktree remove {wt}", main_repo)
+        assert (decision, rule) == (Decision.ALLOW, "")
+
     def test_a_dotdot_operand_naming_an_unverifiable_record_is_allowed(
         self, handler: DestructiveGitHandler, main_repo: Path
     ) -> None:
