@@ -126,14 +126,21 @@ class TestPoolBase:
         config = BranchesConfig(wip=BranchWipConfig(cap=10, creation_grace=0))
         assert pool_base(config, Pool.OPEN) == 10
 
-    def test_other_pools_use_their_cap(self) -> None:
+    def test_other_pools_are_refused_one_past_their_cap(self) -> None:
         config = BranchesConfig(
             wip=BranchWipConfig(cap=10, creation_grace=2),
             parked=BranchParkedConfig(cap=4),
             merged=BranchMergedConfig(),
         )
-        assert pool_base(config, Pool.PARKED) == 4
-        assert pool_base(config, Pool.MERGED) == 10
+        assert pool_base(config, Pool.PARKED) == 5
+        assert pool_base(config, Pool.MERGED) == 11
+
+    def test_a_parked_or_merged_pool_exactly_at_its_cap_is_not_at_block(self) -> None:
+        config = BranchesConfig(parked=BranchParkedConfig(cap=4), merged=BranchMergedConfig(cap=4))
+        for pool in (Pool.PARKED, Pool.MERGED):
+            base = pool_base(config, pool)
+            assert ladder_level(4, base, DEFAULTS) != B
+            assert ladder_level(5, base, DEFAULTS) == B
 
 
 class TestThrottle:

@@ -176,7 +176,7 @@ class TestReportAndVerdictAgree:
         _park(repo, "held2")
         _merged_pair(repo)
         config = _config(
-            wip={"cap": 2, "mode": "block", "count_remote": True, "creation_grace": 0},
+            wip={"cap": 2, "mode": "block", "count_remote": True},
             parked={"cap": 1},
             merged={"cap": 1},
         )
@@ -186,6 +186,8 @@ class TestReportAndVerdictAgree:
             RuleID.BRANCH_PARKED_POOL,
             RuleID.BRANCH_MERGED_POOL,
         ]
+        # The open pool is only at its cap (grace), so it warns; both other pools are over.
+        assert [b.refuses for b in report.blockers] == [False, True, True]
         assert report.may_create is False
 
     def test_a_warn_mode_pool_is_listed_but_does_not_refuse(self, repo: Path) -> None:

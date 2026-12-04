@@ -839,7 +839,8 @@ class HandlerID:
     )
     # Branch creation guard (PreToolUse) -- Plan 00558 Task 4.2: a git command
     # or an isolated Agent dispatch that creates a branch while the open work
-    # branches are at the cap is denied; a likely duplicate is warned about.
+    # branches are past the cap plus grace, or a parked/merged pool is over its
+    # cap, is denied; at the cap it warns, as it does for a likely duplicate.
     BRANCH_CREATION_GUARD = HandlerIDMeta(
         class_name="BranchCreationGuardHandler",
         config_key="branch_creation_guard",

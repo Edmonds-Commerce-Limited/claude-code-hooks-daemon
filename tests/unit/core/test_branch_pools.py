@@ -366,6 +366,7 @@ class TestParkedPool:
         assert verdict.rule_id is None
         text = "\n".join(verdict.lines)
         assert "Parked branches: 2 (cap 2" in text and "are at the cap" in text
+        assert "before starting another" not in text
 
     def test_parked_pool_over_cap_denies_with_its_own_rule(self, repo: Path) -> None:
         _parked_repo(repo, 3)
@@ -373,7 +374,8 @@ class TestParkedPool:
         assert verdict.decision == "deny"
         assert verdict.rule_id == RuleID.BRANCH_PARKED_POOL
         text = "\n".join(verdict.lines)
-        assert "Parked branches: 3 (cap 2" in text
+        assert "Parked branches: 3 (cap 2" in text and "are over the cap" in text
+        assert "are at the cap" not in text
         assert "branches.parked.cap" in text
         assert "held0" in text and "held1" in text
         assert "branch-park held0 --clear" in text
@@ -534,6 +536,12 @@ class TestMergedPool:
         assert verdict.decision == "warn"
         assert verdict.rule_id is None
         assert "are at the cap" in "\n".join(verdict.lines)
+
+    def test_merged_over_cap_heading_says_over(self, repo: Path) -> None:
+        for name in ("a", "b", "c"):
+            _keep(repo, _merged_distinct(repo, name), days_ago=1)
+        verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
+        assert "are over the cap" in "\n".join(verdict.lines)
 
     def test_a_stale_merged_branch_still_denies_when_the_pool_is_only_at_cap(
         self, repo: Path
