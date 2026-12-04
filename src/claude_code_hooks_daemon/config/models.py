@@ -3638,6 +3638,32 @@ class TeamSeatConfig(BaseModel):
         return self.detection == "auto"
 
 
+class ProjectCensusConfig(BaseModel):
+    """The ``project-census`` command's switch and defaults (Plan 00646 Task 4.2).
+
+    Deliberately holds NO roots and NO team names: this file is tracked, and some
+    projects keep it in a public repository, so a root path would publish a home
+    directory and a team-to-roots map would map the estate. Those live in the
+    census-only local file (``core/project_census.py``); ``extra="forbid"`` makes
+    a ``roots`` or ``teams`` key here a validation error rather than a quiet leak.
+
+    Attributes:
+        enabled: Master switch; off, the command prints one line and exits 0
+        max_depth: Directory levels searched below a root
+        per_project_budget_seconds: Git time each project may spend
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Enable the project-census command")
+    max_depth: Annotated[int, Field(ge=1, le=10)] = Field(
+        default=3, description="Directory levels searched below a root"
+    )
+    per_project_budget_seconds: Annotated[float, Field(gt=0, le=600)] = Field(
+        default=10.0, description="Seconds of git time one project may spend"
+    )
+
+
 class Config(BaseModel):
     """Root configuration model for hooks daemon.
 
@@ -3659,6 +3685,7 @@ class Config(BaseModel):
         claude_md: Injected ``<hooksdaemon>`` block configuration, currently
             the handler-promotion policy (Plan 00116 Decision I)
         team_seat: The teamchat role probe's detection and TTL (Plan 00631)
+        project_census: The project-census switch and defaults (Plan 00646)
         release_call: The coordinator release-call gate (Plan 00643), a
             property read from its own write-protected file, never from here
     """
@@ -3672,6 +3699,7 @@ class Config(BaseModel):
     project_handlers: ProjectHandlersConfig = Field(default_factory=ProjectHandlersConfig)
     plan_workflow: PlanWorkflowConfig = Field(default_factory=PlanWorkflowConfig)
     reference_repos: ReferenceReposConfig = Field(default_factory=ReferenceReposConfig)
+    project_census: ProjectCensusConfig = Field(default_factory=ProjectCensusConfig)
     documentation: DocumentationConfig = Field(default_factory=DocumentationConfig)
     layout: LayoutConfig = Field(default_factory=LayoutConfig)
     projects: list[ProjectConfig] = Field(

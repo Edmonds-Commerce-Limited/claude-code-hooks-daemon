@@ -49,7 +49,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from claude_code_hooks_daemon.config.models import DEFAULT_STACK_MAX_DEPTH, BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -1175,8 +1175,14 @@ def build_inventory(
     now: float | None = None,
     remote_refs: RemoteSource | None = None,
     prove_content: bool = False,
+    cache_path: Path | Literal["default"] | None = "default",
 ) -> BranchInventory:
     """Classify every local and remote branch of ``repo`` (DESIGN.md section 2).
+
+    ``cache_path`` names the per-pair cache file. The default is the repository's
+    own (:data:`CACHE_RELATIVE_PATH`). ``None`` is the no-write mode: nothing is
+    loaded and nothing is saved, so a read of a repository the caller does not own
+    (``project-census``) leaves no file behind.
 
     ``prove_content`` lets a branch that is neither merged nor patch-equivalent be
     ``CONTENT_PRESERVED`` when the remote-tracking default holds its net change
@@ -1230,12 +1236,14 @@ def build_inventory(
         owners=OwnerRule(repo),
         worktree_sides={} if listing is None else listing[1],
     )
-    cache_path = repo / CACHE_RELATIVE_PATH
-    run = _Pass(repo, config, _load_cache(cache_path), remote_refs, prove_content)
+    resolved_cache = repo / CACHE_RELATIVE_PATH if cache_path == "default" else cache_path
+    cache = _Cache() if resolved_cache is None else _load_cache(resolved_cache)
+    run = _Pass(repo, config, cache, remote_refs, prove_content)
 
     records = {name: _record(run, context, name, *by_name[name]) for name in sorted(by_name)}
     records = _with_pools(run, _with_same_tips(records), moment)
-    _save_cache(cache_path, run.cache, set(sha_of.values()))
+    if resolved_cache is not None:
+        _save_cache(resolved_cache, run.cache, set(sha_of.values()))
     open_tips = frozenset(
         tip
         for record in records.values()
