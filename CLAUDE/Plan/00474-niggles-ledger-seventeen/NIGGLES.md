@@ -9605,3 +9605,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: HIGH: the pool fills with every merge and blocks new work for a day.
 
 **Status**: ✅ Fixed by Plan 00646 Task 2.9 (release note 148): a merged worktree's evacuation archives an entry held by its age alone (TTL) once nothing in it has changed for `branches.evacuation_quiet_minutes` (default 60); a REFERENCED entry, old or young, is archived as REFERENCED in a never-expiring archive; an entry in use, and a KEPT, PROTECTED or STUCK one, still holds the worktree, and the check is repeated before packing. Plain `scratch-sweep --apply` keeps the TTL.
+
+### N826 — the creation guard counts a just-created branch as merged, though the inventory reads it as open
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: after `git worktree add -b plan-00646-session-dir-same-id <path> origin/main`, the inventory said "just created: no work of its own yet, inside the unstarted grace window", but `branch-preflight` listed the branch in the merged pool and the creation guard refused the next branch (R-BRANCH-MERGED-POOL) because that pool hit its cap. This is the N812 symptom Plan 00646 Task 2.6 (release note 145) claimed to fix; its tests exercised only the inventory, while the guard reads pools through `branch_creation.read_pools`, which had no unstarted exception.
+
+**Severity**: HIGH: a branch made for new work fills the merged pool and blocks the next creation.
+
+**Status**: ✅ Fixed by Plan 00646 Task 2.11 (release note 150): the guard's merged set applies the inventory's rule through one shared judgement (`branch_reflog.judge_branch`/`unstarted_names`) over one batched reflog read, and a cross-check test pins the inventory's and the guard's pool membership together.

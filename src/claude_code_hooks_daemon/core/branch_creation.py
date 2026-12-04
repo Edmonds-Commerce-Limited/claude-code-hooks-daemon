@@ -50,6 +50,13 @@ from claude_code_hooks_daemon.core.branch_park import (
     park_marked_refs,
     read_park_records,
 )
+from claude_code_hooks_daemon.core.branch_reflog import (
+    loose_ref_mtime,
+    parse_reflogs,
+    reflogs_args,
+    unstarted_names,
+    worktree_created_at,
+)
 from claude_code_hooks_daemon.core.branch_stacks import (
     WorkStack,
     WorkUnit,
@@ -501,7 +508,82 @@ def _merged_refnames(
         logger.info("branch_creation: merged listing failed: %s", result.stderr.strip())
         return set()
     merged = {line for line in result.stdout.splitlines() if line}
+    merged -= _unstarted_refnames(repo, config, refs, merged)
     return merged | _proven_refnames(repo, config, refs, targets, merged)
+
+
+def _unstarted_refnames(
+    repo: Path, config: BranchesConfig, refs: list[_Ref], merged: set[str]
+) -> set[str]:
+    """The merged-looking local refs that are just-created open work, not merged.
+
+    The inventory's rule (:func:`branch_reflog.judge_branch`), read through the one
+    batched ``git log -g`` its reflog read uses: a local branch with no commit of its
+    own, younger than ``unstarted_grace_hours``, sits at the default tip and so lists
+    as merged until its first commit. Remote refs are never unstarted. A failed
+    reflog call leaves the batch unreadable, which ages every candidate by its
+    creation time instead, so it is held open only while young: the guard over-counts
+    open work rather than under-counting it, the direction this module already takes.
+    """
+    candidates = {ref.name: ref for ref in refs if ref.local and ref.refname in merged}
+    if not candidates:
+        return set()
+    reflogs = parse_reflogs(
+        run_git(repo, *reflogs_args(sorted(candidates)), timeout=branch_metadata_timeout())
+    )
+    place = _CreationTimes(repo)
+
+    def created(name: str) -> int:
+        return place.created(name, candidates[name].committed)
+
+    return {
+        candidates[name].refname
+        for name in unstarted_names(
+            sorted(candidates),
+            reflogs,
+            now=time.time(),
+            grace_seconds=config.unstarted_grace_hours * 3600,
+            fallback_created=created,
+        )
+    }
+
+
+class _CreationTimes:
+    """When a branch was made, for one that has no readable reflog; each fact read once, lazily."""
+
+    def __init__(self, repo: Path) -> None:
+        self._repo = repo
+        self._worktrees: Mapping[str, Path] | None = None
+        self._worktrees_read = False
+        self._common: Path | None = None
+        self._common_read = False
+
+    def created(self, name: str, committed: float) -> int:
+        """The worktree's creation, else the loose ref file's time, else the tip's date."""
+        if not self._worktrees_read:
+            self._worktrees_read = True
+            self._worktrees = worktrees_by_branch(self._repo)
+        tree = self._worktrees.get(name) if self._worktrees is not None else None
+        common = self._common_dir()
+        stamps = (
+            worktree_created_at(tree) if tree is not None else None,
+            loose_ref_mtime(common, name) if common is not None else None,
+        )
+        return next((stamp for stamp in stamps if stamp is not None), int(committed))
+
+    def _common_dir(self) -> Path | None:
+        if not self._common_read:
+            self._common_read = True
+            result = run_git(
+                self._repo,
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                timeout=branch_metadata_timeout(),
+            )
+            found = result.stdout.strip() if result.returncode == 0 else ""
+            self._common = Path(found) if found else None
+        return self._common
 
 
 def _carried_refnames(

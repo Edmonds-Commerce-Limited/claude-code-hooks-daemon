@@ -182,3 +182,49 @@ def judge_unstarted(
         young = now - created < grace_seconds
         return Unstarted.YES if young and not made_commits(entries or ()) else Unstarted.NO
     return Unstarted.YES if now - fallback_created() < grace_seconds else Unstarted.NO
+
+
+def judge_branch(
+    name: str,
+    reflogs: dict[str, tuple[ReflogEntry, ...]] | None,
+    *,
+    now: float,
+    grace_seconds: float,
+    fallback_created: Callable[[str], int],
+) -> Unstarted:
+    """:func:`judge_unstarted` for ONE named branch of a batched ``reflogs_args`` read.
+
+    ``reflogs`` None is an unreadable batch; a name absent from a readable one has no
+    entries. Both are aged by ``fallback_created(name)``. The inventory and the
+    creation guard both judge through this, so they cannot read a branch differently.
+    """
+    entries = None if reflogs is None else reflogs.get(name, ())
+    return judge_unstarted(
+        entries,
+        now=now,
+        grace_seconds=grace_seconds,
+        fallback_created=lambda: fallback_created(name),
+    )
+
+
+def unstarted_names(
+    names: Sequence[str],
+    reflogs: dict[str, tuple[ReflogEntry, ...]] | None,
+    *,
+    now: float,
+    grace_seconds: float,
+    fallback_created: Callable[[str], int],
+) -> set[str]:
+    """The named local branches that are just-created open work (see :func:`judge_branch`)."""
+    return {
+        name
+        for name in names
+        if judge_branch(
+            name,
+            reflogs,
+            now=now,
+            grace_seconds=grace_seconds,
+            fallback_created=fallback_created,
+        )
+        == Unstarted.YES
+    }

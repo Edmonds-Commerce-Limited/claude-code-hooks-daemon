@@ -176,6 +176,9 @@ the code.
   and a REFERENCED entry, old or young, is archived as REFERENCED in a
   never-expiring archive; in-use, KEPT, PROTECTED
   and STUCK entries still hold, and the check is repeated before packing.
+- [x] ✅ **Task 2.11**: The creation guard, `branch-preflight` and the pool
+  banner apply the inventory's unstarted-branch rule (N826): one shared reflog
+  judgement, one batched `git log -g`, and a cross-check test of both readings.
 
 ### Phase 3: Worktree WIP visibility
 

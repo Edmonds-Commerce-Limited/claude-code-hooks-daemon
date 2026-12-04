@@ -64,7 +64,7 @@ from claude_code_hooks_daemon.core.branch_records import CREATOR_KEY
 from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
     Unstarted,
-    judge_unstarted,
+    judge_branch,
     loose_ref_mtime,
     parse_reflogs,
     reflogs_args,
@@ -1375,9 +1375,8 @@ def _unstarted_verdict(
     batch = run.reflogs(_merged_local_names(context))
     if batch.spent:
         return _Verdict(BranchState.UNCLASSIFIED, reason=BUDGET_REASON)
-    entries = None if batch.entries is None else batch.entries.get(name, ())
 
-    def created() -> int:
+    def created(_name: str) -> int:
         tree = context.worktrees.get(name) if context.worktrees is not None else None
         stamps = (
             worktree_created_at(tree) if tree is not None else None,
@@ -1385,15 +1384,16 @@ def _unstarted_verdict(
         )
         return next((stamp for stamp in stamps if stamp is not None), row.committed_at)
 
-    found = judge_unstarted(
-        entries,
+    found = judge_branch(
+        name,
+        batch.entries,
         now=context.moment,
         grace_seconds=run.config.unstarted_grace_hours * 3600,
         fallback_created=created,
     )
     if found == Unstarted.NO:
         return None
-    reason = _UNREADABLE_REASON if entries is None else _UNSTARTED_REASON
+    reason = _UNREADABLE_REASON if batch.entries is None else _UNSTARTED_REASON
     return _Verdict(
         BranchState.LIVE, ahead=merged.ahead, lines=merged.lines, reason=reason, unstarted=True
     )

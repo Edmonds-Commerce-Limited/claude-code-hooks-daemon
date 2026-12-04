@@ -97,14 +97,15 @@ class TestInventoryAgreement:
     """The inventory's pools and the guard's pools are one reading."""
 
     def test_pool_membership_agrees(self, repo: Path) -> None:
+        # Distinct tips, so no same-tip group mixes the verdicts under test.
         _git(repo, "branch", "rebased")
-        _commit(repo, "advance")
-        _git(repo, "checkout", "-q", "rebased")
-        _git(repo, "rebase", "-q", "main")
-        _git(repo, "checkout", "-q", "main")
-        _git(repo, "branch", "fresh")
         _git(repo, "branch", "old")
         age_branch_reflog(repo, "old", hours=25)
+        _commit(repo, "advance")
+        _git(repo, "branch", "fresh")
+        _git(repo, "checkout", "-q", "rebased")
+        _git(repo, "rebase", "-q", "fresh")
+        _git(repo, "checkout", "-q", "main")
         _git(repo, "checkout", "-q", "-b", "worked")
         _commit(repo, "work")
         _git(repo, "checkout", "-q", "main")
@@ -121,7 +122,7 @@ class TestInventoryAgreement:
         reading = read_pools(repo, _CONFIG).groups
         guard = {
             name: next(
-                pool for pool, works in reading.items() if any(w.name == name for w in works)
+                pool for pool, works in reading.items() if any(name in w.names for w in works)
             )
             for name in expected
         }
