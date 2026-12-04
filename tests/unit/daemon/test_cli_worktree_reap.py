@@ -63,6 +63,9 @@ class _FakeGit:
             return subprocess.CompletedProcess([], 0, "9\n" if dirty else "0\n", "")
         if args[0] == "cherry":
             return subprocess.CompletedProcess([], 0, "+ abc s\n" if dirty else "", "")
+        if args[0] == "rev-parse":
+            # The removal's proof reads the tip (Plan 00646 Task 2.2).
+            return subprocess.CompletedProcess([], 0, "0123456789abcdef\n", "")
         # worktree remove / branch -d
         return subprocess.CompletedProcess([], 0, "", "")
 
@@ -168,6 +171,14 @@ class TestActingRequiresTheFlag:
     def test_its_branch_goes_too(self, git: _FakeGit, capsys: pytest.CaptureFixture[str]) -> None:
         _reap(_args(reap=True), run_fn=git)
         assert any(call[0] == "branch" and "-d" in call for call in git.mutations)
+
+    def test_the_audit_line_names_the_proof_the_removal_rested_on(
+        self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _reap(_args(reap=True), run_fn=git)
+        out = capsys.readouterr().out
+        assert "REAPED" in out
+        assert "(proof: tip 0123456789ab, 0 changed, 0 untracked)" in out
 
 
 class _RefusingGit(_FakeGit):

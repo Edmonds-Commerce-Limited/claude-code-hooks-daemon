@@ -20,7 +20,10 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from pathlib import Path
+from typing import Final, Protocol
+
+from claude_code_hooks_daemon.utils.git_repo import SEE_SUBMODULES, run_git
 
 #: The one ignored root a removal may archive first (``regenerable_paths.NEVER_REGENERABLE``).
 _SCRATCH_ROOT: Final[str] = "untracked/scratch/"
@@ -121,6 +124,74 @@ class WorktreeVerdict:
     def line(self, name: str) -> str:
         """The text printed for ``name`` after ``KEEP    ``."""
         return self.detail if self.names_worktree else f"{name}: {self.detail}"
+
+
+class _GitResult(Protocol):
+    """The fields read off a finished git command (no process is spawned here)."""
+
+    returncode: int
+    stdout: str
+
+
+ProofGit = Callable[..., _GitResult]
+
+_UNTRACKED_CODE: Final[str] = "??"
+
+
+@dataclass(frozen=True)
+class WorktreeProof:
+    """What a lossless verdict rested on: the tip, the changes and the untracked set.
+
+    Read when the verdict is made and read again just before the removal
+    (:func:`proof_change`): the blockers see ignored content and ``git`` refuses
+    a dirty tree, but only this notices a commit landed in between.
+    """
+
+    tip: str
+    #: ``git status --porcelain`` lines that are not untracked paths.
+    changed: tuple[str, ...]
+    #: ``git status --porcelain`` lines of untracked paths (``?? <path>``).
+    untracked: tuple[str, ...]
+
+    def describe(self) -> str:
+        """The audit wording: ``tip <12 hex>, N changed, M untracked``."""
+        return f"tip {self.tip[:12]}, {len(self.changed)} changed, {len(self.untracked)} untracked"
+
+
+def read_proof(path: Path, *, run_fn: ProofGit = run_git) -> WorktreeProof | None:
+    """The proof for the worktree at ``path``; None when git cannot read it.
+
+    Unreadable is not clean: a caller that gets None refuses.
+    """
+    tip = run_fn(path, "rev-parse", "HEAD")
+    status = run_fn(path, "status", "--porcelain", SEE_SUBMODULES)
+    if tip.returncode != 0 or status.returncode != 0 or not tip.stdout.strip():
+        return None
+    lines = [line for line in status.stdout.splitlines() if line]
+    return WorktreeProof(
+        tip=tip.stdout.strip(),
+        changed=tuple(line for line in lines if not line.startswith(_UNTRACKED_CODE)),
+        untracked=tuple(line for line in lines if line.startswith(_UNTRACKED_CODE)),
+    )
+
+
+def proof_change(before: WorktreeProof | None, after: WorktreeProof | None) -> str | None:
+    """What changed between two reads of the proof, or None when nothing did."""
+    if before is None or after is None:
+        return "the proof could not be read again, so nothing was removed"
+    parts: list[str] = []
+    if before.tip != after.tip:
+        parts.append(f"tip {before.tip[:12]} -> {after.tip[:12]}")
+    if before.changed != after.changed:
+        parts.append(f"{len(after.changed)} changed path(s) now, {len(before.changed)} before")
+    if before.untracked != after.untracked:
+        added = sorted(set(after.untracked) - set(before.untracked))
+        parts.append(
+            f"untracked set changed ({len(before.untracked)} -> {len(after.untracked)}"
+            + (f"; new: {', '.join(added[:3])}" if added else "")
+            + ")"
+        )
+    return "; ".join(parts) if parts else None
 
 
 def judge_worktree(facts: WorktreeFacts) -> WorktreeVerdict:

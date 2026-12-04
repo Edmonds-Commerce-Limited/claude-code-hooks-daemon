@@ -51,8 +51,11 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_verdict import (
     WorktreeFacts,
+    WorktreeProof,
     WorktreeVerdict,
     judge_worktree,
+    proof_change,
+    read_proof,
 )
 from claude_code_hooks_daemon.daemon.branch_safety import (
     TIER_MERGED,
@@ -174,6 +177,8 @@ class CleanupReport:
 
     deleted: tuple[str, ...] = ()
     removed_worktrees: tuple[Path, ...] = ()
+    #: For each removed worktree, the proof its removal rested on (tip, changes, untracked set).
+    removal_proofs: Mapping[Path, str] = field(default_factory=dict)
     skipped: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
     deleted_remote: tuple[str, ...] = ()
@@ -1067,6 +1072,7 @@ def clean_sweep(
     proven: list[str] = []
     skipped: list[str] = []
     commands: list[str] = []
+    proofs: dict[str, WorktreeProof] = {}
     for name in candidates:
         if name in spared:
             skipped.append(f"{name}: {spared[name]}")
@@ -1082,6 +1088,14 @@ def clean_sweep(
             if worktree.blockers and not archive_first:
                 skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers)}")
                 continue
+            # What the removal rests on, read now and compared again at the removal.
+            proof = read_proof(held_by)
+            if proof is None:
+                skipped.append(
+                    f"{name}: the tip and status of {held_by} could not be read, so no proof"
+                )
+                continue
+            proofs[name] = proof
         verdict = _classify(
             repo,
             name,
@@ -1159,6 +1173,7 @@ def clean_sweep(
         worktrees=worktrees,
         evacuate=evacuate,
         untracked=untracked_dir,
+        proofs={name: proofs[name] for name in proven if name in proofs},
     )
     return _apply_in_batches(plan, sorted({*proven, *remote_tips}), skipped, apply_command)
 
@@ -1183,6 +1198,8 @@ class _BulkPlan:
     evacuate: ScratchEvacuator | None = None
     #: Where the running work-queue holds are read again just before an archive.
     untracked: Path | None = None
+    #: The proof each held worktree's removal rests on, compared again at the removal.
+    proofs: Mapping[str, WorktreeProof] = field(default_factory=dict)
 
 
 @dataclass
@@ -1191,6 +1208,8 @@ class _Outcome:
 
     deleted: list[str] = field(default_factory=list)
     removed: list[Path] = field(default_factory=list)
+    #: Each removed worktree with the proof its removal rested on, for the audit line.
+    removal_proofs: dict[Path, str] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
     commands: list[str] = field(default_factory=list)
     deleted_remote: list[str] = field(default_factory=list)
@@ -1231,6 +1250,7 @@ def _apply_in_batches(
     return CleanupReport(
         deleted=tuple(outcome.deleted),
         removed_worktrees=tuple(outcome.removed),
+        removal_proofs=dict(outcome.removal_proofs),
         skipped=tuple(outcome.skipped),
         commands=tuple(outcome.commands),
         deleted_remote=tuple(outcome.deleted_remote),
@@ -1301,11 +1321,22 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             if remaining:
                 outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
                 continue
+            proof = plan.proofs.get(name)
+            if proof is not None:
+                moved = proof_change(proof, read_proof(held_by))
+                if moved is not None:
+                    outcome.skipped.append(
+                        f"{name}: the proof ({proof.describe()}) of {held_by} changed before "
+                        f"the removal: {moved}"
+                    )
+                    continue
             refused = _remove_worktree(repo, held_by)
             if refused is not None:
                 outcome.skipped.append(f"{name}: git refused to remove {held_by}: {refused}")
                 continue
             outcome.removed.append(held_by)
+            if proof is not None:
+                outcome.removal_proofs[held_by] = proof.describe()
         local.append(name)
     tips = {name: plan.remote_tips[name] for name in batch if name in plan.remote_tips}
     deleted: tuple[str, ...] = ()
@@ -1573,7 +1604,9 @@ def _push_deletes(repo: Path, remote: str, tips: Mapping[str, str]) -> tuple[lis
 def render(report: CleanupReport) -> list[str]:
     """Human lines for a report; empty when there is nothing to say."""
     lines: list[str] = []
-    lines += [f"Removed worktree: {path}" for path in report.removed_worktrees]
+    for path in report.removed_worktrees:
+        proof = report.removal_proofs.get(path)
+        lines.append(f"Removed worktree: {path}" + (f" (proof: {proof})" if proof else ""))
     if report.deleted:
         lines.append(f"Deleted branch(es): {', '.join(report.deleted)}")
     for cleared in report.park_cleared:

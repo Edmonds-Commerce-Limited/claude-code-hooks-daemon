@@ -50,7 +50,13 @@ from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
-from claude_code_hooks_daemon.core.worktree_verdict import KeepReason, Problem
+from claude_code_hooks_daemon.core.worktree_verdict import (
+    KeepReason,
+    Problem,
+    WorktreeProof,
+    proof_change,
+    read_proof,
+)
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
 from claude_code_hooks_daemon.utils.git_repo import (
     AGENT_BRANCH_PREFIX,
@@ -498,6 +504,7 @@ def reap_worktree(
     blockers_fn: BlockersFn,
     run_fn: RunGit = run_git,
     dry_run: bool = False,
+    proof: WorktreeProof | None = None,
 ) -> ReapOutcome:
     """Remove one worktree and its branch, if the predicate cleared it.
 
@@ -526,6 +533,10 @@ def reap_worktree(
     Both the worktree and the branch are addressed with what the collector read
     out of git, never with anything rebuilt from the directory name — see
     :class:`WorktreeState`.
+
+    With a ``proof`` (Plan 00646 Task 2.2) the tip, status and untracked set are read
+    again right after the blockers, and any change keeps the worktree (``blocked``);
+    a removal's detail names the proof it rested on.
     """
     refusal = reap_refusal_reason(state)
     if refusal is not None:
@@ -556,6 +567,20 @@ def reap_worktree(
             detail=f"{state.name}: a removal would now lose {', '.join(blockers)}",
             blocked=True,
         )
+    if proof is not None:
+        moved = proof_change(proof, read_proof(state.path, run_fn=run_fn))
+        if moved is not None:
+            return ReapOutcome(
+                state.name,
+                removed=False,
+                branch_removed=False,
+                detail=(
+                    f"{state.name}: the proof ({proof.describe()}) changed before the "
+                    f"removal: {moved}"
+                ),
+                blocked=True,
+            )
+    audit = f" (proof: {proof.describe()})" if proof is not None else ""
     removal = run_fn(repo_root, "worktree", "remove", str(state.path), timeout=removal_budget)
     if removal.returncode == GIT_TIMED_OUT:
         # git was killed part-way through deleting the tree, so what is on disk
@@ -591,7 +616,7 @@ def reap_worktree(
             state.name,
             removed=True,
             branch_removed=False,
-            detail=f"removed {state.path}; it had no branch attached, so none was deleted",
+            detail=f"removed {state.path}{audit}; it had no branch attached, so none was deleted",
         )
 
     # Task 2.3: a removed worktree that leaves its branch behind has only moved
@@ -615,7 +640,7 @@ def reap_worktree(
             removed=True,
             branch_removed=False,
             detail=(
-                f"removed {state.path}, but git kept the branch {state.branch}: "
+                f"removed {state.path}{audit}, but git kept the branch {state.branch}: "
                 f"{branch.stderr.strip()}"
             ),
         )
@@ -624,7 +649,7 @@ def reap_worktree(
         state.name,
         removed=True,
         branch_removed=True,
-        detail=f"removed {state.path} and its branch {state.branch}",
+        detail=f"removed {state.path} and its branch {state.branch}{audit}",
     )
 
 

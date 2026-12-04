@@ -11479,6 +11479,7 @@ def cmd_worktree_reap(
         VerdictKind,
         WorktreeVerdict,
         judge_worktree,
+        read_proof,
     )
     from claude_code_hooks_daemon.daemon import worktree_evacuate
 
@@ -11651,6 +11652,12 @@ def cmd_worktree_reap(
             refused += 1
             print(f"KEEP    {verdict.line(state.name)}")
             continue
+        # What the verdict rests on, read now and compared again at the removal.
+        proof = read_proof(state.path, run_fn=git) if reap else None
+        if reap and proof is None:
+            refused += 1
+            print(f"KEEP    {state.name}: its tip and status could not be read, so no proof")
+            continue
         if verdict.scratch_first:
             # Plan 00627 Task 6.2: scratch alone may be evacuated. The verdict already
             # holds the sweep's started-and-merged judgement (Plan 00646): "no commit
@@ -11687,7 +11694,12 @@ def cmd_worktree_reap(
         # `.claude/worktrees/` unconditionally, which named a path that does
         # not exist for every worktree under the other sanctioned root.
         outcome = reap_worktree(
-            repo_root, state, blockers_fn=blockers_of, dry_run=not reap, **collect_kwargs
+            repo_root,
+            state,
+            blockers_fn=blockers_of,
+            dry_run=not reap,
+            proof=proof,
+            **collect_kwargs,
         )
         if outcome.blocked:
             refused += 1
