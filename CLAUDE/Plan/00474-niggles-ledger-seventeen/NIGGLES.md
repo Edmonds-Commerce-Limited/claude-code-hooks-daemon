@@ -9635,3 +9635,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: LOW: the probe moved into a pytest test, which was the better home anyway; but any script that changes into a directory given as a variable is refused, which pushes work towards less checkable shapes.
 
 **Status**: ⬜ Open. Fix direction: when a `cd` target cannot be resolved, judge the later relative paths against the configured protected globs by their basenames and relative shapes, and deny only when one of them could match; for an authored script, a positional-parameter `cd` should not on its own make every path unresolvable; a shell variable assigned a literal path earlier in the same command should be substituted before the paths are judged. Test first.
+
+### N833 — a restart's auto-commit on the main checkout leaves local main diverged for good
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a daemon restart in the main checkout committed the regenerated CLAUDE.md block straight onto local `main` ("Auto: hooks daemon regenerated CLAUDE.md handler guidance"). Agents never push `main`, so the commit stayed local; the same regeneration later reached `origin/main` through another route. From then on every post-merge `git fetch && git merge --no-edit origin/main` made a merge commit instead of fast-forwarding: local `main` reported 13 commits ahead of `origin/main` while `git diff origin/main main` was empty. The only ways back to a fast-forward are destructive (a hard reset or a forced ref move), which agents must not run or request.
+
+**Severity**: MEDIUM: nothing is lost, but the main checkout's history grows a merge commit per merge, `git status` reports unpushed work that is not work, and the tidy route needs a human.
+
+**Status**: ⬜ Open. Fix direction: in the main checkout on the default branch, the restart should not commit the regenerated block; leave the file changed and let the next `merge origin/main` (which carries the same regeneration once a branch lands it) settle it, or regenerate on a branch. Separately, the post-merge step could detect "ahead only by merges, trees equal" and say so, naming the human-run fix rather than reporting unpushed commits. Test first.
