@@ -252,13 +252,15 @@ class TestInitShPassesEnvVars:
         init_sh = self._read_init_sh()
         assert "CLAUDE_HOOKS_SOCKET_PATH" in init_sh
         # The env var should appear in the start_daemon function's CLI call
-        assert 'CLAUDE_HOOKS_SOCKET_PATH="$SOCKET_PATH"' in init_sh
+        # The CLI is handed the path the caller REQUESTED (Plan 00647), not the
+        # one init.sh may have swapped for a discovered live daemon's socket.
+        assert 'CLAUDE_HOOKS_SOCKET_PATH="$_HOOKS_DAEMON_REQUESTED_SOCKET_PATH"' in init_sh
 
     def test_init_sh_exports_pid_path_to_cli(self) -> None:
         """init.sh start_daemon() must set CLAUDE_HOOKS_PID_PATH before CLI call."""
         init_sh = self._read_init_sh()
         assert "CLAUDE_HOOKS_PID_PATH" in init_sh
-        assert 'CLAUDE_HOOKS_PID_PATH="$PID_PATH"' in init_sh
+        assert 'CLAUDE_HOOKS_PID_PATH="$_HOOKS_DAEMON_REQUESTED_PID_PATH"' in init_sh
 
     def test_init_sh_passes_project_root_to_cli(self) -> None:
         """init.sh start_daemon() must pass --project-root to CLI, resolved

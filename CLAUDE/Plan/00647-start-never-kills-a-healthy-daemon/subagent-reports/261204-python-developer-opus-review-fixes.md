@@ -62,3 +62,33 @@ no-trailing-newline test passed on old code too (guards the new `read`).
 GREEN: test_init_sh_discovery_pid_path, live_socket_reuse, long_project_path,
 test_start_never_kills_healthy: 42 passed; `bash -n` and shellcheck clean;
 black, ruff, mypy clean.
+
+## CI fixes (PR #390, run 47333376234)
+
+Nine failures, all from this branch's tests or one missing QA exclusion; no
+product regression.
+
+1. error_hiding `return-none-on-error` in `live_discovered_daemon`: None is
+   the fail-closed answer (an unreadable socket table proves nothing), so a
+   function-keyed entry with the reason was added to
+   `scripts/qa/error_hiding_exclusions.json`. `llm_qa.py error_hiding`: 1/1 passed.
+2. `test_init_sh_exports_{socket,pid}_path_to_cli` encoded the old
+   `="$SOCKET_PATH"`; this plan deliberately passes `_HOOKS_DAEMON_REQUESTED_*`.
+   Tests updated.
+3. `test_other_uid_runtime_dir_{socket,pid}_override_ignored`: the fabricated
+   "other" uid 1001 was the CI runner's real uid, so the computed default
+   legitimately sat under /run/user/1001. Uids moved to 41000/41001.
+4. `test_no_root_conditioned_skip_exists[test_init_sh_discovery_pid_path.py]`:
+   the new tests were root+setpriv only. Rewritten to run as the process's own
+   uid when it is not root (setpriv drop only when root); fixture dirs use
+   modes that deny the owner too (0555, 0000). Not verified as a non-root uid
+   locally (the venv is unreadable to nobody); reasoned per test.
+5. `test_a_start_in_a_container_stops_a_duplicate_naming_the_link`: the
+   duplicate was a healthy daemon with a discovery file, which this plan
+   spares by design. The test now removes the discovery file, modelling the
+   older-version daemon it is about.
+6. `test_status_line_transport_failure_emits_stderr_diagnostic` (2): a pinned,
+   missing socket now follows a live discovery file, and the CI repo had a live
+   daemon. Test uses a hostname with no discovery file. Cannot run here: this
+   worktree lacks untracked/bin/hooks-relay, so all status-line tests in that
+   file fail locally with or without the change.

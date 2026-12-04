@@ -28,8 +28,11 @@ from claude_code_hooks_daemon.install import transport_verify
 _CLI = "claude_code_hooks_daemon.daemon.cli"
 _ENF = "claude_code_hooks_daemon.daemon.enforcement"
 
-_USER_UID = 1000
-_OTHER_UID = 1001
+# Far from any real uid: a CI runner is uid 1001, and the computed default
+# runtime directory is /run/user/<real uid>, which would collide with a
+# fabricated "other" uid and make the ignored-override assertions meaningless.
+_USER_UID = 41000
+_OTHER_UID = 41001
 
 
 @pytest.fixture

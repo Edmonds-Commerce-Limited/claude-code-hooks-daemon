@@ -3,6 +3,12 @@
   "description": "Intentional error-handling patterns exempt from the error-hiding audit. Prefer 'function' over 'lines': line numbers shift whenever anything above them is edited, function names do not. 'lines' remains necessary for module-level sites and shell scripts, where there is no enclosing function to key on. Each entry documents WHY the pattern is appropriate. Entries are themselves audited: an exclusion matching NO finding is reported as a 'stale-exclusion' violation, because it means either the entry drifted off its target (realign it) or the code was fixed (delete it) — and a drifted entry silently exempts an innocent site while the real finding resurfaces elsewhere looking new.",
   "exclusions": [
     {
+      "file": "daemon/enforcement.py",
+      "function": "live_discovered_daemon",
+      "rule": "return-none-on-error",
+      "reason": "Plan 00647: None means 'no healthy daemon proven', which is the fail-closed answer for both callers. cmd_start then does not reuse the published socket and enforcement does not spare it, exactly as for a pid file that fails verification. An unreadable socket table (OSError) cannot prove the pid holds the published socket, and a reused pid could be an unrelated hooks-daemon server. Raising would abort a start over a probe. The failure is logged at info through log_and_continue with the pid and socket. Covered by the live_discovered_daemon tests in tests/unit/daemon/test_start_never_kills_healthy.py."
+    },
+    {
       "file": "core/scratch_archive_claim.py",
       "function": "_user_xattrs",
       "rule": "return-none-on-error",
