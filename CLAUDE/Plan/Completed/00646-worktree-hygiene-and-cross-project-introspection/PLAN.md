@@ -1,7 +1,8 @@
 # Plan 00646: worktree hygiene and cross project introspection
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-12-03
+**Completed**: 2026-12-04
 **Owner**: dev
 **Priority**: High
 **Recommended Executor**: Opus
@@ -9,7 +10,7 @@
 
 ## Overview
 
-Niggle N805 ([ledger](../00474-niggles-ledger-seventeen/NIGGLES.md)). The
+Niggle N805 ([ledger](../../00474-niggles-ledger-seventeen/NIGGLES.md)). The
 owner's directives (relayed by the coordinator, verified human, 2026-12-03):
 "Branch hygiene is critical - has value keep and merge, no value remove";
 "like branch hygiene we need worktree hygiene. We cannot tolerate uncontrolled
@@ -18,9 +19,9 @@ hygiene can follow and we should start introspecting projects across all teams
 now".
 
 **Queue position**: AFTER branch hygiene works cleanly. The daemon seat's
-order stays N798 ([Plan 00645](../00645-config-never-ahead-of-expected-version/PLAN.md)),
-the [Plan 00643](../00643-coordinator-relayed-human-release-approval/PLAN.md)
-re-scope, then [Plan 00625](../00625-automatic-upgrade-standing-approval-and-upgrade-lock/PLAN.md)
+order stays N798 ([Plan 00645](../../00645-config-never-ahead-of-expected-version/PLAN.md)),
+the [Plan 00643](../../00643-coordinator-relayed-human-release-approval/PLAN.md)
+re-scope, then [Plan 00625](../../00625-automatic-upgrade-standing-approval-and-upgrade-lock/PLAN.md)
 Phase 9. This plan starts after those.
 
 **What is new here.** Earlier plans made the reaper safe for one checkout seen
@@ -41,7 +42,7 @@ proven lifecycle (00558, 00594). Two gaps remain:
    `prunable` record stale (line 246) and offers `git worktree prune` as its
    cleanup command (lines 279-280), which `idle_housekeeping_advisor` shows,
    and `core/worktree_reaping.py:529` names `git worktree prune` as the
-   recovery step after an interrupted removal. [Plan 00519](../00519-minimum-tool-versions-and-relative-worktrees/PLAN.md)
+   recovery step after an interrupted removal. [Plan 00519](../../00519-minimum-tool-versions-and-relative-worktrees/PLAN.md)
    would remove the cause with relative worktree links, but it is Blocked: git
    2.48 is needed. Plan 00519 measured 2.39.5 here on 2026-10-14; this
    container now runs 2.47.3, still below 2.48. This plan does not wait for
@@ -218,10 +219,16 @@ the code.
 
 ### Phase 5: Release
 
-- [ ] ⬜ **Task 5.1**: Pending-release holding area: a release note in
+- [x] ✅ **Task 5.1**: Pending-release holding area: a release note in
   `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (the prune guard, the worktree
   verdicts, `project-census`) and a `config-changes` entry for any new option.
-  Update `CLAUDE/Worktree.md`.
+  Update `CLAUDE/Worktree.md`. Release notes 142 to 160 shipped with their
+  tasks; `config-changes/v3.77.0.yaml` carries `branches.evacuation_quiet_minutes`,
+  `scratch.background_record_max_age_hours`, `project_census`, and now
+  `branches.unstarted_grace_hours`. `CLAUDE/Worktree.md` gains "Worktree
+  Hygiene". The core worktree guidance stops offering a bare
+  `git worktree prune` or `rm -rf` of a worktree, a prune surface Task 1.4
+  missed (release note 162).
 
 ## Threats and Risks
 
@@ -266,38 +273,45 @@ the code.
 
 ## Success Criteria
 
-- [ ] A host-side `git worktree prune` over container-path worktrees is
+- [x] A host-side `git worktree prune` over container-path worktrees is
   refused, with a test reproducing the shared-checkout shape; the daemon's
-  own remove and undo paths never prune a foreign-side record.
-- [ ] Every worktree gets one verdict; lossless ones are removed by a
-  re-checked proof; unmerged, unpushed or dirty ones are kept and named.
-- [ ] The N774 and N776 shapes no longer need a human, or the owner's answer
-  to Q1 is recorded and implemented.
-- [ ] `project-census` reports every listed project read-only, judged from
-  each project's own resolution, with no client name in anything committed.
-- [ ] Every release-bound consequence (release note, any `config-changes`
-  entry) is in the pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/`.
-- [ ] The Status of N805, N774 and N776 in the Plan 00474 ledger is updated to Fixed, with the
+  own remove and undo paths never prune a foreign-side record (Tasks 1.2,
+  1.3).
+- [x] Every worktree gets one verdict; lossless ones are removed by a
+  re-checked proof; unmerged, unpushed or dirty ones are kept and named
+  (Tasks 2.1, 2.2).
+- [x] The N774 and N776 shapes no longer need a human, or the owner's answer
+  to Q1 is recorded and implemented (Task 2.3, Q1).
+- [x] `project-census` reports every listed project read-only, judged from
+  each project's own resolution, with no client name in anything committed
+  (Task 4.2).
+- [x] Every release-bound consequence (release note, any `config-changes`
+  entry) is in the pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/`
+  (Task 5.1).
+- [x] The Status of N805, N774 and N776 in the Plan 00474 ledger is updated to Fixed, with the
   delivering commits.
 
 ## Related plans
 
-- [00519](../00519-minimum-tool-versions-and-relative-worktrees/PLAN.md)
+- [00519](../../00519-minimum-tool-versions-and-relative-worktrees/PLAN.md)
   (Blocked): relative links would remove the cause; this plan is correct
   without them.
-- [00558](../Completed/00558-git-branch-hygiene-sweep/PLAN.md),
-  [00594](../Completed/00594-branch-lifecycle-and-branch-tip-channel/PLAN.md):
+- [00558](../00558-git-branch-hygiene-sweep/PLAN.md),
+  [00594](../00594-branch-lifecycle-and-branch-tip-channel/PLAN.md):
   branch pools, merge proof, lifecycle; reused, not changed.
-- [00349](../Completed/00349-agent-worktrees-accumulate-unreaped/PLAN.md),
-  [00372](../Completed/00372-worktree-reap-two-defects/PLAN.md),
-  [00380](../Completed/00380-worktree-reap-jammed-by-daemon-own-output/PLAN.md):
+- [00349](../00349-agent-worktrees-accumulate-unreaped/PLAN.md),
+  [00372](../00372-worktree-reap-two-defects/PLAN.md),
+  [00380](../00380-worktree-reap-jammed-by-daemon-own-output/PLAN.md):
   `worktree-reap` and its safety predicates.
-- [00352](../Completed/00352-agent-branches-outlive-their-worktrees/PLAN.md):
+- [00352](../00352-agent-branches-outlive-their-worktrees/PLAN.md):
   branches whose worktree has gone.
-- [00592](../Completed/00592-worktree-create-undo-releases-initializing-lock/PLAN.md):
+- [00592](../00592-worktree-create-undo-releases-initializing-lock/PLAN.md):
   the create undo path Task 1.2 changes.
 - Niggles N774, N776: owned by this plan, fixed in Task 2.3.
 
 ## Delivery & Milestones
 
 - Plan written (this PR).
+- Delivered through PRs 356 to 372 (each task's PR and release note are named
+  in its task line); closed out by Task 5.1. Follow-up: N838 (a finished
+  background command holds a merged worktree's scratch for a day).

@@ -26,8 +26,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - In Progress, High (Task 1.1 config surface walker done; 00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
 
-- [00646: worktree hygiene and cross project introspection](00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) - In Progress, High (00474 N805, owner directive: judge each worktree from where its path resolves so a host-side prune never drops live container worktrees, keep valued worktrees and remove lossless ones by a re-checked proof, plus a read-only cross-project census; Task 2.3 (merged worktrees holding only scratch) taken first at the owner's priority; Q1-Q4)
-
 - [00630: coordinator-level skills, ccy-teams aware (umbrella)](00630-coordinator-level-skills-ccy-teams-aware/PLAN.md) - In Progress (owner order via the lts-infra coordinator: teamchat v2 only, per-team roles; coordinator skills, advisories and guards switch on only where a team seat says so; absent teams change nothing; roadmap over children 00631-00636; fedora-desktop vet dispositioned; open questions Q2-Q17 in DESIGN.md)
 
 - [00631: teamchat role probe core](00631-teamchat-role-probe-core/PLAN.md) - Not Started (child (a) of 00630: per-team role and duty from teamchat whoami --json, role gate; every sibling depends on it)
@@ -216,6 +214,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00646: worktree hygiene and cross project introspection](Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) - Complete at merges of PRs 356 to 372 (last `23645e8c2`, PR 371) + the archiving commit (00474 N805: each worktree judged from the side its path resolves on, so neither the daemon nor an agent prunes or removes another side's live worktree; one keep/remove/human verdict with a proof re-read before removal; merged worktrees holding only scratch cleared without a human (N774, N776); a read-only `project-census`; release notes 142 to 160 and 162; follow-up N838 open)
+
 - [00644: claude md compact rule list](Completed/00644-claude-md-compact-rule-list/PLAN.md) - Complete at merges of PR 319, 322 and 333 (`16bd56b4d`) + the archiving commit (the injected CLAUDE.md block is tiered, with a token budget and per-rule block-report; release notes 135, 136, 139; owner questions Q4 and Q5 left as journalled follow-ups)
 
 - [00641: release candidate branch lifecycle after release](Completed/00641-release-candidate-branch-lifecycle-after-release/PLAN.md) - Complete at merge `1d6acd844` (PR 261) + the archiving commit (a keep fetched by `branch-sweep` now lifts the stale mark that `branch-preflight` and the creation guard read, so the two agree; RELEASING.md Step 15.2 retires the released RC; release note 109)
@@ -274,8 +274,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00597: plan number helper echo glob inside substitution](Completed/00597-plan-number-helper-echo-glob-inside-substitution/PLAN.md) - Complete at `fe34001a3` (main CI run 42948971640 green) + the archiving commit (GitHub #198, closed: the echo glob rule steps over a substitution; a five-digit plan glob names one plan; release note 053)
 
-- [00596: destructive git printed text captured or formatted](Completed/00596-destructive-git-printed-text-captured-or-formatted/PLAN.md) - Complete at `5638615ac` (main CI run 42936949523 green) + the archiving commit (GitHub #197, closed: a print-only capture or a formatter pipe is data only when the whole command just prints; release note 052)
-
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
 ## Blocked / On Hold Plans
@@ -333,15 +331,15 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Total Plans Created**: 646 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 535 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 536 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 86 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 85 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 86 + 535 + 14 = **635 folders**, spanning
+- **Folder-to-number reconciliation**: 85 + 536 + 14 = **635 folders**, spanning
   **632 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names

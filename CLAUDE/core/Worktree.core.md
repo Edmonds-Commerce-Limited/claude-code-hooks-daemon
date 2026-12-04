@@ -1071,17 +1071,27 @@ successfully!
 ### "Lock file exists"
 
 **Cause**: Previous worktree operation was interrupted
-**Solution**: `git worktree prune` to clean up
+**Solution**: `.claude/hooks-daemon/bin/hooks-daemon worktree-prune`. Never
+run a bare `git worktree prune`: in a checkout shared by a container and its
+host, git marks every worktree made on the other side `prunable`, and a bare
+prune drops their registrations while they are live. The daemon's prune
+spares those records and prints what it spared and pruned; the
+`destructive_git` handler denies the bare form while such a record exists
+(`explain-rule R-GIT-WORKTREE-PRUNE-OTHER-SIDE`).
 
 ### "Already exists"
 
 **Cause**: Worktree folder wasn't properly removed
-**Solution**: Manual cleanup:
+**Solution**: let the daemon judge it rather than deleting the folder by hand,
+which loses whatever the worktree still holds:
 
 ```bash
-rm -rf untracked/worktrees/worktree-plan
-git worktree prune
+.claude/hooks-daemon/bin/hooks-daemon worktree-reap          # one verdict per worktree: keep, remove or human
+.claude/hooks-daemon/bin/hooks-daemon worktree-reap --reap   # remove the lossless ones (scratch archived first, restorable)
 ```
+
+A worktree made from the other side of a shared checkout is never removed
+from this side; remove it from the side whose path it is.
 
 ### The Daemon Won't Start Inside a Worktree
 
