@@ -229,7 +229,8 @@ account's reading. But `_resume` drops every tick before `resume_at` unread. A h
 (`_hold_or_lift`), but an unattended paused session gets none: the supervisor sends nothing and the resume tick is the
 only automated prompt left.
 
-- [ ] ⬜ **Task 8.1**: An early resume tick consults the current snapshot, which costs no model turn:
+- [x] ✅ **Task 8.1** (merged `9a0eb8088`, shipped in v3.71.0; `_early_tick` in
+  `handlers/user_prompt_submit/usage_pause_gate.py`, tests in `test_usage_pause_gate.py`): An early resume tick consults the current snapshot, which costs no model turn:
 
   - a **fresh** reading (every limited window's `observed_at` recent) under the ceiling lifts the pause;
   - a fresh reading still over the ceiling re-bases the record on that reading's reset when it differs, and otherwise
