@@ -68,6 +68,7 @@ from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.realpath import resolve_checking_loop
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
+    LinkUnresolvedError,
     ProcessViewRefusedError,
     ResolutionFailedError,
     fails_closed,
@@ -3372,6 +3373,11 @@ def iter_protected_mentions(
             pattern = _glob_link_mention(
                 word, effective, patterns, project_root, default_semantics=default_globs()
             )
+            if pattern is None:
+                # GitHub #394: past the directory cap the word is resolved from every
+                # directory it may meet a link in, like any other word; the ordinary
+                # stream only sees the pieces the word splits into at `(`.
+                pattern = _overflow_mention(word, effective, patterns, project_root)
             if pattern is not None and word not in yielded_tokens:
                 yielded_tokens.add(word)
                 yield (pattern, word)
@@ -4762,6 +4768,18 @@ class LinkNames:
         components = [part for part in token.split("/") if part not in ("", ".")]
         if _PARENT in components:
             return True
+        return bool(self.bases(components))
+
+    def bases(self, components: Sequence[str]) -> list[str]:
+        """Every directory a word of ``components`` passes through an indexed link from.
+
+        GitHub #394: a word reaching a link by name is resolved from these, never
+        denied by name alone. The first link a word read from ``X`` meets is some
+        ``X/<leading parts>``, a link path the index holds, so ``X`` is that
+        path with the spelled parts removed. ``components`` holds no ``..``:
+        the caller fails closed on one, as it is not followed by name.
+        """
+        found: list[str] = []
         for depth, component in enumerate(components):
             if any(
                 char in _GLOB_CHARACTERS or char in _UNREADABLE_PATTERN_CHARACTERS
@@ -4777,14 +4795,13 @@ class LinkNames:
             leading = components[:depth]
             for name in names:
                 for parents in self._tails[name]:
-                    if len(parents) >= len(leading) and all(
+                    hung_from = len(parents) - len(leading)
+                    if hung_from >= 0 and all(
                         self._component_matches(parent, spelled)
-                        for parent, spelled in zip(
-                            parents[len(parents) - len(leading) :], leading, strict=True
-                        )
+                        for parent, spelled in zip(parents[hung_from:], leading, strict=True)
                     ):
-                        return True
-        return False
+                        found.append("/" + "/".join(parents[:hung_from]))
+        return list(dict.fromkeys(found))
 
 
 @dataclass(frozen=True)
@@ -6049,10 +6066,12 @@ class CwdSet(tuple[str, ...]):
         Past :data:`LINK_DIRECTORY_CAP` the word is resolved (a glob: expanded)
         from each directory whose listing holds an entry its first component
         spells, so the verdict is the one a smaller project gets rather than
-        "could be a link". A ``..``, a project judged by name only, or a
-        directory that cannot be listed is None, and the caller fails closed.
+        "could be a link". In a project judged by name only (GitHub #394), each
+        directory an indexed link hangs from that the word reaches
+        (:meth:`LinkNames.bases`) is a base too. A ``..`` or a directory that
+        cannot be listed is None, and the caller fails closed.
         """
-        if self.named is not None or not _may_be_relative_path(token):
+        if not _may_be_relative_path(token):
             return None
         components = [part for part in token.split("/") if part not in ("", ".")]
         if _PARENT in components:
@@ -6070,7 +6089,9 @@ class CwdSet(tuple[str, ...]):
                 held = first in listing
             if held:
                 bases.append(directory)
-        return tuple(bases)
+        if self.named is not None:
+            bases.extend(self.named.bases(components))
+        return tuple(dict.fromkeys(bases))
 
 
 class _DirectoryWalk:
@@ -6639,10 +6660,10 @@ def _overflow_mention(
     directory holding its first component (:meth:`CwdSet.link_bases`) and is a
     finding only when it reaches a protected path, as in a smaller project; a
     glob is expanded from each of them (:func:`_overflow_glob_mention`). A
-    word that cannot be resolved that way (``..``, a directory that cannot be
-    listed, an expansion that cannot finish) is denied, never left unchecked.
-    A positive finding, not an exception: an exception ends in the guard's
-    allow-with-advisory path.
+    plain word that cannot be resolved that way (``..``, a directory that
+    cannot be listed, a link that does not resolve) raises
+    :class:`LinkUnresolvedError`, which the guard denies with its own reason
+    (GitHub #394): no protected pattern matched it, so none is claimed.
 
     Review D2: after a computed move whose link scan did not finish, any
     relative word may lie on a link the scan never reached, so it raises
@@ -6658,11 +6679,14 @@ def _overflow_mention(
         return None
     bases = cwds.link_bases(token)
     if bases is None:
-        return patterns[0]
+        raise LinkUnresolvedError(
+            token,
+            "a word that may pass through a link holds a `..` or meets an unlistable directory",
+        )
     if any(_component_is_pattern(part) for part in _glob_components(token)):
         return _overflow_glob_mention(token, bases, patterns, project_root)
     if not all(_links_resolve(f"{base}/{token}") for base in bases):
-        return patterns[0]
+        raise LinkUnresolvedError(token, "a word passes through a link that does not resolve")
     for real in _link_targets(token, bases):
         matched = first_matching_glob(real, patterns, project_root=project_root)
         if matched is not None:
@@ -6683,7 +6707,8 @@ def _overflow_glob_mention(
     depend on how many folders hold links. Bounded by :func:`expand_word_glob`
     (:data:`GLOB_WORD_MATCH_CAP` matches, :data:`GLOB_LISTING_CAP` listings): an
     expansion that cannot finish, or a match whose links do not resolve (a
-    loop, a refused stat), is a finding (fail closed).
+    loop, a refused stat), raises :class:`LinkUnresolvedError` (fail closed,
+    GitHub #394: with its own reason, never a pattern that did not match).
     """
     components = _glob_components(token)
     literal = "/".join(
@@ -6692,17 +6717,17 @@ def _overflow_glob_mention(
     for base in bases:
         # A loop on the literal lead (`t2/*`) is judged as the plain word `t2` would be.
         if literal and not _links_resolve(f"{base}/{literal}"):
-            return patterns[0]
+            raise LinkUnresolvedError(token, "a glob's literal lead passes through a broken link")
         expanded = expand_word_glob(base, token)
         if not expanded.complete:
-            return patterns[0]
+            raise LinkUnresolvedError(token, "a glob read through a link could not be expanded")
         # A match through no link is judged by its own spelling (PR 312 review).
         matched = _glob_spelling_mention(base, components, patterns, project_root)
         if matched is not None:
             return matched
         for match in expanded.value:
             if not _links_resolve(match):
-                return patterns[0]
+                raise LinkUnresolvedError(token, "a glob match passes through a broken link")
             matched = first_matching_glob(
                 os.path.realpath(match), patterns, project_root=project_root
             )

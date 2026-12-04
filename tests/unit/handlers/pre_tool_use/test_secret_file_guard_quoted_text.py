@@ -469,11 +469,12 @@ def past_the_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pa
 class TestDirectoryCapDenyReportsTheRealRule:
     """N759: a word denied by the directory cap is not reported as matching a glob."""
 
-    def test_the_cap_deny_names_the_cap_and_claims_no_class(self, past_the_cap: Path) -> None:
+    def test_the_cap_deny_names_the_link_and_claims_no_class(self, past_the_cap: Path) -> None:
+        """GitHub #394: the honest cause is the link that could not be resolved."""
         result = _bash(f"{_MOVE} && go build", past_the_cap)
         assert result.decision == Decision.DENY
         reason = result.reason or ""
-        assert f"moves into more than {sfm.LINK_DIRECTORY_CAP} existing directories" in reason
+        assert "could not be resolved through a link" in reason
         assert "No protected name matched; the word denied for the reason above" in reason
         assert "`go`" in reason
         assert "Matched protected-path class" not in reason

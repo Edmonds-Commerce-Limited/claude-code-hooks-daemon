@@ -1,0 +1,8 @@
+# Callout: the secret guard resolves a word through a link instead of denying it by name
+
+**Plan**: none (a GitHub issue fix)
+**Audience**: everyone
+
+- **What was wrong.** In a project with more than 512 directories holding links (`node_modules/.bin` in every package), a command or authored script that changes directory to a computed place (`cd "$(dirname "$0")"`) and then names a relative path was denied whenever any link in the project had the same name as the path's first part. A harmless `roles/common/playbooks -> ../../playbooks` link made every `./playbooks/...` word a deny, on the script route and on the Bash route, even for an `echo` that only quoted the text. The deny reported a match of the first protected glob (`*.secret*`) that nothing had matched, or said the command moved into "more than 16 existing directories" (reported as issue #394).
+- **What changed.** The word is now resolved from the directory each same-named link hangs from, and denied only when a real path it reaches is protected. A link that does reach a protected file, directly or through a second link behind it, still denies. A word that cannot be followed through a link (a `..`, a link loop, a directory that cannot be listed, a glob that cannot be expanded in full) is still denied, with its own reason saying it could not be resolved through a link and naming the word, never a pattern that did not match. An extglob word (`+(name)s`) is now resolved the same way past the directory cap. Separately, a `.txt`, `.md` or other prose or data file that starts with a shell shebang is no longer scanned as a shell script. A file with no extension, a shell extension or a script extension still is.
+- **Nothing to do.** No option.

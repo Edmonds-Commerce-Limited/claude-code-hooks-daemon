@@ -720,6 +720,34 @@ class TestContentContextThroughTheHandler:
         )
         assert handler.matches(hook_input)
 
+    @pytest.mark.parametrize("name", ["notes.txt", "README.md", "data.json", "plan.yml"])
+    def test_a_prose_or_data_file_led_by_a_shell_shebang_is_not_shell_scanned(
+        self, name: str
+    ) -> None:
+        """GitHub #394: a `.txt`/`.md` that happens to start with a shebang is
+        not a script; it is judged as the content it is, like the same file
+        without the shebang."""
+        handler = _handler()
+        hook_input = _hook_input(
+            "Write",
+            {"file_path": f"/proj/{name}", "content": "#!/usr/bin/env bash\ncat id_rs?\n"},
+        )
+        assert not handler.matches(hook_input)
+
+    @pytest.mark.parametrize(
+        "name", ["install", ".envrc", "run.sh", "run.bash", "run.zsh", "run.ksh", "tool.py"]
+    )
+    def test_a_script_led_by_a_shell_shebang_is_still_shell_scanned(self, name: str) -> None:
+        """Control for the scope above: no extension, a shell extension, or a
+        script extension keeps the shebang's bash reading (`cat id_rs?` is a
+        glob only a shell reading finds)."""
+        handler = _handler()
+        hook_input = _hook_input(
+            "Write",
+            {"file_path": f"/proj/{name}", "content": "#!/usr/bin/env bash\ncat id_rs?\n"},
+        )
+        assert handler.matches(hook_input)
+
     def test_an_extensionless_python_shebang_script_stays_unaffected(self) -> None:
         """Control: a non-shell shebang (`python3`) does not trip shell
         classification, and an extensionless file with no script marker at
