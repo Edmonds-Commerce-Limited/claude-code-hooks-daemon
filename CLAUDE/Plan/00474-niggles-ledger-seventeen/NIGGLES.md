@@ -9816,3 +9816,13 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: LOW: a flaky blocking check. It costs a re-run and a diagnosis each time, and a flake that teaches people to re-run will hide a real daemon death.
 
 **Status**: ⬜ Open. Fix direction: find out why the CI daemon's socket is gone by the time the harness runs (it exited, the socket path differs, or another test cleaned `untracked/`). Have the fixture print the daemon log tail and the sockets it looked for when none is found. Test first.
+
+### N845 — a merged branch whose worktree holds only throwaway untracked notes cannot be swept, and the fix offered is a keep
+
+**Source**: self-observed in this repository, 2026-12-04. The owner, asked to approve the cleanup: "OF COURSE branches shoudl bve abel to to be cleaned up. THE RULE IS SIMPLE: HAS VALUE: MERGE, NO VALUE: REMOVE".
+
+**Evidence**: two branches merged to main by pull request, tips on `origin/main`, `git status` clean. `branch-sweep --clean --apply` skipped both: "the worktree … holds 4 path(s) a removal would lose: untracked/brief-…md, untracked/scratch-….txt, untracked/scratch/". `branch-preflight` offered only `branch-keep`. The scratch rule forbids removing those files by hand, so the merged pool reached 10 of 10 and refused every new branch, including the next task's. It took an owner approval and a hand `rm` of the listed paths. The sweep then removed both worktrees and branches at once ("0 changed, 0 untracked").
+
+**Severity**: MEDIUM: merged, valueless branches pile up until branch creation is refused, and the only routes offered are a keep (the wrong verdict) or a hand delete the rules forbid.
+
+**Status**: ⬜ Open. Fix direction: when a merged branch's tip is on the default branch, evacuate its worktree's untracked agent notes (briefs, scratch, QA caches under `untracked/`) into the session's scratch archive, where the TTL sweep owns them, then remove the worktree. Have `branch-preflight` name that route instead of `branch-keep`. Test first.
