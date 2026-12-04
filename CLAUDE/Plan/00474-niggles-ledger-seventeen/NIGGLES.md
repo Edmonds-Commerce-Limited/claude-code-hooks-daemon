@@ -9606,6 +9606,16 @@ The review's harmless main gaps are recorded as N771.
 
 **Status**: ✅ Fixed by Plan 00646 Task 2.9 (release note 148): a merged worktree's evacuation archives an entry held by its age alone (TTL) once nothing in it has changed for `branches.evacuation_quiet_minutes` (default 60); a REFERENCED entry, old or young, is archived as REFERENCED in a never-expiring archive; an entry in use, and a KEPT, PROTECTED or STUCK one, still holds the worktree, and the check is repeated before packing. Plain `scratch-sweep --apply` keeps the TTL.
 
+### N825 — a worktree whose session id the main checkout already holds under another timestamp is refused for ever
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: `worktree-reap` refused with "evacuation refused: s-20261203T193331Z-897a829a: the main checkout already holds s-20261125T122917Z-897a829a for this session, so a restore could not find the directory the records name". The same session started in two checkouts has two timestamp prefixes; a second same-id twin would be unrestorable, so evacuation refused and the worktree was held for ever.
+
+**Severity**: MEDIUM: the refusal is safe but nothing a human does short of moving files by hand releases the worktree.
+
+**Status**: ✅ Fixed by Plan 00646 Task 2.10 (release note 149): the worktree session's children are archived into the main checkout's existing directory for that session id (the records name it, restore finds it, its manifest is untouched); a child name already there refuses the worktree naming both paths.
+
 ### N826 — the creation guard counts a just-created branch as merged, though the inventory reads it as open
 
 **Source**: self-observed in this repository, 2026-12-03.
