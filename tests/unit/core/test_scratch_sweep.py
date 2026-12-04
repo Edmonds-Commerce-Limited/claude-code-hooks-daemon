@@ -804,6 +804,51 @@ class TestCrossEntryDependencies:
         assert not report.complete
         assert any("b/.git" in reason for reason in report.incomplete_reasons)
 
+    def test_n859_an_unreadable_pointer_refusal_names_the_way_out(self, tmp_path: Path) -> None:
+        gp = build_git_project(tmp_path)
+        gp.tree.file("a.log")
+        gp.tree.directory("b")
+        os.mkfifo(gp.tree.root / "b" / ".git")
+        now = _now()
+        _old(gp.tree, now)
+        report = _git_sweep(gp, now)
+        text = " ".join(report.incomplete_reasons)
+        assert "repair or delete that pointer" in text
+
+    def test_n859_an_evacuation_judges_around_an_unreadable_pointer(self, tmp_path: Path) -> None:
+        """Evacuation archives every entry restorably, so an unread pointer needs no refusal.
+
+        Every actionable row stays STUCK (archived never-expiring), a real hold stays a hold.
+        """
+        gp = build_git_project(tmp_path)
+        gp.tree.file("a.log")
+        gp.standalone("lender")
+        gp.tree.directory("b")
+        os.mkfifo(gp.tree.root / "b" / ".git")
+        now = _now()
+        _old(gp.tree, now)
+        report = _git_sweep(gp, now, classify_young_repos=True)
+        assert report.complete
+        assert not report.incomplete_reasons
+        verdicts = _verdicts(report)
+        assert verdicts["a.log"] == "STUCK"
+        assert verdicts["lender"] == "STUCK"
+        assert any("b/.git" in note for note in report.notes)
+
+    def test_n859_an_evacuation_keeps_a_real_hold_beside_an_unreadable_pointer(
+        self, tmp_path: Path
+    ) -> None:
+        gp = build_git_project(tmp_path)
+        repo = gp.standalone("a/repo")
+        gp.tree.git_marker("c", gitdir=str(repo / ".git"))
+        gp.tree.directory("b")
+        os.mkfifo(gp.tree.root / "b" / ".git")
+        now = _now()
+        _old(gp.tree, now)
+        report = _git_sweep(gp, now, classify_young_repos=True)
+        assert report.complete
+        assert _verdicts(report)["a"] == "PROTECTED"
+
     def test_n1_an_entry_lending_its_objects_is_protected(self, tmp_path: Path) -> None:
         """N1: ``git clone --shared`` leaves the borrower needing the lender's objects."""
         gp = build_git_project(tmp_path)

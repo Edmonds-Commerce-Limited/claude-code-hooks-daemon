@@ -9856,3 +9856,13 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: MEDIUM: a false hold that kept a merged branch for as long as the command ran.
 
 **Status**: ✅ Fixed. A process's bare relative path is resolved against its own working directory; ambiguous texts (`..`, a `cd` elsewhere, a path named before the `cd`, quoted words) and background records still hold. Release note 174.
+
+### N859 — a merged worktree whose scratch holds test fixtures with deliberately broken git pointers is kept forever
+
+**Source**: the dogfood sweep after PR #411, worktree `fix-n846-merged-worktree-evacuation`.
+
+**Evidence**: "evacuation refused: classification incomplete: 6 git pointer(s) unknown (first: n846fix2/bt-red/test_an_unreadable_pointer_mak0/project/untracked/scratch/b/.git), so which entries other entries depend on is unknown". The directory is a pytest base-temp copy whose fixtures are built to hold unreadable `.git` pointers. Nothing changes them, so every later sweep refused the same way.
+
+**Severity**: MEDIUM: one test capture in a worktree's scratch kept a merged branch in the pool for good, with no route out but a human.
+
+**Status**: ✅ Fixed. An unreadable pointer can name only the files beside it plus refs in a git directory that archiving never touches, and an evacuation deletes nothing without a restorable archive. So an evacuation no longer fails the whole classification on it: every actionable row stays STUCK (archived never-expiring) while PROTECTED, KEPT and LIVE rows still hold. A plain sweep keeps the incomplete report, and its message now names the way out. Release note 176.

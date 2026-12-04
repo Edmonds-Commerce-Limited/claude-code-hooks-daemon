@@ -440,7 +440,14 @@ def _run(
     if references.unknown:
         reasons.append(references.unknown)
     if dependency_unknown:
-        reasons.append(dependency_unknown)
+        if ctx.classify_young_repos:
+            # A worktree evacuation archives every entry restorably and never deletes one,
+            # and an unread pointer leaves each actionable row STUCK (archived
+            # never-expiring) while every real hold still holds; what the pointer could
+            # name is the files beside it plus refs in a git dir archiving never touches.
+            notes.append(dependency_unknown)
+        else:
+            reasons.append(dependency_unknown)
     reasons.extend(
         f"session directory {Path(sub.root).name} is incomplete"
         for sub in sessions
@@ -590,7 +597,8 @@ def _with_dependencies(
     if unknown:
         reason = (
             f"{len(unknown)} git pointer(s) unknown (first: {unknown[0]}), so which "
-            "entries other entries depend on is unknown"
+            "entries other entries depend on is unknown; repair or delete that pointer "
+            "file by hand, or evacuate the worktree, which archives it restorably"
         )
     rows: list[EntryRow] = []
     for row, _pointers in judged:
