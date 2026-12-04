@@ -45,6 +45,8 @@ from claude_code_hooks_daemon.core.scratch_filing import (
 from claude_code_hooks_daemon.core.scratch_liveness import (
     LivenessInputs,
     entry_liveness,
+    finished_commands_name,
+    finished_released,
     session_hold_reasons,
 )
 from claude_code_hooks_daemon.core.scratch_references import (
@@ -196,6 +198,9 @@ class EntryRow:
     #: Seconds since the newest activity in the entry (the TTL clock's own
     #: reading, unrounded). None when the row was built without one.
     idle_seconds: float | None = None
+    #: True when a finished background command (its recorded process exited) names the
+    #: entry and the entry was quiet long enough for that command to be released.
+    released_by_finished: bool = False
 
     def idle_for(self) -> float:
         """Seconds idle: the exact reading, else the rounded ``age_hours``."""
@@ -663,7 +668,7 @@ def _container_holds(
             resolved=parent.resolved_root / name,
             relative=f"{parent.relative_root}/{name}" if parent.relative_root else None,
             cwds=inputs.cwds,
-            commands=inputs.background.commands,
+            commands=(*inputs.background.commands, *inputs.background.finished),
             process_texts=inputs.process_texts,
         )
     )
@@ -862,12 +867,21 @@ def _judge_entry(
         max_lifetime_hours=clock.max_lifetime_hours,
         birth=clock.birth,
     )
+    entry_path = resolved_root / name
+    relative = f"{relative_root}/{name}" if relative_root else None
+    hold_idle = _quiet_seconds(stats, age.age_seconds, now) if walk.complete else None
     liveness = entry_liveness(
-        resolved_root / name,
-        relative=f"{relative_root}/{name}" if relative_root else None,
+        entry_path,
+        relative=relative,
         root_ctime_ns=stats.root_ctime_ns,
         birth=clock.birth,
         inputs=inputs,
+        idle_seconds=hold_idle,
+    )
+    released = (
+        finished_released(inputs, hold_idle)
+        and finished_commands_name(inputs.background.finished, entry_path, relative)
+        and not inputs.background.error
     )
     repos: RepoFindings | None = None
     needs_git = not liveness and age.due and walk.complete and not stats.multi_linked
@@ -923,8 +937,19 @@ def _judge_entry(
         ttl_hold=judgement.ttl_hold,
         ttl_hold_proofs=judgement.ttl_hold_proofs,
         idle_seconds=age.age_seconds,
+        released_by_finished=released,
     )
     return row, _entry_pointers(root, resolved_root, name, walk)
+
+
+def _quiet_seconds(stats: EntryStats, age_seconds: float, now: float) -> float:
+    """Seconds nothing in the entry has changed, by mtime or ctime (never negative).
+
+    The newest ctime across the whole walk is read too: a write that keeps the old
+    mtime (``rsync -a``, ``cp -p``) still moves the ctime of what it wrote.
+    """
+    since_ctime = max(0.0, now - stats.newest_ctime_ns / _NANOSECONDS_PER_SECOND)
+    return min(age_seconds, since_ctime)
 
 
 #: The most of a ``.scratch-keep`` file read for its reason.
