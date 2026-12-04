@@ -390,19 +390,19 @@ def test_a_refused_removal_gives_a_manifest_less_session_no_manifest(main: Path)
 def test_evacuation_holds_a_session_child_by_the_containers_own_judgement(
     main: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The session pass asks ``container_live`` (the sweep's judgement), not the session as an entry."""
-    from claude_code_hooks_daemon.daemon.cli import _ScratchSources
+    """The session's own hold (live signals only, N846) is asked, not the session as an entry."""
+    from claude_code_hooks_daemon.daemon import worktree_evacuate
 
     now = time.time() + 3 * _DAY
     _manifest(main, now)
     _old(_scratch(main) / _SESSION / "work" / "a.txt", b"alpha", now)
     asked: list[str] = []
 
-    def held(_self: object, _root: Path, _relative: str, session: str) -> bool:
+    def held(_sources: object, _root: Path, session: str) -> bool:
         asked.append(session)
         return True
 
-    monkeypatch.setattr(_ScratchSources, "container_live", held)
+    monkeypatch.setattr(worktree_evacuate, "_session_in_use", held)
     result = _evacuate(main, now)
     assert asked == [_SESSION]
     assert not result.evacuated

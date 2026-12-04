@@ -201,6 +201,10 @@ class EntryRow:
     #: True when a finished background command (its recorded process exited) names the
     #: entry and the entry was quiet long enough for that command to be released.
     released_by_finished: bool = False
+    #: True when the row is LIVE only because its session directory is held
+    #: (:func:`_carried_down`), never because the entry itself is in use. A merged
+    #: worktree's evacuation re-reads that hold with live signals alone (N846).
+    held_by_container: bool = False
 
     def idle_for(self) -> float:
         """Seconds idle: the exact reading, else the rounded ``age_hours``."""
@@ -691,7 +695,10 @@ def _carried_down(row: EntryRow, container: _Container) -> EntryRow:
         return row
     if container.holds:
         verdict, reason = container.holds[0]
-        return _overruled(row, verdict, reason)
+        overruled = _overruled(row, verdict, reason)
+        if verdict is Verdict.LIVE:
+            return dataclasses.replace(overruled, held_by_container=True)
+        return overruled
     if container.unproved:
         return _overruled(row, Verdict.STUCK, f"not judged: {container.unproved}")
     return row
@@ -884,7 +891,9 @@ def _judge_entry(
         and not inputs.background.error
     )
     repos: RepoFindings | None = None
-    needs_git = not liveness and age.due and walk.complete and not stats.multi_linked
+    # A young entry's repositories are classified too, so its ``ttl_hold`` says
+    # what it would be when due instead of STUCK "not classified" (N846).
+    needs_git = not liveness and walk.complete and not stats.multi_linked
     if needs_git and git.project is not None:
         repos = classify_entry(
             root,

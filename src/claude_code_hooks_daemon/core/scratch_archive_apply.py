@@ -22,7 +22,9 @@ DESIGN.md section 5.2. One run, under the store lock, in this order:
 REFERENCED, STUCK, PROTECTED and LIVE entries are never touched; that REFERENCED
 is not archived diverges from DESIGN 5.2 (recorded in DESIGN section 13). The one
 exception is a worktree evacuation of a merged branch (``Pressure.evacuating``),
-which also archives a REFERENCED entry, old or young, into a never-expiring archive.
+which also archives a REFERENCED entry, old or young, into a never-expiring archive,
+and a STUCK entry or one LIVE only through its session directory's hold under the
+UNCERTAIN retention (N846); the claim's fresh liveness reading still refuses one in use.
 """
 
 from __future__ import annotations
@@ -98,7 +100,12 @@ _LOG = logging.getLogger(__name__)
 ACTIONABLE = frozenset({Verdict.DISPOSABLE, Verdict.UNCERTAIN})
 
 #: What a worktree evacuation may archive while the entry is held by its age alone.
-_EVACUABLE_YOUNG = ACTIONABLE | {Verdict.REFERENCED}
+#: STUCK and LIVE (a session directory's hold) are released for a merged branch: the
+#: archive keeps them restorable, and the claim still re-reads live use (N846).
+_EVACUABLE_YOUNG = ACTIONABLE | {Verdict.REFERENCED, Verdict.STUCK, Verdict.LIVE}
+
+#: Archived under the UNCERTAIN retention by an evacuation: nothing proved them disposable.
+_EVACUATED_UNPROVEN = frozenset({Verdict.STUCK, Verdict.LIVE})
 
 #: Step names passed to ``after_step`` (the crash-test seam).
 STEP_CLAIM = "claim"
@@ -640,12 +647,18 @@ def _candidate(row: EntryRow, pressure: Pressure | None) -> bool:
     What the ``--apply`` question counts and :func:`consent_to` binds. A row
     LIVE for a liveness reason carries no ``ttl_hold``, so it never matches.
     """
-    return (
-        pressure is not None
-        and not row.due
-        and row.ttl_hold in (_EVACUABLE_YOUNG if pressure.evacuating else ACTIONABLE)
-        and row.idle_for() >= pressure.idle_hours * 3600.0
-    )
+    if pressure is None or row.due:
+        return False
+    if pressure.evacuating:
+        # A session directory is a container judged by its children, never packed whole.
+        wanted = (
+            _EVACUABLE_YOUNG
+            if not is_session_dir_name(row.name)
+            else ACTIONABLE | {Verdict.REFERENCED}
+        )
+    else:
+        wanted = ACTIONABLE
+    return row.ttl_hold in wanted and row.idle_for() >= pressure.idle_hours * 3600.0
 
 
 def _evacuating_referenced(row: EntryRow, pressure: Pressure | None) -> bool:
@@ -685,8 +698,19 @@ def _actionable(row: EntryRow, pressure: Pressure | None, root: str | Path) -> b
     if not row.walk_complete:
         return False
     if row.due:
-        return row.verdict in ACTIONABLE or _evacuating_referenced(row, pressure)
+        return (
+            row.verdict in ACTIONABLE
+            or _evacuating_referenced(row, pressure)
+            or _evacuating_unproven(row, pressure)
+        )
     return _pressured(row, pressure, root)
+
+
+def _evacuating_unproven(row: EntryRow, pressure: Pressure | None) -> bool:
+    """A due STUCK row, or one LIVE only by its session's hold, of a worktree evacuation (N846)."""
+    if pressure is None or not pressure.evacuating or is_session_dir_name(row.name):
+        return False
+    return row.verdict is Verdict.STUCK or (row.verdict is Verdict.LIVE and row.held_by_container)
 
 
 def _pressure_order(rows: tuple[EntryRow, ...]) -> list[EntryRow]:
@@ -832,8 +856,10 @@ def _record(row: EntryRow, packed: PackResult, settings: ApplySettings) -> Archi
     verdict = pending_verdict(row)
     proofs = row.proofs if row.ttl_hold is None else row.ttl_hold_proofs
     evacuating = settings.pressure is not None and settings.pressure.evacuating
-    if evacuating and not row.due and verdict is Verdict.DISPOSABLE:
-        # A young entry has not earned the short hold.
+    if evacuating and (
+        verdict in _EVACUATED_UNPROVEN or (not row.due and verdict is Verdict.DISPOSABLE)
+    ):
+        # A young entry has not earned the short hold; an unproven one never does.
         verdict, proofs = Verdict.UNCERTAIN, ()
     verdict_name = verdict.value
     packed_at = settings.clock()

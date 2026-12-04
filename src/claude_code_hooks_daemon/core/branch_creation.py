@@ -915,6 +915,14 @@ def _stale_merged(merged: list[_Work]) -> list[_Work]:
     return [work for work in merged if work.stale]
 
 
+#: The route for a merged branch that has a worktree (N845): never a keep.
+MERGED_WORKTREE_ROUTE: Final[str] = (
+    "its worktree's untracked/scratch/ is no reason to keep it: `{sweep}` archives "
+    "that scratch into the main checkout's store (each entry restorable with "
+    "scratch-sweep restore), then removes the worktree and deletes the branch"
+)
+
+
 def _merged_pool_lines(
     merged: list[_Work],
     stale: list[_Work],
@@ -943,15 +951,21 @@ def _merged_pool_lines(
         "counts), or keep one with a reason:",
         sweep_clean_line(remote=remote),
     ]
-    fixes = [sweep_clean_command(remote=remote)]
+    sweep = sweep_clean_command(remote=remote)
+    fixes = [sweep]
     ordered = sorted(
         merged, key=lambda work: (work.name not in stale_names, work.committed, work.name)
     )
     for work in ordered[:DENY_LIST_LIMIT]:
         flag = "  [STALE]" if work.name in stale_names else ""
+        lines.append(f"  - {_detail(work, now, worktrees)}{flag}")
+        if worktrees is not None and work.name in worktrees:
+            # N845: a merged worktree's scratch is no reason to keep it; the
+            # sweep archives it restorably, then removes and deletes.
+            lines.append(f"      -> {MERGED_WORKTREE_ROUTE.format(sweep=sweep)}")
+            continue
         keep_fix = f"{keep} {work.name} --reason ..."
         fixes.append(keep_fix)
-        lines.append(f"  - {_detail(work, now, worktrees)}{flag}")
         lines.append(f"      -> keep it: {keep_fix}")
     if len(ordered) > DENY_LIST_LIMIT:
         lines.append(f"  ... and {len(ordered) - DENY_LIST_LIMIT} more")
