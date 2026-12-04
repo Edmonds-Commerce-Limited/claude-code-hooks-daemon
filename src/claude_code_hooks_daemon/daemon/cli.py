@@ -67,7 +67,10 @@ from claude_code_hooks_daemon.core.handler_bases import StatusLineSegmentHandler
 from claude_code_hooks_daemon.core.project_context import GitContextError, ProjectContext
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.daemon import paths as daemon_paths
-from claude_code_hooks_daemon.daemon.enforcement import enforce_single_daemon
+from claude_code_hooks_daemon.daemon.enforcement import (
+    enforce_single_daemon,
+    live_discovered_daemon,
+)
 
 # The daemon's untracked directory for the current install mode: the ONE rule,
 # not a copy of it (self-install keeps it at ``{project}/untracked/``, a client
@@ -680,8 +683,9 @@ def _resolve_effective_daemon(
     pid_path = _resolve_pid_path(args, project_path)
 
     # An explicit override (flag or env) pins the target — respect it verbatim.
+    # A foreign override ``get_socket_path`` discarded is not an override.
     explicit = (getattr(args, "socket", None) is not None) or bool(
-        os.environ.get("CLAUDE_HOOKS_SOCKET_PATH")
+        daemon_paths.usable_env_override("CLAUDE_HOOKS_SOCKET_PATH")
     )
     if explicit:
         return socket_path, pid_path, None
@@ -871,6 +875,29 @@ def cmd_start(args: argparse.Namespace) -> int:
         launch.close()
 
 
+def _live_daemon_at_discovered_socket(project_path: Path, socket_path: Path) -> int | None:
+    """PID of a live daemon of this project serving a socket other than ``socket_path``.
+
+    Uses :func:`enforcement.live_discovered_daemon`, the same predicate
+    enforcement spares by. Prints a loud split-brain warning to stderr when
+    such a daemon is found: killing a healthy daemon is never right (Plan 00647).
+    """
+    found = live_discovered_daemon(project_path, socket_path)
+    if found is None:
+        return None
+    discovered_socket, live_pid = found
+    print(
+        "WARNING: a healthy daemon of this project is already serving on "
+        f"{discovered_socket} (PID {live_pid}), but this start computed "
+        f"{socket_path}. Reusing it; NOT starting a second daemon and NOT "
+        "stopping it. A stale CLAUDE_HOOKS_SOCKET_PATH / CLAUDE_HOOKS_PID_PATH "
+        "override (e.g. from .claude/hooks-daemon.env) is the likely cause: "
+        "remove it.",
+        file=sys.stderr,
+    )
+    return live_pid
+
+
 def _start_under_launch_lock(
     project_path: Path,
     socket_path: Path,
@@ -933,6 +960,13 @@ def _start_under_launch_lock(
             file=sys.stderr,
         )
         return 1
+
+    # Plan 00647: a healthy daemon of this project serving the socket it published
+    # (discovery file) is reused even when this start computed a different path
+    # (a stale override). Enforcement would otherwise kill it.
+    discovered_pid = _live_daemon_at_discovered_socket(project_path, Path(socket_path))
+    if discovered_pid is not None:
+        return 0
 
     # No live incumbent on our socket — now enforce single daemon (if enabled).
     # (Runs AFTER the reuse gate so a healthy shared daemon is never killed.)
