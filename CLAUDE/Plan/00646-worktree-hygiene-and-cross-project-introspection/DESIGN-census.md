@@ -45,7 +45,12 @@ roots:                      # required list (may be empty)
 
 - Unknown keys are rejected at every level. A `path` listed twice is an error.
   A root may carry one team; a team may own many roots.
-- A project takes the team of the root it was found under.
+- Every root is walked once and a project found under more than one root
+  (one root nested in another) is listed once and takes the team of the
+  DEEPEST declared root containing it. A teamless deepest root makes the
+  project's team unknown, so a seat withholds it. The scope filter runs after
+  that decision, never before, so walking one team's root cannot expose a
+  nested root's projects.
 - **File missing**: the command prints `no census roots declared`, the exact
   path, and this snippet, and exits 0 (as with an empty `roots` list).
 - **File malformed or invalid** (unreadable, not YAML, wrong `version`, schema
@@ -86,16 +91,21 @@ human-terminal scope to a seat whose probe failed.
 
 **Fail closed.** A project whose root has no team in `teams` has no team. In
 any seat scope it is excluded, and the output ends with `withheld: N projects outside this seat's teams or with no declared team`, with no name, path or
-count per team. The seat's own team names are the only team names printed.
+count per team. The seat's own team names are the only team names printed. A
+problem under another team's root is never named; if the walk budget ran out
+the output says the withheld count may be incomplete and the exit is 3.
 
 ## 3. What is read per project
 
 All git runs through `run_git` (`utils/git_repo.py:339-388`), which sets
 `GIT_OPTIONAL_LOCKS=0` on every call by construction (`utils/git_repo.py:304-309`)
 and strips relocating `GIT_*` variables (`utils/git_repo.py:86-88`, `:300-303`).
-The census passes an `IsolatedGitEnv` (`utils/git_repo.py:91`) so nothing
-inherited from the caller's own repository leaks in. Each project is read with
-its own main checkout as cwd.
+The census does not pass an `IsolatedGitEnv`: neither `classify_worktrees` nor
+`build_inventory` takes an environment, and the relocating variables stripped
+above are the ones that could point git at the caller's repository. (An
+`IsolatedGitEnv` also drops `GIT_CONFIG_PARAMETERS` and friends; that matters
+for untrusted nested repositories, and the census reads only projects the
+operator declared.) Each project is read with its own main checkout as cwd.
 
 - **Worktrees**: `classify_worktrees(project)` (`core/worktree_side.py:559-569`):
   `git worktree list --porcelain` and `git rev-parse --git-common-dir`, then
@@ -109,7 +119,9 @@ its own main checkout as cwd.
   (`core/branch_inventory.py:90`, `:1191-1196`). Task 4.2 adds a
   `cache_path: Path | None` parameter; `None` loads an empty cache and skips
   `_save_cache`. The project's own `branches` block is read with
-  `load_config_safe` (`daemon/validation.py:134-150`, a plain read). Counts come
+  `load_config_safe` (`daemon/validation.py:134-150`, a plain read) and only that
+  block is validated, so a block or key another daemon version wrote elsewhere
+  in the file cannot hide the project's branches. Counts come
   from `pool_count` (`core/branch_sweep.py:212`). `remote_refs` stays `None`, so
   no `ls-remote` (`core/branch_inventory.py:1147-1150`); only already-fetched
   remote-tracking refs are read.

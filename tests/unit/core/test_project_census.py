@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any, ClassVar
 
 import pytest
 
@@ -13,6 +15,7 @@ from claude_code_hooks_daemon.core.project_census import (
     CensusFileError,
     CensusRoot,
     Project,
+    RootProblem,
     ScopeKind,
     census_file_path,
     decide_scope,
@@ -179,7 +182,9 @@ class TestScope:
 
 
 class TestDiscovery:
-    def _discover(self, roots: list[CensusRoot], depth: int = 3) -> tuple[list[Project], list[str]]:
+    def _discover(
+        self, roots: list[CensusRoot], depth: int = 3
+    ) -> tuple[list[Project], list[RootProblem]]:
         found = discover_projects(
             roots, max_depth=depth, budget=WalkBudget(seconds=30, max_inodes=10_000)
         )
@@ -319,3 +324,147 @@ class TestInventoryNoWriteMode:
         assert not (repo / CACHE_RELATIVE_PATH).exists()
         build_inventory(repo, BranchesConfig())
         assert (repo / CACHE_RELATIVE_PATH).exists()
+
+
+def _budget() -> WalkBudget:
+    return WalkBudget(seconds=30, max_inodes=10_000)
+
+
+class TestNestedRoots:
+    def _nested(self, tmp_path: Path) -> tuple[Path, Path]:
+        outer = tmp_path / "outer-root"
+        make_project(outer, "outer-proj")
+        inner = outer / "nested"
+        make_project(inner, "inner-proj")
+        return outer, inner
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_deepest_declared_root_decides_the_team(self, tmp_path: Path, reverse: bool) -> None:
+        outer, inner = self._nested(tmp_path)
+        roots = [
+            CensusRoot(path=str(outer), team="alpha"),
+            CensusRoot(path=str(inner), team="beta"),
+        ]
+        if reverse:
+            roots.reverse()
+        found = discover_projects(roots, max_depth=3, budget=_budget())
+        assert {p.path.name: p.team for p in found.projects} == {
+            "outer-proj": "alpha",
+            "inner-proj": "beta",
+        }
+
+    def test_a_teamless_nested_root_makes_the_team_unknown(self, tmp_path: Path) -> None:
+        outer, inner = self._nested(tmp_path)
+        roots = [CensusRoot(path=str(outer), team="alpha"), CensusRoot(path=str(inner))]
+        found = discover_projects(roots, max_depth=3, budget=_budget())
+        assert {p.path.name: p.team for p in found.projects} == {
+            "outer-proj": "alpha",
+            "inner-proj": None,
+        }
+
+    def test_a_project_under_two_roots_is_listed_once(self, tmp_path: Path) -> None:
+        outer, inner = self._nested(tmp_path)
+        roots = [
+            CensusRoot(path=str(outer), team="alpha"),
+            CensusRoot(path=str(inner), team="beta"),
+        ]
+        found = discover_projects(roots, max_depth=3, budget=_budget())
+        assert len(found.projects) == 2
+
+
+class _SpyPopen(subprocess.Popen[str]):
+    """Records every ``git`` process started while installed (argv and environment)."""
+
+    seen: ClassVar[list[tuple[list[str], dict[str, str]]]] = []
+    on_git: ClassVar[Callable[[list[str]], None] | None] = None
+
+    def __init__(self, args: Any, *rest: Any, **options: Any) -> None:
+        argv = [str(part) for part in args] if isinstance(args, list) else [str(args)]
+        if argv[0] == "git":
+            type(self).seen.append((argv, dict(options.get("env") or {})))
+            hook = type(self).on_git
+            if hook is not None:
+                hook(argv)
+        super().__init__(args, *rest, **options)
+
+
+@pytest.fixture
+def git_spy(monkeypatch: pytest.MonkeyPatch) -> type[_SpyPopen]:
+    _SpyPopen.seen = []
+    _SpyPopen.on_git = None
+    monkeypatch.setattr(subprocess, "Popen", _SpyPopen)
+    return _SpyPopen
+
+
+def _subcommand(argv: list[str]) -> str:
+    rest = argv[1:]
+    while rest and rest[0] in ("-C", "-c"):
+        rest = rest[2:]
+    return rest[0]
+
+
+#: What the census may ask git: listings and reads that take no lock and write no file.
+READ_ONLY_SUBCOMMANDS = frozenset(
+    {
+        "worktree",
+        "rev-parse",
+        "for-each-ref",
+        "merge-base",
+        "config",
+        "symbolic-ref",
+        "rev-list",
+        "log",
+        "show-ref",
+        "cat-file",
+        "diff",
+        "diff-tree",
+        "ls-tree",
+        "show",
+        "merge-tree",
+        "var",
+    }
+)
+
+
+class TestGitStaysReadOnly:
+    def test_every_git_call_is_an_allowed_read_with_optional_locks_declined(
+        self, tmp_path: Path, git_spy: type[_SpyPopen]
+    ) -> None:
+        repo = make_project(tmp_path, "p1")
+        add_worktree(repo, "wt-a")
+        git_spy.seen = []
+        report = read_project(Project(repo, None), budget_seconds=30.0)
+        assert report.unreadable == ""
+        assert git_spy.seen, "the census ran no git at all"
+        for argv, env in git_spy.seen:
+            assert _subcommand(argv) in READ_ONLY_SUBCOMMANDS, argv
+            if _subcommand(argv) == "worktree":
+                assert argv[argv.index("worktree") + 1] == "list", argv
+            assert env.get("GIT_OPTIONAL_LOCKS") == "0", argv
+
+    def test_the_deadline_bounds_a_real_git_call(
+        self, tmp_path: Path, git_spy: type[_SpyPopen]
+    ) -> None:
+        repo = make_project(tmp_path, "p1")
+        clock = _Clock()
+        git_spy.seen = []
+        git_spy.on_git = lambda argv: setattr(clock, "now", clock.now + 100.0)
+        report = read_project(Project(repo, None), budget_seconds=5.0, clock=clock)
+        assert report.skipped == "budget spent before worktrees (nothing read)"
+        assert report.unreadable == ""
+        assert len(git_spy.seen) == 1, "git ran again after the deadline passed"
+
+
+class TestOtherDaemonConfig:
+    def test_a_block_this_version_cannot_validate_does_not_hide_the_branches(
+        self, tmp_path: Path
+    ) -> None:
+        repo = make_project(tmp_path, "p1", "self")
+        (repo / ".claude" / "hooks-daemon.yaml").write_text(
+            "version: '2.0'\nfuture_block:\n  x: 1\nteam_seat:\n  detection: sometimes\n"
+            "branches:\n  wip:\n    cap: 4\n",
+            encoding="utf-8",
+        )
+        report = read_project(Project(repo, None), budget_seconds=30.0)
+        assert report.unreadable == ""
+        assert report.branches is not None

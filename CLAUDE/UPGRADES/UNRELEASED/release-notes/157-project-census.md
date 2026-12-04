@@ -18,6 +18,6 @@
 
   With no file (or no roots) the command prints the exact path and this snippet and exits 0. A file that is unreadable, not YAML, or invalid exits 4 naming the reason; it is never read as an empty census.
 
-- **Who sees what.** A human terminal sees every project. A session holding a teamchat seat sees only the projects under roots whose `team` it holds, plus a count of the withheld ones (no names, paths or per-team counts). A teamchat runtime that does not resolve a seat sees none. An agent session with no team sees only its own project.
+- **Who sees what.** A human terminal sees every project. A session holding a teamchat seat sees only the projects under roots whose `team` it holds, plus a count of the withheld ones (no names, paths or per-team counts). A project under nested roots takes the team of the deepest root containing it, and a teamless deepest root makes its team unknown, so a seat withholds it. If the walk budget runs out, a seat is told the withheld count may be incomplete (exit 3). A teamchat runtime that does not resolve a seat sees none. An agent session with no team sees only its own project.
 
 - **Config.** The tracked `project_census` block holds only `enabled`, `max_depth` and `per_project_budget_seconds`, and rejects a `roots` or `teams` key.

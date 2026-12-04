@@ -30,7 +30,7 @@ from typing import Any, Final
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
-from claude_code_hooks_daemon.config.models import Config
+from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventoryError,
     Pool,
@@ -47,6 +47,7 @@ from claude_code_hooks_daemon.daemon.install_layout import (
     get_untracked_dir,
     is_self_install_mode,
 )
+from claude_code_hooks_daemon.daemon.validation import load_config_safe
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import git_deadline, is_linked_worktree
 from claude_code_hooks_daemon.utils.teamchat_seat import (
@@ -227,10 +228,19 @@ class Project:
     team: str | None
 
 
+@dataclass(frozen=True)
+class RootProblem:
+    """Something a walk could not do under one root; ``walk_stopped`` marks a spent budget."""
+
+    root: CensusRoot
+    text: str
+    walk_stopped: bool = False
+
+
 @dataclass
 class Discovery:
     projects: list[Project] = field(default_factory=list)
-    problems: list[str] = field(default_factory=list)
+    problems: list[RootProblem] = field(default_factory=list)
 
 
 def is_census_project(path: Path) -> bool:
@@ -257,40 +267,51 @@ def _children(directory: Path) -> tuple[list[Path], str]:
 
 
 def _walk_root(
-    root: CensusRoot, max_depth: int, budget: WalkBudget, seen: set[Path], out: Discovery
+    root: CensusRoot,
+    max_depth: int,
+    budget: WalkBudget,
+    found: dict[Path, tuple[int, Project]],
+    problems: list[RootProblem],
 ) -> None:
+    """Walk one root. A project already found under a deeper root keeps that root's team."""
     top = root.resolved()
     if not top.is_dir():
-        out.problems.append(f"root not found: {top}")
+        problems.append(RootProblem(root, f"root not found: {top}"))
         return
+    weight = len(top.resolve().parts)
     pending: list[tuple[Path, int]] = [(top, 0)]
     while pending:
         directory, depth = pending.pop()
         reason = budget.spend()
         if reason:
-            out.problems.append(f"walk stopped under {top}: {reason}")
+            problems.append(RootProblem(root, f"walk stopped under {top}: {reason}", True))
             return
         children, error = _children(directory)
         if error:
-            out.problems.append(error)
+            problems.append(RootProblem(root, error))
         for child in children:
             if (child / _GIT_ENTRY).exists():
-                if is_census_project(child) and child.resolve() not in seen:
-                    seen.add(child.resolve())
-                    out.projects.append(Project(child, root.team))
+                key = child.resolve()
+                if is_census_project(child) and (key not in found or found[key][0] < weight):
+                    found[key] = (weight, Project(child, root.team))
             elif depth + 1 < max_depth:
                 pending.append((child, depth + 1))
 
 
 def discover_projects(roots: list[CensusRoot], *, max_depth: int, budget: WalkBudget) -> Discovery:
-    """Every project under ``roots``, never descending into a git checkout."""
+    """Every project under ``roots`` once, never descending into a git checkout.
+
+    A project under two roots (one nested in the other) takes the team of the DEEPEST
+    root containing it; a teamless deepest root makes its team unknown. Walking every
+    root and deciding afterwards means no team's walk can leak another team's project.
+    """
     out = Discovery()
-    seen: set[Path] = set()
+    found: dict[Path, tuple[int, Project]] = {}
     for root in roots:
-        _walk_root(root, max_depth, budget, seen, out)
+        _walk_root(root, max_depth, budget, found, out.problems)
         if budget.spent_reason:
             break
-    out.projects.sort(key=lambda project: str(project.path))
+    out.projects = sorted((entry[1] for entry in found.values()), key=lambda p: str(p.path))
     return out
 
 
@@ -330,7 +351,8 @@ def _worktree_lines(linked: list[ClassifiedWorktree]) -> tuple[WorktreeLine, ...
 
 
 def _read_branches(path: Path) -> dict[str, int]:
-    config = Config.load_or_default(path / ".claude" / "hooks-daemon.yaml").branches
+    block = (load_config_safe(path) or {}).get("branches")
+    config = BranchesConfig() if block is None else BranchesConfig.model_validate(block)
     inventory = build_inventory(path, config, cache_path=None)
     return {
         pool.value: pool_count(inventory, pool) for pool in (Pool.OPEN, Pool.MERGED, Pool.PARKED)

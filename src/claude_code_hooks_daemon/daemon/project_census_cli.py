@@ -26,7 +26,6 @@ from claude_code_hooks_daemon.core.project_census import (
     WALK_MAX_INODES,
     WALK_SECONDS,
     CensusFileError,
-    CensusRoot,
     CensusScope,
     Discovery,
     Project,
@@ -148,14 +147,34 @@ def _incomplete(reports: list[ProjectReport], problems: list[str]) -> bool:
     return bool(problems) or any(r.skipped or r.unreadable for r in reports)
 
 
-def _in_scope_roots(
-    roots: list[CensusRoot], scope: CensusScope
-) -> tuple[list[CensusRoot], list[CensusRoot]]:
-    """``(roots this scope may read, the rest)``."""
-    if scope.kind is ScopeKind.ALL:
-        return roots, []
-    inside = [r for r in roots if r.team is not None and normalise_name(r.team) in scope.teams]
-    return inside, [r for r in roots if r not in inside]
+_WITHHELD_INCOMPLETE: Final[str] = (
+    "the walk budget ran out before every root was read: the withheld count may be incomplete"
+)
+
+
+def _team_in_scope(team: str | None, scope: CensusScope) -> bool:
+    return scope.kind is ScopeKind.ALL or (team is not None and normalise_name(team) in scope.teams)
+
+
+def _scoped(discovery: Discovery, scope: CensusScope) -> tuple[Discovery, int, list[str]]:
+    """The part of one discovery the scope may show, how many projects it withholds, and problems.
+
+    Every root is walked once; the team of a project is the deepest declared root's, so
+    filtering AFTER the walk is what keeps a nested root's projects out of another team's
+    census. A problem under a root outside the scope is never named: only a spent walk
+    budget is reported, in words that carry no root.
+    """
+    shown = Discovery(
+        projects=[p for p in discovery.projects if _team_in_scope(p.team, scope)],
+    )
+    withheld = len(discovery.projects) - len(shown.projects)
+    texts: list[str] = []
+    for problem in discovery.problems:
+        if _team_in_scope(problem.root.team, scope):
+            texts.append(problem.text)
+        elif problem.walk_stopped and _WITHHELD_INCOMPLETE not in texts:
+            texts.append(_WITHHELD_INCOMPLETE)
+    return shown, withheld, texts
 
 
 def run_census(
@@ -191,6 +210,7 @@ def run_census(
         environ, under_claude_code=under_claude_code, detection_enabled=detection, runner=runner
     )
     discovery = Discovery()
+    problems: list[str] = []
     withheld: int | None = None
     roots_declared: int | None = None
     if scope.kind is ScopeKind.OWN:
@@ -209,28 +229,29 @@ def run_census(
             stdout.write(missing_file_text(local))
             return EXIT_OK
         budget = WalkBudget(seconds=WALK_SECONDS, max_inodes=WALK_MAX_INODES)
-        inside, outside = _in_scope_roots(census_file.roots, scope)
-        discovery = discover_projects(inside, max_depth=census_config.max_depth, budget=budget)
+        everything = discover_projects(
+            census_file.roots, max_depth=census_config.max_depth, budget=budget
+        )
+        discovery, hidden, problems = _scoped(everything, scope)
         roots_declared = len(census_file.roots) if scope.kind is ScopeKind.ALL else None
         if scope.kind is ScopeKind.SEAT:
-            hidden = discover_projects(outside, max_depth=census_config.max_depth, budget=budget)
-            withheld = len(hidden.projects)
+            withheld = hidden
 
     reports = [
         read_project(project, budget_seconds=census_config.per_project_budget_seconds, clock=clock)
         for project in discovery.projects
     ]
     text = (
-        _render_json(scope, reports, discovery.problems, withheld)
+        _render_json(scope, reports, problems, withheld)
         if as_json
-        else _render_text(scope, reports, discovery.problems, withheld, roots_declared)
+        else _render_text(scope, reports, problems, withheld, roots_declared)
     )
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(text, encoding="utf-8")
     else:
         stdout.write(text)
-    return EXIT_INCOMPLETE if _incomplete(reports, discovery.problems) else EXIT_OK
+    return EXIT_INCOMPLETE if _incomplete(reports, problems) else EXIT_OK
 
 
 def main(

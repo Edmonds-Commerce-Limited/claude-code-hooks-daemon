@@ -351,3 +351,81 @@ class TestSwitchAndOutput:
         assert code == EXIT_BAD_OUTPUT
         assert not target.exists()
         assert "untracked" in err
+
+
+class TestNestedRootsDoNotLeak:
+    def _alpha_runner(self) -> CommandRunner:
+        return _whoami(teamchat.whoami(teamchat.seat("alpha", "worker")))
+
+    def test_a_beta_root_nested_in_an_alpha_root_stays_hidden(
+        self, home: Path, tmp_path: Path
+    ) -> None:
+        outer = tmp_path / "alpha-root"
+        mine = make_project(outer, "alpha-proj")
+        inner = outer / "deeper"
+        theirs = make_project(inner, "beta-proj")
+        _write_file(home, [(outer, "alpha"), (inner, "beta")])
+        code, out, _ = _run(
+            home, environ=_SEAT_ENV, under_claude_code=True, runner=self._alpha_runner()
+        )
+        assert code == EXIT_OK
+        assert str(mine) in out
+        assert str(theirs) not in out
+        assert "beta-proj" not in out
+        assert "withheld: 1 projects" in out
+
+    def test_a_teamless_root_nested_in_an_alpha_root_stays_hidden(
+        self, home: Path, tmp_path: Path
+    ) -> None:
+        outer = tmp_path / "alpha-root"
+        make_project(outer, "alpha-proj")
+        inner = outer / "deeper"
+        theirs = make_project(inner, "loose-proj")
+        _write_file(home, [(outer, "alpha"), (inner, None)])
+        _, out, _ = _run(
+            home, environ=_SEAT_ENV, under_claude_code=True, runner=self._alpha_runner()
+        )
+        assert str(theirs) not in out
+        assert "withheld: 1 projects" in out
+
+    def test_withheld_counts_each_hidden_project_once(self, home: Path, tmp_path: Path) -> None:
+        outer = tmp_path / "alpha-root"
+        make_project(outer, "alpha-proj")
+        beta = outer / "b"
+        make_project(beta, "beta-one")
+        make_project(beta, "beta-two")
+        loose = tmp_path / "loose"
+        make_project(loose, "loose-one")
+        _write_file(home, [(outer, "alpha"), (beta, "beta"), (loose, None)])
+        _, out, _ = _run(
+            home, environ=_SEAT_ENV, under_claude_code=True, runner=self._alpha_runner()
+        )
+        assert "withheld: 3 projects" in out
+        assert "projects: 1" in out
+
+    def test_a_spent_walk_budget_says_the_withheld_count_may_be_incomplete(
+        self, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        alpha, beta = tmp_path / "a", tmp_path / "b"
+        make_project(alpha / "x", "alpha-proj")
+        make_project(beta / "y", "beta-proj")
+        _write_file(home, [(alpha, "alpha"), (beta, "beta")])
+        monkeypatch.setattr("claude_code_hooks_daemon.daemon.project_census_cli.WALK_MAX_INODES", 2)
+        code, out, _ = _run(
+            home, environ=_SEAT_ENV, under_claude_code=True, runner=self._alpha_runner()
+        )
+        assert code == EXIT_INCOMPLETE
+        assert "may be incomplete" in out
+        assert str(beta) not in out
+        assert "beta" not in out
+
+    def test_a_missing_root_of_another_team_is_not_named(self, home: Path, tmp_path: Path) -> None:
+        mine = tmp_path / "a"
+        make_project(mine, "alpha-proj")
+        gone = tmp_path / "beta-root-missing"
+        _write_file(home, [(mine, "alpha"), (gone, "beta")])
+        code, out, _ = _run(
+            home, environ=_SEAT_ENV, under_claude_code=True, runner=self._alpha_runner()
+        )
+        assert code == EXIT_OK
+        assert "beta" not in out
