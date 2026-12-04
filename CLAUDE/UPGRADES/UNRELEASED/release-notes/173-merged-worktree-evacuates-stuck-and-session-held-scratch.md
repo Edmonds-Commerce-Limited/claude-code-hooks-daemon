@@ -1,6 +1,6 @@
 # Callout: a merged branch's worktree scratch that is young, STUCK or session-held no longer keeps the branch
 
-**Plan**: 00474 (N845, N846)
+**Plan**: 00474
 **Audience**: operators
 
 - **What was wrong.** `branch-sweep --clean --apply` skipped merged branches whose worktree scratch held an entry reported `LIVE (not yet due)` or `STUCK (not yet due)`. The first was a session directory's child held only because a finished background command once named the session. The second was usually a young entry holding a git repository, which the sweep never classified while the entry was young. These merged branches had nothing of value left, but the merged pool still filled up. `branch-preflight` and the pool warning then offered `branch-keep` as the fix.
