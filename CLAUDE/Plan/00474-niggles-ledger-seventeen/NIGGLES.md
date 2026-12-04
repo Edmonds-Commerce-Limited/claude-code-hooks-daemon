@@ -9584,7 +9584,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: a blocking release gate goes red on runner speed, unrelated to the change.
 
-**Status**: ⬜ Open. Fix direction: warm the Kotlin linter once before the harness runs (or give it a load-scaled timeout in the harness), and report a linter timeout as an environment skip with its own counter, separate from a handler failure. Test first.
+**Status**: ✅ Fixed: it recurred on 2026-12-04 (a Plan 00646 Task 1.2 pull request). Both jobs that run the harness against a live daemon (`qa.yml` targeted, `test-shards.yml` tests) now warm the Kotlin compiler with one throwaway compile before the tests, as they already warmed Swift and Go; the 15 s budget is not raised. `tests/integration/test_ci_warms_slow_linters.py` fails if either job stops warming `kotlinc`, `swiftc` or `go vet` before its test step. A linter timeout still reads INCONCLUSIVE, which the blocking gate rightly refuses.
 
 ### N823 — secret_file_guard denies a git pathspec that excludes secret-named files
 
