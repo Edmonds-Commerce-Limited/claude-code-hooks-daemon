@@ -444,6 +444,10 @@ class TestRelativeNeedleStaysInItsCheckout:
             "cat `pwd`/untracked/scratch/s-X",
             "cat ~/untracked/scratch/s-X",
             f"cat {ROOT}/untracked/scratch/s-X/a",
+            # A glob or an escape can expand to this checkout, so it proves nothing.
+            "cat /elsewhere/*/untracked/scratch/s-X/a",
+            "cat /elsewher?/untracked/scratch/s-X/a",
+            "cat /else\\ where/untracked/scratch/s-X/a",
         ],
     )
     def test_anything_not_proven_elsewhere_names_it(self, command: str) -> None:

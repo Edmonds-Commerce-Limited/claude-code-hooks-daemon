@@ -403,7 +403,7 @@ _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012
 
 
 #: Text in a shell word that makes the directory before a relative needle unknowable.
-_DYNAMIC_PREFIX = re.compile(r"""[$`({~'"]""")
+_DYNAMIC_PREFIX = re.compile(r"""[$`({~'"*?\[\\]""")
 
 #: What ends a literal path inside one shell word (``VAR=/p``, ``PATH=/a:/b``).
 _WORD_PATH_BREAKS = re.compile(r"[=:,;<>|&]")
