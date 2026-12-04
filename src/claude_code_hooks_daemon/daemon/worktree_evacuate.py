@@ -139,7 +139,10 @@ def unstarted_refusal(
         ),
     )
     if found == Unstarted.YES:
-        return "unstarted: never committed, so not proven merged"
+        return (
+            "unstarted: never committed and created within branches.unstarted_grace_hours, "
+            "so not proven merged"
+        )
     return None
 
 

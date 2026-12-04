@@ -138,7 +138,9 @@ the code.
   scratch path keeps it referenced (N774). Merged worktrees then stop needing
   a human. Tests reproduce both ledger shapes.
   Follow-up (N832, release note 155): `worktree-reap --reap` gives the same
-  machine consent to a worktree that passes every keep check.
+  machine consent to a worktree that passes every keep check and whose
+  branch is judged started and merged (a never-committed branch inside the
+  unstarted grace window, or a detached HEAD, is kept).
 - [x] ✅ **Task 2.4**: Scratch that holds nothing in use is archived without a
   human step (investigation:
   `subagent-reports/261203-scratch-live-investigation-opus.md`). A background

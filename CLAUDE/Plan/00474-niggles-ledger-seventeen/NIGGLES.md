@@ -9644,4 +9644,4 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: HIGH: merged agent worktrees fill the merged pool and need a human to clear them.
 
-**Status**: ✅ Fixed by Plan 00646 Task 2.3 follow-up (release note 155): under `--reap` a worktree that passes every keep check gets the sweep's machine consent once the branch is also judged started and merged by the sweep's reflog judgement (a never-committed or detached worktree is still kept); the archive, restore lines, re-checks and live-process refusal are unchanged.
+**Status**: ✅ Fixed by Plan 00646 Task 2.3 follow-up (release note 155): under `--reap` a worktree that passes every keep check gets the sweep's machine consent once the branch is also judged started and merged by the sweep's reflog judgement (a never-committed worktree inside `branches.unstarted_grace_hours`, or a detached one, is still kept); the archive, restore lines, re-checks and live-process refusal are unchanged.

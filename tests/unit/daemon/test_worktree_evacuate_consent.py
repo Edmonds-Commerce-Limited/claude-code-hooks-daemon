@@ -85,7 +85,7 @@ class TestStartedAndMerged:
 
         out = capsys.readouterr().out
         assert rc == 1, out
-        assert "unstarted: never committed, so not proven merged" in _keep_text(out), out
+        assert "unstarted: never committed" in _keep_text(out), out
         assert (scratch / "notes.txt").is_file()
         assert not _store(tree).exists()
 
@@ -100,6 +100,7 @@ class TestStartedAndMerged:
 
         out = capsys.readouterr().out
         assert rc == 1, out
+        assert "detached HEAD" in out
         assert (scratch / "notes.txt").is_file()
         assert not _store(tree).exists()
 
