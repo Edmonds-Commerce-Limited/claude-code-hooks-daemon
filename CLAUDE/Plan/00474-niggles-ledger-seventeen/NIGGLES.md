@@ -9866,3 +9866,13 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: MEDIUM: one test capture in a worktree's scratch kept a merged branch in the pool for good, with no route out but a human.
 
 **Status**: ✅ Fixed. An unreadable pointer can name only the files beside it plus refs in a git directory that archiving never touches, and an evacuation deletes nothing without a restorable archive. So an evacuation no longer fails the whole classification on it: every actionable row stays STUCK (archived never-expiring) while PROTECTED, KEPT and LIVE rows still hold. A plain sweep keeps the incomplete report, and its message now names the way out. Release note 176.
+
+### N860 — a merged worktree's loose `untracked/` file is held as live by a reference nothing running makes
+
+**Source**: the dogfood sweep after PR #411, worktree `fix-n846-pidless-record-release`.
+
+**Evidence**: "evacuation refused: untracked/green.txt: renamed-back (entry is live)", and the same for `untracked/qa.txt`. Established: no running process and no pid record names either file (`untracked/background-processes.jsonl` holds no pid at all, and the loose-entry check ignores finished records). Tracked files of that branch cite them: `tests/integration/test_background_tracker_harvester_roundtrip.py` names `untracked/qa.txt` and a Plan 00254 journal names `untracked/green.txt`. The claim's reference re-check refused a loose entry a tracked file names, and the claim reports every refusal as "entry is live".
+
+**Severity**: MEDIUM: a merged branch stayed in the pool for as long as any tracked file cited a capture's name.
+
+**Status**: ✅ Fixed. A loose entry a tracked file cites (or whose references are unknown) is judged REFERENCED and archived never-expiring, exactly as the scratch path does. A real live process or running record still holds. Release note 176.

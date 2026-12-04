@@ -289,6 +289,7 @@ def _archive_loose(
     from claude_code_hooks_daemon.core.scratch_archive_apply import (
         ApplyFacts,
         ApplySettings,
+        Pressure,
         apply_sweep,
     )
     from claude_code_hooks_daemon.core.scratch_archive_facts import LazyReferences
@@ -314,6 +315,7 @@ def _archive_loose(
     held = {each: why for each, why in _held_reasons(judged).items() if each not in oversize}
     packable = tuple(each for each in names if each not in oversize and each not in held)
     pinned_late: dict[str, str] = {}
+    referenced = LazyReferences(lambda: build_references(sources.project_git(), LOOSE_ROOT))
 
     def classify() -> Any:
         # Runs under the store lock, just before the pack: a keep marker dropped since
@@ -322,13 +324,17 @@ def _archive_loose(
             _pinned_since_judged(root, tuple(each for each in packable if each in judged))
         )
         return _loose_report(
-            root, tuple(each for each in packable if each not in pinned_late), walked, judged
+            root,
+            tuple(each for each in packable if each not in pinned_late),
+            walked,
+            judged,
+            referenced,
         )
 
     facts = ApplyFacts(
         classify=classify,
         entry_live=_live_in(sources, root.resolve(), LOOSE_ROOT),
-        referenced=LazyReferences(lambda: build_references(sources.project_git(), LOOSE_ROOT)),
+        referenced=referenced,
     )
     settings = ApplySettings(
         root=root,
@@ -342,6 +348,9 @@ def _archive_loose(
         # The prefix is the main checkout's too, so this pass would judge its archives by
         # the worktree's claims; ``scratch-sweep --apply`` from the main checkout expires them.
         expire=False,
+        # An evacuation, as the scratch pass is: a cited (REFERENCED) entry is archived
+        # never-expiring rather than refused at the claim's reference re-check.
+        pressure=Pressure(idle_hours=0.0, ttl_hours=0.0, evacuating=True),
     )
     try:
         with ArchiveStore.open(sources.store_path) as store, store.lock():
@@ -451,12 +460,15 @@ def _loose_report(
     names: Sequence[str],
     walked: Mapping[str, Bounded[EntryStats]],
     judged: Mapping[str, Judgement],
+    referenced: Callable[[str], bool],
 ) -> Any:
     """A fresh report of the loose entries still plain files or directories, each due and actionable.
 
     The consent is the merged proof the caller holds, so an entry is judged UNCERTAIN
     and due: archived under the ``scratch.archive`` UNCERTAIN retention, which the
     scratch sweep's expiry (``scratch-sweep --apply``) honours, never kept for ever.
+    An entry a tracked file cites (or whose references are unknown, as ``referenced``
+    answers) is REFERENCED: archived never-expiring, as the scratch path does (N860).
     A link or special file is not listed; ``walked`` holds each directory's walk and
     ``judged`` its verdict, which only an archivable one reaches here.
     """
@@ -485,7 +497,7 @@ def _loose_report(
             EntryRow(
                 name=each,
                 kind=NodeKind.DIRECTORY if is_dir else NodeKind.FILE,
-                verdict=Verdict.UNCERTAIN,
+                verdict=Verdict.REFERENCED if referenced(each) else Verdict.UNCERTAIN,
                 reasons=("an ignored entry of a merged worktree's untracked/",),
                 proofs=(),
                 repository=judgement.repository if judgement else RepositoryMarker.NONE,
