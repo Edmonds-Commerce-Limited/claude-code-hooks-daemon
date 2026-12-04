@@ -1394,6 +1394,30 @@ pseudo_events:
 #       five_hour: 85          # optional per-window override
 #       seven_day: 70          # optional per-window override
 
+# Compact a large session before the account's usage limit (Plan 00479 Phase 9).
+# A compaction is a model call, so it is impossible once a window reaches its
+# limit, and a large context that stays down costs a full uncached re-read to
+# resume. On by default. The daemon only records that a compaction is due, in the
+# context sidecar (`compact_before_limit`); the ccy supervisor injects it at a
+# safe point. A window whose `hosts:` usage_ceiling is at or below its threshold
+# is left to the pause path, which compacts at the pause.
+# Both windows default to 97 (the owner's call: 90 was far too soon). A second
+# trigger fires earlier on a fast climb: a window at or above
+# projection_floor_percent that is projected to reach 100% in under
+# projected_minutes is due too. Whichever trigger fires first wins. A window with
+# any hosts: usage_ceiling is never due on the projection (the pause comes first).
+# A projection_floor_percent at or above a window's threshold means the projection
+# can never fire for that window.
+# Optional keys, each 1 to 99: five_hour and seven_day set one window each;
+# threshold_percent sets every window that has no value of its own. Use one style.
+# usage_compaction:
+#   enabled: true
+#   five_hour: 97                  # default 97
+#   seven_day: 97                  # default 97
+#   min_context_tokens: 100000     # a smaller context is not worth compacting
+#   projected_minutes: 20          # default 20; 0 disables the projection
+#   projection_floor_percent: 80   # default 80; the projection counts only at or above this
+
 # Teamchat seats (Plans 00631, 00474). The team-only handlers stay enabled
 # and are silent in any session that resolves no team seat; this block only
 # says whether their guidance is written into CLAUDE.md for this project.

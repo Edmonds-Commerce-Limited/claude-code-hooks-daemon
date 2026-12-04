@@ -31,15 +31,26 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, Priority
 from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.core import AdvisoryResult
 from claude_code_hooks_daemon.core.handler_bases import StatusLineHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
+from claude_code_hooks_daemon.core.usage_compaction import (
+    UsageRiseMeter,
+    pre_limit_compaction_due,
+)
+from claude_code_hooks_daemon.core.usage_snapshot import (
+    FIVE_HOUR_KEY,
+    SEVEN_DAY_KEY,
+    UsageTracker,
+)
 from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     _CONTEXT_TIER_200K_CRITICAL_PCT,
     _CONTEXT_TIER_200K_ORANGE_PCT,
@@ -56,6 +67,7 @@ from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
+from claude_code_hooks_daemon.utils.usage_pause_gate import load_project_config, session_ceiling
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +79,13 @@ _SIDECAR_SUBDIR = "context-sidecar"
 
 # Bumped when the on-disk schema changes in a way a reader must notice.
 _SCHEMA_VERSION = 1
+
+# Sidecar field carrying the pre-limit compaction due record, or null (Plan 00479 Phase 9).
+# An extra field: the supervisor reader ignores keys it does not know, so the schema
+# version is not bumped.
+COMPACT_BEFORE_LIMIT_FIELD = "compact_before_limit"
+
+_PERCENT_DIVISOR = 100
 
 # Filename stem used when the Status payload carries no usable session id.
 _SESSION_ID_FALLBACK = "unknown"
@@ -110,6 +129,11 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         # restarts (new writer_pid); readers pair it with writer_pid + ts to
         # detect a fresh writer rather than treating a reset as staleness.
         self._seq: int = 0
+        # Injectable seam (tests substitute a fake); not a config option.
+        self._config_loader: Callable[[], Config] = load_project_config
+        # Recent usage readings for the projected-time compaction trigger; lock-guarded
+        # inside the meter because status-line renders are concurrent.
+        self._rise_meter = UsageRiseMeter()
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Run on every status event (writing is cheap and idempotent)."""
@@ -137,7 +161,7 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         tier = classify_context(used_pct, window_size, cfg)
 
         self._seq += 1
-        payload = {
+        payload: dict[str, Any] = {
             "schema_version": _SCHEMA_VERSION,
             "red": is_red(used_pct, window_size, cfg),
             "critical": is_critical(used_pct, window_size, cfg),
@@ -152,10 +176,73 @@ class ContextSidecarHandler(StatusLineHandlerBase):
             "ts": self._now(),
             "seq": self._seq,
             "writer_pid": os.getpid(),
+            COMPACT_BEFORE_LIMIT_FIELD: self._guarded_compact_before_limit(
+                hook_input, used_pct, window_size
+            ),
         }
 
         self._write_sidecar(session_id, payload)
         return AdvisoryResult(context=[])
+
+    def _guarded_compact_before_limit(
+        self, hook_input: dict[str, Any], used_pct: float, window_size: int
+    ) -> dict[str, str | float | int] | None:
+        """``_compact_before_limit``, or None when it fails, so the sidecar is still written."""
+        due: dict[str, str | float | int] | None = None
+        try:
+            due = self._compact_before_limit(hook_input, used_pct, window_size)
+        except Exception as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=(
+                    "compact_before_limit is an optional sidecar field; the red/critical "
+                    "signals must still be written"
+                ),
+            )
+        return due
+
+    def _compact_before_limit(
+        self, hook_input: dict[str, Any], used_pct: float, window_size: int
+    ) -> dict[str, str | float | int] | None:
+        """The pre-limit compaction due record for this render, or None (Plan 00479 Task 9.2).
+
+        Usage is read from this payload's own ``rate_limits`` through a throwaway
+        tracker (the shared parser, nothing persisted); a payload without usable
+        usage is never due. The context size is the sidecar's own ``pct`` of
+        ``window_size``.
+        """
+        now = self._now()
+        tracker = UsageTracker()
+        tracker.update_from_status_event(hook_input, now=now)
+        snapshot = tracker.latest(now=now)
+        if snapshot is None:
+            return None
+        minutes: dict[str, float] = {}
+        for name, window in (
+            (FIVE_HOUR_KEY, snapshot.five_hour),
+            (SEVEN_DAY_KEY, snapshot.seven_day),
+        ):
+            if window is None:
+                continue
+            self._rise_meter.observe(
+                name, window.used_percentage, window.resets_at, window.observed_at
+            )
+            projected = self._rise_meter.minutes_to_limit(
+                name, window.used_percentage, window.resets_at, now
+            )
+            if projected is not None:
+                minutes[name] = projected
+        config = self._config_loader()
+        due = pre_limit_compaction_due(
+            snapshot,
+            used_pct * window_size / _PERCENT_DIVISOR,
+            config.usage_compaction,
+            session_ceiling(config, hook_input),
+            now=now,
+            minutes_to_limit=minutes,
+        )
+        return None if due is None else due.as_dict()
 
     def _read_cost(self, hook_input: dict[str, Any]) -> float | None:
         """Extract session cost in USD if the payload carries it, else None.

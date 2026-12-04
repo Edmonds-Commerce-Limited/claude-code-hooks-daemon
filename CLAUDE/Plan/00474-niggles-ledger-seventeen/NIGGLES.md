@@ -9755,7 +9755,17 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 
 **Severity**: MEDIUM: every merge in a busy day leaves a branch in the merged pool for up to a day, and a session that merges often reaches the creation cap on held branches alone.
 
-**Status**: ⬜ Open. Fix direction: measure which wrapper shapes leave a child that the `/proc` scans miss. If none is found, release an exited-pid record's hold on an entry in a merged worktree once the entry has been quiet for `branches.evacuation_quiet_minutes`, the rule Task 2.9 applies to age-held entries. Test first.
+**Status**: ✅ Fixed. Measured first: a running child is missed by the `/proc` scans when its argv does not name the entry (a subshell forked from a long-lived shell fed on stdin, or a script file whose own text writes the entry) and it holds no descriptor on it at the instant of the scan; an inline `bash -c '... &'` carries the whole command in its argv and is seen. So the release is gated on quiet, not unconditional. For the evacuation of a merged worktree only, `read_background_records` now sets apart (`BackgroundRecords.finished`) a record whose pid is known and has exited or whose start time no longer matches, and such a record stops holding an entry once the entry has been unchanged for `branches.evacuation_quiet_minutes`. A record with no pid, a pid that is running or cannot be read, any `/proc` scan naming the entry, and an entry changed inside the window all still hold. The window is judged on the newest mtime and ctime across the whole entry and is never under 1 minute (`evacuation_quiet_minutes: 0` does not release at once); the dry run and `--apply` agree. Residual limit: a detached process that only reads the entry, or writes to it less often than the window, is not seen (its data is archived and restorable). The evacuation prints a `RELEASED` line naming the reason, the archive is the existing restorable one, and plain `scratch-sweep --apply` is unchanged.
+
+### N839 — a sub-agent may write only to the checkout the main thread happened to be in when it was dispatched
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a sub-agent dispatched to fix a defect in worktree A was denied R-SUBAGENT-CROSS-WORKTREE-WRITE on every edit inside A, because the main thread's shell had last changed directory into worktree B before the dispatch, so the guard bound the agent to B. An earlier agent given the same worktree A from a main thread sitting in the main checkout wrote to A without trouble. The agent's binding follows where the coordinator's shell last was, not the worktree the dispatch names, so the same brief succeeds or fails depending on an unrelated earlier `cd`.
+
+**Severity**: MEDIUM: a dispatched agent spends its whole run blocked and returns nothing, and the coordinator cannot see the cause until the agent reports it.
+
+**Status**: ⬜ Open. Fix direction: bind the agent to the worktree its dispatch prompt names (a single absolute worktree path, or `isolation: worktree`), falling back to the main thread's checkout only when the prompt names none; or warn at dispatch time when the prompt names a worktree other than the one the agent will be bound to. Test first.
 
 ### N840 — a stand-in re-rules and re-journals the same unchanged question on every awaiting-human stop
 
@@ -9787,12 +9797,12 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 
 **Status**: ⬜ Open. Fix direction: make `restart` (and `start`) wait until the socket accepts a connection before printing success, within a bounded time. Also check where the "27 event sockets failed to bind" figure comes from, since it does not match the new daemon's log. It may be the dead daemon's record. Test first.
 
-### N843 — a sub-agent's worktree fence is the parent's working directory at dispatch, not the worktree its brief names, and a Bash write crosses it
+### N843 — a sub-agent's Bash write crosses the worktree fence that denies its Write/Edit
 
-**Source**: self-observed in this repository, 2026-12-04.
+**Source**: self-observed in this repository, 2026-12-04. A second occurrence of N839's mis-bound fence, which this entry does not repeat.
 
-**Evidence**: the main thread had last changed directory into worktree A, then dispatched a developer agent whose brief said to work only in worktree B. R-SUBAGENT-CROSS-WORKTREE-WRITE denied every Write/Edit into B. Before it saw the guard, the agent had edited a test file in B through a Bash `python3` heredoc. That edit went through unexamined and was left half-applied and uncommitted. The agent then stopped. Re-dispatching after changing directory into B fixed the fence.
+**Evidence**: a developer agent bound (as N839 describes) to worktree A, briefed to work only in worktree B, edited a test file in B through a Bash `python3` heredoc before its first Write/Edit into B was denied R-SUBAGENT-CROSS-WORKTREE-WRITE. That Bash edit went through unexamined and was left half-applied and uncommitted. The agent then stopped and reported it.
 
-**Severity**: MEDIUM: a wasted dispatch and a corrupted uncommitted file. The Bash route defeats the fence the guard exists to keep.
+**Severity**: MEDIUM: the Bash route defeats the fence the guard exists to keep, and leaves a corrupted uncommitted file for the next agent.
 
-**Status**: ⬜ Open. Fix direction: (a) a SubagentStart/PreToolUse advisory when a dispatch prompt names a worktree path other than the parent's current one ("change directory there before dispatching"); (b) judge a sub-agent's Bash command that writes a file (the same `get_written_file_paths` accessor `lint_on_edit` uses) against the same fence. Test first.
+**Status**: ⬜ Open. Fix direction: judge a sub-agent's Bash command that writes a file (the same `get_written_file_paths` accessor `lint_on_edit` uses) against the same fence. Test first.

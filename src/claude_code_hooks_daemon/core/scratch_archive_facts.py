@@ -97,7 +97,7 @@ def container_in_use(
             resolved=root / session,
             relative=f"{relative_root}/{session}" if relative_root else None,
             cwds=reading.cwds,
-            commands=background.commands,
+            commands=(*background.commands, *background.finished),
             process_texts=reading.texts,
         )
     )

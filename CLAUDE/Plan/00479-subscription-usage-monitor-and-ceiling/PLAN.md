@@ -207,8 +207,8 @@ feedback loop.
   Done, merged at `c19f072db` after two review rounds ([report](subagent-reports/261010-task-6.1-visible-override-sonnet.md)):
   one marker reader (`read_usage_override`), `override_notices` on each prompt (guarded, so a usage-read failure
   never denies), and the chip (red over the ceiling, yellow under it, `override (end unknown)` for an unreadable
-  marker). Release note 012. Left: the pause-chip test in `test_usage_indicator.py` asserts only "no ⏸"; make it
-  fail the read for the pause record alone and assert `is None` again.
+  marker). Release note 012. The pause-chip test in `test_usage_indicator.py` now fails
+  the read for the pause record alone and asserts `is None` (Phase 9 branch).
 - [ ] ⬜ **Task 6.2**: A backstop the override cannot suppress. Blocked on owner question 5. Also covers the resume
   tick under an override, which lifts the pause without the Task 6.1 notice (the next ordinary prompt carries it).
   And an unreadable override marker: it counts as an override with no end, so it never expires while the file stays
@@ -283,31 +283,79 @@ Design:
 
 Tasks (TDD, red test first in each):
 
-- [ ] ⬜ **Task 9.1**: Ground truth. From transcripts and the usage snapshot
+- [x] ✅ **Task 9.1** ([report](subagent-reports/261204-task91-usage-rise-opus.md)): Ground truth. From transcripts and the usage snapshot
   history, measure how fast each window rises near the limit for a busy
   session (points per hour), per account (an account with a small allowance
   rises faster), to size the default margin. Confirm what the
   session can still do once a window reads 100%: whether a `/compact` is
-  refused or counted, and what Plan 00523's menu shows.
-- [ ] ⬜ **Task 9.2**: Daemon: a `usage_compaction` config block (enabled,
-  `threshold_percent`, per-window overrides as Phase 3 does) and a pure
-  function `pre_limit_compaction_due(snapshot, context_tokens, record)`.
-  When it is due, write a `<session>.compact-before-limit` record (window,
-  percentage, reset time) to the sidecar. A stale or missing snapshot never
-  makes it due (Task 4.7's rule).
+  refused or counted, and what Plan 00523's menu shows. Found:
+
+  - No usage history is kept; the rates come from four recorded limit hits.
+  - Account A's 5-hour window rose 34 points per hour on average, and about 50
+    in the hour before the limit. The weekly window rose 1 point per hour or
+    less.
+  - At 100% every request, `/compact` included, is refused until the reset.
+  - A compaction costs about 1 to 3 points warm.
+
+  This measurement first set the defaults at 80% for the 5-hour window and 90%
+  for the weekly window. The owner overrode both: the defaults are 97% on both
+  windows (see the owner override under Task 9.6).
+
+- [x] ✅ **Task 9.2** (`b39d69a1d`; release note 163): Daemon:
+
+  - A top-level `usage_compaction` config block: on by default, `five_hour`
+    97, `seven_day` 97 (the owner override, Task 9.6), an optional
+    `threshold_percent` for both, and `min_context_tokens` 100,000.
+  - A pure function `core/usage_compaction.py` `pre_limit_compaction_due`.
+  - The status-line context sidecar (`handlers/status_line/context_sidecar.py`)
+    writes `compact_before_limit` (`window`, `used_percent`, `resets_at`,
+    `trigger`, and `minutes_to_limit` when projected) or null.
+
+  A missing, stale or malformed reading is never due (Task 4.7's rule).
+
 - [ ] ⬜ **Task 9.3**: Supervisor: read the record, inject one continuing
   `/compact` at the next safe point under the rules above, and mark the record
   done. Inject nothing while a pause (Task 4.5) is in force; the pause owns
   that compaction.
-- [ ] ⬜ **Task 9.4**: Interaction with a configured ceiling. When a host
-  ceiling is lower than the pre-limit threshold, the pause path (Phase 4)
-  compacts and this one stands down. A threshold at or above the ceiling is
-  a config error, reported at load.
+
+- [x] ✅ **Task 9.4** (`b39d69a1d`, in `pre_limit_compaction_due`): Interaction
+  with a configured ceiling. When a host ceiling is at or below the pre-limit
+  threshold for a window, the pause path (Phase 4) compacts and this one
+  stands down for that window. A threshold above a ceiling is not an error:
+  the pause simply comes first.
+
 - [ ] ⬜ **Task 9.5**: Status line marker for "compaction due before the
   limit". Release note, `config-changes` entry, handler and supervisor docs
   (`CLAUDE/development/CcySupervisor.md`).
 
-Owner question 7 (below) is resolved: on by default, at 90% of either window.
+- [ ] ⬜ **Task 9.6** (the coordinator's suggestion, adopted): per-account
+  rise.
+
+  - Append each usage change to a bounded JSONL history, keyed by the weekly
+    reset time, which tells accounts apart without naming them
+    (`UsageTracker._persist_locked`; see the Task 9.1 report).
+  - [x] Add a second trigger: the projected time to the limit at the recent rate
+    is under 20 minutes. Whichever trigger fires first wins. Done in PR 376:
+    `UsageRiseMeter` (an in-memory, lock-guarded record of recent readings, so
+    it starts empty after a daemon restart), `usage_compaction.projected_minutes`
+    (default 20; 0 disables) and `projection_floor_percent` (default 80), and
+    `trigger` / `minutes_to_limit` in the sidecar record. Any host ceiling on a
+    window owns it for the projection; unchanged readings are stored at most every
+    30 seconds; a fall, or a rise of over 25 points, restarts a window's samples
+    (another account sharing the reset time). The persisted
+    per-account history in the bullet above remains open.
+
+  A small-allowance account or a burst of sub-agents climbs faster than a
+  fixed percent allows for.
+
+  **Owner override of the thresholds.** The owner said, relayed by the team
+  coordinator on 4 Dec: "90% is way too soon. 10% of ultra is a lot, its not
+  clear how much but I'd imagine this should kick in at 97% or someth9ing liek
+  that". That is the source of 97% on both windows, replacing the earlier 80% and
+  90% split from Task 9.1.
+
+Owner question 7 (below) is resolved: on by default; 97% of both windows, by the
+owner override above.
 
 ## Open questions for the owner
 
@@ -345,11 +393,12 @@ Owner question 7 (below) is resolved: on by default, at 90% of either window.
 7. **Resolved (owner's own words, read by the coordinator)**: Phase 9's
    default. The request says a session approaching the limit "must" be
    compacted before it runs out, so it is on by default for every session, at
-   90% of either window, with the 100,000-token context floor. Task 9.1's
-   measurement may move the 90%: set it from the data and report the new value
-   and why to the coordinator; no owner question is needed. The rise is
+   97% of either window, with the 100,000-token context floor. The 97% is the
+   owner's override of the earlier 90% ("90% is way too soon. 10% of ultra is a
+   lot, its not clear how much but I'd imagine this should kick in at 97% or
+   someth9ing liek that", relayed by the team coordinator on 4 Dec). The rise is
    measured per account, not as one estate figure, because an account with a
-   small allowance reaches 90% faster.
+   small allowance climbs faster than a fixed percent allows for.
 
 ## Success Criteria
 

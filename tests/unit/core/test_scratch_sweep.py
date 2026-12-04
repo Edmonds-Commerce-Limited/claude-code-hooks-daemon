@@ -1455,3 +1455,30 @@ class TestSweepAndApplyAgreeForSiblings:
         for name, verdict in verdicts.items():
             assert (verdict == "LIVE") == applied[name], (name, verdict, applied[name])
             assert applied[name] == (name in held), name
+
+
+class TestQuietSecondsForTheFinishedRelease:
+    """N838: idle time for releasing a finished record reads the newest ctime of the walk."""
+
+    @staticmethod
+    def _stats(newest_ctime_s: float) -> Any:
+        from claude_code_hooks_daemon.core.scratch_walk import EntryStats, NodeKind
+
+        return EntryStats(
+            name="e",
+            kind=NodeKind.DIRECTORY,
+            root_ctime_ns=0,
+            newest_ctime_ns=int(newest_ctime_s * 1e9),
+        )
+
+    def test_a_late_ctime_shortens_the_idle_time(self) -> None:
+        stats = self._stats(newest_ctime_s=9_990.0)
+        assert sweep_mod._quiet_seconds(stats, age_seconds=7_200.0, now=10_000.0) == 10.0
+
+    def test_an_old_ctime_leaves_the_age_unchanged(self) -> None:
+        stats = self._stats(newest_ctime_s=1_000.0)
+        assert sweep_mod._quiet_seconds(stats, age_seconds=60.0, now=10_000.0) == 60.0
+
+    def test_a_ctime_in_the_future_is_never_negative(self) -> None:
+        stats = self._stats(newest_ctime_s=20_000.0)
+        assert sweep_mod._quiet_seconds(stats, age_seconds=60.0, now=10_000.0) == 0.0
