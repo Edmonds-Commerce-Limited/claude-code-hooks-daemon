@@ -109,7 +109,7 @@ the code.
   `worktree remove` of a foreign-side path) when any record is `foreign-side`,
   naming the records and the safe route. Rule ID, `explain-rule` text,
   acceptance test.
-- [ ] ⬜ **Task 1.4**: Every surface that judges or suggests pruning reads
+- [x] ✅ **Task 1.4** (done: reap, evacuate, stale-checkouts/advisor, recovery text, branch-sweep and `--clean` read the side, never reap, count stale or prune a foreign-side or unverifiable record; release note 154): Every surface that judges or suggests pruning reads
   the side classification; a `foreign-side` record is reported "judge from
   the other side", not reaped, not counted as stale and never offered a
   prune: `worktree-reap` and `worktree_evacuate`; `utils/stale_checkouts.py`

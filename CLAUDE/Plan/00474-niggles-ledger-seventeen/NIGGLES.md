@@ -9685,3 +9685,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: HIGH: merged agent worktrees fill the merged pool and need a human to clear them.
 
 **Status**: ✅ Fixed by Plan 00646 Task 2.3 follow-up (release note 155): under `--reap` a worktree that passes every keep check gets the sweep's machine consent once the branch is also judged started and merged by the sweep's reflog judgement (a never-committed worktree inside `branches.unstarted_grace_hours`, or a detached one, is still kept); the archive, restore lines, re-checks and live-process refusal are unchanged.
+
+### N833 — a restart's auto-commit on the main checkout leaves local main diverged for good
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a daemon restart in the main checkout committed the regenerated CLAUDE.md block straight onto local `main` ("Auto: hooks daemon regenerated CLAUDE.md handler guidance"). Agents never push `main`, so the commit stayed local; the same regeneration later reached `origin/main` through another route. From then on every post-merge `git fetch && git merge --no-edit origin/main` made a merge commit instead of fast-forwarding: local `main` reported 13 commits ahead of `origin/main` while `git diff origin/main main` was empty. The only ways back to a fast-forward are destructive (a hard reset or a forced ref move), which agents must not run or request.
+
+**Severity**: MEDIUM: nothing is lost, but the main checkout's history grows a merge commit per merge, `git status` reports unpushed work that is not work, and the tidy route needs a human.
+
+**Status**: ⬜ Open. Fix direction: in the main checkout on the default branch, the restart should not commit the regenerated block; leave the file changed and let the next `merge origin/main` (which carries the same regeneration once a branch lands it) settle it, or regenerate on a branch. Separately, the post-merge step could detect "ahead only by merges, trees equal" and say so, naming the human-run fix rather than reporting unpushed commits. Test first.
