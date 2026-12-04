@@ -740,6 +740,13 @@ class TestSpawnCutoffMarker:
         config = Config(usage_spawn_cutoff=UsageSpawnCutoffConfig(enabled=False))
         assert "no spawns" not in self._render(tmp_path, 99, config)[0]
 
+    def test_no_marker_when_the_handler_is_disabled(self, tmp_path: Path) -> None:
+        """Review I2: nothing is denied, so the marker must not claim otherwise."""
+        config = Config.model_validate(
+            {"handlers": {"pre_tool_use": {"usage_spawn_cutoff": {"enabled": False}}}}
+        )
+        assert "no spawns" not in self._render(tmp_path, 99, config)[0]
+
     def test_no_marker_under_the_owners_override(self, tmp_path: Path) -> None:
         write_usage_override(tmp_path, self._SESSION, until=NOW + 3600, now=NOW)
         assert "no spawns" not in self._render(tmp_path, 99)[0]

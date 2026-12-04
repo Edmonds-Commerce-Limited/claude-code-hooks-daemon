@@ -87,6 +87,25 @@ class TestActive:
         )
         assert _active(tmp_path, _env(96.0, config=config)) is None
 
+    def test_the_handler_switched_off_means_no_cutoff(self, tmp_path: Path) -> None:
+        """Review I2: the handler's own switch turns the cutoff off everywhere it is read."""
+        config = Config.model_validate(
+            {"handlers": {"pre_tool_use": {"usage_spawn_cutoff": {"enabled": False}}}}
+        )
+        assert _active(tmp_path, _env(99.0, config=config)) is None
+
+    def test_the_handler_excluded_by_disable_tags_means_no_cutoff(self, tmp_path: Path) -> None:
+        config = Config.model_validate(
+            {"handlers": {"pre_tool_use": {"disable_tags": ["workflow"]}}}
+        )
+        assert _active(tmp_path, _env(99.0, config=config)) is None
+
+    def test_the_handler_enabled_explicitly_keeps_the_cutoff(self, tmp_path: Path) -> None:
+        config = Config.model_validate(
+            {"handlers": {"pre_tool_use": {"usage_spawn_cutoff": {"enabled": True}}}}
+        )
+        assert _active(tmp_path, _env(99.0, config=config)) is not None
+
     def test_a_host_ceiling_at_or_below_the_cutoff_owns_the_window(self, tmp_path: Path) -> None:
         config = Config(
             hosts={"runner": HostConfig(usage_ceiling=UsageCeilingConfig(max_used_percent=90))}

@@ -185,6 +185,43 @@ class TestAllowed:
             assert handler.handle(hook).decision == Decision.ALLOW
 
 
+class TestNoLoopWithTheLongRunningGuard:
+    """Review I1: the cutoff and long_running_command_guard must not send the agent in a circle."""
+
+    @staticmethod
+    def _verdict(tmp_path: Path, hook: dict[str, Any]) -> list[Decision]:
+        from claude_code_hooks_daemon.handlers.pre_tool_use.long_running_command_guard import (
+            LongRunningCommandGuardHandler,
+        )
+
+        cutoff = _handler(96.0)
+        guard = LongRunningCommandGuardHandler()
+        guard._spawn_env = cutoff._env
+        decisions: list[Decision] = []
+        with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
+            for handler in (cutoff, guard):
+                if handler.matches(hook):
+                    decisions.append(handler.handle(hook).decision)
+        return decisions
+
+    def test_a_long_foreground_command_and_its_background_retry_do_not_both_deny(
+        self, tmp_path: Path
+    ) -> None:
+        foreground = _hook("Bash", command="pytest tests/unit -q")
+        background = _hook("Bash", command="pytest tests/unit -q", run_in_background=True)
+        foreground_verdict = self._verdict(tmp_path, foreground)
+        background_verdict = self._verdict(tmp_path, background)
+        assert Decision.DENY in background_verdict
+        assert Decision.DENY not in foreground_verdict
+
+    def test_the_background_deny_names_the_foreground_way_out(self, tmp_path: Path) -> None:
+        hook = _hook("Bash", command="pytest tests/unit -q", run_in_background=True)
+        result = _decide(tmp_path, _handler(96.0), hook)
+        assert result is not None
+        assert "foreground" in result.reason
+        assert "long_running_command_guard" in result.reason
+
+
 class TestGuidance:
     def test_one_rule_backs_the_deny(self) -> None:
         rules = UsageSpawnCutoffHandler().get_rules()

@@ -23,6 +23,11 @@ command ending in a lone ``&``; a ``timeout`` at or below the threshold; and
 anything the command-position view blanks as data (a commit message, an
 ``echo`` argument, a heredoc body).
 
+**It stands aside for the usage spawn cutoff** (Plan 00479 Task 7.1). While
+``utils.usage_spawn_cutoff.active_spawn_cutoff`` reports the cutoff active, the
+cutoff refuses ``run_in_background``, so a long command is allowed in the
+foreground with an advisory naming the cutoff instead of being sent there.
+
 **It cannot loop on its own text.** The deny gives the same command back with
 ``run_in_background`` set, which is never judged, and recommends the Monitor
 tool for waiting on a condition. It never recommends a foreground ``timeout``
@@ -38,6 +43,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Mapping
 from typing import Any, Final
 
@@ -53,6 +59,7 @@ from claude_code_hooks_daemon.core import AcceptanceTest, Decision, GatingResult
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.handler_scope import HandlerScope
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+from claude_code_hooks_daemon.core.usage_spawn_cutoff import SpawnCutoff
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.escape_hatch import command_declares_hatch
@@ -63,6 +70,8 @@ from claude_code_hooks_daemon.utils.long_running_command import (
     LongRunningPolicy,
     classify,
 )
+from claude_code_hooks_daemon.utils.usage_pause_gate import PauseEnvironment
+from claude_code_hooks_daemon.utils.usage_spawn_cutoff import active_spawn_cutoff
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +236,8 @@ class LongRunningCommandGuardHandler(PreToolUseHandlerBase):
         self._extra_slow_patterns: Any = []
         self._extra_fast_programs: Any = []
         self._exempt_patterns: Any = []
+        # Reads the usage spawn cutoff (Plan 00479 Task 7.1); tests substitute fakes.
+        self._spawn_env = PauseEnvironment()
 
     @staticmethod
     def validate_options(options: Mapping[str, Any]) -> dict[str, str]:
@@ -332,6 +343,9 @@ class LongRunningCommandGuardHandler(PreToolUseHandlerBase):
         denying = [f for f in findings if f.kind in _DENYING_ORDER]
         if not denying:
             return self._no_timeout_advice(findings)
+        cutoff = active_spawn_cutoff(hook_input, self._spawn_env)
+        if cutoff is not None:
+            return self._foreground_under_cutoff(denying, cutoff)
         message = self._long_message(command, denying)
         if self._mode_value() == _MODE_ADVISE:
             return GatingResult(
@@ -340,6 +354,27 @@ class LongRunningCommandGuardHandler(PreToolUseHandlerBase):
                 guidance=message,
             )
         return GatingResult.deny(message)
+
+    @staticmethod
+    def _foreground_under_cutoff(denying: list[Finding], cutoff: SpawnCutoff) -> GatingResult:
+        """Allow a long command in the foreground while the usage spawn cutoff is active.
+
+        Plan 00479 Task 7.1 review I1: the cutoff refuses ``run_in_background``, so the
+        background form this guard would give back is refused too, and the two would
+        send the agent in a circle. A foreground run is the only way left.
+        """
+        seen = ", ".join(dict.fromkeys(f"{f.kind.value}: {f.subject}" for f in denying))
+        return GatingResult(
+            decision=Decision.ALLOW,
+            context=[f"{_RULE_FOR_KIND[f.kind]}: {f.subject}" for f in denying],
+            guidance=(
+                f"[{RuleID.USAGE_SPAWN_CUTOFF}] This call looks long ({seen}), but the "
+                f"usage spawn cutoff is active (the {cutoff.window} window is at "
+                f"{math.floor(cutoff.used_percent)}%, cutoff {cutoff.threshold:g}%), which "
+                "refuses background commands. It runs in the foreground: keep it bounded "
+                "with `timeout`, and keep winding up."
+            ),
+        )
 
     def _no_timeout_advice(self, findings: tuple[Finding, ...]) -> GatingResult:
         """The advisory for a command of unknown length."""

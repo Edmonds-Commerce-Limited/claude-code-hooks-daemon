@@ -30,17 +30,24 @@ from __future__ import annotations
 import math
 from typing import Any, Final
 
-from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
+from claude_code_hooks_daemon.constants import HandlerID, HookInputField, Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision, GatingResult
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.handler_scope import HandlerScope
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.usage_snapshot import FIVE_HOUR_KEY, SEVEN_DAY_KEY
-from claude_code_hooks_daemon.core.usage_spawn_cutoff import SpawnCutoff, spawn_kind
+from claude_code_hooks_daemon.core.usage_spawn_cutoff import (
+    SPAWN_KIND_BACKGROUND_BASH,
+    SpawnCutoff,
+    spawn_kind,
+)
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.usage_pause_gate import PauseEnvironment
-from claude_code_hooks_daemon.utils.usage_spawn_cutoff import active_spawn_cutoff
+from claude_code_hooks_daemon.utils.usage_spawn_cutoff import (
+    SPAWN_CUTOFF_HANDLER_TAGS,
+    active_spawn_cutoff,
+)
 
 _WINDOW_NAMES: Final[dict[str, str]] = {FIVE_HOUR_KEY: "5-hour", SEVEN_DAY_KEY: "7-day"}
 
@@ -73,14 +80,23 @@ def _rule() -> Rule:
     )
 
 
+#: The way out for a refused background command (review I1): the long-running guard
+#: reads the same cutoff and does not send it back to the background.
+_FOREGROUND_WAY_OUT: Final[str] = (
+    " Run the command in the foreground instead (bounded with `timeout` if it is long): "
+    "long_running_command_guard allows a long foreground command while this cutoff is active."
+)
+
+
 def _describe(cutoff: SpawnCutoff, kind: str) -> str:
     """The specific line: which window, its percent, the threshold and what was refused."""
     window = _WINDOW_NAMES.get(cutoff.window, cutoff.window)
+    way_out = _FOREGROUND_WAY_OUT if kind == SPAWN_KIND_BACKGROUND_BASH else ""
     return (
         f"USAGE SPAWN CUTOFF: the {window} usage window is at "
         f"{math.floor(cutoff.used_percent)}% (spawn cutoff {cutoff.threshold:g}%), so "
-        f"{kind} is refused. Wind up: let running sub-agents finish and harvest them, "
-        "commit and push, journal."
+        f"{kind} is refused.{way_out} Wind up: let running sub-agents finish and harvest "
+        "them, commit and push, journal."
     )
 
 
@@ -93,7 +109,8 @@ class UsageSpawnCutoffHandler(PreToolUseHandlerBase):
             priority=Priority.USAGE_SPAWN_CUTOFF,
             terminal=True,
             scope=HandlerScope.MAIN,
-            tags=[HandlerTag.BLOCKING, HandlerTag.WORKFLOW],
+            # One tuple, so the enablement check that reads this config agrees.
+            tags=list(SPAWN_CUTOFF_HANDLER_TAGS),
         )
         # The seams the cutoff reads the world through; tests substitute fakes.
         self._env = PauseEnvironment()

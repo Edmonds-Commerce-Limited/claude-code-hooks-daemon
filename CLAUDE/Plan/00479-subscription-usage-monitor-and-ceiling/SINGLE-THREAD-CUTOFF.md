@@ -25,6 +25,11 @@ What that settles for the questions below:
    so nothing holds past `usage-pause clear`; the cutoff has no override of its own.
 5. **Status line marker: yes**, an engineering choice, so the reason a spawn is denied is visible.
 
+Not built from the proposal below: step 2's one-time notice "when the threshold is first crossed".
+Every deny already carries the wind-up instruction (harvest, commit and push, journal), and the
+status line shows `🧵 no spawns` for as long as the cutoff holds. A separate notice would add only
+a second copy of the same instruction (Task 7.1, built 2026-12-04).
+
 The compact near the limit is Phase 9, already on by default at 97%.
 
 ## The proposal, as filed
