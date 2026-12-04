@@ -701,3 +701,61 @@ class TestHandlerContract:
 
     def test_acceptance_tests_declared(self) -> None:
         assert UsageIndicatorHandler().get_acceptance_tests()
+
+
+class TestCompactionDueMarker:
+    """Plan 00479 Task 9.5: ``⏳ compact`` names the window that makes a compaction due."""
+
+    @staticmethod
+    def _payload(seven_day: float, tokens_pct: float = 50.0) -> dict[str, object]:
+        payload = load_status_payload("main_thread_integer.json")
+        payload["rate_limits"]["seven_day"]["used_percentage"] = seven_day
+        payload["context_window"] = {
+            "used_percentage": tokens_pct,
+            "context_window_size": 1_000_000,
+        }
+        return payload
+
+    def _render_payload(self, payload: dict[str, object], config: Config | None = None) -> str:
+        get_data_layer().usage.update_from_status_event(payload, now=NOW)
+        handler = UsageIndicatorHandler()
+        handler._config_loader = lambda: config or Config()
+        result = handler.handle(payload)
+        assert result.context
+        return _plain(result.context[0])
+
+    def test_marker_names_the_window_and_percentage(self) -> None:
+        text = self._render_payload(self._payload(98))
+        assert text.endswith("7d 98% 6d 22h ⏳ compact 7d 98%")
+
+    def test_no_marker_below_the_threshold(self) -> None:
+        assert "compact" not in self._render_payload(self._payload(90))
+
+    def test_no_marker_for_a_small_context(self) -> None:
+        assert "compact" not in self._render_payload(self._payload(98, tokens_pct=1.0))
+
+    def test_no_marker_when_the_feature_is_off(self) -> None:
+        config = Config(usage_compaction={"enabled": False})
+        assert "compact" not in self._render_payload(self._payload(98), config)
+
+    def test_no_marker_without_context_figures(self) -> None:
+        payload = self._payload(98)
+        del payload["context_window"]
+        assert "compact" not in self._render_payload(payload)
+
+    def test_marker_shows_projected_minutes(self) -> None:
+        handler = UsageIndicatorHandler()
+        payload = self._payload(85)
+        get_data_layer().usage.update_from_status_event(payload, now=NOW)
+        handler._config_loader = Config
+        window = get_data_layer().usage.latest(now=NOW)
+        assert window is not None and window.seven_day is not None
+        resets = window.seven_day.resets_at
+        handler._rise_meter.observe("seven_day", 75.0, resets, NOW - 600)
+        text = _plain(handler.handle(payload).context[0])
+        assert text.endswith("⏳ compact 7d ~15m")
+
+    def test_explanation_mentions_the_marker(self) -> None:
+        explanation = UsageIndicatorHandler().explain_segment()
+        assert "⏳" in explanation.glyphs
+        assert "compact" in explanation.how_to_read
