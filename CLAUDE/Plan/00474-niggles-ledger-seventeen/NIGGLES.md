@@ -9901,3 +9901,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM: a red CI shard on unrelated work costs a re-run and a diagnosis each time.
 
 **Status**: ⬜ Open. Fix direction: make the growth proof count operations (or use input sizes far enough apart that load cannot hide the curve) instead of measuring wall-clock time.
+
+### N851 — branch-sweep keeps a merged worktree forever when it holds ignored notes outside `untracked/scratch/`
+
+**Source**: the branch-hygiene dogfood sweep (`branch-sweep --clean --remote --apply`) on this repository.
+
+**Evidence**: two merged worktrees were skipped with "holds N path(s) a removal would lose". The paths were coordinator briefs and test captures written at the worktree's `untracked/` top level, such as `untracked/brief-x.md` and `untracked/qa.txt`. The evacuation path archives only `untracked/scratch/`, so these notes block removal with no automatic route out. The remote branches were deleted; the local branch and the worktree stay.
+
+**Severity**: MEDIUM: every seat that writes a brief or capture into a worktree's `untracked/` leaves a merged branch the sweep can never clear, which fills the merged-branch pool.
+
+**Status**: ⬜ Open. Fix direction: once the branch is proven merged, archive ignored files under `untracked/` into the same restorable store the scratch evacuation uses, with a restore line per entry. Keep refusing for ignored content outside `untracked/` (venvs, build output). Briefing guidance should also point captures at the session scratch directory.
