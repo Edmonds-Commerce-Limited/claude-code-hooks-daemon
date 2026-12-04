@@ -4,7 +4,8 @@ The playbook harness is a blocking release gate. A lint probe whose linter
 outlives lint_on_edit's 15 s budget never reaches the handler's verdict, so the
 harness reports it INCONCLUSIVE and the gate goes red on runner speed alone.
 The budget is deliberately not raised; instead each job that runs the harness
-warms the cold toolchains first, so disk and JIT caches are populated. Swift
+warms the cold toolchains first, so their files are in the page cache (a
+separate process shares no JIT state, so a CPU-starved runner is not helped). Swift
 and Go were warmed already; the Kotlin compiler (a JVM tool, slowest to start)
 was not, and failed the gate twice on one day.
 
