@@ -9714,4 +9714,14 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged worktrees and their branches stay held for as long as the session lives (the merged pool fills), and the stated rule ("an old, quiet session directory can go while its owner still runs elsewhere") does not hold across checkouts.
 
-**Status**: ⬜ Open. Fix direction: match the relative needle only as a relative token (not preceded by `/` or another path component), or resolve each token against the process's cwd and compare resolved paths; keep the absolute needle as is. Tests: an absolute path into another checkout with the same relative tail does not pin; a relative token typed in this checkout still does. Test first.
+**Status**: ✅ Fixed by Plan 00646 follow-up (release note 159, PR 370): a relative needle is dropped only when the shell word before it is a literal absolute path (no `$`, backtick, `(`, `{`, `~`, quote, glob character or backslash) whose real path is not this checkout; relative tokens, run-time paths, globs, `~` and symlink aliases still pin. Original fix direction: match the relative needle only as a relative token, or resolve each token against the process's cwd; keep the absolute needle as is.
+
+### N836 — a recorded background command that `cd`s into one checkout pins same-named scratch in every other checkout for a day
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: after the N835 fix merged, `branch-sweep --clean --apply` still kept a merged worktree with `evacuation refused: t.txt: LIVE`. The evacuation classification gave the reason `a tracked background command names the entry`. The only record naming it was a finished background command from the main session, `cd /workspace/untracked/worktrees/<other> && ... > untracked/scratch/t.txt 2>&1; tail -n 12 untracked/scratch/t.txt`: its relative tokens can only resolve inside `<other>`, a different checkout. Records are kept for `scratch.background_record_max_age_hours` (24), so one such command holds a same-named entry in every merged worktree for a day. The refusal line itself names no reason (`t.txt: LIVE`), so finding the record needed code.
+
+**Severity**: MEDIUM: merged worktrees and their branches stay in the merged pool for a day per stray record, and the refusal does not say what holds them.
+
+**Status**: ✅ Fixed by Plan 00646 follow-up (release note 160): `command_names_path` resolves a bare relative needle against a leading `cd <literal absolute path> &&` (not `;`, no `..` in the target) that nothing later undoes. Any of these holds: a later directory change or re-rooting flag, a lone `&`, a run-time built path (`$`, backtick, `~`), a `..` anywhere in the rest, or any absolute path in this checkout. The release also needs `realpath(cd_dir/needle)` to differ from `realpath(root/needle)`. The evacuation refusal line now appends the row's first reason. Three review rounds each found false releases (a `;` after a failed cd, a lone `&`, tools that re-root, `..` words and glued `-d..`, symlinked scratch), all fixed test-first.

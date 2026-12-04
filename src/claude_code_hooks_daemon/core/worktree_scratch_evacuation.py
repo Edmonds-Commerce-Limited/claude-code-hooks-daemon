@@ -186,6 +186,12 @@ def _report_blockers(report: SweepReport, quiet_minutes: float) -> list[str]:
     return blockers
 
 
+def _holding(row: EntryRow) -> str:
+    """``name: VERDICT``, followed by the row's first reason when it has one."""
+    line = f"{row.name}: {row.verdict.value}"
+    return f"{line} ({row.reasons[0]})" if row.reasons else line
+
+
 def _row_blocker(row: EntryRow, quiet_minutes: float) -> str:
     """Why ``row`` refuses the worktree, or "" when it may be evacuated."""
     if is_session_dir_name(row.name):
@@ -193,11 +199,11 @@ def _row_blocker(row: EntryRow, quiet_minutes: float) -> str:
     if not row.walk_complete:
         return f"{row.name}: walk incomplete"
     if row.due:
-        return "" if row.verdict in _EVACUABLE else f"{row.name}: {row.verdict.value}"
+        return "" if row.verdict in _EVACUABLE else _holding(row)
     if row.ttl_hold is None:
         # LIVE because something uses it (a process, an open file, a recorded
         # command, the minimum age): age never releases it.
-        return f"{row.name}: {row.verdict.value}"
+        return _holding(row)
     if row.ttl_hold not in _EVACUABLE:
         return f"{row.name}: {row.ttl_hold.value} (not yet due)"
     if row.idle_for() < quiet_minutes * _SECONDS_PER_MINUTE:
