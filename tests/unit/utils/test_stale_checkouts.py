@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.core.worktree_reaping import MINIMUM_AGE_SECONDS
+from claude_code_hooks_daemon.core.worktree_side import write_origin_marker
 from claude_code_hooks_daemon.daemon.paths import get_pid_path, pid_file_name, pid_path_for
 from claude_code_hooks_daemon.daemon.process_verification import RootProof
 from claude_code_hooks_daemon.utils.stale_checkouts import (
@@ -74,6 +75,12 @@ def _add_worktree(repo: Path, tmp_path: Path, branch: str) -> Path:
     path = tmp_path / f"wt-{branch}"
     _git(repo, "worktree", "add", "-b", branch, str(path))
     return path
+
+
+def _remove_proven_gone(repo: Path, wt: Path) -> None:
+    """Delete a worktree directory and record that THIS side made it (truly-gone)."""
+    write_origin_marker(repo / ".git", wt.name, repo)
+    shutil.rmtree(wt)
 
 
 def _old(_path: Path) -> float | None:
@@ -170,7 +177,7 @@ class TestFindStaleWorktrees:
     def test_missing_directory_is_prunable(self, repo: Path, tmp_path: Path) -> None:
         wt = _add_worktree(repo, tmp_path, "gone")
         _commit(wt, "x.txt")
-        shutil.rmtree(wt)
+        _remove_proven_gone(repo, wt)
 
         found = find_stale_worktrees(
             repo, "main", now=time.time(), age_fn=_old, process_cwds_fn=_no_processes
@@ -186,7 +193,7 @@ class TestFindStaleWorktrees:
         wt = _add_worktree(repo, tmp_path, "gone-merged")
         _commit(wt, "x.txt")
         _git(repo, "merge", "--no-ff", "gone-merged", "-m", "merge")
-        shutil.rmtree(wt)
+        _remove_proven_gone(repo, wt)
 
         found = find_stale_worktrees(
             repo, "main", now=time.time(), age_fn=_old, process_cwds_fn=_no_processes
@@ -213,7 +220,7 @@ class TestFindStaleWorktrees:
     ) -> None:
         path = tmp_path / "wt-detached"
         _git(repo, "worktree", "add", "--detach", str(path))
-        shutil.rmtree(path)
+        _remove_proven_gone(repo, path)
 
         found = find_stale_worktrees(
             repo, "main", now=time.time(), age_fn=_old, process_cwds_fn=_no_processes
@@ -618,7 +625,7 @@ class TestCollectStaleReport:
 
     def test_reports_a_missing_worktree(self, repo: Path, tmp_path: Path) -> None:
         wt = _add_worktree(repo, tmp_path, "gone")
-        shutil.rmtree(wt)
+        _remove_proven_gone(repo, wt)
 
         report = collect_stale_report(repo, "main", processes_fn=_no_daemons)
 
@@ -792,7 +799,7 @@ class TestCollectStaleReportDeadline:
         _commit(wt, "new.txt")
         _git(root, "merge", "--no-ff", "done", "-m", "merge done")
         # A missing directory reports on merge status without the age gate.
-        shutil.rmtree(wt)
+        _remove_proven_gone(root, wt)
 
         report = collect_stale_report(root, None, processes_fn=_no_daemons)
 

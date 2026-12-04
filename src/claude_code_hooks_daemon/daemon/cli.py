@@ -11555,6 +11555,7 @@ def cmd_worktree_reap(
         reap_refusal_reason,
         reap_worktree,
     )
+    from claude_code_hooks_daemon.core.worktree_side import WorktreeSide
     from claude_code_hooks_daemon.daemon import worktree_evacuate
 
     repo_root = Path(getattr(args, "project_root", None) or get_project_path(None))
@@ -11664,6 +11665,9 @@ def cmd_worktree_reap(
         locked_paths: frozenset[Path] | None,
     ) -> str | None:
         """Why ``state`` is kept, name first, or None when nothing but blockers can keep it."""
+        if state.side is not WorktreeSide.LIVE:
+            # Made on the other side (or of unknown side): only that side can judge it.
+            return reap_refusal_reason(state)
         if locked_paths is None:
             return f"{state.name}: git worktree list failed, so a lock cannot be ruled out"
         if not (process_cwds_fn or default_process_cwds)():

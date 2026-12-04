@@ -857,3 +857,17 @@ def reset_project_context():
     yield  # Let the test run
     # After test completes, reset ProjectContext
     ProjectContext.reset()
+
+
+@pytest.fixture
+def listed_paths_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read every worktree path a canned listing names as present on this side.
+
+    The canned listings of the reap tests name paths that are not on disk, and the
+    side classification (Plan 00646) reads a missing path as made on the other side.
+    Opt in with ``pytest.mark.usefixtures("listed_paths_exist")`` when that is not
+    the subject under test.
+    """
+    from claude_code_hooks_daemon.core import worktree_side
+
+    monkeypatch.setattr(worktree_side, "_path_is_missing", lambda _path: False)

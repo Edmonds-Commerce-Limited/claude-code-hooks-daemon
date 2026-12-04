@@ -42,6 +42,11 @@ from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
     evacuation_gate,
     session_names,
 )
+from claude_code_hooks_daemon.core.worktree_side import (
+    classify_listing,
+    other_side_note,
+    read_common_git_dir,
+)
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
@@ -303,13 +308,25 @@ def _precondition_refusal(main: Path, worktree: Path, seams: EvacuateSeams) -> t
         or found.main_worktree_root().resolve() != main.resolve()
     ):
         return f"{main} is not the main checkout; evacuation runs from there only", ""
-    listing = (seams.git_runner or run_git)(main, "worktree", "list", "--porcelain")
+    runner = seams.git_runner or run_git
+    listing = runner(main, "worktree", "list", "--porcelain")
     if listing.returncode != 0:
         return f"git worktree list failed: {listing.stderr.strip()}", ""
+    common = read_common_git_dir(main, runner)
+    if common is None:
+        return f"git could not name the common git dir of {main}", ""
+    classified = classify_listing(parse_worktree_porcelain(listing.stdout), common)
+    for item in classified:
+        note = other_side_note(item.side)
+        if note is not None and worktree.resolve() in {
+            item.record.path.resolve(),
+            *([item.local_path.resolve()] if item.local_path is not None else []),
+        }:
+            # Recorded by the other side, its path looks missing here; the match below
+            # would call it unregistered. Name the real reason and touch nothing.
+            return f"{worktree}: {note}; evacuation runs only from the side that made it", ""
     records = [
-        record
-        for record in parse_worktree_porcelain(listing.stdout)
-        if record.path.resolve() == worktree.resolve()
+        item.record for item in classified if item.record.path.resolve() == worktree.resolve()
     ]
     if len(records) != 1 or worktree.resolve() == main.resolve():
         return f"{worktree} is not one registered linked worktree of {main}", ""

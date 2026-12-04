@@ -91,13 +91,23 @@ def _dirty_state(name: str = "agent-bbb-222") -> WorktreeState:
 
 
 class _FakeGit:
-    def __init__(self, remove: _Completed | None = None, branch: _Completed | None = None) -> None:
+    def __init__(
+        self,
+        remove: _Completed | None = None,
+        branch: _Completed | None = None,
+        listing: str = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n",
+    ) -> None:
         self.remove = remove if remove is not None else _ok()
         self.branch = branch if branch is not None else _ok()
+        self.listing = listing
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, cwd: Path, *args: str, **_: object) -> _Completed:
         self.calls.append(args)
+        if args[:2] == ("worktree", "list"):
+            return _ok(self.listing)  # read only to decide whether a prune is safe
+        if args[0] == "rev-parse":
+            return _ok("/repo/.git\n")
         if args[0] == "worktree":
             return self.remove
         if args[0] == "branch":
@@ -273,7 +283,9 @@ class TestRemovingATreeIsNotAMetadataQuery:
         assert not outcome.removed
         assert "interrupted" in outcome.detail
         assert "partial" in outcome.detail
-        assert len(git.calls) == 1, "it must not go on to touch the branch"
+        assert not [
+            call for call in git.calls if call[0] == "branch"
+        ], "it must not touch the branch"
 
     def test_a_timed_out_removal_names_the_recovery(self) -> None:
         git = _FakeGit(remove=subprocess.CompletedProcess([], GIT_TIMED_OUT, "", "timed out"))
@@ -286,6 +298,20 @@ class TestRemovingATreeIsNotAMetadataQuery:
         outcome = reap_worktree(Path("/repo"), _clean_state(branch=None), run_fn=git)
         assert "git worktree prune" in outcome.detail
         assert "git branch -d" not in outcome.detail
+
+    def test_the_recovery_is_no_bare_prune_while_another_sides_record_exists(self) -> None:
+        listing = (
+            "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\n"
+            "worktree /nonexistent-host/repo/wts/far\nHEAD def\nbranch refs/heads/far\n"
+        )
+        git = _FakeGit(
+            remove=subprocess.CompletedProcess([], GIT_TIMED_OUT, "", "timed out"),
+            listing=listing,
+        )
+        outcome = reap_worktree(Path("/repo"), _clean_state(branch="wip/x"), run_fn=git)
+        assert "no bare git worktree prune" in outcome.detail
+        assert "judge it from the other side" in outcome.detail
+        assert "git branch -d wip/x" in outcome.detail
 
     def test_an_ordinary_refusal_is_not_described_as_an_interruption(self) -> None:
         git = _FakeGit(remove=_fail("contains modified or untracked files"))
