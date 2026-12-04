@@ -291,6 +291,61 @@ class TestABracedVariableBeforeAPath:
         _built(project)
         assert _decision(_bash(project, command)) is Decision.ALLOW
 
+    @pytest.mark.parametrize("lead", ["${A}", "$A", "${s}", "$s", "${PWD}", "$PWD"])
+    @pytest.mark.parametrize(
+        "rest",
+        [
+            "zo{r..r}k",
+            "{z..z}ork",
+            "\\zork",
+            "zor\\k",
+            "z${B}ork",
+            "${B}zork",
+            "z$(echo o)rk",
+            "zo$'r'k",
+            "${B}/\\zork",
+            "zork",
+        ],
+    )
+    @pytest.mark.parametrize("prefix", ['cd "$D" && cat ', 's="$(cd "$D" && pwd)"; cat '])
+    def test_a_decoded_word_after_a_variable_lead_denies(
+        self, project: Project, prefix: str, lead: str, rest: str
+    ) -> None:
+        (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        assert _decision(_bash(project, f"{prefix}{lead}/{rest}")) is Decision.DENY
+
+    @pytest.mark.parametrize("word", ["${A}x/zork", "${A}ommon/zork", "$Ax/zork"])
+    def test_a_variable_glued_to_text_fails_closed(self, project: Project, word: str) -> None:
+        (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        assert _decision(_bash(project, f'cd "$D" && cat {word}')) is Decision.DENY
+
+    def test_an_unbraced_variable_lead_with_a_harmless_word_is_allowed(
+        self, project: Project
+    ) -> None:
+        (project.root / "roles" / "common" / "zork").symlink_to(project.root / "r.md")
+        _built(project)
+        assert _decision(_bash(project, 'cd "$D" && cat $LOG_DIR/x.log')) is Decision.ALLOW
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ('cat "${A}/x.log" ok', 'cat "x.log" ok'),
+            ('cat "${A}"/x.log', "cat x.log"),
+            ("cat $A/${B}/x", "cat x"),
+            ("cat ${A}/z$(echo o)rk", "cat z*rk"),
+            ("cat ${A}/${B}z", "cat *z"),
+            ("cat ${A}x/zork", "cat ${A}x/zork"),
+            ("cat a${A}/zork", "cat a${A}/zork"),
+            ('x="$(f "${A}")" y', 'x="$(f "${A}")" y'),
+        ],
+    )
+    def test_the_lead_is_removed_from_the_text_before_decoding(
+        self, text: str, expected: str
+    ) -> None:
+        assert sfm._without_parameter_lead_text(text) == expected
+
     def test_a_braced_variable_mid_path_fails_closed(self, project: Project) -> None:
         (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
         _built(project)

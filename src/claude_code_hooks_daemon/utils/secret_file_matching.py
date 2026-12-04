@@ -3712,7 +3712,32 @@ def _mention_token_stream(
             import_stripped, deadline=deadline, words=words_for_normalised_stream
         ),
         _file_url_path_tokens(import_stripped, deadline=deadline, words=words_for_file_url_stream),
+        _leadless_tokens(
+            import_stripped,
+            deadline=deadline,
+            bash_tool_command=bash_tool_command,
+            source_code=source_code,
+        ),
     )
+
+
+def _leadless_tokens(
+    command: str, *, deadline: float | None, bash_tool_command: bool, source_code: bool
+) -> Iterator[str]:
+    """The decoded words of ``command`` once each ``${NAME}/`` lead is removed (GitHub #394 review 3).
+
+    Decoding drops an unset variable, so ``${A}/zo{r..r}k`` reads as the absolute
+    ``/zork``; the same text without its lead decodes to the relative ``zork``,
+    which is judged against the computed directories. Nothing is yielded when
+    no word has a lead.
+    """
+    leadless = _without_parameter_lead_text(command)
+    if leadless == command:
+        return
+    yield from _brace_expansion_tokens(
+        leadless, bash_tool_command=bash_tool_command, source_code=source_code
+    )
+    yield from _normalised_word_tokens(leadless, deadline=deadline)
 
 
 def _parameter_lead_words(command: str) -> Iterator[str]:
@@ -4786,6 +4811,57 @@ _BRACE_SEQUENCE_BODY: Final[re.Pattern[str]] = re.compile(
 _BARE_PARAMETER_BODY: Final[re.Pattern[str]] = re.compile(
     r"[#!]?(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]{}]*\])?|[0-9@*#?$!-])"
 )
+
+
+#: A ``{NAME}`` left by the tokeniser's split at ``$`` (``${NAME}``), anywhere in a component.
+_BRACED_PARAMETER_REFERENCE: Final[re.Pattern[str]] = re.compile(
+    r"\{" + _BARE_PARAMETER_BODY.pattern + r"\}"
+)
+#: A parameter lead at a word's start: ``${NAME}/``, ``$NAME/``, with the quotes ``"${NAME}"/`` may carry.
+_PARAMETER_REFERENCE_TEXT: Final[str] = (
+    r"\$(?:\{" + _BARE_PARAMETER_BODY.pattern + r"\}|[A-Za-z_][A-Za-z0-9_]*)"
+)
+_PARAMETER_LEADS_TEXT: Final[str] = (
+    r"(?:" + _PARAMETER_REFERENCE_TEXT + r"/+|\"" + _PARAMETER_REFERENCE_TEXT + r"\"/+)+"
+)
+_SUBSTITUTION_TEXT: Final[re.Pattern[str]] = re.compile(
+    r"\$\([^()]*\)|`[^`]*`|\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*"
+)
+#: What a word holds after its lead: ordinary characters, escapes and substitutions.
+_WORD_ATOMS_TEXT: Final[str] = _SUBSTITUTION_TEXT.pattern + r"""|\$'[^']*'|\\.|[^\s$`;&|()<>"'\\]"""
+#: A word's lead, then the rest of that word. A lead that follows an opening quote sits
+#: inside it, so its rest stops at the next quote (a closing one is not an opening one).
+_PARAMETER_LEAD_WORD: Final[re.Pattern[str]] = re.compile(
+    r"(?:(?<=[\"'])"
+    + _PARAMETER_LEADS_TEXT
+    + r"(?P<quoted_rest>(?:"
+    + _WORD_ATOMS_TEXT
+    + r")*)|(?<![^\s;&|(<>=])"
+    + _PARAMETER_LEADS_TEXT
+    + r"(?P<rest>(?:"
+    + _WORD_ATOMS_TEXT
+    + r"""|'[^']*'|"[^"]*")*))"""
+)
+
+
+def _without_parameter_lead_text(command: str) -> str:
+    """``command`` with each word's ``${NAME}/`` or ``$NAME/`` lead removed, before any decoding.
+
+    GitHub #394 review 3: the shell decoder drops an unset ``${A}`` and so turns
+    ``${A}/zo{r..r}k`` into the absolute ``/zork``, which is not read from the
+    computed directories. Judged without its lead, the rest is a word like any
+    other, relative to them. A substitution left in that rest is not modelled
+    (the decoder reads ``z$(echo o)rk`` as ``zrk``), so it becomes a ``*``: the
+    word may then match anything it could spell. A reference glued to text
+    (``${A}x/zork``) is not a lead: it stays, and fails closed
+    (:data:`_BRACED_PARAMETER_REFERENCE`).
+    """
+
+    def rest_of(found: re.Match[str]) -> str:
+        quoted = found.group("quoted_rest")
+        return _SUBSTITUTION_TEXT.sub("*", found.group("rest") if quoted is None else quoted)
+
+    return _PARAMETER_LEAD_WORD.sub(rest_of, command)
 
 
 def _holds_unexpanded_braces(word: str) -> bool:
@@ -6158,6 +6234,9 @@ class CwdSet(tuple[str, ...]):
         first = components[0]
         if first == "..":
             return True
+        if len(components) > 1 and _BRACED_PARAMETER_REFERENCE.search(first):
+            # `${A}text/rest`: the value of `A` is unknown, so the first part may spell anything.
+            return True
         globbed = _component_is_pattern(first)
         # Ledger 00474 N710: a glob past the first part is expanded, never realpath-ed as text.
         later_globbed = any(_component_is_pattern(part) for part in components[1:])
@@ -6200,7 +6279,7 @@ class CwdSet(tuple[str, ...]):
             return None
         components = [part for part in token.split("/") if part not in ("", ".")]
         if _PARENT in components or (
-            len(components) > 1 and any(_is_bare_parameter_component(c) for c in components)
+            len(components) > 1 and any(_BRACED_PARAMETER_REFERENCE.search(c) for c in components)
         ):
             # A `{NAME}` left in a path spells no directory: its value is unknown (fail closed).
             return None
