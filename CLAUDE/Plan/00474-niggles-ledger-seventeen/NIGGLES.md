@@ -10043,3 +10043,17 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW: test coverage and duplication. The behaviour is correct.
 
 **Status**: ⬜ Open. Fix direction: add the failing-listing test, extract a `keep_lapsed(kept_at, max_age, now)` helper used by both modules, and remove or document the dead branch.
+
+### N863 — branch ladder: stale wording and a silent cap of 1 after PR #414
+
+**Source**: the independent re-review of PR #414 (issue #387).
+
+**Evidence**:
+
+- The docstring at `core/branch_ladder.py:9-10` still says the parked and merged block point "is their cap". It is now cap + 1.
+- The ladder description at `config/models.py:2359` says "Warning percentages of this pool's cap". The base is now the block point, cap + 1.
+- With a cap of 1, the base is 2 and the warn threshold rounds up to 2, so a pool sitting at its cap of 1 gets no ladder warning (`branch_ladder.py:99`). Only the guard's own "at the cap" line still shows.
+
+**Severity**: LOW: wording, plus a missing early warning for the smallest cap.
+
+**Status**: ⬜ Open. Fix direction: correct both texts. Make the ladder show at least WARN once the count reaches the cap, with a test.
