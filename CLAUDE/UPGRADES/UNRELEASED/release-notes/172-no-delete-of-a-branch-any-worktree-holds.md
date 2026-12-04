@@ -1,6 +1,6 @@
 # Callout: no branch delete removes a branch any worktree holds, a listing-invisible one included
 
-**Plan**: none (defect)
+**Plan**: 00474
 **Audience**: operators
 
 - **What was wrong.** `branch-sweep --clean --apply` (and every other daemon branch delete) refused a checked-out branch only by what `git worktree list` showed, and git's own `git branch --delete` trusts the same listing. A linked worktree whose admin dir (`.git/worktrees/<id>/`) has lost its `gitdir` file, or holds an empty one, is absent from that listing, yet the worktree still works and its HEAD still names the branch. The sweep judged such a placeholder branch merged and deleted it, which left the worktree on an unborn branch: its next commit started a parentless history. The `.claude/worktrees/` ownership skip did not apply, because that skip also reads the listing.
