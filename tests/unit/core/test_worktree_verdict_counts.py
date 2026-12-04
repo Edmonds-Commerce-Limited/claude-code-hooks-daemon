@@ -66,6 +66,17 @@ class TestSummaryLines:
     def test_no_worktree_is_silent(self) -> None:
         assert verdict_summary(count_verdicts([]), reap_command=_COMMAND) == []
 
+    def test_an_unfinished_read_that_found_nothing_still_says_partial(self) -> None:
+        lines = verdict_summary(count_verdicts([], incomplete=True), reap_command=_COMMAND)
+        text = "\n".join(lines)
+        assert "partial" in text
+        assert "0 kept, 0 removable, 0 human, 0 foreign-side" in text
+        assert _COMMAND not in text
+
+    def test_an_unfinished_read_that_found_only_kept_worktrees_says_partial(self) -> None:
+        lines = verdict_summary(count_verdicts([_KEEP], incomplete=True), reap_command=_COMMAND)
+        assert "partial" in "\n".join(lines)
+
     def test_an_unfinished_read_says_the_counts_are_partial(self) -> None:
         lines = verdict_summary(count_verdicts([_REMOVE], incomplete=True), reap_command=_COMMAND)
         assert "partial" in "\n".join(lines)

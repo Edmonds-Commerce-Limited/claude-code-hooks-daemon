@@ -6,10 +6,12 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import worktree_judging
 from claude_code_hooks_daemon.core.worktree_judging import (
     WorktreeReading,
     collect_verdicts,
@@ -17,7 +19,7 @@ from claude_code_hooks_daemon.core.worktree_judging import (
 )
 from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree, WorktreeSide
 from claude_code_hooks_daemon.core.worktree_verdict import KeepReason, VerdictKind, WorktreeVerdict
-from claude_code_hooks_daemon.utils.git_repo import WorktreeRecord
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, WorktreeRecord, run_git
 
 _CONFIG = BranchesConfig(default="main")
 
@@ -148,6 +150,101 @@ class TestForeignSide:
         verdict = _the_verdict(reading)
         assert verdict.kind is VerdictKind.HUMAN
         assert verdict.foreign_side is True
+
+
+class TestEachRecordIsCountedOnce:
+    @pytest.mark.parametrize(
+        "side",
+        [WorktreeSide.TRULY_GONE, WorktreeSide.FOREIGN_SIDE, WorktreeSide.UNVERIFIABLE],
+    )
+    def test_a_record_this_side_must_not_act_on_has_one_verdict_not_two(
+        self, main: Path, side: WorktreeSide
+    ) -> None:
+        path = _add_worktree(main, "agent-gone")
+        reading = collect_verdicts(
+            main,
+            _CONFIG,
+            budget_seconds=60.0,
+            process_cwds_fn=_elsewhere,
+            classify_fn=lambda _repo: _classified(main, side, path),
+        )
+        assert len(reading.verdicts) == 1
+        assert reading.verdicts[0].kind is VerdictKind.HUMAN
+
+
+class TestUnreadableRepository:
+    def test_a_failed_listing_is_logged_and_reads_nothing(
+        self, main: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def broken(_repo: Path) -> tuple[ClassifiedWorktree, ...]:
+            raise RuntimeError("no git here")
+
+        with caplog.at_level("DEBUG"):
+            reading = collect_verdicts(
+                main, _CONFIG, budget_seconds=60.0, process_cwds_fn=_elsewhere, classify_fn=broken
+            )
+        assert reading == WorktreeReading((), False)
+        assert "no git here" in caplog.text
+
+
+class _Clock:
+    """A clock a git call can push past the deadline."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class TestDeadlineInsideTheRead:
+    def test_a_deadline_reached_inside_a_collecting_git_call_stops_the_read(
+        self, main: Path
+    ) -> None:
+        _add_worktree(main, "agent-a")
+        _add_worktree(main, "agent-b")
+        clock = _Clock()
+
+        def slow(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if args[:1] == ("status",):
+                clock.now += 100.0
+            return run_git(cwd, *args, **kwargs)
+
+        reading = collect_verdicts(
+            main,
+            _CONFIG,
+            budget_seconds=10.0,
+            run_fn=slow,
+            process_cwds_fn=_elsewhere,
+            clock=clock,
+        )
+        assert reading.incomplete is True
+        assert len(reading.verdicts) < 2
+
+    def test_a_git_call_outside_the_budgeted_runner_gets_the_remaining_time_only(
+        self, main: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = _add_worktree(main, "agent-scratch", age_minutes=60)
+        _git(path, "commit", "-q", "--allow-empty", "-m", "work")
+        _git(main, "merge", "-q", "--ff-only", "agent-scratch")
+        scratch = path / "untracked" / "scratch"
+        scratch.mkdir(parents=True)
+        (scratch / "note.txt").write_text("n\n", encoding="utf-8")
+        clock = _Clock()
+        answers: list[int] = []
+
+        def late(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            clock.now += 100.0
+            done = run_git(cwd, *args, **kwargs)
+            answers.append(done.returncode)
+            return done
+
+        monkeypatch.setattr(worktree_judging, "run_git", late)
+        reading = collect_verdicts(
+            main, _CONFIG, budget_seconds=10.0, process_cwds_fn=_elsewhere, clock=clock
+        )
+        assert GIT_TIMED_OUT in answers
+        assert reading.incomplete is True
 
 
 class TestBudget:

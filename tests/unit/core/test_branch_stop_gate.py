@@ -883,3 +883,35 @@ class TestWorktreeVerdictLines:
     def test_the_lines_never_hold_the_stop(self, repo: Path, untracked: Path) -> None:
         self._removable_worktree(repo)
         assert _decide(repo, untracked).reason is None
+
+    def test_two_stops_in_a_row_read_the_worktrees_once(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads: list[int] = []
+
+        def counted(*_args: object, **_kwargs: object) -> list[str]:
+            reads.append(1)
+            return ["Worktrees: 0 kept, 1 removable, 0 human, 0 foreign-side."]
+
+        monkeypatch.setattr(branch_stop_gate, "worktree_summary_lines", counted)
+        first = _decide(repo, untracked, now=1_000_000.0)
+        second = _decide(repo, untracked, now=1_000_060.0)
+        assert len(reads) == 1
+        assert any("Worktrees:" in line for line in first.context)
+        assert not any("Worktrees:" in line for line in second.context)
+        _decide(repo, untracked, now=1_000_000.0 + NOISY_INTERVAL_SECONDS + 1)
+        assert len(reads) == 2
+
+    def test_a_denied_stop_does_not_read_the_worktrees(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads: list[int] = []
+
+        def counted(*_args: object, **_kwargs: object) -> list[str]:
+            reads.append(1)
+            return []
+
+        monkeypatch.setattr(branch_stop_gate, "worktree_summary_lines", counted)
+        _unpushed_branch(repo, "feat-a")
+        assert _decide(repo, untracked).reason is not None
+        assert reads == []

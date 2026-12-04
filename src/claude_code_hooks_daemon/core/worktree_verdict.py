@@ -276,10 +276,12 @@ def verdict_summary(counts: VerdictCounts, *, reap_command: str) -> list[str]:
     """The session-start and stop lines: the counts, and the command that clears the removable.
 
     Silent when nothing needs anyone: kept worktrees alone are ordinary work in
-    flight. ``reap_command`` is the runnable ``worktree-reap --reap``, spelled by the
-    caller for this install.
+    flight. A read that ran out of time is never silent: its counts are a floor, and
+    saying nothing would read as "nothing found". ``reap_command`` is the runnable
+    ``worktree-reap --reap``, spelled by the caller for this install.
     """
-    if counts.removable == 0 and counts.human == 0 and counts.foreign_side == 0:
+    nothing_needed = counts.removable == 0 and counts.human == 0 and counts.foreign_side == 0
+    if nothing_needed and not counts.incomplete:
         return []
     parts = [f"{counts.kept} kept", f"{counts.removable} removable"]
     if counts.removable_scratch:

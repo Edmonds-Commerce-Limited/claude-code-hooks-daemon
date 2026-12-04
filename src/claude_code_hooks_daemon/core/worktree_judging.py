@@ -48,7 +48,7 @@ from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, run_git
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, git_deadline, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
 logger = logging.getLogger(__name__)
@@ -206,6 +206,7 @@ def collect_verdicts(
     process_cwds_fn: ProcessCwdsFn = default_process_cwds,
     age_fn: WorktreeAgeFn = default_worktree_age,
     classify_fn: Callable[[Path], tuple[ClassifiedWorktree, ...]] = classify_worktrees,
+    clock: Callable[[], float] = time.monotonic,
 ) -> WorktreeReading:
     """Judge every linked worktree of ``repo`` with the one verdict (Plan 00646 Task 3.1).
 
@@ -214,25 +215,72 @@ def collect_verdicts(
     shared checkout made: those are never removable from here. The git calls stop at
     ``budget_seconds``; whatever was not read is reported as ``incomplete``, never
     guessed. A repository whose worktrees cannot be listed has no readings.
+
+    The budget bounds every git call, not only the ones between worktrees: the whole
+    read runs inside :func:`git_deadline`, so a call that starts late gets only the
+    time left and one that finds none spawns nothing. A read that reaches the deadline
+    anywhere, even inside its last call, is ``incomplete``. ``clock`` reads the time
+    (injected so a test can move it).
     """
-    deadline = time.monotonic() + budget_seconds
+    deadline = clock() + budget_seconds
     spent = False
 
     def budgeted(cwd: Path, *args: str, **kwargs: object) -> GitResult:
         nonlocal spent
-        if time.monotonic() >= deadline:
+        if clock() >= deadline:
             spent = True
             return _SpentBudget()
         return run_fn(cwd, *args, **kwargs)
 
+    with git_deadline(deadline, clock):
+        judged = _judge_all(
+            repo,
+            config,
+            budgeted,
+            process_cwds_fn=process_cwds_fn,
+            age_fn=age_fn,
+            classify_fn=classify_fn,
+            out_of_time=lambda: clock() >= deadline,
+        )
+    out_of_time = spent or clock() >= deadline
+    if judged is None:
+        return WorktreeReading((), out_of_time)
+    return WorktreeReading(tuple(judged.found), out_of_time or judged.stopped)
+
+
+@dataclass
+class _Judged:
+    """The verdicts read so far, and whether the loop stopped for want of time."""
+
+    found: list[WorktreeVerdict]
+    stopped: bool = False
+
+
+def _judge_all(
+    repo: Path,
+    config: BranchesConfig,
+    budgeted: RunGit,
+    *,
+    process_cwds_fn: ProcessCwdsFn,
+    age_fn: WorktreeAgeFn,
+    classify_fn: Callable[[Path], tuple[ClassifiedWorktree, ...]],
+    out_of_time: Callable[[], bool],
+) -> _Judged | None:
+    """The verdicts for ``repo``'s linked worktrees; None when they cannot be listed."""
     try:
         classified = classify_fn(repo)
-    except RuntimeError:
-        return WorktreeReading((), False)
-    base = git_sync.resolve_default_branch(config, repo)
+        base = git_sync.resolve_default_branch(config, repo)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger, exc, reason="the worktrees cannot be listed, so none can be judged"
+        )
+        return None
     if base is None:
-        return WorktreeReading((), False)
-    verdicts = _other_side_verdicts(classified)
+        return None
+    judged = _Judged(_other_side_verdicts(classified))
+    # A record the other side made, or whose directory is gone, already has its verdict:
+    # reading it as a worktree too would count it twice.
+    spoken_for = {item.record.path for item in classified[1:] if item.side is not WorktreeSide.LIVE}
     cwds = process_cwds_fn()
     states = collect_worktree_states(
         repo, base, run_fn=budgeted, process_cwds_fn=lambda: cwds, age_fn=age_fn
@@ -241,9 +289,11 @@ def collect_verdicts(
     locked = frozenset(item.record.path for item in classified if item.record.locked)
     regenerable = config.cleanup_after_merge.regenerable
     for state in states:
-        if time.monotonic() >= deadline:
-            spent = True
+        if out_of_time():
+            judged.stopped = True
             break
+        if state.path in spoken_for:
+            continue
         facts = facts_for_state(
             state,
             holds=holds,
@@ -253,8 +303,8 @@ def collect_verdicts(
             unstarted=_unstarted_of(repo, state, config.unstarted_grace_hours),
             run_fn=budgeted,
         )
-        verdicts.append(judge_worktree(facts))
-    return WorktreeReading(tuple(verdicts), spent)
+        judged.found.append(judge_worktree(facts))
+    return judged
 
 
 def worktree_summary_lines(
