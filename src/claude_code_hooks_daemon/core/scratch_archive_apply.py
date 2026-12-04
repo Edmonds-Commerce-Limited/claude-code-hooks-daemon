@@ -542,6 +542,8 @@ def _remove_if_empty(
     born_before = settings.clock().timestamp() - settings.empty_session_hours * 3600
 
     def held() -> bool:
+        # The last check before the removal: never reuse a process read taken earlier.
+        facts.discard_shared_reading()
         if facts.entry_live(name):
             return True
         gone = expired_ids(store.read_events())

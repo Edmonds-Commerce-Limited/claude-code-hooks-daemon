@@ -851,6 +851,23 @@ class TestEmptySessionDirectoryRemoval:
         notes = self._sessions(root, store, tar, session)
         assert not session.exists(), notes
 
+    def test_the_last_check_discards_a_shared_process_read_first(
+        self, root: Path, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        # The shared read says nobody is inside; a fresh read (after the discard) finds a
+        # process that moved in. The removal's last check must read fresh and keep it.
+        session = self._session(root)
+        shared = {"stale": True}
+        world = SessionWorld(root, [], session_name=session.name)
+        parent = dataclasses.replace(
+            world.parent(),
+            entry_live=lambda name: name == session.name and not shared["stale"],
+            discard_shared_reading=lambda: shared.update(stale=False),
+        )
+        hours = dataclasses.replace(settings(root, tar), empty_session_hours=24.0)
+        ((_, result),) = apply_sessions(store, parent, hours, world.for_session)
+        assert session.is_dir(), result.notes
+
     def test_a_record_inside_it_keeps_it(
         self, root: Path, store: ArchiveStore, tar: TarTool
     ) -> None:
