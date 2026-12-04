@@ -29,10 +29,11 @@ remainder) is then tried, longest ``S`` first, and the candidate
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePath
-from typing import Final
+from typing import Final, Protocol
 
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
@@ -213,6 +214,64 @@ def classify_worktree_records(
         else:
             classified.append(_classify_missing(record, main_checkout, common_git_dir))
     return tuple(classified)
+
+
+#: What a report says of a ``foreign-side`` record: only the other side can judge it.
+JUDGE_FROM_OTHER_SIDE: Final[str] = "judge from the other side"
+#: What a report says of an ``unverifiable`` record.
+COULD_NOT_VERIFY_SIDE: Final[str] = "could not verify which side made it"
+
+
+class GitOutcome(Protocol):
+    """The two fields of a finished git command these helpers read."""
+
+    returncode: int
+    stdout: str
+
+
+#: The git-call shape the classification helpers below take, so a caller keeps its
+#: own timeout and budget (``utils.git_repo.run_git`` fits).
+RunGitFn = Callable[..., GitOutcome]
+
+
+def other_side_note(side: WorktreeSide) -> str | None:
+    """The report wording for a record this side must not act on, else None.
+
+    ``foreign-side`` and ``unverifiable`` records may be live work on the other
+    side: neither is reaped, pruned, removed or counted as stale from here.
+    """
+    if side is WorktreeSide.FOREIGN_SIDE:
+        return JUDGE_FROM_OTHER_SIDE
+    if side is WorktreeSide.UNVERIFIABLE:
+        return COULD_NOT_VERIFY_SIDE
+    return None
+
+
+def holds_other_side_records(classified: Iterable[ClassifiedWorktree]) -> bool:
+    """Whether any record is one this side must not act on (a bare prune would hit it)."""
+    return any(other_side_note(item.side) is not None for item in classified)
+
+
+def read_common_git_dir(repo: Path, run_fn: RunGitFn) -> Path | None:
+    """This side's path of ``repo``'s common git dir, or None when git cannot say."""
+    result = run_fn(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    return Path(result.stdout.strip())
+
+
+def classify_listing(
+    records: tuple[WorktreeRecord, ...], common_git_dir: Path
+) -> tuple[ClassifiedWorktree, ...]:
+    """Classify an already-parsed listing (main checkout first); empty for no records.
+
+    Raises:
+        OSError: As :func:`classify_worktree_records`.
+    """
+    if not records:
+        return ()
+    main_checkout = None if records[0].bare else records[0].path
+    return classify_worktree_records(records, main_checkout, common_git_dir)
 
 
 def _required_git_output(repo: Path, *args: str) -> str:

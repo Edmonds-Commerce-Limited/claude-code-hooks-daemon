@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.core import agent_ownership
+from claude_code_hooks_daemon.core import agent_ownership, worktree_side
 from claude_code_hooks_daemon.core.agent_ownership import RunningHolds
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
@@ -33,6 +33,16 @@ locked
 """
 
 
+@pytest.fixture(autouse=True)
+def _listed_paths_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The canned listing names paths that are not on disk; read them as present.
+
+    The side classification (Plan 00646) reads a missing path as made on the other
+    side, which is a different subject (``test_worktree_other_side_surfaces.py``).
+    """
+    monkeypatch.setattr(worktree_side, "_path_is_missing", lambda _path: False)
+
+
 def _fake(cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
     if args[:2] == ("worktree", "list"):
         return subprocess.CompletedProcess([], 0, _LISTING, "")
@@ -44,6 +54,8 @@ def _fake(cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str
         return subprocess.CompletedProcess(
             [], 0, "refs/heads/main\nrefs/heads/agent-live\nrefs/heads/agent-q\n", ""
         )
+    if args[0] == "rev-parse":
+        return subprocess.CompletedProcess([], 0, "/repo/.git\n", "")
     if args[0] == "config":
         return subprocess.CompletedProcess([], 1, "", "")
     return subprocess.CompletedProcess([], 0, "", "")

@@ -42,6 +42,13 @@ from claude_code_hooks_daemon.core.worktree_reaping import (
     default_process_cwds,
     default_worktree_age,
 )
+from claude_code_hooks_daemon.core.worktree_side import (
+    ClassifiedWorktree,
+    classify_listing,
+    holds_other_side_records,
+    other_side_note,
+    read_common_git_dir,
+)
 from claude_code_hooks_daemon.daemon.paths import (
     is_pid_alive,
     parse_pid_text,
@@ -190,21 +197,47 @@ class ScanDeadline:
         return result
 
 
-def _list_records(repo_root: Path, run_fn: RunGit) -> tuple[WorktreeRecord, ...]:
-    """Every registered worktree, the main checkout first; empty when git cannot say."""
+def _list_classified(repo_root: Path, run_fn: RunGit) -> tuple[ClassifiedWorktree, ...]:
+    """Every registered worktree with its side, the main checkout first.
+
+    Empty when git cannot say. This is the ONE listing and classification a scan
+    makes; every later step reads it rather than asking again.
+    """
     listing = run_fn(repo_root, "worktree", "list", "--porcelain")
     if listing.returncode != 0:
         return ()
-    return parse_worktree_porcelain(listing.stdout)
+    common = read_common_git_dir(repo_root, run_fn)
+    if common is None:
+        return ()
+    return classify_listing(parse_worktree_porcelain(listing.stdout), common)
 
 
-def registered_checkouts(repo_root: Path, *, run_fn: RunGit = run_git) -> tuple[Path, ...]:
+def registered_checkouts(
+    repo_root: Path,
+    *,
+    run_fn: RunGit = run_git,
+    classified: tuple[ClassifiedWorktree, ...] | None = None,
+) -> tuple[Path, ...]:
     """The main checkout and every linked worktree git knows, main first.
 
-    Returns an empty tuple when the listing cannot be read: with no listing there
-    is nothing to examine, which is the safe answer rather than a guess.
+    A ``foreign-side`` record is read at the path it has on THIS side. Returns an
+    empty tuple when the listing cannot be read: with no listing there is nothing
+    to examine, which is the safe answer rather than a guess.
+
+    Args:
+        repo_root: Any checkout of the repository.
+        run_fn: Runs git.
+        classified: A listing a caller already classified, to avoid asking twice.
     """
-    return tuple(record.path.resolve() for record in _list_records(repo_root, run_fn))
+    items = _list_classified(repo_root, run_fn) if classified is None else classified
+    return tuple((item.local_path or item.record.path).resolve() for item in items)
+
+
+def find_other_side_worktrees(
+    classified: tuple[ClassifiedWorktree, ...],
+) -> tuple[ClassifiedWorktree, ...]:
+    """Linked records this side cannot judge: ``foreign-side`` and ``unverifiable``."""
+    return tuple(item for item in classified[1:] if other_side_note(item.side) is not None)
 
 
 def _is_merged(repo_root: Path, branch: str, base_branch: str, run_fn: RunGit) -> bool:
@@ -238,13 +271,21 @@ def _worktree_reasons(
     run_fn: RunGit,
     process_cwds: Mapping[int, Path],
     age_fn: WorktreeAgeFn,
+    prune_safe: bool,
 ) -> tuple[tuple[str, ...], bool]:
     """Why one worktree is stale, and whether its branch is merged.
 
     Returns no reasons for a worktree this module cannot vouch for as finished.
     """
     if not record.path.is_dir() or record.prunable:
-        reasons = ["its directory is missing (git worktree prune clears the registration)"]
+        reasons = [
+            (
+                "its directory is missing (git worktree prune clears the registration)"
+                if prune_safe
+                else "its directory is missing (a bare git worktree prune would also drop "
+                "records the other side owns, so none is offered)"
+            )
+        ]
         merged = record.branch is not None and _is_merged(
             repo_root, record.branch, base_branch, run_fn
         )
@@ -274,10 +315,16 @@ def _worktree_reasons(
     return tuple(reasons), merged
 
 
-def _cleanup_commands(record: WorktreeRecord, *, merged: bool) -> tuple[str, ...]:
-    """The commands a human may run to clear a stale worktree, in order."""
+def _cleanup_commands(record: WorktreeRecord, *, merged: bool, prune_safe: bool) -> tuple[str, ...]:
+    """The commands a human may run to clear a stale worktree, in order.
+
+    ``git worktree prune`` has no per-path form, so it is offered only when no
+    record on the other side (or of unknown side) would be dropped with it.
+    """
+    commands: list[str] = []
     if not record.path.is_dir() or record.prunable:
-        commands = ["git worktree prune"]
+        if prune_safe:
+            commands.append("git worktree prune")
     else:
         commands = [f"git worktree remove {shlex.quote(str(record.path.resolve()))}"]
     # `git branch -d` refuses a branch that is not fully merged, so it is only
@@ -296,20 +343,30 @@ def find_stale_worktrees(
     run_fn: RunGit = run_git,
     process_cwds_fn: ProcessCwdsFn = default_process_cwds,
     age_fn: WorktreeAgeFn = default_worktree_age,
+    classified: tuple[ClassifiedWorktree, ...] | None = None,
 ) -> tuple[StaleWorktree, ...]:
     """Registered linked worktrees that look finished. Read-only.
 
     A worktree is reported when its branch is fully merged into ``base_branch``,
-    when its directory is missing (prunable), or when its branch has had no
-    commit for ``max_idle_days``. The main checkout, locked worktrees (a
-    deliberate hold), detached worktrees and any worktree with a live process
-    inside it are never reported on merge or idleness grounds.
+    when its directory is proven gone from this side (``truly-gone``), or when
+    its branch has had no commit for ``max_idle_days``. The main checkout,
+    locked worktrees (a deliberate hold), detached worktrees and any worktree
+    with a live process inside it are never reported on merge or idleness grounds.
+
+    A ``foreign-side`` or ``unverifiable`` record is never stale: its directory
+    only looks missing from here (see :func:`find_other_side_worktrees`).
+    While any exists, no bare ``git worktree prune`` is offered.
 
     Returns an empty tuple when git cannot list worktrees.
+
+    Args:
+        classified: A listing a caller already classified, to avoid asking twice.
     """
-    records = _list_records(repo_root, run_fn)[1:]
+    items = _list_classified(repo_root, run_fn) if classified is None else classified
+    records = tuple(item.record for item in items[1:] if other_side_note(item.side) is None)
     if not records:
         return ()
+    prune_safe = not holds_other_side_records(items)
 
     # One /proc scan serves every worktree in this run.
     process_cwds = dict(process_cwds_fn())
@@ -327,6 +384,7 @@ def find_stale_worktrees(
             run_fn=run_fn,
             process_cwds=process_cwds,
             age_fn=age_fn,
+            prune_safe=prune_safe,
         )
         if reasons:
             found.append(
@@ -334,7 +392,7 @@ def find_stale_worktrees(
                     path=record.path.resolve(),
                     branch=record.branch,
                     reasons=reasons,
-                    commands=_cleanup_commands(record, merged=merged),
+                    commands=_cleanup_commands(record, merged=merged, prune_safe=prune_safe),
                 )
             )
     return tuple(found)
@@ -448,8 +506,12 @@ def render_stale_report(
     daemons: Iterable[StaleDaemon],
     *,
     incomplete: bool = False,
+    other_side: Iterable[ClassifiedWorktree] = (),
 ) -> str | None:
     """The report text, or None when nothing is stale (quiet by default).
+
+    ``other_side`` records are listed only when something else is reported: they
+    are not stale, so on their own they do not break the quiet default.
 
     An ``incomplete`` scan is never quiet: a short list from a scan that ran out
     of time is not the same statement as a short list from one that finished.
@@ -474,6 +536,13 @@ def render_stale_report(
             branch = f" [{worktree.branch}]" if worktree.branch else ""
             lines.append(f"  - {worktree.path}{branch}: {'; '.join(worktree.reasons)}")
             lines.extend(f"      {command}" for command in worktree.commands)
+    other_side_items = tuple(other_side)
+    if other_side_items:
+        lines.append("Not judged from this side (never pruned or removed from here):")
+        for item in other_side_items:
+            note = other_side_note(item.side)
+            where = f" (on this side: {item.local_path})" if item.local_path else ""
+            lines.append(f"  - {item.record.path}{where}: {note}")
     if stale_daemons:
         lines.append("Stale daemons:")
         for daemon in stale_daemons:
@@ -500,9 +569,19 @@ def collect_stale_report(
     """
     deadline = deadline or ScanDeadline(budget_seconds)
     base = base_branch or default_branch(repo_root, run_fn=deadline.run) or FALLBACK_BASE_BRANCH
+    classified = _list_classified(repo_root, deadline.run)
     worktrees = find_stale_worktrees(
-        repo_root, base, max_idle_days=max_idle_days, run_fn=deadline.run
+        repo_root,
+        base,
+        max_idle_days=max_idle_days,
+        run_fn=deadline.run,
+        classified=classified,
     )
-    checkouts = registered_checkouts(repo_root, run_fn=deadline.run)
+    checkouts = registered_checkouts(repo_root, run_fn=deadline.run, classified=classified)
     daemons = find_stale_daemons(checkouts, processes_fn=processes_fn)
-    return render_stale_report(worktrees, daemons, incomplete=deadline.exhausted)
+    return render_stale_report(
+        worktrees,
+        daemons,
+        incomplete=deadline.exhausted,
+        other_side=find_other_side_worktrees(classified),
+    )

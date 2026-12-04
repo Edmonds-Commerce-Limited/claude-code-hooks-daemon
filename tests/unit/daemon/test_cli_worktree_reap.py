@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core import worktree_side
 from claude_code_hooks_daemon.core.worktree_reaping import RunGit
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
@@ -45,6 +46,16 @@ branch refs/heads/wip/renamed-branch
 """
 
 
+@pytest.fixture(autouse=True)
+def _listed_paths_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The canned listing names paths that are not on disk; read them as present.
+
+    The side classification (Plan 00646) reads a missing path as made on the other
+    side, which is a different subject (``test_worktree_other_side_surfaces.py``).
+    """
+    monkeypatch.setattr(worktree_side, "_path_is_missing", lambda _path: False)
+
+
 class _FakeGit:
     """A repo with one reapable worktree and one the predicate refuses."""
 
@@ -57,6 +68,8 @@ class _FakeGit:
         dirty = "agent-dirty-2" in str(cwd)
         if args[0] == "worktree" and args[1] == "list":
             return subprocess.CompletedProcess([], 0, self._listing, "")
+        if args[0] == "rev-parse":
+            return subprocess.CompletedProcess([], 0, "/repo/.git\n", "")
         if args[0] == "status":
             return subprocess.CompletedProcess([], 0, "A  x.py\n" if dirty else "", "")
         if args[0] == "rev-list":
@@ -247,6 +260,8 @@ class TestARepositoryWithNoAgentWorktrees:
     def _no_worktrees(cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
         if args[0] == "worktree":
             return subprocess.CompletedProcess([], 0, "worktree /repo\nHEAD aaa\n", "")
+        if args[0] == "rev-parse":
+            return subprocess.CompletedProcess([], 0, "/repo/.git\n", "")
         # The orphaned-branch listing (Plan 00352) is asked for even here,
         # because a repository can hold branches after its worktrees are gone —
         # that IS the case that plan exists for. Empty means none.

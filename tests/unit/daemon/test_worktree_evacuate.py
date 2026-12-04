@@ -907,3 +907,28 @@ class TestProperty:
             assert gone or holding, (seed, out)
             reaped += gone
         assert reaped >= 1
+
+
+class TestOtherSideWorktreeIsNeverEvacuated:
+    """Plan 00646 Task 1.4: a worktree made on the other side is judged from there."""
+
+    def test_a_foreign_side_record_is_refused_and_scratch_untouched(
+        self, tree: ScratchTree
+    ) -> None:
+        main = _main(tree)
+        wt = _worktree(tree)
+        recorded = f"/nonexistent-root/{_RELATIVE}"
+        (wt / ".git").write_text(f"gitdir: /nonexistent-root/.git/worktrees/{_NAME}\n")
+        (main / ".git" / "worktrees" / _NAME / "gitdir").write_text(f"{recorded}/.git\n")
+        _write(_scratch(tree) / "old" / "a.txt", b"alpha", time.time() - 5 * _DAY)
+        before = _inodes(wt)
+        state = dataclasses.replace(_state(tree), path=Path(recorded))
+
+        result = evacuate_scratch(
+            main, state, reap=True, seams=_seams(time.time(), confirm=_never_asked)
+        )
+
+        assert not result.evacuated
+        assert any("judge from the other side" in line for line in result.lines), result.lines
+        assert _inodes(wt) == before
+        assert not _store(tree).exists()

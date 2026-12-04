@@ -19,6 +19,7 @@ import pytest
 
 import claude_code_hooks_daemon.core.worktree_reaping as worktree_reaping_module
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import worktree_side
 from claude_code_hooks_daemon.core.worktree_reaping import (
     MINIMUM_AGE_SECONDS,
     UNKNOWN_COUNT,
@@ -82,6 +83,16 @@ def _fail(stderr: str = "boom") -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess([], 1, "", stderr)
 
 
+@pytest.fixture(autouse=True)
+def _listed_paths_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The canned listings name paths that are not on disk; read them as present.
+
+    The side classification (Plan 00646) judges a missing path as made on the other
+    side, which is a different subject: see ``test_worktree_reap_side.py``.
+    """
+    monkeypatch.setattr(worktree_side, "_path_is_missing", lambda _path: False)
+
+
 class _FakeGit:
     """Answers by subcommand, so tests state intent rather than argv order."""
 
@@ -93,6 +104,8 @@ class _FakeGit:
         self.calls.append(args)
         if args[0] == "worktree":
             return self._answers.get("listing", _ok(_LISTING))
+        if args[0] == "rev-parse":
+            return self._answers.get("common_dir", _ok("/repo/.git\n"))
         if args[0] == "status":
             return self._answers.get("status", _ok(""))
         if args[0] == "rev-list":
