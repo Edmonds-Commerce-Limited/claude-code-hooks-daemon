@@ -2259,6 +2259,26 @@ _exec_bit_selfheal
 # Generate hostname-based suffix for path isolation
 _hostname_suffix=$(_get_hostname_suffix)
 
+# Plan 00647: an override that cannot belong to this user (under another uid's
+# /run/user/<N>, or in an existing directory another uid owns) is a stale copy
+# from another seat: ignore it, warn, and use the computed default. Mirrors
+# paths.foreign_override_reason so this forwarder and the CLI agree.
+_hooks_daemon_drop_foreign_override() {
+    local var="$1" value="${!1:-}" reason=""
+    [[ -n "$value" ]] || return 0
+    # No subprocess: EUID is a builtin and -O tests ownership by the effective uid.
+    if [[ "$value" =~ ^/run/user/([0-9]+)(/|$) ]] && [[ "${BASH_REMATCH[1]}" != "$EUID" ]]; then
+        reason="it is under /run/user/${BASH_REMATCH[1]}, another user's runtime directory"
+    elif [[ -d "${value%/*}" ]] && [[ ! -O "${value%/*}" ]]; then
+        reason="its directory ${value%/*} is not owned by uid $EUID"
+    fi
+    [[ -n "$reason" ]] || return 0
+    echo "WARNING: ignoring ${var}=${value}: ${reason}. Using the computed default path instead. A stale override in .claude/hooks-daemon.env is the likely cause; remove it." >&2
+    unset "$var"
+}
+_hooks_daemon_drop_foreign_override CLAUDE_HOOKS_SOCKET_PATH
+_hooks_daemon_drop_foreign_override CLAUDE_HOOKS_PID_PATH
+
 # Allow environment variable overrides (for testing)
 SOCKET_PATH="${CLAUDE_HOOKS_SOCKET_PATH:-$_untracked_dir/daemon${_hostname_suffix}.sock}"
 PID_PATH="${CLAUDE_HOOKS_PID_PATH:-$_untracked_dir/daemon${_hostname_suffix}.pid}"

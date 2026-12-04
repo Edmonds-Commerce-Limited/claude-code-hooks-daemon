@@ -163,3 +163,44 @@ def test_explicit_pid_override_wins_over_discovery(project: Path, bound_socket: 
     paths = _resolved_paths(project, {"CLAUDE_HOOKS_PID_PATH": "/tmp/explicit.pid"})
 
     assert paths["PID"] == "/tmp/explicit.pid"
+
+
+def test_other_uid_runtime_dir_override_is_ignored_with_a_warning(project: Path) -> None:
+    """Plan 00647: an override under another uid's /run/user is a stale copy; ignore it."""
+    other = os.getuid() + 1
+    paths = _resolved_paths(
+        project,
+        {
+            "CLAUDE_HOOKS_SOCKET_PATH": f"/run/user/{other}/hd/daemon.sock",
+            "CLAUDE_HOOKS_PID_PATH": f"/run/user/{other}/hd/daemon.pid",
+        },
+    )
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    assert paths["SOCKET"] == str(untracked / f"daemon-{_HOSTNAME}.sock")
+    assert paths["PID"] == str(untracked / f"daemon-{_HOSTNAME}.pid")
+
+
+def test_other_uid_override_warning_names_the_variable(project: Path) -> None:
+    other = os.getuid() + 1
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_HOOKS_", "HOOKS_DAEMON_"))
+    }
+    env["HOSTNAME"] = _HOSTNAME
+    env["CLAUDE_HOOKS_SOCKET_PATH"] = f"/run/user/{other}/hd/daemon.sock"
+    result = subprocess.run(
+        [BASH, "-c", "source .claude/init.sh"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=Timeout.REQUEST_LONG,
+        check=False,
+    )
+    assert "CLAUDE_HOOKS_SOCKET_PATH" in result.stderr
+    assert f"/run/user/{other}" in result.stderr
+
+
+def test_own_runtime_dir_override_is_honoured(project: Path) -> None:
+    own = f"/run/user/{os.getuid()}/hd/daemon.sock"
+    paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": own})
+    assert paths["SOCKET"] == own

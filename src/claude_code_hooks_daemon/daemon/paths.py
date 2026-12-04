@@ -1829,6 +1829,59 @@ def _get_untracked_dir(project_path: Path) -> Path:
     return result
 
 
+_RUN_USER_DIR = re.compile(r"^/run/user/(\d+)(?:/|$)")
+_WARNED_FOREIGN_OVERRIDES: set[tuple[str, str]] = set()
+
+
+def foreign_override_reason(path: Path | str) -> str | None:
+    """Why ``path`` cannot belong to the current user, or None when it can (Plan 00647).
+
+    A path under another uid's ``/run/user/<N>``, or in an existing directory
+    the current uid does not own, is a stale override copied from another
+    seat: this user can never bind or write there. ``init.sh`` applies the same
+    rule, so the forwarder and the CLI agree.
+    """
+    text = str(path)
+    uid = os.getuid()
+    match = _RUN_USER_DIR.match(text)
+    if match is not None and int(match.group(1)) != uid:
+        return f"it is under /run/user/{match.group(1)}, another user's runtime directory"
+    parent = Path(text).parent
+    if not parent.exists():
+        return None
+    try:
+        owner = parent.stat().st_uid
+    except OSError as exc:
+        return f"its directory {parent} cannot be inspected ({exc})"
+    if owner != uid:
+        return f"its directory {parent} is owned by uid {owner}, not uid {uid}"
+    return None
+
+
+def usable_env_override(var: str) -> str | None:
+    """The value of override variable ``var``, or None when unset or foreign.
+
+    A foreign override (see :func:`foreign_override_reason`) is ignored with a
+    loud stderr warning, once per process per value, so the computed default
+    is used and the session keeps working.
+    """
+    value = os.environ.get(var)
+    if not value:
+        return None
+    reason = foreign_override_reason(value)
+    if reason is None:
+        return value
+    if (var, value) not in _WARNED_FOREIGN_OVERRIDES:
+        _WARNED_FOREIGN_OVERRIDES.add((var, value))
+        print(
+            f"WARNING: ignoring {var}={value}: {reason}. Using the computed default "
+            "path instead. A stale override in .claude/hooks-daemon.env is the likely "
+            "cause; remove it.",
+            file=sys.stderr,
+        )
+    return None
+
+
 def get_socket_path(project_dir: Path | str) -> Path:
     """
     Generate Unix socket path for project-specific daemon.
@@ -1851,7 +1904,7 @@ def get_socket_path(project_dir: Path | str) -> Path:
         Path('/home/dev/alpha/.claude/hooks-daemon/untracked/daemon.sock')
     """
     # An override (init.sh passes its own computation) is fitted like the default.
-    if env_path := os.environ.get("CLAUDE_HOOKS_SOCKET_PATH"):
+    if env_path := usable_env_override("CLAUDE_HOOKS_SOCKET_PATH"):
         return fit_socket_path(project_dir, Path(env_path))
     _get_untracked_dir(Path(project_dir).resolve()).mkdir(parents=True, exist_ok=True)
     return fit_socket_path(project_dir)
@@ -2146,7 +2199,7 @@ def get_pid_path(project_dir: Path | str) -> Path:
         Path('/home/dev/alpha/.claude/hooks-daemon/untracked/daemon.pid')
     """
     # An override (init.sh passes its own computation) is fitted like the default.
-    if env_path := os.environ.get("CLAUDE_HOOKS_PID_PATH"):
+    if env_path := usable_env_override("CLAUDE_HOOKS_PID_PATH"):
         return fit_pid_path(project_dir, Path(env_path))
 
     # Use daemon's untracked directory (secure, project-specific)

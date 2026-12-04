@@ -871,6 +871,36 @@ def cmd_start(args: argparse.Namespace) -> int:
         launch.close()
 
 
+def _live_daemon_at_discovered_socket(project_path: Path, socket_path: Path) -> int | None:
+    """PID of a live daemon of this project serving a socket other than ``socket_path``.
+
+    Consults the discovery file the daemon publishes. The discovered socket must
+    differ from ``socket_path``, its sibling PID file must name a verified live
+    daemon, and the socket must answer. Prints a loud split-brain warning to
+    stderr when such a daemon is found: killing a healthy daemon is never right
+    (Plan 00647).
+    """
+    discovered_socket = read_socket_discovery_file(project_path)
+    if discovered_socket is None or discovered_socket == socket_path:
+        return None
+    discovered_pid_path = discovered_socket.with_suffix(".pid")
+    live_pid = read_pid_file(str(discovered_pid_path), verify_daemon=True)
+    if live_pid is None:
+        return None
+    if _socket_liveness_sync(discovered_socket) is not _SocketLiveness.LIVE:
+        return None
+    print(
+        "WARNING: a healthy daemon of this project is already serving on "
+        f"{discovered_socket} (PID {live_pid}), but this start computed "
+        f"{socket_path}. Reusing it; NOT starting a second daemon and NOT "
+        "stopping it. A stale CLAUDE_HOOKS_SOCKET_PATH / CLAUDE_HOOKS_PID_PATH "
+        "override (e.g. from .claude/hooks-daemon.env) is the likely cause: "
+        "remove it.",
+        file=sys.stderr,
+    )
+    return live_pid
+
+
 def _start_under_launch_lock(
     project_path: Path,
     socket_path: Path,
@@ -933,6 +963,13 @@ def _start_under_launch_lock(
             file=sys.stderr,
         )
         return 1
+
+    # Plan 00647: a healthy daemon of this project serving the socket it published
+    # (discovery file) is reused even when this start computed a different path
+    # (a stale override). Enforcement would otherwise kill it.
+    discovered_pid = _live_daemon_at_discovered_socket(project_path, Path(socket_path))
+    if discovered_pid is not None:
+        return 0
 
     # No live incumbent on our socket — now enforce single daemon (if enabled).
     # (Runs AFTER the reuse gate so a healthy shared daemon is never killed.)

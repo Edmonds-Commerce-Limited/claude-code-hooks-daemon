@@ -10,7 +10,11 @@ from pathlib import Path
 
 from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.constants import Timeout
-from claude_code_hooks_daemon.daemon.paths import read_pid_file, read_pid_file_text
+from claude_code_hooks_daemon.daemon.paths import (
+    read_pid_file,
+    read_pid_file_text,
+    read_socket_discovery_file,
+)
 from claude_code_hooks_daemon.daemon.process_verification import (
     bound_socket_paths,
     find_all_daemon_processes,
@@ -149,6 +153,17 @@ def enforce_single_daemon(
         if incumbent_pid is not None and incumbent_pid in other_daemons:
             logger.info(f"Sparing live socket owner (PID {incumbent_pid}) from enforcement")
             other_daemons = [pid for pid in other_daemons if pid != incumbent_pid]
+
+    # Plan 00647: also spare the daemon whose OWN published socket (discovery
+    # file) is live, whatever socket this start computed: a stale override must
+    # never make a healthy daemon look like an orphan.
+    if project_root is not None:
+        published = read_socket_discovery_file(project_root)
+        if published is not None and published != socket_path and _socket_is_live(published):
+            published_pid = read_pid_file(str(published.with_suffix(".pid")))
+            if published_pid is not None and published_pid in other_daemons:
+                logger.info(f"Sparing owner of published socket (PID {published_pid})")
+                other_daemons = [pid for pid in other_daemons if pid != published_pid]
 
     other_daemons = _serving_only(other_daemons)
 

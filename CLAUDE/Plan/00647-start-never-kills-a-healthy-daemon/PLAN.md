@@ -32,14 +32,14 @@ The owner's requirement for this class: a missing or mismatched path must never 
 
 ### Phase 1: start reconciles before enforcing
 
-- [ ] ⬜ **Task 1.1**: RED test: `start` with an override socket path, while a healthy daemon of the same project serves the discovery-file socket, must not signal that daemon.
-- [ ] ⬜ **Task 1.2**: `cmd_start` consults the discovery file before `enforce_single_daemon`. When it names a different socket whose sibling PID file is a live daemon of this project, `start` reuses it: it prints a loud split-brain warning naming both paths and exits 0, without enforcing.
-- [ ] ⬜ **Task 1.3**: Defence in depth in `enforce_single_daemon`: spare any daemon whose own published socket answers, not only the one at this start's socket.
+- [x] ✅ **Task 1.1**: RED test: `start` with an override socket path, while a healthy daemon of the same project serves the discovery-file socket, must not signal that daemon.
+- [x] ✅ **Task 1.2**: `cmd_start` consults the discovery file before `enforce_single_daemon`. When it names a different socket whose sibling PID file is a live daemon of this project, `start` reuses it: it prints a loud split-brain warning naming both paths and exits 0, without enforcing.
+- [x] ✅ **Task 1.3**: Defence in depth in `enforce_single_daemon`: spare any daemon whose own published socket answers, not only the one at this start's socket.
 
 ### Phase 2: reject an override that is not the current user's
 
-- [ ] ⬜ **Task 2.1**: RED tests, Python and bash: an override under `/run/user/<other uid>` is ignored with a warning, and the computed or discovered path is used. An override under the current uid's runtime dir is still honoured.
-- [ ] ⬜ **Task 2.2**: Implement it in `paths.py`, where the override is read (`fit_socket_path` / `fit_pid_path` or their callers), and in `init.sh`'s override resolution (around lines 2263-2278).
+- [x] ✅ **Task 2.1**: RED tests, Python and bash: an override under `/run/user/<other uid>` is ignored with a warning, and the computed or discovered path is used. An override under the current uid's runtime dir is still honoured.
+- [x] ✅ **Task 2.2**: Implement it in `paths.py`, where the override is read (`fit_socket_path` / `fit_pid_path` or their callers), and in `init.sh`'s override resolution (around lines 2263-2278).
 
 ### Phase 3: ship
 
@@ -49,7 +49,7 @@ The owner's requirement for this class: a missing or mismatched path must never 
 
 - [ ] The issue's reproduction, a stale override plus a healthy daemon on the real paths, leaves the healthy daemon running, and the hook still reaches it.
 - [ ] Both RED tests fail on main and pass on the branch.
-- [ ] The release note is in the pending-release holding area, `CLAUDE/UPGRADES/UNRELEASED/release-notes/`.
+- [x] The release note is in the pending-release holding area, `CLAUDE/UPGRADES/UNRELEASED/release-notes/`.
 
 ## Delivery & Milestones
 
