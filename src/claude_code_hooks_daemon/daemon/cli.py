@@ -11633,6 +11633,9 @@ def cmd_worktree_reap(
         """Why ``state`` is kept, name first, or None when nothing but blockers can keep it."""
         if locked_paths is None:
             return f"{state.name}: git worktree list failed, so a lock cannot be ruled out"
+        if not (process_cwds_fn or default_process_cwds)():
+            # The probe never sees its own process, so an empty read is a failed one.
+            return f"{state.name}: liveness unknown: no process working directory could be read"
         owned = agent_ownership.ownership_refusal(
             state.branch or "",
             state.path,
@@ -11668,8 +11671,8 @@ def cmd_worktree_reap(
 
     holds, locked_paths = read_holds()
     refused = 0
-    # F-BYPS L1: the typed question waits as long as the human takes, so after
-    # one, nothing read before it is trusted: each later worktree is read again.
+    # F-BYPS L1: an evacuation takes time, so after one, nothing read before it
+    # is trusted: each later worktree is read again.
     asked = False
     for state in states:
         reason = keep_reason(state, holds, locked_paths)
@@ -11682,7 +11685,17 @@ def cmd_worktree_reap(
             continue
         blockers = blockers_of(state.path)
         if worktree_evacuate.only_scratch(blockers):
-            # Plan 00627 Task 6.2: scratch alone may be evacuated, on a typed phrase.
+            # Plan 00627 Task 6.2: scratch alone may be evacuated. The keep predicates
+            # show nothing is lost but scratch, yet "no commit ahead" also fits a
+            # worktree that never started, so machine consent (Plan 00646) also needs
+            # the sweep's started-and-merged judgement.
+            unproven = worktree_evacuate.unstarted_refusal(
+                repo_root, state.branch, state.path, grace_hours=reap_config.unstarted_grace_hours
+            )
+            if unproven is not None:
+                refused += 1
+                print(f"KEEP    {state.name}: evacuation refused: {unproven}; nothing was changed")
+                continue
             evacuation = worktree_evacuate.evacuate_scratch(
                 repo_root,
                 state,

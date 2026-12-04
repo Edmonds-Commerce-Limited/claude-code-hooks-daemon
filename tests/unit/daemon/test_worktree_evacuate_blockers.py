@@ -99,7 +99,7 @@ def _run(
     rc = cmd_worktree_reap(
         args,
         age_fn=lambda _p: 999_999.0,
-        process_cwds_fn=lambda: {},
+        process_cwds_fn=lambda: {1: Path("/elsewhere")},
         evacuate_seams=EvacuateSeams(
             confirm=_never_asked, wall_clock=lambda: now, process_cwds=process_cwds
         ),
