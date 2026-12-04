@@ -358,6 +358,19 @@ def test_a_start_in_a_container_stops_a_duplicate_naming_the_link(tree: Tree) ->
         _CONFIG.replace("daemon:\n", "daemon:\n  enforce_single_daemon_process: true\n")
     )
     duplicate = _start_naming_the_link(tree)
+    # A daemon an older version started published no discovery file. A
+    # published, healthy one is the project's daemon and is never stopped by a
+    # start (Plan 00647), so the duplicate must not be published to be an
+    # escape from enforcement.
+    published = (
+        tree.real
+        / ".claude"
+        / "hooks-daemon"
+        / "untracked"
+        / f"daemon-{tree.env['HOSTNAME']}.socket-path"
+    )
+    assert published.is_file(), "the duplicate published no discovery file to remove"
+    published.unlink()
 
     successor = _start_with_init_sh(tree, _env(tree.base, "e", container="docker"))
 
