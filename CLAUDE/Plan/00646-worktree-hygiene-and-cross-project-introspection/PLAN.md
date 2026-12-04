@@ -105,7 +105,7 @@ the code.
   the task must decide when the lock is lifted and that a lock never blocks
   a removal the owning side needs. Tests: a foreign-side record survives a
   removal on the other side.
-- [ ] ⬜ **Task 1.3**: A guard rule on `git worktree prune` (and
+- [x] ✅ **Task 1.3**: A guard rule on `git worktree prune` (and
   `worktree remove` of a foreign-side path) when any record is `foreign-side`,
   naming the records and the safe route. Rule ID, `explain-rule` text,
   acceptance test.
