@@ -163,6 +163,12 @@ _AUDITED_BLOCKING_ONLY_REASONS: dict[str, str] = {
         "default-denying handler."
     ),
     "comment_changelog": "Comment-content style gate (changelog narrative does not belong in code).",
+    "usage_spawn_cutoff": (
+        "Plan 00479 Task 7.1: a usage-budget workflow gate (no new spawns near the "
+        "account limit), not a data-loss guard. The owner's spec says it fails open: "
+        "a chain-level crash or saturation must not deny a spawn, so it is not SAFETY. "
+        "The usage pause (usage_pause_tool_gate) is the hard stop above it."
+    ),
     "comment_size": "Comment-length style gate, with its own MUST_EXCEED escape hatch.",
     "long_running_command_guard": (
         "Workflow gate (keeps the owner's messages unblocked), not a dangerous-action "

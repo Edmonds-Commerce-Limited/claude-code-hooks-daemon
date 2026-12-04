@@ -1043,6 +1043,42 @@ handlers:
 
 ---
 
+#### usage_spawn_cutoff
+
+| Property       | Value                |
+| -------------- | -------------------- |
+| **Config key** | `usage_spawn_cutoff` |
+| **Priority**   | 10                   |
+| **Type**       | Blocking (terminal)  |
+| **Event**      | PreToolUse           |
+
+**Description:** A softer tier below the usage pause (Plan 00479 Task 7.1, `R-USAGE-SPAWN-CUTOFF`). Once either subscription window (5-hour or 7-day) is at or above its spawn cutoff, a main-thread call that starts new parallel work is denied: `Agent`/`Task`, `Workflow`, and `Bash` with `run_in_background: true`. Foreground Bash and every other tool are allowed, the turn is not halted, and running sub-agents are never touched. The deny names the window, its percentage and the threshold, and tells the main thread to wind up: let running sub-agents finish and harvest them, commit and push, journal. The status line shows `🧵 no spawns 5h 96%` while it is active.
+
+**Stands down:** under the owner's `usage-pause clear` override; for a window whose host `usage_ceiling` is at or below its cutoff (the pause owns that window); on a reading older than 15 minutes, past its reset, or absent; and on any read failure (fails open).
+
+**Options:** none on the handler. The thresholds are the top-level `usage_spawn_cutoff` block (`enabled`, default true; `five_hour` and `seven_day`, default 95; `threshold_percent` for both), and a `hosts:` entry may carry its own `usage_spawn_cutoff` block, which replaces the top-level one for matching hosts (the first matching entry that has one wins).
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    usage_spawn_cutoff:
+      enabled: true   # default
+      priority: 10
+
+usage_spawn_cutoff:
+  five_hour: 95
+  seven_day: 95
+
+hosts:
+  laptop:
+    usage_spawn_cutoff:
+      enabled: false   # no cutoff on this host
+```
+
+---
+
 #### subagent_cron_delete_blocker
 
 | Property       | Value                          |

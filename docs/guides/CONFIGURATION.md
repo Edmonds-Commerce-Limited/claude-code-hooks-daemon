@@ -259,6 +259,31 @@ The pause record is `<session>.usage-paused` in the context sidecar directory,
 which the ccy supervisor also reads
 ([CcySupervisor.md](../../CLAUDE/development/CcySupervisor.md)).
 
+### Below the pause: the spawn cutoff
+
+A softer tier applies on every host, with or without a ceiling (Plan 00479
+Task 7.1). Once either window reaches its spawn cutoff, 95% by default, the
+`usage_spawn_cutoff` handler denies a main-thread `Agent`/`Task`, `Workflow`
+or background `Bash` and tells the session to wind up; everything else, and
+every running subagent, carries on. The status line adds `🧵 no spawns 7d 96%`.
+
+```yaml
+usage_spawn_cutoff:             # top level; on by default
+  enabled: true
+  five_hour: 95                 # 1 to 99; threshold_percent sets both
+  seven_day: 95
+hosts:
+  dev-laptop:
+    usage_spawn_cutoff:         # replaces the top-level block on this host
+      enabled: false
+```
+
+The first matching `hosts:` entry that carries a block wins. The cutoff stands
+down under the owner's `usage-pause clear` override, for a window whose ceiling
+is at or below its cutoff (the pause owns it), and on a reading older than 15
+minutes or missing. Options and behaviour:
+[HANDLER_REFERENCE.md](HANDLER_REFERENCE.md#usage_spawn_cutoff).
+
 ---
 
 ## Projects (monorepo boundaries)

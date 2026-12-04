@@ -22,6 +22,7 @@ from claude_code_hooks_daemon.config.models import (
     HostConfig,
     UsageCeilingConfig,
     UsageCompactionConfig,
+    UsageSpawnCutoffConfig,
 )
 from claude_code_hooks_daemon.constants import HookInputField
 from claude_code_hooks_daemon.core.data_layer import get_data_layer, reset_data_layer
@@ -707,6 +708,82 @@ class TestHandlerContract:
 
     def test_acceptance_tests_declared(self) -> None:
         assert UsageIndicatorHandler().get_acceptance_tests()
+
+
+class TestSpawnCutoffMarker:
+    """Plan 00479 Task 7.1: ``🧵 no spawns`` while new spawns are cut off near the limit."""
+
+    _SESSION = "sess-spawn-cutoff"
+
+    def _render(
+        self, tmp_path: Path, seven_day: float, config: Config | None = None
+    ) -> tuple[str, dict[str, object]]:
+        payload = load_status_payload("main_thread_integer.json")
+        payload["rate_limits"]["seven_day"]["used_percentage"] = seven_day
+        payload["session_id"] = self._SESSION
+        get_data_layer().usage.update_from_status_event(payload, now=NOW)
+        handler = UsageIndicatorHandler()
+        handler._config_loader = lambda: config or Config()
+        with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
+            result = handler.handle(payload)
+        assert result.context
+        return _plain(result.context[0]), payload
+
+    def test_marker_names_the_window_and_percentage(self, tmp_path: Path) -> None:
+        text, _ = self._render(tmp_path, 96)
+        assert text.endswith("7d 96% 6d 22h 🧵 no spawns 7d 96%")
+
+    def test_no_marker_below_the_cutoff(self, tmp_path: Path) -> None:
+        assert "no spawns" not in self._render(tmp_path, 94)[0]
+
+    def test_no_marker_when_the_cutoff_is_off(self, tmp_path: Path) -> None:
+        config = Config(usage_spawn_cutoff=UsageSpawnCutoffConfig(enabled=False))
+        assert "no spawns" not in self._render(tmp_path, 99, config)[0]
+
+    def test_no_marker_under_the_owners_override(self, tmp_path: Path) -> None:
+        write_usage_override(tmp_path, self._SESSION, until=NOW + 3600, now=NOW)
+        assert "no spawns" not in self._render(tmp_path, 99)[0]
+
+    def test_no_marker_beside_a_live_pause(self, tmp_path: Path) -> None:
+        write_usage_pause(
+            tmp_path,
+            UsagePause(
+                session_id=self._SESSION,
+                paused_at=NOW - 60,
+                resume_at=NOW + 3600,
+                window=WINDOW_FIVE_HOUR,
+                used_percentage=99.0,
+                ceiling=98.0,
+                reason="five_hour window at 99% (ceiling 98%)",
+            ),
+        )
+        assert "no spawns" not in self._render(tmp_path, 99)[0]
+
+    def test_marker_comes_before_the_compaction_marker(self, tmp_path: Path) -> None:
+        payload = load_status_payload("main_thread_integer.json")
+        payload["rate_limits"]["seven_day"]["used_percentage"] = 98
+        payload["session_id"] = self._SESSION
+        payload["context_window"] = {"used_percentage": 50.0, "context_window_size": 1_000_000}
+        get_data_layer().usage.update_from_status_event(payload, now=NOW)
+        handler = UsageIndicatorHandler()
+        handler._config_loader = Config
+        with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
+            text = _plain(handler.handle(payload).context[0])
+        assert text.endswith("🧵 no spawns 7d 98% ⏳ compact 7d 98%")
+
+    def test_a_failure_is_no_marker(self, tmp_path: Path) -> None:
+        with patch(
+            "claude_code_hooks_daemon.utils.usage_spawn_cutoff.spawn_cutoff_due",
+            side_effect=RuntimeError("decision"),
+        ):
+            text, _ = self._render(tmp_path, 99)
+        assert "no spawns" not in text
+        assert "7d 99%" in text
+
+    def test_explanation_names_the_marker(self) -> None:
+        explanation = UsageIndicatorHandler().explain_segment()
+        assert "🧵" in explanation.glyphs
+        assert "no spawns" in explanation.how_to_read
 
 
 class TestCompactionDueMarker:

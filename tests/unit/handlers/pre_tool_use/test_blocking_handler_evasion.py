@@ -607,6 +607,11 @@ _NOT_COMMAND_ANCHORED: dict[str, str] = {
         "a command string, so there is nothing to respell. While paused every main-"
         "thread tool outside the list is denied, Bash included, whatever it runs"
     ),
+    "UsageSpawnCutoffHandler": (
+        "matches on session state (a fresh usage reading at or above the spawn cutoff) "
+        "and on tool_name (Agent/Task, Workflow) or Bash's structured run_in_background "
+        "flag; it never reads the command string, so there is nothing to respell"
+    ),
     "SubagentCronDeleteBlockerHandler": (
         "matches on tool_name == 'CronDelete', a Claude Code TOOL rather than a "
         "shell command - there is no command string to respell, and `CronDelete` "

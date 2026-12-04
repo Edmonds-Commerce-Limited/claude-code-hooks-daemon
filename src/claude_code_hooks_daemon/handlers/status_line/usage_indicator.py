@@ -40,6 +40,11 @@ yellow otherwise), because the override is what switches the ceiling off; a mark
 cannot be read shows ``override (end unknown)`` in red. Like the pause chip it shows even
 when there is no usage snapshot.
 
+**Spawn cutoff.** While a window is at or above its spawn cutoff (Plan 00479 Task 7.1)
+the segment adds ``🧵 no spawns 7d 96%``, so the reason a sub-agent, workflow or
+background Bash is refused is visible. It is hidden beside a live pause, which refuses
+every spawn itself.
+
 **Failed turn.** A session whose last turn ended on a rate limit or a credential
 error leads with ``⚠ usage limit HH:MM`` (red), read from the record
 ``stop_failure_recorder`` keeps and shown until the session's next prompt
@@ -89,6 +94,7 @@ from claude_code_hooks_daemon.utils.usage_pause_gate import (
     session_ceiling,
     untracked_dir,
 )
+from claude_code_hooks_daemon.utils.usage_spawn_cutoff import active_spawn_cutoff
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +115,7 @@ _PAUSE_ICON: Final[str] = "⏸"
 _CEILING_ICON: Final[str] = "⛔"
 _FAILURE_ICON: Final[str] = "⚠"
 _COMPACT_ICON: Final[str] = "⏳"
+_SPAWN_CUTOFF_ICON: Final[str] = "🧵"
 #: Chip labels of the two subscription windows, by the name the snapshot uses.
 _WINDOW_LABELS: Final[dict[str, str]] = {"five_hour": "5h", "seven_day": "7d"}
 #: How each recorded StopFailure error reads in the chip; an error not named here shows as is.
@@ -268,6 +275,26 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
         over = bool(current_breaches(hook_input, env))
         return [f"{_CRITICAL if over else _YELLOW}override until {when}{_RESET}"]
 
+    def _spawn_cutoff_chip(
+        self, hook_input: dict[str, Any], now: float, snapshot: UsageSnapshot
+    ) -> str | None:
+        """``🧵 no spawns 7d 96%`` while new spawns are cut off near the limit, else None.
+
+        The same decision the ``usage_spawn_cutoff`` handler denies on
+        (``active_spawn_cutoff``), read against the snapshot this render shows, so the
+        marker and the deny agree. It fails open on its own (None).
+        """
+        env = PauseEnvironment(
+            clock=lambda: now,
+            config_loader=self._config_loader,
+            usage_loader=lambda _now: snapshot,
+        )
+        cutoff = active_spawn_cutoff(hook_input, env)
+        if cutoff is None:
+            return None
+        label = _WINDOW_LABELS[cutoff.window]
+        return f"{_SPAWN_CUTOFF_ICON} no spawns {label} {math.floor(cutoff.used_percent)}%"
+
     def _compaction_chip(self, hook_input: dict[str, Any], now: float) -> str | None:
         """``⏳ compact 7d 98%`` while a compaction is due before the account limit, else None.
 
@@ -352,9 +379,13 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
             )
             snapshot = None
         usage = self._render(snapshot, now, self._ceiling_text(hook_input)) if snapshot else None
-        # A live pause owns the compaction (Plan 00479 Task 9.3): no marker beside it.
-        if usage and not pause_chip and (compact := self._compaction_chip(hook_input, now)):
-            usage = f"{usage} {compact}"
+        # A live pause owns the compaction (Plan 00479 Task 9.3) and refuses every spawn
+        # itself: no marker beside it.
+        if usage and snapshot and not pause_chip:
+            if spawn := self._spawn_cutoff_chip(hook_input, now, snapshot):
+                usage = f"{usage} {spawn}"
+            if compact := self._compaction_chip(hook_input, now):
+                usage = f"{usage} {compact}"
         override_chips = self._override_chips(hook_input, now, snapshot)
         parts = [part for part in (failure_chip, pause_chip, *override_chips, usage) if part]
         if not parts:
@@ -391,6 +422,7 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
                 _CEILING_ICON,
                 _FAILURE_ICON,
                 _COMPACT_ICON,
+                _SPAWN_CUTOFF_ICON,
             ),
             name="Subscription Usage",
             what_it_is=(
@@ -424,7 +456,11 @@ class UsageIndicatorHandler(StatusLineHandlerBase):
                 "projected to be full in about 12 minutes) and the context is large enough to "
                 "be worth compacting. A compaction is a model call and cannot run once a window "
                 "is full, so this is the time for it; it disappears when the window resets or "
-                "the context shrinks."
+                "the context shrinks. `🧵 no spawns 7d 96%` means that window has reached its "
+                "spawn cutoff (`usage_spawn_cutoff`, 95% by default): new sub-agents, workflows "
+                "and background Bash commands are refused, so wind up single-threaded. It "
+                "disappears when the window resets or under the owner's `usage-pause clear` "
+                "override."
             ),
             current_value=current_value,
         )

@@ -43,6 +43,46 @@ config_changes:
           min_context_tokens: 100000
           projected_minutes: 20
           projection_floor_percent: 80
+    - key: usage_spawn_cutoff
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00479 Task 7.1, #104). Deny new parallel work near the
+        account's usage limit. On by default: once a usage window reaches its
+        cutoff (five_hour and seven_day both default 95, each valid 1 to 99;
+        threshold_percent, when set, replaces the default of a window with no
+        override), a main-thread Agent/Task, Workflow or Bash with
+        run_in_background is denied with a wind-up instruction. Foreground
+        work and running sub-agents carry on. A hosts: entry may carry its own
+        usage_spawn_cutoff block (hosts.<label>.usage_spawn_cutoff), which
+        replaces the top-level block for matching hosts; the first matching
+        entry with a block wins. Lifted by the owner's usage-pause clear
+        override; stands down for a window whose hosts: usage ceiling is at or
+        below its cutoff; never fires on a reading older than 15 minutes or a
+        missing one. The 95 default and default-on are the owner's decision.
+      migration_note: >-
+        Nothing to do. Set enabled: false (top level, or under one hosts:
+        entry) to switch it off, or change the thresholds.
+      example_yaml: |
+        usage_spawn_cutoff:
+          enabled: true
+          five_hour: 95
+          seven_day: 95
+    - key: handlers.pre_tool_use.usage_spawn_cutoff
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00479 Task 7.1). The handler that applies the
+        usage_spawn_cutoff block (priority 10, R-USAGE-SPAWN-CUTOFF). On by
+        default; no options of its own.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            usage_spawn_cutoff:
+              enabled: true
+              priority: 10
+      migration_note: >-
+        Nothing to do; it is enabled by default.
     - key: branches.evacuation_quiet_minutes
       recommended: false
       dormant: false
