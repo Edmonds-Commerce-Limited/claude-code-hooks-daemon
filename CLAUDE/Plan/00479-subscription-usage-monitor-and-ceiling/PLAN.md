@@ -217,10 +217,12 @@ feedback loop.
 
 ### Phase 7: A single-thread cutoff below the pause (#104)
 
-- [ ] ⬜ **Task 7.1**: Deny new sub-agent and background spawns at a usage threshold below the pause, and tell
-  the main thread to wind up. Owner decided 2026-12-04: on by default at 95% of either window, background
-  `Bash` included, cleared by the override. Proposal and the decision:
-  [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md).
+- [x] ✅ **Task 7.1** (`2e8156eeb`, `ff35be5f4`; release note 169;
+  [report](subagent-reports/261204-python-developer-opus-t71.md)): Deny new sub-agent and background spawns
+  at a usage threshold below the pause, and tell the main thread to wind up. Owner decided 2026-12-04: on by
+  default at 95% of either window, background `Bash` included, cleared by the override. Proposal and the
+  decision: [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md). Built as the `usage_spawn_cutoff` handler
+  and config block (per-host block under `hosts:`), with a `🧵 no spawns` status-line marker.
 
 ### Phase 8: Re-evaluate a pause before its resume time (#132)
 
