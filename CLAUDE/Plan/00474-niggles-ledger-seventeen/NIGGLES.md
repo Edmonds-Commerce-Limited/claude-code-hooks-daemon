@@ -9881,3 +9881,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW: not reproduced. The source path exists, but nothing in the observed set-up takes it.
 
 **Status**: ⬜ Open. Fix direction: confirm with a sub-agent in a worktree whether any hook starts a daemon there. If one does, resolve a worktree to its main checkout's root (git common dir) before choosing the socket. Related: GitHub #401 (memory ceiling).
+
+### N849 — branch-sweep removes a merged, clean worktree outside `.claude/worktrees/` once its grace window passes, even while an agent is working in it
+
+**Source**: the GitHub #404 investigation (a branch-sweep hardening fix).
+
+**Evidence** (from the developer's report; not reproduced by the coordinator): past `branches.unstarted_grace_hours` (24 h), the sweep removes a merged, clean, unlocked worktree outside `.claude/worktrees/` with no running work-queue record, by design (Plan 00646 Task 2.3, N774). A sub-agent working in a hand-made worktree that was dispatched without a work-queue record, and has not yet committed, would have its working directory removed under it. Nothing committed is lost, because the worktree is clean and merged. The agent's current directory goes, and any file it writes next is lost.
+
+**Severity**: LOW: no loss of committed work, and no field case seen.
+
+**Status**: ⬜ Open. Fix direction: before removing a worktree, also treat it as live when a process has its directory as its working directory (the same `/proc` cwd check scratch liveness uses), not only when a work-queue record names it.
