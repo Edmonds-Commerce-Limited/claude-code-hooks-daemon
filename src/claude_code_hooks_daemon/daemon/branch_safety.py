@@ -499,6 +499,76 @@ def worktree_branches(repo: Path) -> set[str]:
     return names
 
 
+#: A symbolic HEAD file's prefix: ``ref: refs/heads/<name>``.
+_SYMREF_PREFIX = "ref: "
+
+
+def _listed_holder(repo: Path, name: str) -> str | None:
+    """The ``git worktree list`` record holding ``name``, locked and prunable included."""
+    listing = _git(repo, "worktree", "list", "--porcelain", check=False)
+    if listing.returncode != 0:
+        return f"could not list the worktrees: {listing.stderr.strip() or 'no detail'}"
+    for record in parse_worktree_porcelain(listing.stdout):
+        if record.branch != name:
+            continue
+        state = " (prunable: its directory is gone from here)" if record.prunable else ""
+        state += " (locked)" if record.locked else ""
+        return f"{name} is checked out in the worktree {record.path}{state}"
+    return None
+
+
+def _admin_head_holder(repo: Path, name: str) -> str | None:
+    """The worktree admin dir whose own HEAD file names ``name``; None when none does.
+
+    Read from disk rather than from ``git worktree list``: a linked worktree whose
+    admin dir lost its ``gitdir`` file (missing or empty) is left out of that
+    listing AND out of git's own delete check, yet the worktree still works and
+    its HEAD still names the branch, so a delete leaves it on an unborn branch whose
+    next commit has no parent. The main checkout's HEAD (the common dir) counts too.
+
+    Fails closed: an unreadable git dir or admin dir is returned as a reason.
+    """
+    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+    if common.returncode != 0:
+        return f"could not read the git dir to look for worktrees: {common.stderr.strip()}"
+    common_dir = Path(common.stdout.strip())
+    wanted = f"{_SYMREF_PREFIX}{branch_ref(name)}"
+    try:
+        linked = common_dir / "worktrees"
+        admin_dirs = [common_dir]
+        if linked.is_dir():
+            admin_dirs += sorted(p for p in linked.iterdir() if p.is_dir())
+        for admin in admin_dirs:
+            head = _read_state_file(admin / "HEAD")
+            if head is not None and head.strip() == wanted:
+                return f"{name} is checked out by the worktree recorded at {admin}"
+    except OSError as exc:
+        return f"could not read the worktree records under {common_dir}: {exc}"
+    return None
+
+
+def checked_out_refusal(repo: Path, name: str) -> str | None:
+    """Why a worktree holds ``name`` so it must not be deleted; None when none does.
+
+    The one check every branch delete in this module makes, at classification and
+    again immediately before the delete itself, so no route can remove a branch a
+    worktree has checked out. Three sources, any one refuses:
+
+    - ``git worktree list``: every record naming the branch, a ``locked`` and a
+      ``prunable`` one included. A prunable record is kept: its directory is gone
+      from THIS side, which on a checkout shared between a host and a container is
+      a live worktree on the other side (Plan 00646), and git itself refuses it;
+    - every admin dir's HEAD file read from disk (:func:`_admin_head_holder`),
+      which the listing and git's own delete check both miss when ``gitdir`` is lost;
+    - a rebase or bisect holding it with HEAD detached (:func:`_operation_holding_branch`).
+    """
+    return (
+        _listed_holder(repo, name)
+        or _admin_head_holder(repo, name)
+        or _operation_holding_branch(repo, name)
+    )
+
+
 def _has_merge_commits(repo: Path, target: str, tip: str) -> bool | None:
     """Whether ``target..tip`` holds a merge commit; None when git fails.
 
@@ -841,11 +911,12 @@ def classify_branch(
             refusal=REFUSAL_PROTECTED,
             detail=_REFUSAL_DETAIL[REFUSAL_PROTECTED],
         )
-    if not ignore_worktree and name in worktree_branches(repo):
+    held = None if ignore_worktree else checked_out_refusal(repo, name)
+    if held is not None:
         return BranchClassification(
             name=name,
             refusal=REFUSAL_WORKTREE,
-            detail=_REFUSAL_DETAIL[REFUSAL_WORKTREE],
+            detail=f"{_REFUSAL_DETAIL[REFUSAL_WORKTREE]}: {held}",
         )
 
     # Read AFTER the refusal checks (the branch is known to resolve here) and
@@ -1125,9 +1196,8 @@ def _compare_and_delete(repo: Path, name: str, tip: str) -> str | None:
     - a symbolic ref is refused. ``--no-deref`` removes only the alias, never its
       target, but it also skips the old-value compare for a symref (measured on git
       2.47), so a symref is never what the verdict judged;
-    - a branch checked out in any worktree is refused, as ``git branch -D`` would;
-    - so is a branch a rebase or bisect holds in any worktree
-      (:func:`_operation_holding_branch`), which ``worktree list`` does not show.
+    - a branch any worktree holds is refused by :func:`checked_out_refusal`: the
+      listing, every admin dir's HEAD, and a rebase or bisect in progress.
 
     Returns git's or the re-check's reason when nothing was deleted.
     """
@@ -1137,13 +1207,7 @@ def _compare_and_delete(repo: Path, name: str, tip: str) -> str | None:
         return f"{ref} is now a symbolic ref to {symref.stdout.strip()}"
     if symref.returncode != 1:
         return f"could not tell whether {ref} is a symbolic ref: {symref.stderr.strip()}"
-    try:
-        checked_out = name in worktree_branches(repo)
-    except subprocess.CalledProcessError as exc:
-        return f"could not list the worktrees: {(exc.stderr or '').strip() or 'no detail'}"
-    if checked_out:
-        return f"{name} {_REFUSAL_DETAIL[REFUSAL_WORKTREE]} since it was proved"
-    held = _operation_holding_branch(repo, name)
+    held = checked_out_refusal(repo, name)
     if held is not None:
         return held
     result = _git(repo, "update-ref", "--no-deref", "-d", ref, tip, check=False)
@@ -1342,6 +1406,13 @@ def delete_branches(
         moved = tip_moved_since_proof(repo, classification)
         if moved is not None:
             failures.append(moved)
+            continue
+        # Asked again HERE, the one point every delete below passes: a worktree may
+        # have checked the branch out since it was classified, and git's own delete
+        # check misses a worktree whose admin dir lost its gitdir file.
+        held = checked_out_refusal(repo, classification.name)
+        if held is not None:
+            failures.append(f"{classification.name}: nothing deleted; {held}")
             continue
         approval = approvals.get(classification.name)
         if approval is not None and reject_route is not None:

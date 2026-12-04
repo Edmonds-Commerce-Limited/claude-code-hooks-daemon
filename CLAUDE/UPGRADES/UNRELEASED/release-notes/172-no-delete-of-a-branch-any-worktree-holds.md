@@ -1,0 +1,8 @@
+# Callout: no branch delete removes a branch any worktree holds, a listing-invisible one included
+
+**Plan**: none (defect)
+**Audience**: operators
+
+- **What was wrong.** `branch-sweep --clean --apply` (and every other daemon branch delete) refused a checked-out branch only by what `git worktree list` showed, and git's own `git branch --delete` trusts the same listing. A linked worktree whose admin dir (`.git/worktrees/<id>/`) has lost its `gitdir` file, or holds an empty one, is absent from that listing, yet the worktree still works and its HEAD still names the branch. The sweep judged such a placeholder branch merged and deleted it, which left the worktree on an unborn branch: its next commit started a parentless history. The `.claude/worktrees/` ownership skip did not apply, because that skip also reads the listing.
+- **What changed.** One check, `checked_out_refusal`, guards every delete in `branch_safety`: at classification time, and again immediately before each `git branch --delete` or compare-and-delete. It refuses a branch named by any `git worktree list` record (locked and prunable included), by any worktree admin dir's own HEAD file read from disk, or by a rebase or bisect in progress. A record whose directory is gone (prunable) keeps its branch, as git does: on a checkout shared between a host and a container that record is a live worktree on the other side.
+- **Cost.** One worktree listing and a read of each admin dir's HEAD per branch, at classification and at delete. A branch held only by a damaged admin dir stays until `git worktree repair` or a deliberate prune clears the record.
