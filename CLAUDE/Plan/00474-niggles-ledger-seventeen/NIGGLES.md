@@ -9695,3 +9695,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: MEDIUM: nothing is lost, but the main checkout's history grows a merge commit per merge, `git status` reports unpushed work that is not work, and the tidy route needs a human.
 
 **Status**: ⬜ Open. Fix direction: in the main checkout on the default branch, the restart should not commit the regenerated block; leave the file changed and let the next `merge origin/main` (which carries the same regeneration once a branch lands it) settle it, or regenerate on a branch. Separately, the post-merge step could detect "ahead only by merges, trees equal" and say so, naming the human-run fix rather than reporting unpushed commits. Test first.
+
+### N836 — a recorded background command that `cd`s into one checkout pins same-named scratch in every other checkout for a day
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: after the N835 fix merged, `branch-sweep --clean --apply` still kept a merged worktree with `evacuation refused: t.txt: LIVE`. The evacuation classification gave the reason `a tracked background command names the entry`. The only record naming it was a finished background command from the main session, `cd /workspace/untracked/worktrees/<other> && ... > untracked/scratch/t.txt 2>&1; tail -n 12 untracked/scratch/t.txt`: its relative tokens can only resolve inside `<other>`, a different checkout. Records are kept for `scratch.background_record_max_age_hours` (24), so one such command holds a same-named entry in every merged worktree for a day. The refusal line itself names no reason (`t.txt: LIVE`), so finding the record needed code.
+
+**Severity**: MEDIUM: merged worktrees and their branches stay in the merged pool for a day per stray record, and the refusal does not say what holds them.
+
+**Status**: ⬜ Open. Fix direction: a relative needle whose command starts with `cd <literal absolute path>` and changes directory nowhere else (no other `cd`/`pushd`/`popd`, no tool flag that moves its own base such as `-C`, `--directory`, `--prefix`, `--rootdir`, `--work-tree`, no `chdir`) resolves against that directory; when its real path is not this checkout's root, the match does not pin. Everything else still pins. Also name the hold reason in the evacuation refusal line. Test first.
