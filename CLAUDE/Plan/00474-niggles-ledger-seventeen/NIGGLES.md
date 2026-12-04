@@ -9863,3 +9863,19 @@ A `${X:-default}` word is never substituted with its default anywhere in the sca
 - Substitute a `${X:-default}` word's default as one of its possible values.
 
 Test first, with an adversarial probe for each form.
+
+### N848 — a daemon start from inside a git worktree would make a second daemon rooted at the worktree
+
+**Source**: a read-only investigation, 2026-12-04, prompted by an estate memory audit. The audit's "2 and 4 daemons in one session" figures were withdrawn: it had counted any process whose command line held the project name. Here, counted by the server entrypoint, a session runs exactly one daemon.
+
+**Evidence** (from reading the source; not observed in practice):
+
+- `.claude/init.sh:1893-1902` and `:1954-1957` root a daemon at the checkout holding `init.sh`; a worktree has no gitignored `hooks-daemon.env`.
+- `bin/hooks-daemon:483-488` does the same for the checkout holding the wrapper.
+- `paths.py:1926-1933` gives each root its own socket path, so the reuse check at `cli.py:918-930` never sees the first daemon.
+
+An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It is not established whether hooks in a sub-agent's worktree see the worktree as `$CLAUDE_PROJECT_DIR`.
+
+**Severity**: LOW until observed: a second daemon only means extra memory, and it idles out.
+
+**Status**: ⬜ Open. Fix direction: confirm with a sub-agent in a worktree whether any hook starts a daemon there. If one does, resolve a worktree to its main checkout's root (git common dir) before choosing the socket. Related: GitHub #401 (memory ceiling).
