@@ -3703,64 +3703,17 @@ def _mention_token_stream(
             shell_expansion.iter_normalised_shell_words(import_stripped, deadline=deadline)
         )
     return itertools.chain(
-        _with_option_value_forms(_tokenise(import_stripped)),
-        _parameter_lead_words(import_stripped),
+        _with_option_value_forms(_tokenise(_without_parameter_lead_text(import_stripped))),
         _brace_expansion_tokens(
-            command, bash_tool_command=bash_tool_command, source_code=source_code
+            _without_parameter_lead_text(command),
+            bash_tool_command=bash_tool_command,
+            source_code=source_code,
         ),
         _normalised_word_tokens(
             import_stripped, deadline=deadline, words=words_for_normalised_stream
         ),
         _file_url_path_tokens(import_stripped, deadline=deadline, words=words_for_file_url_stream),
-        _leadless_tokens(
-            import_stripped,
-            deadline=deadline,
-            bash_tool_command=bash_tool_command,
-            source_code=source_code,
-        ),
     )
-
-
-def _leadless_tokens(
-    command: str, *, deadline: float | None, bash_tool_command: bool, source_code: bool
-) -> Iterator[str]:
-    """The decoded words of ``command`` once each ``${NAME}/`` lead is removed (GitHub #394 review 3).
-
-    Decoding drops an unset variable, so ``${A}/zo{r..r}k`` reads as the absolute
-    ``/zork``; the same text without its lead decodes to the relative ``zork``,
-    which is judged against the computed directories. Nothing is yielded when
-    no word has a lead.
-    """
-    leadless = _without_parameter_lead_text(command)
-    if leadless == command:
-        return
-    yield from _brace_expansion_tokens(
-        leadless, bash_tool_command=bash_tool_command, source_code=source_code
-    )
-    yield from _normalised_word_tokens(leadless, deadline=deadline)
-
-
-def _parameter_lead_words(command: str) -> Iterator[str]:
-    """The path a quote-split ``"${NAME}"/rest`` reads, as a word relative to a computed directory.
-
-    GitHub #394 review: the crude split ends a token at a quote, so
-    ``"${PWD}"/zork`` arrives as ``{PWD}`` and ``/zork``, and the second reads as
-    an absolute path. Tokens joined only by quote characters are one shell
-    word; when it opens with ``{NAME}/``, its remainder (:func:`_without_parameter_lead`)
-    is yielded to be judged like any relative word.
-    """
-    previous_end = -1
-    word = ""
-    for token, start in _tokenise_with_offsets(command):
-        if previous_end >= 0 and set(command[previous_end:start]) <= {'"', "'"}:
-            word += token
-        else:
-            if word != _without_parameter_lead(word):
-                yield _without_parameter_lead(word)
-            word = token
-        previous_end = start + len(token)
-    if word != _without_parameter_lead(word):
-        yield _without_parameter_lead(word)
 
 
 def _brace_expansion_tokens(
@@ -4801,67 +4754,46 @@ _GIT_DIRECTORY: Final[str] = ".git"
 _PARENT: Final[str] = ".."
 #: GitHub #394: a word holding this is not resolved by name; only a pure brace expansion is.
 _PARAMETER_EXPANSION: Final[str] = "$"
+_ESCAPE: Final[str] = "\\"
 #: The body of a brace sequence bash expands: ``{1..3}``, ``{a..e..2}``.
 _BRACE_SEQUENCE_BODY: Final[re.Pattern[str]] = re.compile(
     r"(?:-?\d+\.\.-?\d+|[A-Za-z]\.\.[A-Za-z])(?:\.\.-?\d+)?"
 )
-#: The body of a bare parameter reference: ``${NAME}``, ``${NAME[0]}``, ``${#NAME}``.
-#: Its value is unknown and it spells no path, like ``$NAME``; an operator form
-#: (``${X:-creds}``) carries text the shell may read, and is not one.
-_BARE_PARAMETER_BODY: Final[re.Pattern[str]] = re.compile(
-    r"[#!]?(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]{}]*\])?|[0-9@*#?$!-])"
-)
-
-
-#: A ``{NAME}`` left by the tokeniser's split at ``$`` (``${NAME}``), anywhere in a component.
-_BRACED_PARAMETER_REFERENCE: Final[re.Pattern[str]] = re.compile(
-    r"\{" + _BARE_PARAMETER_BODY.pattern + r"\}"
-)
-#: A parameter lead at a word's start: ``${NAME}/``, ``$NAME/``, with the quotes ``"${NAME}"/`` may carry.
-_PARAMETER_REFERENCE_TEXT: Final[str] = (
-    r"\$(?:\{" + _BARE_PARAMETER_BODY.pattern + r"\}|[A-Za-z_][A-Za-z0-9_]*)"
-)
-_PARAMETER_LEADS_TEXT: Final[str] = (
-    r"(?:" + _PARAMETER_REFERENCE_TEXT + r"/+|\"" + _PARAMETER_REFERENCE_TEXT + r"\"/+)+"
-)
-_SUBSTITUTION_TEXT: Final[re.Pattern[str]] = re.compile(
-    r"\$\([^()]*\)|`[^`]*`|\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*"
-)
-#: What a word holds after its lead: ordinary characters, escapes and substitutions.
-_WORD_ATOMS_TEXT: Final[str] = _SUBSTITUTION_TEXT.pattern + r"""|\$'[^']*'|\\.|[^\s$`;&|()<>"'\\]"""
-#: A word's lead, then the rest of that word. A lead that follows an opening quote sits
-#: inside it, so its rest stops at the next quote (a closing one is not an opening one).
+#: The allow-list of GitHub #394: a whole word (outer double quotes allowed) that is exactly
+#: ``${NAME}/REST`` or ``$NAME/REST``, REST being ``/``-separated segments of plain
+#: literal characters. Nothing else (a quote, backslash, ``$``, backtick, brace, glob or
+#: bracket in REST, a second reference, an empty segment) is a lead.
+_PLAIN_SEGMENT: Final[str] = r"[A-Za-z0-9._+@%,=-]+"
 _PARAMETER_LEAD_WORD: Final[re.Pattern[str]] = re.compile(
-    r"(?:(?<=[\"'])"
-    + _PARAMETER_LEADS_TEXT
-    + r"(?P<quoted_rest>(?:"
-    + _WORD_ATOMS_TEXT
-    + r")*)|(?<![^\s;&|(<>=])"
-    + _PARAMETER_LEADS_TEXT
-    + r"(?P<rest>(?:"
-    + _WORD_ATOMS_TEXT
-    + r"""|'[^']*'|"[^"]*")*))"""
+    r"(?<![^\s;&|(<>])(?P<quote>\"?)\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/"
+    r"(?P<rest>" + _PLAIN_SEGMENT + r"(?:/" + _PLAIN_SEGMENT + r")*)(?P=quote)(?![^\s;&|)<>])"
+)
+#: The one other word the allow-list admits: the whole word ``${BASH_SOURCE[N]}``, the path of
+#: the running script (``cd "$(dirname "${BASH_SOURCE[0]}")"``). It is judged as ``BASH_SOURCE``.
+_STANDALONE_REFERENCE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![^\s;&|(<>])(?P<quote>\"?)\$\{(?P<name>BASH_SOURCE)\[[0-9]+\]\}"
+    r"(?P=quote)(?![^\s;&|)<>])"
 )
 
 
 def _without_parameter_lead_text(command: str) -> str:
-    """``command`` with each word's ``${NAME}/`` or ``$NAME/`` lead removed, before any decoding.
+    """``command`` with the lead removed from each word the allow-list admits.
 
-    GitHub #394 review 3: the shell decoder drops an unset ``${A}`` and so turns
-    ``${A}/zo{r..r}k`` into the absolute ``/zork``, which is not read from the
-    computed directories. Judged without its lead, the rest is a word like any
-    other, relative to them. A substitution left in that rest is not modelled
-    (the decoder reads ``z$(echo o)rk`` as ``zrk``), so it becomes a ``*``: the
-    word may then match anything it could spell. A reference glued to text
-    (``${A}x/zork``) is not a lead: it stays, and fails closed
-    (:data:`_BRACED_PARAMETER_REFERENCE`).
+    GitHub #394: ``${script_dir}/playbooks/dev/play.yml`` after a computed
+    ``cd`` reads ``playbooks/dev/play.yml`` from the directory the variable
+    names, so it is judged as a relative word against the computed directories.
+    Every other word is left exactly as written and judged as it always was.
     """
 
     def rest_of(found: re.Match[str]) -> str:
-        quoted = found.group("quoted_rest")
-        return _SUBSTITUTION_TEXT.sub("*", found.group("rest") if quoted is None else quoted)
+        rest = found.group("rest")
+        if _PARENT in rest.split("/"):
+            return found.group(0)
+        return rest
 
-    return _PARAMETER_LEAD_WORD.sub(rest_of, command)
+    return _STANDALONE_REFERENCE.sub(
+        lambda found: found.group("name"), _PARAMETER_LEAD_WORD.sub(rest_of, command)
+    )
 
 
 def _holds_unexpanded_braces(word: str) -> bool:
@@ -4869,9 +4801,8 @@ def _holds_unexpanded_braces(word: str) -> bool:
 
     GitHub #394: the tokeniser splits at ``$``, so ``${X:-creds}`` arrives as
     ``{X:-creds}``; read literally it names nothing, though the shell reads
-    ``creds``. A group with no top-level comma that is neither a sequence nor
-    a bare parameter reference, or a brace left unpaired, is such a remnant
-    (fail closed).
+    ``creds``. A group with no top-level comma that is not a sequence, or a
+    brace left unpaired, is such a remnant (fail closed).
     """
     opened: list[tuple[int, bool]] = []
     for position, char in enumerate(word):
@@ -4884,50 +4815,23 @@ def _holds_unexpanded_braces(word: str) -> bool:
                 return True
             start, has_comma = opened.pop()
             body = word[start + 1 : position]
-            if not has_comma and not (
-                _BRACE_SEQUENCE_BODY.fullmatch(body) or _BARE_PARAMETER_BODY.fullmatch(body)
-            ):
+            if not has_comma and not _BRACE_SEQUENCE_BODY.fullmatch(body):
                 return True
     return bool(opened)
 
 
-def _is_bare_parameter_component(component: str) -> bool:
-    """Is ``component`` exactly one bare parameter reference, ``{NAME}`` (``${NAME}`` split at ``$``)?"""
-    return (
-        len(component) > 2
-        and component.startswith("{")
-        and component.endswith("}")
-        and _BARE_PARAMETER_BODY.fullmatch(component[1:-1]) is not None
-    )
-
-
-def _without_parameter_lead(token: str) -> str:
-    """``token`` with its leading ``{NAME}`` components dropped, when a path follows them.
-
-    GitHub #394 review: ``${s}/zork`` after a computed ``cd`` reads ``zork`` from
-    the directory ``s`` names, so the rest is judged as a word read from the
-    computed directories; a literal ``{s}`` component is never resolved (it
-    exists nowhere, which allowed the word). A lone ``{NAME}`` is left as is.
-    """
-    if token.startswith("/"):
-        return token
-    parts = token.split("/")
-    lead = 0
-    dropped_parameter = False
-    while lead < len(parts) - 1 and (
-        _is_bare_parameter_component(parts[lead]) or parts[lead] in ("", ".")
-    ):
-        dropped_parameter = dropped_parameter or parts[lead] not in ("", ".")
-        lead += 1
-    rest = parts[lead:]
-    if not dropped_parameter or not any(rest):
-        return token
-    return "/".join(rest)
-
-
 def _resolvable_by_name(word: str) -> bool:
-    """Can ``word`` be expanded as written? Not when it holds a ``$`` or an unexpanded brace."""
-    return _PARAMETER_EXPANSION not in word and not _holds_unexpanded_braces(word)
+    """Can ``word`` be expanded as written? Not with a ``$``, a backslash or an unexpanded brace.
+
+    A backslash escapes a character the shell reads literally; expanding the text
+    as written would not unescape it (``*/\\zork`` would match nothing).
+    """
+    return (
+        _PARAMETER_EXPANSION not in word
+        and _ESCAPE not in word
+        and not _holds_unexpanded_braces(word)
+        and not ("{" in word and any(char in _GLOB_CHARACTERS for char in word))
+    )
 
 
 #: A component holding one of these is matched as any name (extglob, brace, escape).
@@ -6234,9 +6138,6 @@ class CwdSet(tuple[str, ...]):
         first = components[0]
         if first == "..":
             return True
-        if len(components) > 1 and _BRACED_PARAMETER_REFERENCE.search(first):
-            # `${A}text/rest`: the value of `A` is unknown, so the first part may spell anything.
-            return True
         globbed = _component_is_pattern(first)
         # Ledger 00474 N710: a glob past the first part is expanded, never realpath-ed as text.
         later_globbed = any(_component_is_pattern(part) for part in components[1:])
@@ -6278,10 +6179,7 @@ class CwdSet(tuple[str, ...]):
         if not _may_be_relative_path(token) or not _resolvable_by_name(token):
             return None
         components = [part for part in token.split("/") if part not in ("", ".")]
-        if _PARENT in components or (
-            len(components) > 1 and any(_BRACED_PARAMETER_REFERENCE.search(c) for c in components)
-        ):
-            # A `{NAME}` left in a path spells no directory: its value is unknown (fail closed).
+        if _PARENT in components:
             return None
         first = components[0]
         globbed = _component_is_pattern(first)
@@ -6882,7 +6780,6 @@ def _overflow_mention(
         raise IncompleteScanError(
             "a computed directory change's link scan stopped before it finished"
         )
-    token = _without_parameter_lead(token)
     if not cwds.overflowed or not cwds.could_be_link(token):
         return None
     bases = cwds.link_bases(token)

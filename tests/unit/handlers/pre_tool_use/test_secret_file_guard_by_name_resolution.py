@@ -291,7 +291,16 @@ class TestABracedVariableBeforeAPath:
         _built(project)
         assert _decision(_bash(project, command)) is Decision.ALLOW
 
-    @pytest.mark.parametrize("lead", ["${A}", "$A", "${s}", "$s", "${PWD}", "$PWD"])
+    @pytest.mark.parametrize("prefix", ['cd "$D" && cat ', 's="$(cd "$D" && pwd)"; cat '])
+    @pytest.mark.parametrize("lead", ["$A", "$s", "$PWD"])
+    def test_an_unbraced_variable_lead_before_a_plain_rest_denies(
+        self, project: Project, prefix: str, lead: str
+    ) -> None:
+        (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        assert _decision(_bash(project, f"{prefix}{lead}/zork")) is Decision.DENY
+
+    @pytest.mark.parametrize("lead", ["${A}", "${s}", "${PWD}"])
     @pytest.mark.parametrize(
         "rest",
         [
@@ -321,6 +330,34 @@ class TestABracedVariableBeforeAPath:
         _built(project)
         assert _decision(_bash(project, f'cd "$D" && cat {word}')) is Decision.DENY
 
+    @pytest.mark.parametrize(
+        "word",
+        [
+            # B1: empty quotes glued to the lead
+            "${A}''/\\zork",
+            '${A}""/\\zork',
+            "${A}''/zo{r..r}k",
+            "${A}''/${B}zork",
+            # B2: the unbraced special parameter
+            "$*/\\zork",
+            "$*/zo{r..r}k",
+            # B3: two references next to each other
+            "${A}${B}/\\zork",
+            "${A}${B}/zo{r..r}k",
+            "${A}${B}/z${C}ork",
+            # B4: a nested substitution in the rest
+            "${A}/z$(echo $(echo o))rk",
+        ],
+    )
+    @pytest.mark.parametrize("prefix", ['cd "$D" && cat ', 's="$(cd "$D" && pwd)"; cat '])
+    def test_a_word_outside_the_allow_list_takes_the_original_path_and_denies(
+        self, project: Project, prefix: str, word: str
+    ) -> None:
+        """Only ``${NAME}/plain/rest`` is judged by its rest; every other spelling denies as before."""
+        (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
+        _built(project)
+        assert _decision(_bash(project, f"{prefix}{word}")) is Decision.DENY
+
     def test_an_unbraced_variable_lead_with_a_harmless_word_is_allowed(
         self, project: Project
     ) -> None:
@@ -331,11 +368,19 @@ class TestABracedVariableBeforeAPath:
     @pytest.mark.parametrize(
         ("text", "expected"),
         [
-            ('cat "${A}/x.log" ok', 'cat "x.log" ok'),
-            ('cat "${A}"/x.log', "cat x.log"),
-            ("cat $A/${B}/x", "cat x"),
-            ("cat ${A}/z$(echo o)rk", "cat z*rk"),
-            ("cat ${A}/${B}z", "cat *z"),
+            ('cat "${A}/x.log" ok', "cat x.log ok"),
+            ("cat $A/a/b.c-d", "cat a/b.c-d"),
+            ('cat "${A}"/x.log', 'cat "${A}"/x.log'),
+            ("cat $A/${B}/x", "cat $A/${B}/x"),
+            ("cat ${A}/z$(echo o)rk", "cat ${A}/z$(echo o)rk"),
+            ("cat ${A}/${B}z", "cat ${A}/${B}z"),
+            ("cat ${A}''/zork", "cat ${A}''/zork"),
+            ("cat ${A}${B}/zork", "cat ${A}${B}/zork"),
+            ("cat $*/zork", "cat $*/zork"),
+            ("cat ${A}/../zork", "cat ${A}/../zork"),
+            ("cat ${A}//zork", "cat ${A}//zork"),
+            ("cat ${A}/zo*", "cat ${A}/zo*"),
+            ("cat ${A}/zo\\rk", "cat ${A}/zo\\rk"),
             ("cat ${A}x/zork", "cat ${A}x/zork"),
             ("cat a${A}/zork", "cat a${A}/zork"),
             ('x="$(f "${A}")" y', 'x="$(f "${A}")" y'),
@@ -350,22 +395,6 @@ class TestABracedVariableBeforeAPath:
         (project.root / "roles" / "common" / "zork").symlink_to(project.outside / _PROTECTED)
         _built(project)
         assert _decision(_bash(project, 'cd "$D" && cat "x/${A}/zork"')) is Decision.DENY
-
-    @pytest.mark.parametrize(
-        ("word", "expected"),
-        [
-            ("{s}/zork", "zork"),
-            ("{PWD}/./a/b", "a/b"),
-            ("{A}/{B}/zork", "zork"),
-            ("{s}", "{s}"),
-            ("{s}/", "{s}/"),
-            ("/{s}/zork", "/{s}/zork"),
-            ("a/{s}/zork", "a/{s}/zork"),
-            ("{X:-c}/zork", "{X:-c}/zork"),
-        ],
-    )
-    def test_the_parameter_lead_is_dropped(self, word: str, expected: str) -> None:
-        assert sfm._without_parameter_lead(word) == expected
 
 
 class TestAWordThatCannotBeResolved:
@@ -431,9 +460,6 @@ class TestResolvableByName:
             "cre{d,}s",
             "f{1..3}",
             "f{a..c..2}",
-            "{BASH_SOURCE[0]}",
-            "{X}creds",
-            "{#X}",
             "{a,{b,c}}",
         ],
     )
@@ -445,6 +471,12 @@ class TestResolvableByName:
         [
             "${X:-creds}",
             "{X:-creds}",
+            "{BASH_SOURCE[0]}",
+            "*/\\zork",
+            "{X}creds",
+            "{#X}",
+            "{*}",
+            "{X}/creds",
             "{X-creds}",
             "{X:=creds}",
             "{X:+creds}",
