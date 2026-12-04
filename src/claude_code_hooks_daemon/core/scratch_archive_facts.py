@@ -81,9 +81,13 @@ def entry_in_use(
             (f"{relative_root}/{each}", checkout_root(str(path), f"{relative_root}/{each}"))
             for each, path in zip(names, paths, strict=True)
         )
-    texts = (*background.commands, *reading.texts.values())
+    # A background record has no working directory; a process text is read with its own.
+    texts: list[tuple[str, Path | None]] = [(command, None) for command in background.commands]
+    texts.extend((text, reading.cwds.get(pid)) for pid, text in reading.texts.items())
     return any(
-        command_names_path(text, needle, root=found) for text in texts for needle, found in needles
+        command_names_path(text, needle, root=found, cwd=cwd)
+        for text, cwd in texts
+        for needle, found in needles
     )
 
 

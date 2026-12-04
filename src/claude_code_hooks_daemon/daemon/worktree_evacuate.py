@@ -30,6 +30,7 @@ import logging
 import math
 import os
 import shlex
+import stat
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -37,7 +38,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Protocol
 
+from claude_code_hooks_daemon.core.scratch_archive_apply import LOOSE_ROOT
 from claude_code_hooks_daemon.core.scratch_archive_facts import container_in_use, liveness_unknown
+from claude_code_hooks_daemon.core.scratch_verdict import Judgement
+from claude_code_hooks_daemon.core.scratch_walk import EntryStats
 from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
     EvacuationGate,
     evacuation_gate,
@@ -48,7 +52,9 @@ from claude_code_hooks_daemon.core.worktree_side import (
     other_side_note,
     read_common_git_dir,
 )
+from claude_code_hooks_daemon.utils.bounded_walk import Bounded
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
@@ -69,6 +75,8 @@ SCRATCH_PREFIX: Final[str] = "untracked/scratch/"
 _SCRATCH_RELATIVE: Final[str] = "untracked/scratch"
 _KEEP: Final[str] = "KEEP   "
 _OFFER: Final[str] = "OFFER   "
+#: The most seconds one loose directory's size walk may take.
+_LOOSE_WALK_SECONDS: Final[float] = 60.0
 #: A leftover claim is done when removed after its archive, or renamed back
 #: (then judged again, and required to be archived, as an entry).
 _RESUME_DONE: Final[frozenset[str]] = frozenset({"removed", "renamed-back"})
@@ -136,18 +144,72 @@ def evacuate_scratch(
     """
     seams = seams or EvacuateSeams()
     name = state.name
-
-    def keep(*reasons: str) -> Evacuation:
-        return Evacuation(False, tuple(f"{_KEEP} {name}: evacuation refused: {r}" for r in reasons))
-
     refusal, relative = _precondition_refusal(main, state.path, seams)
     if refusal:
-        return keep(refusal)
+        return _keep(name, refusal)
     from claude_code_hooks_daemon.config.models import Config
+
+    config = Config.load_or_default(main / ".claude" / "hooks-daemon.yaml")
+    loose = _loose_names(state.path, config)
+    problem = _scratch_root_problem(state.path)
+    if problem and not (loose and not os.path.lexists(state.path / "untracked" / "scratch")):
+        return _keep(name, problem)
+    scratch = (
+        Evacuation(False, (), offered=True)
+        if problem
+        else _evacuate_root(main, state, config, relative, reap, seams, recheck)
+    )
+    if not loose or not (scratch.evacuated or scratch.offered):
+        return scratch
+    if not reap:
+        offer = (
+            f"{_OFFER}{name}: --reap archives {len(loose)} loose ignored file(s) of untracked/ "
+            f"into the main checkout's store: {', '.join(f'{LOOSE_ROOT}/{each}' for each in loose)}"
+        )
+        return dataclasses.replace(scratch, lines=(*scratch.lines, offer))
+    archived = _archive_loose(main, state, config, loose, seams, recheck)
+    return Evacuation(
+        archived.evacuated and (scratch.evacuated or bool(problem)),
+        (*scratch.lines, *archived.lines),
+    )
+
+
+def _keep(name: str, *reasons: str) -> Evacuation:
+    """A refusal: the worktree is kept and nothing was changed by this call."""
+    return Evacuation(False, tuple(f"{_KEEP} {name}: evacuation refused: {r}" for r in reasons))
+
+
+def _loose_names(worktree: Path, config: Any) -> tuple[str, ...]:
+    """The files and directories directly in ``untracked/`` a removal would lose (N851), by name."""
+    from claude_code_hooks_daemon.core.branch_cleanup import loose_untracked_blockers
+
+    prefix = "untracked/"
+    return tuple(
+        entry.removeprefix(prefix).removesuffix("/")
+        for entry in loose_untracked_blockers(
+            worktree, config.branches.cleanup_after_merge.regenerable
+        )
+    )
+
+
+def _evacuate_root(
+    main: Path,
+    state: EvacuationTarget,
+    config: Any,
+    relative: str,
+    reap: bool,
+    seams: EvacuateSeams,
+    recheck: Callable[[], str | None] | None,
+) -> Evacuation:
+    """Evacuate ``state``'s ``untracked/scratch`` once the preconditions hold."""
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
 
+    name = state.name
+
+    def keep(*reasons: str) -> Evacuation:
+        return _keep(name, *reasons)
+
     worktree = state.path
-    config = Config.load_or_default(main / ".claude" / "hooks-daemon.yaml")
     root = worktree / "untracked" / "scratch"
     sweep_root = resolve_sweep_root(
         root,
@@ -199,6 +261,246 @@ def evacuate_scratch(
         return keep(f"before packing: {changed}; nothing was changed")
     packed = _pack(sources, sweep_root, gate, tar, name, seams.after_step)
     return dataclasses.replace(packed, lines=(*released, *packed.lines))
+
+
+def _archive_loose(
+    main: Path,
+    state: EvacuationTarget,
+    config: Any,
+    names: Sequence[str],
+    seams: EvacuateSeams,
+    recheck: Callable[[], str | None] | None,
+) -> Evacuation:
+    """Archive the files and directories ``names`` of the worktree's ``untracked/`` into the main store (N851).
+
+    The caller has proven the branch merged and that these entries are all a removal
+    would still lose. They go through the same claim, pack, verify, record and
+    remove steps as scratch entries (``apply_sweep``), each with a restore line.
+    An entry something names (a live process, a background command) or a tracked
+    file cites is left in place, and the worktree is kept. So is a directory
+    over the archive's inode cap (``scratch.archive`` walks no more than
+    ``max_inodes``): the refusal names its size.
+    """
+    from claude_code_hooks_daemon.core.scratch_archive import (
+        ArchiveStore,
+        StoreBusy,
+        StoreRefused,
+    )
+    from claude_code_hooks_daemon.core.scratch_archive_apply import (
+        ApplyFacts,
+        ApplySettings,
+        apply_sweep,
+    )
+    from claude_code_hooks_daemon.core.scratch_archive_facts import LazyReferences
+    from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, find_gnu_tar
+    from claude_code_hooks_daemon.core.scratch_references import build_references
+
+    name = state.name
+    worktree = state.path
+    try:
+        tar = find_gnu_tar(seams.tar_path)
+    except PackRefused as exc:
+        return _keep(name, str(exc))
+    changed = recheck() if recheck is not None else None
+    if changed:
+        return _keep(name, f"before packing: {changed}; nothing was changed")
+    sources = _sources(main, worktree, config, seams)
+    root = worktree / "untracked"
+    walked = _walk_directories(root, names, sources.max_inodes, sources.now().timestamp())
+    oversize = {
+        each: _oversize_reason(found) for each, found in walked.items() if not found.complete
+    }
+    judged = _judge_directories(walked)
+    held = {each: why for each, why in _held_reasons(judged).items() if each not in oversize}
+    packable = tuple(each for each in names if each not in oversize and each not in held)
+    pinned_late: dict[str, str] = {}
+
+    def classify() -> Any:
+        # Runs under the store lock, just before the pack: a keep marker dropped since
+        # the judgement is read afresh, as ``_session_kept`` does for a session.
+        pinned_late.update(
+            _pinned_since_judged(root, tuple(each for each in packable if each in judged))
+        )
+        return _loose_report(
+            root, tuple(each for each in packable if each not in pinned_late), walked, judged
+        )
+
+    facts = ApplyFacts(
+        classify=classify,
+        entry_live=_live_in(sources, root.resolve(), LOOSE_ROOT),
+        referenced=LazyReferences(lambda: build_references(sources.project_git(), LOOSE_ROOT)),
+    )
+    settings = ApplySettings(
+        root=root,
+        original_prefix=LOOSE_ROOT,
+        checkout=str(worktree.resolve()),
+        tar=tar,
+        max_inodes=sources.max_inodes,
+        retention_hours=sources.retention_hours(),
+        clock=sources.now,
+        empty_session_hours=None,
+        # The prefix is the main checkout's too, so this pass would judge its archives by
+        # the worktree's claims; ``scratch-sweep --apply`` from the main checkout expires them.
+        expire=False,
+    )
+    try:
+        with ArchiveStore.open(sources.store_path) as store, store.lock():
+            result = apply_sweep(store, facts, settings, after_step=seams.after_step or _no_step)
+    except (StoreRefused, StoreBusy, OSError) as exc:
+        _LOG.warning("evacuation of %s loose entries refused: %s", name, exc)
+        return _keep(name, str(exc))
+    archived, unfinished, _acted = _read_result(f"{LOOSE_ROOT}/", result, frozenset())
+    done = {entry for entry, _ in archived}
+    unfinished.extend(f"{LOOSE_ROOT}/{each}: {reason}" for each, reason in oversize.items())
+    unfinished.extend(f"{LOOSE_ROOT}/{each}: {reason}" for each, reason in held.items())
+    unfinished.extend(f"{LOOSE_ROOT}/{each}: {reason}" for each, reason in pinned_late.items())
+    unfinished.extend(
+        f"{LOOSE_ROOT}/{each}: not archived (it is no longer a plain file or a directory)"
+        for each in packable
+        if os.path.lexists(root / each)
+        and f"{LOOSE_ROOT}/{each}" not in done
+        and not any(line.startswith(f"{LOOSE_ROOT}/{each}:") for line in unfinished)
+    )
+    restore = daemon_cli_command_for_docs("scratch-sweep", "--root", LOOSE_ROOT, "restore")
+    lines = [
+        f"ARCHIVED {name}: {entry} archive {archive_id}; restore it from the "
+        f"main checkout with `{restore} {shlex.quote(archive_id)}`"
+        for entry, archive_id in archived
+    ]
+    lines.extend(f"{_KEEP} {name}: evacuation refused: {reason}" for reason in unfinished)
+    return Evacuation(not unfinished, tuple(lines))
+
+
+def _walk_directories(
+    root: Path, names: Sequence[str], max_inodes: int, now: float
+) -> Mapping[str, Bounded[EntryStats]]:
+    """The bounded walk of each of ``names`` that is a real directory of ``root`` (never a link)."""
+    from claude_code_hooks_daemon.core.scratch_walk import WalkBudget, walk_entry
+
+    found: dict[str, Bounded[EntryStats]] = {}
+    for each in names:
+        try:
+            info = os.lstat(root / each)
+        except FileNotFoundError as exc:
+            log_and_continue(
+                _LOG,
+                exc,
+                reason=f"{each} is gone: there is nothing left to walk",
+                level=logging.DEBUG,
+            )
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            budget = WalkBudget(seconds=_LOOSE_WALK_SECONDS, max_inodes=max_inodes)
+            found[each] = walk_entry(root, each, now=now, budget=budget)
+    return found
+
+
+def _oversize_reason(walked: Bounded[EntryStats]) -> str:
+    """Why a directory the walk could not finish is refused: the cap or deadline it hit."""
+    return f"too large to archive ({walked.reason}): move it aside or archive it by hand"
+
+
+def _judge_directories(walked: Mapping[str, Bounded[EntryStats]]) -> Mapping[str, Judgement]:
+    """Each walked directory judged by the scratch ladder (``judge``), as due, idle and unreferenced.
+
+    Tracked files and references are read by the caller's keep predicates, so they
+    are given as none here; a ``.git`` marker (no repository classification is run, so
+    STUCK), a keep marker (KEPT) and a hard link (STUCK) come out of the same rules a
+    scratch entry is held by.
+    """
+    from claude_code_hooks_daemon.core.scratch_clock import EntryAge
+    from claude_code_hooks_daemon.core.scratch_references import References
+    from claude_code_hooks_daemon.core.scratch_verdict import judge
+
+    due = EntryAge(age_seconds=0.0, due=True, lifetime_exceeded=None)
+    return {
+        each: judge(walk, age=due, liveness=(), references=References(sites=()))
+        for each, walk in walked.items()
+        if walk.complete
+    }
+
+
+def _held_reasons(judged: Mapping[str, Judgement]) -> Mapping[str, str]:
+    """The reason each directory is held, for every one ``judge`` would not archive."""
+    from claude_code_hooks_daemon.core.scratch_verdict import Verdict
+
+    archivable = {Verdict.UNCERTAIN, Verdict.DISPOSABLE}
+    return {
+        each: f"held, {judgement.verdict.name}: {'; '.join(judgement.reasons)}"
+        for each, judgement in judged.items()
+        if judgement.verdict not in archivable
+    }
+
+
+def _pinned_since_judged(root: Path, names: Sequence[str]) -> Mapping[str, str]:
+    """The directories of ``names`` that hold a keep marker now, each with its held reason.
+
+    ``names`` are directories only: a plain file has no marker to read.
+    """
+    from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER, keep_marker_present
+
+    return {
+        each: f"held, KEPT: pinned by {KEEP_MARKER} (added since it was judged)"
+        for each in names
+        if keep_marker_present(root / each)
+    }
+
+
+def _loose_report(
+    root: Path,
+    names: Sequence[str],
+    walked: Mapping[str, Bounded[EntryStats]],
+    judged: Mapping[str, Judgement],
+) -> Any:
+    """A fresh report of the loose entries still plain files or directories, each due and actionable.
+
+    The consent is the merged proof the caller holds, so an entry is judged UNCERTAIN
+    and due: archived under the ``scratch.archive`` UNCERTAIN retention, which the
+    scratch sweep's expiry (``scratch-sweep --apply``) honours, never kept for ever.
+    A link or special file is not listed; ``walked`` holds each directory's walk and
+    ``judged`` its verdict, which only an archivable one reaches here.
+    """
+    from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport
+    from claude_code_hooks_daemon.core.scratch_verdict import RepositoryMarker, Verdict
+    from claude_code_hooks_daemon.core.scratch_walk import NodeKind
+
+    rows: list[EntryRow] = []
+    for each in names:
+        try:
+            info = os.lstat(root / each)
+        except FileNotFoundError as exc:
+            log_and_continue(
+                _LOG,
+                exc,
+                reason=f"{each} is gone: there is nothing left to archive",
+                level=logging.DEBUG,
+            )
+            continue
+        is_dir = stat.S_ISDIR(info.st_mode)
+        if not (is_dir or stat.S_ISREG(info.st_mode)):
+            continue
+        counted = walked.get(each)
+        judgement = judged.get(each)
+        rows.append(
+            EntryRow(
+                name=each,
+                kind=NodeKind.DIRECTORY if is_dir else NodeKind.FILE,
+                verdict=Verdict.UNCERTAIN,
+                reasons=("an ignored entry of a merged worktree's untracked/",),
+                proofs=(),
+                repository=judgement.repository if judgement else RepositoryMarker.NONE,
+                git_markers=judgement.git_markers if judgement else (),
+                walk_complete=True,
+                directories=counted.value.directories if counted else 0,
+                files=counted.value.files if counted else 1,
+                bytes=counted.value.bytes if counted else info.st_size,
+                age_hours=0.0,
+                due=True,
+                uncovered=(),
+                uncovered_count=0,
+            )
+        )
+    return SweepReport(str(root), tuple(rows), True, (), ())
 
 
 #: Why liveness that cannot be read refuses before the gate releases STUCK and session holds.
@@ -371,10 +673,15 @@ def _precondition_refusal(main: Path, worktree: Path, seams: EvacuateSeams) -> t
         relative = path_relative_to(worktree.resolve(), main.resolve()).as_posix()
     except ValueError:
         return f"{worktree} is not inside {main}, so it has no path relative to it", ""
+    return "", relative
+
+
+def _scratch_root_problem(worktree: Path) -> str:
+    """Why ``untracked/scratch`` cannot be evacuated ("" when it is a real directory)."""
     root = worktree / "untracked" / "scratch"
     if (worktree / "untracked").is_symlink() or root.is_symlink() or not root.is_dir():
-        return f"{root} is not a real directory", ""
-    return "", relative
+        return f"{root} is not a real directory"
+    return ""
 
 
 def _sources(main: Path, worktree: Path, config: Any, seams: EvacuateSeams) -> Any:
@@ -500,7 +807,7 @@ def _pack(
         with ArchiveStore.open(sources.store_path) as store, store.lock():
             # Under the store lock, before anything is archived: a restore opens the
             # session directory in the main checkout and never creates it.
-            record_names, mirror_refusal = _mirror_sessions(
+            record_names, clashes, mirror_refusal = _mirror_sessions(
                 Path(sources.store_checkout) / _SCRATCH_RELATIVE,
                 Path(sweep_root.path),
                 gate.sessions,
@@ -553,6 +860,7 @@ def _pack(
     lines = [
         f"ARCHIVED {name}: {entry} archive {archive_id}; restore it from the "
         f"main checkout with `{restore} {shlex.quote(archive_id)}`"
+        + (f" ({clashes[entry]})" if entry in clashes else "")
         for entry, archive_id in archived
     ]
     lines.extend(f"{_KEEP} {name}: evacuation refused: {reason}" for reason in unfinished)
@@ -581,11 +889,12 @@ def _live_in(sources: Any, root: Path, relative_root: str) -> Callable[[str], bo
 
 def _mirror_sessions(
     main_root: Path, worktree_root: Path, names: Sequence[str], sources: Any, store: Any
-) -> tuple[dict[str, str], str]:
+) -> tuple[dict[str, str], dict[str, str], str]:
     """Make each session directory of ``names`` in the main checkout's scratch root.
 
-    Returns ``(record names, refusal)``: the refusal is "" when every session
-    has its directory. Restore opens the record's session directory there and
+    Returns ``(record names, clashes, refusal)``: the refusal is "" when every
+    session has its directory. ``clashes`` maps ``<session>/<child>`` to the
+    note for a child whose name is taken in the main checkout's directory. Restore opens the record's session directory there and
     never creates it, so without this a session child's archive could not come
     back once the worktree is gone (DESIGN.md section 13). The worktree
     session's manifest is carried over (id, birth, checkout, branch; no
@@ -595,12 +904,11 @@ def _mirror_sessions(
 
     When the main checkout already holds a directory for the same session id
     under another name, the children are archived INTO it: ``record names``
-    maps the worktree's session directory to that name, its manifest is left
-    untouched, and a child whose name is already taken there refuses (a second
-    same-id twin could not be restored: restore finds the directory by the name
-    the record carries). The same clash rule holds for an existing directory of
-    the worktree's own name, and a child a live archive record already names
-    there counts as taken (``store`` is open and locked by the caller).
+    maps the worktree's session directory to that name and its manifest is left
+    untouched. A child whose name is already taken there (on disk, or named by
+    a live archive record; ``store`` is open and locked by the caller) is
+    archived like any other, never replaced or renamed over the existing one
+    (N854); the same holds for an existing directory of the worktree's own name.
     """
     from claude_code_hooks_daemon.core.scratch_session import (
         SessionError,
@@ -609,14 +917,16 @@ def _mirror_sessions(
     )
 
     record_names: dict[str, str] = {}
+    clashes: dict[str, str] = {}
     for session in names:
         existing = main_root / session
         if existing.is_symlink() or (existing.exists() and not existing.is_dir()):
-            return record_names, f"{existing} is not a real directory; restore needs one"
+            return record_names, clashes, f"{existing} is not a real directory; restore needs one"
         if existing.is_dir():
-            taken = _taken_child(worktree_root / session, existing, store)
+            found, taken = _taken_children(worktree_root / session, existing, store)
             if taken:
-                return record_names, taken
+                return record_names, clashes, taken
+            clashes.update(found)
             continue
         manifest = read_manifest(worktree_root / session)
         try:
@@ -641,24 +951,27 @@ def _mirror_sessions(
         except SessionError as exc:
             return (
                 record_names,
+                clashes,
                 f"{session}: the main checkout's session directory could not be made: {exc}",
             )
         if made.path.name != session:
-            taken = _taken_child(worktree_root / session, made.path, store)
+            found, taken = _taken_children(worktree_root / session, made.path, store)
             if taken:
-                return record_names, taken
+                return record_names, clashes, taken
+            clashes.update(found)
             record_names[session] = made.path.name
-    return record_names, ""
+    return record_names, clashes, ""
 
 
-def _taken_child(source: Path, target: Path, store: Any) -> str:
-    """The refusal naming both paths when a child of ``source`` is already taken in ``target``; else "".
+def _taken_children(source: Path, target: Path, store: Any) -> tuple[dict[str, str], str]:
+    """``(clashes, refusal)``: each child of ``source`` already taken in ``target``, by name.
 
     Taken means on disk in ``target``, or named by a live (not expired) archive
-    record under the store lock the caller holds: a second record for the same
-    original path could not be restored. Nothing is ever overwritten or renamed:
-    a name clash keeps the worktree. ``source``'s own manifest is not a child (it
-    is never archived).
+    record under the store lock the caller holds. A taken name is no refusal:
+    the worktree's child is archived under its own unique archive id, and the
+    existing entry is never replaced, renamed or touched. The note says what a
+    restore must find free. ``source``'s own manifest is not a child (it is
+    never archived). The refusal is only for a ``source`` that cannot be listed.
     """
     from claude_code_hooks_daemon.core.scratch_archive_expire import expired_ids
     from claude_code_hooks_daemon.core.scratch_session import MANIFEST_NAME
@@ -666,28 +979,29 @@ def _taken_child(source: Path, target: Path, store: Any) -> str:
     try:
         children = sorted(item.name for item in source.iterdir())
     except OSError as exc:
-        return f"{source}: its children could not be listed: {type(exc).__name__}"
+        return {}, f"{source}: its children could not be listed: {type(exc).__name__}"
     gone = expired_ids(store.read_events())
     live = {
         record.original_path: record.archive_id
         for record in store.read_index().records
         if record.archive_id not in gone
     }
+    clashes: dict[str, str] = {}
     for child in children:
         if child == MANIFEST_NAME:
             continue
-        clash = f"already holds {target / child}"
-        if not os.path.lexists(target / child):
+        if os.path.lexists(target / child):
+            held = f"the main checkout already holds {target / child}"
+        else:
             archive_id = live.get(f"{_SCRATCH_RELATIVE}/{target.name}/{child}")
             if archive_id is None:
                 continue
-            clash = f"already has a live archive {archive_id} for {target / child}"
-        return (
-            f"{source / child}: the main checkout's session directory for this session "
-            f"{clash}; a worktree entry never replaces or is renamed over it: a human "
-            "moves one of them aside or restores that archive, then runs worktree-reap again"
+            held = f"the main checkout already has a live archive {archive_id} for {target / child}"
+        clashes[f"{source.name}/{child}"] = (
+            f"{held}; it was not touched, and a restore never overwrites it: move that one "
+            "aside before restoring this archive"
         )
-    return ""
+    return clashes, ""
 
 
 def _read_result(
