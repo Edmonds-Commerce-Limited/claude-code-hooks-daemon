@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.constants.events import EventType
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import worktree_side
 from claude_code_hooks_daemon.core.chain import HandlerChain
+from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.handlers.worktree_create import worktree_create_handler as wch
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
     WorktreeCreateHandler,
@@ -81,6 +82,7 @@ class TestBudgetOrdering:
             WorktreeCreateHandler(),
             {"cwd": str(tmp_path), "name": "x", "prompt_id": "p", "session_id": "s"},
             worktree_side,
+            branch_safety,
         )
         assert timeouts, "the handler made no git call"
         # The branch-cap verdict's calls run in core modules: at worst a
@@ -96,6 +98,8 @@ class TestBudgetOrdering:
             Timeout.GIT_WORKTREE_UNDO_CALLS
         )
         assert Timeout.GIT_WORKTREE_CLEANUP_CALLS == cleanup_calls
+        # Seven undo calls plus the branch-held check's two (worktree list, rev-parse).
+        assert Timeout.GIT_WORKTREE_UNDO_CALLS == 10
         expected = (
             attempts * Timeout.GIT_WORKTREE_ADD_MAX
             + Timeout.GIT_WORKTREE_CLEANUP_MAX * cleanup_calls
@@ -104,7 +108,7 @@ class TestBudgetOrdering:
             * Timeout.GIT_BRANCH_RECORD_CALLS
         )
         assert Timeout.EVENT_HANDLER_BUDGET[EventType.WORKTREE_CREATE] == expected
-        assert expected == 500
+        assert expected == 540
 
     def test_a_timed_out_add_and_its_retry_at_the_ceiling_fit_the_budget(
         self, tmp_path: Path
@@ -127,6 +131,7 @@ class TestBudgetOrdering:
         with (
             patch.object(wch, "run_git", fake_run_git),
             patch.object(worktree_side, "run_git", fake_run_git),
+            patch.object(branch_safety, "run_git", fake_run_git),
             patch("claude_code_hooks_daemon.utils.load_scaling.os.getloadavg") as loadavg,
             patch.object(WorktreeCreateHandler, "_judge_branch_cap"),
             pytest.raises(subprocess.CalledProcessError),

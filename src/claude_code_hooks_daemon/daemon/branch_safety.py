@@ -503,9 +503,9 @@ def worktree_branches(repo: Path) -> set[str]:
 _SYMREF_PREFIX = "ref: "
 
 
-def _listed_holder(repo: Path, name: str) -> str | None:
+def _listed_holder(repo: Path, name: str, *, timeout: float | None = None) -> str | None:
     """The ``git worktree list`` record holding ``name``, locked and prunable included."""
-    listing = _git(repo, "worktree", "list", "--porcelain", check=False)
+    listing = _git(repo, "worktree", "list", "--porcelain", check=False, timeout=timeout)
     if listing.returncode != 0:
         return f"could not list the worktrees: {listing.stderr.strip() or 'no detail'}"
     for record in parse_worktree_porcelain(listing.stdout):
@@ -553,7 +553,7 @@ def _admin_dir_holder(admin: Path, name: str) -> str | None:
     return None
 
 
-def _admin_holder(repo: Path, name: str) -> str | None:
+def _admin_holder(repo: Path, name: str, *, timeout: float | None = None) -> str | None:
     """The worktree admin dir (the common dir included) holding ``name``; None if none.
 
     One pass over the common dir and ``worktrees/*``, asking :func:`_admin_dir_holder`
@@ -563,7 +563,14 @@ def _admin_holder(repo: Path, name: str) -> str | None:
     UTF-8 included, is returned as a reason. Such a file could name any branch, so
     it refuses every branch rather than crashing the caller.
     """
-    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+    common = _git(
+        repo,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+        check=False,
+        timeout=timeout,
+    )
     if common.returncode != 0:
         return f"could not read the git dir to look for worktrees: {common.stderr.strip()}"
     common_dir = Path(common.stdout.strip())
@@ -581,7 +588,7 @@ def _admin_holder(repo: Path, name: str) -> str | None:
     return None
 
 
-def checked_out_refusal(repo: Path, name: str) -> str | None:
+def checked_out_refusal(repo: Path, name: str, *, timeout: float | None = None) -> str | None:
     """Why a worktree holds ``name`` so it must not be deleted; None when none does.
 
     The one check every branch delete in this module makes, at classification and
@@ -597,8 +604,12 @@ def checked_out_refusal(repo: Path, name: str) -> str | None:
     - a rebase or bisect holding it with HEAD detached;
 
     the last two in one pass over the admin dirs (:func:`_admin_holder`).
+
+    ``timeout`` bounds each of the two git calls (default: the branch-safety
+    budget). A call that times out is a failed call, which is a refusal, so a
+    short budget can only refuse a delete, never allow one.
     """
-    return _listed_holder(repo, name) or _admin_holder(repo, name)
+    return _listed_holder(repo, name, timeout=timeout) or _admin_holder(repo, name, timeout=timeout)
 
 
 def _has_merge_commits(repo: Path, target: str, tip: str) -> bool | None:

@@ -504,7 +504,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         The same check every daemon branch delete makes, so even this one never
         removes a branch out from under a worktree, one git cannot list included.
         """
-        held = checked_out_refusal(Path(cwd), branch)
+        held = checked_out_refusal(Path(cwd), branch, timeout=_cleanup_budget())
         if held is not None:
             logger.warning("worktree_create: keeping the branch %s: %s", branch, held)
             return
