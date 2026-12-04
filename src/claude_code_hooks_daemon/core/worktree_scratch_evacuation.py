@@ -15,13 +15,18 @@ session-named name that is not a plain directory (a link, a file, a
 repository), still refuses the worktree.
 
 An entry passes when its walk is complete and it is either due with an
-actionable or REFERENCED verdict, or not due and held by its age alone (``ttl_hold`` set: LIVE
+actionable, REFERENCED or STUCK verdict (or LIVE only through its session
+directory's hold), or not due and held by its age alone (``ttl_hold`` set: LIVE
 because young, never because something uses it) and QUIET: nothing in it has
 changed for ``quiet_minutes`` (``branches.evacuation_quiet_minutes``). A young
-entry may then hold any actionable verdict or be REFERENCED. A REFERENCED entry
-(old or young) is archived into a never-expiring archive; KEPT, PROTECTED and
-STUCK still block, and so does an entry in use (LIVE with no ``ttl_hold``),
-whatever its age (Plan 00646 Task 2.9, N824). It must also have a
+entry may then hold any of those verdicts underneath. A REFERENCED or STUCK
+entry (old or young) is archived into a never-expiring archive: STUCK is decided
+before KEPT and PROTECTED, so it may hide either, and only an archive that never
+expires loses nothing whatever it hides. KEPT and PROTECTED still block, and so
+does an entry in use (LIVE with no ``ttl_hold``, not held by its session alone),
+whatever its age (Plan 00646 Task 2.9, N824). A session's hold is released only
+when every hold of the session is LIVE; the caller first refuses on unknown
+liveness and re-reads every session's hold with live signals only (N846). It must also have a
 readable birth stamp (the consent binds a not-due entry to its inode, fix A)
 and hold no inode another user owns (fix B). Every other row is a blocker
 named with its verdict.
@@ -47,7 +52,11 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import (
     open_dir,
     walk_tree,
 )
-from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, refuse_unrestorable
+from claude_code_hooks_daemon.core.scratch_archive_pack import (
+    PackRefused,
+    members_of,
+    refuse_unrestorable,
+)
 from claude_code_hooks_daemon.core.scratch_session import (
     MANIFEST_NAME,
     is_session_dir_name,
@@ -84,7 +93,11 @@ QUIET_BLOCKER = (
 )
 _SECONDS_PER_MINUTE = 60.0
 #: What an entry may hold underneath and still be evacuated (a young one also once quiet).
-_EVACUABLE = ACTIONABLE | {Verdict.REFERENCED}
+#: STUCK is the sweep not deciding, and may hide KEPT or PROTECTED: it is archived
+#: never-expiring, so for a merged branch nothing is lost (N846). The live signals are
+#: read by the caller. A row LIVE only by its session's hold (``held_by_container``)
+#: also passes, the caller re-reading that hold with live signals.
+_EVACUABLE_MERGED = ACTIONABLE | {Verdict.REFERENCED, Verdict.STUCK}
 
 
 @dataclass(frozen=True)
@@ -199,12 +212,14 @@ def _row_blocker(row: EntryRow, quiet_minutes: float) -> str:
     if not row.walk_complete:
         return f"{row.name}: walk incomplete"
     if row.due:
-        return "" if row.verdict in _EVACUABLE else _holding(row)
+        held = row.verdict is Verdict.LIVE and row.held_by_container
+        return "" if held or row.verdict in _EVACUABLE_MERGED else _holding(row)
     if row.ttl_hold is None:
         # LIVE because something uses it (a process, an open file, a recorded
         # command, the minimum age): age never releases it.
         return _holding(row)
-    if row.ttl_hold not in _EVACUABLE:
+    session_held = row.ttl_hold is Verdict.LIVE and row.held_by_container
+    if not session_held and row.ttl_hold not in _EVACUABLE_MERGED:
         return f"{row.name}: {row.ttl_hold.value} (not yet due)"
     if row.idle_for() < quiet_minutes * _SECONDS_PER_MINUTE:
         return QUIET_BLOCKER.format(
@@ -263,6 +278,8 @@ def _entry_blocker(root_fd: int, name: str, max_inodes: int, max_depth: int) -> 
     try:
         listing = walk_tree(root_fd, name, max_inodes=max_inodes, max_depth=max_depth)
         refuse_unrestorable(listing, name)
+        # A hard-linked file is refused by pack: said here, before anything is archived.
+        members_of(listing, name)
     except PackRefused as exc:
         return f"{name}: {exc}"
     except (WalkRefused, OSError) as exc:

@@ -133,7 +133,11 @@ class TestEachBlockingVerdictKeepsTheWorktree:
     def test_stuck(
         self, tree: ScratchTree, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A file with another name outside the entry was never read whole."""
+        """A file with another name outside the entry cannot be packed: refused before any archive.
+
+        STUCK alone no longer blocks a merged worktree (N846); the hard link does,
+        because pack refuses it, so the gate names it before anything is touched.
+        """
         entry = _due_entry(tree)
         os.link(entry / "a.txt", tmp_path / "outside.txt")
         _old(entry)
@@ -141,7 +145,7 @@ class TestEachBlockingVerdictKeepsTheWorktree:
 
         rc, out = _run(tree, capsys)
 
-        _assert_kept(tree, rc, out, before, "old: STUCK")
+        _assert_kept(tree, rc, out, before, "old: 'a.txt' has 2 hard links")
 
     def test_liveness_unknown(self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]) -> None:
         """No process working directory was readable: "no process in it" is unproven."""
