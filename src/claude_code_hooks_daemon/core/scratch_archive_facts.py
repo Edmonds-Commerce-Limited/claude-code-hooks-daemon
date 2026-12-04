@@ -20,6 +20,7 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import CLAIM_PREFIX
 from claude_code_hooks_daemon.core.scratch_liveness import (
     BackgroundRecords,
     ProcessCwdReading,
+    checkout_root,
     command_names_path,
     session_hold_reasons,
 )
@@ -58,11 +59,17 @@ def entry_in_use(
     held = (each for opened in reading.open_paths.values() for each in opened)
     if any(path_is_relative_to(each, path) for each in held for path in paths):
         return True
-    needles = [str(path) for path in paths]
+    # Each needle with the checkout root it implies (None for an absolute needle).
+    needles: list[tuple[str, str | None]] = [(str(path), None) for path in paths]
     if relative_root:
-        needles.extend(f"{relative_root}/{each}" for each in names)
+        needles.extend(
+            (f"{relative_root}/{each}", checkout_root(str(path), f"{relative_root}/{each}"))
+            for each, path in zip(names, paths, strict=True)
+        )
     texts = (*background.commands, *reading.texts.values())
-    return any(command_names_path(text, needle) for text in texts for needle in needles)
+    return any(
+        command_names_path(text, needle, root=found) for text in texts for needle, found in needles
+    )
 
 
 def container_in_use(
