@@ -1,0 +1,8 @@
+# Callout: a leading `cd` into another checkout no longer pins same-named scratch here
+
+**Plan**: 00646
+**Audience**: operators
+
+- **What was wrong.** A recorded background command such as `cd /workspace/untracked/worktrees/<other> && ... > untracked/scratch/t.txt 2>&1; tail -n 12 untracked/scratch/t.txt` names a relative path that can only resolve inside `<other>`. The scratch sweep still matched the bare relative token, so for the 24 hours a background record is kept it held a same-named entry in every merged worktree, and `branch-sweep --clean --apply` kept those worktrees with `evacuation refused: t.txt: LIVE`.
+- **What changed.** When a command's first statement is `cd <literal absolute path>` joined by `&&` or `;`, and nothing after it can change the base directory, a bare relative occurrence of the entry (`untracked/scratch/x` or `./untracked/scratch/x`) resolves against that directory. If its real path is not this checkout, the occurrence no longer pins the entry. The evacuation refusal line now also names the first reason the entry is held, for example `t.txt: LIVE (a tracked background command names the entry)`.
+- **Cost.** Everything else still pins, so the check over-holds rather than releasing something in use: a `cd` target that is dynamic (`$X`, `~/x`, `$(pwd)`, quoted, glob, escaped) or relative; a `cd` that is not the first statement; any later `cd`, `pushd`, `popd`, `chdir`, `-C`, `--directory`, `--prefix`, `--rootdir`, `--work-tree`, `--git-dir` or `--cwd` anywhere in the command; a `../` token; and a `cd` into this checkout (including through a symlink). When the checkout root cannot be derived from the entry's path, nothing is released.

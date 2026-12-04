@@ -443,6 +443,44 @@ def _points_elsewhere(before: str, root: str | None) -> bool:
     return os.path.realpath(segment.rstrip("/") or "/") != os.path.realpath(root)
 
 
+#: A first statement ``cd <path> &&`` or ``cd <path> ;``: the path and what follows.
+_LEADING_CD = re.compile(r"\s*cd\s+([^\s;&|]+)\s*(?:&&|;)(.*)", re.DOTALL)
+
+#: Anything that can move the base directory of a later relative path: a directory
+#: change (any case), or a tool flag that re-roots its own paths. Deliberately broad.
+_BASE_CHANGE = re.compile(
+    r"\b(?:cd|pushd|popd|chdir)\b"
+    r"|(?<!\S)-(?-i:C)"
+    r"|--(?:directory|prefix|rootdir|work-tree|git-dir|cwd)\b",
+    re.IGNORECASE,
+)
+
+
+def _leading_cd_directory(command: str) -> str | None:
+    """The literal absolute directory a command ``cd``s into first and never leaves, else ``None``.
+
+    ``None`` when the first statement is not ``cd <literal absolute path>`` joined
+    by ``&&`` or ``;``, or when anything after it could change the base directory
+    (:data:`_BASE_CHANGE`): the leading ``cd`` then proves nothing.
+    """
+    found = _LEADING_CD.match(command)
+    if found is None:
+        return None
+    target, rest = found.groups()
+    if not target.startswith("/") or _DYNAMIC_PREFIX.search(target):
+        return None
+    if _BASE_CHANGE.search(rest):
+        return None
+    return target
+
+
+def _bare_relative(before: str) -> bool:
+    """Whether the needle after ``before`` starts a shell word, or follows ``./`` at one."""
+    if not before or before[-1].isspace():
+        return True
+    return before.endswith("./") and (len(before) == 2 or before[-3].isspace())
+
+
 def command_names_path(
     command: str, needle: str, *, itself: bool = False, root: str | None = None
 ) -> bool:
@@ -464,12 +502,23 @@ def command_names_path(
     A relative ``needle`` (one not starting with ``/``) is held wherever it
     appears unless the text before it is a literal absolute path that is not the
     checkout ``root`` (:func:`_points_elsewhere`): that path leads into another
-    checkout that merely shares the tail.
+    checkout that merely shares the tail. A bare relative token (``needle`` or
+    ``./needle``) in a command that starts with ``cd <literal absolute path>``
+    and never changes directory again resolves against that path
+    (:func:`_leading_cd_directory`): it does not name the needle when that path
+    is not ``root``. ``../`` is never resolved.
     """
     relative = not needle.startswith("/")
+    cd_elsewhere = False
+    if relative and root is not None:
+        cd_dir = _leading_cd_directory(command)
+        cd_elsewhere = cd_dir is not None and os.path.realpath(cd_dir) != os.path.realpath(root)
     start = command.find(needle)
     while start != -1:
-        if relative and _points_elsewhere(command[:start], root):
+        before = command[:start]
+        if relative and (
+            _points_elsewhere(before, root) or (cd_elsewhere and _bare_relative(before))
+        ):
             start = command.find(needle, start + 1)
             continue
         end = start + len(needle)
