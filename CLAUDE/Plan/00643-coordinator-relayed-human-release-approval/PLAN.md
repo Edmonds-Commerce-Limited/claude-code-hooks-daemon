@@ -24,8 +24,9 @@ coordinator), asking why tag creation had become a GitHub workflow: the
 existing `/release` process "is clear and robust and works - all that needs
 to happen is that a coordinator can trigger a /release", and the release
 seat "should be the single hooks daemon seat that can run releases". Per the
-coordinator's relay, that seat is the one this daemon runs in: the
-hooks-daemon team's coordinator seat, and only that seat (O-S, below).
+owner's ruling in lts-ops Q30, that seat is the one this daemon runs in:
+the hooks-daemon team's coordinator seat. Only that seat may use the agent
+route (O-S, below).
 
 **Design record, revision 6** ([DESIGN.md](DESIGN.md); what changed and why
 is at its top). The release seat starts `/release` itself for a minor or
@@ -55,7 +56,9 @@ signing key are settled outside this plan. Revisions 1-3 are in
 - A GitHub tag workflow, tag ruleset or `release-major` environment
   (dropped by the owner's ruling, 2026-12-03).
 - A cross-seat release call or verifying another seat's team or role.
-- Deciding seat, team or signing-key setup (settled outside this plan).
+- Deciding which seat is the release seat, or setting up its team or
+  signing key (settled outside this plan). How the daemon recognises that
+  seat IS this plan's work (O-S).
 - Changing the release pipeline's blocking gates or the `/release` steps.
 
 ## Tasks
@@ -118,8 +121,8 @@ own.
   remove `.github/rulesets/release-tags.json` from `write_protected_paths`.
   RETIRE the `require_usable_teams` validator's "enabled needs at least one
   team" rule (today `enabled: true` with empty `teams` fails), and retire
-  `teams` and `window_seconds`, which served only the cross-seat call,
-  unless O-S keeps a team pin. Small code change with tests first, one PR.
+  `window_seconds`, which served only the cross-seat call. Retire `teams`
+  too, unless O-S's open item keeps it as the pin for team `hooks-daemon`. Small code change with tests first, one PR.
 - **Every later task that adds a gate source** adds it BOTH to the
   `write_protected_paths` list in `.claude/hooks-daemon.yaml` AND to
   `GATE_FILE_PATHS` in that module; without the second, enabling the route
@@ -179,8 +182,8 @@ own.
 ### Phase 3: Enable (human)
 
 - [ ] ⬜ **Task 3.1**: After Tasks 0.4, 1.1d and O-S: a human sets
-  `enabled: true` (with no `teams` entry, unless O-S keeps a team pin, plus
-  whatever seat pin O-S settles); a dry-run start against a test version,
+  `enabled: true` (with no `teams` entry unless O-S keeps it as the team
+  pin, plus the role and signing-key pin O-S settles); a dry-run start against a test version,
   then abort. No ruleset step.
 
 ### Phase 4: Ship
@@ -210,15 +213,21 @@ Open:
   section 6 is the planner's reading of the owner's direction, not an
   acceptance the owner stated.
 - **O-S**: which session is the release seat (the one session allowed the
-  agent route) is settled. It is the hooks-daemon team's coordinator seat,
-  and only that seat runs `/release`. Source: the lts-infra coordinator's
-  seat/team plan (lts-infra Plan 00212, Task 6.2), relayed by that
-  coordinator on 2026-12-04. These are not the owner's own words, so they
-  are recorded as a relay. Still open: how the daemon recognises that seat.
-  The proposal is by its teamchat role, the coordinator of team
-  `hooks-daemon` as `teamchat status --team hooks-daemon` reports it, which
-  brings Task 2.5 into scope. Also open: its signing key. Phase 2 and the
-  enable step wait on the recognition mechanism.
+  agent route) is settled. It is the hooks-daemon team's coordinator seat
+  on the home LTS dev VM. Only that seat may use the agent route to start
+  `/release`; a human `/release` is unchanged. Source: the owner's ruling
+  in the lts-ops questions room, Q30 (2026-12-03 15:29Z), naming that
+  session "the team's one release seat". The lts-ops coordinator cited Q30
+  on 2026-12-04, and it is also recorded in lts-infra Plan 00212 (status
+  line; reports/coordinator-on-home-0312.md). This seat cannot read the
+  lts-ops questions room, so the quote is as the coordinator gave it.
+  Recognition, proposed and agreed by the lts-ops coordinator (not yet the
+  owner): the seat's teamchat role, the coordinator of team `hooks-daemon`
+  as `teamchat status --team hooks-daemon` reports it. Add its pinned
+  signing key, whose fingerprint is in lts-infra Plan 00212's journal
+  (entry 111451Z-finding-49e39c). Recognition by role brings Task 2.5 into
+  scope. Still open: whether that team name reuses `teams` as the team pin
+  (Tasks 1.1d and 3.1). Phase 2 and the enable step wait on it.
 
 ## Dependencies
 
