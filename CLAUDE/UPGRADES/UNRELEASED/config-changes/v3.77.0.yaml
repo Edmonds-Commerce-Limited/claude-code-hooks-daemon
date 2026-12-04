@@ -6,6 +6,32 @@ breaking: false
 
 config_changes:
   added:
+    - key: usage_compaction
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00479 Task 9.2). Compact a large session before the account's
+        usage limit. On by default: when a usage window reaches its threshold
+        (five_hour default 80, seven_day default 90, each valid 1 to 99;
+        threshold_percent, when set, replaces the default of a window with no
+        override) and the context holds at least min_context_tokens (default
+        100000), the context sidecar's new compact_before_limit field carries
+        the window, its percentage and its reset time, for the supervisor to
+        act on. The defaults differ because a small-allowance account's 5-hour
+        window rose about 50 points per hour near the limit, so 90% left about
+        10 minutes for the turn in flight plus the compaction, while the
+        weekly window rose at 1 point per hour or less. A window whose hosts:
+        usage ceiling is at or below its threshold is left to the pause path.
+        A missing or expired usage reading is never due.
+      migration_note: >-
+        Nothing to do. Set enabled: false to switch it off, or change the
+        thresholds or the floor.
+      example_yaml: |
+        usage_compaction:
+          enabled: true
+          five_hour: 80
+          seven_day: 90
+          min_context_tokens: 100000
     - key: branches.evacuation_quiet_minutes
       recommended: false
       dormant: false

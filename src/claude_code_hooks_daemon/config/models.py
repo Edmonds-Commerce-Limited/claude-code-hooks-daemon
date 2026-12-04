@@ -3322,6 +3322,88 @@ class UsageCeilingConfig(BaseModel):
         return self.seven_day if self.seven_day is not None else self.max_used_percent
 
 
+#: Lowest and highest accepted pre-limit compaction threshold (exclusive of 0 and 100).
+USAGE_COMPACTION_MIN_PERCENT: Final[int] = 1
+USAGE_COMPACTION_MAX_PERCENT: Final[int] = 99
+USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT: Final[int] = 80
+USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT: Final[int] = 90
+USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS: Final[int] = 100_000
+
+
+#: A real number in range; strict, so a bool or a numeric string is refused.
+_CompactionPercent = Annotated[
+    float, Field(strict=True, ge=USAGE_COMPACTION_MIN_PERCENT, le=USAGE_COMPACTION_MAX_PERCENT)
+]
+
+
+class UsageCompactionConfig(BaseModel):
+    """Compact a large session before the account's usage limit (Plan 00479 Phase 9).
+
+    A compaction is a model call, so it must run while head-room remains: once a
+    window reaches its limit a session with a large context stays down and costs a
+    full uncached re-read to resume. This block is top-level, not per host, because
+    it applies to every session on the account whatever host ceiling it has.
+
+    The defaults differ per window because the windows rise at very different
+    speeds (Plan 00479 Task 9.1): a small-allowance account's 5-hour window rose
+    about 50 points per hour near the limit, so 90% left about 10 minutes for the
+    turn in flight plus the compaction, while the weekly window rose at 1 point per
+    hour or less. So the 5-hour window defaults to 80% and the weekly window to 90%.
+
+    Attributes:
+        enabled: Switch for the whole feature; on by default.
+        threshold_percent: When set, the threshold for BOTH windows that have no
+            override of their own. Unset by default, so each window uses its own default.
+        five_hour: Threshold for the 5-hour window; unset means ``threshold_percent``,
+            else 80.
+        seven_day: Threshold for the 7-day window; unset means ``threshold_percent``,
+            else 90.
+        min_context_tokens: Contexts smaller than this are not worth compacting.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Compact before the account limit")
+    threshold_percent: _CompactionPercent | None = Field(
+        default=None,
+        description="Threshold for both windows without an override (1 to 99); "
+        "unset: each window's own default",
+    )
+    five_hour: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 5-hour window (default 80)"
+    )
+    seven_day: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 7-day window (default 90)"
+    )
+    min_context_tokens: int = Field(
+        default=USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS,
+        ge=0,
+        description="Smallest context, in tokens, worth compacting",
+    )
+
+    @property
+    def effective_five_hour(self) -> float:
+        """The 5-hour threshold: its override, else ``threshold_percent``, else 80."""
+        return _first_set(
+            self.five_hour, self.threshold_percent, USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT
+        )
+
+    @property
+    def effective_seven_day(self) -> float:
+        """The 7-day threshold: its override, else ``threshold_percent``, else 90."""
+        return _first_set(
+            self.seven_day, self.threshold_percent, USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT
+        )
+
+
+def _first_set(*values: float | None) -> float:
+    """The first value that is not None; the last argument is always a real default."""
+    for value in values:
+        if value is not None:
+            return value
+    raise ValueError("a default is required")
+
+
 class HostConfig(BaseModel):
     """Settings for the hosts one ``hosts:`` entry matches (Plan 00479).
 
@@ -3682,6 +3764,8 @@ class Config(BaseModel):
             facade (``core/project_layout.py``)
         hosts: Per-host settings keyed by label, matched against the effective
             session hostname (Plan 00479)
+        usage_compaction: Compact a large session before the account usage
+            limit (Plan 00479 Phase 9)
         claude_md: Injected ``<hooksdaemon>`` block configuration, currently
             the handler-promotion policy (Plan 00116 Decision I)
         team_seat: The teamchat role probe's detection and TTL (Plan 00631)
@@ -3719,6 +3803,10 @@ class Config(BaseModel):
     hosts: dict[str, HostConfig] = Field(
         default_factory=dict,
         description="Per-host settings keyed by label (Plan 00479)",
+    )
+    usage_compaction: UsageCompactionConfig = Field(
+        default_factory=UsageCompactionConfig,
+        description="Compact a large session before the account usage limit (Plan 00479)",
     )
     pseudo_events: dict[str, dict[str, Any]] = Field(
         default_factory=dict,

@@ -1,0 +1,117 @@
+"""The context sidecar records a pre-limit compaction as due (Plan 00479 Task 9.2)."""
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import Config
+from claude_code_hooks_daemon.handlers.status_line.context_sidecar import (
+    _SIDECAR_SUBDIR,
+    ContextSidecarHandler,
+)
+
+NOW = 1_000_000.0
+RESETS_AT = int(NOW) + 3600
+SESSION = "sess-due"
+
+
+def _payload(
+    *,
+    used_pct: float = 50.0,
+    window_size: int = 200_000,
+    five_hour_pct: float | None = None,
+    rate_limits: Any = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": {"id": "claude-opus-4-8"},
+        "context_window": {"used_percentage": used_pct, "context_window_size": window_size},
+        "session_id": SESSION,
+    }
+    if five_hour_pct is not None:
+        payload["rate_limits"] = {
+            "five_hour": {"used_percentage": five_hour_pct, "resets_at": RESETS_AT}
+        }
+    if rate_limits is not None:
+        payload["rate_limits"] = rate_limits
+    return payload
+
+
+class TestCompactBeforeLimitField:
+    @pytest.fixture(autouse=True)
+    def project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.handlers.status_line.context_sidecar."
+            "ProjectContext.daemon_untracked_dir",
+            classmethod(lambda cls: tmp_path),
+        )
+        monkeypatch.setattr(ContextSidecarHandler, "_now", lambda self: NOW)
+        self._dir = tmp_path
+        yield
+
+    @pytest.fixture
+    def handler(self) -> ContextSidecarHandler:
+        handler = ContextSidecarHandler()
+        handler._config_loader = Config
+        return handler
+
+    def _written(self) -> dict[str, Any]:
+        path = self._dir / _SIDECAR_SUBDIR / f"{SESSION}.json"
+        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        return data
+
+    def test_due_record_is_written_when_a_window_crosses_the_threshold(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=92.0))
+        assert self._written()["compact_before_limit"] == {
+            "window": "five_hour",
+            "used_percent": 92.0,
+            "resets_at": RESETS_AT,
+        }
+
+    def test_null_without_usage(self, handler: ContextSidecarHandler) -> None:
+        handler.handle(_payload(used_pct=60.0))
+        assert self._written()["compact_before_limit"] is None
+
+    def test_null_below_the_threshold(self, handler: ContextSidecarHandler) -> None:
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=50.0))
+        assert self._written()["compact_before_limit"] is None
+
+    def test_null_when_the_context_is_below_the_floor(self, handler: ContextSidecarHandler) -> None:
+        # 40% of 200k = 80k tokens, below the 100k floor.
+        handler.handle(_payload(used_pct=40.0, five_hour_pct=99.0))
+        assert self._written()["compact_before_limit"] is None
+
+    def test_null_when_the_payload_usage_is_malformed(self, handler: ContextSidecarHandler) -> None:
+        handler.handle(_payload(used_pct=60.0, rate_limits="junk"))
+        assert self._written()["compact_before_limit"] is None
+
+    def test_null_when_disabled(self, handler: ContextSidecarHandler) -> None:
+        handler._config_loader = lambda: Config.model_validate(
+            {"usage_compaction": {"enabled": False}}
+        )
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=99.0))
+        assert self._written()["compact_before_limit"] is None
+
+    def test_pause_path_owns_it_when_a_host_ceiling_is_at_the_threshold(
+        self, handler: ContextSidecarHandler, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HOOKS_DAEMON_HOSTNAME", "box")
+        handler._config_loader = lambda: Config.model_validate(
+            {"hosts": {"box": {"usage_ceiling": {"max_used_percent": 75}}}}
+        )
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=92.0))
+        assert self._written()["compact_before_limit"] is None
+
+    def test_a_ceiling_above_the_threshold_does_not_stop_it(
+        self, handler: ContextSidecarHandler, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HOOKS_DAEMON_HOSTNAME", "box")
+        handler._config_loader = lambda: Config.model_validate(
+            {"hosts": {"box": {"usage_ceiling": {"max_used_percent": 97}}}}
+        )
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=92.0))
+        assert self._written()["compact_before_limit"] is not None
