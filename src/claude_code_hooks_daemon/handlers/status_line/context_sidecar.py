@@ -178,8 +178,9 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         self, hook_input: dict[str, Any], used_pct: float, window_size: int
     ) -> dict[str, str | float | int] | None:
         """``_compact_before_limit``, or None when it fails, so the sidecar is still written."""
+        due: dict[str, str | float | int] | None = None
         try:
-            return self._compact_before_limit(hook_input, used_pct, window_size)
+            due = self._compact_before_limit(hook_input, used_pct, window_size)
         except Exception as exc:
             log_and_continue(
                 logger,
@@ -189,7 +190,7 @@ class ContextSidecarHandler(StatusLineHandlerBase):
                     "signals must still be written"
                 ),
             )
-            return None
+        return due
 
     def _compact_before_limit(
         self, hook_input: dict[str, Any], used_pct: float, window_size: int
