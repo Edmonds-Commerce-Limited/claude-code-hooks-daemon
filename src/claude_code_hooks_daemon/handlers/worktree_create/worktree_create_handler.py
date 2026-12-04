@@ -20,6 +20,7 @@ import logging
 import os
 import shutil
 import subprocess  # nosec B404 — CalledProcessError typing only; run_git owns the spawn
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,7 @@ from claude_code_hooks_daemon.core.worktree_seed import (
     SeedEntry,
     parse_seed_config,
 )
+from claude_code_hooks_daemon.core.worktree_side import mark_origin, prune_sparing_other_side
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -223,6 +225,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 base=self._add_base_seconds,
                 ceiling=self._add_ceiling_seconds,
             )
+            self._mark_origin(path, Path(root))
             # `worktree add -b` refuses an existing branch, so this call made it.
             # The agent is bound later by its first touch (branch_touch_recorder);
             # a failed write is logged and the worktree still answers.
@@ -247,6 +250,24 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             )
 
         return AdvisoryResult(worktree_path=str(path))
+
+    @staticmethod
+    def _mark_origin(path: Path, root: Path) -> None:
+        """Record that this side made the worktree, so a prune here may drop it once gone.
+
+        Without the marker the record stays ``unverifiable`` once its directory
+        goes and every prune spares it (Plan 00646). A failed write is logged:
+        the worktree still answers.
+        """
+        try:
+            mark_origin(path, root)
+        except OSError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"no origin marker for {path}: once gone, its record is spared by "
+                "every prune from this side until a human prunes it",
+            )
 
     def _judge_branch_cap(self, root: Path, branch: str) -> None:
         """Refuse the creation at ``branches.wip.cap``; log any warning.
@@ -425,24 +446,16 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
     def _lock_reason(cwd: str, path: Path) -> str | None:
         """Return the lock reason of the worktree registered at ``path``, else ``None``.
 
-        ``""`` means locked with no reason. Read from ``worktree list --porcelain``
-        (one blank-line separated record per worktree).
+        ``""`` means locked with no reason. Read through the shared
+        ``worktree list --porcelain`` parser.
         """
         result = run_git(Path(cwd), "worktree", "list", "--porcelain", timeout=_cleanup_budget())
         if result.returncode != 0:
             return None
         target = path.resolve()
-        for record in result.stdout.split("\n\n"):
-            lines = record.strip().splitlines()
-            if not lines or not lines[0].startswith("worktree "):
-                continue
-            if Path(lines[0].removeprefix("worktree ")).resolve() != target:
-                continue
-            for line in lines[1:]:
-                if line == "locked":
-                    return ""
-                if line.startswith("locked "):
-                    return line.removeprefix("locked ")
+        for record in parse_worktree_porcelain(result.stdout):
+            if record.path.resolve() == target:
+                return record.lock_reason
         return None
 
     @staticmethod
@@ -474,13 +487,28 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             return WorktreeCreateHandler._left_behind(cwd, path, branch, branch_preexisted)
         else:
             steps = []
-        steps += [("worktree", "remove", "--force", str(path)), ("worktree", "prune")]
+        steps.append(("worktree", "remove", "--force", str(path)))
         WorktreeCreateHandler._run_undo_steps(cwd, steps)
+        WorktreeCreateHandler._prune(cwd)
         if WorktreeCreateHandler._remove_unregistered_directory(cwd, path):
-            WorktreeCreateHandler._run_undo_steps(cwd, [("worktree", "prune")])
+            WorktreeCreateHandler._prune(cwd)
         if not branch_preexisted:
             WorktreeCreateHandler._run_undo_steps(cwd, [("branch", "-D", branch)])
         return WorktreeCreateHandler._left_behind(cwd, path, branch, branch_preexisted)
+
+    @staticmethod
+    def _prune(cwd: str) -> None:
+        """Prune, sparing records the other side of a shared checkout may own (Plan 00646).
+
+        The whole sparing prune fits the one cleanup slot a bare prune had, so
+        ``GIT_WORKTREE_UNDO_CALLS`` and the event budget are unchanged.
+        """
+        slot = _cleanup_budget()
+        outcome = prune_sparing_other_side(
+            Path(cwd), timeout=slot, deadline=time.monotonic() + slot
+        )
+        for problem in outcome.problems:
+            logger.warning("worktree_create: cleanup prune: %s", problem)
 
     @staticmethod
     def _run_undo_steps(cwd: str, steps: list[tuple[str, ...]]) -> None:
