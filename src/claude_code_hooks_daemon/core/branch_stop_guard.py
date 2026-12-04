@@ -43,7 +43,7 @@ from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_refl
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import SEE_SUBMODULES, run_git
+from claude_code_hooks_daemon.utils.git_repo import SEE_SUBMODULES, GitRepo, run_git
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +148,22 @@ def _merged_commands(record: BranchRecord, remote: str) -> tuple[str, ...]:
     if record.remote_tip is not None:
         commands.append(f"git push {shlex.quote(remote)} --delete {name}")
     return tuple(commands)
+
+
+def _is_kept(record: BranchRecord) -> bool:
+    """Whether a ``branch-keep`` note holds the merged branch (a lapsed keep does not)."""
+    return record.kept_reason is not None and not record.stale
+
+
+def _in_main_worktree(repo: Path, record: BranchRecord) -> bool:
+    """Whether the branch is checked out in the repository's MAIN worktree.
+
+    That checkout cannot be removed and its checked-out branch cannot be deleted, so a
+    merged branch held there has no remedy a stopping session could run (issue 379).
+    """
+    if record.worktree is None:
+        return False
+    return record.worktree.resolve() == GitRepo(repo).main_worktree_root().resolve()
 
 
 def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
@@ -378,7 +394,12 @@ def _judge_branch(
                 )
             )
     if merged:
-        if not handoff and not _never_worked(repo, record.name, budget):
+        if (
+            not handoff
+            and not _is_kept(record)
+            and not _in_main_worktree(repo, record)
+            and not _never_worked(repo, record.name, budget)
+        ):
             findings.append(
                 StopFinding(
                     record.name,
