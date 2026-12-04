@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.core.worktree_reaping import (
 )
 from claude_code_hooks_daemon.core.worktree_side import (
     ClassifiedWorktree,
+    WorktreeSide,
     classify_listing,
     holds_other_side_records,
     other_side_note,
@@ -61,6 +62,7 @@ from claude_code_hooks_daemon.daemon.process_verification import (
     find_all_daemon_processes,
     is_this_users_process,
 )
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
     branch_ref,
@@ -197,19 +199,40 @@ class ScanDeadline:
         return result
 
 
+def _classify_checked(
+    repo_root: Path, run_fn: RunGit
+) -> tuple[tuple[ClassifiedWorktree, ...], str | None]:
+    """The listing and, when a worktree file could not be read, a sentence saying so.
+
+    The listing is empty when git cannot say or a worktree file is unreadable (the
+    fail-closed answer: nothing is judged on a guess). Only the unreadable-file case
+    carries a sentence, so a report can tell its reader the worktrees were not read.
+    """
+    listing = run_fn(repo_root, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return (), None
+    common = read_common_git_dir(repo_root, run_fn)
+    if common is None:
+        return (), None
+    try:
+        return classify_listing(parse_worktree_porcelain(listing.stdout), common), None
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a worktree .git or gitdir file is unreadable, so the listing cannot "
+            "be classified; the report says the worktrees could not be read",
+        )
+        return (), f"a worktree .git or gitdir file could not be read ({exc})"
+
+
 def _list_classified(repo_root: Path, run_fn: RunGit) -> tuple[ClassifiedWorktree, ...]:
     """Every registered worktree with its side, the main checkout first.
 
     Empty when git cannot say. This is the ONE listing and classification a scan
     makes; every later step reads it rather than asking again.
     """
-    listing = run_fn(repo_root, "worktree", "list", "--porcelain")
-    if listing.returncode != 0:
-        return ()
-    common = read_common_git_dir(repo_root, run_fn)
-    if common is None:
-        return ()
-    return classify_listing(parse_worktree_porcelain(listing.stdout), common)
+    return _classify_checked(repo_root, run_fn)[0]
 
 
 def registered_checkouts(
@@ -325,6 +348,10 @@ def _cleanup_commands(record: WorktreeRecord, *, merged: bool, prune_safe: bool)
     if not record.path.is_dir() or record.prunable:
         if prune_safe:
             commands.append("git worktree prune")
+        else:
+            # The bare prune would also drop records the other side owns; removing
+            # this one record by path drops only it.
+            commands.append(f"git worktree remove {shlex.quote(str(record.path))}")
     else:
         commands = [f"git worktree remove {shlex.quote(str(record.path.resolve()))}"]
     # `git branch -d` refuses a branch that is not fully merged, so it is only
@@ -507,18 +534,31 @@ def render_stale_report(
     *,
     incomplete: bool = False,
     other_side: Iterable[ClassifiedWorktree] = (),
+    unreadable: str | None = None,
 ) -> str | None:
     """The report text, or None when nothing is stale (quiet by default).
 
-    ``other_side`` records are listed only when something else is reported: they
-    are not stale, so on their own they do not break the quiet default.
+    A ``foreign-side`` record is listed only when something else is reported: it
+    is not stale, so on its own it does not break the quiet default. An
+    ``unverifiable`` record is always listed, with the per-path route out: no
+    other surface will ever prompt for it, and a directory that only looks
+    missing is exactly what an operator must be told about. ``unreadable`` (the
+    worktrees could not be read at all) is never quiet either.
 
     An ``incomplete`` scan is never quiet: a short list from a scan that ran out
     of time is not the same statement as a short list from one that finished.
     """
     stale_worktrees = tuple(worktrees)
     stale_daemons = tuple(daemons)
-    if not stale_worktrees and not stale_daemons and not incomplete:
+    other_side_items = tuple(other_side)
+    unverifiable = any(item.side is WorktreeSide.UNVERIFIABLE for item in other_side_items)
+    if (
+        not stale_worktrees
+        and not stale_daemons
+        and not incomplete
+        and not unverifiable
+        and unreadable is None
+    ):
         return None
 
     lines = [
@@ -530,17 +570,18 @@ def render_stale_report(
             "SCAN INCOMPLETE: the time budget ran out before every git check finished, "
             "so checkouts may be missing from this list."
         )
+    if unreadable is not None:
+        lines.append(f"WORKTREES NOT READ: {unreadable}; none was judged.")
     if stale_worktrees:
         lines.append("Stale worktrees:")
         for worktree in stale_worktrees:
             branch = f" [{worktree.branch}]" if worktree.branch else ""
             lines.append(f"  - {worktree.path}{branch}: {'; '.join(worktree.reasons)}")
             lines.extend(f"      {command}" for command in worktree.commands)
-    other_side_items = tuple(other_side)
     if other_side_items:
         lines.append("Not judged from this side (never pruned or removed from here):")
         for item in other_side_items:
-            note = other_side_note(item.side)
+            note = other_side_note(item.side, item.record.path)
             where = f" (on this side: {item.local_path})" if item.local_path else ""
             lines.append(f"  - {item.record.path}{where}: {note}")
     if stale_daemons:
@@ -569,7 +610,7 @@ def collect_stale_report(
     """
     deadline = deadline or ScanDeadline(budget_seconds)
     base = base_branch or default_branch(repo_root, run_fn=deadline.run) or FALLBACK_BASE_BRANCH
-    classified = _list_classified(repo_root, deadline.run)
+    classified, unreadable = _classify_checked(repo_root, deadline.run)
     worktrees = find_stale_worktrees(
         repo_root,
         base,
@@ -584,4 +625,5 @@ def collect_stale_report(
         daemons,
         incomplete=deadline.exhausted,
         other_side=find_other_side_worktrees(classified),
+        unreadable=unreadable,
     )

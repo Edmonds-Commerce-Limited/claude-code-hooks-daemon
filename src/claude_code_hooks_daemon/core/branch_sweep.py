@@ -292,7 +292,10 @@ def _where(record: BranchRecord) -> str:
         return ", worktree unknown"
     if record.worktree is None:
         return ""
-    note = other_side_note(WorktreeSide(record.worktree_side or WorktreeSide.LIVE))
+    # A worktree with no recorded side is not proven this side's: fail closed.
+    note = other_side_note(
+        WorktreeSide(record.worktree_side or WorktreeSide.UNVERIFIABLE), record.worktree
+    )
     return f", worktree {record.worktree}" + (f" ({note})" if note else "")
 
 

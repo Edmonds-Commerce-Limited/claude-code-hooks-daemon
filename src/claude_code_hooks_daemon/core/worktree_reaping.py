@@ -250,7 +250,7 @@ def reap_refusal_reason(state: WorktreeState) -> str | None:
     Every applicable problem is reported, not just the first: a caller that
     fixed one and re-ran to discover the next would spend a cycle per problem.
     """
-    note = other_side_note(state.side)
+    note = other_side_note(state.side, state.path)
     if note is not None:
         return (
             f"{state.name} is not reaped from this side: {note}. A worktree made on the "

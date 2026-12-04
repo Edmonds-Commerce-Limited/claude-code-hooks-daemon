@@ -14,11 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.core import worktree_side
 from claude_code_hooks_daemon.core.worktree_reaping import RunGit
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
-pytestmark = pytest.mark.usefixtures("default_branch_is_main")
+pytestmark = pytest.mark.usefixtures("default_branch_is_main", "listed_paths_exist")
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 
 _LISTING = """worktree /repo
@@ -44,16 +43,6 @@ worktree /repo/untracked/worktrees/agent-clean-1
 HEAD bbb
 branch refs/heads/wip/renamed-branch
 """
-
-
-@pytest.fixture(autouse=True)
-def _listed_paths_exist(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The canned listing names paths that are not on disk; read them as present.
-
-    The side classification (Plan 00646) reads a missing path as made on the other
-    side, which is a different subject (``test_worktree_other_side_surfaces.py``).
-    """
-    monkeypatch.setattr(worktree_side, "_path_is_missing", lambda _path: False)
 
 
 class _FakeGit:

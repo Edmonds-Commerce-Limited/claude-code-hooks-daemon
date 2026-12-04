@@ -8,6 +8,8 @@ looks missing from here while a worktree holding the branch is on disk.
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -106,6 +108,8 @@ class TestReapCollection:
         reason = reap_refusal_reason(states[0])
         assert reason is not None
         assert COULD_NOT_VERIFY_SIDE in reason
+        assert "if this side made it: git worktree remove " in reason
+        assert str(states[0].path) in reason
 
     def test_a_live_worktree_is_unchanged(self, repo: Path) -> None:
         wt = repo / ".claude" / "worktrees" / "agent-live"
@@ -128,7 +132,42 @@ class TestReapCollection:
         assert Path(f"{FOREIGN_ROOT}/.claude/worktrees/agent-far") not in aimed
 
 
+def _unverifiable_worktree(repo: Path, name: str) -> Path:
+    """A merged branch whose worktree directory is gone and carries no origin marker."""
+    wt = _foreign_worktree(repo, name)
+    shutil.rmtree(wt)
+    (repo / ".git" / "worktrees" / name / "gitdir").write_text(f"{wt}/.git\n")
+    return wt
+
+
 class TestBranchSweepLabelsTheSide:
+    def test_unverifiable_is_labelled_with_its_route(self, repo: Path) -> None:
+        wt = _unverifiable_worktree(repo, "mystery")
+        record = build_inventory(repo, _CONFIG).records["mystery"]
+        assert record.worktree_side == WorktreeSide.UNVERIFIABLE.value
+        label = _where(record)
+        assert COULD_NOT_VERIFY_SIDE in label
+        assert str(wt) in label
+
+    def test_a_missing_side_fails_closed(self, repo: Path) -> None:
+        _foreign_worktree(repo, "far")
+        record = build_inventory(repo, _CONFIG).records["far"]
+        assert COULD_NOT_VERIFY_SIDE in _where(dataclasses.replace(record, worktree_side=None))
+
+    def test_unreadable_worktree_file_reads_as_worktree_unknown(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import claude_code_hooks_daemon.core.branch_inventory as module
+
+        def boom(*_args: object) -> object:
+            raise PermissionError("unreadable gitdir")
+
+        _foreign_worktree(repo, "far")
+        monkeypatch.setattr(module, "classify_listing", boom)
+        record = build_inventory(repo, _CONFIG).records["far"]
+        assert record.worktree_known is False
+        assert "worktree unknown" in _where(record)
+
     def test_inventory_carries_the_side_and_the_path_is_labelled(self, repo: Path) -> None:
         _foreign_worktree(repo, "far")
         inventory = build_inventory(repo, _CONFIG)
@@ -152,13 +191,27 @@ class TestCleanSkipsTheOtherSide:
     def test_clean_sweep_skips_it_with_the_other_side_wording(self, repo: Path) -> None:
         wt = _foreign_worktree(repo, "far")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
-        state = build_inventory(repo, _CONFIG).records["far"].state
         assert any(
             "far" in line and JUDGE_FROM_OTHER_SIDE in line for line in report.skipped
-        ), f"{state} {report}"
+        ), report
         assert "far" in _git(repo, "branch", "--list")
         assert wt.is_dir()
         assert not any("worktree remove" in command for command in report.commands)
+
+    def test_clean_sweep_skips_an_unverifiable_worktree(self, repo: Path) -> None:
+        _unverifiable_worktree(repo, "mystery")
+        report = clean_sweep(repo, _CONFIG, dry_run=False)
+        assert any(
+            "mystery" in line and COULD_NOT_VERIFY_SIDE in line for line in report.skipped
+        ), report
+        assert "mystery" in _git(repo, "branch", "--list")
+
+    def test_cleanup_after_merge_skips_an_unverifiable_worktree(self, repo: Path) -> None:
+        _unverifiable_worktree(repo, "mystery")
+        report = cleanup_after_merge(repo, ["mystery"], config=_CONFIG, target="main", mode="act")
+        assert any(COULD_NOT_VERIFY_SIDE in line for line in report.skipped)
+        assert report.deleted == ()
+        assert "mystery" in _git(repo, "branch", "--list")
 
     def test_cleanup_after_merge_skips_it(self, repo: Path) -> None:
         _foreign_worktree(repo, "far")

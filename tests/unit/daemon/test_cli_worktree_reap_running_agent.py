@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.core import agent_ownership, worktree_side
+from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.agent_ownership import RunningHolds
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
-pytestmark = pytest.mark.usefixtures("default_branch_is_main")
+pytestmark = pytest.mark.usefixtures("default_branch_is_main", "listed_paths_exist")
 
 _LISTING = """worktree /repo
 HEAD aaa
@@ -31,16 +31,6 @@ HEAD aaa
 branch refs/heads/agent-locked
 locked
 """
-
-
-@pytest.fixture(autouse=True)
-def _listed_paths_exist(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The canned listing names paths that are not on disk; read them as present.
-
-    The side classification (Plan 00646) reads a missing path as made on the other
-    side, which is a different subject (``test_worktree_other_side_surfaces.py``).
-    """
-    monkeypatch.setattr(worktree_side, "_path_is_missing", lambda _path: False)
 
 
 def _fake(cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:

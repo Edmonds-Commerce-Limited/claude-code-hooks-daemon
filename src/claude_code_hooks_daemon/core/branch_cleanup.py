@@ -307,7 +307,7 @@ def other_side_skips(classified: Mapping[str, ClassifiedWorktree]) -> dict[str, 
     """
     skips: dict[str, str] = {}
     for name, item in classified.items():
-        note = other_side_note(item.side)
+        note = other_side_note(item.side, item.record.path)
         if note is not None:
             skips[name] = (
                 f"worktree {item.record.path}: {note} (not removed from here; "

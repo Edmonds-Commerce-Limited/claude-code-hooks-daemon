@@ -71,7 +71,11 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     reflogs_args,
 )
 from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
-from claude_code_hooks_daemon.core.worktree_side import classify_listing, read_common_git_dir
+from claude_code_hooks_daemon.core.worktree_side import (
+    ClassifiedWorktree,
+    classify_listing,
+    read_common_git_dir,
+)
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -532,22 +536,33 @@ def _worktree_listing(repo: Path) -> tuple[dict[str, Path], dict[str, str]] | No
     if result.returncode != 0:
         logger.info("branch_inventory: worktree list failed: %s", result.stderr.strip())
         return None
-    common = read_common_git_dir(repo, run_git)
+    common = read_common_git_dir(
+        repo, lambda cwd, *args: run_git(cwd, *args, timeout=branch_metadata_timeout())
+    )
     if common is None:
         logger.info("branch_inventory: git common dir unreadable; worktrees unknown")
         return None
+    classified: tuple[ClassifiedWorktree, ...] | None
+    try:
+        classified = classify_listing(parse_worktree_porcelain(result.stdout), common)
+    except OSError as exc:
+        # The caller records worktree_known=False, which every surface prints as
+        # "worktree unknown": the unreadable listing is reported, never read as "none".
+        log_and_continue(
+            logger,
+            exc,
+            reason="a worktree .git or gitdir file is unreadable, so the worktree listing "
+            "cannot be classified; branches are reported with worktree unknown",
+        )
+        classified = None
+    if classified is None:
+        return None
     found: dict[str, Path] = {}
-    path: Path | None = None
-    for line in result.stdout.splitlines():
-        if line.startswith("worktree "):
-            path = Path(line.removeprefix("worktree ")).resolve()
-        elif line.startswith("branch ") and path is not None:
-            found[line.removeprefix("branch ").removeprefix(_HEADS)] = path
-    sides = {
-        item.record.branch: item.side.value
-        for item in classify_listing(parse_worktree_porcelain(result.stdout), common)
-        if item.record.branch is not None
-    }
+    sides: dict[str, str] = {}
+    for item in classified:
+        if item.record.branch is not None:
+            found[item.record.branch] = item.record.path.resolve()
+            sides[item.record.branch] = item.side.value
     return found, sides
 
 

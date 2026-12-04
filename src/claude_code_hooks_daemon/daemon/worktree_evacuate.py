@@ -300,10 +300,10 @@ def _precondition_refusal(main: Path, worktree: Path, seams: EvacuateSeams) -> t
         or found.main_worktree_root().resolve() != main.resolve()
     ):
         return f"{main} is not the main checkout; evacuation runs from there only", ""
-    listing = (seams.git_runner or run_git)(main, "worktree", "list", "--porcelain")
+    runner = seams.git_runner or run_git
+    listing = runner(main, "worktree", "list", "--porcelain")
     if listing.returncode != 0:
         return f"git worktree list failed: {listing.stderr.strip()}", ""
-    runner = seams.git_runner or run_git
     common = read_common_git_dir(main, runner)
     if common is None:
         return f"git could not name the common git dir of {main}", ""

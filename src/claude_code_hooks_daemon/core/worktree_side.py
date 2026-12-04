@@ -29,6 +29,7 @@ remainder) is then tried, longest ``S`` first, and the candidate
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -234,16 +235,24 @@ class GitOutcome(Protocol):
 RunGitFn = Callable[..., GitOutcome]
 
 
-def other_side_note(side: WorktreeSide) -> str | None:
+def other_side_note(side: WorktreeSide, recorded_path: Path | None = None) -> str | None:
     """The report wording for a record this side must not act on, else None.
 
     ``foreign-side`` and ``unverifiable`` records may be live work on the other
     side: neither is reaped, pruned, removed or counted as stale from here.
+    An ``unverifiable`` record given its ``recorded_path`` also names the one
+    per-path route out: removing just that record, for an operator who knows
+    this side made it.
     """
     if side is WorktreeSide.FOREIGN_SIDE:
         return JUDGE_FROM_OTHER_SIDE
     if side is WorktreeSide.UNVERIFIABLE:
-        return COULD_NOT_VERIFY_SIDE
+        if recorded_path is None:
+            return COULD_NOT_VERIFY_SIDE
+        return (
+            f"{COULD_NOT_VERIFY_SIDE}; if this side made it: "
+            f"git worktree remove {shlex.quote(str(recorded_path))}"
+        )
     return None
 
 

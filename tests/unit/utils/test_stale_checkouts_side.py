@@ -100,7 +100,10 @@ class TestForeignSideIsNeverStale:
         _truly_gone_worktree(repo, "gone")
         found = _find(repo)
         assert len(found) == 1
-        assert found[0].commands == ("git branch -d gone",)
+        remove, delete = found[0].commands
+        assert remove.startswith("git worktree remove ")
+        assert remove.endswith("/wts/gone")
+        assert delete == "git branch -d gone"
         assert "would also drop" in " ".join(found[0].reasons)
 
 
@@ -131,6 +134,31 @@ class TestReport:
         assert JUDGE_FROM_OTHER_SIDE in report
         assert COULD_NOT_VERIFY_SIDE in report
         assert "git worktree prune\n" not in report + "\n"
+
+    def test_unverifiable_alone_is_listed_with_its_per_path_route(self, repo: Path) -> None:
+        wt = repo / "wts" / "mystery"
+        _git(repo, "worktree", "add", "-b", "mystery", str(wt))
+        shutil.rmtree(wt)
+        report = collect_stale_report(repo, "main", processes_fn=tuple)
+        assert report is not None
+        assert COULD_NOT_VERIFY_SIDE in report
+        assert "if this side made it: git worktree remove " in report
+        assert str(wt) in report
+
+    def test_unreadable_worktree_file_is_reported_not_silent(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import claude_code_hooks_daemon.utils.stale_checkouts as module
+
+        def boom(*_args: object) -> tuple[ClassifiedWorktree, ...]:
+            raise PermissionError("unreadable gitdir")
+
+        monkeypatch.setattr(module, "classify_listing", boom)
+        _foreign_worktree(repo, "far")
+        assert _list_classified(repo, run_git) == ()
+        report = collect_stale_report(repo, "main", processes_fn=tuple)
+        assert report is not None
+        assert "WORKTREES NOT READ" in report
 
     def test_other_side_alone_keeps_the_report_quiet(self, repo: Path) -> None:
         _foreign_worktree(repo, "far")

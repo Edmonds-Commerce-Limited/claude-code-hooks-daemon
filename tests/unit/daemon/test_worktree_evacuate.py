@@ -932,3 +932,23 @@ class TestOtherSideWorktreeIsNeverEvacuated:
         assert any("judge from the other side" in line for line in result.lines), result.lines
         assert _inodes(wt) == before
         assert not _store(tree).exists()
+
+    def test_an_unverifiable_record_is_refused_and_scratch_untouched(
+        self, tree: ScratchTree
+    ) -> None:
+        main = _main(tree)
+        wt = _worktree(tree)
+        recorded = main / ".claude" / "worktrees" / "ghost"
+        (main / ".git" / "worktrees" / _NAME / "gitdir").write_text(f"{recorded}/.git\n")
+        _write(_scratch(tree) / "old" / "a.txt", b"alpha", time.time() - 5 * _DAY)
+        before = _inodes(wt)
+        state = dataclasses.replace(_state(tree), path=recorded)
+
+        result = evacuate_scratch(
+            main, state, reap=True, seams=_seams(time.time(), confirm=_never_asked)
+        )
+
+        assert not result.evacuated
+        assert any("could not verify which side" in line for line in result.lines), result.lines
+        assert _inodes(wt) == before
+        assert not _store(tree).exists()
