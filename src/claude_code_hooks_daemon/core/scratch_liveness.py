@@ -402,6 +402,23 @@ def read_background_records(
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
 
+def _relative_token_prefix(before: str) -> bool:
+    """Whether the path token ending at ``before`` leaves a relative needle in this checkout.
+
+    ``before`` is the text ahead of a match. The part of its last token after the
+    final break character is what the needle is written under: nothing, a name
+    fragment (``x``), dot segments (``./``, ``../``) or a variable (``$PWD/``)
+    keep it relative to a directory the text does not give. Any other path
+    component (``/workspace/``, ``foo/``) makes it a path into some other
+    directory, which is not this entry.
+    """
+    prefix = _TOKEN_BREAKS.split(before)[-1]
+    if not prefix.endswith("/"):
+        return True
+    components = prefix.split("/")[:-1]
+    return all(part in (".", PARENT_DIR) for part in components) or components[0].startswith("$")
+
+
 def command_names_path(command: str, needle: str, *, itself: bool = False) -> bool:
     """Whether ``command`` may name ``needle``; when unsure, it does.
 
@@ -418,8 +435,12 @@ def command_names_path(command: str, needle: str, *, itself: bool = False) -> bo
     glob), so a command writing one child of a directory is no hold on its
     siblings.
     """
+    relative = not needle.startswith("/")
     start = command.find(needle)
     while start != -1:
+        if relative and not _relative_token_prefix(command[:start]):
+            start = command.find(needle, start + 1)
+            continue
         end = start + len(needle)
         after = command[end] if end < len(command) else ""
         if after != "/" and after not in _NAME_CHARS:

@@ -30,9 +30,11 @@ def _inputs(
     commands: tuple[str, ...] = (),
     error: str = "",
     min_age_minutes: int = 30,
+    process_texts: dict[int, str] | None = None,
 ) -> LivenessInputs:
     return LivenessInputs(
         cwds=cwds or {},
+        process_texts=process_texts or {},
         background=BackgroundRecords(commands=commands, error=error),
         min_age_minutes=min_age_minutes,
         now=_NOW,
@@ -361,7 +363,7 @@ class TestCommandNamesPath:
             "cat untracked/scratch/rv-p625",
             "cat untracked/scratch/rv-p625/x.txt",
             "cd 'untracked/scratch/rv-p625' && ls",
-            "ls /w/untracked/scratch/rv-p625;",
+            "ls ./untracked/scratch/rv-p625;",
             'X="untracked/scratch/rv-p625"',
             "PYTHONPATH=untracked/scratch/rv-p625:src pytest",
             "docker run -v $PWD/untracked/scratch/rv-p625:/data img",
@@ -400,6 +402,85 @@ class TestCommandNamesPath:
         command = "pytest > untracked/scratch/s-X/out.txt 2>&1"
         assert not command_names_path(command, "untracked/scratch/s-X", itself=True)
         assert command_names_path(command, "untracked/scratch/s-X")
+
+
+REL = "untracked/scratch/s-X"
+OTHER_CHECKOUT = "/workspace/untracked/scratch/s-X/job.py"
+MINE = "/workspace/untracked/worktrees/wt/untracked/scratch/s-X"
+
+
+class TestRelativeNeedleStaysInItsCheckout:
+    """A relative needle matches a relative token only, never a path into another checkout."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"python {OTHER_CHECKOUT}",
+            "cat foo/untracked/scratch/s-X/a",
+            "PYTHONPATH=/workspace/untracked/scratch/s-X:src pytest",
+        ],
+    )
+    def test_a_path_leading_into_another_checkout_does_not_name_it(self, command: str) -> None:
+        assert not command_names_path(command, REL)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat untracked/scratch/s-X/a",
+            "cd untracked/scratch/s-X && ls",
+            "python ./untracked/scratch/s-X/job.py",
+            "cat ../untracked/scratch/s-X/a",
+            "-v $PWD/untracked/scratch/s-X:/d",
+            "--dir=untracked/scratch/s-X",
+        ],
+    )
+    def test_a_relative_token_still_names_it(self, command: str) -> None:
+        assert command_names_path(command, REL)
+
+    def test_the_absolute_needle_is_unchanged(self) -> None:
+        assert command_names_path(f"cat {MINE}/a", MINE)
+
+    def test_entry_liveness_ignores_another_checkouts_absolute_path(self) -> None:
+        inputs = _inputs(commands=(f"python {OTHER_CHECKOUT}",), process_texts={4: OTHER_CHECKOUT})
+        reasons = entry_liveness(
+            Path(MINE),
+            relative=REL,
+            root_ctime_ns=int((_NOW - 99999) * _NS),
+            birth=None,
+            inputs=inputs,
+        )
+        assert reasons == ()
+
+    def test_entry_liveness_still_pins_on_a_relative_token(self) -> None:
+        inputs = _inputs(commands=("cd ./untracked/scratch/s-X",), process_texts={4: "x"})
+        reasons = entry_liveness(
+            Path(MINE),
+            relative=REL,
+            root_ctime_ns=int((_NOW - 99999) * _NS),
+            birth=None,
+            inputs=inputs,
+        )
+        assert reasons == ("a tracked background command names the entry",)
+
+    def test_session_hold_ignores_another_checkouts_absolute_path(self) -> None:
+        reasons = session_hold_reasons(
+            resolved=Path(MINE),
+            relative=REL,
+            cwds={},
+            commands=("make -C /workspace/untracked/scratch/s-X",),
+            process_texts={4: "ls /workspace/untracked/scratch/s-X/"},
+        )
+        assert reasons == ()
+
+    def test_session_hold_still_pins_on_a_relative_token(self) -> None:
+        reasons = session_hold_reasons(
+            resolved=Path(MINE),
+            relative=REL,
+            cwds={},
+            commands=("make -C untracked/scratch/s-X",),
+            process_texts={},
+        )
+        assert reasons == ("a tracked background command names the session directory",)
 
 
 class TestLiveProcessesHoldWhatTheyName:
