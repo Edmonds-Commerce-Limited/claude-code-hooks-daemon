@@ -9695,3 +9695,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: MEDIUM: semgrep is the QA layer for project-specific defect shapes; when it cannot report locally, those shapes reach CI before anyone sees them.
 
 **Status**: ⬜ Open. Fix direction: fail closed with a clear message when `resolve_venv_python` returns nothing (name the paths tried), and let a worktree resolve the main checkout's venv as the other QA scripts do. Test: run the script with a repo root that has no venv and assert a named error, not exit 127. Test first.
+
+### N835 — a scratch entry's relative-path needle matches an absolute path into another checkout
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `scratch-sweep --json` run inside a merged worktree judged that worktree's `untracked/scratch/s-<session>` LIVE: "process N names the entry in its command line or environment" and "a tracked background command names the entry". The commands named only the main checkout's same-named session directory (`/workspace/untracked/scratch/s-<session>/...`). `entry_liveness` (`core/scratch_liveness.py`) searches process texts and background commands for the entry's absolute path and for its project-relative path; `command_names_path` accepts the relative needle wherever it sits on a component boundary, so it also matches inside an absolute path that leads into a different checkout. One long-lived session therefore pins its same-named session directory in every worktree it ever wrote scratch in, and with it each merged worktree and its branch.
+
+**Severity**: MEDIUM: merged worktrees and their branches stay held for as long as the session lives (the merged pool fills), and the stated rule ("an old, quiet session directory can go while its owner still runs elsewhere") does not hold across checkouts.
+
+**Status**: ⬜ Open. Fix direction: match the relative needle only as a relative token (not preceded by `/` or another path component), or resolve each token against the process's cwd and compare resolved paths; keep the absolute needle as is. Tests: an absolute path into another checkout with the same relative tail does not pin; a relative token typed in this checkout still does. Test first.
