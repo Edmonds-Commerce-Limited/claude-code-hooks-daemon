@@ -287,12 +287,14 @@ class Timeout:
     # before the removal is refused as "could not be checked".
     GIT_WORKTREE_STATUS_RETRY = 60
 
-    # A PreToolUse chain is cut at CHAIN_DEADLINE_DEFAULT (20 s), so inside a hook the
-    # status check (first try plus retry) gets this much, which leaves the rest of the
-    # chain its time. The retry then gets only what remains of it; the CLI paths
-    # (`branch-sweep --clean --apply`, `worktree-reap`) run under no hook deadline and
-    # keep the full GIT_WORKTREE_STATUS_RETRY.
-    GIT_WORKTREE_STATUS_HOOK_BUDGET = 12
+    # A PreToolUse chain is cut at CHAIN_DEADLINE_DEFAULT (20 s). The destructive_git
+    # force-removal judge opens ONE git deadline of this length over the whole command:
+    # every removal, status (and its retry), ignored-file listing and containment proof
+    # shares it, and git is killed when it ends. That leaves the rest of the chain
+    # CHAIN_DEADLINE_DEFAULT - this. The status retry gets only what remains; the CLI
+    # paths (`branch-sweep --clean --apply`, `worktree-reap`) run under no hook
+    # deadline and keep the full GIT_WORKTREE_STATUS_RETRY.
+    GIT_FORCE_REMOVAL_JUDGE_BUDGET = 15
 
     # Plan 00512 (issue #82): WorktreeCreate and WorktreeRemove are not guards.
     # They run git and report a path, and their git call (GIT_WORKTREE) is longer

@@ -909,13 +909,9 @@ class _ForceRemovalJudge:
                 )
             )
             return
-        # The chain is cut at CHAIN_DEADLINE_DEFAULT, so the status (and its retry) gets a
-        # budget that fits inside it; git is killed when the budget ends.
-        dirty, ignored = worktree_blocker_groups(
-            path,
-            self._branches.cleanup_after_merge.regenerable,
-            status_budget=Timeout.GIT_WORKTREE_STATUS_HOOK_BUDGET,
-        )
+        # Runs inside judge()'s deadline: the status and its retry get what remains of it.
+        regenerable = self._branches.cleanup_after_merge.regenerable
+        dirty, ignored = worktree_blocker_groups(path, regenerable)
         blockers = (*dirty, *ignored)
         self._deletable.extend(ignored)
         self._chained_rm.extend(
@@ -981,7 +977,17 @@ class _ForceRemovalJudge:
         return f"{held.label} ({held.advice}) would lose {_lost_phrase(count)}"
 
     def judge(self, command: str) -> tuple[str, str] | None:
-        """None when nothing would be lost, else the rule that denies and why."""
+        """None when nothing would be lost, else the rule that denies and why.
+
+        The whole judgement (every removal, status, listing and containment proof) runs
+        under ONE git deadline, because the chain is cut at ``CHAIN_DEADLINE_DEFAULT``
+        however many removals the command holds. A call that starts after it spawns no
+        git and fails closed (GitHub #405).
+        """
+        with git_deadline(time.monotonic() + Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET):
+            return self._judge(command)
+
+    def _judge(self, command: str) -> tuple[str, str] | None:
         self._command = command
         deletions = _deleted_branches(command)
         removals = _worktree_removals(command) if self._judge_worktrees else []

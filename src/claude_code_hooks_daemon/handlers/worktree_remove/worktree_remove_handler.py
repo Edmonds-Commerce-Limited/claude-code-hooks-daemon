@@ -45,6 +45,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     CleanupReport,
     delete_if_merged,
     render,
+    split_check_failures,
     worktree_blockers,
 )
 from claude_code_hooks_daemon.core.branch_records import worktree_branch_deletable
@@ -204,11 +205,19 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
                 record.path, self._branches.cleanup_after_merge.regenerable
             )
         if blockers:
-            logger.warning(
-                "worktree_remove: %s is left in place; removing it would lose: %s",
-                record.path,
-                ", ".join(blockers),
-            )
+            lost, unchecked = split_check_failures(blockers)
+            if lost:
+                logger.warning(
+                    "worktree_remove: %s is left in place; removing it would lose: %s",
+                    record.path,
+                    ", ".join(lost),
+                )
+            for failure in unchecked:
+                logger.warning(
+                    "worktree_remove: %s is left in place; it could not be checked: %s",
+                    record.path,
+                    failure,
+                )
             return
         contained = _contained_elsewhere(record, clock)
         if record.branch is None and not contained:

@@ -19,6 +19,7 @@ from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import Decision, branch_cleanup, force_removal
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
+from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 
 _GIT_IDENTITY = (
@@ -189,11 +190,60 @@ class TestWorktreeStatusTimeout:
     ) -> None:
         _status_times_out(monkeypatch, retry_answers=False)
         _rule, reason = _deny(handler, f"git worktree remove --force {wt}", repo)
-        # Inside a hook the check is bound by the hook budget, not the 60 s retry.
-        assert f"timed out after {Timeout.GIT_WORKTREE_STATUS_HOOK_BUDGET:g} s" in reason
+        # Inside a hook the check is bound by the judge's budget, not the 60 s retry.
+        assert f"timed out after {Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET:g} s" in reason
         assert f"git -C {wt} status --porcelain" in reason
         assert "branch-sweep --clean --apply" in reason
         assert "path(s) the removal would lose" not in reason
+
+    def test_a_listing_that_times_out_is_refused_as_a_timeout_not_a_lost_path(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        wt: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        real = branch_cleanup.run_git
+
+        def fake(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if args and args[0] == "ls-files":
+                return subprocess.CompletedProcess(["git", *args], GIT_TIMED_OUT, "", "timed out")
+            return real(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(branch_cleanup, "run_git", fake)
+        _rule, reason = _deny(handler, f"git worktree remove --force {wt}", repo)
+        assert "git ls-files timed out" in reason
+        assert "path(s) the removal would lose" not in reason
+
+    def test_every_removal_of_a_command_shares_one_judge_wide_deadline(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        wt: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        second = tmp_path / "second"
+        _git(repo, "worktree", "add", "-b", "second-branch", str(second), "main")
+        seen: list[tuple[float, float] | None] = []
+        real = branch_cleanup.run_git
+
+        def spy(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            active = git_repo._DEADLINE.get()
+            seen.append(None if active is None else (active[0], active[1]()))
+            return real(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(branch_cleanup, "run_git", spy)
+        command = f"git worktree remove {wt} && git worktree remove {second}"
+        handler.handle(_input(command, repo))
+        assert len(seen) > 2
+        assert all(entry is not None for entry in seen)
+        deadlines = {entry[0] for entry in seen if entry is not None}
+        assert len(deadlines) == 1
+        (until,) = deadlines
+        now = seen[0][1] if seen[0] is not None else 0.0
+        assert until - now <= Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET
+        assert Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET < Timeout.CHAIN_DEADLINE_DEFAULT
 
 
 class TestWorktreeRemoveForce:
