@@ -198,7 +198,7 @@ the code.
   roots (Q2), seat scoping (Q3), what is read (`git worktree list`, branch
   pools, remote state already fetched; no fetch into another project), output
   shape and budget.
-- [ ] ⬜ **Task 4.2** (depends on Task 1.1): `hooks-daemon project-census`: for each project, run
+- [x] ✅ **Task 4.2** (depends on Task 1.1; release note 157): `hooks-daemon project-census`: for each project, run
   read-only git commands with that project as cwd, judge each worktree with
   Phase 1's side model from that project's own resolution, and print counts
   plus verdicts. Output goes to stdout or a gitignored file only; project

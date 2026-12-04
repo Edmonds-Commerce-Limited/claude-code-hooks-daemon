@@ -649,6 +649,29 @@ config_changes:
         enabled: false
         teams: []
         window_seconds: 14400
+    - key: project_census
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00646 Task 4.2). The switch and defaults of the read-only
+        hooks-daemon project-census command. enabled (default true) turns the
+        command off with one printed line; max_depth (default 3, 1 to 10) is
+        how many directory levels are searched below a root;
+        per_project_budget_seconds (default 10) bounds the git time each
+        project may spend. The block holds NO roots and NO team names, and
+        rejects a roots or teams key: this file is tracked, and some projects
+        keep it in a public repository. The roots and the team-to-roots map
+        live in the gitignored local file project-census.yaml in the daemon's
+        untracked directory (untracked/ in a self-install,
+        .claude/hooks-daemon/untracked/ in a client install).
+      migration_note: >-
+        Nothing to do. To use the command, create the local file the command
+        prints when it finds none; never put roots in hooks-daemon.yaml.
+      example_yaml: |
+        project_census:
+          enabled: true
+          max_depth: 3
+          per_project_budget_seconds: 10
   changed:
     - key: branches.cleanup_after_merge.regenerable
       description: >-
