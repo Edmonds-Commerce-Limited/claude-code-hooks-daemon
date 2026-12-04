@@ -110,7 +110,7 @@ class BranchTouchRecorderHandler(PostToolUseHandlerBase):
         agent_id = raw_agent if isinstance(raw_agent, str) and raw_agent else None
         file_path = self._file_path(hook_input)
         if file_path is not None:
-            self._touch(Path(file_path).parent, session_id, agent_id)
+            self._touch(Path(file_path).parent, session_id, agent_id, written=Path(file_path))
             return allow
         command = get_bash_command(hook_input) or ""
         cwd = Path(str(hook_input.get(HookInputField.CWD) or Path.cwd()))
@@ -132,9 +132,24 @@ class BranchTouchRecorderHandler(PostToolUseHandlerBase):
     def _directory(run: GitInvocation, cwd: Path) -> Path:
         return cwd if placement_problem(run, cwd) else invocation_directory(run, cwd)
 
-    def _touch(self, directory: Path, session_id: str, agent_id: str | None) -> None:
+    def _touch(
+        self,
+        directory: Path,
+        session_id: str,
+        agent_id: str | None,
+        *,
+        written: Path | None = None,
+    ) -> None:
         repo = GitRepo.resolve_for(directory)
         if repo is None:
+            return
+        # A git-ignored file is no part of any branch (issue 379): writing scratch must
+        # not make a read-only agent an author of the checkout's branch.
+        if (
+            written is not None
+            and run_git(repo.root, "check-ignore", "-q", "--", str(written)).returncode == 0
+        ):
+            logger.debug("branch_touch_recorder: %s is git-ignored, not a touch", written)
             return
         branch = _current_branch(repo.root)
         if branch is None:

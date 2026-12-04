@@ -146,6 +146,21 @@ class TestRecords:
         assert handler.handle(hook_input).decision == Decision.ALLOW
         assert touched_branches(repo, "s1", "a2") == ["main"]
 
+    def test_write_of_a_git_ignored_file_is_not_a_touch(
+        self, handler: BranchTouchRecorderHandler, repo: Path
+    ) -> None:
+        # Issue 379: a read-only sub-agent writing one scratch file must not become an
+        # author of the main checkout's branch; an ignored file is no part of the branch.
+        (repo / ".git" / "info" / "exclude").write_text("untracked/\n")
+        hook_input = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(repo / "untracked" / "scratch" / "note.txt")},
+            "session_id": "s1",
+            "agent_id": "a3",
+        }
+        assert handler.handle(hook_input).decision == Decision.ALLOW
+        assert touched_branches(repo, "s1", "a3") == []
+
     def test_detached_head_and_no_repo_record_nothing(
         self, handler: BranchTouchRecorderHandler, repo: Path, tmp_path: Path
     ) -> None:

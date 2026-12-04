@@ -9827,6 +9827,81 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 
 **Status**: ⬜ Open. Fix direction: when a merged branch's tip is on the default branch, evacuate its worktree's untracked agent notes (briefs, scratch, QA caches under `untracked/`) into the session's scratch archive, where the TTL sweep owns them, then remove the worktree. Have `branch-preflight` name that route instead of `branch-keep`. Test first.
 
+### N846 — a merged branch's worktree evacuation is refused for scratch notes that a long-finished background command once named
+
+**Source**: self-observed in this repository, 2026-12-04, after the authorised `scratch-sweep-apply` (it removed 1 entry; 187 archives held, 66 absent).
+
+**Evidence**: `branch-sweep --clean --remote --apply` skipped all 8 merged branches. For each one: "evacuation refused: <file>: LIVE (a tracked background command names the entry)", or "LIVE (not yet due)" / "STUCK (not yet due)". The files are short test and QA captures (`t7.txt`, `eh.txt`, `n838-mypy2.txt`). The commands that wrote them finished hours or days ago. A single stale background-command record keeps a merged, valueless branch in the pool, and the pool stays at 8 of 10.
+
+**Root cause**: none of the 200 records in `untracked/background-processes.jsonl` carries a pid; the tracker writes only command, time, session, task id and `run_in_background`. `read_background_records` holds every pid-less record as "may still be running" for 24 hours. It does this even for FOREGROUND commands, which finished before their tool call returned. N838's release covers only records with a pid, so it never applies.
+
+**Severity**: HIGH (raised on the owner's word: "its seriously problematic … costing a huge amount across the teams and seats"): every merged branch whose worktree scratch any recent command named stays in the pool, until creating a branch is refused, in every repository the daemon runs in. Related: \[[N845]\] and N838.
+
+**Status**: 🔄 In progress. Two parallel fixes, both to be dogfooded on this repository's 8 held branches and then released:
+
+- branch `fix-n846-pidless-record-release`: release foreground and pid-less records by the quiet window; the live-process scan already proves a running command.
+- branch `fix-n846-merged-worktree-evacuation`: a merged worktree evacuates not-yet-due, STUCK and non-scratch `untracked/` notes into the archive, and `branch-preflight` names that route instead of a keep.
+
+### N847 — the secret guard does not follow a working directory reached through `$PWD`, `~+`, `$(pwd)` or a captured `cd` subshell
+
+**Source**: the independent security review of the GitHub #394 fix, 2026-12-04. These gaps are on main too; the #394 change neither added nor fixed them.
+
+**Evidence**: after a computed `cd` into a directory holding a link to a protected file, all of these are allowed:
+
+- `cat $PWD/<name>`;
+- `cat ~+/<name>`;
+- `cat "$(pwd)/<name>"`;
+- `s="$(cd "$D" && pwd)"; cat "$s/<name>"`.
+
+A `${X:-default}` word is never substituted with its default anywhere in the scan.
+
+**Severity**: HIGH: a script can reach a protected file through a link by naming the working directory in a form the scan does not resolve.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Treat `$PWD`, `~+` and `$(pwd)` as the computed working directory; when that can't be known, the word is unresolved and gets the honest unresolved deny.
+- Substitute a `${X:-default}` word's default as one of its possible values.
+
+Test first, with an adversarial probe for each form.
+
+### N848 — a daemon start from inside a git worktree would make a second daemon rooted at the worktree
+
+**Source**: a read-only investigation, 2026-12-04, prompted by an estate memory audit. The audit's "2 and 4 daemons in one session" figures were withdrawn: it had counted any process whose command line held the project name. Here, counted by the server entrypoint, a session runs exactly one daemon.
+
+**Evidence** (from reading the source; not observed in practice):
+
+- `.claude/init.sh:1893-1902` and `:1954-1957` root a daemon at the checkout holding `init.sh`; a worktree has no gitignored `hooks-daemon.env`.
+- `bin/hooks-daemon:483-488` does the same for the checkout holding the wrapper.
+- `paths.py:1926-1933` gives each root its own socket path, so the reuse check at `cli.py:918-930` never sees the first daemon.
+
+An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It is not established whether hooks in a sub-agent's worktree see the worktree as `$CLAUDE_PROJECT_DIR`.
+
+**Measured** (2026-12-04, self-install checkout): a session ran 4 sub-agents in hand-made worktrees plus 1 sub-agent under Claude Code's worktree isolation (`.claude/worktrees/agent-*`). The session still had exactly one daemon server, rooted at the main checkout. The isolated worktree held no daemon, socket or PID file, and `$CLAUDE_PROJECT_DIR` was empty in the sub-agent's shell. A client install's worktree would not have the gitignored `.claude/hooks-daemon/` either, so it has nothing to start a daemon from. That was not measured on a client install.
+
+**Severity**: LOW: not reproduced. The source path exists, but nothing in the observed set-up takes it.
+
+**Status**: ⬜ Open. Fix direction: confirm with a sub-agent in a worktree whether any hook starts a daemon there. If one does, resolve a worktree to its main checkout's root (git common dir) before choosing the socket. Related: GitHub #401 (memory ceiling).
+
+### N849 — branch-sweep removes a merged, clean worktree outside `.claude/worktrees/` once its grace window passes, even while an agent is working in it
+
+**Source**: the GitHub #404 investigation (a branch-sweep hardening fix).
+
+**Evidence** (from the developer's report; not reproduced by the coordinator): past `branches.unstarted_grace_hours` (24 h), the sweep removes a merged, clean, unlocked worktree outside `.claude/worktrees/` with no running work-queue record, by design (Plan 00646 Task 2.3, N774). A sub-agent working in a hand-made worktree that was dispatched without a work-queue record, and has not yet committed, would have its working directory removed under it. Nothing committed is lost, because the worktree is clean and merged. The agent's current directory goes, and any file it writes next is lost.
+
+**Severity**: LOW: no loss of committed work, and no field case seen.
+
+**Status**: ⬜ Open. Fix direction: before removing a worktree, also treat it as live when a process has its directory as its working directory (the same `/proc` cwd check scratch liveness uses), not only when a work-queue record names it.
+
+### N850 — a timing-based growth test in the full-QA blocker's suite fails under CI load on a branch that does not touch it
+
+**Source**: PR #393's CI (Plan 00479 Task 7.1), the `unit-handlers-pre-tool-use` shard.
+
+**Evidence**: `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py::TestGrowthCheckProof::test_a_quadratic_cost_in_the_handlers_parse_walk_is_caught` failed with "DID NOT RAISE AssertionError" (1 failed, 16,840 passed). The branch changes neither the handler nor the test. The same class passed locally on the same branch (4 passed). The test proves that a growth check catches a deliberately quadratic parse. Under load, the timing noise apparently hides the quadratic signal.
+
+**Severity**: MEDIUM: a red CI shard on unrelated work costs a re-run and a diagnosis each time.
+
+**Status**: ⬜ Open. Fix direction: make the growth proof count operations (or use input sizes far enough apart that load cannot hide the curve) instead of measuring wall-clock time.
+
 ### N851 — branch-sweep keeps a merged worktree forever when it holds ignored notes outside `untracked/scratch/`
 
 **Source**: the branch-hygiene dogfood sweep (`branch-sweep --clean --remote --apply`) on this repository.
@@ -9836,6 +9911,26 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: MEDIUM: every seat that writes a brief or capture into a worktree's `untracked/` left a merged branch the sweep could never clear.
 
 **Status**: ✅ Fixed. A merged worktree's plain ignored files and ignored directories directly in `untracked/` are archived into the same store with a restore line each (`scratch-sweep --root untracked restore <id>`) and expire under the `UNCERTAIN` retention through `scratch-sweep --apply`; symlinks, directories over the inode cap, nested files and content outside `untracked/` still refuse. Release note 174.
+
+### N852 — after a computed `cd`, an unbraced variable-led word that needs decoding is allowed past the secret guard's directory cap
+
+**Source**: the fifth security review of GitHub #394 (PR #410). The same gap exists on main before #410.
+
+**Evidence**: in a project over the link-directory cap, after `cd "$D" &&`, the words `$A/\zork`, `$A/zo{r..r}k`, `"$A"/zork`, `$A/z$(echo o)rk` and `$A/$B/\zork` are allowed on both main and the branch, where `zork` stands for a protected name. The braced `${A}/` forms of the same words are denied. #410's allow-list keeps these words on main's path by design, so it does not change them.
+
+**Severity**: MEDIUM: these are obfuscated spellings, but the guard exists to deny any word that could reach a protected file.
+
+**Status**: ⬜ Open. Fix direction: on main's path, treat an unbraced `$NAME` lead the same as the braced one, so that a rest needing decoding fails closed after a computed move.
+
+### N853 — the secret guard denies common backslash and glob-plus-brace words past the directory cap after a computed `cd`
+
+**Source**: the fifth security review of GitHub #394 (PR #410).
+
+**Evidence**: in a project over the link-directory cap, after a computed `cd`, these commands are denied as unresolvable: `grep 'a\.b' f`, `cat play\.yml`, `printf '%s\n' x`, `find . -name '*.{py,md}'` and `ls dir/*.{yml,yaml}`. Main denies most of them too. The resolver gives up on a backslash, and on a glob combined with a brace.
+
+**Severity**: LOW: these are false positives in large projects only; the workaround is to drop the backslash or split the glob.
+
+**Status**: ⬜ Open. Fix direction: decode `\X` to `X` before resolving a word by name, and brace-expand before expanding each glob, so that the word is resolved instead of failing closed.
 
 ### N854 — a worktree scratch entry whose name is taken in the main checkout's session directory blocked evacuation and asked a human
 
@@ -9856,3 +9951,109 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: MEDIUM: a false hold that kept a merged branch for as long as the command ran.
 
 **Status**: ✅ Fixed. A process's bare relative path is resolved against its own working directory; ambiguous texts (`..`, a `cd` elsewhere, a path named before the `cd`, quoted words) and background records still hold. Release note 174.
+
+### N856 — the reaper's hidden-holder test does not exercise the admin-dir check, and its git fake reads the real disk
+
+**Source**: the independent review of PR #409 (GitHub #404), commit 419d46c02.
+
+**Evidence**:
+
+- In `tests/unit/daemon/test_cli_worktree_reap.py`, the test whose holder is named `/elsewhere/hidden` puts that holder in the git listing. The admin-dir `HEAD` path of `checked_out_refusal` is never reached, so the test also passes on the old code.
+- The fake's common dir is `/repo/.git`, so the check reads the real disk.
+- In `daemon/branch_safety.py`, `GitOutcome` duplicates the `GitResult` protocol in `core/worktree_reaping.py`.
+
+**Severity**: LOW. The behaviour is covered by `test_branch_sweep_checked_out_survives.py` on real repositories, but this test's name claims coverage it does not give.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Give the fake a `tmp_path` common dir.
+- Add a test whose only holder is an admin-dir `HEAD`, and rename the listed-holder test.
+- Move one shared git-result protocol into `utils/git_repo` and import it in both places.
+
+### N857 — a keep marker added after classify but before the pack is missed for loose entries and non-session scratch-root entries
+
+**Source**: the independent review of PR #411, commit e99f3e1ec.
+
+**Evidence**: `classify` re-reads `.scratch-keep` under the archive store lock (`daemon/worktree_evacuate.py:318-327`), but `apply_sweep` packs each row later in `_apply_row` (`core/scratch_archive_apply.py`) without reading the marker again. Non-session scratch-root entries have the same window. Session children do not: `session_facts` re-reads the marker through `_session_kept` in its `entry_live` check, after the claim and before the pack (`scratch_archive_apply.py:478-493`).
+
+**Severity**: LOW. The window is short and the store lock is held, but a marker dropped in it is still archived and expires after retention.
+
+**Status**: ⬜ Open. Fix direction: re-check the keep marker per row inside `_apply_row`, just before packing, and hold the row as KEPT.
+
+### N858 — destructive_git's worktree-removal judgement can still overrun the 20 s chain deadline, and two of its tests are loose
+
+**Source**: the third independent review of PR #412 (GitHub #405), commit c41c3050a. It approved: none of these fail open.
+
+**Evidence**:
+
+- `destructive_git.py` runs `worktree_side_denial` under its own 10 s deadline (`worktree_side_guard.py:214`) before the judge's 15 s (`Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET`). The worst case is 25 s, over `CHAIN_DEADLINE_DEFAULT` (20 s). The chain deadline then denies, which fails closed, but the timed-out message is lost. The `timeout.py` comment and release note 175 also leave out time that other handlers in the chain spend.
+- The judgement's filesystem work (`_empty_tree`, `_links_only_tree`, `seed_copy_is_identical`, `branch_cleanup.py:386-430`) is not bounded by the deadline. This code is older than #412.
+- `test_every_removal_of_a_command_shares_one_judge_wide_deadline` spies only `branch_cleanup.run_git`, so it would miss a containment proof or `_commit_of` that runs outside the deadline.
+- An assertion on "timed out after 15 s" passes only because `round()` rounds up the remaining time.
+
+**Severity**: LOW. Every path fails closed; the cost is a less helpful message on a very slow repository.
+
+**Status**: ⬜ Open. Fix direction:
+
+- One handler-wide deadline that spans both the side check and the judge.
+- A depth or entry cap on the tree walks.
+- Spy on `git_repo.subprocess.run` in the shared-deadline test.
+- Match the time in the message with a pattern, not an exact number.
+
+### N859 — a merged worktree whose scratch holds test fixtures with deliberately broken git pointers is kept forever
+
+**Source**: the dogfood sweep after PR #411, worktree `fix-n846-merged-worktree-evacuation`.
+
+**Evidence**: "evacuation refused: classification incomplete: 6 git pointer(s) unknown (first: n846fix2/bt-red/test_an_unreadable_pointer_mak0/project/untracked/scratch/b/.git), so which entries other entries depend on is unknown". The directory is a pytest base-temp copy whose fixtures are built to hold unreadable `.git` pointers. Nothing changes them, so every later sweep refuses the same way.
+
+**Severity**: MEDIUM: one test capture in a worktree's scratch keeps a merged branch in the pool for good, with no route out but a human.
+
+**Status**: ⬜ Open. Fix direction: find out what an unknown pointer can actually depend on. If a pointer that cannot be read, or whose target is gone, can hold no work but the files beside it, judge it as such rather than failing the whole classification. Otherwise hold only the entry that contains it, not every entry. Test first, with a real unreadable pointer.
+
+### N860 — a merged worktree's loose `untracked/` file is held as live by a reference nothing running makes
+
+**Source**: the dogfood sweep after PR #411, worktree `fix-n846-pidless-record-release`.
+
+**Evidence**: "evacuation refused: untracked/green.txt: renamed-back (entry is live)", and the same for `untracked/qa.txt`. The other loose files and scratch entries of that worktree were archived in the same pass, and two scratch entries a background command named were released as quiet past the release window. Not yet established: what names these two files. Candidates are a pid-less background record from another worktree naming the same relative path, which the loose-entry liveness check may not release as the scratch path does, or a live process.
+
+**Severity**: MEDIUM: a merged branch stays in the pool while the false hold lasts.
+
+**Status**: ⬜ Open. Fix direction: find what holds them. If it is a record or process for another checkout, or a quiet pid-less record, apply the scratch path's release rules and the process working-directory check (N855) to loose entries too. A real hold stays a hold.
+
+### N861 — project_containment resolves a relative redirect target against the project root, ignoring a leading `cd`
+
+**Source**: coordinator session, syncing a PR branch inside its worktree.
+
+**Evidence**: `cd /workspace/untracked/worktrees/<branch> && git merge ... > ../../scratch/<session>/ci/x.txt` was denied R-WRITE-OUTSIDE-PROJECT-ROOT naming `/workspace/../../scratch/...`. After the `cd`, the target is `/workspace/untracked/scratch/...`, inside the repository. The guard resolved the relative path against the project root, not the directory the command had changed into. The same command with an absolute target was allowed.
+
+**Severity**: LOW: a false deny with a clear workaround (an absolute path). The opposite direction matters more: a `cd` out of the repository followed by a relative write may be judged against the wrong base and wrongly allowed. Not yet checked.
+
+**Status**: ✅ Not a defect (fact-check `subagent-reports/261204-plan-fact-checker-n861` reply, and a re-read of the command). The denied command was `cd X && git status --short | head -5; git merge ... > ../../...`: the `;` puts the merge in its own statement, which runs from the start directory if the `cd` fails. The guard reads a statement after `;` or `||` from the start directory on purpose (`tests/unit/handlers/pre_tool_use/test_project_containment.py:1630-1634`), and joins targets to the `cd` directory only along a `&&` chain (`project_containment.py:583-626`). The outward case is denied (`:1637`). The deny was correct.
+
+### N862 — branch stop guard: three loose ends from the PR #415 review
+
+**Source**: the independent re-review of PR #415 (issue #379).
+
+**Evidence**:
+
+- No test covers the path where the worktree listing fails or the budget runs out after the merged check, and the merged finding must stand (`core/branch_stop_guard.py:127-136`). `TestBudget` covers only a zero budget, which stops earlier.
+- The keep-lapse arithmetic in `_is_kept` (`branch_stop_guard.py:173-187`) is copied from `core/branch_inventory.py:1627`. It belongs in one helper.
+- `kept_at is None` returning lapsed (`branch_stop_guard.py:182`) cannot happen, because the inventory sets `kept_reason` and `kept_at` together.
+
+**Severity**: LOW: test coverage and duplication. The behaviour is correct.
+
+**Status**: ⬜ Open. Fix direction: add the failing-listing test, extract a `keep_lapsed(kept_at, max_age, now)` helper used by both modules, and remove or document the dead branch.
+
+### N863 — branch ladder: stale wording and a silent cap of 1 after PR #414
+
+**Source**: the independent re-review of PR #414 (issue #387).
+
+**Evidence**:
+
+- The docstring at `core/branch_ladder.py:9-10` still says the parked and merged block point "is their cap". It is now cap + 1.
+- The ladder description at `config/models.py:2359` says "Warning percentages of this pool's cap". The base is now the block point, cap + 1.
+- With a cap of 1, the base is 2 and the warn threshold rounds up to 2, so a pool sitting at its cap of 1 gets no ladder warning (`branch_ladder.py:99`). Only the guard's own "at the cap" line still shows.
+
+**Severity**: LOW: wording, plus a missing early warning for the smallest cap.
+
+**Status**: ⬜ Open. Fix direction: correct both texts. Make the ladder show at least WARN once the count reaches the cap, with a test.

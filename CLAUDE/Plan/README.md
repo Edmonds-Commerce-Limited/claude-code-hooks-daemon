@@ -100,6 +100,10 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00479: subscription usage monitor and ceiling](00479-subscription-usage-monitor-and-ceiling/PLAN.md) - In Progress (status-line 5h/weekly usage and a per-host usage ceiling that pauses; Phase 9: compact a large session before either window reaches the account limit, so it never resumes from a cold cache; Phase 9 on by default at 97%; owner decided no backstop past the override, and Task 7.1's spawn cutoff on by default at 95%)
 
+- [00648: daemon memory trim](00648-daemon-memory-trim/PLAN.md) - Not Started, High (#401; the owner's ask to trim the daemon's memory: measure baseline and growth, cut what the measurement names, then an RSS ceiling that recycles the daemon cleanly)
+
+- [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - Not Started, Medium (the owner's ask to design keeping plans and journals on a meta branch apart from the code, with tooling that links each code commit to its plan commit; dogfooded here first, then every plan migrated and CLAUDE/Plan mounted from it)
+
 - [00474: niggles ledger seventeen](00474-niggles-ledger-seventeen/PLAN.md) - Blocked on the owner ([owner questions](00474-niggles-ledger-seventeen/OWNER-QUESTIONS-261011.md)), the OPEN ledger for new niggles (00466 reached its PLAN.md size limit with N261; numbering continues, opening with N262: the release procedure has no check that the notes fit a GitHub release body) **Blocked on: the owner questions in its OWNER-QUESTIONS file.**
 
 - [00470: persistent session optimisation](00470-persistent-session-optimisation/PLAN.md) - Blocked on the owner ([owner questions](00474-niggles-ledger-seventeen/OWNER-QUESTIONS-261011.md)) (owner request: the always-on server session is the dogfood; cron refresh, usage-limit and restart recovery, a timed stand-in for a human block, and a measured orchestrator-model choice) **Blocked on: the owner questions in Plan 00474's OWNER-QUESTIONS file.**
@@ -329,11 +333,11 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Plan Statistics
 
-- **Total Plans Created**: 647 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 649 (count = `hooksdaemon.latestPlanNumber` git counter)
 
 - **Completed**: 537 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 85 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 87 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
