@@ -1,8 +1,36 @@
 # Single-thread cutoff: a softer tier below the usage pause (#104)
 
 The owner filed #104 for later pickup. It is folded into this plan because it reuses this plan's usage
-snapshot and host resolution, and sits below the Phase 4 pause. No work is scheduled until the owner
-answers the questions below.
+snapshot and host resolution, and sits below the Phase 4 pause.
+
+## The owner's decision (2026-12-04)
+
+Answered in the lts-ops questions room, message `$8f-nqySKVRbTAGa2n2MutZvPtseVhDyRtkuZyITuVsA` (verified
+human), verbatim on the two usage questions:
+
+> runnign the account to the limit is something that we should be allowed to do or we're effecitvely
+> reducing the size of the account, so B
+>
+> sub agnets and background jobs sohuld be wound down when approaching account limit yes, and we need ot
+> trigger a compact when close to the limit as well to try to ensure we dont get left with a big conterxt
+> and a cold cache.
+
+What that settles for the questions below:
+
+1. **Default on.** "Should be wound down" is a yes for every host, as #104 filed it: 95% of either
+   window, configurable per host.
+2. **Either window at 95%**, one threshold per window like `usage_compaction`.
+3. **All three spawn kinds count**, including a background `Bash`: the owner named background jobs.
+4. **The override clears the cutoff too.** Question 5 was answered B, running to the limit is allowed,
+   so nothing holds past `usage-pause clear`; the cutoff has no override of its own.
+5. **Status line marker: yes**, an engineering choice, so the reason a spawn is denied is visible.
+
+Not built from the proposal below: step 2's one-time notice "when the threshold is first crossed".
+Every deny already carries the wind-up instruction (harvest, commit and push, journal), and the
+status line shows `🧵 no spawns` for as long as the cutoff holds. A separate notice would add only
+a second copy of the same instruction (Task 7.1, built 2026-12-04).
+
+The compact near the limit is Phase 9, already on by default at 97%.
 
 ## The proposal, as filed
 

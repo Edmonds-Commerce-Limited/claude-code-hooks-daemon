@@ -154,6 +154,9 @@ class Priority:
     USAGE_PAUSE_GATE = 9
     USAGE_PAUSE_TOOL_GATE = 9
     USAGE_PAUSE_STOP_GATE = 6
+    # Plan 00479 Task 7.1: the spawn cutoff is the softer tier below the pause, so
+    # it runs straight after the pause tool gate (9), whose halting deny comes first.
+    USAGE_SPAWN_CUTOFF = 10
 
     # Plan 00470 Phase 7: judged before the usage pause gate (6) and the cron
     # enforcers (7); it stands down on a usage pause itself, and is

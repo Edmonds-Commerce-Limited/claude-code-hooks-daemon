@@ -148,8 +148,8 @@ class TestClearRecordsAnOverride:
         assert not self._override_active(project, later + 5)
 
     def test_the_next_prompt_is_not_re_paused(self, project: Path) -> None:
+        from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
         from claude_code_hooks_daemon.utils.usage_pause_gate import (
-            PauseEnvironment,
             UsageBreach,
             start_pause,
         )
@@ -157,7 +157,7 @@ class TestClearRecordsAnOverride:
         _record(project)
         assert cli.cmd_usage_pause(_args(project, "clear")) == 0
         breach = UsageBreach("five_hour", 95.0, 80.0, int(time.time() + 3600))
-        assert start_pause(_SESSION, [breach], PauseEnvironment()) is None
+        assert start_pause(_SESSION, [breach], UsageEnvironment()) is None
         assert not _live(project)
 
     def test_the_message_states_exactly_what_it_did(

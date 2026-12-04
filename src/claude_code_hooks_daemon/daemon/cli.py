@@ -6406,6 +6406,7 @@ def cmd_usage_pause(args: argparse.Namespace) -> int:
         0 on success (including "nothing to clear"), 1 on refusal/failure.
     """
     from claude_code_hooks_daemon.core.project_context import ProjectContext
+    from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
     from claude_code_hooks_daemon.utils.usage_pause import (
         clear_usage_pause,
         read_usage_pause,
@@ -6414,7 +6415,6 @@ def cmd_usage_pause(args: argparse.Namespace) -> int:
     )
     from claude_code_hooks_daemon.utils.usage_pause_gate import (
         RESUME_MARGIN_SECONDS,
-        PauseEnvironment,
         current_breaches,
         resume_time_text,
     )
@@ -6469,7 +6469,7 @@ def cmd_usage_pause(args: argparse.Namespace) -> int:
     try:
         resets += [
             float(breach.resets_at)
-            for breach in current_breaches({"session_id": session_id}, PauseEnvironment())
+            for breach in current_breaches({"session_id": session_id}, UsageEnvironment())
         ]
     except (OSError, ValueError, RuntimeError) as e:
         print(f"WARNING: could not read current usage: {e}", file=sys.stderr)
@@ -7390,8 +7390,9 @@ class _ScratchSources:
     store_checkout: Path | None = None
     #: Other checkouts' background records that may name this root (an evacuation).
     extra_background: tuple[Path, ...] = ()
-    #: Release a finished background command's hold on an entry once it has been quiet this
-    #: many minutes (a merged worktree's evacuation); None keeps every record's hold.
+    #: Release the hold of a background command not shown running (no pid, or an exited one)
+    #: once its entry has been quiet this many minutes (a merged worktree's evacuation,
+    #: N846); None keeps every hold, as every scratch-sweep path does.
     release_finished_after_minutes: float | None = None
     #: When set, ``cwds`` reads the process table through it, so a run reads it once.
     shared_reading: Any = None
