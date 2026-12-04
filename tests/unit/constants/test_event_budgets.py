@@ -80,6 +80,7 @@ class TestBudgetOrdering:
             wch,
             WorktreeCreateHandler(),
             {"cwd": str(tmp_path), "name": "x", "prompt_id": "p", "session_id": "s"},
+            worktree_side,
         )
         assert timeouts, "the handler made no git call"
         # The branch-cap verdict's calls run in core modules: at worst a
@@ -125,6 +126,7 @@ class TestBudgetOrdering:
         handler = WorktreeCreateHandler()
         with (
             patch.object(wch, "run_git", fake_run_git),
+            patch.object(worktree_side, "run_git", fake_run_git),
             patch("claude_code_hooks_daemon.utils.load_scaling.os.getloadavg") as loadavg,
             patch.object(WorktreeCreateHandler, "_judge_branch_cap"),
             pytest.raises(subprocess.CalledProcessError),

@@ -19,9 +19,9 @@ an empty allow. What it did, and what it left, goes to the daemon log.
    commit. Anything else is left for ``branch-sweep --clean``.
 4. Always prune through :func:`prune_sparing_other_side`: it drops only
    registrations whose directory is gone from THIS side and spares any the
-   other side of a shared checkout may own (Plan 00646 Task 1.2). A worktree
-   carrying that prune's short lock (an interrupted run) is unlocked before
-   step 2 removes it.
+   other side of a shared checkout may own (Plan 00646 Task 1.2), inside the
+   one metadata slot a bare prune had. A worktree carrying either side's
+   spare lock is unlocked before step 2 removes it.
 
 Every git call is timed against the event's handler budget; when it runs out,
 the remaining steps are skipped and logged rather than overrunning the chain.
@@ -50,7 +50,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
 from claude_code_hooks_daemon.core.branch_records import worktree_branch_deletable
 from claude_code_hooks_daemon.core.handler_bases import WorktreeRemoveHandlerBase
 from claude_code_hooks_daemon.core.worktree_side import (
-    SPARE_LOCK_REASON,
+    is_spare_lock,
     prune_sparing_other_side,
     release_spare_lock,
 )
@@ -167,10 +167,11 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
         # worktrees are dropped regardless of how the directory went away,
         # sparing every record the other side of a shared checkout may own.
         if clock.left() > 0:
+            # The whole sparing prune fits the one metadata slot the bare
+            # prune had, so the event budget is unchanged.
+            slot = min(branch_metadata_timeout(), clock.left())
             outcome = prune_sparing_other_side(
-                Path(cwd),
-                timeout=branch_metadata_timeout(),
-                deadline=time.monotonic() + clock.left(),
+                Path(cwd), timeout=slot, deadline=time.monotonic() + slot
             )
             for problem in outcome.problems:
                 logger.warning("worktree_remove: %s", problem)
@@ -214,11 +215,12 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
                 record.path,
             )
             return
-        if record.lock_reason == SPARE_LOCK_REASON:
-            # Left by an interrupted prune on the other side; it never blocks
-            # a removal this side owns.
+        if is_spare_lock(record.lock_reason):
+            # Another side's prune (running or interrupted) never blocks a
+            # removal this side owns. Rare, so it borrows from the removal's
+            # share of the clock rather than a budget slot of its own.
             release_spare_lock(
-                cwd, record.path, timeout=clock.timeout(branch_metadata_timeout(), "the unlock")
+                cwd, record, timeout=clock.timeout(branch_metadata_timeout(), "the unlock")
             )
         args = ["worktree", "remove"]
         if contained:

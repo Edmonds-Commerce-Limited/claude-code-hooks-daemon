@@ -18,15 +18,21 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.event import EventType
 from claude_code_hooks_daemon.core.hook_result import HookResult
-from claude_code_hooks_daemon.core.worktree_side import SPARE_LOCK_REASON, mark_origin
+from claude_code_hooks_daemon.core.worktree_side import (
+    PruneOutcome,
+    mark_origin,
+    spare_lock_reason,
+)
 from claude_code_hooks_daemon.handlers.worktree_remove import worktree_remove_handler as wrh
 from claude_code_hooks_daemon.handlers.worktree_remove.worktree_remove_handler import (
     WorktreeRemoveHandler,
@@ -116,12 +122,33 @@ class TestHandle:
     def test_a_stale_spare_lock_never_blocks_the_owning_sides_removal(self, repo: Path) -> None:
         wt = _add_worktree(repo, "spare-locked-abc123")
         subprocess.run(
-            ["git", "-C", str(repo), "worktree", "lock", "--reason", SPARE_LOCK_REASON, str(wt)],
+            [
+                *("git", "-C", str(repo), "worktree", "lock", "--reason"),
+                spare_lock_reason(Path("/nonexistent-root")),
+                str(wt),
+            ],
             check=True,
         )
         WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
         assert not wt.exists()
         assert wt.name not in _worktree_list(repo)
+
+    def test_the_prune_fits_the_one_metadata_slot(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Review finding: the sparing prune gets the slot the bare prune had.
+        seen: list[tuple[float, float]] = []
+
+        def fake(cwd: Path, *, timeout: float, deadline: float) -> PruneOutcome:
+            seen.append((timeout, deadline - time.monotonic()))
+            return PruneOutcome(pruned=True)
+
+        monkeypatch.setattr(wrh, "prune_sparing_other_side", fake)
+        WorktreeRemoveHandler().handle({"cwd": str(repo)})
+        assert len(seen) == 1
+        timeout, window = seen[0]
+        assert timeout <= Timeout.GIT_BRANCH_METADATA_MAX
+        assert window <= timeout
 
     def test_another_lock_still_holds_the_worktree(self, repo: Path) -> None:
         wt = _add_worktree(repo, "owner-locked-abc123")

@@ -20,6 +20,7 @@ import logging
 import os
 import shutil
 import subprocess  # nosec B404 — CalledProcessError typing only; run_git owns the spawn
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -445,24 +446,16 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
     def _lock_reason(cwd: str, path: Path) -> str | None:
         """Return the lock reason of the worktree registered at ``path``, else ``None``.
 
-        ``""`` means locked with no reason. Read from ``worktree list --porcelain``
-        (one blank-line separated record per worktree).
+        ``""`` means locked with no reason. Read through the shared
+        ``worktree list --porcelain`` parser.
         """
         result = run_git(Path(cwd), "worktree", "list", "--porcelain", timeout=_cleanup_budget())
         if result.returncode != 0:
             return None
         target = path.resolve()
-        for record in result.stdout.split("\n\n"):
-            lines = record.strip().splitlines()
-            if not lines or not lines[0].startswith("worktree "):
-                continue
-            if Path(lines[0].removeprefix("worktree ")).resolve() != target:
-                continue
-            for line in lines[1:]:
-                if line == "locked":
-                    return ""
-                if line.startswith("locked "):
-                    return line.removeprefix("locked ")
+        for record in parse_worktree_porcelain(result.stdout):
+            if record.path.resolve() == target:
+                return record.lock_reason
         return None
 
     @staticmethod
@@ -505,8 +498,15 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
 
     @staticmethod
     def _prune(cwd: str) -> None:
-        """Prune, sparing records the other side of a shared checkout may own (Plan 00646)."""
-        outcome = prune_sparing_other_side(Path(cwd), timeout=_cleanup_budget())
+        """Prune, sparing records the other side of a shared checkout may own (Plan 00646).
+
+        The whole sparing prune fits the one cleanup slot a bare prune had, so
+        ``GIT_WORKTREE_UNDO_CALLS`` and the event budget are unchanged.
+        """
+        slot = _cleanup_budget()
+        outcome = prune_sparing_other_side(
+            Path(cwd), timeout=slot, deadline=time.monotonic() + slot
+        )
         for problem in outcome.problems:
             logger.warning("worktree_create: cleanup prune: %s", problem)
 

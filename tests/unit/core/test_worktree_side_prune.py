@@ -7,6 +7,7 @@ skips locked records) and unlocked straight after.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import time
@@ -17,12 +18,13 @@ import pytest
 
 from claude_code_hooks_daemon.core import worktree_side
 from claude_code_hooks_daemon.core.worktree_side import (
-    SPARE_LOCK_REASON,
+    SPARE_LOCK_STALE_SECONDS,
     mark_origin,
     prune_sparing_other_side,
     release_spare_lock,
+    spare_lock_reason,
 )
-from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain
+from claude_code_hooks_daemon.utils.git_repo import WorktreeRecord, parse_worktree_porcelain
 
 FOREIGN_ROOT = "/nonexistent-root"
 TIMEOUT = 30.0
@@ -112,7 +114,7 @@ class TestPruneSparingOtherSide:
         self, main_repo: Path
     ) -> None:
         wt = _gone_marked(main_repo, "wt-stale")
-        _git(main_repo, "worktree", "lock", "--reason", SPARE_LOCK_REASON, str(wt))
+        _git(main_repo, "worktree", "lock", "--reason", spare_lock_reason(main_repo), str(wt))
         prune_sparing_other_side(main_repo, timeout=TIMEOUT)
         assert wt not in _records(main_repo)
 
@@ -158,24 +160,101 @@ class TestPruneSparingOtherSide:
         assert outcome.problems
         assert wt in _records(main_repo)
 
-    def test_the_deadline_running_out_after_a_lock_still_unlocks(
+    def test_every_call_including_the_closing_unlocks_fits_the_deadline(
         self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        recorded = _foreign(main_repo, "wt-slow")
+        # Review finding: the unlocks must be budgeted, not run past the deadline.
+        foreign = [_foreign(main_repo, f"wt-b{n}") for n in range(3)]
+        _gone_marked(main_repo, "wt-bgone")
         real = worktree_side.run_git
-        now = [0.0]
+        latest_ends: list[float] = []
 
-        def slow(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "lock"):
-                now[0] = 100.0
+        def recording(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
+            # The latest this call could end: when it starts plus its timeout.
+            latest_ends.append(time.monotonic() + timeout)
             return real(cwd, *args, timeout=TIMEOUT)
 
-        monkeypatch.setattr(worktree_side, "run_git", slow)
-        monkeypatch.setattr(worktree_side, "time", SimpleNamespace(monotonic=lambda: now[0]))
-        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT, deadline=50.0)
+        monkeypatch.setattr(worktree_side, "run_git", recording)
+        window = 10.0
+        deadline = time.monotonic() + window
+        outcome = prune_sparing_other_side(main_repo, timeout=window, deadline=deadline)
+        assert outcome.pruned is True
+        # 2 listing + 3 locks + 2 re-listing + prune + 3 unlocks.
+        assert len(latest_ends) == 11
+        assert max(latest_ends) <= deadline
+        assert all(_records(main_repo)[path] == (False, None) for path in foreign)
+
+    def test_too_short_a_window_for_the_records_prunes_nothing(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for n in range(4):
+            _foreign(main_repo, f"wt-s{n}")
+        wt = _gone_marked(main_repo, "wt-sgone")
+        clock = [0.0]
+        monkeypatch.setattr(worktree_side, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        # 5 s: the listing gets 1.25 s a call; the 11 calls after it would get
+        # 0.45 s each, under the 0.5 s floor.
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT, deadline=5.0)
         assert outcome.pruned is False
-        assert any("deadline" in p for p in outcome.problems)
+        assert any("too little time" in p for p in outcome.problems)
+        assert wt in _records(main_repo)
+        assert all(not locked for locked, _ in _records(main_repo).values())
+
+    def test_another_sides_fresh_spare_lock_cancels_the_prune(self, main_repo: Path) -> None:
+        # Review finding: that lock goes when the other prune ends, maybe mid-way.
+        recorded = _foreign(main_repo, "wt-theirs")
+        theirs = spare_lock_reason(Path(FOREIGN_ROOT))
+        _git(main_repo, "worktree", "lock", "--reason", theirs, str(recorded))
+        wt = _gone_marked(main_repo, "wt-waits")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert outcome.pruned is False
+        assert any("another side's prune" in p for p in outcome.problems)
+        assert wt in _records(main_repo)
+        assert _records(main_repo)[recorded] == (True, theirs)
+
+    def test_another_sides_stale_spare_lock_holds_and_is_left(self, main_repo: Path) -> None:
+        recorded = _foreign(main_repo, "wt-old")
+        theirs = spare_lock_reason(Path(FOREIGN_ROOT))
+        _git(main_repo, "worktree", "lock", "--reason", theirs, str(recorded))
+        old = time.time() - SPARE_LOCK_STALE_SECONDS - 60
+        os.utime(main_repo / ".git" / "worktrees" / "wt-old" / "locked", (old, old))
+        wt = _gone_marked(main_repo, "wt-goes")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert outcome.pruned is True
+        assert wt not in _records(main_repo)
+        assert _records(main_repo)[recorded] == (True, theirs)
+
+    def test_this_sides_leftover_spare_lock_is_released_after(self, main_repo: Path) -> None:
+        recorded = _foreign(main_repo, "wt-mine")
+        _git(main_repo, "worktree", "lock", "--reason", spare_lock_reason(main_repo), str(recorded))
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert outcome.pruned is True
         assert _records(main_repo)[recorded] == (False, None)
+
+    def test_a_record_added_before_the_prune_cancels_it(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Review nit: the records are listed again just before the prune.
+        real = worktree_side.run_git
+        listings = [0]
+        late: list[Path] = []
+
+        def racing(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ("worktree", "list"):
+                listings[0] += 1
+                if listings[0] == 2:
+                    late.append(_foreign(main_repo, "wt-late-arrival"))
+            if args[:2] == ("worktree", "prune"):
+                raise AssertionError("the prune must be cancelled")
+            return real(cwd, *args, timeout=timeout)
+
+        _foreign(main_repo, "wt-early")
+        monkeypatch.setattr(worktree_side, "run_git", racing)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert outcome.pruned is False
+        assert any("is not locked" in p for p in outcome.problems)
+        assert late[0] in _records(main_repo)
+        assert all(not locked for locked, _ in _records(main_repo).values())
 
     def test_a_failed_prune_still_unlocks(
         self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
@@ -195,22 +274,29 @@ class TestPruneSparingOtherSide:
         assert _records(main_repo)[recorded] == (False, None)
 
 
+def _record_of(repo: Path, path: Path) -> WorktreeRecord:
+    listing = parse_worktree_porcelain(_git(repo, "worktree", "list", "--porcelain"))
+    return next(r for r in listing if r.path == path)
+
+
 class TestReleaseSpareLock:
-    def test_releases_the_daemon_lock(self, main_repo: Path) -> None:
-        wt = _add(main_repo, "wt-r1")
-        _git(main_repo, "worktree", "lock", "--reason", SPARE_LOCK_REASON, str(wt))
-        assert release_spare_lock(main_repo, wt, timeout=TIMEOUT) is True
+    @pytest.mark.parametrize("root", ["this", "other"])
+    def test_releases_either_sides_spare_lock(self, main_repo: Path, root: str) -> None:
+        wt = _add(main_repo, f"wt-r1-{root}")
+        side = main_repo if root == "this" else Path(FOREIGN_ROOT)
+        _git(main_repo, "worktree", "lock", "--reason", spare_lock_reason(side), str(wt))
+        assert release_spare_lock(main_repo, _record_of(main_repo, wt), timeout=TIMEOUT) is True
         assert _records(main_repo)[wt] == (False, None)
 
     def test_keeps_any_other_lock(self, main_repo: Path) -> None:
         wt = _add(main_repo, "wt-r2")
         _git(main_repo, "worktree", "lock", "--reason", "owner hold", str(wt))
-        assert release_spare_lock(main_repo, wt, timeout=TIMEOUT) is False
+        assert release_spare_lock(main_repo, _record_of(main_repo, wt), timeout=TIMEOUT) is False
         assert _records(main_repo)[wt] == (True, "owner hold")
 
     def test_unlocked_worktree_is_a_no_op(self, main_repo: Path) -> None:
         wt = _add(main_repo, "wt-r3")
-        assert release_spare_lock(main_repo, wt, timeout=TIMEOUT) is False
+        assert release_spare_lock(main_repo, _record_of(main_repo, wt), timeout=TIMEOUT) is False
 
 
 class TestMarkOrigin:

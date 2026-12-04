@@ -56,15 +56,19 @@ def _run_recording(main_repo: Path, load: tuple[float, float, float]) -> dict[st
     seen: dict[str, list[float]] = {}
     real_run_git = wrh.run_git
 
-    def recording(cwd: Path, *args: str, timeout: float = 0, **kwargs: Any) -> Any:
-        seen.setdefault(" ".join(args[:2]), []).append(timeout)
-        return real_run_git(cwd, *args, timeout=timeout, **kwargs)
+    def recorder(prefix: str) -> Any:
+        def recording(cwd: Path, *args: str, timeout: float = 0, **kwargs: Any) -> Any:
+            seen.setdefault(prefix + " ".join(args[:2]), []).append(timeout)
+            return real_run_git(cwd, *args, timeout=timeout, **kwargs)
+
+        return recording
 
     handler = WorktreeRemoveHandler()
     handler._branches = BranchesConfig(default="main")
     with (
-        patch.object(wrh, "run_git", recording),
-        patch.object(worktree_side, "run_git", recording),
+        patch.object(wrh, "run_git", recorder("")),
+        # The sparing prune's calls share one metadata slot between them.
+        patch.object(worktree_side, "run_git", recorder("prune: ")),
         patch(_LOAD_PATH, return_value=load),
     ):
         handler.handle({"cwd": str(main_repo), "worktree_path": str(worktree)})
@@ -85,12 +89,22 @@ class TestRemovalFollowsHostLoad:
 
     def test_the_metadata_calls_are_scaled_within_their_ceiling(self, main_repo: Path) -> None:
         seen = _run_recording(main_repo, _SATURATED)
-        for verb in ("worktree list", "worktree prune"):
-            assert seen[verb], verb
-            assert all(
-                Timeout.GIT_CONTEXT < value <= Timeout.GIT_BRANCH_METADATA_MAX
-                for value in seen[verb]
-            ), verb
+        assert seen["worktree list"]
+        assert all(
+            Timeout.GIT_CONTEXT < value <= Timeout.GIT_BRANCH_METADATA_MAX
+            for value in seen["worktree list"]
+        )
+
+    def test_the_sparing_prune_shares_one_scaled_metadata_slot(self, main_repo: Path) -> None:
+        seen = _run_recording(main_repo, _SATURATED)
+        prune_calls = [
+            v for verb, values in seen.items() if verb.startswith("prune: ") for v in values
+        ]
+        assert seen["prune: worktree prune"], "the prune never ran"
+        # The listing alone takes half the slot; on a saturated host the slot is
+        # the metadata ceiling, so the listing calls exceed the unscaled base share.
+        assert all(0 < value <= Timeout.GIT_BRANCH_METADATA_MAX for value in prune_calls)
+        assert max(prune_calls) > Timeout.GIT_CONTEXT / 4
 
 
 class TestEventBudgetIsDerivedFromTheCeilings:
