@@ -128,6 +128,18 @@ jobs:
             (cd "${RUNNER_TEMP}/warm-go" && time go vet ./...)
           fi
 
+      # Lint probe #247 runs kotlinc, a JVM tool whose cold start outlived the
+      # 15 s lint budget and turned the blocking harness gate red (ledger 00474
+      # N822). One throwaway compile pulls its jars into the page cache first.
+      - name: Warm the Kotlin compiler
+        if: matrix.daemon
+        run: |
+          if command -v kotlinc >/dev/null 2>&1; then
+            mkdir -p "${RUNNER_TEMP}/warm-kotlin"
+            printf 'fun main() { println("warm") }\n' > "${RUNNER_TEMP}/warm-kotlin/Warm.kt"
+            time kotlinc -nowarn -d "${RUNNER_TEMP}/warm-kotlin/out" "${RUNNER_TEMP}/warm-kotlin/Warm.kt"
+          fi
+
       # FALLBACK, not the preferred fix. The daemon exits after
       # daemon.idle_timeout_seconds (600) with no connection, and the
       # integration shard runs far longer than that between daemon uses.
