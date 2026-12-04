@@ -11463,6 +11463,7 @@ def cmd_worktree_reap(
         one needs a human. The refusals are the actionable output.
     """
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
+    from claude_code_hooks_daemon.core.worktree_judging import facts_for_state
     from claude_code_hooks_daemon.core.worktree_reaping import (
         PruneOutcome,
         WorktreeState,
@@ -11472,8 +11473,12 @@ def cmd_worktree_reap(
         default_process_cwds,
         default_worktree_age,
         prune_branch,
-        reap_refusal_reason,
         reap_worktree,
+    )
+    from claude_code_hooks_daemon.core.worktree_verdict import (
+        VerdictKind,
+        WorktreeVerdict,
+        judge_worktree,
     )
     from claude_code_hooks_daemon.daemon import worktree_evacuate
 
@@ -11578,43 +11583,6 @@ def cmd_worktree_reap(
             record.path for record in parse_worktree_porcelain(listing.stdout) if record.locked
         )
 
-    def keep_reason(
-        state: WorktreeState,
-        holds: agent_ownership.RunningHolds,
-        locked_paths: frozenset[Path] | None,
-    ) -> str | None:
-        """Why ``state`` is kept, name first, or None when nothing but blockers can keep it."""
-        if locked_paths is None:
-            return f"{state.name}: git worktree list failed, so a lock cannot be ruled out"
-        if not (process_cwds_fn or default_process_cwds)():
-            # The probe never sees its own process, so an empty read is a failed one.
-            return f"{state.name}: liveness unknown: no process working directory could be read"
-        owned = agent_ownership.ownership_refusal(
-            state.branch or "",
-            state.path,
-            locked=state.path in locked_paths,
-            holds=holds,
-            harness_directory=False,
-        )
-        if owned is not None:
-            return f"{state.name}: {owned}"
-        return reap_refusal_reason(state)
-
-    def reread(state: WorktreeState) -> tuple[WorktreeState | None, str | None]:
-        """``state`` read afresh with every keep predicate; the reason when one keeps it."""
-        fresh = next((found for found in collect() if found.path == state.path), None)
-        if fresh is None:
-            return None, f"{state.name}: no longer listed as an agent worktree"
-        return fresh, keep_reason(fresh, *read_holds())
-
-    def recheck_of(asked_state: WorktreeState) -> Callable[[], str | None]:
-        """The keep reason for ``asked_state`` read again, bound to that state."""
-
-        def recheck() -> str | None:
-            return reread(asked_state)[1]
-
-        return recheck
-
     def blockers_of(path: Path) -> Sequence[str]:
         # `is_reapable` reads `git status`, which lists no ignored file, and git
         # deletes ignored files on a plain remove: scratch would go with it.
@@ -11622,33 +11590,71 @@ def cmd_worktree_reap(
             path, reap_config.cleanup_after_merge.regenerable
         )
 
+    def verdict_of(
+        state: WorktreeState,
+        holds: agent_ownership.RunningHolds,
+        locked_paths: frozenset[Path] | None,
+    ) -> WorktreeVerdict:
+        """The one verdict (Plan 00646 Task 2.1); an empty process read is liveness unknown."""
+        return judge_worktree(
+            facts_for_state(
+                state,
+                holds=holds,
+                locked_paths=locked_paths,
+                liveness_known=bool((process_cwds_fn or default_process_cwds)()),
+                blockers=blockers_of,
+                unstarted=lambda: worktree_evacuate.unstarted_refusal(
+                    repo_root,
+                    state.branch,
+                    state.path,
+                    grace_hours=reap_config.unstarted_grace_hours,
+                ),
+                run_fn=git,
+            )
+        )
+
+    def reread(state: WorktreeState) -> tuple[WorktreeState | None, WorktreeVerdict | None]:
+        """``state`` read afresh and judged again; None for both when it is no longer listed."""
+        fresh = next((found for found in collect() if found.path == state.path), None)
+        if fresh is None:
+            return None, None
+        return fresh, verdict_of(fresh, *read_holds())
+
+    def recheck_of(asked_state: WorktreeState) -> Callable[[], str | None]:
+        """Why ``asked_state``, judged again, is no longer removable; None while it still is."""
+
+        def recheck() -> str | None:
+            fresh, verdict = reread(asked_state)
+            if fresh is None or verdict is None:
+                return f"{asked_state.name}: no longer listed as an agent worktree"
+            if verdict.kind is VerdictKind.REMOVE:
+                return None
+            return verdict.line(asked_state.name)
+
+        return recheck
+
     holds, locked_paths = read_holds()
     refused = 0
     # F-BYPS L1: an evacuation takes time, so after one, nothing read before it
     # is trusted: each later worktree is read again.
     asked = False
     for state in states:
-        reason = keep_reason(state, holds, locked_paths)
-        if reason is None and asked:
-            fresh, reason = reread(state)
-            state = fresh or state
-        if reason is not None:
-            refused += 1
-            print(f"KEEP    {reason}")
-            continue
-        blockers = blockers_of(state.path)
-        if worktree_evacuate.only_scratch(blockers):
-            # Plan 00627 Task 6.2: scratch alone may be evacuated. The keep predicates
-            # show nothing is lost but scratch, yet "no commit ahead" also fits a
-            # worktree that never started, so machine consent (Plan 00646) also needs
-            # the sweep's started-and-merged judgement.
-            unproven = worktree_evacuate.unstarted_refusal(
-                repo_root, state.branch, state.path, grace_hours=reap_config.unstarted_grace_hours
-            )
-            if unproven is not None:
+        verdict = verdict_of(state, holds, locked_paths)
+        if verdict.kind is VerdictKind.REMOVE and asked:
+            fresh, fresh_verdict = reread(state)
+            if fresh is None or fresh_verdict is None:
                 refused += 1
-                print(f"KEEP    {state.name}: evacuation refused: {unproven}; nothing was changed")
+                print(f"KEEP    {state.name}: no longer listed as an agent worktree")
                 continue
+            state, verdict = fresh, fresh_verdict
+        if verdict.kind is not VerdictKind.REMOVE:
+            refused += 1
+            print(f"KEEP    {verdict.line(state.name)}")
+            continue
+        if verdict.scratch_first:
+            # Plan 00627 Task 6.2: scratch alone may be evacuated. The verdict already
+            # holds the sweep's started-and-merged judgement (Plan 00646): "no commit
+            # ahead" also fits a worktree that never started.
             evacuation = worktree_evacuate.evacuate_scratch(
                 repo_root,
                 state,
@@ -11661,16 +11667,21 @@ def cmd_worktree_reap(
                 print(line)
             if evacuation.evacuated:
                 # Packing took time too: every predicate again, then the blockers.
-                fresh, reason = reread(state)
-                if reason is not None or fresh is None:
+                fresh, fresh_verdict = reread(state)
+                if fresh is None or fresh_verdict is None:
                     refused += 1
-                    print(f"KEEP    {reason}")
+                    print(f"KEEP    {state.name}: no longer listed as an agent worktree")
                     continue
-                state = fresh
-                blockers = blockers_of(state.path)
-        if blockers:
+                if fresh_verdict.kind is not VerdictKind.REMOVE:
+                    refused += 1
+                    print(f"KEEP    {fresh_verdict.line(fresh.name)}")
+                    continue
+                state, verdict = fresh, fresh_verdict
+        if verdict.blockers:
             refused += 1
-            print(f"KEEP    {state.name}: {branch_cleanup.blockers_line(state.path, blockers)}")
+            print(
+                f"KEEP    {state.name}: {branch_cleanup.blockers_line(state.path, verdict.blockers)}"
+            )
             continue
         # The state carries the path git reported. Rebuilding it here picked
         # `.claude/worktrees/` unconditionally, which named a path that does

@@ -50,6 +50,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+from claude_code_hooks_daemon.core.worktree_verdict import KeepReason, Problem
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
 from claude_code_hooks_daemon.utils.git_repo import (
     AGENT_BRANCH_PREFIX,
@@ -231,60 +232,94 @@ class WorktreeState:
     age_seconds: float | None
 
 
-def reap_refusal_reason(state: WorktreeState) -> str | None:
-    """Why this worktree must be kept, or ``None`` when it is safe to remove.
+def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
+    """Every reason this worktree must be kept, each with its :class:`KeepReason`.
 
     Every applicable problem is reported, not just the first: a caller that
     fixed one and re-ran to discover the next would spend a cycle per problem.
     """
-    problems: list[str] = []
+    problems: list[Problem] = []
 
     if state.uncommitted_paths:
         listed = ", ".join(state.uncommitted_paths)
-        problems.append(f"{len(state.uncommitted_paths)} uncommitted path(s): {listed}")
+        problems.append(
+            Problem(
+                KeepReason.DIRTY, f"{len(state.uncommitted_paths)} uncommitted path(s): {listed}"
+            )
+        )
 
     # A negative count cannot come from git; it means the collector failed and
     # substituted a sentinel. Reading that as "zero commits ahead" would turn a
     # collection failure into a deletion.
     if state.commits_ahead_of_base != 0:
-        problems.append(f"{state.commits_ahead_of_base} commit(s) not on the base branch")
+        problems.append(
+            Problem(
+                KeepReason.UNMERGED,
+                f"{state.commits_ahead_of_base} commit(s) not on the base branch",
+            )
+        )
 
     if state.unlanded_patches != 0:
-        problems.append(f"{state.unlanded_patches} patch(es) git cherry cannot find on the base")
+        problems.append(
+            Problem(
+                KeepReason.UNMERGED,
+                f"{state.unlanded_patches} patch(es) git cherry cannot find on the base",
+            )
+        )
 
     if state.live_process_pids:
         pids = ", ".join(str(pid) for pid in state.live_process_pids)
         noun = "pid" if len(state.live_process_pids) == 1 else "pids"
-        problems.append(f"a live process has its working directory inside it ({noun} {pids})")
+        problems.append(
+            Problem(
+                KeepReason.LIVE_PROCESS,
+                f"a live process has its working directory inside it ({noun} {pids})",
+            )
+        )
 
     # None means the collector could not determine an age — treated the same
     # as "too young", not as "old enough", for the same reason a negative
     # count above is never read as "nothing to lose".
     if state.age_seconds is None:
-        problems.append("its creation time could not be determined")
+        problems.append(Problem(KeepReason.YOUNG, "its creation time could not be determined"))
     elif state.age_seconds < MINIMUM_AGE_SECONDS:
         problems.append(
-            f"created {int(state.age_seconds)}s ago, under the {MINIMUM_AGE_SECONDS}s "
-            "minimum age a worktree with no history of its own needs before it "
-            "can be told apart from one that just started"
+            Problem(
+                KeepReason.YOUNG,
+                f"created {int(state.age_seconds)}s ago, under the {MINIMUM_AGE_SECONDS}s "
+                "minimum age a worktree with no history of its own needs before it "
+                "can be told apart from one that just started",
+            )
         )
+    return tuple(problems)
 
-    if not problems:
-        return None
 
+_REFUSAL_ADVICE = (
+    ". This is a refusal by THIS command, not a reservation for a human: "
+    "`git worktree remove --force <path>` is allowed only when nothing would "
+    "be lost (R-GIT-WORKTREE-REMOVE-FORCE names any path that blocks it), so "
+    "whoever is reading this — agent or human — can inspect, deal with each "
+    "listed path, and remove it. It is accounted for when "
+    "`git log --oneline <base>..<branch>` is empty AND every path listed "
+    "above is generated output or a change already on the base. The reason "
+    "this command will not decide that for you is that a rebased commit "
+    "which already landed looks exactly like one that did not."
+)
+
+
+def problems_text(state: WorktreeState, problems: Sequence[Problem]) -> str:
+    """The refusal text for ``problems`` of ``state`` (what ``reap_refusal_reason`` returns)."""
     return (
         f"{state.name} is not safe to reap: "
-        + "; ".join(problems)
-        + ". This is a refusal by THIS command, not a reservation for a human: "
-        "`git worktree remove --force <path>` is allowed only when nothing would "
-        "be lost (R-GIT-WORKTREE-REMOVE-FORCE names any path that blocks it), so "
-        "whoever is reading this — agent or human — can inspect, deal with each "
-        "listed path, and remove it. It is accounted for when "
-        "`git log --oneline <base>..<branch>` is empty AND every path listed "
-        "above is generated output or a change already on the base. The reason "
-        "this command will not decide that for you is that a rebased commit "
-        "which already landed looks exactly like one that did not."
+        + "; ".join(problem.text for problem in problems)
+        + _REFUSAL_ADVICE
     )
+
+
+def reap_refusal_reason(state: WorktreeState) -> str | None:
+    """Why this worktree must be kept, or ``None`` when it is safe to remove."""
+    problems = reap_problems(state)
+    return problems_text(state, problems) if problems else None
 
 
 def is_reapable(state: WorktreeState) -> bool:

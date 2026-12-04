@@ -49,6 +49,11 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     prove_remote_merged,
 )
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+from claude_code_hooks_daemon.core.worktree_verdict import (
+    WorktreeFacts,
+    WorktreeVerdict,
+    judge_worktree,
+)
 from claude_code_hooks_daemon.daemon.branch_safety import (
     TIER_MERGED,
     TIER_MERGED_NOT_IN_HEAD,
@@ -79,7 +84,6 @@ from claude_code_hooks_daemon.utils.path_containment import (
     path_relative_to,
 )
 from claude_code_hooks_daemon.utils.regenerable_paths import (
-    NEVER_REGENERABLE,
     SELF_INSTALL_RUNTIME_STORES,
     clone_probe_globs,
     is_regenerable,
@@ -449,14 +453,26 @@ WorktreeBlockersFn = Callable[[Path, Sequence[str]], tuple[str, ...]]
 ScratchEvacuator = Callable[[str, Path, bool], tuple[bool, tuple[str, ...]]]
 
 
-def scratch_only(path: Path, regenerable: Sequence[str]) -> bool:
-    """True when the one thing a removal of ``path`` would lose is its ``untracked/scratch/``.
+def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdict:
+    """The verdict on a worktree whose branch the sweep has already proven merged.
 
-    No dirty or untracked path and no other kept ignored entry: scratch alone can be
-    archived (restorably) and then lose nothing (Plan 00646 Task 2.3, N774).
+    The merge proof, ownership and keeps are the sweep's own; what is left to read is
+    the worktree's content (:func:`worktree_blockers`), judged by the same
+    :func:`judge_worktree` the reaper uses. ``remove`` with ``scratch_first`` means
+    scratch alone can be archived (restorably) and then lose nothing (Plan 00646
+    Task 2.1, 2.3).
     """
-    dirty, ignored = worktree_blocker_groups(path, regenerable)
-    return not dirty and ignored == (NEVER_REGENERABLE,)
+    return judge_worktree(
+        WorktreeFacts(
+            name=path.name,
+            problems=(),
+            problems_text="",
+            blockers=lambda: worktree_blockers(path, regenerable),
+            describe_blockers=lambda found: blockers_line(path, found),
+            unstarted=lambda: None,
+            unpushed=lambda: False,
+        )
+    )
 
 
 def worktree_blockers(path: Path, regenerable: Sequence[str]) -> tuple[str, ...]:
@@ -1061,11 +1077,10 @@ def clean_sweep(
         held_by = worktrees.get(name)
         archive_first = False
         if held_by is not None:
-            regenerable = config.cleanup_after_merge.regenerable
-            blockers = worktree_blockers(held_by, regenerable)
-            archive_first = evacuate is not None and scratch_only(held_by, regenerable)
-            if blockers and not archive_first:
-                skipped.append(f"{name}: {blockers_line(held_by, blockers)}")
+            worktree = worktree_verdict_of(held_by, config.cleanup_after_merge.regenerable)
+            archive_first = evacuate is not None and worktree.scratch_first
+            if worktree.blockers and not archive_first:
+                skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers)}")
                 continue
         verdict = _classify(
             repo,
@@ -1268,7 +1283,10 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 continue
             # The proof ran long ago; work may have landed in the worktree since.
             regenerable = config.cleanup_after_merge.regenerable
-            if plan.evacuate is not None and scratch_only(held_by, regenerable):
+            if (
+                plan.evacuate is not None
+                and worktree_verdict_of(held_by, regenerable).scratch_first
+            ):
                 # A live agent may have claimed it since the plan: ask again first.
                 claimed = _owned_now(plan, name)
                 if claimed is not None:
@@ -1279,9 +1297,9 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                     outcome.skipped += [f"{name}: {line.strip()}" for line in lines]
                     continue
                 outcome.commands += [line.strip() for line in lines]
-            blockers = worktree_blockers(held_by, regenerable)
-            if blockers:
-                outcome.skipped.append(f"{name}: {blockers_line(held_by, blockers)}")
+            remaining = worktree_verdict_of(held_by, regenerable).blockers
+            if remaining:
+                outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
                 continue
             refused = _remove_worktree(repo, held_by)
             if refused is not None:
@@ -1603,8 +1621,8 @@ __all__ = [
     "proven_remote_only",
     "remote_delete_advice",
     "render",
-    "scratch_only",
     "sweep_clean_command",
     "sweep_clean_line",
     "worktree_blockers",
+    "worktree_verdict_of",
 ]
