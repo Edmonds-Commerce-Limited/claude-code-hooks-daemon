@@ -70,7 +70,7 @@ def _run(
         age_fn=lambda _p: 999_999.0,
         process_cwds_fn=cwds,
         blockers_fn=blockers_fn,
-        evacuate_seams=EvacuateSeams(wall_clock=lambda: now),
+        evacuate_seams=EvacuateSeams(wall_clock=lambda: now, process_cwds=cwds),
     )
 
 
