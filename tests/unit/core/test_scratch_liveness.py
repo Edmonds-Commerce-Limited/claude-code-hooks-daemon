@@ -529,8 +529,55 @@ class TestLeadingCdResolvesRelativeNeedle:
     def test_the_real_record_does_not_pin_another_checkouts_entry(self) -> None:
         assert not command_names_path(T_RECORD, T_REL, root=T_ROOT)
 
-    def test_a_semicolon_after_the_cd_works_too(self) -> None:
-        assert not command_names_path(f"cd {T_OTHER}; cat {T_REL}", T_REL, root=T_ROOT)
+    def test_a_semicolon_after_the_cd_pins(self) -> None:
+        """A failed cd followed by ``;`` runs the rest in the original directory."""
+        assert command_names_path(f"cd {T_OTHER}; cat {T_REL}", T_REL, root=T_ROOT)
+
+    def test_a_lone_ampersand_pins(self) -> None:
+        """``cd /other && sleep 9 & rm ...``: the cd ran in a background subshell."""
+        command = f"cd {T_OTHER} && sleep 9 & rm -rf {T_REL}"
+        assert command_names_path(command, T_REL, root=T_ROOT)
+
+    @pytest.mark.parametrize("redirect", ["&& true", "> o 2>&1", "&> o"])
+    def test_a_non_lone_ampersand_does_not_pin(self, redirect: str) -> None:
+        command = f"cd {T_OTHER} && cat {T_REL} {redirect}"
+        assert not command_names_path(command, T_REL, root=T_ROOT)
+
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            f'tmux new -c {T_ROOT} "rm -rf {T_REL}"',
+            f"docker compose --project-directory {T_ROOT} run x {T_REL}",
+            f"systemd-run --working-directory={T_ROOT} rm {T_REL}",
+            f"just -d {T_ROOT} rm {T_REL}",
+            f"tool -v {T_ROOT}:/d {T_REL}",
+            f"tool --dir={T_ROOT}/sub {T_REL}",
+            f"tool {T_ROOT}/*/x {T_REL}",
+        ],
+    )
+    def test_a_tool_that_can_move_its_own_directory_pins(self, tool: str) -> None:
+        assert command_names_path(f"cd {T_OTHER} && {tool}", T_REL, root=T_ROOT)
+
+    def test_an_absolute_path_inside_a_symlink_alias_of_root_pins(self, tmp_path: Path) -> None:
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real)
+        command = f"cd {T_OTHER} && tool --where {alias}/sub {T_REL}"
+        assert command_names_path(command, T_REL, root=str(real))
+
+    @pytest.mark.parametrize("dynamic", ["$HOME", "${R}", "$(pwd)", "`pwd`", "~/x"])
+    def test_a_runtime_built_path_in_the_rest_pins(self, dynamic: str) -> None:
+        command = f"cd {T_OTHER} && tool {dynamic}/w {T_REL}"
+        assert command_names_path(command, T_REL, root=T_ROOT)
+
+    def test_an_absolute_path_elsewhere_in_the_rest_does_not_pin(self) -> None:
+        command = f"cd {T_OTHER} && tool /usr/bin/x $? {T_REL}"
+        assert not command_names_path(command, T_REL, root=T_ROOT)
+
+    def test_a_cd_target_with_a_dotdot_component_pins(self) -> None:
+        assert command_names_path(f"cd {T_OTHER}/../wt && cat {T_REL}", T_REL, root=T_ROOT)
+        assert command_names_path(f"cd {T_OTHER}/.. && cat {T_REL}", T_REL, root=T_ROOT)
 
     def test_a_dot_slash_token_resolves_the_same(self) -> None:
         assert not command_names_path(f"cd {T_OTHER} && cat ./{T_REL}", T_REL, root=T_ROOT)

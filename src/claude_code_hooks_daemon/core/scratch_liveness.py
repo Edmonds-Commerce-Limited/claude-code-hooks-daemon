@@ -443,33 +443,65 @@ def _points_elsewhere(before: str, root: str | None) -> bool:
     return os.path.realpath(segment.rstrip("/") or "/") != os.path.realpath(root)
 
 
-#: A first statement ``cd <path> &&`` or ``cd <path> ;``: the path and what follows.
-_LEADING_CD = re.compile(r"\s*cd\s+([^\s;&|]+)\s*(?:&&|;)(.*)", re.DOTALL)
+#: A first statement ``cd <path> &&``: the path and what follows. Only ``&&``: after
+#: ``;`` a failed ``cd`` leaves the rest running in the original directory.
+_LEADING_CD = re.compile(r"\s*cd\s+([^\s;&|]+)\s*&&(.*)", re.DOTALL)
 
 #: Anything that can move the base directory of a later relative path: a directory
 #: change (any case), or a tool flag that re-roots its own paths. Deliberately broad.
 _BASE_CHANGE = re.compile(
     r"\b(?:cd|pushd|popd|chdir)\b"
     r"|(?<!\S)-(?-i:C)"
-    r"|--(?:directory|prefix|rootdir|work-tree|git-dir|cwd)\b",
+    r"|--(?:directory|prefix|rootdir|work-tree|git-dir|cwd|working-directory|project-directory)\b",
     re.IGNORECASE,
 )
 
+#: A single ``&`` backgrounds the statement before it (the ``cd`` runs in a subshell);
+#: ``&&``, ``>&``, ``&>`` and ``2>&1`` are not lone.
+_LONE_AMPERSAND = re.compile(r"(?<![&>])&(?![&>])")
 
-def _leading_cd_directory(command: str) -> str | None:
+#: Text that can build a path at run time: ``$`` (but not ``$?``), a backtick or ``~``.
+_RUNTIME_PATH = re.compile(r"\$(?!\?)|`|~")
+
+#: An absolute path token in a command (after start or a non-name character).
+_ABSOLUTE_TOKEN = re.compile(r"(?<![\w.-])/[^\s;&|<>\"'`:=,()]*")
+
+
+def _rest_may_name_root(rest: str, root: str) -> bool:
+    """Whether ``rest`` could point a tool at ``root``: then a leading ``cd`` proves nothing.
+
+    True for a lone ``&``, a run-time built path, or any absolute path token that
+    is ``root``, inside it, or holds a glob or escape. A flag list can never be
+    complete (``tmux -c``, ``just -d``), so this is the general rule.
+    """
+    if _LONE_AMPERSAND.search(rest) or _RUNTIME_PATH.search(rest):
+        return True
+    real_root = os.path.realpath(root)
+    for token in _ABSOLUTE_TOKEN.findall(rest):
+        if _DYNAMIC_PREFIX.search(token):
+            return True
+        real = os.path.realpath(token.rstrip("/") or "/")
+        if real == real_root or path_is_relative_to(Path(real), Path(real_root)):
+            return True
+    return False
+
+
+def _leading_cd_directory(command: str, root: str) -> str | None:
     """The literal absolute directory a command ``cd``s into first and never leaves, else ``None``.
 
-    ``None`` when the first statement is not ``cd <literal absolute path>`` joined
-    by ``&&`` or ``;``, or when anything after it could change the base directory
-    (:data:`_BASE_CHANGE`): the leading ``cd`` then proves nothing.
+    ``None`` when the first statement is not ``cd <literal absolute path>``
+    joined by ``&&``, when the path has a ``..`` component, when anything after
+    it could change the base directory (:data:`_BASE_CHANGE`), or when the rest
+    could point a tool at ``root`` (:func:`_rest_may_name_root`): the leading
+    ``cd`` then proves nothing.
     """
     found = _LEADING_CD.match(command)
     if found is None:
         return None
     target, rest = found.groups()
-    if not target.startswith("/") or _DYNAMIC_PREFIX.search(target):
+    if not target.startswith("/") or _DYNAMIC_PREFIX.search(target) or ".." in target.split("/"):
         return None
-    if _BASE_CHANGE.search(rest):
+    if _BASE_CHANGE.search(rest) or _rest_may_name_root(rest, root):
         return None
     return target
 
@@ -511,7 +543,7 @@ def command_names_path(
     relative = not needle.startswith("/")
     cd_elsewhere = False
     if relative and root is not None:
-        cd_dir = _leading_cd_directory(command)
+        cd_dir = _leading_cd_directory(command, root)
         cd_elsewhere = cd_dir is not None and os.path.realpath(cd_dir) != os.path.realpath(root)
     start = command.find(needle)
     while start != -1:
