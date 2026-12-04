@@ -16,8 +16,10 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
-from claude_code_hooks_daemon.core import Decision, force_removal
+from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import Decision, branch_cleanup, force_removal
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 
 _GIT_IDENTITY = (
     "-c",
@@ -149,6 +151,47 @@ class TestBranchDeleteHeldElsewhere:
         handler._branches = BranchesConfig.model_validate({"force_removal": {"mode": "off"}})
         _rule, reason = _deny(handler, "git branch -D inner", repo)
         assert "inner" in reason
+
+
+def _status_times_out(monkeypatch: pytest.MonkeyPatch, *, retry_answers: bool) -> None:
+    """The worktree's status times out on the short limit (and on the long one unless it answers)."""
+    real = branch_cleanup.run_git
+
+    def fake(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args and args[0] == "status":
+            if retry_answers and kwargs["timeout"] >= Timeout.GIT_WORKTREE_STATUS_RETRY:
+                return real(cwd, *args, **kwargs)
+            return subprocess.CompletedProcess(["git", *args], GIT_TIMED_OUT, "", "timed out")
+        return real(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(branch_cleanup, "run_git", fake)
+
+
+class TestWorktreeStatusTimeout:
+    """GitHub #405: a timed-out status is retried, and never counted as a lost path."""
+
+    def test_a_clean_worktree_whose_status_answers_on_the_retry_is_allowed(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        wt: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _status_times_out(monkeypatch, retry_answers=True)
+        assert _allowed(handler, f"git worktree remove --force {wt}", repo)
+
+    def test_a_status_that_keeps_timing_out_is_refused_as_a_timeout(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        wt: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _status_times_out(monkeypatch, retry_answers=False)
+        _rule, reason = _deny(handler, f"git worktree remove --force {wt}", repo)
+        assert "timed out after 60 s" in reason
+        assert f"git -C {wt} status --porcelain" in reason
+        assert "path(s) the removal would lose" not in reason
 
 
 class TestWorktreeRemoveForce:

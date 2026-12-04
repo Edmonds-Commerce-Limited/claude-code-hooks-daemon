@@ -19,7 +19,11 @@ from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIP
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
-from claude_code_hooks_daemon.core.branch_cleanup import preview_paths, worktree_blocker_groups
+from claude_code_hooks_daemon.core.branch_cleanup import (
+    preview_paths,
+    split_check_failures,
+    worktree_blocker_groups,
+)
 from claude_code_hooks_daemon.core.evacuation import (
     Evacuation,
     EvacuationMatch,
@@ -913,11 +917,15 @@ class _ForceRemovalJudge:
         self._chained_rm.extend(
             entry for entry in ignored if _rm_covers(self._command, self._cwd, path / entry)
         )
-        if blockers:
+        lost, unchecked = split_check_failures(blockers)
+        if lost:
             self._worktree_losses.append(
-                f"worktree `{path}` holds {len(blockers)} path(s) the removal would lose: "
-                f"{preview_paths(blockers)}"
+                f"worktree `{path}` holds {len(lost)} path(s) the removal would lose: "
+                f"{preview_paths(lost)}"
             )
+        # A check that timed out is refused too (an unread tree may hide work), but it
+        # is named as a check, never counted as a lost path (GitHub #405).
+        self._worktree_losses.extend(f"worktree `{path}`: {failure}" for failure in unchecked)
         # Forced or not: a clean detached worktree is removed by plain git too, and its
         # HEAD commits then survive only if some ref holds them.
         self._hold(

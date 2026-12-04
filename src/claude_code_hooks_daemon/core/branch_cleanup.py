@@ -79,13 +79,14 @@ from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_do
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_COMMAND_ERRORS,
+    GIT_TIMED_OUT,
     HEADS_PREFIX,
-    SEE_SUBMODULES,
     GitRepo,
     WorktreeRecord,
     branch_ref,
     parse_worktree_porcelain,
     run_git,
+    run_worktree_status,
 )
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import (
@@ -530,6 +531,28 @@ def scratch_only(path: Path, regenerable: Sequence[str]) -> bool:
     return not dirty and ignored == (NEVER_REGENERABLE,)
 
 
+#: Opens a blocker that is a check that could not finish, not a path (GitHub #405).
+_TIMED_OUT_MARK: Final = "<git status timed out"
+
+
+def status_timed_out_blocker(path: Path, seconds: float) -> str:
+    """The blocker for a ``git status`` that timed out even on the longer limit.
+
+    Fails closed (an unread tree may hold work) and names the way through.
+    """
+    return (
+        f"{_TIMED_OUT_MARK} after {seconds:g} s, so the worktree could not be checked: "
+        f"run `git -C {path} status --porcelain` yourself and retry>"
+    )
+
+
+def split_check_failures(blockers: Sequence[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(paths, failures)``: the real lost paths apart from timed-out checks."""
+    failures = tuple(b for b in blockers if b.startswith(_TIMED_OUT_MARK))
+    paths = tuple(b for b in blockers if not b.startswith(_TIMED_OUT_MARK))
+    return paths, failures
+
+
 def worktree_blockers(path: Path, regenerable: Sequence[str]) -> tuple[str, ...]:
     """Paths a removal of the worktree at ``path`` would lose.
 
@@ -550,7 +573,12 @@ def worktree_blocker_groups(
     agent may delete itself; ``dirty`` also carries a git failure, which no
     delete can clear.
     """
-    status = run_git(path, "status", "--porcelain", SEE_SUBMODULES)
+    status = run_worktree_status(run_git, path)
+    if status.returncode == GIT_TIMED_OUT:
+        return (
+            (status_timed_out_blocker(path, Timeout.GIT_WORKTREE_STATUS_RETRY),),
+            (),
+        )
     if status.returncode != 0:
         return ((f"<git status failed: {status.stderr.strip()}>",), ())
     dirty = [line[_STATUS_PREFIX:] for line in status.stdout.splitlines() if line]
@@ -1005,10 +1033,15 @@ def _proof_words(tier: str | None, default: str) -> str:
 
 def blockers_line(held_by: Path, blockers: Sequence[str]) -> str:
     """Why a worktree is not removed: the paths a removal would lose."""
-    return (
-        f"the worktree {held_by} holds {len(blockers)} path(s) a removal "
-        f"would lose: {preview_paths(blockers)}"
-    )
+    paths, failures = split_check_failures(blockers)
+    parts = []
+    if paths:
+        parts.append(
+            f"the worktree {held_by} holds {len(paths)} path(s) a removal "
+            f"would lose: {preview_paths(paths)}"
+        )
+    parts.extend(failures)
+    return "; ".join(parts)
 
 
 def _remove_worktree(repo: Path, path: Path) -> str | None:
@@ -1721,6 +1754,8 @@ __all__ = [
     "remote_delete_advice",
     "render",
     "scratch_only",
+    "split_check_failures",
+    "status_timed_out_blocker",
     "sweep_clean_command",
     "sweep_clean_line",
     "worktree_blockers",

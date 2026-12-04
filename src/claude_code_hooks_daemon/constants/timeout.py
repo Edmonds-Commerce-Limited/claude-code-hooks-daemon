@@ -281,6 +281,12 @@ class Timeout:
     # checkout is denied (fails closed), so a wedged git cannot stall the guard.
     GIT_CHECKOUT_RESTORE_PROOF = GIT_CONTEXT
 
+    # GitHub #405: the `git status --porcelain` that decides whether a worktree
+    # removal loses work. A large repository can need longer than GIT_CONTEXT, and
+    # a timeout is not a dirty path; the status is retried once with this limit
+    # before the removal is refused as "could not be checked".
+    GIT_WORKTREE_STATUS_RETRY = 60
+
     # Plan 00512 (issue #82): WorktreeCreate and WorktreeRemove are not guards.
     # They run git and report a path, and their git call (GIT_WORKTREE) is longer
     # than the guard chain deadline, so a slow `git worktree add` finished after

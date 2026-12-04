@@ -23,7 +23,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Final, Protocol
 
-from claude_code_hooks_daemon.utils.git_repo import SEE_SUBMODULES, run_git
+from claude_code_hooks_daemon.utils.git_repo import run_git, run_worktree_status
 
 
 class VerdictKind(StrEnum):
@@ -165,7 +165,7 @@ def read_proof(path: Path, *, run_fn: ProofGit = run_git) -> WorktreeProof | Non
     Unreadable is not clean: a caller that gets None refuses.
     """
     tip = run_fn(path, "rev-parse", "HEAD")
-    status = run_fn(path, "status", "--porcelain", SEE_SUBMODULES)
+    status = run_worktree_status(run_fn, path)
     if tip.returncode != 0 or status.returncode != 0 or not tip.stdout.strip():
         return None
     lines = [line for line in status.stdout.splitlines() if line]

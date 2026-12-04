@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol, TypeVar
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -392,6 +392,39 @@ def run_git(
         return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", str(exc))
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(argv, _GIT_UNAVAILABLE, "", str(exc))
+
+
+class _HasReturncode(Protocol):
+    """Any git result: the retry only reads its exit status."""
+
+    @property
+    def returncode(self) -> int:
+        """The git exit status."""
+        ...
+
+
+_StatusResult = TypeVar("_StatusResult", bound=_HasReturncode)
+
+
+def run_worktree_status(run_fn: Callable[..., _StatusResult], path: Path) -> _StatusResult:
+    """``git status --porcelain`` of the worktree at ``path``, retried once on a timeout.
+
+    A removal-safety check that reads the status on a large repository can
+    outlast the short git limit (GitHub #405); a timeout says nothing about the
+    tree, so it is retried once with ``Timeout.GIT_WORKTREE_STATUS_RETRY``. A
+    second timeout is returned as is (``GIT_TIMED_OUT``) for the caller to
+    refuse on, never to count as a path. Any other failure is not retried.
+    """
+    result = run_fn(path, "status", "--porcelain", SEE_SUBMODULES, timeout=Timeout.GIT_CONTEXT)
+    if result.returncode != GIT_TIMED_OUT:
+        return result
+    return run_fn(
+        path,
+        "status",
+        "--porcelain",
+        SEE_SUBMODULES,
+        timeout=Timeout.GIT_WORKTREE_STATUS_RETRY,
+    )
 
 
 def read_blobs(
