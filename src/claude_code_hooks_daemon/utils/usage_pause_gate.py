@@ -46,23 +46,19 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from pydantic import ValidationError
-
 from claude_code_hooks_daemon.config.models import Config, PersistentCronConfig
 from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.constants.tools import ToolName
-from claude_code_hooks_daemon.core.data_layer import latest_usage
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWindow
 from claude_code_hooks_daemon.daemon.synthetic_traffic import is_synthetic_event
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
-from claude_code_hooks_daemon.utils.config_cache import default_config, load_config_cached
 from claude_code_hooks_daemon.utils.cron_enforcement import (
     FAILSAFE_CRON_SCHEDULE_HINT,
     declared_tick_prompt,
@@ -74,6 +70,7 @@ from claude_code_hooks_daemon.utils.host_usage_ceiling import (
     HostUsageCeiling,
     resolve_host_usage_ceiling,
 )
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause import (
     CAUSE_HARD_LIMIT,
     WINDOW_FIVE_HOUR,
@@ -474,32 +471,10 @@ def render_lift_not_recorded_note(*, expires_at: float) -> str:
 
 
 # --- Entry: shared by the prompt, tool and stop gates ---------------------------------
+# The gates read the world through ``utils.usage_environment.UsageEnvironment``.
 
 
-def load_project_config() -> Config:
-    """The project's daemon config; defaults (so no ceiling) when it cannot be loaded."""
-    try:
-        return load_config_cached(ProjectContext.project_root() / ".claude" / "hooks-daemon.yaml")
-    except (RuntimeError, ValidationError, OSError, ValueError) as exc:
-        logger.debug("usage_pause_gate: cannot load config, so no ceiling: %s", exc)
-        return default_config()
-
-
-def default_usage_loader(now: float) -> UsageSnapshot | None:
-    """The daemon's latest usage snapshot (in memory; the file only before any Status event)."""
-    return latest_usage(now=now)
-
-
-@dataclass
-class PauseEnvironment:
-    """The seams a gate reads the world through; tests substitute fakes."""
-
-    clock: Callable[[], float] = time.time
-    config_loader: Callable[[], Config] = load_project_config
-    usage_loader: Callable[[float], UsageSnapshot | None] = default_usage_loader
-
-
-def current_breaches(hook_input: Mapping[str, Any], env: PauseEnvironment) -> list[UsageBreach]:
+def current_breaches(hook_input: Mapping[str, Any], env: UsageEnvironment) -> list[UsageBreach]:
     """The windows over this session's host ceiling right now, logging why when none.
 
     Every "no" is a debug line naming the reason (Task 4.7): no ceiling for the host,
@@ -524,7 +499,7 @@ def _has_ceiling(ceiling: HostUsageCeiling) -> bool:
     return ceiling.five_hour is not None or ceiling.seven_day is not None
 
 
-def _read_snapshot(env: PauseEnvironment, now: float) -> UsageSnapshot | None:
+def _read_snapshot(env: UsageEnvironment, now: float) -> UsageSnapshot | None:
     """The latest snapshot; None (logged) when there is none or it cannot be read."""
     snapshot: UsageSnapshot | None = None
     try:
@@ -553,7 +528,7 @@ def _reading_is_fresh(snapshot: UsageSnapshot, now: float) -> bool:
 
 
 def fresh_breaches(
-    hook_input: Mapping[str, Any], env: PauseEnvironment
+    hook_input: Mapping[str, Any], env: UsageEnvironment
 ) -> list[UsageBreach] | None:
     """:func:`current_breaches`, but None when the reading is too old to act on early.
 
@@ -574,7 +549,7 @@ def fresh_breaches(
 
 
 def rebase_pause(
-    record: UsagePause, breaches: Sequence[UsageBreach], env: PauseEnvironment
+    record: UsagePause, breaches: Sequence[UsageBreach], env: UsageEnvironment
 ) -> bool:
     """Move ``record``'s resume time to the one ``breaches`` imply, when it differs materially.
 
@@ -613,7 +588,7 @@ def rebase_pause(
 
 
 def start_pause(
-    session_id: str, breaches: Sequence[UsageBreach], env: PauseEnvironment
+    session_id: str, breaches: Sequence[UsageBreach], env: UsageEnvironment
 ) -> UsagePause | None:
     """Record a pause for ``breaches``; None (no pause) when it must not or cannot be.
 
@@ -659,7 +634,7 @@ def start_pause(
     return pause
 
 
-def try_start_pause(hook_input: Mapping[str, Any], env: PauseEnvironment) -> UsagePause | None:
+def try_start_pause(hook_input: Mapping[str, Any], env: UsageEnvironment) -> UsagePause | None:
     """Enter the pause if this session's host ceiling is reached; total, fails open.
 
     Synthetic traffic (a probe, a harness, a test) is never paused: it is not a
@@ -693,7 +668,7 @@ def override_end_text(until: float, *, now: float) -> str:
     return f"{end:%Y-%m-%d %H:%M} UTC"
 
 
-def override_notices(hook_input: Mapping[str, Any], env: PauseEnvironment) -> list[str]:
+def override_notices(hook_input: Mapping[str, Any], env: UsageEnvironment) -> list[str]:
     """The line telling a session the owner's override suppresses its ceiling; ``[]`` for none.
 
     With a readable marker: only while a window is over its ceiling, so it never nags.
@@ -714,7 +689,7 @@ def override_notices(hook_input: Mapping[str, Any], env: PauseEnvironment) -> li
         return []
 
 
-def _override_notices(hook_input: Mapping[str, Any], env: PauseEnvironment) -> list[str]:
+def _override_notices(hook_input: Mapping[str, Any], env: UsageEnvironment) -> list[str]:
     session_id = str(hook_input.get(HookInputField.SESSION_ID) or "")
     if not session_id or is_synthetic_event(hook_input):
         return []

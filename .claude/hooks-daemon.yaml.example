@@ -112,6 +112,10 @@ handlers:
       enabled: true         # Inert unless a usage pause is recorded for the session. The deny halts the turn.
       priority: 9
 
+    usage_spawn_cutoff:     # Near the usage limit, no new Agent/Task, Workflow or background Bash (Plan 00479)
+      enabled: true         # Threshold: top-level usage_spawn_cutoff (97% default) or a hosts: entry's.
+      priority: 10          # Main thread only; lifted by the owner's usage-pause clear override.
+
     subagent_worktree_write_guard:  # A SUBAGENT working in a linked worktree writes only in it (N264)
       enabled: true         # Denies Write/Edit/NotebookEdit into a sibling worktree or the main tree.
       priority: 14          # The coordinator (main thread) and a subagent in the main tree are never judged.
@@ -1417,6 +1421,18 @@ pseudo_events:
 #   min_context_tokens: 100000     # a smaller context is not worth compacting
 #   projected_minutes: 20          # default 20; 0 disables the projection
 #   projection_floor_percent: 80   # default 80; the projection counts only at or above this
+
+# Stop new parallel work near the account's usage limit (Plan 00479 Task 7.1).
+# On by default: once a window reaches its cutoff, a main-thread Agent/Task,
+# Workflow or background Bash is denied (handler usage_spawn_cutoff) and the
+# session winds up; running sub-agents and foreground work carry on. Lifted by the
+# owner's `usage-pause clear` override; stands down for a window whose hosts:
+# usage_ceiling is at or below its cutoff. A hosts: entry may carry its own
+# usage_spawn_cutoff block, which replaces this one for matching hosts.
+# usage_spawn_cutoff:
+#   enabled: true
+#   five_hour: 97                  # default 97 (1 to 99)
+#   seven_day: 97                  # default 97; threshold_percent sets both
 
 # Teamchat seats (Plans 00631, 00474). The team-only handlers stay enabled
 # and are silent in any session that resolves no team seat; this block only

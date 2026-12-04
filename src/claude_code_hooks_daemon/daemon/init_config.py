@@ -222,6 +222,7 @@ class ConfigTemplate:
             "  pre_tool_use:\n"
             "    usage_pause_tool_gate: {enabled: true, priority: 9}  # A usage-paused session may use only the cron and wind-up tools. Inert unless a usage pause is recorded\n"
             "    # SAFETY HANDLERS (Priority 10-20)\n"
+            "    usage_spawn_cutoff: {enabled: true, priority: 10}  # Near the usage limit (97% default) no new Agent/Task, Workflow or background Bash\n"
             "    destructive_git: {enabled: true, priority: 10}   # Block git reset --hard, clean -f\n"
             "    daemon_location_guard: {enabled: true, priority: 11}  # Prevent cd into .claude/hooks-daemon\n"
             "    sed_blocker: {enabled: true, priority: 10}       # Block sed (use Edit tool instead)\n"

@@ -50,10 +50,10 @@ from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.utils.cron_enforcement import SessionCron, parse_session_crons
 from claude_code_hooks_daemon.utils.cron_tick import TickKind, classify_tick
 from claude_code_hooks_daemon.utils.stop_hook_helpers import is_stop_hook_active
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause import UsagePause
 from claude_code_hooks_daemon.utils.usage_pause_gate import (
     RESUME_CRON_SCHEDULE,
-    PauseEnvironment,
     active_usage_pause,
     is_resume_schedule,
     render_pause_directive,
@@ -104,7 +104,7 @@ class UsagePauseStopGateHandler(StopHandlerBase):
         )
 
         # The seams entry reads the world through; tests substitute fakes.
-        self._env = PauseEnvironment()
+        self._env = UsageEnvironment()
         # What ``matches`` found, handed to ``handle`` so the record is read once per Stop.
         self._found: dict[str, tuple[UsagePause, bool]] = {}
 

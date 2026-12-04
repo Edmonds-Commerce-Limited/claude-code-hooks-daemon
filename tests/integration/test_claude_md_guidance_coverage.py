@@ -97,6 +97,9 @@ _EARNS_GUIDANCE: dict[str, str] = {
         "T1 denies a subagent's tool calls past hard_tokens outside the handoff steps"
     ),
     "UsagePauseToolGateHandler": "T1 denies every tool but the cron tools while usage-paused",
+    "UsageSpawnCutoffHandler": (
+        "T1 denies new sub-agents, workflows and background Bash near the usage limit"
+    ),
     "UsagePauseGateHandler": (
         "T2 changes what the agent must do: the pause directive says to replace every cron "
         "and stop, and to ignore the triggering request"

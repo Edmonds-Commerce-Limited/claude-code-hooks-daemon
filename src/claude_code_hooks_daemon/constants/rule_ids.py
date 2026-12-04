@@ -785,6 +785,10 @@ class RuleID:
     #: the one resume cron.
     USAGE_PAUSE_STOP: str = "R-USAGE-PAUSE-STOP"
 
+    #: A main-thread Agent/Task, Workflow or background Bash refused because a
+    #: usage window is at or above its spawn cutoff (Plan 00479 Task 7.1).
+    USAGE_SPAWN_CUTOFF: str = "R-USAGE-SPAWN-CUTOFF"
+
     # ------------------------------------------------------------------
     # lsp_noise_checker handler (Plan 00368) — both advisory
     # ------------------------------------------------------------------
