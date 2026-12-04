@@ -9696,6 +9696,26 @@ The review's harmless main gaps are recorded as N771.
 
 **Status**: ⬜ Open. Fix direction: in the main checkout on the default branch, the restart should not commit the regenerated block; leave the file changed and let the next `merge origin/main` (which carries the same regeneration once a branch lands it) settle it, or regenerate on a branch. Separately, the post-merge step could detect "ahead only by merges, trees equal" and say so, naming the human-run fix rather than reporting unpushed commits. Test first.
 
+### N834 — `run_semgrep_check.sh` completes its scan in a worktree, then fails formatting the result
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: in a worktree under `untracked/worktrees/` (no venv of its own), `bash scripts/qa/run_semgrep_check.sh` ran the pinned semgrep and wrote a complete `untracked/qa/semgrep-raw.json`, then failed at the normalisation step with `line 164: : command not found` and exit 127: `resolve_venv_python` returned an empty string, so the script ran an empty command instead of the interpreter. The result was a failed check with no verdict, so a semgrep rule broken by a branch was found only in CI (two `pathlib-quadratic-containment` hits).
+
+**Severity**: MEDIUM: semgrep is the QA layer for project-specific defect shapes; when it cannot report locally, those shapes reach CI before anyone sees them.
+
+**Status**: ⬜ Open. Fix direction: fail closed with a clear message when `resolve_venv_python` returns nothing (name the paths tried), and let a worktree resolve the main checkout's venv as the other QA scripts do. Test: run the script with a repo root that has no venv and assert a named error, not exit 127. Test first.
+
+### N835 — a scratch entry's relative-path needle matches an absolute path into another checkout
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `scratch-sweep --json` run inside a merged worktree judged that worktree's `untracked/scratch/s-<session>` LIVE: "process N names the entry in its command line or environment" and "a tracked background command names the entry". The commands named only the main checkout's same-named session directory (`/workspace/untracked/scratch/s-<session>/...`). `entry_liveness` (`core/scratch_liveness.py`) searches process texts and background commands for the entry's absolute path and for its project-relative path; `command_names_path` accepts the relative needle wherever it sits on a component boundary, so it also matches inside an absolute path that leads into a different checkout. One long-lived session therefore pins its same-named session directory in every worktree it ever wrote scratch in, and with it each merged worktree and its branch.
+
+**Severity**: MEDIUM: merged worktrees and their branches stay held for as long as the session lives (the merged pool fills), and the stated rule ("an old, quiet session directory can go while its owner still runs elsewhere") does not hold across checkouts.
+
+**Status**: ✅ Fixed by Plan 00646 follow-up (release note 159, PR 370): a relative needle is dropped only when the shell word before it is a literal absolute path (no `$`, backtick, `(`, `{`, `~`, quote, glob character or backslash) whose real path is not this checkout; relative tokens, run-time paths, globs, `~` and symlink aliases still pin. Original fix direction: match the relative needle only as a relative token, or resolve each token against the process's cwd; keep the absolute needle as is.
+
 ### N836 — a recorded background command that `cd`s into one checkout pins same-named scratch in every other checkout for a day
 
 **Source**: self-observed in this repository, 2026-12-04.
@@ -9704,4 +9724,4 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged worktrees and their branches stay in the merged pool for a day per stray record, and the refusal does not say what holds them.
 
-**Status**: ✅ Fixed by Plan 00646 follow-up (release note 160): `command_names_path` resolves a bare relative needle against a leading `cd <literal absolute path> &&` (not `;`, no `..` in the target) that nothing later undoes: a later directory change or re-rooting flag, a lone `&`, a run-time built path (`$`, backtick, `~`), a word with a `..` component or any absolute path in this checkout holds; the release also needs `realpath(cd_dir/needle)` to differ from `realpath(root/needle)`, and the evacuation refusal line now appends the row's first reason. Original fix direction: a relative needle whose command starts with `cd <literal absolute path>` and changes directory nowhere else (no other `cd`/`pushd`/`popd`, no tool flag that moves its own base such as `-C`, `--directory`, `--prefix`, `--rootdir`, `--work-tree`, no `chdir`) resolves against that directory; when its real path is not this checkout's root, the match does not pin. Everything else still pins. Also name the hold reason in the evacuation refusal line. Test first.
+**Status**: ✅ Fixed by Plan 00646 follow-up (release note 160): `command_names_path` resolves a bare relative needle against a leading `cd <literal absolute path> &&` (not `;`, no `..` in the target) that nothing later undoes. Any of these holds: a later directory change or re-rooting flag, a lone `&`, a run-time built path (`$`, backtick, `~`), a `..` anywhere in the rest, or any absolute path in this checkout. The release also needs `realpath(cd_dir/needle)` to differ from `realpath(root/needle)`. The evacuation refusal line now appends the row's first reason. Three review rounds each found false releases (a `;` after a failed cd, a lone `&`, tools that re-root, `..` words and glued `-d..`, symlinked scratch), all fixed test-first.
