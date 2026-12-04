@@ -9806,3 +9806,13 @@ Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 **Severity**: MEDIUM: the Bash route defeats the fence the guard exists to keep, and leaves a corrupted uncommitted file for the next agent.
 
 **Status**: ⬜ Open. Fix direction: judge a sub-agent's Bash command that writes a file (the same `get_written_file_paths` accessor `lint_on_edit` uses) against the same fence. Test first.
+
+### N844 — the acceptance playbook harness errors in CI QA with "no live socket", though the CI log says the daemon started
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: on one pull request's CI run, the "QA (docs or code tier)" job reported 5 setup ERRORs in `tests/acceptance/test_playbook_harness.py`: "a BLOCKING release gate and it skipped: Daemon not running — no live socket found under untracked/". The same job's log showed "Daemon started successfully". The same test passed on an earlier pull request touching the same files, skipped locally, and passed when the failed job was re-run unchanged.
+
+**Severity**: LOW: a flaky blocking check. It costs a re-run and a diagnosis each time, and a flake that teaches people to re-run will hide a real daemon death.
+
+**Status**: ⬜ Open. Fix direction: find out why the CI daemon's socket is gone by the time the harness runs (it exited, the socket path differs, or another test cleaned `untracked/`). Have the fixture print the daemon log tail and the sockets it looked for when none is found. Test first.
