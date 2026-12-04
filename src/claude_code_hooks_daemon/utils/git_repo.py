@@ -204,6 +204,51 @@ class WorktreeRecord:
     lock_reason: str | None = None
 
 
+_C_ESCAPES: Final[dict[str, int]] = {
+    "a": 0x07,
+    "b": 0x08,
+    "f": 0x0C,
+    "n": 0x0A,
+    "r": 0x0D,
+    "t": 0x09,
+    "v": 0x0B,
+    '"': 0x22,
+    "\\": 0x5C,
+}
+
+
+def _c_unquote(text: str) -> str:
+    """Undo git's C-style quoting of a porcelain value (``"..."`` with escapes).
+
+    Git quotes a value holding non-ASCII bytes, ``"`` or ``\\`` (quote.c
+    ``quote_c_style``): bytes above 0x7f become ``\\ooo`` octal. A value that
+    is not wholly enclosed in quotes is returned unchanged.
+    """
+    if len(text) < 2 or not (text.startswith('"') and text.endswith('"')):
+        return text
+    body = text[1:-1]
+    out = bytearray()
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char != "\\" or index + 1 == len(body):
+            out += char.encode("utf-8")
+            index += 1
+            continue
+        escape = body[index + 1]
+        octal = body[index + 1 : index + 4]
+        if len(octal) == 3 and all(c in "01234567" for c in octal):
+            out.append(int(octal, 8))
+            index += 4
+        elif escape in _C_ESCAPES:
+            out.append(_C_ESCAPES[escape])
+            index += 2
+        else:
+            out += f"\\{escape}".encode()
+            index += 2
+    return out.decode("utf-8", errors="replace")
+
+
 def parse_worktree_porcelain(listing: str) -> tuple[WorktreeRecord, ...]:
     """Parse ``git worktree list --porcelain`` output, the main checkout first.
 
@@ -224,7 +269,7 @@ def parse_worktree_porcelain(listing: str) -> tuple[WorktreeRecord, ...]:
             records[-1] = replace(records[-1], branch=branch)
         elif line.split(" ", 1)[0] == _LOCKED_MARKER:
             reason = line.split(" ", 1)[1] if " " in line else ""
-            records[-1] = replace(records[-1], locked=True, lock_reason=reason)
+            records[-1] = replace(records[-1], locked=True, lock_reason=_c_unquote(reason))
         elif line.split(" ", 1)[0] == _PRUNABLE_MARKER:
             records[-1] = replace(records[-1], prunable=True)
         elif line.strip() == _BARE_MARKER:

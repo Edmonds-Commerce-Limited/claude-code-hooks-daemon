@@ -13,6 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -221,6 +222,65 @@ class TestPruneSparingOtherSide:
         outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
         assert outcome.pruned is False
         assert any("injected" in p for p in outcome.problems)
+
+    def test_a_non_ascii_main_checkout_still_recognises_its_own_leftover_lock(
+        self, tmp_path: Path
+    ) -> None:
+        # Third review finding E: porcelain C-quotes a non-ASCII reason.
+        repo = tmp_path / "josé" / "main"
+        repo.mkdir(parents=True)
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.email", "t@example.com")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+        recorded = _foreign(repo, "wt-utf8")
+        _git(repo, "worktree", "lock", "--reason", spare_lock_reason(repo), str(recorded))
+        gone = _gone_marked(repo, "wt-utf8-gone")
+        outcome = prune_sparing_other_side(repo, timeout=TIMEOUT)
+        assert outcome.pruned is True
+        assert _records(repo)[recorded] == (False, None)
+        assert gone not in _records(repo)
+
+    def test_a_failed_lock_write_leaves_no_empty_lock(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Third review nit F: an empty `locked` file reads as a deliberate hold.
+        recorded = _foreign(main_repo, "wt-full")
+        real_open = Path.open
+
+        def full_disk(self: Path, *args: Any, **kwargs: Any) -> Any:
+            handle = real_open(self, *args, **kwargs)
+            if self.name == "locked":
+                handle.close()
+                raise OSError(28, "No space left on device", str(self))
+            return handle
+
+        monkeypatch.setattr(Path, "open", full_disk)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert outcome.pruned is False
+        assert not (main_repo / ".git" / "worktrees" / "wt-full" / "locked").exists()
+        assert _records(main_repo)[recorded] == (False, None)
+
+    def test_a_spared_record_with_no_admin_entry_cancels_with_a_reason(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Third review nit G: a record no admin `gitdir` names exactly (git
+        # 2.48+ relative links list absolute paths) cannot be locked, so a
+        # prune cannot spare it and is cancelled.
+        recorded = _foreign(main_repo, "wt-orphan")
+        gone = _gone_marked(main_repo, "wt-orphan-gone")
+        real = worktree_side._admin_names_for
+
+        def unmatched(path: Path, common: Path) -> tuple[str, ...]:
+            return () if path == recorded else real(path, common)
+
+        monkeypatch.setattr(worktree_side, "_admin_names_for", unmatched)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        listed = _records(main_repo)
+        assert outcome.pruned is False
+        assert any("admin entry" in p for p in outcome.problems)
+        assert gone in listed
+        assert listed[recorded] == (False, None)
 
     def test_a_lock_placed_by_git_after_the_listing_is_never_overwritten(
         self, main_repo: Path, monkeypatch: pytest.MonkeyPatch

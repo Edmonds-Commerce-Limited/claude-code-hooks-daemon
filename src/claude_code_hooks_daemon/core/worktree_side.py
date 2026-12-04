@@ -460,8 +460,17 @@ def _place_lock(admin_dir: Path, reason: str) -> None:
         FileExistsError: If the worktree was locked after it was listed.
         OSError: If the file cannot be written.
     """
-    with (admin_dir / _LOCKED_FILE).open("x", encoding="utf-8") as handle:
-        handle.write(f"{reason}\n")
+    lock = admin_dir / _LOCKED_FILE
+    try:
+        with lock.open("x", encoding="utf-8") as handle:
+            handle.write(f"{reason}\n")
+    except FileExistsError:
+        raise
+    except OSError:
+        # An empty or partial `locked` file reads to git as a deliberate hold
+        # nobody owns; never leave one.
+        lock.unlink(missing_ok=True)
+        raise
 
 
 def _lift_lock(admin_dir: Path, reason: str | None) -> bool:

@@ -31,6 +31,21 @@ def test_every_record_carries_path_branch_and_markers() -> None:
     )
 
 
+def test_a_c_quoted_lock_reason_is_unquoted() -> None:
+    # git C-quotes a reason holding non-ASCII bytes, quotes or backslashes.
+    listing = 'worktree /a\nlocked "from /home/jos\\303\\251/r \\"x\\" \\\\ \\t"\n'
+
+    (record,) = parse_worktree_porcelain(listing)
+
+    assert record.lock_reason == 'from /home/josé/r "x" \\ \t'
+
+
+def test_a_plain_reason_with_inner_quotes_is_kept_as_is() -> None:
+    (record,) = parse_worktree_porcelain('worktree /a\nlocked say "hi"\n')
+
+    assert record.lock_reason == 'say "hi"'
+
+
 def test_a_lock_without_a_reason_reads_as_an_empty_reason() -> None:
     records = parse_worktree_porcelain("worktree /a\nlocked\n\nworktree /b\n")
 
