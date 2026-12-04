@@ -19,7 +19,11 @@ from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIP
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
-from claude_code_hooks_daemon.core.branch_cleanup import preview_paths, worktree_blocker_groups
+from claude_code_hooks_daemon.core.branch_cleanup import (
+    preview_paths,
+    split_check_failures,
+    worktree_blocker_groups,
+)
 from claude_code_hooks_daemon.core.evacuation import (
     Evacuation,
     EvacuationMatch,
@@ -905,19 +909,23 @@ class _ForceRemovalJudge:
                 )
             )
             return
-        dirty, ignored = worktree_blocker_groups(
-            path, self._branches.cleanup_after_merge.regenerable
-        )
+        # Runs inside judge()'s deadline: the status and its retry get what remains of it.
+        regenerable = self._branches.cleanup_after_merge.regenerable
+        dirty, ignored = worktree_blocker_groups(path, regenerable)
         blockers = (*dirty, *ignored)
         self._deletable.extend(ignored)
         self._chained_rm.extend(
             entry for entry in ignored if _rm_covers(self._command, self._cwd, path / entry)
         )
-        if blockers:
+        lost, unchecked = split_check_failures(blockers)
+        if lost:
             self._worktree_losses.append(
-                f"worktree `{path}` holds {len(blockers)} path(s) the removal would lose: "
-                f"{preview_paths(blockers)}"
+                f"worktree `{path}` holds {len(lost)} path(s) the removal would lose: "
+                f"{preview_paths(lost)}"
             )
+        # A check that timed out is refused too (an unread tree may hide work), but it
+        # is named as a check, never counted as a lost path (GitHub #405).
+        self._worktree_losses.extend(f"worktree `{path}`: {failure}" for failure in unchecked)
         # Forced or not: a clean detached worktree is removed by plain git too, and its
         # HEAD commits then survive only if some ref holds them.
         self._hold(
@@ -969,7 +977,17 @@ class _ForceRemovalJudge:
         return f"{held.label} ({held.advice}) would lose {_lost_phrase(count)}"
 
     def judge(self, command: str) -> tuple[str, str] | None:
-        """None when nothing would be lost, else the rule that denies and why."""
+        """None when nothing would be lost, else the rule that denies and why.
+
+        The whole judgement (every removal, status, listing and containment proof) runs
+        under ONE git deadline, because the chain is cut at ``CHAIN_DEADLINE_DEFAULT``
+        however many removals the command holds. A call that starts after it spawns no
+        git and fails closed (GitHub #405).
+        """
+        with git_deadline(time.monotonic() + Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET):
+            return self._judge(command)
+
+    def _judge(self, command: str) -> tuple[str, str] | None:
         self._command = command
         deletions = _deleted_branches(command)
         removals = _worktree_removals(command) if self._judge_worktrees else []
