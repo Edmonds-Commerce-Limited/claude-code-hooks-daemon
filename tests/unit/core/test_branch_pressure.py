@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core.branch_creation import creation_report, creation_verdict
 from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY
 from claude_code_hooks_daemon.core.branch_stop_gate import StopDecision, decide_stop
+from tests.support.git_fixtures import age_branch_reflog
 
 SESSION: Final[str] = "sess-1"
 DAY: Final[int] = 86_400
@@ -158,6 +159,7 @@ class TestCreationIsABackstop:
 
     def test_other_pools_still_deny_at_their_cap(self, repo: Path) -> None:
         _git(repo, "branch", "done", "main")
+        age_branch_reflog(repo, "done", hours=48)
         verdict = creation_verdict(repo, _config(50, merged={"cap": 1}), "fresh")
         assert verdict.decision == "deny"
         assert verdict.rule_id == RuleID.BRANCH_MERGED_POOL

@@ -64,11 +64,11 @@ from claude_code_hooks_daemon.core.branch_records import CREATOR_KEY
 from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
     Unstarted,
-    judge_unstarted,
-    loose_ref_mtime,
+    creation_time,
+    judge_branch,
     parse_reflogs,
+    read_common_dir,
     reflogs_args,
-    worktree_created_at,
 )
 from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
 from claude_code_hooks_daemon.daemon import branch_safety
@@ -937,15 +937,7 @@ class _Pass:
         """
         if not self._common_dir_known:
             self._common_dir_known = True
-            result = run_git(
-                self.repo,
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-common-dir",
-                timeout=_GIT_TIMEOUT,
-            )
-            found = result.stdout.strip() if result.returncode == 0 else ""
-            self._common_dir = Path(found) if found else None
+            self._common_dir = read_common_dir(self.repo, timeout=_GIT_TIMEOUT)
         return self._common_dir
 
     def reflogs(self, names: list[str]) -> _ReflogRead:
@@ -1375,25 +1367,25 @@ def _unstarted_verdict(
     batch = run.reflogs(_merged_local_names(context))
     if batch.spent:
         return _Verdict(BranchState.UNCLASSIFIED, reason=BUDGET_REASON)
-    entries = None if batch.entries is None else batch.entries.get(name, ())
 
-    def created() -> int:
-        tree = context.worktrees.get(name) if context.worktrees is not None else None
-        stamps = (
-            worktree_created_at(tree) if tree is not None else None,
-            loose_ref_mtime(common, name) if (common := run.common_dir()) else None,
+    def created(branch: str) -> int:
+        return creation_time(
+            branch,
+            row.committed_at,
+            worktrees=context.worktrees,
+            common_dir=run.common_dir(),
         )
-        return next((stamp for stamp in stamps if stamp is not None), row.committed_at)
 
-    found = judge_unstarted(
-        entries,
+    found = judge_branch(
+        name,
+        batch.entries,
         now=context.moment,
         grace_seconds=run.config.unstarted_grace_hours * 3600,
         fallback_created=created,
     )
     if found == Unstarted.NO:
         return None
-    reason = _UNREADABLE_REASON if entries is None else _UNSTARTED_REASON
+    reason = _UNREADABLE_REASON if batch.entries is None else _UNSTARTED_REASON
     return _Verdict(
         BranchState.LIVE, ahead=merged.ahead, lines=merged.lines, reason=reason, unstarted=True
     )
