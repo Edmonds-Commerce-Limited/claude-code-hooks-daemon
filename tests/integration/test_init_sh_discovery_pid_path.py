@@ -90,25 +90,63 @@ def _make_project(root: Path) -> Path:
     return root
 
 
-def _resolved_paths(project: Path, extra_env: dict[str, str] | None = None) -> dict[str, str]:
+_UNPRIVILEGED_UID = 65534
+_OTHER_UID = 65533
+SETPRIV = shutil.which("setpriv")
+needs_root_setpriv = pytest.mark.skipif(
+    os.getuid() != 0 or SETPRIV is None,
+    reason="needs root and setpriv to run init.sh as an unprivileged uid",
+)
+
+
+def _unprivileged(cmd: list[str]) -> list[str]:
+    """``cmd`` run as an unprivileged uid (root is exempt from override validation)."""
+    assert SETPRIV is not None
+    return [
+        SETPRIV,
+        f"--reuid={_UNPRIVILEGED_UID}",
+        f"--regid={_UNPRIVILEGED_UID}",
+        "--clear-groups",
+        *cmd,
+    ]
+
+
+def _run_init(
+    project: Path,
+    script: str,
+    extra_env: dict[str, str] | None = None,
+    unprivileged: bool = False,
+) -> subprocess.CompletedProcess[str]:
     env = {
         k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_HOOKS_", "HOOKS_DAEMON_"))
     }
     env["HOSTNAME"] = _HOSTNAME
     if extra_env:
         env.update(extra_env)
-    result = subprocess.run(
-        [
-            BASH,
-            "-c",
-            'source .claude/init.sh; printf "SOCKET=%s\\nPID=%s\\n" "$SOCKET_PATH" "$PID_PATH"',
-        ],
+    cmd = [BASH, "-c", script]
+    if unprivileged:
+        # The fixture tree is created by the test's own uid; open it for reading.
+        subprocess.run(["chmod", "-R", "a+rX", str(project.parent)], check=True)
+        cmd = _unprivileged(cmd)
+    return subprocess.run(
+        cmd,
         cwd=project,
         env=env,
         capture_output=True,
         text=True,
         timeout=Timeout.REQUEST_LONG,
         check=False,
+    )
+
+
+def _resolved_paths(
+    project: Path, extra_env: dict[str, str] | None = None, unprivileged: bool = False
+) -> dict[str, str]:
+    result = _run_init(
+        project,
+        'source .claude/init.sh; printf "SOCKET=%s\\nPID=%s\\n" "$SOCKET_PATH" "$PID_PATH"',
+        extra_env,
+        unprivileged,
     )
     assert result.returncode == 0, result.stderr
     lines = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
@@ -165,42 +203,113 @@ def test_explicit_pid_override_wins_over_discovery(project: Path, bound_socket: 
     assert paths["PID"] == "/tmp/explicit.pid"
 
 
+@needs_root_setpriv
 def test_other_uid_runtime_dir_override_is_ignored_with_a_warning(project: Path) -> None:
     """Plan 00647: an override under another uid's /run/user is a stale copy; ignore it."""
-    other = os.getuid() + 1
     paths = _resolved_paths(
         project,
         {
-            "CLAUDE_HOOKS_SOCKET_PATH": f"/run/user/{other}/hd/daemon.sock",
-            "CLAUDE_HOOKS_PID_PATH": f"/run/user/{other}/hd/daemon.pid",
+            "CLAUDE_HOOKS_SOCKET_PATH": f"/run/user/{_OTHER_UID}/hd/daemon.sock",
+            "CLAUDE_HOOKS_PID_PATH": f"/run/user/{_OTHER_UID}/hd/daemon.pid",
         },
+        unprivileged=True,
     )
     untracked = project / ".claude" / "hooks-daemon" / "untracked"
     assert paths["SOCKET"] == str(untracked / f"daemon-{_HOSTNAME}.sock")
     assert paths["PID"] == str(untracked / f"daemon-{_HOSTNAME}.pid")
 
 
+@needs_root_setpriv
 def test_other_uid_override_warning_names_the_variable(project: Path) -> None:
-    other = os.getuid() + 1
-    env = {
-        k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_HOOKS_", "HOOKS_DAEMON_"))
-    }
-    env["HOSTNAME"] = _HOSTNAME
-    env["CLAUDE_HOOKS_SOCKET_PATH"] = f"/run/user/{other}/hd/daemon.sock"
-    result = subprocess.run(
-        [BASH, "-c", "source .claude/init.sh"],
-        cwd=project,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=Timeout.REQUEST_LONG,
-        check=False,
+    result = _run_init(
+        project,
+        "source .claude/init.sh",
+        {"CLAUDE_HOOKS_SOCKET_PATH": f"/run/user/{_OTHER_UID}/hd/daemon.sock"},
+        unprivileged=True,
     )
     assert "CLAUDE_HOOKS_SOCKET_PATH" in result.stderr
-    assert f"/run/user/{other}" in result.stderr
+    assert f"/run/user/{_OTHER_UID}" in result.stderr
 
 
+@needs_root_setpriv
 def test_own_runtime_dir_override_is_honoured(project: Path) -> None:
-    own = f"/run/user/{os.getuid()}/hd/daemon.sock"
-    paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": own})
+    own = f"/run/user/{_UNPRIVILEGED_UID}/hd/daemon.sock"
+    paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": own}, unprivileged=True)
     assert paths["SOCKET"] == own
+
+
+@needs_root_setpriv
+def test_unwritable_directory_override_is_ignored_with_a_warning(project: Path) -> None:
+    """The directory branch: an existing directory this uid cannot write is a stale override."""
+    foreign_dir = project / "foreign"
+    foreign_dir.mkdir()
+    foreign_dir.chmod(0o755)
+    override = foreign_dir / "daemon.sock"
+    paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": str(override)}, unprivileged=True)
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    assert paths["SOCKET"] == str(untracked / f"daemon-{_HOSTNAME}.sock")
+    result = _run_init(
+        project,
+        "source .claude/init.sh",
+        {"CLAUDE_HOOKS_SOCKET_PATH": str(override)},
+        unprivileged=True,
+    )
+    assert "CLAUDE_HOOKS_SOCKET_PATH" in result.stderr
+
+
+@needs_root_setpriv
+def test_writable_directory_owned_by_another_uid_is_honoured(project: Path) -> None:
+    """Writability, not ownership: a bind mount owned by another uid stays usable."""
+    shared_dir = project / "shared"
+    shared_dir.mkdir()
+    shared_dir.chmod(0o777)
+    override = shared_dir / "daemon.sock"
+    result = _run_init(
+        project,
+        'source .claude/init.sh; printf "SOCKET=%s\\n" "$SOCKET_PATH"',
+        {"CLAUDE_HOOKS_SOCKET_PATH": str(override)},
+        unprivileged=True,
+    )
+    assert f"SOCKET={override}" in result.stdout
+    assert "WARNING" not in result.stderr
+
+
+@pytest.mark.skipif(os.getuid() != 0, reason="root-only behaviour")
+def test_root_keeps_any_override_without_a_warning(project: Path) -> None:
+    override = f"/run/user/{_OTHER_UID}/hd/daemon.sock"
+    result = _run_init(
+        project,
+        'source .claude/init.sh; printf "SOCKET=%s\\n" "$SOCKET_PATH"',
+        {"CLAUDE_HOOKS_SOCKET_PATH": override},
+    )
+    assert f"SOCKET={override}" in result.stdout
+    assert "WARNING" not in result.stderr
+
+
+def test_fitting_override_without_a_socket_follows_the_live_discovered_socket(
+    project: Path, bound_socket: Path, short_base: Path
+) -> None:
+    """Plan 00647 success criterion 1: a stale-but-own override must not hide a live daemon."""
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    (untracked / f"daemon-{_HOSTNAME}.socket-path").write_text(f"{bound_socket}\n")
+    stale = short_base / "stale.sock"
+
+    paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": str(stale)})
+
+    assert paths["SOCKET"] == str(bound_socket)
+    assert paths["PID"] == str(bound_socket.with_suffix(".pid"))
+
+
+def test_fitting_override_with_its_own_live_socket_is_kept(
+    project: Path, bound_socket: Path, short_base: Path
+) -> None:
+    untracked = project / ".claude" / "hooks-daemon" / "untracked"
+    (untracked / f"daemon-{_HOSTNAME}.socket-path").write_text(f"{bound_socket}\n")
+    pinned = short_base / "pinned.sock"
+    pinned_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    pinned_sock.bind(str(pinned))
+    try:
+        paths = _resolved_paths(project, {"CLAUDE_HOOKS_SOCKET_PATH": str(pinned)})
+    finally:
+        pinned_sock.close()
+    assert paths["SOCKET"] == str(pinned)

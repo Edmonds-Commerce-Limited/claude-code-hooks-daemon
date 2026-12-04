@@ -88,6 +88,27 @@ def _serving_only(pids: list[int]) -> list[int]:
     return serving
 
 
+def live_discovered_daemon(project_root: Path, socket_path: Path | None) -> tuple[Path, int] | None:
+    """The healthy daemon this project published, when it is not at ``socket_path``.
+
+    Healthy means the discovery file names a socket that answers AND the
+    sibling PID file names a verified live daemon (Plan 00647). The single
+    definition shared by ``cmd_start``'s reuse check and enforcement's spare,
+    so the two can never disagree about whether a start may fork a second
+    daemon or signal the first.
+
+    Returns:
+        ``(published_socket, pid)``, or None when there is no such daemon.
+    """
+    published = read_socket_discovery_file(project_root)
+    if published is None or published == socket_path:
+        return None
+    pid = read_pid_file(str(published.with_suffix(".pid")), verify_daemon=True)
+    if pid is None or not _socket_is_live(published):
+        return None
+    return published, pid
+
+
 def enforce_single_daemon(
     config: Config,
     pid_path: Path,
@@ -158,12 +179,11 @@ def enforce_single_daemon(
     # file) is live, whatever socket this start computed: a stale override must
     # never make a healthy daemon look like an orphan.
     if project_root is not None:
-        published = read_socket_discovery_file(project_root)
-        if published is not None and published != socket_path and _socket_is_live(published):
-            published_pid = read_pid_file(str(published.with_suffix(".pid")))
-            if published_pid is not None and published_pid in other_daemons:
-                logger.info(f"Sparing owner of published socket (PID {published_pid})")
-                other_daemons = [pid for pid in other_daemons if pid != published_pid]
+        discovered = live_discovered_daemon(project_root, socket_path)
+        if discovered is not None and discovered[1] in other_daemons:
+            published_pid = discovered[1]
+            logger.info(f"Sparing owner of published socket (PID {published_pid})")
+            other_daemons = [pid for pid in other_daemons if pid != published_pid]
 
     other_daemons = _serving_only(other_daemons)
 

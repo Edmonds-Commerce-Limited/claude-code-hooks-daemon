@@ -1837,24 +1837,27 @@ def foreign_override_reason(path: Path | str) -> str | None:
     """Why ``path`` cannot belong to the current user, or None when it can (Plan 00647).
 
     A path under another uid's ``/run/user/<N>``, or in an existing directory
-    the current uid does not own, is a stale override copied from another
-    seat: this user can never bind or write there. ``init.sh`` applies the same
-    rule, so the forwarder and the CLI agree.
+    the current uid cannot write to, is a stale override copied from another
+    seat: this user can never bind or write there. Root is exempt (it can bind
+    anywhere), and writability, not ownership, is the test, so a bind-mounted
+    directory another uid owns but this one can write stays usable. ``init.sh``
+    applies the same rule, so the forwarder and the CLI agree.
     """
     text = str(path)
     uid = os.getuid()
+    if uid == 0:
+        return None
     match = _RUN_USER_DIR.match(text)
     if match is not None and int(match.group(1)) != uid:
         return f"it is under /run/user/{match.group(1)}, another user's runtime directory"
     parent = Path(text).parent
-    if not parent.exists():
-        return None
     try:
-        owner = parent.stat().st_uid
+        if not parent.exists():
+            return None
     except OSError as exc:
         return f"its directory {parent} cannot be inspected ({exc})"
-    if owner != uid:
-        return f"its directory {parent} is owned by uid {owner}, not uid {uid}"
+    if not os.access(parent, os.W_OK):
+        return f"its directory {parent} is not writable by uid {uid}"
     return None
 
 
