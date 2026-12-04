@@ -71,6 +71,7 @@ class TestCmdStartReusesDiscoveredDaemon:
             patch(f"{_ENF}.read_pid_file", side_effect=fake_pid),
             patch(f"{_ENF}.read_socket_discovery_file", return_value=real_sock),
             patch(f"{_ENF}._socket_is_live", side_effect=lambda p: p == real_sock),
+            patch(f"{_ENF}.bound_socket_paths", return_value=[str(real_sock)]),
             patch(f"{_CLI}._socket_liveness_sync", side_effect=fake_liveness),
             patch(f"{_CLI}.enforce_single_daemon") as mock_enforce,
             patch(f"{_CLI}.cleanup_stale_daemon_files", return_value=0),
@@ -98,10 +99,32 @@ class TestSharedLivePredicate:
             patch(f"{_ENF}.read_socket_discovery_file", return_value=published),
             patch(f"{_ENF}._socket_is_live", return_value=True),
             patch(f"{_ENF}.read_pid_file", return_value=4242) as read_pid,
+            patch(f"{_ENF}.bound_socket_paths", return_value=[str(published)]),
         ):
             found = live_discovered_daemon(tmp_path, tmp_path / "other.sock")
         assert found == (published, 4242)
         assert read_pid.call_args.kwargs.get("verify_daemon") is True
+
+    def test_none_when_pid_is_bound_to_some_other_socket(self, tmp_path: Path) -> None:
+        """A reused pid that is another hooks-daemon server is not this socket's owner."""
+        published = tmp_path / "real" / "daemon.sock"
+        with (
+            patch(f"{_ENF}.read_socket_discovery_file", return_value=published),
+            patch(f"{_ENF}._socket_is_live", return_value=True),
+            patch(f"{_ENF}.read_pid_file", return_value=4242),
+            patch(f"{_ENF}.bound_socket_paths", return_value=[str(tmp_path / "else.sock")]),
+        ):
+            assert live_discovered_daemon(tmp_path, tmp_path / "other.sock") is None
+
+    def test_none_when_pid_sockets_cannot_be_read(self, tmp_path: Path) -> None:
+        published = tmp_path / "real" / "daemon.sock"
+        with (
+            patch(f"{_ENF}.read_socket_discovery_file", return_value=published),
+            patch(f"{_ENF}._socket_is_live", return_value=True),
+            patch(f"{_ENF}.read_pid_file", return_value=4242),
+            patch(f"{_ENF}.bound_socket_paths", side_effect=OSError("gone")),
+        ):
+            assert live_discovered_daemon(tmp_path, tmp_path / "other.sock") is None
 
     def test_none_when_pid_is_not_a_live_daemon(self, tmp_path: Path) -> None:
         published = tmp_path / "real" / "daemon.sock"
@@ -152,6 +175,7 @@ class TestEnforceSparesPublishedSocketOwner:
             patch(f"{_ENF}.read_socket_discovery_file", return_value=published),
             patch(f"{_ENF}._socket_is_live", side_effect=lambda p: p == published),
             patch(f"{_ENF}.read_pid_file", side_effect=fake_pid),
+            patch(f"{_ENF}.bound_socket_paths", return_value=[str(published)]),
             patch(f"{_ENF}._serving_only", side_effect=lambda pids: pids),
             patch(f"{_ENF}._stop_peer_daemon", return_value=None) as mock_stop,
         ):
@@ -231,6 +255,13 @@ class TestForeignOverrideIgnored:
         # _USER_UID, so an ownership test would reject it; writability accepts it.
         with patch.object(os, "access", return_value=True):
             assert daemon_paths.foreign_override_reason(override) is None
+
+    def test_parent_root_is_foreign_when_unwritable(self, as_user: None) -> None:
+        """/x.sock has parent /: the reference behaviour init.sh must match."""
+        with patch.object(os, "access", return_value=False):
+            reason = daemon_paths.foreign_override_reason("/x.sock")
+        assert reason is not None
+        assert "not writable" in reason
 
     def test_own_runtime_dir_override_honoured(self, as_user: None) -> None:
         own = f"/run/user/{_USER_UID}/hd/daemon.sock"

@@ -106,6 +106,21 @@ def live_discovered_daemon(project_root: Path, socket_path: Path | None) -> tupl
     pid = read_pid_file(str(published.with_suffix(".pid")), verify_daemon=True)
     if pid is None or not _socket_is_live(published):
         return None
+    # A pid file is only a claim: a reused pid can be some other hooks-daemon
+    # server, so the pid must hold THIS socket bound. Unreadable sockets are
+    # not proof, which is the safe answer (the daemon is then not reused).
+    try:
+        bound = bound_socket_paths(pid)
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"Cannot read the sockets of PID {pid}; it is not proven to own {published}",
+            level=logging.INFO,
+        )
+        return None
+    if str(published) not in bound:
+        return None
     return published, pid
 
 
