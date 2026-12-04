@@ -64,7 +64,7 @@ def _run(**overrides: object) -> int:
         argparse.Namespace(**defaults),
         run_fn=_fake,
         age_fn=lambda _p: 999_999.0,
-        process_cwds_fn=lambda: {},
+        process_cwds_fn=lambda: {1: Path("/elsewhere")},
         blockers_fn=lambda _path, _regenerable: (),
     )
 

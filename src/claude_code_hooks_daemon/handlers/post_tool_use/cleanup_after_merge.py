@@ -200,7 +200,7 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
             "removal is printed for you to run, unless the worktree holds scratch "
             "(`untracked/scratch/`), when the line names "
             f"`{daemon_cli_command_for_docs('worktree-reap', '--reap', '--only', '<name>')}` "
-            "instead, for a human at a terminal to archive the scratch and remove the "
+            "instead, to archive the scratch and remove the "
             "worktree (this handler packs and removes nothing). A patch-equivalent branch "
             "is left "
             f"to `{daemon_cli_command_for_docs('branch-sweep', '--clean')}`, which deletes only what "

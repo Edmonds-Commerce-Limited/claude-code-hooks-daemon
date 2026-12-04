@@ -771,7 +771,7 @@ def _held_worktree_advice(repo: Path, name: str, held_by: Path) -> tuple[str, li
 
     With scratch in the worktree the bare ``git worktree remove`` is not
     printed: it would lose the notes and the guard denies it. Evacuation lives
-    only in ``worktree-reap --reap``, behind a typed phrase at a terminal.
+    only in ``worktree-reap --reap``, which needs no typed phrase for a merged branch.
     """
     where = f"{name}: checked out in the worktree {held_by}"
     if not holds_scratch(held_by):
@@ -785,8 +785,8 @@ def _held_worktree_advice(repo: Path, name: str, held_by: Path) -> tuple[str, li
         )
     return (
         f"{where}, which holds scratch (untracked/scratch/) a removal would lose; "
-        "a human at a terminal archives it and removes the worktree with the "
-        "worktree-reap command below (it names any entry to file by hand first)",
+        "`worktree-reap --reap` archives it and removes the worktree; run the "
+        "command below (it names any entry to file by hand first)",
         [daemon_cli_command_for_docs("worktree-reap", "--reap", "--only", shlex.quote(reap_name))],
     )
 

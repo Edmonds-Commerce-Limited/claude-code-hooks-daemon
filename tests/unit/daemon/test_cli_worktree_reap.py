@@ -101,7 +101,7 @@ def _old_enough(_path: Path) -> float:
 
 
 def _nobody_home() -> dict[int, Path]:
-    return {}
+    return {1: Path("/elsewhere")}
 
 
 def _reap(args: argparse.Namespace, *, run_fn: RunGit) -> int:

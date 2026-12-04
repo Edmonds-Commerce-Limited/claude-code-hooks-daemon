@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.support.scratch_tree import ScratchTree, git
+from tests.support.scratch_tree import ScratchTree, commit_file, git
 from tests.unit.daemon.test_worktree_evacuate import (
     _NAME,
     _all_due,
@@ -55,6 +55,8 @@ def _later(tree: ScratchTree) -> Path:
 def _add_later(tree: ScratchTree, monkeypatch: pytest.MonkeyPatch) -> None:
     """A second clean worktree, judged after the asked one whatever git's listing order."""
     git(_main(tree), "worktree", "add", "-q", "-b", _LATER, str(_later(tree)))
+    commit_file(_later(tree), "later.txt", "done\n", "work of the later worktree")
+    git(_main(tree), "merge", "-q", "--ff-only", _LATER)
     real = worktree_reaping.collect_worktree_states
 
     def asked_first(*args: Any, **kwargs: Any) -> tuple[Any, ...]:
@@ -95,7 +97,8 @@ def _run(
     rc = cmd_worktree_reap(
         args,
         age_fn=lambda _p: 999_999.0,
-        process_cwds_fn=lambda: dict(cwds),
+        # An empty read is liveness unknown; pid 1 stands for the unrelated rest.
+        process_cwds_fn=lambda: {1: Path("/elsewhere"), **cwds},
         evacuate_seams=EvacuateSeams(
             confirm=confirm,
             wall_clock=lambda: now,
