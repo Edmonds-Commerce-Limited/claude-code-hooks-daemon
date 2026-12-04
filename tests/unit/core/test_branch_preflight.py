@@ -22,6 +22,7 @@ from claude_code_hooks_daemon.core.branch_creation import (
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
 )
+from tests.support.git_fixtures import age_branch_reflog
 
 NOW: Final[int] = 1_800_000_000
 DAY: Final[int] = 86_400
@@ -85,6 +86,8 @@ def _park(repo: Path, name: str, *, days_ago: float = 1) -> None:
 
 def _merged(repo: Path, name: str) -> None:
     _git(repo, "branch", name, "main")
+    # A branch just created at the default tip is open work (N826); this one is old.
+    age_branch_reflog(repo, name, hours=48)
 
 
 def _config(**extra: Any) -> BranchesConfig:
