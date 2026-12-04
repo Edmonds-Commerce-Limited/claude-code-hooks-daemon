@@ -193,11 +193,11 @@ the code.
 
 ### Phase 4: Cross-project introspection (read-only)
 
-- [ ] 🔄 **Task 4.1**: Design written in [DESIGN-census.md](DESIGN-census.md),
-  awaiting coordinator sign-off: discovered daemon installs under declared
+- [x] ✅ **Task 4.1**: Design written in [DESIGN-census.md](DESIGN-census.md),
+  signed off by the coordinator 2026-12-04 with the local-file change: discovered daemon installs under declared
   roots (Q2), seat scoping (Q3), what is read (`git worktree list`, branch
   pools, remote state already fetched; no fetch into another project), output
-  shape and budget. Sign-off before code.
+  shape and budget.
 - [ ] ⬜ **Task 4.2** (depends on Task 1.1): `hooks-daemon project-census`: for each project, run
   read-only git commands with that project as cwd, judge each worktree with
   Phase 1's side model from that project's own resolution, and print counts

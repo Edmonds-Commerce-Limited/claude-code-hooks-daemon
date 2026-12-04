@@ -1,32 +1,56 @@
 # DESIGN: `hooks-daemon project-census` (Plan 00646, Task 4.1)
 
-Status: awaiting coordinator sign-off. Applies the Q2, Q3 and Q4 rulings in
+Status: signed off by the coordinator 2026-12-04, with the local-file change
+(O1 agreed; O2 answered by section 1). Applies the Q2, Q3 and Q4 rulings in
 [PLAN.md](PLAN.md#owner-questions). Paths below are relative to
 `src/claude_code_hooks_daemon/` unless they start with `CLAUDE/` or `tests/`.
 
 ## 1. Where the project list comes from (Q2)
 
-**Config.** A new top-level block `project_census`, modelled on
-`ReferenceReposConfig` (`config/models.py:3534-3603`: `roots: list[str]` with a
-`field_validator` normalising each entry) and registered on the root `Config`
-model (`config/models.py:3641`):
+**Roots and team names never sit in tracked config.** Some consuming projects
+keep `.claude/hooks-daemon.yaml` in PUBLIC repositories. A root path would
+publish a home directory and user name, and a team-to-roots map would map the
+whole estate. So the map lives in a census-only local file, not in the tracked
+config and not in a general per-machine overlay (no daemon-wide overlay feature
+is added).
+
+**Tracked config** keeps only the switch and the defaults, a new top-level
+block `project_census` modelled on `ReferenceReposConfig`
+(`config/models.py:3534`), registered on the root `Config` model:
 
 ```yaml
 project_census:
-  roots: []            # absolute directories, or ~/-prefixed; empty = none declared
-  teams: {}            # team name -> list of entries from `roots`
-  max_depth: 3         # directory levels searched below a root
-  per_project_budget_seconds: 10
+  enabled: true                  # master switch; false: the command prints one line and exits 0
+  max_depth: 3                   # directory levels searched below a root
+  per_project_budget_seconds: 10 # git time per project
 ```
 
-- `roots` stays `list[str]` for consistency with `reference_repos.roots`, but
-  the validator differs: an entry must be absolute or `~/`-prefixed (these are
-  machine directories, not repository-relative ones), and `/` is rejected, as
-  `.` is rejected there (`config/models.py:3596-3601`).
-- `teams` maps a team name to the roots that team owns. Every listed root must
-  appear in `roots`; a root in two teams is a validation error. A project takes
-  the team of the root it was found under.
-- Default is empty. With no roots the command prints `no census roots declared` and the exact `project_census.roots` snippet to add, and exits 0.
+**Local file.** `<untracked dir>/project-census.yaml`, where the untracked
+directory is `daemon/install_layout.py:get_untracked_dir(project_root)`, the one
+helper that resolves it for both layouts:
+
+- self-install: `<project>/untracked/project-census.yaml`
+- client install: `<project>/.claude/hooks-daemon/untracked/project-census.yaml`
+
+Both are gitignored (`.gitignore` `untracked/`; `.claude/.gitignore`
+`/hooks-daemon/`). The path is therefore not hard-coded; an external IaC play
+renders the file at the path the client layout gives. Schema, version 1:
+
+```yaml
+version: 1                  # required; only 1 is understood
+roots:                      # required list (may be empty)
+  - path: ~/work/alpha      # required: absolute, or ~/-prefixed; `/` is rejected
+    team: alpha             # optional: omitted = no team (fails closed in a seat scope)
+```
+
+- Unknown keys are rejected at every level. A `path` listed twice is an error.
+  A root may carry one team; a team may own many roots.
+- A project takes the team of the root it was found under.
+- **File missing**: the command prints `no census roots declared`, the exact
+  path, and this snippet, and exits 0 (as with an empty `roots` list).
+- **File malformed or invalid** (unreadable, not YAML, wrong `version`, schema
+  violation): exit 4 naming the path and the reason. Never a silent empty
+  census.
 
 **Recognising an install.** A directory under a root is a project when it has
 a `.git` directory (a main checkout, not a linked worktree:
@@ -52,7 +76,7 @@ The scope is decided once, before any project is read:
 | Human terminal                 | no `TEAMCHAT_RUNTIME` and `running_under_claude_code()` false (`utils/container_detection.py:115-127`) | every project                                                                                                                                          |
 | Resolved seat                  | `probe_seat_context` state `RESOLVED` (`utils/teamchat_seat.py:714-732`)                               | projects whose team is in `SeatContext.teams_held()` (`utils/teamchat_seat.py:269-270`), compared with `normalise_name` (`utils/teamchat_seat.py:329`) |
 | Runtime set, seat not resolved | `TEAMCHAT_RUNTIME` present but state `ABSENT` or `UNRESOLVED`                                          | nothing                                                                                                                                                |
-| Agent with no team             | `running_under_claude_code()` true, no runtime                                                         | the project it runs from only (open question O1)                                                                                                       |
+| Agent with no team             | `running_under_claude_code()` true, no runtime                                                         | the project it runs from only (O1, agreed: the full census is for a human terminal only)                                                               |
 
 The probe is called as `team-seat` calls it: once, uncached, from the session's
 own environment (`daemon/team_seat_cli.py:102`, `:127`). The cached
@@ -126,30 +150,33 @@ was skipped or unreadable.
 
 All fixtures synthetic, built in `tmp_path`; no real project names.
 
-1. **No write**: two fixture projects (client layout and self-install layout),
-   each with a linked worktree, made read-only (`chmod -R a-w`). The census
-   succeeds, and a recursive mtime+size snapshot is identical before and after.
-   A second assertion makes `build_inventory(cache_path=None)` produce no cache
-   file in a writable fixture.
-2. **Foreign side**: a fixture whose worktree links are rewritten to a foreign
-   root (the Task 1.1 fixture shape) reports `foreign-side` with that root as
-   owner, never `truly-gone`.
-3. **Seat scoping**: roots in teams `alpha` and `beta`; a stub runner returns a
-   `whoami` resolving only `alpha`. Output names only `alpha` projects and
-   contains no `beta` path or team name.
-4. **Unknown team withheld**: a root in no team; the seat output omits its
-   projects and reports `withheld: N`; the human-terminal scope lists them.
-5. **Fail closed**: runtime set with whoami failing (UNRESOLVED) and with exit
-   69 (ABSENT) both print no project.
-6. **Budget**: a runner that stalls one project marks it `SKIPPED` and still
-   reports the next.
-7. **Config**: empty roots prints the declare-roots hint; relative, `/` and
-   cross-team-duplicate roots are rejected.
+01. **No write**: two fixture projects (client layout and self-install layout),
+    each with a linked worktree, made read-only (`chmod -R a-w`). The census
+    succeeds, and a recursive mtime+size snapshot is identical before and after.
+    A second assertion makes `build_inventory(cache_path=None)` produce no cache
+    file in a writable fixture.
+02. **Foreign side**: a fixture whose worktree links are rewritten to a foreign
+    root (the Task 1.1 fixture shape) reports `foreign-side` with that root as
+    owner, never `truly-gone`.
+03. **Seat scoping**: roots in teams `alpha` and `beta`; a stub runner returns a
+    `whoami` resolving only `alpha`. Output names only `alpha` projects and
+    contains no `beta` path or team name.
+04. **Unknown team withheld**: a root in no team; the seat output omits its
+    projects and reports `withheld: N`; the human-terminal scope lists them.
+05. **Fail closed**: runtime set with whoami failing (UNRESOLVED) and with exit
+    69 (ABSENT) both print no project.
+06. **Budget**: a runner that stalls one project marks it `SKIPPED` and still
+    reports the next.
+07. **Local file valid**: relative, `/` and duplicate roots are rejected.
+08. **Local file absent**: prints `no census roots declared`, the path and the
+    snippet; exit 0.
+09. **Local file malformed** (not YAML, wrong version, unknown key): exit 4
+    naming the reason; no census output.
+10. **Tracked config** carries no root or team: the `project_census` block
+    rejects a `roots` or `teams` key.
 
-## Open questions for sign-off
+## Sign-off record
 
-- **O1**: an agent session with no team. The design shows only its own project;
-  the ruling covers seats and the human terminal, not this case.
-- **O2**: team names and root paths live in `.claude/hooks-daemon.yaml`, which
-  is tracked. If a team name is itself private, the block needs a gitignored
-  per-machine home; the daemon has none today.
+- **O1** (agent with no team sees only its own project): agreed.
+- **O2** (private team names and roots): the map lives in the gitignored local
+  file of section 1, never in tracked config.
