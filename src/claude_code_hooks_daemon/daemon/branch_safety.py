@@ -48,10 +48,11 @@ from __future__ import annotations
 import logging
 import shlex
 import subprocess  # nosec B404 - trusted system tool (git), list form, no shell
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -499,6 +500,158 @@ def worktree_branches(repo: Path) -> set[str]:
     return names
 
 
+#: A symbolic HEAD file's prefix: ``ref: refs/heads/<name>``.
+_SYMREF_PREFIX = "ref: "
+
+
+class GitOutcome(Protocol):
+    """The three fields the holder checks read off a finished git command.
+
+    Structural, so a caller's runner need not return a ``CompletedProcess``
+    (``core.worktree_reaping.GitResult`` has the same shape).
+    """
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+#: A caller's own git runner, ``(cwd, *args, timeout=...) -> GitOutcome``.
+GitRunner = Callable[..., GitOutcome]
+
+
+def _holder_git(
+    repo: Path, *args: str, run_fn: GitRunner | None, timeout: float | None
+) -> GitOutcome:
+    """Run one of the holder checks' git calls: the caller's runner when given, else :func:`_git`.
+
+    A caller that removed a worktree through its own runner must ask the SAME runner
+    whether the branch is still held, or the answer describes a different git.
+    """
+    if run_fn is None:
+        return _git(repo, *args, check=False, timeout=timeout)
+    return run_fn(repo, *args, timeout=_safety_timeout() if timeout is None else timeout)
+
+
+def _listed_holder(
+    repo: Path, name: str, *, timeout: float | None = None, run_fn: GitRunner | None = None
+) -> str | None:
+    """The ``git worktree list`` record holding ``name``, locked and prunable included."""
+    listing = _holder_git(repo, "worktree", "list", "--porcelain", run_fn=run_fn, timeout=timeout)
+    if listing.returncode != 0:
+        return f"could not list the worktrees: {listing.stderr.strip() or 'no detail'}"
+    for record in parse_worktree_porcelain(listing.stdout):
+        if record.branch != name:
+            continue
+        state = " (prunable: its directory is gone from here)" if record.prunable else ""
+        state += " (locked)" if record.locked else ""
+        return f"{name} is checked out in the worktree {record.path}{state}"
+    return None
+
+
+def _admin_dir_holder(admin: Path, name: str) -> str | None:
+    """Why the worktree admin dir ``admin`` holds ``name``; None when it does not.
+
+    Read from disk, because git's own checks trust ``git worktree list``, which an
+    admin dir that lost its ``gitdir`` file (missing or empty) is absent from. Two
+    kinds of record:
+
+    - the dir's own ``HEAD`` naming ``refs/heads/<name>``. That worktree still
+      works, so a delete leaves it on an unborn branch whose next commit has no
+      parent. The main checkout's HEAD (the common dir) counts too;
+    - a rebase or bisect with HEAD detached, which ``worktree list`` has no
+      ``branch`` line for, yet git refuses to force-delete the branch and the
+      operation writes it back at the end: ``rebase-merge`` or ``rebase-apply``
+      ``/head-name`` (full ref), ``rebase-merge/update-refs`` (every third line a
+      full ref) and ``BISECT_START`` (short name). A merge, cherry-pick or revert
+      keeps HEAD attached, so the ``branch`` line already covers it.
+
+    Raises ``OSError`` for a file it cannot read; the caller turns that into a refusal.
+    """
+    ref = branch_ref(name)
+    head = _read_state_file(admin / "HEAD")
+    if head is not None and head.strip() == f"{_SYMREF_PREFIX}{ref}":
+        return f"{name} is checked out by the worktree recorded at {admin}"
+    for state in ("rebase-merge", "rebase-apply"):
+        head_name = _read_state_file(admin / state / "head-name")
+        if head_name is not None and head_name.strip() == ref:
+            return f"{name} is being rebased in the worktree recorded at {admin}"
+    update_refs = _read_state_file(admin / "rebase-merge" / "update-refs")
+    if update_refs is not None and ref in update_refs.splitlines()[::3]:
+        return f"{name} is being rebased (--update-refs) in the worktree at {admin}"
+    bisect = _read_state_file(admin / "BISECT_START")
+    if bisect is not None and branch_ref(bisect.strip().removeprefix("refs/heads/")) == ref:
+        return f"{name} is being bisected in the worktree recorded at {admin}"
+    return None
+
+
+def _admin_holder(
+    repo: Path, name: str, *, timeout: float | None = None, run_fn: GitRunner | None = None
+) -> str | None:
+    """The worktree admin dir (the common dir included) holding ``name``; None if none.
+
+    One pass over the common dir and ``worktrees/*``, asking :func:`_admin_dir_holder`
+    of each.
+
+    Fails closed: an unreadable git dir, admin dir or state file, one that is not
+    UTF-8 included, is returned as a reason. Such a file could name any branch, so
+    it refuses every branch rather than crashing the caller.
+    """
+    common = _holder_git(
+        repo,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+        run_fn=run_fn,
+        timeout=timeout,
+    )
+    if common.returncode != 0:
+        return f"could not read the git dir to look for worktrees: {common.stderr.strip()}"
+    common_dir = Path(common.stdout.strip())
+    try:
+        linked = common_dir / "worktrees"
+        admin_dirs = [common_dir]
+        if linked.is_dir():
+            admin_dirs += sorted(p for p in linked.iterdir() if p.is_dir())
+        for admin in admin_dirs:
+            held = _admin_dir_holder(admin, name)
+            if held is not None:
+                return held
+    except OSError as exc:
+        return f"could not read the worktree records under {common_dir}: {exc}"
+    return None
+
+
+def checked_out_refusal(
+    repo: Path, name: str, *, timeout: float | None = None, run_fn: GitRunner | None = None
+) -> str | None:
+    """Why a worktree holds ``name`` so it must not be deleted; None when none does.
+
+    The one check every branch delete in this module makes, at classification and
+    again immediately before the delete itself, so no route can remove a branch a
+    worktree has checked out. Three sources, any one refuses:
+
+    - ``git worktree list``: every record naming the branch, a ``locked`` and a
+      ``prunable`` one included. A prunable record is kept: its directory is gone
+      from THIS side, which on a checkout shared between a host and a container is
+      a live worktree on the other side (Plan 00646), and git itself refuses it;
+    - every admin dir's HEAD file read from disk, which the listing and git's own
+      delete check both miss when ``gitdir`` is lost;
+    - a rebase or bisect holding it with HEAD detached;
+
+    the last two in one pass over the admin dirs (:func:`_admin_holder`).
+
+    ``timeout`` bounds each of the two git calls (default: the branch-safety
+    budget). A call that times out is a failed call, which is a refusal, so a
+    short budget can only refuse a delete, never allow one.
+
+    ``run_fn`` replaces the git runner for both calls (default: this module's own).
+    """
+    return _listed_holder(repo, name, timeout=timeout, run_fn=run_fn) or _admin_holder(
+        repo, name, timeout=timeout, run_fn=run_fn
+    )
+
+
 def _has_merge_commits(repo: Path, target: str, tip: str) -> bool | None:
     """Whether ``target..tip`` holds a merge commit; None when git fails.
 
@@ -841,11 +994,12 @@ def classify_branch(
             refusal=REFUSAL_PROTECTED,
             detail=_REFUSAL_DETAIL[REFUSAL_PROTECTED],
         )
-    if not ignore_worktree and name in worktree_branches(repo):
+    held = None if ignore_worktree else checked_out_refusal(repo, name)
+    if held is not None:
         return BranchClassification(
             name=name,
             refusal=REFUSAL_WORKTREE,
-            detail=_REFUSAL_DETAIL[REFUSAL_WORKTREE],
+            detail=f"{_REFUSAL_DETAIL[REFUSAL_WORKTREE]}: {held}",
         )
 
     # Read AFTER the refusal checks (the branch is known to resolve here) and
@@ -1060,7 +1214,7 @@ def _remove_branch_config(repo: Path, name: str) -> None:
 
 
 def _read_state_file(path: Path) -> str | None:
-    """A git state file's text; None when absent. Any other read failure raises."""
+    """A git state file's text; None when absent. Any other read failure raises ``OSError``."""
     text: str | None = None
     try:
         text = path.read_text(encoding="utf-8")
@@ -1071,47 +1225,11 @@ def _read_state_file(path: Path) -> str | None:
             reason=f"{path.name} is absent, so it records no operation",
             level=logging.DEBUG,
         )
+    except UnicodeDecodeError as exc:
+        # Not UTF-8, so it could name any branch: an unreadable file, which the
+        # callers refuse on, never a crash.
+        raise OSError(f"{path} is not UTF-8 text: {exc.reason}") from exc
     return text
-
-
-def _operation_holding_branch(repo: Path, name: str) -> str | None:
-    """Why a rebase or bisect in any worktree holds ``name``; None when none does.
-
-    Both detach that worktree's HEAD, so ``worktree list`` has no ``branch`` line for
-    it, yet ``git branch -D`` refuses the branch and the operation writes it back at
-    the end. git records the branch in the worktree's admin dir (the common dir for
-    the main worktree, ``worktrees/<id>`` for a linked one): ``rebase-merge`` or
-    ``rebase-apply`` ``/head-name`` (full ref), ``rebase-merge/update-refs`` (every
-    third line a full ref) and ``BISECT_START`` (short name). A merge, cherry-pick or
-    revert keeps HEAD attached, so the ``branch`` line already covers it.
-
-    Fails closed: an unreadable admin dir or state file is returned as a reason.
-    """
-    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
-    if common.returncode != 0:
-        detail = common.stderr.strip() or "no detail"
-        return f"could not read the git dir to look for a rebase or bisect: {detail}"
-    common_dir = Path(common.stdout.strip())
-    ref = branch_ref(name)
-    try:
-        linked = common_dir / "worktrees"
-        admin_dirs = [common_dir]
-        if linked.is_dir():
-            admin_dirs += sorted(p for p in linked.iterdir() if p.is_dir())
-        for admin in admin_dirs:
-            for state in ("rebase-merge", "rebase-apply"):
-                head_name = _read_state_file(admin / state / "head-name")
-                if head_name is not None and head_name.strip() == ref:
-                    return f"{name} is being rebased in the worktree recorded at {admin}"
-            update_refs = _read_state_file(admin / "rebase-merge" / "update-refs")
-            if update_refs is not None and ref in update_refs.splitlines()[::3]:
-                return f"{name} is being rebased (--update-refs) in the worktree at {admin}"
-            bisect = _read_state_file(admin / "BISECT_START")
-            if bisect is not None and branch_ref(bisect.strip().removeprefix("refs/heads/")) == ref:
-                return f"{name} is being bisected in the worktree recorded at {admin}"
-    except OSError as exc:
-        return f"could not read the rebase or bisect state under {common_dir}: {exc}"
-    return None
 
 
 def _compare_and_delete(repo: Path, name: str, tip: str) -> str | None:
@@ -1125,9 +1243,8 @@ def _compare_and_delete(repo: Path, name: str, tip: str) -> str | None:
     - a symbolic ref is refused. ``--no-deref`` removes only the alias, never its
       target, but it also skips the old-value compare for a symref (measured on git
       2.47), so a symref is never what the verdict judged;
-    - a branch checked out in any worktree is refused, as ``git branch -D`` would;
-    - so is a branch a rebase or bisect holds in any worktree
-      (:func:`_operation_holding_branch`), which ``worktree list`` does not show.
+    - a branch any worktree holds is refused by :func:`checked_out_refusal`: the
+      listing, every admin dir's HEAD, and a rebase or bisect in progress.
 
     Returns git's or the re-check's reason when nothing was deleted.
     """
@@ -1137,13 +1254,7 @@ def _compare_and_delete(repo: Path, name: str, tip: str) -> str | None:
         return f"{ref} is now a symbolic ref to {symref.stdout.strip()}"
     if symref.returncode != 1:
         return f"could not tell whether {ref} is a symbolic ref: {symref.stderr.strip()}"
-    try:
-        checked_out = name in worktree_branches(repo)
-    except subprocess.CalledProcessError as exc:
-        return f"could not list the worktrees: {(exc.stderr or '').strip() or 'no detail'}"
-    if checked_out:
-        return f"{name} {_REFUSAL_DETAIL[REFUSAL_WORKTREE]} since it was proved"
-    held = _operation_holding_branch(repo, name)
+    held = checked_out_refusal(repo, name)
     if held is not None:
         return held
     result = _git(repo, "update-ref", "--no-deref", "-d", ref, tip, check=False)
@@ -1342,6 +1453,13 @@ def delete_branches(
         moved = tip_moved_since_proof(repo, classification)
         if moved is not None:
             failures.append(moved)
+            continue
+        # Asked again HERE, the one point every delete below passes: a worktree may
+        # have checked the branch out since it was classified, and git's own delete
+        # check misses a worktree whose admin dir lost its gitdir file.
+        held = checked_out_refusal(repo, classification.name)
+        if held is not None:
+            failures.append(f"{classification.name}: nothing deleted; {held}")
             continue
         approval = approvals.get(classification.name)
         if approval is not None and reject_route is not None:
