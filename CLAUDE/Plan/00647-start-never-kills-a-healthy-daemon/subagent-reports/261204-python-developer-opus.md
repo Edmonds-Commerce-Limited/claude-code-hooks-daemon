@@ -7,7 +7,7 @@
 - `src/claude_code_hooks_daemon/daemon/enforcement.py`: defence in depth. The owner of the discovery file's live socket is removed from the kill list, so no new parameter was needed (it uses `project_root`).
 - `init.sh`: `_hooks_daemon_drop_foreign_override` runs before the override is applied. It uses `$EUID` and `[[ -O ]]` (no subprocess), warns once per hook call, and unsets the variable. It runs for both variables.
 - Tests: `tests/unit/daemon/test_start_never_kills_healthy.py` (new), three bash tests appended to `tests/integration/test_init_sh_discovery_pid_path.py`.
-- Release note `163-start-never-kills-a-healthy-daemon.md`; Phase 1-2 tasks ticked in PLAN.md (Task 3.1 stays open: review, merge, close).
+- Release note `165-start-never-kills-a-healthy-daemon.md` (renumbered from 163, which collided on main); Phase 1-2 tasks ticked in PLAN.md (Task 3.1 stays open: review, merge, close).
 
 ## RED (tests run against main's src, before the fix)
 
