@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -27,6 +29,7 @@ from claude_code_hooks_daemon.core.usage_compaction import (
     CompactionDue,
     UsageRiseMeter,
     pre_limit_compaction_due,
+    projected_minutes,
 )
 from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWindow
 from claude_code_hooks_daemon.utils.host_usage_ceiling import HostUsageCeiling
@@ -424,6 +427,106 @@ class TestProjectedMinutes:
         snapshot = UsageSnapshot(five_hour=None, seven_day=window)
         assert projected_minutes(meter, snapshot, now) == {"seven_day": pytest.approx(15.0)}
         assert meter.sample_count("seven_day", 99_999) == 2
+
+
+class TestSeedFromHistory:
+    """Plan 00479 Task 9.6: a fresh meter starts from the usage history, once."""
+
+    WEEKLY = FUTURE + 1
+
+    @staticmethod
+    def _line(observed_at: float, weekly: int, seven: float) -> str:
+        return json.dumps(
+            {
+                "observed_at": observed_at,
+                "weekly_resets_at": weekly,
+                "seven_day": {"used_percentage": seven, "resets_at": weekly},
+            }
+        )
+
+    def _history(self, tmp_path: Path, lines: list[str]) -> Path:
+        history = tmp_path / "usage-history.jsonl"
+        history.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return history
+
+    def _snapshot(self, pct: float) -> UsageSnapshot:
+        return UsageSnapshot(
+            five_hour=None,
+            seven_day=UsageWindow(pct, self.WEEKLY, NOW),
+        )
+
+    def test_a_restarted_meter_projects_from_the_history(self, tmp_path: Path) -> None:
+        history = self._history(tmp_path, [self._line(NOW - TEN_MINUTES, self.WEEKLY, 80.0)])
+        minutes = projected_minutes(
+            UsageRiseMeter(), self._snapshot(90.0), NOW, history_file=history
+        )
+        assert minutes == {"seven_day": pytest.approx(10.0)}
+
+    def test_without_a_history_file_nothing_is_seeded(self) -> None:
+        assert projected_minutes(UsageRiseMeter(), self._snapshot(90.0), NOW) == {}
+
+    def test_another_accounts_lines_are_not_used(self, tmp_path: Path) -> None:
+        history = self._history(tmp_path, [self._line(NOW - TEN_MINUTES, self.WEEKLY + 99, 80.0)])
+        meter = UsageRiseMeter()
+        assert projected_minutes(meter, self._snapshot(90.0), NOW, history_file=history) == {}
+        assert meter.sample_count("seven_day", self.WEEKLY + 99) == 0
+
+    def test_readings_older_than_the_lookback_are_not_used(self, tmp_path: Path) -> None:
+        history = self._history(
+            tmp_path, [self._line(NOW - LOOKBACK_SECONDS - 60, self.WEEKLY, 10.0)]
+        )
+        meter = UsageRiseMeter()
+        projected_minutes(meter, self._snapshot(90.0), NOW, history_file=history)
+        assert meter.sample_count("seven_day", self.WEEKLY) == 1
+
+    def test_the_history_is_read_once_per_meter(self, tmp_path: Path) -> None:
+        history = self._history(tmp_path, [self._line(NOW - TEN_MINUTES, self.WEEKLY, 80.0)])
+        meter = UsageRiseMeter()
+        projected_minutes(meter, self._snapshot(90.0), NOW, history_file=history)
+        history.unlink()
+        history.write_text(self._line(NOW - TEN_MINUTES, self.WEEKLY, 60.0) + "\n")
+        projected_minutes(meter, self._snapshot(90.0), NOW + 1, history_file=history)
+        assert meter.sample_count("seven_day", self.WEEKLY) == 2
+
+    def test_a_missing_history_seeds_nothing_and_does_not_raise(self, tmp_path: Path) -> None:
+        meter = UsageRiseMeter()
+        minutes = projected_minutes(
+            meter, self._snapshot(90.0), NOW, history_file=tmp_path / "absent.jsonl"
+        )
+        assert minutes == {}
+        assert meter.sample_count("seven_day", self.WEEKLY) == 1
+
+    def test_a_torn_history_seeds_nothing_and_does_not_raise(self, tmp_path: Path) -> None:
+        history = self._history(tmp_path, ['{"observed_at": 1, "weekly_res'])
+        meter = UsageRiseMeter()
+        assert projected_minutes(meter, self._snapshot(90.0), NOW, history_file=history) == {}
+
+    def test_seeded_samples_obey_the_fall_rule(self, tmp_path: Path) -> None:
+        history = self._history(
+            tmp_path,
+            [
+                self._line(NOW - TEN_MINUTES, self.WEEKLY, 80.0),
+                self._line(NOW - TEN_MINUTES + 60, self.WEEKLY, 20.0),
+            ],
+        )
+        meter = UsageRiseMeter()
+        projected_minutes(meter, self._snapshot(21.0), NOW, history_file=history)
+        # The fall restarted the window at the 20% reading; the 80% sample is gone.
+        assert meter.minutes_to_limit("seven_day", 21.0, self.WEEKLY, NOW) == pytest.approx(
+            (100.0 - 21.0) / (1.0 / 9.0)
+        )
+
+    def test_seeded_samples_obey_the_jump_rule(self, tmp_path: Path) -> None:
+        history = self._history(
+            tmp_path,
+            [
+                self._line(NOW - TEN_MINUTES, self.WEEKLY, 10.0),
+                self._line(NOW - TEN_MINUTES + 60, self.WEEKLY, 10.0 + MAX_JUMP_POINTS + 1),
+            ],
+        )
+        meter = UsageRiseMeter()
+        meter.seed_from_history(history, self.WEEKLY, NOW)
+        assert meter.sample_count("seven_day", self.WEEKLY) == 1
 
 
 class TestContextTokens:
