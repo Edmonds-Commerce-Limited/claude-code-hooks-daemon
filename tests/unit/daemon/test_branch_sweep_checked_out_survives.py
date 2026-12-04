@@ -210,3 +210,89 @@ class TestListedWorktreeKeepsItsBranch:
         assert "prunable" in _git(project, "worktree", "list", "--porcelain")
         assert _sweep_apply(project) == 0
         assert "agent-x" in _heads(project)
+
+
+def _hidden_holder_then_second_worktree(project: Path) -> Path:
+    """``x`` held by a worktree git cannot see; a second one is then added on ``x``."""
+    _placeholder(project, "x", under="elsewhere", aged=False)
+    _no_gitdir(project, "x")
+    second = project / "elsewhere" / "w2"
+    _git(project, "worktree", "add", "-q", str(second), "x")
+    return second
+
+
+class TestReapingNeverDeletesAHeldBranch:
+    """``reap_worktree`` asks the same check before its own ``git branch -d``."""
+
+    def test_branch_a_hidden_worktree_holds_survives_the_reap(self, project: Path) -> None:
+        from claude_code_hooks_daemon.core.worktree_reaping import (
+            MINIMUM_AGE_SECONDS,
+            WorktreeState,
+            reap_worktree,
+        )
+
+        second = _hidden_holder_then_second_worktree(project)
+        state = WorktreeState(
+            name="w2",
+            path=second,
+            branch="x",
+            uncommitted_paths=(),
+            commits_ahead_of_base=0,
+            unlanded_patches=0,
+            live_process_pids=(),
+            age_seconds=MINIMUM_AGE_SECONDS + 1,
+        )
+        outcome = reap_worktree(project, state, blockers_fn=lambda _path: ())
+        assert outcome.removed is True
+        assert outcome.branch_removed is False
+        assert "x" in _heads(project)
+        assert "checked out" in outcome.detail
+
+
+class TestUndoOfAFailedAddNeverDeletesAHeldBranch:
+    def test_created_branch_a_hidden_worktree_holds_is_kept(self, project: Path) -> None:
+        from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
+            WorktreeCreateHandler,
+        )
+
+        _placeholder(project, "x", under="elsewhere", aged=False)
+        _no_gitdir(project, "x")
+        WorktreeCreateHandler._delete_created_branch(str(project), "x")
+        assert "x" in _heads(project)
+
+    def test_created_branch_nobody_holds_is_deleted(self, project: Path) -> None:
+        from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
+            WorktreeCreateHandler,
+        )
+
+        _git(project, "branch", "plain")
+        WorktreeCreateHandler._delete_created_branch(str(project), "plain")
+        assert "plain" not in _heads(project)
+
+
+_UNDECODABLE = b"\xff\xfe\x00garbage"
+
+
+class TestUndecodableAdminStateFailsClosed:
+    """A corrupt git state file is a refusal reason, never a crash of the sweep."""
+
+    def test_undecodable_head_refuses_every_branch(self, project: Path) -> None:
+        _placeholder(project, "agent-x", under="elsewhere")
+        (_admin_dir(project, "agent-x") / "HEAD").write_bytes(_UNDECODABLE)
+        _git(project, "branch", "plain")
+        held = branch_safety.checked_out_refusal(project, "plain")
+        assert held is not None and str(_admin_dir(project, "agent-x")) in held
+
+    def test_undecodable_rebase_state_refuses_the_branch(self, project: Path) -> None:
+        state_dir = project / ".git" / "rebase-merge"
+        state_dir.mkdir()
+        (state_dir / "head-name").write_bytes(_UNDECODABLE)
+        _git(project, "branch", "plain")
+        held = branch_safety.checked_out_refusal(project, "plain")
+        assert held is not None and "head-name" in held
+
+    def test_sweep_does_not_crash_on_an_undecodable_head(self, project: Path) -> None:
+        _placeholder(project, "agent-x", under="elsewhere")
+        (_admin_dir(project, "agent-x") / "HEAD").write_bytes(_UNDECODABLE)
+        assert _sweep_apply(project) == 0
+        assert "agent-x" in _heads(project)

@@ -17,7 +17,10 @@ import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import pytest
+
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import worktree_reaping
 from claude_code_hooks_daemon.core.worktree_reaping import (
     MINIMUM_AGE_SECONDS,
     ReapOutcome,
@@ -28,6 +31,17 @@ from claude_code_hooks_daemon.core.worktree_reaping import reap_worktree as _rea
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 
 _Completed = subprocess.CompletedProcess[str]
+
+
+@pytest.fixture(autouse=True)
+def _no_other_holder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests drive a fake git on a path that is no repository.
+
+    The held-branch check reads the real git dir, so it is stubbed to "nobody holds
+    it" here; its real behaviour is tested against real repositories in
+    ``test_branch_sweep_checked_out_survives.py``.
+    """
+    monkeypatch.setattr(worktree_reaping, "checked_out_refusal", lambda _repo, _name: None)
 
 
 def _no_blockers(_path: Path) -> Sequence[str]:

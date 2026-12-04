@@ -517,31 +517,65 @@ def _listed_holder(repo: Path, name: str) -> str | None:
     return None
 
 
-def _admin_head_holder(repo: Path, name: str) -> str | None:
-    """The worktree admin dir whose own HEAD file names ``name``; None when none does.
+def _admin_dir_holder(admin: Path, name: str) -> str | None:
+    """Why the worktree admin dir ``admin`` holds ``name``; None when it does not.
 
-    Read from disk rather than from ``git worktree list``: a linked worktree whose
-    admin dir lost its ``gitdir`` file (missing or empty) is left out of that
-    listing AND out of git's own delete check, yet the worktree still works and
-    its HEAD still names the branch, so a delete leaves it on an unborn branch whose
-    next commit has no parent. The main checkout's HEAD (the common dir) counts too.
+    Read from disk, because git's own checks trust ``git worktree list``, which an
+    admin dir that lost its ``gitdir`` file (missing or empty) is absent from. Two
+    kinds of record:
 
-    Fails closed: an unreadable git dir or admin dir is returned as a reason.
+    - the dir's own ``HEAD`` naming ``refs/heads/<name>``. That worktree still
+      works, so a delete leaves it on an unborn branch whose next commit has no
+      parent. The main checkout's HEAD (the common dir) counts too;
+    - a rebase or bisect with HEAD detached, which ``worktree list`` has no
+      ``branch`` line for, yet git refuses to force-delete the branch and the
+      operation writes it back at the end: ``rebase-merge`` or ``rebase-apply``
+      ``/head-name`` (full ref), ``rebase-merge/update-refs`` (every third line a
+      full ref) and ``BISECT_START`` (short name). A merge, cherry-pick or revert
+      keeps HEAD attached, so the ``branch`` line already covers it.
+
+    Raises ``OSError`` for a file it cannot read; the caller turns that into a refusal.
+    """
+    ref = branch_ref(name)
+    head = _read_state_file(admin / "HEAD")
+    if head is not None and head.strip() == f"{_SYMREF_PREFIX}{ref}":
+        return f"{name} is checked out by the worktree recorded at {admin}"
+    for state in ("rebase-merge", "rebase-apply"):
+        head_name = _read_state_file(admin / state / "head-name")
+        if head_name is not None and head_name.strip() == ref:
+            return f"{name} is being rebased in the worktree recorded at {admin}"
+    update_refs = _read_state_file(admin / "rebase-merge" / "update-refs")
+    if update_refs is not None and ref in update_refs.splitlines()[::3]:
+        return f"{name} is being rebased (--update-refs) in the worktree at {admin}"
+    bisect = _read_state_file(admin / "BISECT_START")
+    if bisect is not None and branch_ref(bisect.strip().removeprefix("refs/heads/")) == ref:
+        return f"{name} is being bisected in the worktree recorded at {admin}"
+    return None
+
+
+def _admin_holder(repo: Path, name: str) -> str | None:
+    """The worktree admin dir (the common dir included) holding ``name``; None if none.
+
+    One pass over the common dir and ``worktrees/*``, asking :func:`_admin_dir_holder`
+    of each.
+
+    Fails closed: an unreadable git dir, admin dir or state file, one that is not
+    UTF-8 included, is returned as a reason. Such a file could name any branch, so
+    it refuses every branch rather than crashing the caller.
     """
     common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
     if common.returncode != 0:
         return f"could not read the git dir to look for worktrees: {common.stderr.strip()}"
     common_dir = Path(common.stdout.strip())
-    wanted = f"{_SYMREF_PREFIX}{branch_ref(name)}"
     try:
         linked = common_dir / "worktrees"
         admin_dirs = [common_dir]
         if linked.is_dir():
             admin_dirs += sorted(p for p in linked.iterdir() if p.is_dir())
         for admin in admin_dirs:
-            head = _read_state_file(admin / "HEAD")
-            if head is not None and head.strip() == wanted:
-                return f"{name} is checked out by the worktree recorded at {admin}"
+            held = _admin_dir_holder(admin, name)
+            if held is not None:
+                return held
     except OSError as exc:
         return f"could not read the worktree records under {common_dir}: {exc}"
     return None
@@ -558,15 +592,13 @@ def checked_out_refusal(repo: Path, name: str) -> str | None:
       ``prunable`` one included. A prunable record is kept: its directory is gone
       from THIS side, which on a checkout shared between a host and a container is
       a live worktree on the other side (Plan 00646), and git itself refuses it;
-    - every admin dir's HEAD file read from disk (:func:`_admin_head_holder`),
-      which the listing and git's own delete check both miss when ``gitdir`` is lost;
-    - a rebase or bisect holding it with HEAD detached (:func:`_operation_holding_branch`).
+    - every admin dir's HEAD file read from disk, which the listing and git's own
+      delete check both miss when ``gitdir`` is lost;
+    - a rebase or bisect holding it with HEAD detached;
+
+    the last two in one pass over the admin dirs (:func:`_admin_holder`).
     """
-    return (
-        _listed_holder(repo, name)
-        or _admin_head_holder(repo, name)
-        or _operation_holding_branch(repo, name)
-    )
+    return _listed_holder(repo, name) or _admin_holder(repo, name)
 
 
 def _has_merge_commits(repo: Path, target: str, tip: str) -> bool | None:
@@ -1131,7 +1163,7 @@ def _remove_branch_config(repo: Path, name: str) -> None:
 
 
 def _read_state_file(path: Path) -> str | None:
-    """A git state file's text; None when absent. Any other read failure raises."""
+    """A git state file's text; None when absent. Any other read failure raises ``OSError``."""
     text: str | None = None
     try:
         text = path.read_text(encoding="utf-8")
@@ -1142,47 +1174,11 @@ def _read_state_file(path: Path) -> str | None:
             reason=f"{path.name} is absent, so it records no operation",
             level=logging.DEBUG,
         )
+    except UnicodeDecodeError as exc:
+        # Not UTF-8, so it could name any branch: an unreadable file, which the
+        # callers refuse on, never a crash.
+        raise OSError(f"{path} is not UTF-8 text: {exc.reason}") from exc
     return text
-
-
-def _operation_holding_branch(repo: Path, name: str) -> str | None:
-    """Why a rebase or bisect in any worktree holds ``name``; None when none does.
-
-    Both detach that worktree's HEAD, so ``worktree list`` has no ``branch`` line for
-    it, yet ``git branch -D`` refuses the branch and the operation writes it back at
-    the end. git records the branch in the worktree's admin dir (the common dir for
-    the main worktree, ``worktrees/<id>`` for a linked one): ``rebase-merge`` or
-    ``rebase-apply`` ``/head-name`` (full ref), ``rebase-merge/update-refs`` (every
-    third line a full ref) and ``BISECT_START`` (short name). A merge, cherry-pick or
-    revert keeps HEAD attached, so the ``branch`` line already covers it.
-
-    Fails closed: an unreadable admin dir or state file is returned as a reason.
-    """
-    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
-    if common.returncode != 0:
-        detail = common.stderr.strip() or "no detail"
-        return f"could not read the git dir to look for a rebase or bisect: {detail}"
-    common_dir = Path(common.stdout.strip())
-    ref = branch_ref(name)
-    try:
-        linked = common_dir / "worktrees"
-        admin_dirs = [common_dir]
-        if linked.is_dir():
-            admin_dirs += sorted(p for p in linked.iterdir() if p.is_dir())
-        for admin in admin_dirs:
-            for state in ("rebase-merge", "rebase-apply"):
-                head_name = _read_state_file(admin / state / "head-name")
-                if head_name is not None and head_name.strip() == ref:
-                    return f"{name} is being rebased in the worktree recorded at {admin}"
-            update_refs = _read_state_file(admin / "rebase-merge" / "update-refs")
-            if update_refs is not None and ref in update_refs.splitlines()[::3]:
-                return f"{name} is being rebased (--update-refs) in the worktree at {admin}"
-            bisect = _read_state_file(admin / "BISECT_START")
-            if bisect is not None and branch_ref(bisect.strip().removeprefix("refs/heads/")) == ref:
-                return f"{name} is being bisected in the worktree recorded at {admin}"
-    except OSError as exc:
-        return f"could not read the rebase or bisect state under {common_dir}: {exc}"
-    return None
 
 
 def _compare_and_delete(repo: Path, name: str, tip: str) -> str | None:
