@@ -40,6 +40,7 @@ from typing import Any, Final, Protocol
 
 from claude_code_hooks_daemon.core.scratch_archive_apply import LOOSE_ROOT
 from claude_code_hooks_daemon.core.scratch_archive_facts import container_in_use, liveness_unknown
+from claude_code_hooks_daemon.core.scratch_verdict import Judgement
 from claude_code_hooks_daemon.core.scratch_walk import EntryStats
 from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
     EvacuationGate,
@@ -74,10 +75,10 @@ SCRATCH_PREFIX: Final[str] = "untracked/scratch/"
 _SCRATCH_RELATIVE: Final[str] = "untracked/scratch"
 _KEEP: Final[str] = "KEEP   "
 _OFFER: Final[str] = "OFFER   "
-#: A leftover claim is done when removed after its archive, or renamed back
-#: (then judged again, and required to be archived, as an entry).
 #: The most seconds one loose directory's size walk may take.
 _LOOSE_WALK_SECONDS: Final[float] = 60.0
+#: A leftover claim is done when removed after its archive, or renamed back
+#: (then judged again, and required to be archived, as an entry).
 _RESUME_DONE: Final[frozenset[str]] = frozenset({"removed", "renamed-back"})
 
 Confirm = Callable[[str, EvacuationGate], bool]
@@ -309,9 +310,11 @@ def _archive_loose(
     oversize = {
         each: _oversize_reason(found) for each, found in walked.items() if not found.complete
     }
-    packable = tuple(each for each in names if each not in oversize)
+    judged = _judge_directories(walked)
+    held = {each: why for each, why in _held_reasons(judged).items() if each not in oversize}
+    packable = tuple(each for each in names if each not in oversize and each not in held)
     facts = ApplyFacts(
-        classify=lambda: _loose_report(root, packable, walked),
+        classify=lambda: _loose_report(root, packable, walked, judged),
         entry_live=_live_in(sources, root.resolve(), LOOSE_ROOT),
         referenced=LazyReferences(lambda: build_references(sources.project_git(), LOOSE_ROOT)),
     )
@@ -337,6 +340,7 @@ def _archive_loose(
     archived, unfinished, _acted = _read_result(f"{LOOSE_ROOT}/", result, frozenset())
     done = {entry for entry, _ in archived}
     unfinished.extend(f"{LOOSE_ROOT}/{each}: {reason}" for each, reason in oversize.items())
+    unfinished.extend(f"{LOOSE_ROOT}/{each}: {reason}" for each, reason in held.items())
     unfinished.extend(
         f"{LOOSE_ROOT}/{each}: not archived (it is no longer a plain file or a directory)"
         for each in packable
@@ -383,15 +387,51 @@ def _oversize_reason(walked: Bounded[EntryStats]) -> str:
     return f"too large to archive ({walked.reason}): move it aside or archive it by hand"
 
 
+def _judge_directories(walked: Mapping[str, Bounded[EntryStats]]) -> Mapping[str, Judgement]:
+    """Each walked directory judged by the scratch ladder (``judge``), as due, idle and unreferenced.
+
+    Tracked files and references are read by the caller's keep predicates, so they
+    are given as none here; a ``.git`` marker (no repository classification is run, so
+    STUCK), a keep marker (KEPT) and a hard link (STUCK) come out of the same rules a
+    scratch entry is held by.
+    """
+    from claude_code_hooks_daemon.core.scratch_clock import EntryAge
+    from claude_code_hooks_daemon.core.scratch_references import References
+    from claude_code_hooks_daemon.core.scratch_verdict import judge
+
+    due = EntryAge(age_seconds=0.0, due=True, lifetime_exceeded=None)
+    return {
+        each: judge(walk, age=due, liveness=(), references=References(sites=()))
+        for each, walk in walked.items()
+        if walk.complete
+    }
+
+
+def _held_reasons(judged: Mapping[str, Judgement]) -> Mapping[str, str]:
+    """The reason each directory is held, for every one ``judge`` would not archive."""
+    from claude_code_hooks_daemon.core.scratch_verdict import Verdict
+
+    archivable = {Verdict.UNCERTAIN, Verdict.DISPOSABLE}
+    return {
+        each: f"held, {judgement.verdict.name}: {'; '.join(judgement.reasons)}"
+        for each, judgement in judged.items()
+        if judgement.verdict not in archivable
+    }
+
+
 def _loose_report(
-    root: Path, names: Sequence[str], walked: Mapping[str, Bounded[EntryStats]]
+    root: Path,
+    names: Sequence[str],
+    walked: Mapping[str, Bounded[EntryStats]],
+    judged: Mapping[str, Judgement],
 ) -> Any:
     """A fresh report of the loose entries still plain files or directories, each due and actionable.
 
     The consent is the merged proof the caller holds, so an entry is judged UNCERTAIN
     and due: archived under the ``scratch.archive`` UNCERTAIN retention, which the
     scratch sweep's expiry (``scratch-sweep --apply``) honours, never kept for ever.
-    A link or special file is not listed; ``walked`` holds each directory's walk.
+    A link or special file is not listed; ``walked`` holds each directory's walk and
+    ``judged`` its verdict, which only an archivable one reaches here.
     """
     from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport
     from claude_code_hooks_daemon.core.scratch_verdict import RepositoryMarker, Verdict
@@ -413,6 +453,7 @@ def _loose_report(
         if not (is_dir or stat.S_ISREG(info.st_mode)):
             continue
         counted = walked.get(each)
+        judgement = judged.get(each)
         rows.append(
             EntryRow(
                 name=each,
@@ -420,8 +461,8 @@ def _loose_report(
                 verdict=Verdict.UNCERTAIN,
                 reasons=("an ignored entry of a merged worktree's untracked/",),
                 proofs=(),
-                repository=RepositoryMarker.NONE,
-                git_markers=(),
+                repository=judgement.repository if judgement else RepositoryMarker.NONE,
+                git_markers=judgement.git_markers if judgement else (),
                 walk_complete=True,
                 directories=counted.value.directories if counted else 0,
                 files=counted.value.files if counted else 1,

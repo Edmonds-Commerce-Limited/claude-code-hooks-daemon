@@ -307,3 +307,58 @@ class TestLooseDirectories:
         text = "\n".join(result.lines)
         assert "untracked/big: too large to archive (inode cap of 3 reached)" in text
         assert (_worktree(main) / "untracked" / "big" / "f0.txt").exists()
+
+    def test_a_git_repository_with_an_unpushed_commit_is_held(self, main: Path) -> None:
+        now = time.time() + 3 * _DAY
+        clone = _worktree(main) / "untracked" / "myclone"
+        clone.mkdir(parents=True)
+        git(clone, "init", "-q")
+        _old(clone / "work.txt", b"unpushed work", now)
+        git(clone, "add", "work.txt")
+        git(clone, "commit", "-q", "-m", "unpushed")
+
+        result = _evacuate(main, now)
+
+        assert not result.evacuated
+        assert _ids(result) == []
+        assert "untracked/myclone: held, STUCK" in "\n".join(result.lines)
+        assert (clone / "work.txt").exists()
+        assert _worktree(main).exists()
+
+    def test_a_directory_with_a_keep_marker_is_held(self, main: Path) -> None:
+        now = time.time() + 3 * _DAY
+        pinned = _worktree(main) / "untracked" / "pinned"
+        _old(pinned / "a.txt", b"a", now)
+        _old(pinned / ".scratch-keep", b"keep this please", now)
+
+        result = _evacuate(main, now)
+
+        assert not result.evacuated
+        assert _ids(result) == []
+        assert "untracked/pinned: held, KEPT" in "\n".join(result.lines)
+        assert (pinned / "a.txt").exists()
+
+    def test_a_directory_with_a_hard_linked_file_is_held(self, main: Path, tmp_path: Path) -> None:
+        now = time.time() + 3 * _DAY
+        outside = tmp_path / "outside.txt"
+        outside.write_text("shared")
+        linked = _worktree(main) / "untracked" / "linked-dir"
+        linked.mkdir(parents=True)
+        os.link(outside, linked / "shared.txt")
+
+        result = _evacuate(main, now)
+
+        assert not result.evacuated
+        assert _ids(result) == []
+        assert "untracked/linked-dir: held, STUCK" in "\n".join(result.lines)
+        assert (linked / "shared.txt").exists()
+
+    def test_a_plain_notes_directory_is_archived(self, main: Path) -> None:
+        now = time.time() + 3 * _DAY
+        _old(_worktree(main) / "untracked" / "notes" / "n.md", b"notes", now)
+
+        result = _evacuate(main, now)
+
+        assert result.evacuated, result.lines
+        assert len(_ids(result)) == 1
+        assert not (_worktree(main) / "untracked" / "notes").exists()
