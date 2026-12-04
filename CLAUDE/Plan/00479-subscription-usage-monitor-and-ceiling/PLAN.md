@@ -284,7 +284,8 @@ Tasks (TDD, red test first in each):
 
 - [ ] ⬜ **Task 9.1**: Ground truth. From transcripts and the usage snapshot
   history, measure how fast each window rises near the limit for a busy
-  session (points per hour), to size the default margin. Confirm what the
+  session (points per hour), per account (an account with a small allowance
+  rises faster), to size the default margin. Confirm what the
   session can still do once a window reads 100%: whether a `/compact` is
   refused or counted, and what Plan 00523's menu shows.
 - [ ] ⬜ **Task 9.2**: Daemon: a `usage_compaction` config block (enabled,
@@ -305,8 +306,7 @@ Tasks (TDD, red test first in each):
   limit". Release note, `config-changes` entry, handler and supervisor docs
   (`CLAUDE/development/CcySupervisor.md`).
 
-Owner question 7 (below) sets the default threshold and whether it is on by
-default.
+Owner question 7 (below) is resolved: on by default, at 90% of either window.
 
 ## Open questions for the owner
 
@@ -341,9 +341,14 @@ default.
    spawns count, its interaction with the override (decide with question 5), and a status-line marker. Listed in
    [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md).
 
-7. **Open (owner)**: Phase 9's pre-limit compaction default. Recommended: on
-   by default for every session, at 90% of either window, with the 100,000-token
-   context floor. Task 9.1's measured rise rate may move the 90%.
+7. **Resolved (owner's own words, read by the coordinator)**: Phase 9's
+   default. The request says a session approaching the limit "must" be
+   compacted before it runs out, so it is on by default for every session, at
+   90% of either window, with the 100,000-token context floor. Task 9.1's
+   measurement may move the 90%: set it from the data and report the new value
+   and why to the coordinator; no owner question is needed. The rise is
+   measured per account, not as one estate figure, because an account with a
+   small allowance reaches 90% faster.
 
 ## Success Criteria
 
