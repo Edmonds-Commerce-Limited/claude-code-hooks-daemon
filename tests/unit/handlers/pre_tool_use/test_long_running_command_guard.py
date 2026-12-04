@@ -336,3 +336,57 @@ class TestBadPolicyRegexIsLogged:
     ) -> None:
         handler._exempt_patterns = [r"^pytest tests/unit -q$", "(unclosed"]
         assert handler.matches(_input(PYTEST_COMMAND)) is True
+
+
+_CUTOFF_NOW = 1_790_000_000.0
+
+
+def _cutoff_env(five: float) -> Any:
+    from claude_code_hooks_daemon.config.models import Config
+    from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWindow
+    from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
+
+    snapshot = UsageSnapshot(
+        five_hour=UsageWindow(five, int(_CUTOFF_NOW + 3600), _CUTOFF_NOW), seven_day=None
+    )
+    return UsageEnvironment(
+        clock=lambda: _CUTOFF_NOW, config_loader=Config, usage_loader=lambda _n: snapshot
+    )
+
+
+class TestUnderTheUsageSpawnCutoff:
+    """Plan 00479 Task 7.1 review I1: never send a command to the background the cutoff refuses."""
+
+    @staticmethod
+    def _decide(handler: LongRunningCommandGuardHandler, five: float, mode: str) -> Any:
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from claude_code_hooks_daemon.core.project_context import ProjectContext
+
+        handler._spawn_env = _cutoff_env(five)
+        handler._mode = mode
+        hook = {**_input(PYTEST_COMMAND), "session_id": "sess-1"}
+        with patch.object(
+            ProjectContext, "daemon_untracked_dir", return_value=Path("/nonexistent")
+        ):
+            assert handler.matches(hook) is True
+            return handler.handle(hook)
+
+    @pytest.mark.parametrize("mode", ["deny", "advise"])
+    def test_a_long_command_is_allowed_in_the_foreground_with_the_cutoff_named(
+        self, handler: LongRunningCommandGuardHandler, mode: str
+    ) -> None:
+        result = self._decide(handler, 98.0, mode)
+        assert result.decision == Decision.ALLOW
+        text = " ".join([result.guidance or "", *result.context])
+        assert RuleID.USAGE_SPAWN_CUTOFF in text
+        assert "foreground" in text
+        assert "run_in_background set" not in text
+
+    def test_below_the_cutoff_it_still_denies(
+        self, handler: LongRunningCommandGuardHandler
+    ) -> None:
+        result = self._decide(handler, 50.0, "deny")
+        assert result.decision == Decision.DENY
+        assert "run_in_background" in result.reason

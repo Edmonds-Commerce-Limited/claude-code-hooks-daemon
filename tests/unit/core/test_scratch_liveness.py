@@ -974,10 +974,21 @@ class TestFinishedRecordsAreSetApart:
         record = {"command": "x &", "pid": 77, "recorded_at": _NOW - 60}
         assert self._read(tmp_path, record, proc).commands == ("x &",)
 
-    def test_a_record_with_no_pid_stays_in_commands(self, tmp_path: Path) -> None:
+    def test_a_record_with_no_pid_goes_to_finished(self, tmp_path: Path) -> None:
+        """N846: nothing in the record shows it alive; the /proc scans and the quiet window decide."""
         records = self._read(tmp_path, {"command": "x &", "recorded_at": _NOW - 60})
-        assert records.commands == ("x &",)
-        assert records.finished == ()
+        assert records.commands == ()
+        assert records.finished == ("x &",)
+
+    def test_a_shell_backgrounded_record_with_no_pid_goes_to_finished(self, tmp_path: Path) -> None:
+        record = {"command": "nohup x &", "run_in_background": False, "recorded_at": _NOW - 60}
+        records = self._read(tmp_path, record)
+        assert records.commands == ()
+        assert records.finished == ("nohup x &",)
+
+    def test_a_pidless_record_past_the_age_limit_is_dropped(self, tmp_path: Path) -> None:
+        records = self._read(tmp_path, {"command": "x &", "recorded_at": _NOW - 25 * 3600})
+        assert records == BackgroundRecords((), "")
 
     def test_the_default_read_is_unchanged(self, tmp_path: Path) -> None:
         state = tmp_path / "bg.jsonl"
@@ -985,6 +996,72 @@ class TestFinishedRecordsAreSetApart:
         (tmp_path / "proc").mkdir()
         records = read_background_records(state, now=_NOW, proc_root=tmp_path / "proc")
         assert records == BackgroundRecords(("x &",), "")
+
+    def test_the_default_read_holds_a_pidless_record(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "x &", "recorded_at": _NOW - 60})
+        records = read_background_records(state, now=_NOW, proc_root=tmp_path / "proc")
+        assert records == BackgroundRecords(("x &",), "")
+
+
+class TestPidlessRecordIsReleasedOnceQuiet:
+    """N846: a record with no pid holds an entry only while it is not quiet, or a process names it."""
+
+    _QUIET = 3600.0
+
+    def _liveness(
+        self,
+        tmp_path: Path,
+        *,
+        idle: float,
+        record: dict[str, object] | None = None,
+        process_texts: dict[int, str] | None = None,
+    ) -> tuple[str, ...]:
+        state = tmp_path / "bg.jsonl"
+        _write_records(
+            state, record or {"command": f"pytest > {ENTRY}/t7.txt", "recorded_at": _NOW - 60}
+        )
+        (tmp_path / "proc").mkdir(exist_ok=True)
+        background = read_background_records(
+            state, now=_NOW, max_age_hours=24, proc_root=tmp_path / "proc", release_finished=True
+        )
+        inputs = LivenessInputs(
+            cwds={},
+            background=background,
+            min_age_minutes=0,
+            now=_NOW,
+            process_texts=process_texts or {},
+            finished_quiet_seconds=self._QUIET,
+        )
+        return entry_liveness(
+            ENTRY,
+            relative=None,
+            root_ctime_ns=_OLD_CTIME_NS,
+            birth=None,
+            inputs=inputs,
+            idle_seconds=idle,
+        )
+
+    def test_an_entry_quiet_past_the_window_is_not_live(self, tmp_path: Path) -> None:
+        assert self._liveness(tmp_path, idle=2 * self._QUIET) == ()
+
+    def test_an_entry_changed_inside_the_window_is_live(self, tmp_path: Path) -> None:
+        reasons = self._liveness(tmp_path, idle=self._QUIET / 2)
+        assert any("quiet window" in reason for reason in reasons)
+
+    def test_a_live_process_naming_the_entry_holds_it(self, tmp_path: Path) -> None:
+        reasons = self._liveness(
+            tmp_path, idle=2 * self._QUIET, process_texts={9: f"pytest > {ENTRY}/t7.txt"}
+        )
+        assert any("process 9" in reason for reason in reasons)
+
+    def test_a_shell_backgrounded_record_is_released(self, tmp_path: Path) -> None:
+        record = {
+            "command": f"nohup make > {ENTRY}/eh.txt &",
+            "run_in_background": False,
+            "recorded_at": _NOW - 60,
+        }
+        assert self._liveness(tmp_path, idle=2 * self._QUIET, record=record) == ()
 
 
 class TestFinishedCommandHoldsUntilQuiet:

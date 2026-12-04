@@ -209,18 +209,21 @@ feedback loop.
   never denies), and the chip (red over the ceiling, yellow under it, `override (end unknown)` for an unreadable
   marker). Release note 012. The pause-chip test in `test_usage_indicator.py` now fails
   the read for the pause record alone and asserts `is None` (Phase 9 branch).
-- [ ] ⬜ **Task 6.2**: A backstop the override cannot suppress. Blocked on owner question 5, asked on 2026-12-04
-  as Q1 in the hooks-daemon team's questions room (recommended: a hard backstop at 95%). Also covers the resume
+- [x] 🚫 **Task 6.2** (won't do, owner decision 2026-12-04, option B: running the account to the limit is
+  allowed; see [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md)): A backstop the override cannot suppress. Also covered the resume
   tick under an override, which lifts the pause without the Task 6.1 notice (the next ordinary prompt carries it).
   And an unreadable override marker: it counts as an override with no end, so it never expires while the file stays
   unreadable (existing behaviour on main; Task 6.1 makes it visible but does not change it).
 
 ### Phase 7: A single-thread cutoff below the pause (#104)
 
-- [ ] ⬜ **Task 7.1**: Deny new sub-agent and background spawns at a usage threshold below the pause, and tell
-  the main thread to wind up. Blocked on owner question 6, asked on 2026-12-04 as Q2 in the hooks-daemon team's
-  questions room (recommended: opt-in per host at 95%). Proposal, relations and questions:
-  [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md).
+- [x] ✅ **Task 7.1** (`2e8156eeb`, `ff35be5f4`; release note 169;
+  [report](subagent-reports/261204-python-developer-opus-t71.md)): Deny new sub-agent and background spawns
+  at a usage threshold below the pause, and tell the main thread to wind up. Owner decided 2026-12-04: on by
+  default at 97% of either window (a later ruling raised it from 95%), overridable per window by a project,
+  background `Bash` included, cleared by the override. Proposal and the
+  decision: [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md). Built as the `usage_spawn_cutoff` handler
+  and config block (per-host block under `hosts:`), with a `🧵 no spawns` status-line marker.
 
 ### Phase 8: Re-evaluate a pause before its resume time (#132)
 
@@ -333,8 +336,8 @@ Tasks (TDD, red test first in each):
   `status-line-explained`; documented in `CLAUDE/development/CcySupervisor.md`.
   No config option, so no `config-changes` entry.
 
-- [ ] ⬜ **Task 9.6** (the coordinator's suggestion, adopted): per-account
-  rise.
+- [x] ✅ **Task 9.6** (the coordinator's suggestion, adopted; merged in PRs
+  376, 388 and 392): per-account rise.
 
   - [x] Append each usage change to a bounded JSONL history, keyed by the weekly
     reset time, which tells accounts apart without naming them
@@ -354,8 +357,8 @@ Tasks (TDD, red test first in each):
     `trigger` / `minutes_to_limit` in the sidecar record. Any host ceiling on a
     window owns it for the projection; unchanged readings are stored at most every
     30 seconds; a fall, or a rise of over 25 points, restarts a window's samples
-    (another account sharing the reset time). The persisted
-    per-account history in the bullet above remains open.
+    (another account sharing the reset time). After a restart the meter is
+    seeded from the persisted history (the bullet above).
 
   A small-allowance account or a burst of sub-agents climbs faster than a
   fixed percent allows for.

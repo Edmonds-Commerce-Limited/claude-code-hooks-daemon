@@ -1,6 +1,6 @@
 # Plan 00647: start never kills a healthy daemon
 
-**Status**: In Progress
+**Status**: Complete (2026-12-04)
 **Created**: 2026-12-04
 **Owner**: dev
 **Priority**: High
@@ -43,14 +43,14 @@ The owner's requirement for this class: a missing or mismatched path must never 
 
 ### Phase 3: ship
 
-- [ ] ⬜ **Task 3.1**: Release note, and a truth-changes entry if documented behaviour changes. Targeted QA, independent review, merge, then close #382.
+- [x] ✅ **Task 3.1**: Release note 165, two independent review rounds, CI green, merged as PR 390 (`b0ed9c487`), #382 closed.
 
 ## Success Criteria
 
-- [ ] The issue's reproduction, a stale override plus a healthy daemon on the real paths, leaves the healthy daemon running, and the hook still reaches it.
-- [ ] Both RED tests fail on main and pass on the branch.
+- [x] The issue's reproduction, a stale override plus a healthy daemon on the real paths, leaves the healthy daemon running, and the hook still reaches it. Checked live after the merge: `start` with both overrides under `/run/user/41000` printed the split-brain warning, exited 0, and the daemon kept its PID and socket.
+- [x] Both RED tests fail on main and pass on the branch (RED runs in both subagent reports).
 - [x] The release note is in the pending-release holding area, `CLAUDE/UPGRADES/UNRELEASED/release-notes/`.
 
 ## Delivery & Milestones
 
-- <!-- delivery commit hashes -->
+- PR 390, merge `b0ed9c487`.

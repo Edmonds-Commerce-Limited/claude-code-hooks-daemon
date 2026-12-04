@@ -264,9 +264,8 @@ def _released_notes(report: Any, name: str, *, archived: bool) -> tuple[str, ...
             if (part is report and row.name in split) or not row.released_by_finished:
                 continue
             notes.append(
-                f"RELEASED {name}: {row.name}: a finished background command (no running "
-                f"process is recorded for it) names it, and it was quiet past the release "
-                f"window; {outcome}"
+                f"RELEASED {name}: {row.name}: a background command names it, but no running "
+                f"process is recorded for it, and it was quiet past the release window; {outcome}"
             )
     return tuple(notes)
 

@@ -178,7 +178,7 @@ _NOW = 1_790_000_000.0
 def _over_the_ceiling(handler: UsagePauseToolGateHandler, *, five: float = 95.0) -> None:
     from claude_code_hooks_daemon.config.models import Config, HostConfig, UsageCeilingConfig
     from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWindow
-    from claude_code_hooks_daemon.utils.usage_pause_gate import PauseEnvironment
+    from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 
     config = Config(
         hosts={"runner": HostConfig(usage_ceiling=UsageCeilingConfig(max_used_percent=80))}
@@ -186,7 +186,7 @@ def _over_the_ceiling(handler: UsagePauseToolGateHandler, *, five: float = 95.0)
     snapshot = UsageSnapshot(
         five_hour=UsageWindow(five, int(_NOW + 3 * 3600), _NOW), seven_day=None
     )
-    handler._env = PauseEnvironment(
+    handler._env = UsageEnvironment(
         clock=lambda: _NOW, config_loader=lambda: config, usage_loader=lambda _n: snapshot
     )
 
@@ -354,12 +354,12 @@ class TestEntryFromTheToolGate:
             assert list(tmp_path.rglob("*.usage-paused")) == []
 
     def test_a_config_that_cannot_be_evaluated_fails_open(self, tmp_path: Path) -> None:
-        from claude_code_hooks_daemon.utils.usage_pause_gate import PauseEnvironment
+        from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 
         def boom() -> Any:
             raise OSError("config unreadable")
 
         handler = UsagePauseToolGateHandler()
-        handler._env = PauseEnvironment(config_loader=boom)
+        handler._env = UsageEnvironment(config_loader=boom)
         with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
             assert handler.matches(self._hook()) is False
