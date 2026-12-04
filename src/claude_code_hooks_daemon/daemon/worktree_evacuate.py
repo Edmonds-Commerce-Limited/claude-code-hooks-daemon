@@ -3,23 +3,24 @@
 The only caller is ``cmd_worktree_reap``, and only when every path a removal
 would lose is under ``untracked/scratch/``. The gate
 (:mod:`core.worktree_scratch_evacuation`) refuses every hold before anything is
-asked. A session directory's children are archived like root entries, after
+packed. A session directory's children are archived like root entries, after
 the same-named session directory is made in the main checkout (so each restores
-there), and the emptied session directory is then removed (Plan 00646 Task 2.7).
+there), and the emptied session directory is then removed (Plan 00646 Task 2.3, 2.7).
 
 Order, per worktree: preconditions, GNU tar, one fresh classification and the
-all-or-nothing gate, then the typed question at a terminal. Only after a yes
+all-or-nothing gate, then machine consent (the caller has proven the branch
+started and merged: :func:`unstarted_refusal`). Only after consent
 is the main checkout's store opened (opening creates it, so no refusal path
 reaches it), and one ``apply_sweep`` runs with expiry off, bound to the consent
-decided before the question. Every entry must come back ``archived``;
+decided before packing. Every entry must come back ``archived``;
 otherwise the worktree is kept and each archive made is named with its
-restore command. The question can wait indefinitely, so every keep predicate
+restore command. Time passes before packing, so every keep predicate
 (live processes, work-queue holds, git locks, reapability) is read again after
-the answer, before packing, and again with the blockers before removal: only a
+consent, before packing, and again with the blockers before removal: only a
 worktree nothing keeps reaches ``git worktree remove``.
 
-A TTY does not prove a human (DESIGN.md section 13, F-BYPS F2): this gate has
-the same limit as ``scratch-sweep --apply``'s and does not widen it.
+The consent is the merged proof, not a typed phrase (Plan 00646 Q1); the
+``scratch-sweep --apply`` confirmation is a separate route and is unchanged.
 """
 
 from __future__ import annotations
@@ -29,7 +30,6 @@ import logging
 import math
 import os
 import shlex
-import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, parse_worktree_porcelain, run_git
+from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 
@@ -72,8 +73,10 @@ Confirm = Callable[[str, EvacuationGate], bool]
 
 @dataclass(frozen=True)
 class EvacuateSeams:
-    """Test seams; the defaults are the real terminal, clock, processes and git."""
+    """Test seams; the defaults are the real clock, processes and git."""
 
+    #: A test seam only: no production caller sets it (the sweep pins
+    #: :func:`machine_consent`); tests use it to observe or withhold consent.
     confirm: Confirm | None = None
     wall_clock: Callable[[], float] = time.time
     #: Must be non-empty when given: an empty map reads as "liveness unknown".
@@ -99,45 +102,57 @@ def only_scratch(blockers: Sequence[str]) -> bool:
     )
 
 
-def human_command(name: str) -> str:
-    """The command a human runs at a terminal to evacuate and reap ``name``.
+def unstarted_refusal(
+    repo: Path, branch: str | None, worktree: Path, *, grace_hours: int
+) -> str | None:
+    """Why ``branch`` is not proven merged-after-starting, or None when it is.
 
-    The builder joins words with spaces and quotes nothing, and the line is
-    pasted into a shell, so the outside name is quoted here.
+    "No commit ahead of the base" also describes a worktree made at the base that
+    never started. Consent needs the sweep's own judgement
+    (:func:`branch_reflog.judge_branch`, as the inventory reads it): a branch with
+    no commit of its own inside the grace window, or a detached HEAD, is not it.
     """
-    return daemon_cli_command_for_docs("worktree-reap", "--reap", "--only", shlex.quote(name))
-
-
-def confirm_evacuate_interactively(
-    relative_worktree: str,
-    gate: EvacuationGate,
-    *,
-    stdin: Any = None,
-    stdout: Any = None,
-    prompt_stream: Any = None,
-) -> bool:
-    """True only when a human at a terminal types ``evacuate <relative_worktree>``.
-
-    The rules of ``confirm_apply_interactively``: both stdin and stdout must be
-    terminals; end of input, any other text or a non-terminal stream is a
-    refusal. No flag, variable, file or config key stands in for it.
-    """
-    stdin = stdin if stdin is not None else sys.stdin
-    stdout = stdout if stdout is not None else sys.stdout
-    prompt_stream = prompt_stream if prompt_stream is not None else sys.stderr
-    if not (stdin.isatty() and stdout.isatty()):
-        return False
-    phrase = f"evacuate {relative_worktree}"
-    verdicts = ", ".join(f"{verdict} {count}" for verdict, count in gate.by_verdict)
-    prompt_stream.write(
-        f"worktree-reap --reap evacuates the scratch of {relative_worktree}: "
-        f"{gate.entries} entries ({gate.not_due} not yet due; {verdicts}) are archived "
-        "into the main checkout's store, each printed with its restore command, and the "
-        "worktree is then removed.\n"
-        f"Type '{phrase}' to go ahead: "
+    from claude_code_hooks_daemon.core.branch_reflog import (
+        Unstarted,
+        creation_time,
+        judge_branch,
+        parse_reflogs,
+        read_common_dir,
+        reflogs_args,
     )
-    prompt_stream.flush()
-    return bool(stdin.readline().strip() == phrase)
+
+    if not branch:
+        return "detached HEAD: no branch, so not proven merged"
+    reflogs = parse_reflogs(run_git(repo, *reflogs_args([branch])))
+    tip = run_git(repo, "log", "-1", "--format=%ct", f"refs/heads/{branch}")
+    if tip.returncode != 0 or not tip.stdout.strip().isdigit():
+        return f"the tip of {branch} could not be read, so it is not proven merged"
+    committed = float(tip.stdout.strip())
+    common = read_common_dir(repo, timeout=branch_metadata_timeout())
+    found = judge_branch(
+        branch,
+        reflogs,
+        now=time.time(),
+        grace_seconds=grace_hours * 3600,
+        fallback_created=lambda name: creation_time(
+            name, committed, worktrees={branch: worktree}, common_dir=common
+        ),
+    )
+    if found == Unstarted.YES:
+        return (
+            "unstarted: never committed and created within branches.unstarted_grace_hours, "
+            "so not proven merged"
+        )
+    return None
+
+
+def machine_consent(_relative: str, _gate: EvacuationGate) -> bool:
+    """The consent given for a branch already proven merged (Plan 00646 Q1).
+
+    Callers reach the archive only after proving the worktree loses nothing but
+    ``untracked/scratch/``: merged, no uncommitted path, no live process.
+    """
+    return True
 
 
 def evacuate_scratch(
@@ -150,9 +165,10 @@ def evacuate_scratch(
 ) -> Evacuation:
     """Evacuate ``state``'s scratch root into ``main``'s store, or say why not.
 
-    ``recheck`` runs after a yes and before anything is packed: the question
-    waits as long as the human takes, so the caller's keep predicates are read
-    again, and any reason it returns keeps the scratch untouched.
+    The caller has proven the worktree merged and otherwise clean, so consent is
+    :func:`machine_consent` unless a test seam answers instead.
+    ``recheck`` runs after consent and before anything is packed: time passes
+    before packing, so the caller's keep predicates are read again, and any reason it returns keeps the scratch untouched.
     """
     seams = seams or EvacuateSeams()
     name = state.name
@@ -202,18 +218,15 @@ def evacuate_scratch(
         return Evacuation(
             False,
             (
-                f"{_OFFER}{name}: --reap at a terminal asks to archive {gate.entries} scratch "
-                f"entries ({gate.not_due} not yet due) into the main checkout's store: {names}",
+                f"{_OFFER}{name}: --reap archives {gate.entries} scratch entries "
+                f"({gate.not_due} not yet due) into the main checkout's store: {names}",
             ),
         )
-    if not (seams.confirm or confirm_evacuate_interactively)(relative, gate):
-        return keep(
-            "no typed confirmation at a terminal (stdin and stdout both a TTY); nothing was "
-            f"changed; a human runs `{human_command(name)}`"
-        )
+    if not (seams.confirm or machine_consent)(relative, gate):
+        return keep("consent was withheld; nothing was changed")
     changed = recheck() if recheck is not None else None
     if changed:
-        return keep(f"after the answer: {changed}; nothing was changed")
+        return keep(f"before packing: {changed}; nothing was changed")
     return _pack(sources, sweep_root, gate, tar, name, seams.after_step)
 
 
@@ -223,11 +236,6 @@ class _SweepTarget:
 
     name: str
     path: Path
-
-
-def _machine_consent(_relative: str, _gate: EvacuationGate) -> bool:
-    """The sweep's consent: given only for a branch already proven merged (Plan 00646 Q1)."""
-    return True
 
 
 def sweep_evacuator(
@@ -240,7 +248,7 @@ def sweep_evacuator(
 
     Plan 00646 Task 2.3 (N774). The sweep only calls it once the branch is proven
     merged and a removal would lose nothing but ``untracked/scratch/``, so the
-    typed phrase is replaced by that proof; everything else is
+    consent is that proof; everything else is
     :func:`evacuate_scratch` unchanged: the all-or-nothing gate, the archive into
     the main checkout's store and a restore line per entry. A process whose
     working directory is inside the worktree refuses it, before the archive and
@@ -255,7 +263,7 @@ def sweep_evacuator(
     )
 
     read_cwds = process_cwds or default_process_cwds
-    machine = dataclasses.replace(seams or EvacuateSeams(), confirm=_machine_consent)
+    machine = dataclasses.replace(seams or EvacuateSeams(), confirm=machine_consent)
 
     def live(worktree: Path) -> str | None:
         cwds = read_cwds()
@@ -310,7 +318,7 @@ def _precondition_refusal(main: Path, worktree: Path, seams: EvacuateSeams) -> t
     try:
         relative = path_relative_to(worktree.resolve(), main.resolve()).as_posix()
     except ValueError:
-        return f"{worktree} is not inside {main}, so it has no phrase to type", ""
+        return f"{worktree} is not inside {main}, so it has no path relative to it", ""
     root = worktree / "untracked" / "scratch"
     if (worktree / "untracked").is_symlink() or root.is_symlink() or not root.is_dir():
         return f"{root} is not a real directory", ""

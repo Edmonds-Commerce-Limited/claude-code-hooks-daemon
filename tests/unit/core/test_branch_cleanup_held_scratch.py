@@ -2,13 +2,14 @@
 
 The cleanup prints and nothing else: when the holding worktree's
 ``untracked/scratch`` has a child, the bare ``git worktree remove`` line (which
-the guard would deny, and which would lose the notes) is replaced by the human
-route, ``worktree-reap --reap --only <name>`` at a terminal. Real repositories.
+the guard would deny, and which would lose the notes) is replaced by
+``worktree-reap --reap --only <name>``, which archives the scratch first. Real repositories.
 """
 
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -158,7 +159,9 @@ class TestCleanupAfterMergeWithScratch:
         assert report.deleted == ()
         assert _reap_command(_NAME) in report.commands
         assert not any(c.startswith("git worktree remove") for c in report.commands)
-        assert any("holds scratch" in line and "terminal" in line for line in report.skipped)
+        assert any(
+            "holds scratch" in line and "worktree-reap --reap" in line for line in report.skipped
+        )
         assert (worktree / "untracked" / "scratch" / "notes.md").read_text() == "keep me\n"
 
     def test_the_branch_delete_line_is_kept(self, repo: Path) -> None:
@@ -195,6 +198,19 @@ class TestCleanupAfterMergeWithScratch:
         report = _clean(repo)
         assert not any("worktree-reap" in c for c in report.commands)
         assert any("by hand" in line for line in report.skipped)
+
+    @pytest.mark.parametrize("dirname", ["plain-name", "my wt", "wt $(touch pwned)", "a;b", "it's"])
+    def test_the_reap_command_splits_back_to_exactly_the_directory_name(
+        self, repo: Path, dirname: str
+    ) -> None:
+        worktree = _merged_and_held(repo, _NAME, repo / ".claude" / "worktrees" / dirname)
+        (_scratch(worktree) / "notes.md").write_text("x\n", encoding="utf-8")
+
+        _line, commands = branch_cleanup._held_worktree_advice(repo, _NAME, worktree)
+
+        assert [shlex.split(command)[-4:] for command in commands] == [
+            ["worktree-reap", "--reap", "--only", dirname]
+        ]
 
     def test_unreadable_scratch_prints_the_human_line(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
