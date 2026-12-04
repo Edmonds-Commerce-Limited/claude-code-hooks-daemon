@@ -274,10 +274,10 @@ class TestOutput:
         assert row["verdict"] == "LIVE"
 
     @pytest.mark.parametrize("changed_ago", [2 * _DAY, 0.25 * 3600])
-    def test_a_pidless_background_record_holds_only_an_entry_changed_inside_the_window(
+    def test_a_pidless_background_record_still_holds_a_quiet_entry_in_the_report(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], changed_ago: float
     ) -> None:
-        """N846: a record with no pid no longer holds a quiet entry until it is a day old."""
+        """N846 releases on evacuation only: scratch-sweep keeps the record's 24-hour hold."""
         clock = time.time() + 3 * _DAY
         tree.file("t7.txt", b"x")
         tree.set_tree_mtime("t7.txt", clock - changed_ago)
@@ -292,4 +292,4 @@ class TestOutput:
         assert _run(tree, _args(tree, as_json=True), now=clock) == 0
         (row,) = json.loads(capsys.readouterr().out)["entries"]
         held = any("tracked background command" in reason for reason in row["reasons"])
-        assert held is (changed_ago < 3600), row
+        assert held, row

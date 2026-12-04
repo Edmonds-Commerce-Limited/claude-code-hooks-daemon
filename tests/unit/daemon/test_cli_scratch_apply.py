@@ -367,6 +367,29 @@ class TestEndToEnd:
         assert (tree.root / "old" / "sub" / "b.txt").read_bytes() == b"beta"
         assert archive_id in capsys.readouterr().out
 
+    def test_apply_still_holds_an_entry_named_by_a_young_pidless_record(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """N846 is about evacuation: a scratch-sweep --apply keeps the 24-hour record hold."""
+        now = time.time() + 3 * _DAY
+        _old_entry(tree, now)
+        project = _project(tree)
+        untracked = project / ".claude" / "hooks-daemon" / "untracked"
+        untracked.mkdir()
+        record = {
+            "command": f"pytest > {(tree.root / 'old' / 'a.txt').resolve()} 2>&1",
+            "recorded_at": now - 3600,
+            "run_in_background": True,
+        }
+        (untracked / "background-processes.jsonl").write_text(json.dumps(record) + "\n")
+
+        assert _run(_parse(project, "--apply", "--json"), now=now) == 0
+
+        document = json.loads(capsys.readouterr().out)
+        (row,) = [row for row in document["entries"] if row["name"] == "old"]
+        assert row.get("outcome") != "archived", document
+        assert (tree.root / "old" / "a.txt").read_bytes() == b"alpha"
+
     def test_the_keep_cap_comes_from_scratch_keep_max_keeps(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:

@@ -2868,8 +2868,11 @@ class ScratchConfig(BaseModel):
     background_record_max_age_hours: Annotated[int, Field(ge=1)] = Field(
         default=24,
         description=(
-            "How long a tracked background command keeps the scratch entries it names "
-            "LIVE; one whose recorded pid still runs also holds past it"
+            "Upper limit on how long a tracked background command keeps the scratch "
+            "entries it names LIVE in scratch-sweep; a merged worktree's evacuation "
+            "releases one with no running process recorded once the entry is quiet "
+            "(branches.evacuation_quiet_minutes); a recorded pid that still runs also "
+            "holds past it"
         ),
     )
     sweep: ScratchSweepConfig = Field(default_factory=ScratchSweepConfig)

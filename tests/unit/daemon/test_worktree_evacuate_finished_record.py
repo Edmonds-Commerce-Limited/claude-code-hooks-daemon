@@ -1,11 +1,11 @@
 """A finished background command no longer pins a merged worktree's quiet scratch (N838).
 
-``read_background_records`` holds a record whose pid has exited for a day, because
-an exited wrapper's child may still run. For the evacuation of a MERGED worktree
-that hold is released once the entry has been quiet for
-``branches.evacuation_quiet_minutes``: a running child is also seen by the
-``/proc`` scans. Every other hold stays: no recorded pid, a pid that is running,
-an entry changed inside the window.
+``read_background_records`` holds a record for a day, because an exited wrapper's
+child may still run. For the evacuation of a MERGED worktree that hold is released
+for a record not shown running (no pid, or an exited one, N846) once the entry has
+been quiet for ``branches.evacuation_quiet_minutes``: a running child is also seen
+by the ``/proc`` scans. Every other hold stays: a pid that is running, an entry
+changed inside the window.
 
 Real repository, real linked worktree, real classification, store and GNU tar.
 """
@@ -83,7 +83,7 @@ class TestFinishedRecordReleasedOnceQuiet:
         assert _NAME not in _heads(main), lines
         assert "restore" in lines, lines
         assert "RELEASED" in lines, lines
-        assert "process exited" in lines, lines
+        assert "no running process is recorded for it" in lines, lines
 
     def test_a_record_with_no_pid_on_a_quiet_entry_is_released_and_archived(
         self, main: Path
@@ -97,6 +97,8 @@ class TestFinishedRecordReleasedOnceQuiet:
         lines = "\n".join(render(report))
         assert not _worktree(main).exists(), lines
         assert "RELEASED" in lines, lines
+        assert "no running process is recorded for it" in lines, lines
+        assert "process exited" not in lines, lines
 
     def test_a_shell_backgrounded_record_on_a_quiet_entry_is_released(self, main: Path) -> None:
         entry = _entry(main)
