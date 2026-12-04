@@ -231,8 +231,9 @@ class TestProjectedTrigger:
 
     def test_threshold_wins_the_label_when_both_apply(self) -> None:
         due = _due(_snapshot(five=98.0), minutes={"five_hour": 2.0})
-        assert due == CompactionDue("five_hour", 98.0, FUTURE, TRIGGER_THRESHOLD)
+        assert due is not None
         assert due.minutes_to_limit is None
+        assert due == CompactionDue("five_hour", 98.0, FUTURE, TRIGGER_THRESHOLD)
 
     def test_projection_respects_the_context_floor_and_enabled_switch(self) -> None:
         minutes = {"five_hour": 5.0}
