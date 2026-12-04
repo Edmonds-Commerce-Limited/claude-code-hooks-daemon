@@ -16,6 +16,7 @@ a Task-tool worktree), so the handler is deliberately payload-defensive:
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.event import EventType
 from claude_code_hooks_daemon.core.hook_result import HookResult
+from claude_code_hooks_daemon.core.worktree_side import SPARE_LOCK_REASON, mark_origin
 from claude_code_hooks_daemon.handlers.worktree_remove import worktree_remove_handler as wrh
 from claude_code_hooks_daemon.handlers.worktree_remove.worktree_remove_handler import (
     WorktreeRemoveHandler,
@@ -87,13 +89,48 @@ class TestHandle:
 
     def test_prunes_deleted_worktree_registration(self, repo: Path) -> None:
         wt = _add_worktree(repo, "gone-abc123")
+        mark_origin(wt, repo)
         assert wt.name in _worktree_list(repo)
         # Simulate Claude Code deleting the directory but leaving the registration
-        import shutil
-
         shutil.rmtree(wt)
         WorktreeRemoveHandler().handle({"cwd": str(repo)})
         assert wt.name not in _worktree_list(repo)
+
+    def test_spares_a_deleted_registration_with_no_origin_marker(self, repo: Path) -> None:
+        # Plan 00646 Task 1.2: without proof this side made it, the record may
+        # be live on the other side of a shared checkout.
+        wt = _add_worktree(repo, "unmarked-abc123")
+        shutil.rmtree(wt)
+        WorktreeRemoveHandler().handle({"cwd": str(repo)})
+        assert wt.name in _worktree_list(repo)
+        assert "locked" not in _worktree_list(repo)
+
+    def test_spares_a_record_live_on_the_other_side(self, repo: Path) -> None:
+        wt = _add_worktree(repo, "far-abc123")
+        recorded = f"/nonexistent-root/.claude/worktrees/{wt.name}"
+        (wt / ".git").write_text(f"gitdir: /nonexistent-root/.git/worktrees/{wt.name}\n")
+        (repo / ".git" / "worktrees" / wt.name / "gitdir").write_text(f"{recorded}/.git\n")
+        WorktreeRemoveHandler().handle({"cwd": str(repo)})
+        assert recorded in _worktree_list(repo)
+
+    def test_a_stale_spare_lock_never_blocks_the_owning_sides_removal(self, repo: Path) -> None:
+        wt = _add_worktree(repo, "spare-locked-abc123")
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "lock", "--reason", SPARE_LOCK_REASON, str(wt)],
+            check=True,
+        )
+        WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert not wt.exists()
+        assert wt.name not in _worktree_list(repo)
+
+    def test_another_lock_still_holds_the_worktree(self, repo: Path) -> None:
+        wt = _add_worktree(repo, "owner-locked-abc123")
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "lock", "--reason", "owner hold", str(wt)],
+            check=True,
+        )
+        WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert wt.exists()
 
     def test_removes_worktree_when_path_given(self, repo: Path) -> None:
         wt = _add_worktree(repo, "live-def456")

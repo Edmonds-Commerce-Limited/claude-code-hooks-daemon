@@ -19,10 +19,22 @@ _LISTING = (
 def test_every_record_carries_path_branch_and_markers() -> None:
     assert parse_worktree_porcelain(_LISTING) == (
         WorktreeRecord(Path("/repo"), "main", locked=False, prunable=False),
-        WorktreeRecord(Path("/repo/untracked/worktrees/a"), "feat/a", locked=True, prunable=False),
+        WorktreeRecord(
+            Path("/repo/untracked/worktrees/a"),
+            "feat/a",
+            locked=True,
+            prunable=False,
+            lock_reason="reason",
+        ),
         WorktreeRecord(Path("/gone"), "old", locked=False, prunable=True),
         WorktreeRecord(Path("/repo/detached"), None, locked=False, prunable=False),
     )
+
+
+def test_a_lock_without_a_reason_reads_as_an_empty_reason() -> None:
+    records = parse_worktree_porcelain("worktree /a\nlocked\n\nworktree /b\n")
+
+    assert [(r.locked, r.lock_reason) for r in records] == [(True, ""), (False, None)]
 
 
 def test_records_without_blank_separators_are_still_split_on_the_worktree_line() -> None:

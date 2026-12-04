@@ -192,6 +192,8 @@ class WorktreeRecord:
         locked: Whether it carries a ``locked`` line (a deliberate hold).
         prunable: Whether git marks it ``prunable`` (its directory is gone).
         bare: Whether it is the bare repository itself (a ``bare`` line).
+        lock_reason: The text after ``locked`` (``""`` for a lock with no
+            reason), or None when the record is not locked.
     """
 
     path: Path
@@ -199,6 +201,7 @@ class WorktreeRecord:
     locked: bool
     prunable: bool
     bare: bool = False
+    lock_reason: str | None = None
 
 
 def parse_worktree_porcelain(listing: str) -> tuple[WorktreeRecord, ...]:
@@ -220,7 +223,8 @@ def parse_worktree_porcelain(listing: str) -> tuple[WorktreeRecord, ...]:
             branch = line[len(_BRANCH_LINE_PREFIX) :].strip()
             records[-1] = replace(records[-1], branch=branch)
         elif line.split(" ", 1)[0] == _LOCKED_MARKER:
-            records[-1] = replace(records[-1], locked=True)
+            reason = line.split(" ", 1)[1] if " " in line else ""
+            records[-1] = replace(records[-1], locked=True, lock_reason=reason)
         elif line.split(" ", 1)[0] == _PRUNABLE_MARKER:
             records[-1] = replace(records[-1], prunable=True)
         elif line.strip() == _BARE_MARKER:

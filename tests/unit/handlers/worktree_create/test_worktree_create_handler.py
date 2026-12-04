@@ -12,6 +12,7 @@ Tests run against a real temporary git repo — faithful to the production path.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -29,6 +30,7 @@ from claude_code_hooks_daemon.core.worktree_seed import (
     SEED_MODE_SYMLINK,
     SeedEntry,
 )
+from claude_code_hooks_daemon.core.worktree_side import WorktreeSide, classify_worktrees
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
     WorktreeCreateHandler,
 )
@@ -190,6 +192,23 @@ class TestHandle:
         assert get("hooksDaemonRoute") == "worktree_create"
         assert get("hooksDaemonCreator") == "sid-456:"
         assert get("hooksDaemonCreated").isdigit()
+
+    def test_writes_the_origin_marker_so_a_gone_worktree_is_truly_gone(self, repo: Path) -> None:
+        # Plan 00646 Task 1.2: the marker is this side's proof it made the
+        # worktree, so a prune from here may drop the record once it is gone.
+        result = WorktreeCreateHandler().handle(self._input(repo))
+        path = Path(result.worktree_path or "")
+        shutil.rmtree(path)
+        sides = {c.record.path.name: c.side for c in classify_worktrees(repo)}
+        assert sides[path.name] is WorktreeSide.TRULY_GONE
+
+    def test_a_failed_marker_write_still_answers(self, repo: Path) -> None:
+        with patch(
+            "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler.mark_origin",
+            side_effect=PermissionError("read-only admin dir"),
+        ):
+            result = WorktreeCreateHandler().handle(self._input(repo))
+        assert Path(result.worktree_path or "").is_dir()
 
     def test_path_is_semantic_and_absolute(self, repo: Path) -> None:
         handler = WorktreeCreateHandler()

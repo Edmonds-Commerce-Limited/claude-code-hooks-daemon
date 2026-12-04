@@ -9605,3 +9605,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: HIGH: the pool fills with every merge and blocks new work for a day.
 
 **Status**: ✅ Fixed by Plan 00646 Task 2.9 (release note 148): a merged worktree's evacuation archives an entry held by its age alone (TTL) once nothing in it has changed for `branches.evacuation_quiet_minutes` (default 60); a REFERENCED entry, old or young, is archived as REFERENCED in a never-expiring archive; an entry in use, and a KEPT, PROTECTED or STUCK one, still holds the worktree, and the check is repeated before packing. Plain `scratch-sweep --apply` keeps the TTL.
+
+### N827 — secret_file_guard denies a throwaway script whose `cd` target is a variable
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a probe of `git worktree lock` was refused twice. A `bash -c` command starting `cd $d` (a scratch entry path from `scratch new`) was denied under R-SECRET-BASH-MENTION, and a `Write` of the same steps as a script taking the directory as `$1` was denied under R-SECRET-SCRIPT-AUTHOR. Both said "where this command's paths lead could not be worked out". Neither named a protected path; the script wrote only into a fresh temporary repository.
+
+**Severity**: LOW: the probe moved into a pytest test, which was the better home anyway; but any script that changes into a directory given as a variable is refused, which pushes work towards less checkable shapes.
+
+**Status**: ⬜ Open. Fix direction: when a `cd` target cannot be resolved, judge the later relative paths against the configured protected globs by their basenames and relative shapes, and deny only when one of them could match; for an authored script, a positional-parameter `cd` should not on its own make every path unresolvable. Test first.

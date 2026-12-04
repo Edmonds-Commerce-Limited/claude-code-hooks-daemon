@@ -19,6 +19,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.events import EventType
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import worktree_side
 from claude_code_hooks_daemon.handlers.worktree_remove import worktree_remove_handler as wrh
 from claude_code_hooks_daemon.handlers.worktree_remove.worktree_remove_handler import (
     WorktreeRemoveHandler,
@@ -61,7 +62,11 @@ def _run_recording(main_repo: Path, load: tuple[float, float, float]) -> dict[st
 
     handler = WorktreeRemoveHandler()
     handler._branches = BranchesConfig(default="main")
-    with patch.object(wrh, "run_git", recording), patch(_LOAD_PATH, return_value=load):
+    with (
+        patch.object(wrh, "run_git", recording),
+        patch.object(worktree_side, "run_git", recording),
+        patch(_LOAD_PATH, return_value=load),
+    ):
         handler.handle({"cwd": str(main_repo), "worktree_path": str(worktree)})
     assert "worktree remove" in seen, "the removal was never attempted"
     return seen
