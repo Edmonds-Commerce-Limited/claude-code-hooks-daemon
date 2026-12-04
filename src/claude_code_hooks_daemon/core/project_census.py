@@ -50,6 +50,7 @@ from claude_code_hooks_daemon.daemon.install_layout import (
 from claude_code_hooks_daemon.daemon.validation import load_config_safe
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import git_deadline, is_linked_worktree
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.teamchat_seat import (
     CommandRunner,
     SeatState,
@@ -279,7 +280,7 @@ def deepest_root(path: Path, roots: list[CensusRoot]) -> CensusRoot | None:
     best_depth = -1
     for root in roots:
         base = root.resolved().resolve()
-        if (target == base or target.is_relative_to(base)) and len(base.parts) > best_depth:
+        if path_is_relative_to(target, base) and len(base.parts) > best_depth:
             best, best_depth = root, len(base.parts)
     return best
 

@@ -42,6 +42,7 @@ from claude_code_hooks_daemon.core.scratch_walk import WalkBudget
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.daemon.team_seat_cli import load_team_seat_config
 from claude_code_hooks_daemon.utils.container_detection import running_under_claude_code
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.teamchat_seat import (
     CommandRunner,
     default_command_runner,
@@ -202,7 +203,7 @@ def run_census(
         stdout.write("project-census is disabled (project_census.enabled: false)\n")
         return EXIT_OK
     untracked = get_untracked_dir(project_root)
-    if output is not None and not output.resolve().is_relative_to(untracked.resolve()):
+    if output is not None and not path_is_relative_to(output.resolve(), untracked.resolve()):
         stderr.write(f"error: --output must be inside this project's untracked dir {untracked}\n")
         return EXIT_BAD_OUTPUT
 
