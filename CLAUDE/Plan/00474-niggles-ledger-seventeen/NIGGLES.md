@@ -9715,3 +9715,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: MEDIUM: merged worktrees and their branches stay held for as long as the session lives (the merged pool fills), and the stated rule ("an old, quiet session directory can go while its owner still runs elsewhere") does not hold across checkouts.
 
 **Status**: ⬜ Open. Fix direction: match the relative needle only as a relative token (not preceded by `/` or another path component), or resolve each token against the process's cwd and compare resolved paths; keep the absolute needle as is. Tests: an absolute path into another checkout with the same relative tail does not pin; a relative token typed in this checkout still does. Test first.
+
+### N837 — a jq alternative group in a quoted argument is denied as an unreadable glob
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a `gh pr view --json ... --jq` filter ending in a parenthesised `//` alternative (a plus sign, an open paren, a field, two slashes, an empty string, a close paren) and an `echo` of the same text were denied R-SECRET-BASH-MENTION with "where this command's paths lead could not be worked out", while a group with no plus sign in front, or with no `//`, was allowed. The guard rescans a quoted body for extglob words because `bash -c` may run it, and `+(...)` reads as an extglob. The `/` splits the word into path components, so the first component holds a group that never closes. `_component_regex` returned None for it, the word expansion stopped with `IncompleteScanError`, and `fails_closed` turned that into a deny of a read-only command.
+
+**Severity**: LOW: a harmless command was refused (the jq `//` operator is common in `gh --jq` filters), and the message named no word and no fix.
+
+**Status**: ✅ Fixed. An unclosed extglob group is read as any name (the wide reading already used for a nested group and by the spelling check), so the word is judged against the protected globs like any other: allowed when it cannot reach a protected path, denied when it can. Quoted bodies are still rescanned and real resolution failures still fail closed. `_component_regex` can no longer return None, so its callers lost their dead stop branch. Tests: `tests/unit/handlers/pre_tool_use/test_secret_file_guard_quoted_extglob_slash.py`.

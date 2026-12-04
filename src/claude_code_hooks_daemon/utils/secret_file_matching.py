@@ -4894,7 +4894,6 @@ _WORD_GLOB_UNREADABLE: Final[str] = (
 #: past NAME_MAX or PATH_MAX names nothing the shell could open either (N117).
 _ABSENT_ERRNOS: Final[frozenset[int]] = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG})
 _GLOBSTAR: Final[str] = "**"
-_WORD_GLOB_UNREADABLE_PATTERN: Final[str] = "a globbed word holds a pattern the guard cannot read"
 #: An extglob operator (``?( *( +( @( !(``), live once ``shopt -s extglob`` is on.
 _EXTGLOB_OPENER: Final[re.Pattern[str]] = re.compile(r"[?*+@!]\(")
 
@@ -5097,8 +5096,6 @@ class _WordGlobWalk:
         if not _component_is_pattern(component):
             return self._literal(reached, component, last)
         pattern = _component_regex(component, not self.default_semantics)
-        if pattern is None:
-            raise _WordGlobStopped(_WORD_GLOB_UNREADABLE_PATTERN)
         hidden = component.startswith(".") or not self.default_semantics
         return [
             found
@@ -5123,8 +5120,6 @@ class _WordGlobWalk:
         if not links:
             return []
         pattern = _component_regex(component, not self.default_semantics)
-        if pattern is None:
-            raise _WordGlobStopped(_WORD_GLOB_UNREADABLE_PATTERN)
         hidden = component.startswith(".") or not self.default_semantics
         return [
             _Reached(f"{reached.path.rstrip('/')}/{listed.name}", True)
@@ -5218,12 +5213,14 @@ _EXTGLOB_REGEX: Final[dict[str, str]] = {
 _ANY_NAME_REGEX: Final[str] = ".*"
 
 
-def _extglob_regex(component: str) -> str | None:
-    """Regex for a component holding extglob groups; None when a group does not close.
+def _extglob_regex(component: str) -> str:
+    """Regex for a component holding extglob groups; a group that does not close is anything.
 
-    A group that does not close here had its word split (at a ``|`` or a
-    paren) before it reached the guard, and a nested group is not read: the
-    first cannot be judged at all, the second is widened to anything.
+    A group that does not close here had its word split (at a ``|``, a paren
+    or a ``/``, as in a quoted jq ``+(.b//"")``) before it reached the guard,
+    and a nested group is not read. Both are widened to anything, the
+    superset of what the group could have matched, so the word is judged
+    against the protected globs instead of being refused outright.
     """
     if any(char in component for char in _UNTRANSLATED_IN_EXTGLOB):
         # A bracket, an escape or a quote beside a group is not read here: anything.
@@ -5238,7 +5235,7 @@ def _extglob_regex(component: str) -> str | None:
             continue
         close = component.find(")", opener.end())
         if close == -1:
-            return None
+            return _ANY_NAME_REGEX
         body = component[opener.end() : close]
         if "(" in body:
             return _ANY_NAME_REGEX
@@ -5253,20 +5250,18 @@ _COMPONENT_REGEX_CACHE_SIZE: Final[int] = 4096
 
 
 @functools.lru_cache(maxsize=_COMPONENT_REGEX_CACHE_SIZE)
-def _component_regex(component: str, ignore_case: bool = True) -> re.Pattern[str] | None:
-    """``component`` as a whole-name regex matching at least what bash would; None if unreadable.
+def _component_regex(component: str, ignore_case: bool = True) -> re.Pattern[str]:
+    """``component`` as a whole-name regex matching at least what bash would.
 
     Every shell pattern this module matches is read here (Ledger 00474 N716):
     a plain glob by :func:`_shell_glob_regex`, an extglob (``@(a|b)``) by
     :func:`_extglob_regex`; one whose group does not close in the component
-    cannot be read: None. ``ignore_case`` is for a caller that cannot rule
+    matches any name (a valid jq ``+(.b//"")`` splits that way). ``ignore_case`` is for a caller that cannot rule
     ``nocaseglob`` in or out: a name matches under EITHER reading, since a
     case-blind negated bracket (``[!b]``) excludes ``B``, which bash's default matches.
     """
     if _EXTGLOB_OPENER.search(component) is not None:
         translated = _extglob_regex(component)
-        if translated is None:
-            return None
     else:
         translated = _shell_glob_regex(component)
     either = f"(?:{translated})|(?i:{translated})" if ignore_case else translated
@@ -5363,8 +5358,7 @@ def _component_spells(spelling: str, name: str, *, ignore_case: bool = True) -> 
     """
     if not _component_is_pattern(spelling):
         return spelling == name
-    pattern = _component_regex(spelling, ignore_case)
-    return pattern is None or pattern.match(name) is not None
+    return _component_regex(spelling, ignore_case).match(name) is not None
 
 
 def expand_word_glob(
