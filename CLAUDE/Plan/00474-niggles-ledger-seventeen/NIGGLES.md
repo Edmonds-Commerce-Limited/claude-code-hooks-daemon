@@ -10028,4 +10028,4 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: LOW: a false deny with a clear workaround (an absolute path). The opposite direction matters more: a `cd` out of the repository followed by a relative write may be judged against the wrong base and wrongly allowed. Not yet checked.
 
-**Status**: ⬜ Open. Fix direction: resolve redirect and write targets against the working directory the command reaches, as secret_file_guard places `cd` targets. Check the outward case first.
+**Status**: ✅ Not a defect (fact-check `subagent-reports/261204-plan-fact-checker-n861` reply, and a re-read of the command). The denied command was `cd X && git status --short | head -5; git merge ... > ../../...`: the `;` puts the merge in its own statement, which runs from the start directory if the `cd` fails. The guard reads a statement after `;` or `||` from the start directory on purpose (`tests/unit/handlers/pre_tool_use/test_project_containment.py:1630-1634`), and joins targets to the `cd` directory only along a `&&` chain (`project_containment.py:583-626`). The outward case is denied (`:1637`). The deny was correct.
