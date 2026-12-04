@@ -9104,7 +9104,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged branches stay in the pool for ever and the stop guard names them on every stop.
 
-**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). `branch-sweep --clean --apply` now archives a proven-merged worktree's scratch into the main checkout's store (restorable with `scratch-sweep restore <id>`) and then removes the worktree, with no typed confirmation; anything else a removal would lose, or a live process in the worktree, still keeps it. Decision on (2): a tracked line naming a scratch path still marks it referenced, so that entry still keeps its worktree. Original proposal: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
+**Status**: ✅ Fixed by [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). `branch-sweep --clean --apply` now archives a proven-merged worktree's scratch into the main checkout's store (restorable with `scratch-sweep restore <id>`) and then removes the worktree, with no typed confirmation; anything else a removal would lose, or a live process in the worktree, still keeps it. Decision on (2): a tracked line naming a scratch path still marks it referenced, so that entry still keeps its worktree. Original proposal: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
 
 ### N775 — a perf-sweep timing assertion fails a ledger-only pull request by 4 percent
 
@@ -9124,7 +9124,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: merged branches pile up in the pool and the stop guard names them on every stop. Related to N774.
 
-**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). `untracked/config-changes/` and `untracked/truth-changes/` are in the default `branches.cleanup_after_merge.regenerable` list; the runtime files named above count as regenerable only in a self-install checkout, because a client's daemon keeps them under `.claude/hooks-daemon/untracked/`; `untracked/scratch/` is archived by the sweep (N774). Agent notes written directly under `untracked/` (outside `scratch/`) still keep the worktree.
+**Status**: ✅ Fixed by [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). `untracked/config-changes/` and `untracked/truth-changes/` are in the default `branches.cleanup_after_merge.regenerable` list; the runtime files named above count as regenerable only in a self-install checkout, because a client's daemon keeps them under `.claude/hooks-daemon/untracked/`; `untracked/scratch/` is archived by the sweep (N774). Agent notes written directly under `untracked/` (outside `scratch/`) still keep the worktree.
 
 ### N777 — `housekeeping --run scratch-sweep-apply` removes nothing while the scratch caps stay at BLOCK
 
@@ -9414,7 +9414,18 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: HIGH: the owner rules sprawl intolerable, and a wrong-side prune breaks live work.
 
-**Status**: ⬜ Open, planned in [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md), queued after branch hygiene works cleanly. Fix direction: judge each worktree from where its path resolves; keep valued worktrees, remove lossless ones only by a re-checked machine proof; a read-only cross-project census. Test first. Related: Plan 00519 (relative worktree links, Blocked).
+**Status**: ✅ Fixed by [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md). The work shipped in these PRs and release notes:
+
+- Each worktree record is classified `live`, `foreign-side`, `unverifiable` or `truly-gone` (release note 144).
+- The daemon's own prune spares the other side's records (PR 362, release note 151).
+- `R-GIT-WORKTREE-PRUNE-OTHER-SIDE` denies a bare prune or remove over them (PR 365, release note 152).
+- Every reap, sweep and stale-checkout surface reads the side (PR 366, release note 154).
+- One keep/remove/human verdict per worktree, with a proof re-read before removal and worktree counts at session start and stop (PR 371, release note 158).
+- N774 and N776 are fixed (Task 2.3).
+- A read-only `project-census` (PR 369, release note 157).
+- The core worktree guidance no longer offers a bare prune or `rm -rf` (release note 162).
+
+Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
 
 ### N806 — a scratch archive that fails part-way reports only the error, with no restore lines for the entries it already archived
 
@@ -9464,7 +9475,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: a direct cause of worktree sprawl (N805).
 
-**Status**: ⬜ Open. Fix direction: an advisory (later a guard) on a write to a loose path under a worktree's `untracked/` that points at `hooks-daemon scratch new`. Related: [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md). Test first.
+**Status**: ⬜ Open. Fix direction: an advisory (later a guard) on a write to a loose path under a worktree's `untracked/` that points at `hooks-daemon scratch new`. Related: [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md). Test first.
 
 ### N811 — a local branch appeared with no record of who created it
 
@@ -9484,7 +9495,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: HIGH: the sweep removed a branch and worktree that were about to be used.
 
-**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.6 (release note 145). A local branch whose reflog shows no work of its own and was created inside `branches.unstarted_grace_hours` (default 24) is open work: outside the merged pool and the clean sweep, reported as just created. Older, it is merged as before. Only a commit, cherry-pick, revert or `Merge made by` reflog entry counts as work, so a rebase does not end it; with no reflog (or an unreadable one) the age is the worktree's creation, else the loose ref file's time, else the tip commit's date. Integration-line tips are covered too. Known limit: no reflog, no worktree and a packed ref. The reflog rule is shared with the stop guard in `core/branch_reflog.py`.
+**Status**: ✅ Fixed by [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.6 (release note 145). A local branch whose reflog shows no work of its own and was created inside `branches.unstarted_grace_hours` (default 24) is open work: outside the merged pool and the clean sweep, reported as just created. Older, it is merged as before. Only a commit, cherry-pick, revert or `Merge made by` reflog entry counts as work, so a rebase does not end it; with no reflog (or an unreadable one) the age is the worktree's creation, else the loose ref file's time, else the tip commit's date. Integration-line tips are covered too. Known limit: no reflog, no worktree and a packed ref. The reflog rule is shared with the stop guard in `core/branch_reflog.py`.
 
 ### N813 — a branch keep cannot be lifted once its reason no longer holds
 
@@ -9494,7 +9505,7 @@ The review's harmless main gaps are recorded as N771.
 
 **Severity**: MEDIUM: stale keeps hold pool slots the creation guard counts.
 
-**Status**: ✅ Fixed by [Plan 00646](../00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.8, PR 358 (release note 147): `branch-keep <name> --lift --reason ...`. A lift is a newer event in the keep note, so a remote copy cannot bring the keep back; it only makes a branch eligible for the proof-based sweep, so an agent may lift.
+**Status**: ✅ Fixed by [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.8, PR 358 (release note 147): `branch-keep <name> --lift --reason ...`. A lift is a newer event in the keep note, so a remote copy cannot bring the keep back; it only makes a branch eligible for the proof-based sweep, so an agent may lift.
 
 ### N814 — write_protected_paths denied a read-only `git notes show` loop
 
@@ -9725,3 +9736,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: MEDIUM: merged worktrees and their branches stay in the merged pool for a day per stray record, and the refusal does not say what holds them.
 
 **Status**: ✅ Fixed by Plan 00646 follow-up (release note 160): `command_names_path` resolves a bare relative needle against a leading `cd <literal absolute path> &&` (not `;`, no `..` in the target) that nothing later undoes. Any of these holds: a later directory change or re-rooting flag, a lone `&`, a run-time built path (`$`, backtick, `~`), a `..` anywhere in the rest, or any absolute path in this checkout. The release also needs `realpath(cd_dir/needle)` to differ from `realpath(root/needle)`. The evacuation refusal line now appends the row's first reason. Three review rounds each found false releases (a `;` after a failed cd, a lone `&`, tools that re-root, `..` words and glued `-d..`, symlinked scratch), all fixed test-first.
+
+### N838 — a merged worktree is held for a day by a finished background command that wrote its scratch
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: after each of six merges in one day, `branch-sweep --clean --remote --apply` deleted the remote branch but kept the local worktree with `evacuation refused: <file>: LIVE (a tracked background command names the entry)`. Each record was a finished command that had run inside that worktree and written a scratch file by a relative path. `read_background_records` holds a record whose pid has exited until it is `scratch.background_record_max_age_hours` (24) old, on the grounds that an exited wrapper's child may still run. A running child is also seen by the `/proc` scans (its cwd, its command line and environment, its open files and maps). The merged pool rose to 6 of 10 with branches whose work was on `main`.
+
+**Severity**: MEDIUM: every merge in a busy day leaves a branch in the merged pool for up to a day, and a session that merges often reaches the creation cap on held branches alone.
+
+**Status**: ⬜ Open. Fix direction: measure which wrapper shapes leave a child that the `/proc` scans miss. If none is found, release an exited-pid record's hold on an entry in a merged worktree once the entry has been quiet for `branches.evacuation_quiet_minutes`, the rule Task 2.9 applies to age-held entries. Test first.

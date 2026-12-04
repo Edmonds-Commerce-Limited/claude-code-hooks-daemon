@@ -1,4 +1,4 @@
-# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard), Plan 00625 (daemon-auto-upgrade), Plan 00643 (release_call) and Plan 00644 (claude_md.rules_format, claude_md.hot_rules, claude_md.max_block_tokens, claude_md.promotion.min_agents).
+# Drafted by Plan 00646 (branches.evacuation_quiet_minutes, branches.unstarted_grace_hours, project_census), Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard), Plan 00625 (daemon-auto-upgrade), Plan 00643 (release_call) and Plan 00644 (claude_md.rules_format, claude_md.hot_rules, claude_md.max_block_tokens, claude_md.promotion.min_agents).
 version: "3.77.0"
 date: "UNRELEASED"
 
@@ -24,6 +24,24 @@ config_changes:
       example_yaml: |
         branches:
           evacuation_quiet_minutes: 60
+    - key: branches.unstarted_grace_hours
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00646 Tasks 2.6 and 2.11, N812 and N826). How long a branch
+        at the default (or an integration line) tip that has made no commit of
+        its own stays open work instead of reading as merged. The branch
+        inventory, branch-sweep --clean, the stop guard, the creation guard,
+        branch-preflight and the pool banner share this one reflog rule, so a
+        branch made for a sub-agent is neither counted in the merged pool nor
+        swept before its first commit. Only a reflog entry that made a commit
+        counts as work. Default 24 (minimum 1).
+      migration_note: >-
+        Nothing to do. Raise it if branches are routinely created more than a
+        day before their first commit.
+      example_yaml: |
+        branches:
+          unstarted_grace_hours: 24
     - key: branches.reject
       recommended: false
       dormant: false
@@ -215,9 +233,11 @@ config_changes:
       recommended: false
       dormant: false
       description: >-
-        NEW (Plan 00646). How long a tracked background command that has no
-        recorded pid keeps the scratch entries it names LIVE. Default 24
-        (minimum 1). A record with a pid holds while that process runs. Before
+        NEW (Plan 00646). How long a tracked background command keeps the
+        scratch entries it names LIVE. Default 24 (minimum 1). A record whose
+        recorded pid is still running also holds past it, until that process
+        ends; a record whose process has exited still holds until it is this
+        old, because an exited wrapper's child may still run (N838). Before
         this, every record held its entries for ever, so one stale command
         pinned a whole session directory and the sweep never archived it.
       migration_note: >-
