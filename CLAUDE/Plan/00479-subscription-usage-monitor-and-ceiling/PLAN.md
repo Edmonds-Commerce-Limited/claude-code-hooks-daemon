@@ -313,7 +313,7 @@ Tasks (TDD, red test first in each):
 
   A missing, stale or malformed reading is never due (Task 4.7's rule).
 
-- [ ] ⬜ **Task 9.3**: Supervisor: read the record, inject one continuing
+- [x] ✅ **Task 9.3** (PR 377, merge `e61ca2cb5`): Supervisor: read the record, inject one continuing
   `/compact` at the next safe point under the rules above, and mark the record
   done. Inject nothing while a pause (Task 4.5) is in force; the pause owns
   that compaction.
@@ -324,16 +324,23 @@ Tasks (TDD, red test first in each):
   stands down for that window. A threshold above a ceiling is not an error:
   the pause simply comes first.
 
-- [ ] ⬜ **Task 9.5**: Status line marker for "compaction due before the
-  limit". Release note, `config-changes` entry, handler and supervisor docs
-  (`CLAUDE/development/CcySupervisor.md`).
+- [x] ✅ **Task 9.5** (`d207b6d82`; release note 166): Status line marker for
+  "compaction due before the limit". `⏳ compact 7d 98%` (or `~12m` when the
+  projection tripped it) ends the usage segment, computed in
+  `usage_indicator.py` from the same `pre_limit_compaction_due`; explained by
+  `status-line-explained`; documented in `CLAUDE/development/CcySupervisor.md`.
+  No config option, so no `config-changes` entry.
 
 - [ ] ⬜ **Task 9.6** (the coordinator's suggestion, adopted): per-account
   rise.
 
-  - Append each usage change to a bounded JSONL history, keyed by the weekly
+  - [x] Append each usage change to a bounded JSONL history, keyed by the weekly
     reset time, which tells accounts apart without naming them
-    (`UsageTracker._persist_locked`; see the Task 9.1 report).
+    (`UsageTracker._persist_locked`; see the Task 9.1 report). Done in
+    `69505217b` (release note 167): `usage-history.jsonl` beside the snapshot,
+    2,000 lines, changes only.
+  - [ ] Seed `UsageRiseMeter` from that history after a daemon restart (it
+    starts empty today). Open; the report names why it was left.
   - [x] Add a second trigger: the projected time to the limit at the recent rate
     is under 20 minutes. Whichever trigger fires first wins. Done in PR 376:
     `UsageRiseMeter` (an in-memory, lock-guarded record of recent readings, so
