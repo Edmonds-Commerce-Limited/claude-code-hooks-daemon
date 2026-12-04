@@ -15,6 +15,8 @@ from claude_code_hooks_daemon.core.scratch_liveness import (
     entry_liveness,
     read_background_records,
     read_process_cwds,
+    session_hold_reasons,
+    text_names_session,
 )
 
 _NOW = 2_000_000_000.0
@@ -592,3 +594,59 @@ def test_every_reason_is_reported() -> None:
         inputs=_inputs(cwds={1: ENTRY}, commands=(str(ENTRY),)),
     )
     assert len(reasons) == 3
+
+
+class TestDotDotIsNarrowedToTheSessionPath:
+    """Plan 00646 Task 2.5: only a ``..`` that may resolve through the session pins its siblings."""
+
+    NEEDLE = "/p/untracked/scratch/s-X"
+    CHILD = "/p/untracked/scratch/s-X/work"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            f"python {CHILD}/job.py --lib /usr/lib/../share/x",
+            f"python {CHILD}/job.py PATH=/opt/tool/bin/..:/usr/bin",
+            f"python {CHILD}/job.py --note 'a..b' --ver 1..2",
+        ],
+    )
+    def test_an_unrelated_dotdot_does_not_hold_the_siblings(self, text: str) -> None:
+        assert not text_names_session(text, [self.NEEDLE])
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            f"cat {NEEDLE}/../x {CHILD}/a",
+            f"ls {CHILD}/.. {CHILD}/a",
+            f"cd {CHILD} && cat ../cache/x",
+            f"cd {CHILD} && ls x/..",
+            f"cat {CHILD}/../cache/x",
+        ],
+    )
+    def test_a_dotdot_that_resolves_through_the_session_holds_them(self, text: str) -> None:
+        assert text_names_session(text, [self.NEEDLE])
+
+    def test_text_naming_the_session_itself_holds_whatever_it_climbs(self) -> None:
+        assert text_names_session(f"make -C {self.NEEDLE}", [self.NEEDLE])
+
+
+class TestSessionHoldIsOneJudgement:
+    def test_a_cwd_inside_a_child_holds_no_sibling(self) -> None:
+        reasons = session_hold_reasons(
+            resolved=Path("/p/s"),
+            relative=None,
+            cwds={7: Path("/p/s/work")},
+            commands=(),
+            process_texts={},
+        )
+        assert reasons == ()
+
+    def test_a_cwd_at_the_session_holds(self) -> None:
+        reasons = session_hold_reasons(
+            resolved=Path("/p/s"),
+            relative=None,
+            cwds={7: Path("/p/s")},
+            commands=(),
+            process_texts={},
+        )
+        assert len(reasons) == 1

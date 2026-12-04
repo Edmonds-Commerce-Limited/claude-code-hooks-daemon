@@ -125,6 +125,9 @@ class ApplyFacts:
     classify: Callable[[], SweepReport]
     entry_live: Callable[[str], bool]
     referenced: Callable[[str], bool]
+    #: Called just before the post-rename liveness check: drops any shared process
+    #: reading, so that check always reads the process table fresh.
+    discard_shared_reading: Callable[[], None] = lambda: None
 
 
 @dataclass(frozen=True)
@@ -433,13 +436,15 @@ def session_facts(
     child_live: Callable[[str], bool],
     child_referenced: Callable[[str], bool],
     container_referenced: Callable[[], bool],
+    container_live: Callable[[], bool],
 ) -> ApplyFacts:
     """Fresh facts for one session directory's children, read through the parent's.
 
     The classification is the parent's fresh one, narrowed to ``session``'s
     sub-report; a session no longer listed gives an incomplete empty report, so
-    nothing acts. A child is held as live when it, or the session directory in
-    the parent root, is, or when ``session_dir`` holds a keep marker now
+    nothing acts. A child is held as live when it, or the session directory as
+    a container (``container_live``: the sweep's own judgement of what holds
+    every sibling), is, or when ``session_dir`` holds a keep marker now
     (:func:`_session_kept`); referenced when it is, or when anything names the
     container (``container_referenced``: the parent's root sites or an unknown
     reference set).
@@ -456,9 +461,10 @@ def session_facts(
     return ApplyFacts(
         classify=classify,
         entry_live=lambda name: (
-            _session_kept(session_dir) or child_live(name) or parent.entry_live(session)
+            _session_kept(session_dir) or child_live(name) or container_live()
         ),
         referenced=lambda name: container_referenced() or child_referenced(name),
+        discard_shared_reading=parent.discard_shared_reading,
     )
 
 
@@ -536,6 +542,8 @@ def _remove_if_empty(
     born_before = settings.clock().timestamp() - settings.empty_session_hours * 3600
 
     def held() -> bool:
+        # The last check before the removal: never reuse a process read taken earlier.
+        facts.discard_shared_reading()
         if facts.entry_live(name):
             return True
         gone = expired_ids(store.read_events())
@@ -695,6 +703,12 @@ def _skip_reason(row: EntryRow) -> str:
     return f"{pending_verdict(row).value} (not yet due: within its TTL)"
 
 
+def _safe_fresh(facts: ApplyFacts, name: str, *, check_references: bool) -> bool:
+    """:func:`_safe` after the claim's rename, on a process table read now, never an older one."""
+    facts.discard_shared_reading()
+    return _safe(facts, name, check_references=check_references)
+
+
 def _safe(facts: ApplyFacts, name: str, *, check_references: bool = True) -> bool:
     """A fresh liveness and reference reading both say the entry may go.
 
@@ -745,7 +759,7 @@ def _apply_row(
             expected,
             max_inodes=settings.max_inodes,
             max_depth=settings.max_depth,
-            liveness_ok=lambda: _safe(
+            liveness_ok=lambda: _safe_fresh(
                 facts, name, check_references=_reference_holds(row, settings.pressure)
             ),
         )

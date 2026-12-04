@@ -385,3 +385,25 @@ def test_a_refused_removal_gives_a_manifest_less_session_no_manifest(main: Path)
     assert not result.evacuated
     assert (_scratch(main) / _SESSION / "late.txt").is_file()
     assert not (_scratch(main) / _SESSION / MANIFEST_NAME).exists()
+
+
+def test_evacuation_holds_a_session_child_by_the_containers_own_judgement(
+    main: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session pass asks ``container_live`` (the sweep's judgement), not the session as an entry."""
+    from claude_code_hooks_daemon.daemon.cli import _ScratchSources
+
+    now = time.time() + 3 * _DAY
+    _manifest(main, now)
+    _old(_scratch(main) / _SESSION / "work" / "a.txt", b"alpha", now)
+    asked: list[str] = []
+
+    def held(_self: object, _root: Path, _relative: str, session: str) -> bool:
+        asked.append(session)
+        return True
+
+    monkeypatch.setattr(_ScratchSources, "container_live", held)
+    result = _evacuate(main, now)
+    assert asked == [_SESSION]
+    assert not result.evacuated
+    assert (_scratch(main) / _SESSION / "work" / "a.txt").read_bytes() == b"alpha"
