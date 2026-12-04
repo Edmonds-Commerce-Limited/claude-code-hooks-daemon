@@ -9,15 +9,24 @@ such a branch still filled the merged pool. Real repositories throughout.
 
 from __future__ import annotations
 
+import logging
+import os
 import subprocess
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_creation
 from claude_code_hooks_daemon.core.branch_creation import read_pools
 from claude_code_hooks_daemon.core.branch_inventory import Pool, build_inventory, pool_of
-from claude_code_hooks_daemon.core.branch_reflog import ReflogEntry, unstarted_names
+from claude_code_hooks_daemon.core.branch_reflog import (
+    ReflogEntry,
+    creation_time,
+    unstarted_names,
+)
 from tests.conftest import HERMETIC_GIT_EMAIL
 from tests.support.git_fixtures import age_branch_reflog
 
@@ -48,6 +57,16 @@ def repo(tmp_path: Path) -> Path:
     _git(root, "config", "commit.gpgsign", "false")
     _commit(root, "base")
     return root
+
+
+def _drop_reflog(repo: Path, name: str) -> None:
+    (repo / ".git" / "logs" / "refs" / "heads" / name).unlink()
+
+
+def _age_ref_file(repo: Path, name: str, *, hours: int) -> None:
+    """Set the loose ref file's time (a reflog-less branch is aged by it) to ``hours`` ago."""
+    then = time.time() - hours * 3600
+    os.utime(repo / ".git" / "refs" / "heads" / name, (then, then))
 
 
 def _names(repo: Path, pool: Pool, config: BranchesConfig = _CONFIG) -> set[str]:
@@ -84,13 +103,50 @@ class TestReadPoolsUnstarted:
         _git(repo, "merge", "-q", "--ff-only", "worked")
         assert "worked" in _names(repo, Pool.MERGED)
 
-    def test_an_unreadable_reflog_holds_it_open_only_while_young(self, repo: Path) -> None:
+    def test_a_missing_reflog_holds_it_open_only_while_young(self, repo: Path) -> None:
         _git(repo, "branch", "norlog")
-        _git(repo, "config", "core.logAllRefUpdates", "false")
-        log = repo / ".git" / "logs" / "refs" / "heads" / "norlog"
-        log.unlink()
+        _drop_reflog(repo, "norlog")
         # No reflog: the loose ref file's time (just now) ages it, so it is young.
         assert "norlog" in _names(repo, Pool.OPEN)
+        _age_ref_file(repo, "norlog", hours=25)
+        assert "norlog" in _names(repo, Pool.MERGED)
+
+    def test_a_failed_reflog_read_holds_a_branch_open_only_while_young(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _git(repo, "branch", "young")
+        _git(repo, "branch", "old")
+        _age_ref_file(repo, "old", hours=25)
+        real = branch_creation.run_git
+
+        def failing(repo_path: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:2] == ("log", "-g"):
+                return subprocess.CompletedProcess(args, 128, "", "reflog exploded")
+            return real(repo_path, *args, **kwargs)
+
+        monkeypatch.setattr(branch_creation, "run_git", failing)
+        with caplog.at_level(logging.INFO, logger=branch_creation.logger.name):
+            assert "young" in _names(repo, Pool.OPEN)
+            assert "old" in _names(repo, Pool.MERGED)
+        assert "reflog exploded" in caplog.text
+
+    def test_only_work_branches_have_their_reflog_read(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _git(repo, "branch", "fresh")
+        asked: list[tuple[str, ...]] = []
+        real = branch_creation.run_git
+
+        def spying(repo_path: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:2] == ("log", "-g"):
+                asked.append(args)
+            return real(repo_path, *args, **kwargs)
+
+        monkeypatch.setattr(branch_creation, "run_git", spying)
+        read_pools(repo, _CONFIG)
+        assert len(asked) == 1
+        assert "refs/heads/fresh" in asked[0]
+        assert "refs/heads/main" not in asked[0]
 
 
 class TestInventoryAgreement:
@@ -172,3 +228,72 @@ class TestUnstartedNames:
             ["a"], {}, now=_NOW, grace_seconds=_GRACE, fallback_created=lambda _name: int(_NOW)
         )
         assert found == {"a"}
+
+
+class TestInventoryAgreementWithoutAReflog:
+    """A branch with no reflog is aged by one rule, whoever reads it."""
+
+    def test_pool_membership_agrees_for_reflog_less_branches(self, repo: Path) -> None:
+        _commit(repo, "one")
+        _git(repo, "branch", "nolog-young")
+        _commit(repo, "two")
+        _git(repo, "branch", "nolog-old")
+        _commit(repo, "three")
+        _git(repo, "worktree", "add", "-q", "-b", "wt", str(repo.parent / "wt"), "main")
+        for name in ("nolog-young", "nolog-old", "wt"):
+            _drop_reflog(repo, name)
+        _age_ref_file(repo, "nolog-old", hours=25)
+        # The worktree is young whatever its ref file says: it wins over the ref's time.
+        _age_ref_file(repo, "wt", hours=25)
+        expected = {"nolog-young": Pool.OPEN, "nolog-old": Pool.MERGED, "wt": Pool.OPEN}
+
+        records = build_inventory(repo, _CONFIG).records
+        inventory = {name: pool_of(records[name].state) for name in expected}
+        reading = read_pools(repo, _CONFIG).groups
+        guard = {
+            name: next(
+                pool for pool, works in reading.items() if any(name in w.names for w in works)
+            )
+            for name in expected
+        }
+
+        assert inventory == expected
+        assert guard == inventory
+
+
+class TestCreationTime:
+    def _worktree(self, root: Path, *, hours: int) -> Path:
+        tree = root / "tree"
+        admin = root / "admin"
+        tree.mkdir()
+        admin.mkdir()
+        (tree / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+        stamp = admin / "gitdir"
+        stamp.write_text("x", encoding="utf-8")
+        then = time.time() - hours * 3600
+        os.utime(stamp, (then, then))
+        return tree
+
+    def _common(self, root: Path, name: str, *, hours: int) -> Path:
+        common = root / "common"
+        ref = common / "refs" / "heads" / name
+        ref.parent.mkdir(parents=True)
+        ref.write_text("sha\n", encoding="utf-8")
+        then = time.time() - hours * 3600
+        os.utime(ref, (then, then))
+        return common
+
+    def test_the_worktree_wins_over_the_ref_file_and_the_tip(self, tmp_path: Path) -> None:
+        tree = self._worktree(tmp_path, hours=3)
+        common = self._common(tmp_path, "b", hours=30)
+        found = creation_time("b", 5, worktrees={"b": tree}, common_dir=common)
+        assert abs(found - (time.time() - 3 * 3600)) < 60
+
+    def test_the_ref_file_wins_over_the_tip(self, tmp_path: Path) -> None:
+        common = self._common(tmp_path, "b", hours=30)
+        found = creation_time("b", 5, worktrees={}, common_dir=common)
+        assert abs(found - (time.time() - 30 * 3600)) < 60
+
+    def test_the_tip_date_is_the_last_resort(self, tmp_path: Path) -> None:
+        assert creation_time("b", 1234.9, worktrees=None, common_dir=None) == 1234
+        assert creation_time("b", 7, worktrees={}, common_dir=tmp_path) == 7
