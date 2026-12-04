@@ -188,7 +188,8 @@ class TestUnlexableStatementRoutesFailClosed:
         [
             f"echo $'it\\'s'; cp /tmp/.scratch-keep {_ENTRY}/",
             "echo $'it\\'s'; python3 -c 'open(\".scratch-keep\",\"w\")'",
-            # An unbalanced quote hiding a copy of the marker into a directory.
+            # Regression pins: an unbalanced quote was already denied by the
+            # shared scan's unreadable check, before the statement scan.
             f"cp .scratch-keep {_ENTRY}/ && echo 'unbalanced",
             f"sh -c 'touch {_ENTRY}/.scratch-keep",
         ],
@@ -202,6 +203,20 @@ class TestUnlexableStatementRoutesFailClosed:
         assert result.reason is not None
         assert f"BLOCKED [{RuleID.SCRATCH_KEEP_MARKER}]" in result.reason
         assert "human" in result.reason
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "echo $'it\\'s'; ls -la .scratch-keep",
+            "grep -rn .scratch-keep src/ && echo $'it\\'s'",
+        ],
+    )
+    def test_a_read_only_mention_beside_unlexable_text_is_denied_too(
+        self, handler: ScratchKeepMarkerGuardHandler, command: str
+    ) -> None:
+        # Deliberate: the guard cannot tell a reader from a writer in text it
+        # cannot lex; the guidance tells the agent to split the command.
+        assert handler.handle(_bash(command)).decision == Decision.DENY
 
     def test_unlexable_text_not_naming_the_marker_is_allowed(
         self, handler: ScratchKeepMarkerGuardHandler
