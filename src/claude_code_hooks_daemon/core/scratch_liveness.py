@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -435,6 +436,81 @@ def _inside(path: Path, entry: Path) -> bool:
     return path_is_relative_to(path, entry)
 
 
+#: A path component that climbs out of the directory it is written under.
+PARENT_DIR = ".."
+
+#: What ends a path token in a command line or environment text.
+_TOKEN_BREAKS = re.compile(r"""[\s'"`=:,;()\[\]{}<>|&]+""")
+
+
+def _climbs_through(text: str, needle: str) -> bool:
+    """Whether a ``..`` path component in ``text`` may resolve through ``needle``.
+
+    A ``..`` counts when it is a component of a path token that names the
+    needle and comes after it (``<needle>/../x``, ``<needle>/work/..``), or of
+    a RELATIVE token (``../cache/x``, ``x/..``), which resolves against a
+    directory the text does not give and may be inside the needle. An
+    absolute token that does not run through the needle (``/usr/lib/../share``)
+    cannot reach it.
+    """
+    for token in _TOKEN_BREAKS.split(text):
+        if PARENT_DIR not in token.split("/"):
+            continue
+        at = token.find(needle)
+        if at != -1 and PARENT_DIR in token[at + len(needle) :].split("/"):
+            return True
+        if not token.startswith("/"):
+            return True
+    return False
+
+
+def text_names_session(text: str, needles: list[str]) -> bool:
+    """Whether ``text`` reaches every child of the session directory ``needles`` name.
+
+    Only text naming the directory itself does (Plan 00646): one naming
+    ``<session>/<child>`` is judged against that child alone. Except when it
+    also climbs with a ``..`` that may resolve through the session
+    (``cd <session>/work && cat ../cache/x``): then it holds every sibling.
+    """
+    for needle in needles:
+        if command_names_path(text, needle, itself=True):
+            return True
+        if command_names_path(text, needle) and _climbs_through(text, needle):
+            return True
+    return False
+
+
+def session_hold_reasons(
+    *,
+    resolved: Path,
+    relative: str | None,
+    cwds: Mapping[int, Path],
+    commands: tuple[str, ...],
+    process_texts: Mapping[int, str],
+) -> tuple[str, ...]:
+    """Why session directory ``resolved`` is LIVE for every child it holds; empty when it is not.
+
+    The one judgement the sweep report and ``--apply`` share for the siblings
+    of an entry something names: a process working directory AT the session, a
+    tracked background command or a live process that names the session
+    (:func:`text_names_session`). Work inside one child holds that child only,
+    which each child's own :func:`entry_liveness` judges.
+    """
+    reasons: list[str] = []
+    for pid, cwd in sorted(cwds.items()):
+        if Path(cwd) == resolved:
+            reasons.append(f"process {pid} has its working directory at the session directory")
+            break
+    needles = [str(resolved)] + ([relative] if relative else [])
+    if any(text_names_session(command, needles) for command in commands):
+        reasons.append("a tracked background command names the session directory")
+    for pid, text in sorted(process_texts.items()):
+        if text_names_session(text, needles):
+            reasons.append(f"process {pid} names the session directory")
+            break
+    return tuple(reasons)
+
+
 def entry_liveness(
     entry: Path,
     *,
@@ -485,6 +561,7 @@ __all__ = [
     "COMMAND_KEY",
     "DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS",
     "NON_DUMPABLE_AGENT_COMMS",
+    "PARENT_DIR",
     "PID_KEY",
     "PID_START_KEY",
     "PROC_ROOT",
@@ -497,4 +574,6 @@ __all__ = [
     "process_start_ticks",
     "read_background_records",
     "read_process_cwds",
+    "session_hold_reasons",
+    "text_names_session",
 ]

@@ -45,6 +45,13 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
 )
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.core.worktree_side_guard import (
+    SAFE_PRUNE_COMMAND,
+    missing_registered_record,
+    names_worktree_prune_or_remove,
+    unverified_denial,
+    worktree_side_denial,
+)
 from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_INVOCATION,
@@ -555,7 +562,29 @@ _EVACUATE_VERBOSE: Final[str] = (
     "the worktree or branch in its own command. If the work should not be kept, ask a human "
     "to remove it. `branches.evacuation.mode` is `block`, `warn` or `off`."
 )
+_WORKTREE_OTHER_SIDE_VERBOSE: Final[str] = (
+    "A checkout shared by a container (say `/workspace`) and its host records every worktree "
+    "in the form of the side that made it. From the other side that path does not exist, so "
+    "git calls a LIVE worktree `prunable`, and `git worktree prune` deletes its registration "
+    "(`git worktree remove` deletes its directory). Prune has no per-path form, so it cannot "
+    "be told to spare one record.\n\n"
+    "Each record is classified from this side: `live`, `foreign-side` (reachable under this "
+    "side's main checkout), `truly-gone` (this side's own origin marker says so) or "
+    "`unverifiable` (missing, no proof either way, as for a worktree made with a plain "
+    "`git worktree add`). A bare prune is denied while any `foreign-side` or `unverifiable` "
+    "record is unlocked: it may belong to the other side. A locked record is skipped by "
+    "prune and is not counted. `git worktree prune --dry-run` is always allowed.\n\n"
+    f"To prune: run `{SAFE_PRUNE_COMMAND}`. It locks each such record for the length of the "
+    "prune, prunes the rest and unlocks them, and prints what it spared and pruned. To clear "
+    "one `unverifiable` record you know is gone on every side: "
+    "`git worktree remove <path>`; naming one record is a deliberate choice and is allowed. "
+    "A `foreign-side` record is live on the other side, so `git worktree remove` of it is "
+    "denied: judge it from the other side, where its path is live. The operand is read as git "
+    "reads it (`..`, a trailing slash, `git -C`, `cd`). If the records could not be verified, "
+    "the command is denied until they can be."
+)
 _VERBOSE_OVERRIDES: Final[dict[str, str]] = {
+    RuleID.GIT_WORKTREE_PRUNE_OTHER_SIDE: _WORKTREE_OTHER_SIDE_VERBOSE,
     RuleID.GIT_EVACUATE_THEN_DESTROY: _EVACUATE_VERBOSE,
     RuleID.GIT_BRANCH_FORCE_DELETE: _BRANCH_DELETE_VERBOSE,
     RuleID.GIT_PUSH_DELETE_REMOTE: _PUSH_DELETE_VERBOSE,
@@ -850,9 +879,32 @@ class _ForceRemovalJudge:
                 )
 
     def _add_removal(self, removal: _WorktreeRemoval) -> None:
-        path = self._place(removal.run) / Path(removal.path).expanduser()
+        directory = self._place(removal.run)
+        path = directory / Path(removal.path).expanduser()
         if not path_is_dir(path, unreadable_means=False):
-            raise _Unverifiable(f"worktree `{path}` is not a directory")
+            try:
+                missing = missing_registered_record(directory, removal.path)
+            except (RuntimeError, OSError) as exc:
+                raise _Unverifiable(
+                    f"worktree `{path}` is not a directory and its record was not classified: "
+                    f"{exc}"
+                ) from exc
+            if missing is None or missing.record.head is None:
+                raise _Unverifiable(f"worktree `{path}` is not a directory")
+            # No files remain, but removing the registration deletes its admin entry (HEAD,
+            # index, reflog): the HEAD it names must still be held by a surviving ref. The
+            # directory is never read; the commit comes from git's own listing.
+            self._hold(
+                _HeldTip(
+                    label=f"worktree `{missing.record.path}` HEAD",
+                    rule_id=RuleID.GIT_WORKTREE_REMOVE_FORCE,
+                    directory=directory,
+                    tip=missing.record.head,
+                    advice=f"hold it with a tag: `git -C {directory} tag <name> "
+                    f"{missing.record.head}`, then push the tag",
+                )
+            )
+            return
         dirty, ignored = worktree_blocker_groups(
             path, self._branches.cleanup_after_merge.regenerable
         )
@@ -2570,6 +2622,18 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
         "Commit, push or deliberately delete each listed path, then remove",
     ),
     (
+        RuleID.GIT_WORKTREE_PRUNE_OTHER_SIDE,
+        "`git worktree prune` while a worktree record may be live on the other side of a "
+        "shared checkout (not locked, `foreign-side` or `unverifiable`), and `git worktree "
+        "remove` of a `foreign-side` record",
+        "A checkout shared by a container and its host records each worktree in the form of "
+        "the side that made it, so from this side the other side's live worktrees look "
+        "missing and prune deletes their registrations",
+        f"Run `{SAFE_PRUNE_COMMAND}`, which spares those records; remove a foreign-side record "
+        "from the side whose path it is; name one unverifiable record you know is gone with "
+        "`git worktree remove <path>`",
+    ),
+    (
         RuleID.GIT_EVACUATE_THEN_DESTROY,
         "one command that copies a worktree's or branch's work to an untracked file "
         "(`git diff`/`format-patch`/`stash show -p`/`show` by redirect, `tee` or `-o`) and "
@@ -2857,8 +2921,21 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             return True
         if self._unpatterned_rule_ids(command, hook_input):
             return True
+        if names_worktree_prune_or_remove(command):
+            return True
         # An `rm -r` of a worktree matches no git pattern; only its evacuation makes it ours.
         return self._evacuation(command, hook_input) is not None
+
+    def _worktree_side_note(self, command: str, hook_input: dict[str, Any]) -> str | None:
+        """Why the command's prune or removal would delete the other side's worktrees, else None."""
+        if not names_worktree_prune_or_remove(command):
+            return None
+        try:
+            cwd = self._cwd(hook_input)
+        except RuntimeError as exc:
+            logger.warning("destructive_git: worktree sides not verified: %s", exc)
+            return unverified_denial("the directory the command runs in is unknown")
+        return worktree_side_denial(command, cwd)
 
     def _evacuation(self, command: str, hook_input: dict[str, Any]) -> EvacuationMatch | None:
         """The evacuate-then-destroy shape in ``command``, unless the mode turns it off."""
@@ -2936,10 +3013,20 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         if not command:
             return GatingResult(decision=Decision.ALLOW)
 
+        # The other side's worktree records are judged before any lossless allowance: a
+        # prune or removal that loses nothing to this side's git has still deleted work
+        # that is live on the other side of a shared checkout (Plan 00646).
+        side_note = self._worktree_side_note(command, hook_input)
+        if side_note is not None:
+            return self._deny(RuleID.GIT_WORKTREE_PRUNE_OTHER_SIDE, side_note, hook_input)
+
         # Evacuate then destroy (DESIGN section 13) is judged before any lossless allowance:
         # a removal that loses nothing to git has still moved the work out of history.
         found = self._evacuation(command, hook_input)
         if found is None:
+            if names_worktree_prune_or_remove(command) and not self._rule_ids(command, hook_input):
+                # Only the side rule named this command, and it found nothing to deny.
+                return GatingResult(decision=Decision.ALLOW)
             return self._judge(command, hook_input)
         note = self._evacuation_note(found)
         if self._branches.evacuation.mode != _MODE_WARN:
@@ -3092,6 +3179,15 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "identical to its source in the main checkout, the HEAD is held by a surviving "
             "ref, and when forced the status is clean. Otherwise denied "
             "(R-GIT-WORKTREE-REMOVE-FORCE), listing each path to commit, push or delete |\n"
+            "| `git worktree prune` / `git worktree remove <path>` "
+            "| DENIED (R-GIT-WORKTREE-PRUNE-OTHER-SIDE): a prune when any record is "
+            "`foreign-side` or `unverifiable` (may be live on the other side of a checkout "
+            "shared by a container and its host) and not locked; a remove when the path is a "
+            "`foreign-side` record; either when the repository's records cannot be verified. "
+            f"The denial names the records. Run `{SAFE_PRUNE_COMMAND}` to prune "
+            "while sparing them; `--dry-run` is allowed; remove a foreign-side worktree from "
+            "the side whose path it is; `git worktree remove <path>` of one `unverifiable` "
+            "record you know is gone is allowed |\n"
             "| copy out, then destroy, in ONE command "
             "| `git diff`/`format-patch`/`stash show -p`/`show` written by redirect, `tee` or "
             "`-o` to an untracked, ignored or out-of-repo file, followed by `worktree "
@@ -3344,6 +3440,26 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                     r"never so it disappears",
                 ],
                 safety_notes="Names a non-existent path - and bash -n -c only parses the command",
+                test_type=TestType.BLOCKING,
+                recommended_model=RecommendedModel.HAIKU,
+                requires_main_thread=False,
+            ),
+            AcceptanceTest(
+                title="git worktree prune of a repository whose records cannot be verified",
+                command="bash -n -c 'git -C /nonexistent-safe-test-repo worktree prune'",
+                dispatch_as_bash=True,
+                description=(
+                    "Blocks a prune whose worktree records cannot be classified by side "
+                    "(R-GIT-WORKTREE-PRUNE-OTHER-SIDE); a repository with foreign-side or "
+                    "unverifiable unlocked records is denied the same way and names them"
+                ),
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[
+                    r"R-GIT-WORKTREE-PRUNE-OTHER-SIDE",
+                    r"could not be verified",
+                    r"hooks-daemon worktree-prune",
+                ],
+                safety_notes="Names a non-existent repository - and bash -n -c only parses the command",
                 test_type=TestType.BLOCKING,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,

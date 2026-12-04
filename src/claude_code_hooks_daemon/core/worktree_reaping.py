@@ -50,6 +50,14 @@ from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+from claude_code_hooks_daemon.core.worktree_side import (
+    ClassifiedWorktree,
+    WorktreeSide,
+    classify_listing,
+    holds_other_side_records,
+    other_side_note,
+    read_common_git_dir,
+)
 from claude_code_hooks_daemon.core.worktree_verdict import (
     KeepReason,
     Problem,
@@ -226,6 +234,10 @@ class WorktreeState:
         age_seconds: Seconds since the worktree was created, or `None` when
             that could not be determined — never read as "old enough" (Plan
             00372, same UNKNOWN-is-not-safe rule as the counts above).
+        side: Which side of a shared checkout made it (Plan 00646). Anything but
+            ``live`` is never reapable from here: its path only looks missing,
+            and the other side holds the work. The git-derived fields of such a
+            state are placeholders; nothing reads them.
     """
 
     name: str
@@ -240,6 +252,7 @@ class WorktreeState:
     #: removal's proof must be at this tip: a commit landing after the read is not
     #: something the verdict judged.
     tip: str | None = None
+    side: WorktreeSide = WorktreeSide.LIVE
 
 
 def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
@@ -327,7 +340,19 @@ def problems_text(state: WorktreeState, problems: Sequence[Problem]) -> str:
 
 
 def reap_refusal_reason(state: WorktreeState) -> str | None:
-    """Why this worktree must be kept, or ``None`` when it is safe to remove."""
+    """Why this worktree must be kept, or ``None`` when it is safe to remove.
+
+    The side is read first: a worktree the other side of a shared checkout made is
+    never reaped from here, whatever its placeholder counts say.
+    """
+    note = other_side_note(state.side, state.path)
+    if note is not None:
+        return (
+            f"{state.name} is not reaped from this side: {note}. A worktree made on the "
+            "other side of a checkout shared between a container and its host looks "
+            "missing from here and is not stale; reaping or pruning it would delete "
+            "work the other side may still be using."
+        )
     problems = reap_problems(state)
     return problems_text(state, problems) if problems else None
 
@@ -342,15 +367,19 @@ class _WorktreeEntry:
 
     path: Path
     branch: str | None
+    side: WorktreeSide
 
 
-def _worktree_entries(listing: str, repo_root: Path) -> list[_WorktreeEntry]:
-    """The agent worktrees in `git worktree list --porcelain` output.
+def _worktree_entries(
+    classified: tuple[ClassifiedWorktree, ...], repo_root: Path
+) -> list[_WorktreeEntry]:
+    """The agent worktrees among the classified `git worktree list` records.
 
     The main checkout appears in that listing too and must never become a reap
     candidate, so records are kept only when their path sits under one of the
     sanctioned worktree directories — the same tuple the path-classifying
-    helpers use.
+    helpers use. A ``foreign-side`` record is matched at the path it has on THIS
+    side, since its recorded path is under the other side's root.
 
     The path and the branch are both taken from the listing rather than derived
     from the directory name afterwards. Git already answered both questions
@@ -361,11 +390,37 @@ def _worktree_entries(listing: str, repo_root: Path) -> list[_WorktreeEntry]:
     entries: list[_WorktreeEntry] = []
     # The shared parser attaches each branch line to ITS record, so the main
     # checkout's `refs/heads/main` cannot land on a neighbouring agent worktree.
-    for record in parse_worktree_porcelain(listing):
-        relative = str(record.path)[len(str(repo_root)) :].lstrip("/")
+    for item in classified:
+        where = item.local_path or item.record.path
+        relative = str(where)[len(str(repo_root)) :].lstrip("/")
         if any(relative.startswith(pattern) for pattern in WORKTREE_DIR_PATTERNS):
-            entries.append(_WorktreeEntry(path=record.path, branch=record.branch))
+            entries.append(
+                _WorktreeEntry(path=item.record.path, branch=item.record.branch, side=item.side)
+            )
     return entries
+
+
+def _classify_listing_output(
+    repo_root: Path, listing: GitResult, run_fn: RunGit
+) -> tuple[ClassifiedWorktree, ...] | None:
+    """Classify a successful listing; None when git cannot name the common git dir."""
+    common = read_common_git_dir(repo_root, run_fn)
+    if common is None:
+        return None
+    return classify_listing(parse_worktree_porcelain(listing.stdout), common)
+
+
+def _bare_prune_is_safe(repo_root: Path, run_fn: RunGit) -> bool:
+    """Whether a bare ``git worktree prune`` can only drop records this side owns.
+
+    False when any record is ``foreign-side`` or ``unverifiable``, and also when
+    git cannot say: an unanswerable question never licenses a prune.
+    """
+    listing = run_fn(repo_root, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return False
+    classified = _classify_listing_output(repo_root, listing, run_fn)
+    return classified is not None and not holds_other_side_records(classified)
 
 
 def _count(result: GitResult) -> int:
@@ -459,13 +514,34 @@ def collect_worktree_states(
     listing = run_fn(repo_root, "worktree", "list", "--porcelain")
     if listing.returncode != 0:
         return ()
+    # Classified ONCE for the whole run, not once per record.
+    classified = _classify_listing_output(repo_root, listing, run_fn)
+    if classified is None:
+        return ()
 
     # One /proc scan serves every worktree in this run, not one per worktree.
     process_cwds = process_cwds_fn()
 
     states = []
-    for entry in _worktree_entries(listing.stdout, repo_root):
+    for entry in _worktree_entries(classified, repo_root):
         path = entry.path
+        if entry.side is not WorktreeSide.LIVE:
+            # Its path only looks missing from here. No git call is made at it, and
+            # the placeholders below are never read: the side alone refuses the reap.
+            states.append(
+                WorktreeState(
+                    name=path.name,
+                    path=path,
+                    branch=entry.branch,
+                    uncommitted_paths=(),
+                    commits_ahead_of_base=UNKNOWN_COUNT,
+                    unlanded_patches=UNKNOWN_COUNT,
+                    live_process_pids=(),
+                    age_seconds=None,
+                    side=entry.side,
+                )
+            )
+            continue
         # The tip first: a commit landing during the reads below then shows as a later tip.
         head = run_fn(path, "rev-parse", "HEAD")
         status = run_fn(path, "status", "--porcelain", SEE_SUBMODULES)
@@ -593,7 +669,16 @@ def reap_worktree(
         # git was killed part-way through deleting the tree, so what is on disk
         # is neither the worktree nor its absence. Retrying `worktree remove`
         # fails on the missing `.git`; `prune` forgets the registration instead.
-        recovery = "git worktree prune"
+        if _bare_prune_is_safe(repo_root, run_fn):
+            recovery = "git worktree prune"
+        else:
+            # `prune` has no per-path form: with a record from the other side in
+            # the list it would drop that too. Name no command rather than that one.
+            recovery = (
+                "no bare git worktree prune (a record here belongs to the other side or "
+                "could not be verified; run `git worktree list --porcelain` and judge it "
+                "from the other side)"
+            )
         if state.branch is not None:
             recovery += f", then git branch -d {state.branch}"
         return ReapOutcome(

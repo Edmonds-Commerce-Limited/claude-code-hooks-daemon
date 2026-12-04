@@ -105,11 +105,11 @@ the code.
   the task must decide when the lock is lifted and that a lock never blocks
   a removal the owning side needs. Tests: a foreign-side record survives a
   removal on the other side.
-- [ ] ⬜ **Task 1.3**: A guard rule on `git worktree prune` (and
+- [x] ✅ **Task 1.3**: A guard rule on `git worktree prune` (and
   `worktree remove` of a foreign-side path) when any record is `foreign-side`,
   naming the records and the safe route. Rule ID, `explain-rule` text,
   acceptance test.
-- [ ] ⬜ **Task 1.4**: Every surface that judges or suggests pruning reads
+- [x] ✅ **Task 1.4** (done: reap, evacuate, stale-checkouts/advisor, recovery text, branch-sweep and `--clean` read the side, never reap, count stale or prune a foreign-side or unverifiable record; release note 154): Every surface that judges or suggests pruning reads
   the side classification; a `foreign-side` record is reported "judge from
   the other side", not reaped, not counted as stale and never offered a
   prune: `worktree-reap` and `worktree_evacuate`; `utils/stale_checkouts.py`
@@ -154,7 +154,10 @@ the code.
   path component, so a child path pins only that child; the inventory counts
   a session directory once; the maximum-lifetime backstop reads the
   filesystem birth time. Tests for each.
-- [ ] ⬜ **Task 2.5** (follow-ups from the Task 2.4 reviews):
+- [x] ✅ **Task 2.5** (follow-ups from the Task 2.4 reviews; release note 156: the
+  report and `--apply` share one session-container judgement, the `..` rule
+  is narrowed to the session path, and `scratch-sweep --apply` (not
+  evacuation) shares one process-table read, except the fresh post-rename check):
   - The sweep report and `--apply` can disagree for the siblings of an entry
     that a live process names. Apply checks only the claimed name
     (`scratch_archive_apply.py` re-check, `itself=False`), and the sweep's

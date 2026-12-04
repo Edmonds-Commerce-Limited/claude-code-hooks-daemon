@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.core.branch_stacks import (
     stack_line,
 )
 from claude_code_hooks_daemon.core.ownership import HINT_TEXT, OwnershipHint
+from claude_code_hooks_daemon.core.worktree_side import WorktreeSide, other_side_note
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 
 #: Entry lines the SessionStart summary prints before "and N more".
@@ -71,6 +72,7 @@ JSON_RECORD_KEYS: tuple[str, ...] = (
     "upstream",
     "worktree",
     "worktree_known",
+    "worktree_side",
     "ahead",
     "behind",
     "lines",
@@ -288,7 +290,13 @@ def _age(record: BranchRecord) -> str:
 def _where(record: BranchRecord) -> str:
     if not record.worktree_known:
         return ", worktree unknown"
-    return f", worktree {record.worktree}" if record.worktree is not None else ""
+    if record.worktree is None:
+        return ""
+    # A worktree with no recorded side is not proven this side's: fail closed.
+    note = other_side_note(
+        WorktreeSide(record.worktree_side or WorktreeSide.UNVERIFIABLE), record.worktree
+    )
+    return f", worktree {record.worktree}" + (f" ({note})" if note else "")
 
 
 def push_command(record: BranchRecord, config: BranchesConfig) -> str:
@@ -636,6 +644,7 @@ def _record_json(
         "upstream": record.upstream,
         "worktree": str(record.worktree) if record.worktree is not None else None,
         "worktree_known": record.worktree_known,
+        "worktree_side": record.worktree_side,
         "ahead": record.ahead,
         "behind": record.behind,
         "lines": record.lines,

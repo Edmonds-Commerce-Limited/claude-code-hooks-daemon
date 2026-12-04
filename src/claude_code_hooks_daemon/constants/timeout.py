@@ -182,6 +182,10 @@ class Timeout:
     GIT_FETCH_SESSION = 30  # 30 seconds (full fetch --all --prune on session start)
     GIT_PULL_SESSION = 30  # 30 seconds (git pull --ff-only in auto-pull mode)
     GIT_WORKTREE = 30  # 30 seconds (git worktree add/remove for WorktreeCreate/Remove)
+    # Plan 00646 Task 1.3: the whole side classification a `git worktree prune|remove`
+    # guard makes (two git calls per repository). It runs on the guard path (20 s chain
+    # deadline), so it takes half of it; past it the command is denied as unverified.
+    GIT_WORKTREE_SIDE_GUARD = 10
     # Plan 00512: one short git call around a `worktree add` -- the branch
     # pre-check before it, and on failure the three that undo it (remove the
     # worktree, prune its registration, delete its branch).

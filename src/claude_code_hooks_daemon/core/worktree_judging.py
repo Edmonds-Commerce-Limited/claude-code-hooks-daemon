@@ -162,7 +162,8 @@ def facts_for_state(
         unpushed=lambda: not tip_on_a_remote(state.path, run_fn=run_fn),
         human=human,
         held=held,
-        foreign_side=foreign_side,
+        # A state collected from the other side's record is never judged removable here.
+        foreign_side=foreign_side or state.side is not WorktreeSide.LIVE,
     )
 
 

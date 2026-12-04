@@ -17,7 +17,7 @@ import pytest
 from claude_code_hooks_daemon.core.worktree_reaping import RunGit
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
-pytestmark = pytest.mark.usefixtures("default_branch_is_main")
+pytestmark = pytest.mark.usefixtures("default_branch_is_main", "listed_paths_exist")
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 
 _LISTING = """worktree /repo
@@ -57,6 +57,8 @@ class _FakeGit:
         dirty = "agent-dirty-2" in str(cwd)
         if args[0] == "worktree" and args[1] == "list":
             return subprocess.CompletedProcess([], 0, self._listing, "")
+        if args[0] == "rev-parse" and "--git-common-dir" in args:
+            return subprocess.CompletedProcess([], 0, "/repo/.git\n", "")
         if args[0] == "status":
             return subprocess.CompletedProcess([], 0, "A  x.py\n" if dirty else "", "")
         if args[0] == "rev-list":
@@ -300,6 +302,8 @@ class TestARepositoryWithNoAgentWorktrees:
     def _no_worktrees(cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
         if args[0] == "worktree":
             return subprocess.CompletedProcess([], 0, "worktree /repo\nHEAD aaa\n", "")
+        if args[0] == "rev-parse":
+            return subprocess.CompletedProcess([], 0, "/repo/.git\n", "")
         # The orphaned-branch listing (Plan 00352) is asked for even here,
         # because a repository can hold branches after its worktrees are gone —
         # that IS the case that plan exists for. Empty means none.

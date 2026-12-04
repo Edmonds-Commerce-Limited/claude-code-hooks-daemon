@@ -49,6 +49,12 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     prove_remote_merged,
 )
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+from claude_code_hooks_daemon.core.worktree_side import (
+    ClassifiedWorktree,
+    classify_listing,
+    other_side_note,
+    read_common_git_dir,
+)
 from claude_code_hooks_daemon.core.worktree_verdict import (
     WorktreeFacts,
     WorktreeProof,
@@ -279,13 +285,45 @@ def validated_proof_target(
     return next((ref for ref in candidates if ref in allowed), None)
 
 
-def linked_worktree_records(repo: Path) -> dict[str, WorktreeRecord]:
-    """Branch name to porcelain record for every LINKED worktree (never the main one)."""
+def linked_worktree_classified(repo: Path) -> dict[str, ClassifiedWorktree]:
+    """Branch name to classified record for every LINKED worktree (never the main one).
+
+    The listing is classified once here (Plan 00646): a worktree made on the other
+    side of a shared checkout has a recorded path that looks missing from this one.
+
+    Raises:
+        RuntimeError: If git cannot list worktrees or name the common git dir.
+    """
     listing = run_git(repo, "worktree", "list", "--porcelain")
     if listing.returncode != 0:
         raise RuntimeError(f"git worktree list failed: {listing.stderr.strip()}")
-    records = parse_worktree_porcelain(listing.stdout)[1:]
-    return {r.branch: r for r in records if r.branch is not None}
+    common = read_common_git_dir(repo, run_git)
+    if common is None:
+        raise RuntimeError(f"git could not name the common git dir of {repo}")
+    classified = classify_listing(parse_worktree_porcelain(listing.stdout), common)[1:]
+    return {c.record.branch: c for c in classified if c.record.branch is not None}
+
+
+def linked_worktree_records(repo: Path) -> dict[str, WorktreeRecord]:
+    """Branch name to porcelain record for every LINKED worktree (never the main one)."""
+    return {name: c.record for name, c in linked_worktree_classified(repo).items()}
+
+
+def other_side_skips(classified: Mapping[str, ClassifiedWorktree]) -> dict[str, str]:
+    """``branch -> reason`` for each worktree this side must not remove or judge.
+
+    A ``foreign-side`` (or ``unverifiable``) worktree is skipped by ``--clean``
+    rather than handed to git's own removal, which would refuse it.
+    """
+    skips: dict[str, str] = {}
+    for name, item in classified.items():
+        note = other_side_note(item.side, item.record.path)
+        if note is not None:
+            skips[name] = (
+                f"worktree {item.record.path}: {note} (not removed from here; "
+                "the branch is kept with it)"
+            )
+    return skips
 
 
 def linked_worktrees(repo: Path) -> dict[str, Path]:
@@ -812,7 +850,9 @@ def cleanup_after_merge(
     never_work = (*_never_work(config, protected_default, refuse_lines=refuse_lines), target)
     targets = [target]
     lines: Sequence[str] = () if refuse_lines else config.integration_lines
-    worktrees = linked_worktrees(repo)
+    classified_worktrees = linked_worktree_classified(repo)
+    worktrees = {name: c.record.path for name, c in classified_worktrees.items()}
+    other_side = other_side_skips(classified_worktrees)
     deleted: list[str] = []
     skipped: list[str] = []
     commands: list[str] = []
@@ -827,6 +867,9 @@ def cleanup_after_merge(
         refusal = policy_refusal(name, config, protected_default, refuse_lines=refuse_lines)
         if refusal is not None:
             skipped.append(f"{name}: {refusal}")
+            continue
+        if name in other_side:
+            skipped.append(f"{name}: {other_side[name]}")
             continue
         held_by = worktrees.get(name)
         verdict = _classify(
@@ -1064,8 +1107,10 @@ def clean_sweep(
     # default-only proof in force should that filter ever change.
     line_targets = default_targets(repo, config, default)
     never_work = _never_work(config, default)
-    worktree_records = linked_worktree_records(repo)
+    classified_worktrees = linked_worktree_classified(repo)
+    worktree_records = {name: c.record for name, c in classified_worktrees.items()}
     worktrees = {name: record.path for name, record in worktree_records.items()}
+    other_side = other_side_skips(classified_worktrees)
     untracked_dir = untracked if untracked is not None else get_untracked_dir(repo)
     holds = running_holds(untracked_dir, repo)
     owned = {
@@ -1088,6 +1133,11 @@ def clean_sweep(
     for name in candidates:
         if name in spared:
             skipped.append(f"{name}: {spared[name]}")
+            continue
+        # Before ownership: a path under the other side's root would read as
+        # a harness-owned one and send the reader to a reap that cannot judge it.
+        if name in other_side:
+            skipped.append(f"{name}: {other_side[name]}")
             continue
         if name in owned:
             skipped.append(f"{name}: {owned[name]}")

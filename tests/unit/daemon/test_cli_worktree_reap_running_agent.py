@@ -16,7 +16,7 @@ from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.agent_ownership import RunningHolds
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
-pytestmark = pytest.mark.usefixtures("default_branch_is_main")
+pytestmark = pytest.mark.usefixtures("default_branch_is_main", "listed_paths_exist")
 
 _LISTING = """worktree /repo
 HEAD aaa
@@ -44,6 +44,8 @@ def _fake(cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str
         return subprocess.CompletedProcess(
             [], 0, "refs/heads/main\nrefs/heads/agent-live\nrefs/heads/agent-q\n", ""
         )
+    if args[0] == "rev-parse":
+        return subprocess.CompletedProcess([], 0, "/repo/.git\n", "")
     if args[0] == "config":
         return subprocess.CompletedProcess([], 1, "", "")
     return subprocess.CompletedProcess([], 0, "", "")

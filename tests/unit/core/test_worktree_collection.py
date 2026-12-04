@@ -82,6 +82,9 @@ def _fail(stderr: str = "boom") -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess([], 1, "", stderr)
 
 
+pytestmark = pytest.mark.usefixtures("listed_paths_exist")
+
+
 class _FakeGit:
     """Answers by subcommand, so tests state intent rather than argv order."""
 
@@ -93,6 +96,8 @@ class _FakeGit:
         self.calls.append(args)
         if args[0] == "worktree":
             return self._answers.get("listing", _ok(_LISTING))
+        if args[0] == "rev-parse":
+            return self._answers.get("common_dir", _ok("/repo/.git\n"))
         if args[0] == "status":
             return self._answers.get("status", _ok(""))
         if args[0] == "rev-list":
