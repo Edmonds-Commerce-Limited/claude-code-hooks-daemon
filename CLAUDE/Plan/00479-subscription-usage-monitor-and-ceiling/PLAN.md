@@ -1,6 +1,6 @@
 # Plan 00479: subscription usage monitor and ceiling
 
-**Status**: Blocked
+**Status**: In Progress
 **Created**: 2026-10-02
 **Owner**: dev
 **Priority**: Medium
@@ -229,7 +229,8 @@ account's reading. But `_resume` drops every tick before `resume_at` unread. A h
 (`_hold_or_lift`), but an unattended paused session gets none: the supervisor sends nothing and the resume tick is the
 only automated prompt left.
 
-- [ ] ⬜ **Task 8.1**: An early resume tick consults the current snapshot, which costs no model turn:
+- [x] ✅ **Task 8.1** (merged `9a0eb8088`, shipped in v3.71.0; `_early_tick` in
+  `handlers/user_prompt_submit/usage_pause_gate.py`, tests in `test_usage_pause_gate.py`): An early resume tick consults the current snapshot, which costs no model turn:
 
   - a **fresh** reading (every limited window's `observed_at` recent) under the ceiling lifts the pause;
   - a fresh reading still over the ceiling re-bases the record on that reading's reset when it differs, and otherwise
@@ -238,6 +239,75 @@ only automated prompt left.
 
   TDD: a red test reproducing the token-change case first. The token label is not used: the daemon sees only a
   host-wide last-launch file, not a per-session identity.
+
+### Phase 9: Compact before the account limit (owner request, 2026-12-04)
+
+Owner request, relayed by the coordinator on 2026-12-04: "when a session is
+approaching usage limit, we must ensure it gets compacted before it runs out -
+otherwise we end up with a 500k cold cache session which is very expensive to
+resume".
+
+The prompting case: a session hit the account's weekly limit with a large
+context and stayed down overnight, so resuming it costs a full re-read of an
+uncached context. Phase 4 already compacts at a pause, but only at a CEILING
+configured under `hosts:`. With no ceiling configured, or when the limit
+arrives first, nothing compacts. A compaction is itself a model call, so it is
+impossible once the limit is reached: it has to run while head-room remains.
+Plan 00523 answers the rate-limit menu after the fact and Plan 00603 compacts
+on context size after ten minutes of true idle; neither is keyed to usage.
+(Dedupe: 00479 owns the usage snapshot and the pause; 00603 and Plan 00152's
+red band own the safe-point rules; 00452 Task 4.5 shares the cold-cache
+motive.)
+
+Design:
+
+- **Trigger.** Either window (`five_hour`, `seven_day`) at or above a
+  pre-limit threshold, read from the Phase 2 usage snapshot. The threshold is
+  set lower than any ceiling and lower than the hard limit by a margin that
+  still pays for a compaction.
+- **Worth it.** Only a context above a floor is compacted (reuse
+  `CCY_IDLE_COMPACT_MIN_TOKENS`, default 100,000 tokens). A small context
+  costs little to resume cold.
+- **Once per window.** At most one pre-limit compaction per session per window
+  reset, recorded so a restart does not repeat it.
+- **Safe point, never mid-work.** The supervisor injects `/compact`, and it
+  does so only at a turn boundary once output has settled. That is the
+  red-band rule from Plan 00152, not 00603's ten-minute idle, because a
+  session burning toward a limit may never be idle that long. It is never
+  injected while a tool call, a sub-agent or a background task is running, or
+  while the input box holds text. The compaction continues the work; the pause
+  compaction of Task 4.5 is the one that stops.
+- **Both sides.** The daemon decides that a compaction is due and records it
+  in the context sidecar the supervisor already reads (as Task 4.5 records the
+  pause). The supervisor decides when it is safe to inject.
+
+Tasks (TDD, red test first in each):
+
+- [ ] ⬜ **Task 9.1**: Ground truth. From transcripts and the usage snapshot
+  history, measure how fast each window rises near the limit for a busy
+  session (points per hour), per account (an account with a small allowance
+  rises faster), to size the default margin. Confirm what the
+  session can still do once a window reads 100%: whether a `/compact` is
+  refused or counted, and what Plan 00523's menu shows.
+- [ ] ⬜ **Task 9.2**: Daemon: a `usage_compaction` config block (enabled,
+  `threshold_percent`, per-window overrides as Phase 3 does) and a pure
+  function `pre_limit_compaction_due(snapshot, context_tokens, record)`.
+  When it is due, write a `<session>.compact-before-limit` record (window,
+  percentage, reset time) to the sidecar. A stale or missing snapshot never
+  makes it due (Task 4.7's rule).
+- [ ] ⬜ **Task 9.3**: Supervisor: read the record, inject one continuing
+  `/compact` at the next safe point under the rules above, and mark the record
+  done. Inject nothing while a pause (Task 4.5) is in force; the pause owns
+  that compaction.
+- [ ] ⬜ **Task 9.4**: Interaction with a configured ceiling. When a host
+  ceiling is lower than the pre-limit threshold, the pause path (Phase 4)
+  compacts and this one stands down. A threshold at or above the ceiling is
+  a config error, reported at load.
+- [ ] ⬜ **Task 9.5**: Status line marker for "compaction due before the
+  limit". Release note, `config-changes` entry, handler and supervisor docs
+  (`CLAUDE/development/CcySupervisor.md`).
+
+Owner question 7 (below) is resolved: on by default, at 90% of either window.
 
 ## Open questions for the owner
 
@@ -271,6 +341,15 @@ only automated prompt left.
 6. **Open (owner)**: the single-thread cutoff (#104): default on or opt-in, the window and threshold, which
    spawns count, its interaction with the override (decide with question 5), and a status-line marker. Listed in
    [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md).
+
+7. **Resolved (owner's own words, read by the coordinator)**: Phase 9's
+   default. The request says a session approaching the limit "must" be
+   compacted before it runs out, so it is on by default for every session, at
+   90% of either window, with the 100,000-token context floor. Task 9.1's
+   measurement may move the 90%: set it from the data and report the new value
+   and why to the coordinator; no owner question is needed. The rise is
+   measured per account, not as one estate figure, because an account with a
+   small allowance reaches 90% faster.
 
 ## Success Criteria
 
