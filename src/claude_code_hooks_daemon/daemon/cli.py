@@ -11438,13 +11438,18 @@ def cmd_worktree_prune(args: argparse.Namespace) -> int:
         0 when the prune ran, 1 when it did not (the reasons go to stderr).
     """
     from claude_code_hooks_daemon.core.worktree_side import (
+        WorktreeSide,
         classify_worktrees,
         prune_sparing_other_side,
     )
 
     repo_root = Path(getattr(args, "project_root", None) or get_project_path(None))
     try:
-        before = {item.record.path for item in classify_worktrees(repo_root)}
+        before = {
+            item.record.path
+            for item in classify_worktrees(repo_root)
+            if item.side is WorktreeSide.TRULY_GONE
+        }
     except (RuntimeError, OSError) as exc:
         print(
             f"worktree-prune: not pruned: worktree records not classified: {exc}", file=sys.stderr

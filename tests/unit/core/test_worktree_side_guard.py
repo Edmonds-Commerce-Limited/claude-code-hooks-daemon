@@ -40,6 +40,12 @@ def test_a_dry_run_is_not_judged(tmp_path: Path, flag: str) -> None:
     )
 
 
+@pytest.mark.parametrize("flags", ["--expire=n", "-v", "--verbose", "--expire 1.day"])
+def test_flags_that_are_not_a_dry_run_are_judged(tmp_path: Path, flags: str) -> None:
+    denial = worktree_side_denial(f"git -C {tmp_path / 'nope'} worktree prune {flags}", tmp_path)
+    assert denial is not None
+
+
 def test_a_command_without_either_is_not_judged(tmp_path: Path) -> None:
     assert worktree_side_denial("git status", tmp_path) is None
 

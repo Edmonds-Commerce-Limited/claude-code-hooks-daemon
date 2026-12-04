@@ -104,6 +104,29 @@ class TestPrune:
         assert (decision, rule) == (Decision.DENY, RULE)
         assert str(wt) in reason
         assert "unverifiable" in reason
+        assert f"if you know {wt} is gone on every side, `git worktree remove {wt}`" in reason
+        assert "hooks-daemon worktree-prune" in reason
+
+    def test_the_per_record_route_is_not_offered_for_a_foreign_side_record(
+        self, handler: DestructiveGitHandler, main_repo: Path
+    ) -> None:
+        _foreign(main_repo, "wt-foreign")
+        _, _, reason = _judge(handler, "git worktree prune", main_repo)
+        assert "if you know" not in reason
+
+    @pytest.mark.parametrize("flags", ["--expire=n", "-v", "--expire 1.day -v", "--verbose"])
+    def test_flags_that_are_not_a_dry_run_are_still_denied(
+        self, handler: DestructiveGitHandler, main_repo: Path, flags: str
+    ) -> None:
+        _foreign(main_repo, "wt-foreign")
+        decision, rule, _ = _judge(handler, f"git worktree prune {flags}", main_repo)
+        assert (decision, rule) == (Decision.DENY, RULE)
+
+    def test_an_unknown_cwd_names_the_safe_route(self, handler: DestructiveGitHandler) -> None:
+        hook_input = {"tool_name": "Bash", "tool_input": {"command": "git worktree prune"}}
+        note = handler._worktree_side_note("git worktree prune", hook_input)
+        assert note is not None
+        assert "hooks-daemon worktree-prune" in note
 
     def test_allowed_with_no_foreign_record(
         self, handler: DestructiveGitHandler, main_repo: Path
@@ -232,13 +255,60 @@ class TestRemove:
         decision, rule, _ = _judge(handler, f"git worktree remove {local}", main_repo)
         assert (decision, rule) == (Decision.DENY, RULE)
 
-    def test_an_unverifiable_record_is_denied(
+    def test_an_unverifiable_record_may_be_removed_by_naming_it(
         self, handler: DestructiveGitHandler, main_repo: Path
     ) -> None:
         wt = _add(main_repo, "wt-unmarked")
         shutil.rmtree(wt)
         decision, rule, _ = _judge(handler, f"git worktree remove {wt}", main_repo)
+        assert (decision, rule) == (Decision.ALLOW, "")
+
+    @pytest.mark.parametrize(
+        "operand", ["../wts/wt-foreign", "../wts/wt-foreign/", "./../sub/../wts/wt-foreign"]
+    )
+    def test_a_dotdot_operand_is_resolved_like_git_does(
+        self, handler: DestructiveGitHandler, main_repo: Path, operand: str
+    ) -> None:
+        _foreign(main_repo, "wt-foreign")
+        sub = main_repo / "sub"
+        sub.mkdir()
+        decision, rule, _ = _judge(handler, f"git worktree remove {operand}", sub)
         assert (decision, rule) == (Decision.DENY, RULE)
+
+    def test_a_trailing_slash_does_not_hide_the_record(
+        self, handler: DestructiveGitHandler, main_repo: Path
+    ) -> None:
+        recorded = _foreign(main_repo, "wt-foreign")
+        decision, rule, _ = _judge(handler, f"git worktree remove {recorded}/", main_repo)
+        assert (decision, rule) == (Decision.DENY, RULE)
+
+    def test_dash_c_into_a_subdirectory_resolves_the_operand_there(
+        self, handler: DestructiveGitHandler, main_repo: Path, tmp_path: Path
+    ) -> None:
+        _foreign(main_repo, "wt-foreign")
+        (main_repo / "sub").mkdir()
+        command = f"git -C {main_repo / 'sub'} worktree remove ../wts/wt-foreign"
+        decision, rule, _ = _judge(handler, command, tmp_path)
+        assert (decision, rule) == (Decision.DENY, RULE)
+
+    def test_a_cd_into_a_subdirectory_resolves_the_operand_there(
+        self, handler: DestructiveGitHandler, main_repo: Path, tmp_path: Path
+    ) -> None:
+        _foreign(main_repo, "wt-foreign")
+        (main_repo / "sub").mkdir()
+        command = f"cd {main_repo / 'sub'} && git worktree remove ../wts/wt-foreign"
+        decision, rule, _ = _judge(handler, command, tmp_path)
+        assert (decision, rule) == (Decision.DENY, RULE)
+
+    def test_a_dotdot_operand_naming_an_unverifiable_record_is_allowed(
+        self, handler: DestructiveGitHandler, main_repo: Path
+    ) -> None:
+        wt = _add(main_repo, "wt-unmarked")
+        shutil.rmtree(wt)
+        sub = main_repo / "sub"
+        sub.mkdir()
+        decision, _, _ = _judge(handler, "git worktree remove ../wts/wt-unmarked", sub)
+        assert decision == Decision.ALLOW
 
     def test_a_live_worktree_is_not_this_rules_business(
         self, handler: DestructiveGitHandler, main_repo: Path

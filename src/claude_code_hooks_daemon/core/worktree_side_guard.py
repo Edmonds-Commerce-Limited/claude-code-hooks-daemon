@@ -13,6 +13,7 @@ this guard never allows what it could not check.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Final
@@ -93,22 +94,49 @@ def _describe(item: ClassifiedWorktree) -> str:
 def _names_record(item: ClassifiedWorktree, operand: str, directory: Path) -> bool:
     """Whether ``git worktree remove <operand>`` would pick ``item``.
 
-    Git takes the operand as a path, or as a trailing part of one recorded path
-    (``wt-foreign`` for ``/root/wts/wt-foreign``), so both are compared; the local form of a
-    foreign-side record is its other name.
+    Git resolves the operand against the directory it runs in (``..`` and a trailing slash
+    included) and compares real paths, so the operand is compared normalised and resolved
+    against the record's path and the local form of a foreign-side record. Git also takes a
+    trailing part of one recorded path (``wt-foreign`` for ``/root/wts/wt-foreign``).
     """
-    wanted = directory / Path(operand).expanduser()
-    if wanted in (item.record.path, item.local_path):
-        return True
-    tail = operand.strip("/")
+    wanted = _resolved_forms(directory / Path(operand).expanduser())
+    for known in (item.record.path, item.local_path):
+        if known is not None and wanted & _resolved_forms(known):
+            return True
+    tail = os.path.normpath(operand).strip("/")
     return (
         bool(tail)
         and not Path(operand).is_absolute()
+        and not tail.startswith("..")
         and str(item.record.path).endswith(f"/{tail}")
     )
 
 
-def _unverified(why: str) -> str:
+def _resolved_forms(path: Path) -> frozenset[str]:
+    """``path`` normalised, and with every existing part resolved (a missing tail is kept)."""
+    return frozenset({os.path.normpath(path), os.path.realpath(path)})
+
+
+def is_missing_registered_record(directory: Path, operand: str) -> bool:
+    """Whether ``operand`` names a registered worktree whose directory is gone and that no side vouches for.
+
+    Such a record (``unverifiable``, or ``truly-gone``) holds no file to lose, so removing
+    it by name is allowed. Anything that cannot be classified is not one.
+    """
+    try:
+        items = classify_worktrees(directory)
+    except (RuntimeError, OSError) as exc:
+        logger.warning("worktree_side_guard: %s not classified: %s", directory, exc)
+        return False
+    return any(
+        item.side in (WorktreeSide.UNVERIFIABLE, WorktreeSide.TRULY_GONE)
+        and _names_record(item, operand, directory)
+        for item in items
+    )
+
+
+def unverified_denial(why: str) -> str:
+    """The denial for a command whose worktree records could not be verified."""
     return (
         f"The worktree records could not be verified ({why}), so this command is denied: a "
         "record the other side of a shared checkout owns looks missing from here, and this "
@@ -122,28 +150,41 @@ def _prune_problem(items: tuple[ClassifiedWorktree, ...]) -> str | None:
     if not open_records:
         return None
     listed = ", ".join(_describe(item) for item in open_records)
-    return (
+    message = (
         f"`git worktree prune` here would delete the registration of {listed}: each may be live "
         "on the other side of this shared checkout, and prune has no per-path form to spare it. "
         f"Run `{SAFE_PRUNE_COMMAND}` instead: it locks those records for the length of the "
         "prune, prunes the rest, and unlocks them. `git worktree prune --dry-run` is allowed."
     )
+    unverifiable = [item for item in open_records if item.side is WorktreeSide.UNVERIFIABLE]
+    if unverifiable:
+        routes = "; ".join(
+            f"if you know {item.record.path} is gone on every side, "
+            f"`git worktree remove {item.record.path}`"
+            for item in unverifiable
+        )
+        message += (
+            " A record no side can vouch for stays registered until it is named: " + routes + "."
+        )
+    return message
 
 
 def _remove_problem(
     items: tuple[ClassifiedWorktree, ...], operands: list[str], directory: Path
 ) -> str | None:
+    # Naming one `unverifiable` record is a deliberate choice, and the only route that clears
+    # it (a prune spares it), so only a `foreign-side` record is denied.
     named = [
         item
         for item in items
-        if item.side in _OTHER_SIDE
+        if item.side is WorktreeSide.FOREIGN_SIDE
         and any(_names_record(item, operand, directory) for operand in operands)
     ]
     if not named:
         return None
     listed = ", ".join(_describe(item) for item in named)
     return (
-        f"`git worktree remove` here would delete {listed}, which may be live on the other side "
+        f"`git worktree remove` here would delete {listed}, which is live on the other side "
         "of this shared checkout. Judge it from the other side (the side whose path it is) and "
         "remove it there; do not remove it from here."
     )
@@ -165,14 +206,14 @@ def worktree_side_denial(command: str, cwd: Path) -> str | None:
         for run in runs:
             problem = placement_problem(run, cwd)
             if problem is not None:
-                return _unverified(problem)
+                return unverified_denial(problem)
             directory = invocation_directory(run, cwd)
             if directory not in classified:
                 try:
                     classified[directory] = classify_worktrees(directory)
                 except (RuntimeError, OSError) as exc:
                     logger.warning("worktree_side_guard: %s not classified: %s", directory, exc)
-                    return _unverified(f"{directory}: {exc}")
+                    return unverified_denial(f"{directory}: {exc}")
             items = classified[directory]
             if run.arguments[0] == _PRUNE:
                 denial = _prune_problem(items)
