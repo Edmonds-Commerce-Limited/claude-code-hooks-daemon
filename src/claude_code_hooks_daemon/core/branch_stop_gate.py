@@ -33,6 +33,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
 from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding, judge_stop
 from claude_code_hooks_daemon.core.branch_sweep import dormant_action
+from claude_code_hooks_daemon.core.worktree_judging import worktree_summary_lines
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_load import (
@@ -534,4 +535,9 @@ def decide_stop(
         # holds nothing, and it cannot raise (a failed read is no lines), so the stop
         # decision above is exactly the one it was before the ladder existed.
         context.extend(ladder_notice(repo, branches, session_id=None, throttle=None, now=now))
+        # Plan 00646 Task 3.1: worktrees by verdict, with the command that clears the
+        # removable ones. Context only, read after the decision, and it cannot raise.
+        context.extend(
+            worktree_summary_lines(repo, branches, budget_seconds=branches.sweep.budget_ms / 1000)
+        )
     return StopDecision(reason, tuple(context))

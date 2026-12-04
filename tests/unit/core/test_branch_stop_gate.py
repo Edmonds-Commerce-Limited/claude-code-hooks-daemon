@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -855,3 +857,29 @@ class TestRefusalSequenceMatrix:
         assert [b and not c for c, b in zip(current, baseline, strict=True)] == [False] * len(
             current
         )
+
+
+class TestWorktreeVerdictLines:
+    """The stop names worktrees by verdict and the command that clears them (Plan 00646 Task 3.1)."""
+
+    def _removable_worktree(self, repo: Path) -> None:
+        path = repo / ".claude" / "worktrees" / "agent-old"
+        _git(repo, "worktree", "add", "-q", "-b", "agent-old", str(path))
+        past = time.time() - 3600
+        os.utime(path / ".git", (past, past))
+
+    def test_the_main_thread_stop_counts_them_in_context(self, repo: Path, untracked: Path) -> None:
+        self._removable_worktree(repo)
+        decision = _decide(repo, untracked)
+        text = "\n".join(decision.context)
+        assert "Worktrees: 0 kept, 1 removable, 0 human, 0 foreign-side" in text
+        assert "worktree-reap --reap" in text
+
+    def test_a_sub_agent_stop_does_not(self, repo: Path, untracked: Path) -> None:
+        self._removable_worktree(repo)
+        decision = _decide(repo, untracked, agent=AGENT)
+        assert "Worktrees:" not in "\n".join(decision.context)
+
+    def test_the_lines_never_hold_the_stop(self, repo: Path, untracked: Path) -> None:
+        self._removable_worktree(repo)
+        assert _decide(repo, untracked).reason is None

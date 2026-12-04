@@ -17,7 +17,7 @@ is removable once archived, unless the branch is unstarted (``keep: young``).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -194,10 +194,15 @@ def proof_change(before: WorktreeProof | None, after: WorktreeProof | None) -> s
     return "; ".join(parts) if parts else None
 
 
+def foreign_side_verdict() -> WorktreeVerdict:
+    """The verdict on a record the other side of a shared checkout made: never removable here."""
+    return WorktreeVerdict(VerdictKind.HUMAN, _FOREIGN_DETAIL, foreign_side=True)
+
+
 def judge_worktree(facts: WorktreeFacts) -> WorktreeVerdict:
     """The verdict for ``facts`` (see the module docstring for the precedence)."""
     if facts.foreign_side:
-        return WorktreeVerdict(VerdictKind.HUMAN, _FOREIGN_DETAIL, foreign_side=True)
+        return foreign_side_verdict()
     if facts.human is not None:
         return WorktreeVerdict(VerdictKind.HUMAN, facts.human)
     if facts.held is not None:
@@ -235,6 +240,63 @@ def judge_worktree(facts: WorktreeFacts) -> WorktreeVerdict:
         blockers=blockers,
         scratch_first=scratch,
     )
+
+
+@dataclass(frozen=True)
+class VerdictCounts:
+    """Worktrees counted by verdict; a foreign-side worktree is counted only as such."""
+
+    kept: int
+    removable: int
+    #: Of ``removable``, those whose scratch is archived first.
+    removable_scratch: int
+    human: int
+    foreign_side: int
+    #: True when the read stopped at its time budget, so the counts are a floor.
+    incomplete: bool = False
+
+
+def count_verdicts(
+    verdicts: Iterable[WorktreeVerdict], *, incomplete: bool = False
+) -> VerdictCounts:
+    """Count ``verdicts`` into :class:`VerdictCounts`."""
+    found = list(verdicts)
+    removable = [v for v in found if v.kind is VerdictKind.REMOVE]
+    return VerdictCounts(
+        kept=sum(1 for v in found if v.kind is VerdictKind.KEEP),
+        removable=len(removable),
+        removable_scratch=sum(1 for v in removable if v.scratch_first),
+        human=sum(1 for v in found if v.kind is VerdictKind.HUMAN and not v.foreign_side),
+        foreign_side=sum(1 for v in found if v.foreign_side),
+        incomplete=incomplete,
+    )
+
+
+def verdict_summary(counts: VerdictCounts, *, reap_command: str) -> list[str]:
+    """The session-start and stop lines: the counts, and the command that clears the removable.
+
+    Silent when nothing needs anyone: kept worktrees alone are ordinary work in
+    flight. ``reap_command`` is the runnable ``worktree-reap --reap``, spelled by the
+    caller for this install.
+    """
+    if counts.removable == 0 and counts.human == 0 and counts.foreign_side == 0:
+        return []
+    parts = [f"{counts.kept} kept", f"{counts.removable} removable"]
+    if counts.removable_scratch:
+        parts[-1] += f" ({counts.removable_scratch} archives its scratch first, restorable)"
+    parts += [f"{counts.human} human", f"{counts.foreign_side} foreign-side"]
+    partial = " (partial: the read stopped at its time budget)" if counts.incomplete else ""
+    lines = [f"Worktrees: {', '.join(parts)}{partial}."]
+    if counts.removable:
+        lines.append(f"  Clear the removable ones, nothing lost: `{reap_command}`")
+    if counts.human:
+        lines.append("  A human is needed for the rest: the same command names each reason.")
+    if counts.foreign_side:
+        lines.append(
+            "  A foreign-side worktree was made from the other side of a shared checkout: "
+            "never removed from this side."
+        )
+    return lines
 
 
 def _problem_keep(facts: WorktreeFacts) -> WorktreeVerdict:

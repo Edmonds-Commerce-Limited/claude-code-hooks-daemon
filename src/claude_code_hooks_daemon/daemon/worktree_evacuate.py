@@ -9,7 +9,7 @@ there), and the emptied session directory is then removed (Plan 00646 Task 2.3, 
 
 Order, per worktree: preconditions, GNU tar, one fresh classification and the
 all-or-nothing gate, then machine consent (the caller has proven the branch
-started and merged: :func:`unstarted_refusal`). Only after consent
+started and merged: :func:`worktree_judging.unstarted_refusal`). Only after consent
 is the main checkout's store opened (opening creates it, so no refusal path
 reaches it), and one ``apply_sweep`` runs with expiry off, bound to the consent
 decided before packing. Every entry must come back ``archived``;
@@ -44,7 +44,6 @@ from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, parse_worktree_porcelain, run_git
-from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 
@@ -100,50 +99,6 @@ def only_scratch(blockers: Sequence[str]) -> bool:
     return bool(blockers) and all(
         blocker == SCRATCH_PREFIX or blocker.startswith(SCRATCH_PREFIX) for blocker in blockers
     )
-
-
-def unstarted_refusal(
-    repo: Path, branch: str | None, worktree: Path, *, grace_hours: int
-) -> str | None:
-    """Why ``branch`` is not proven merged-after-starting, or None when it is.
-
-    "No commit ahead of the base" also describes a worktree made at the base that
-    never started. Consent needs the sweep's own judgement
-    (:func:`branch_reflog.judge_branch`, as the inventory reads it): a branch with
-    no commit of its own inside the grace window, or a detached HEAD, is not it.
-    """
-    from claude_code_hooks_daemon.core.branch_reflog import (
-        Unstarted,
-        creation_time,
-        judge_branch,
-        parse_reflogs,
-        read_common_dir,
-        reflogs_args,
-    )
-
-    if not branch:
-        return "detached HEAD: no branch, so not proven merged"
-    reflogs = parse_reflogs(run_git(repo, *reflogs_args([branch])))
-    tip = run_git(repo, "log", "-1", "--format=%ct", f"refs/heads/{branch}")
-    if tip.returncode != 0 or not tip.stdout.strip().isdigit():
-        return f"the tip of {branch} could not be read, so it is not proven merged"
-    committed = float(tip.stdout.strip())
-    common = read_common_dir(repo, timeout=branch_metadata_timeout())
-    found = judge_branch(
-        branch,
-        reflogs,
-        now=time.time(),
-        grace_seconds=grace_hours * 3600,
-        fallback_created=lambda name: creation_time(
-            name, committed, worktrees={branch: worktree}, common_dir=common
-        ),
-    )
-    if found == Unstarted.YES:
-        return (
-            "unstarted: never committed and created within branches.unstarted_grace_hours, "
-            "so not proven merged"
-        )
-    return None
 
 
 def machine_consent(_relative: str, _gate: EvacuationGate) -> bool:

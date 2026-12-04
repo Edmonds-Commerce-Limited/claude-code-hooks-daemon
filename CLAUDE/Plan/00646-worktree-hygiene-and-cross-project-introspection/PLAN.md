@@ -125,12 +125,17 @@ the code.
 
 ### Phase 2: Worktree value, judged like branches
 
-- [ ] ⬜ **Task 2.1**: One worktree verdict (`keep: unmerged | unpushed | dirty | live-process | young`, `remove: lossless`, `human: <reason>`) built
+- [x] ✅ **Task 2.1**: One worktree verdict (`keep: unmerged | unpushed | dirty | live-process | young`, `remove: lossless`, `human: <reason>`) built
   on the existing branch merge proof and reaper predicates, not a second
-  copy. Tests per verdict.
-- [ ] ⬜ **Task 2.2**: Lossless removal re-reads the proof at removal time
+  copy. Tests per verdict. `core/worktree_verdict.py` (`judge_worktree`) is
+  consumed by `worktree-reap` and the sweep (`branch_cleanup.worktree_verdict_of`);
+  `reap_problems` structures the existing reap predicate; survey in
+  `subagent-reports/261204-worktree-verdict-survey.md`; release note 158.
+- [x] ✅ **Task 2.2**: Lossless removal re-reads the proof at removal time
   (tip, status, untracked set) and refuses on any change; the audit line names
-  the proof. Tests: a write between proof and removal refuses.
+  the proof. Tests: a write between proof and removal refuses
+  (`tests/unit/core/test_worktree_proof.py`,
+  `tests/unit/daemon/test_branch_sweep_worktree_proof.py`); release note 158.
 - [x] ✅ **Task 2.3**: Fix N774 and N776 (this plan owns both): classify the
   daemon's own runtime files as regenerable (N776); archive scratch through
   the `scratch-sweep-apply` route instead of a typed confirmation, if the
@@ -187,9 +192,11 @@ the code.
 
 ### Phase 3: Worktree WIP visibility
 
-- [ ] ⬜ **Task 3.1**: Session-start and stop-guard lines count worktrees by
+- [x] ✅ **Task 3.1**: Session-start and stop-guard lines count worktrees by
   verdict (kept, removable, human, foreign-side), with the one command that
-  clears each removable group. Tests.
+  clears each removable group. Tests (`test_worktree_verdict_counts.py`,
+  `test_worktree_collect_verdicts.py`, the `TestWorktreeVerdictLines` classes in
+  `test_branch_sweep.py` and `test_branch_stop_gate.py`); release note 158.
 
 ### Phase 4: Cross-project introspection (read-only)
 

@@ -11463,7 +11463,7 @@ def cmd_worktree_reap(
         one needs a human. The refusals are the actionable output.
     """
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
-    from claude_code_hooks_daemon.core.worktree_judging import facts_for_state
+    from claude_code_hooks_daemon.core.worktree_judging import facts_for_state, unstarted_refusal
     from claude_code_hooks_daemon.core.worktree_reaping import (
         PruneOutcome,
         WorktreeState,
@@ -11604,7 +11604,7 @@ def cmd_worktree_reap(
                 locked_paths=locked_paths,
                 liveness_known=bool((process_cwds_fn or default_process_cwds)()),
                 blockers=blockers_of,
-                unstarted=lambda: worktree_evacuate.unstarted_refusal(
+                unstarted=lambda: unstarted_refusal(
                     repo_root,
                     state.branch,
                     state.path,
