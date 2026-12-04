@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.support.git_fixtures import age_branch_reflog
 from tests.unit.core.test_branch_reject import _ledger_line
 
 from claude_code_hooks_daemon.config.models import (
@@ -24,7 +25,13 @@ from claude_code_hooks_daemon.config.models import (
     HandlersConfig,
     fold_handler_aliases,
 )
-from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
+from claude_code_hooks_daemon.constants import (
+    HandlerID,
+    HandlerTag,
+    HookInputField,
+    Priority,
+    Timeout,
+)
 from claude_code_hooks_daemon.core import Decision, branch_ladder
 from claude_code_hooks_daemon.core.branch_creation import LABELS_RELATIVE_PATH, read_labels
 from claude_code_hooks_daemon.core.branch_inventory import BranchInventoryError, build_inventory
@@ -121,6 +128,7 @@ class TestSummary:
 
     def test_writes_the_labels_snapshot_for_the_creation_guard(self, repo: Path) -> None:
         _git(repo, "branch", "done", "main")
+        age_branch_reflog(repo, "done")
         _git(repo, "checkout", "-q", "-b", "open")
         _commit(repo, "open")
         _git(repo, "checkout", "-q", "main")
@@ -144,9 +152,23 @@ class TestSummary:
         _commit(repo, "waits")
         _git(repo, "checkout", "-q", "main")
         park_branch(repo, "waits", reason="blocked on review", remote="origin")
-        _git(repo, "checkout", "-q", "waits")
-        _commit(repo, "more")
-        _git(repo, "checkout", "-q", "main")
+        # A tip that does not descend from the parked commit ends the park.
+        rewritten = subprocess.run(
+            ["git", "commit-tree", "main^{tree}", "-p", "main", "-m", "rewritten"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=Timeout.GIT_COMMIT,
+            env={
+                **os.environ,
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@example.com",
+            },
+        ).stdout.strip()
+        _git(repo, "update-ref", "refs/heads/waits", rewritten)
         handler = BranchSweepHandler()
         assert "Park cleared: waits (blocked on review)" in _run(handler, repo, _new())
         assert "Park cleared: waits (blocked on review)" not in _run(handler, repo, _new())
@@ -322,6 +344,7 @@ class TestPoolPressureReport:
     def test_lists_every_blocker_not_only_the_first(self, repo: Path) -> None:
         self._two_open(repo)
         _git(repo, "branch", "done", "main")
+        age_branch_reflog(repo, "done")
         handler = self._handler(wip={"cap": 1}, merged={"cap": 1})
         text = "\n".join(_run(handler, repo, _new()))
         assert "Open work branches" in text

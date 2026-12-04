@@ -8,8 +8,12 @@ handlers earn their keep?", "what is the real false-positive rate per
 handler?") is answerable only by anecdote.
 
 This module writes ``verdicts.jsonl``, one line per handler decision:
-``{ts, session, event, tool, handler, verdict, rule, mode, overridden,
+``{ts, session, agent, event, tool, handler, verdict, rule, mode, overridden,
 synthetic}``.
+
+``agent`` is the payload's ``agent_id``, or ``null`` for the main thread.
+Sub-agents share their parent's ``session``, so without it a line cannot say
+how many distinct agents a handler or rule affected.
 
 ``synthetic`` (Plan 00418) names the harness that fabricated the event, or is
 ``null`` for a real agent session — see ``daemon/synthetic_traffic.py``. It is
@@ -177,10 +181,13 @@ def build_verdict_lines(
         marker=hook_input.get(SYNTHETIC_SOURCE_FIELD),
         session_id=session_id,
     )
+    raw_agent = hook_input.get(HookInputField.AGENT_ID)
+    agent = raw_agent if isinstance(raw_agent, str) and raw_agent else None
     lines: list[dict[str, Any]] = [
         {
             "ts": ts,
             "session": session_id,
+            "agent": agent,
             "event": event,
             "tool": tool_name,
             "handler": decision.handler,
@@ -198,6 +205,7 @@ def build_verdict_lines(
             {
                 "ts": ts,
                 "session": session_id,
+                "agent": agent,
                 "event": event,
                 "tool": tool_name,
                 "handler": None,
@@ -221,6 +229,7 @@ def append_handler_note(
     handler: str,
     verdict: str,
     detail: dict[str, Any],
+    agent: str | None = None,
 ) -> Path:
     """Append one line a handler records about itself, outside its decision.
 
@@ -233,6 +242,7 @@ def append_handler_note(
     line = {
         "ts": datetime.now(UTC).isoformat(),
         "session": session_id,
+        "agent": agent,
         "event": event,
         "tool": tool_name,
         "handler": handler,

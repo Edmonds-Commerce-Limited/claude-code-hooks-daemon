@@ -1,10 +1,10 @@
 # Hooks Daemon - Active Configuration
 
-> Generated on 2026-11-21 (v3.76.0) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
+> Generated on 2026-12-02 (v3.76.0) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
 
 ## Active Handlers
 
-### PreToolUse (88 handlers)
+### PreToolUse (90 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
@@ -41,6 +41,8 @@
 | 20 | git_message_backtick | BLOCKING | Block a double-quoted git message whose backticks would be executed |
 | 20 | lock_file_edit_blocker | BLOCKING | Block direct editing of package manager lock files |
 | 20 | merge_to_main_approval | BLOCKING | Deny a merge into the main checkout's default branch while the key is on |
+| 21 | host_seat_lane_guard | BLOCKING | Refuse a host-duty seat's test, build, lint or QA command |
+| 21 | human_approval_check | BLOCKING | Deny a coordinator seat's destructive act that cites no human approval |
 | 21 | pip_break_system | BLOCKING | Block pip install --break-system-packages commands |
 | 22 | host_command_guard | BLOCKING | Deny the four commands of owner ruling A6 that reach past the project |
 | 22 | sudo_pip | BLOCKING | Block sudo pip install commands |
@@ -97,7 +99,7 @@
 | 60 | subagent_tier_advisor | ADVISORY | Advise a cheaper tier on an unchosen or up-overridden dispatch, and a floor below it |
 | 60 | workflow_fanout_advisor | ADVISORY | Advise on a Workflow script's agent count, inherited sites and per-family ceiling |
 
-### PostToolUse (21 handlers)
+### PostToolUse (22 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
@@ -122,13 +124,16 @@
 | 40 | branch_touch_recorder | ADVISORY | Write the creator and touch records of the branches a call created or changed |
 | 41 | evacuation_recorder | ADVISORY | Keep the evacuations of this turn for destructive_git's same-turn check |
 | 42 | scratch_inventory_refresher | ADVISORY | Start an inventory refresh after a directory-creating command into scratch |
+| 44 | ci_state_reading | ADVISORY | Read a `gh` CI output as queued, stuck, pending or unknown. Advisory, never denies |
 
-### SessionStart (37 handlers)
+### SessionStart (39 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
 | 15 | disclosure_reset_session_start | NON-TERMINAL | Reset DisclosureTracker state for the firing agent on SessionStart |
 | 47 | autonomy_notice | ADVISORY | State at session start that autonomy is off here, and why |
+| 48 | coordinator_board | ADVISORY | Tell a coordinator seat where the board is: `teamchat status`. Advisory, never denies |
+| 48 | coordinator_conduct | ADVISORY | Tell a coordinator seat its bus conduct, and what to re-read after a compaction |
 | 48 | work_queue_rebrief | ADVISORY | List the agents the durable work queue records as still running |
 | 49 | guard_config_drift | ADVISORY | Name any uncommitted change that weakens this project's guards |
 | 50 | project_handler_load_checker | ADVISORY | Loudly alert at session start when project handlers failed to load |
@@ -172,7 +177,7 @@
 | 15 | disclosure_reset_pre_compact | NON-TERMINAL | Reset DisclosureTracker state for the firing agent on PreCompact |
 | 20 | compaction_signal | NON-TERMINAL | Write a ``<session>.compacting`` signal on PreCompact for the supervisor |
 
-### UserPromptSubmit (12 handlers)
+### UserPromptSubmit (13 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
@@ -184,6 +189,7 @@
 | 41 | focus_mode_trigger | ADVISORY | Turn the session's focus mode on or off from the prompt; renew it on every human prompt |
 | 43 | evacuation_turn_marker | ADVISORY | Start a new main-thread turn at each prompt |
 | 44 | branch_pool_pressure_prompt | ADVISORY | Warn on prompts as a branch pool fills toward the point where creation is refused |
+| 54 | owner_directives_register | ADVISORY | Replay the owner's recorded directives to a coordinator seat. Advisory, never denies |
 | 55 | critical_thinking_advisory | ADVISORY | Periodically inject advisory context encouraging critical evaluation |
 | 56 | idle_housekeeping_advisory | ADVISORY | After N consecutive no-op recovery ticks, advise a report-first |
 | 57 | standing_authorisations | ADVISORY | Inject the authorisations a project has recorded in its config |
@@ -201,10 +207,11 @@
 |----------|---------|----------|-------------|
 | 50 | quota_resume_recorder | ADVISORY | Record each ``quota_auto_resume_*`` notification, silently |
 
-### Stop (8 handlers)
+### Stop (9 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
+| 3 | owner_wait_stop_guard | BLOCKING | Refuse a coordinator's waiting stop until the owner was told, notifying, on the bus |
 | 4 | idle_workable_issue_stop_gate | BLOCKING | Refuse a main-thread idle stop while a workable issue is cached and nothing runs |
 | 5 | goal_loop_detector | NON-TERMINAL | Log a session's goal-loop cycles to the transition log; always allow |
 | 6 | usage_pause_stop_gate | BLOCKING | Allow a paused session's stop only when its crons are exactly the resume cron |

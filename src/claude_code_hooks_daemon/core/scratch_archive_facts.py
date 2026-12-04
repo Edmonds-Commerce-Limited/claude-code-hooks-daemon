@@ -17,7 +17,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from claude_code_hooks_daemon.core.scratch_archive_claim import CLAIM_PREFIX
-from claude_code_hooks_daemon.core.scratch_liveness import BackgroundRecords, ProcessCwdReading
+from claude_code_hooks_daemon.core.scratch_liveness import (
+    BackgroundRecords,
+    ProcessCwdReading,
+    command_names_path,
+)
 from claude_code_hooks_daemon.core.scratch_references import ReferenceSet
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
@@ -36,7 +40,8 @@ def entry_in_use(
     """True when a process or a tracked background command may be using entry ``name``.
 
     ``root`` must be the resolved scratch root (process working directories are
-    resolved). Both ``<root>/<name>`` and ``<root>/.sweeping-<name>`` count. An
+    resolved). Both ``<root>/<name>`` and ``<root>/.sweeping-<name>`` count, as a
+    working directory or as a file held open by a descriptor or a map. An
     unreadable pid, an empty process map or unreadable background records are
     all "live": liveness is then unknown.
     """
@@ -46,10 +51,14 @@ def entry_in_use(
     paths = tuple(root / each for each in names)
     if any(path_is_relative_to(cwd, path) for cwd in reading.cwds.values() for path in paths):
         return True
+    held = (each for opened in reading.open_paths.values() for each in opened)
+    if any(path_is_relative_to(each, path) for each in held for path in paths):
+        return True
     needles = [str(path) for path in paths]
     if relative_root:
         needles.extend(f"{relative_root}/{each}" for each in names)
-    return any(needle in command for command in background.commands for needle in needles)
+    texts = (*background.commands, *reading.texts.values())
+    return any(command_names_path(text, needle) for text in texts for needle in needles)
 
 
 class LazyReferences:

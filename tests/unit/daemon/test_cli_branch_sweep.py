@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from tests.support.git_fixtures import age_branch_reflog
 
 from claude_code_hooks_daemon.core.branch_cleanup import CleanupReport
 from claude_code_hooks_daemon.core.branch_inventory import BranchInventoryError, build_inventory
@@ -53,6 +54,7 @@ def project(tmp_path: Path) -> Path:
     _git(tmp_path, "commit", "-q", "-m", "base")
     for name in ("done", "users/me"):
         _git(tmp_path, "branch", name)
+        age_branch_reflog(tmp_path, name)
     _git(tmp_path, "checkout", "-q", "-b", "work")
     (tmp_path / "w").write_text("w")
     _git(tmp_path, "add", "w")

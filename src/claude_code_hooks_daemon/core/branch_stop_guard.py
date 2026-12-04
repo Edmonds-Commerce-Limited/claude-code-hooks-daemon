@@ -16,10 +16,9 @@ an unjudged branch is not a defect.
 from __future__ import annotations
 
 import logging
-import re
 import shlex
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
@@ -34,8 +33,13 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     Pool,
     pool_of,
 )
-from claude_code_hooks_daemon.core.branch_park import BranchParkError, read_park_record
+from claude_code_hooks_daemon.core.branch_park import (
+    BranchParkError,
+    park_covers_tip,
+    read_park_record,
+)
 from claude_code_hooks_daemon.core.branch_records import touched_by_session
+from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_reflog, reflog_args
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -74,6 +78,8 @@ class StopFinding:
     advisory: bool = False
     #: True when the remote holds a copy of the branch (names ``--clean --remote``).
     on_remote: bool = False
+    #: The worktree a ``DIRTY`` finding is about, so its remedies can be rewritten.
+    worktree: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,9 @@ class StopJudgement:
     #: The branches judged in full: those the stopping thread itself touched. Carried
     #: so the gate hands one over only on a queue record or a git lock, from this read.
     own: frozenset[str] = frozenset()
+    #: Each judged branch with the agent ids that touched it (``""`` is the main
+    #: thread), from the same touch-record read, so the gate can name a live author.
+    touched_by: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 class _GitResult(Protocol):
@@ -182,13 +191,18 @@ def _unpushed(
     return None if handed is None else not handed
 
 
-def _handed_over_by_park(repo: Path, record: BranchRecord) -> bool:
-    """Whether the tip is the branch's recorded, uncleared park.
+def _handed_over_by_park(
+    repo: Path, record: BranchRecord, config: BranchesConfig, budget: _Budget
+) -> bool:
+    """Whether the branch is parked and its tip is the parked commit or builds on it.
 
     A parked branch has been handed over with a reason, so its tip being on no
-    remote (a sub-agent cannot push, or the park was made with no push) is not
-    abandonment. New work after the park moves the tip off the record, so the
-    branch is judged again. An unreadable record is not a park.
+    remote (a sub-agent cannot push, or the push is refused) is not abandonment.
+    The park follows the branch while later commits land on top of the recorded
+    tip (Plan 00640): the recorded commit must be an ancestor of the current tip.
+    A tip that does not descend from it (rewritten or unrelated history), a park
+    older than the parked pool's ``max_age_days``, an unreadable record and a
+    failed ancestry check are all not a park: the branch is judged again.
     """
     try:
         park = read_park_record(repo, record.name)
@@ -200,7 +214,19 @@ def _handed_over_by_park(repo: Path, record: BranchRecord) -> bool:
             "as if unparked rather than waved through on a git failure",
         )
         return False
-    return park is not None and park.sha == record.local_tip
+    if park is None:
+        return False
+
+    def is_ancestor(ancestor: str, descendant: str) -> bool:
+        result = budget.git(repo, "merge-base", "--is-ancestor", ancestor, descendant)
+        return result is not None and result.returncode == 0
+
+    return park_covers_tip(
+        park,
+        record.local_tip or "",
+        max_age_days=config.effective_pool_max_age(Pool.PARKED),
+        is_ancestor=is_ancestor,
+    )
 
 
 def _park_commands(record: BranchRecord) -> tuple[str, ...]:
@@ -298,17 +324,13 @@ def judge_stop(
         )
         findings.extend(found)
         incomplete = incomplete or not finished
-    return StopJudgement(tuple(findings), tips, incomplete, own=frozenset(own))
-
-
-#: Reflog subjects that move a branch without adding work of its own: its
-#: creation, a fast-forward onto commits that already exist, a reset, a rename.
-#: Anything else (a commit, a real merge, a cherry-pick, an unlabelled
-#: update-ref) counts as work, so an unknown entry still reports the branch.
-_NO_WORK_REFLOG = re.compile(
-    r"^(branch: Created from |branch: Reset to |Branch: renamed |reset: moving to "
-    r"|(merge|pull)\b[^:]*: Fast-forward)"
-)
+    return StopJudgement(
+        tuple(findings),
+        tips,
+        incomplete,
+        own=frozenset(own),
+        touched_by={name: frozenset(touches[name]) for name in tips},
+    )
 
 
 def _never_worked(repo: Path, name: str, budget: _Budget) -> bool:
@@ -319,12 +341,8 @@ def _never_worked(repo: Path, name: str, budget: _Budget) -> bool:
     main already has; ancestry reads both as merged. An unreadable reflog
     answers False, so the branch is still reported.
     """
-    result = budget.git(repo, "reflog", "show", "--format=%gs", f"refs/heads/{name}", "--")
-    if result is None or result.returncode != 0:
-        return False
-    # Keep empty subjects: an unlabelled ref update is work, not noise.
-    subjects = result.stdout.rstrip("\n").split("\n") if result.stdout else []
-    return bool(subjects) and all(_NO_WORK_REFLOG.match(s) for s in subjects)
+    entries = parse_reflog(budget.git(repo, *reflog_args(name)))
+    return entries is not None and never_worked(entries)
 
 
 def _judge_branch(
@@ -356,6 +374,7 @@ def _judge_branch(
                     StopCheck.DIRTY,
                     tip,
                     (f"git -C {tree} add -A", f"git -C {tree} commit"),
+                    worktree=record.worktree,
                 )
             )
     if merged:
@@ -371,7 +390,7 @@ def _judge_branch(
             )
         return findings, finished
     mode = config.stop_guard.unpushed_subagent if subagent and full else "block"
-    if mode == "off" or _handed_over_by_park(repo, record):
+    if mode == "off" or _handed_over_by_park(repo, record, config, budget):
         return findings, finished
     unpushed = _unpushed(repo, record, inventory, budget)
     finished = finished and unpushed is not None

@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.support.git_fixtures import age_branch_reflog
 
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_branch_keep
 
@@ -42,6 +43,7 @@ def project(tmp_path: Path) -> Path:
     _git(tmp_path, "add", "f")
     _git(tmp_path, "commit", "-q", "-m", "base")
     _git(tmp_path, "branch", "done")
+    age_branch_reflog(tmp_path, "done")
     _git(tmp_path, "checkout", "-q", "-b", "open")
     (tmp_path / "g").write_text("g")
     _git(tmp_path, "add", "g")
@@ -107,6 +109,7 @@ def test_keep_clears_the_stale_label_of_every_name_at_the_kept_tip(project: Path
     """Plan 00594: a keep is a note on the tip, so it keeps a same-tip sibling too;
     the creation guard must stop calling that sibling stale."""
     _git(project, "branch", "done-twin", "done")
+    age_branch_reflog(project, "done-twin")
     _stale_labels(project, ["done", "done-twin"])
 
     assert _run(project, "done", "--reason", "audit") == 0
@@ -119,6 +122,7 @@ def test_a_same_reason_rekeep_still_clears_the_named_label(
 ) -> None:
     """The tip is kept, so the guard must agree even when the re-keep is refused."""
     _git(project, "branch", "done-twin", "done")
+    age_branch_reflog(project, "done-twin")
     assert _run(project, "done", "--reason", "w") == 0
     _stale_labels(project, ["done-twin"])
     capsys.readouterr()
@@ -133,3 +137,47 @@ def test_same_reason_exits_two(project: Path, capsys: pytest.CaptureFixture[str]
     capsys.readouterr()
     assert _run(project, "done", "--reason", "w") == 2
     assert "new reason" in capsys.readouterr().err
+
+
+def test_lift_unkeeps_and_reports(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(project, "done", "--reason", "audit") == 0
+    capsys.readouterr()
+    assert _run(project, "done", "--lift", "--reason", "audit finished") == 0
+    out = capsys.readouterr().out
+    assert "Lifted the keep on done: audit finished" in out
+    assert "Retry: git push origin refs/notes/hooks-daemon/keep" in out
+    tip = _git(project, "rev-parse", "done")
+    body = _git(project, "notes", "--ref=refs/notes/hooks-daemon/keep", "show", tip)
+    assert "Lifted-Reason: audit finished" in body
+
+
+def test_lift_works_on_an_unmerged_branch(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tip = _git(project, "rev-parse", "open")
+    _git(
+        project,
+        "notes",
+        "--ref=refs/notes/hooks-daemon/keep",
+        "add",
+        "-m",
+        "Kept-Reason: old\nKept-By: t\nKept-At: 2026-01-01T00:00:00Z\n",
+        tip,
+    )
+    assert _run(project, "open", "--lift", "--reason", "obsolete") == 0
+    assert "Lifted the keep on open" in capsys.readouterr().out
+
+
+def test_lift_of_unkept_branch_exits_two(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(project, "done", "--lift", "--reason", "x") == 2
+    assert "not kept" in capsys.readouterr().err
+
+
+def test_lift_without_reason_exits_one(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(project, "done", "--lift") == 1
+    assert "reason" in capsys.readouterr().err
+
+
+def test_lift_unknown_branch_exits_one(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(project, "nope", "--lift", "--reason", "x") == 1
+    assert "no branch" in capsys.readouterr().err

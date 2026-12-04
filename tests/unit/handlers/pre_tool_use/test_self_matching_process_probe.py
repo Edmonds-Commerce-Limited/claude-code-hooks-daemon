@@ -335,7 +335,18 @@ class TestAdvises:
         assert result.guidance is not None
         assert RuleID.PGREP_UNRESOLVED_PATTERN in result.guidance
         assert RuleID.UNBOUNDED_LIVENESS_LOOP in result.guidance
-        assert result.guidance.count(RuleID.UNBOUNDED_LIVENESS_LOOP) == 1
+        assert result.guidance.count(f"[{RuleID.UNBOUNDED_LIVENESS_LOOP}]") == 1
+
+    def test_each_advisory_rule_carries_its_own_fix_and_pointer(
+        self, handler: SelfMatchingProcessProbeHandler
+    ) -> None:
+        """Plan 00644: every rule taught in one message ends with its own footer."""
+        result = handler.handle(_bash('until ! pgrep -f "$job"; do sleep 30; done'))
+        assert result.guidance is not None
+        for rule in handler.get_rules():
+            if f"[{rule.rule_id}]" in result.guidance:
+                assert f"Fix: {rule.fix}" in result.guidance
+                assert f"explain-rule {rule.rule_id}" in result.guidance
 
 
 class TestWrapperPidWaits:

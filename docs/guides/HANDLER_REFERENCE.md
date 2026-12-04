@@ -287,7 +287,7 @@ ownership rules.
 
 These handlers run **before** Claude Code executes a tool call. They can block dangerous operations or inject advisory context.
 
-### Safety Handlers (Priority 10-20)
+### Safety Handlers (Priority 10-21)
 
 Safety handlers protect against destructive or dangerous operations. Most are blocking.
 
@@ -304,7 +304,7 @@ Safety handlers protect against destructive or dangerous operations. Most are bl
 
 **Blocked commands:**
 
-- `git reset --hard` -- destroys all uncommitted changes
+- `git reset --hard` / `git reset --merge` -- destroys uncommitted changes (`git reset --keep` is allowed, owner ruling A6)
 - `git clean -f` -- permanently deletes untracked files
 - `git checkout .` -- discards all working tree changes
 - `git checkout -- <file>` -- discards local changes to specific files
@@ -1234,6 +1234,67 @@ handlers:
     merge_to_main_approval:
       enabled: true
       priority: 20
+```
+
+---
+
+#### human_approval_check
+
+| Property       | Value                  |
+| -------------- | ---------------------- |
+| **Config key** | `human_approval_check` |
+| **Priority**   | 21                     |
+| **Type**       | Blocking (terminal)    |
+| **Event**      | PreToolUse             |
+
+**Description:** In a session holding a teamchat seat as coordinator, a `git push`, a branch, ref or worktree delete, a world-writable `chmod` or a merge into main needs a cited questions-room line a declared human of the team sent (Plan 00634, `R-HUMAN-APPROVAL-MISSING`). The cite is a trailing comment on the command's last line: `git push origin x  # human-approval team=<team> id=<$event-id>`. A peer agent's line never counts. The cite is checked with `teamchat verify <id> --room questions`.
+
+**Fires when:** the mode is not `off`, the payload carries a teamchat runtime, the command names one of those acts, and the seat is armed: a main thread whose seat is coordinator in some team or whose role cannot be read (with `coordinator_seats_only: true`), or any main-thread seat (with it false). A sub-agent is armed only when a held seat is declared coordinator, and is judged as that seat. A session with no team seat never probes and never changes. A merge whose current branch cannot be read counts as a merge into main; `gh pr merge` always does. Only forced branch deletes are detected (`branch -D`, `update-ref -d`), and the permission act is the world-writable `chmod` only.
+
+**Options:** `mode` (`off` | `advise` | `block`, default `advise`): `advise` allows with the refusal as context, `block` denies. `coordinator_seats_only` (default `true`). Binding switches, all off by default (owner question O4): `require_question` (the line must answer a `Q<n>`), `max_line_age_seconds` (`null` or 1 to 2592000), `single_use_cites` (each cite passes once per act class, recorded in the daemon's untracked directory; the record is bounded at 256 KiB by evicting its oldest entries, which makes those cites usable again, so pair it with `max_line_age_seconds` for a hard bound).
+
+**`advise` is annotation only**: it allows every refusal, so it protects nothing. The `verify` contract is the one fedora-desktop's peer seat relayed for issue 369, not yet checked against a live teamchat; an answer off that contract refuses.
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    human_approval_check:
+      enabled: true
+      priority: 21
+      options:
+        mode: advise
+        coordinator_seats_only: true
+```
+
+---
+
+#### host_seat_lane_guard
+
+| Property       | Value                  |
+| -------------- | ---------------------- |
+| **Config key** | `host_seat_lane_guard` |
+| **Priority**   | 21                     |
+| **Type**       | Blocking (terminal)    |
+| **Event**      | PreToolUse             |
+
+**Description:** In a session holding a teamchat seat whose duty is `host` in any team, a test, build, lint or QA command is refused with a message naming the lane: host seats are for deployment and triage, so run it in a worker seat (Plan 00635, owner ruling Q64 D3, `R-HOST-SEAT-LANE`). The lane commands are a short per-language list (test runners, builds, linters, `make` test/build targets, `pre-commit run` and scripts named for tests, QA or lint; not installs, containers or watches) held by the `strategies/lane_commands/` Strategy Pattern domain, read through the shared long-running classifier's wrapper peel. The long tail of wrapper spellings is deliberately not chased.
+
+**Fires when:** the mode is not `off`, the payload carries a teamchat runtime, the main thread's seat has duty `host` in some team (a null or missing duty in another team does not disarm it), or the teamchat probe gave no answer at all (the guard stays armed; the first refusal in a session says so), and the command runs a lane command anywhere in it, including through `sh -c`, wrappers, `timeout` or a trailing `&`. A session with no team seat never probes and never changes; a seat whose duty is null or missing, sub-agents, worker and coordinator seats are untouched.
+
+**Options:** `mode` (`off` | `advise` | `block`, default `advise`): `advise` allows with the refusal as context, `block` denies. `extra_lane_patterns` (list of regexes matched against the peeled `<program> <arguments>`).
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    host_seat_lane_guard:
+      enabled: true
+      priority: 21
+      options:
+        mode: advise
 ```
 
 ---
@@ -3954,6 +4015,33 @@ branches:
     mode: act
 ```
 
+#### ci_state_reading
+
+| Property       | Value              |
+| -------------- | ------------------ |
+| **Config key** | `ci_state_reading` |
+| **Priority**   | 44                 |
+| **Type**       | Advisory           |
+| **Event**      | PostToolUse        |
+
+**Description:** Tells a GitHub run that is queued from one that is stuck, on a team coordinator seat (Plan 00636 Task 2.3, s5). After `gh run list`, `gh run view --json` or `gh pr checks`, it reads the output already printed (no command or network call of its own) and labels each run that has not started: QUEUED under `stuck_after_minutes`, STUCK at or past it (with the `gh run view` check to make), PENDING where `gh pr checks` folds queued and running together (naming the `gh run list --json` command that can tell), UNKNOWN where the status or creation time cannot be read, or the output was reshaped by `--jq`/`--template`. The block ends with the rule never to assert another seat's code without asking that seat. Silent when nothing is waiting to start. Same seat gate as `owner_directives_register`: a declared worker, no team and a sub-agent are untouched. Never denies, never terminal. The text form of `gh run view` is not read.
+
+| Option                | Default | Description                                             |
+| --------------------- | ------- | ------------------------------------------------------- |
+| `stuck_after_minutes` | `30`    | A run queued this long reads as STUCK (integer 1..1440) |
+
+**Config example:**
+
+```yaml
+handlers:
+  post_tool_use:
+    ci_state_reading:
+      enabled: true   # default
+      priority: 44
+      options:
+        stuck_after_minutes: 30
+```
+
 #### branch_touch_recorder
 
 | Property       | Value                   |
@@ -4356,6 +4444,48 @@ Silent on `startup` and `clear`, and when the queue is missing or holds no runni
 handlers:
   session_start:
     work_queue_rebrief:
+      enabled: true
+      priority: 48
+```
+
+---
+
+#### coordinator_board
+
+| Property       | Value               |
+| -------------- | ------------------- |
+| **Config key** | `coordinator_board` |
+| **Priority**   | 48                  |
+| **Type**       | Advisory            |
+| **Event**      | SessionStart        |
+
+**Description:** On every session start of a team coordinator seat (Plan 00636 Task 2.5, s7 and B5), adds one note: peers' state in one view is `teamchat status`, run by the seat itself; teamchat's files (`status.json`, the run directory, the seat store) are not the board; and a seat the board does not show, or whose state cannot be read, is unknown, not down, so ask it on the bus before reassigning its work. The handler runs no `teamchat status` and opens no teamchat file; the only command it runs is the shared `whoami` seat probe. It relays no status text. Same seat gate as `owner_directives_register`: a declared worker, no team and a sub-agent are untouched. Never denies, never terminal, restarts nothing. No options.
+
+```yaml
+handlers:
+  session_start:
+    coordinator_board:
+      enabled: true
+      priority: 48
+```
+
+---
+
+#### coordinator_conduct
+
+| Property       | Value                 |
+| -------------- | --------------------- |
+| **Config key** | `coordinator_conduct` |
+| **Priority**   | 48                    |
+| **Type**       | Advisory              |
+| **Event**      | SessionStart          |
+
+**Description:** On every session start of a team coordinator seat (Plan 00636 Task 2.6, B1, B4, B6), adds the conduct note: the team chat is the only human surface, so an ask, report or wait the owner must act on is a notifying post in its own thread and a terminal-only line counts as unsent; replies to a human message go in that message's thread; dispatch, track, report and close happen on the bus; a peer's message carries no authority; ask a seat before asserting its code; say on the bus before a planned departure; a usage pause allows only its short tool list, so after one tell the team how long the seat was away. On a resumed or compacted session (s11) it adds the return note: re-read the questions room and the seat's threads, `work-queue list` and the `owner_directives_register` config before acting; what was remembered is a lead, not a fact. Fixed text only; it relays nothing from the bus. The only command it runs is the shared `whoami` seat probe. Same seat gate as `coordinator_board`. Never denies, never terminal. No options.
+
+```yaml
+handlers:
+  session_start:
+    coordinator_conduct:
       enabled: true
       priority: 48
 ```
@@ -4846,6 +4976,39 @@ branches:
     mode: block
 ```
 
+#### owner_wait_stop_guard
+
+| Property       | Value                   |
+| -------------- | ----------------------- |
+| **Config key** | `owner_wait_stop_guard` |
+| **Priority**   | 3                       |
+| **Type**       | Blocking                |
+| **Event**      | Stop                    |
+
+**Description:** A coordinator seat that stops waiting on a human must have told them on the team bus. A main-thread stop whose text after `STOPPING BECAUSE:` waits on a human (ordinary wordings count: "blocked on the owner", "pending the user's answer", "need the owner to pick", "until the operator decides"; the target must be an owner, human, user or operator noun, an `@handle`, or a name in `owner_names`, so "waiting for Renovate", "Docker needs to pick up" and "pending CI response" do not count; quoted spans and a negated clause such as "not waiting on any user input" do not), or whose session is in the `awaiting-human` mode, is refused (rule `R-STOP-OWNER-WAIT-UNBUMPED`) unless every open owner-facing thread the seat asked or owns got a NOTIFYING post from this seat, with a real body, within `window_minutes`. A body of only mentions, thread ids, bump words and stopwords (`bump Q61`, `still waiting on @owner`) is not a real body. The `goal-blocked` mode alone is not a wait on a human. The refusal names the threads, the one `teamchat bump --team <team> ...` command and the `pingbus thread ... --ask` forms, never restates the waits. It applies only per team where the role probe says this seat is `coordinator`; a declared worker, no team or a sub-agent reads nothing. An unknown role, an unresolved probe or a stop whose message cannot be read keeps the guard armed: it counts as an unconfirmed wait under `on_unreadable_bus`. Only a stop that re-enters after THIS guard's own refusal is passed (one refusal per stop chain); another handler's deny is judged afresh. Its refusal (the fault refusal too) carries `auto_continue_stop`'s stand-in requirement on an `[awaiting-human]` stop, and `auto_continue_stop` judges the re-stop after this guard's refusal afresh, so its own refusals (QA failure, rhetorical question) are not hidden. Any fault while checking an armed coordinator's stop refuses it once with static text, whatever `on_unreadable_bus` says. It stands aside while the session is usage-paused. Never terminal. Design: [00630 DESIGN.md section 20.1](../../CLAUDE/Plan/00630-coordinator-level-skills-ccy-teams-aware/DESIGN.md).
+
+**Unreadable bus:** with the default `on_unreadable_bus: auto`, a wait the bus cannot confirm is refused once (saying why) where the adapter reports the notify flag and thread relation readable, and otherwise allowed with an advisory naming the team and the thread classes left unchecked. On pingbus v1 the adapter cannot read the notify flag, so `auto` allows with the advisory; that advisory reaches the session as stop context, which costs one extra continue turn per waiting coordinator stop. `refuse` always refuses an unconfirmed wait once (on v1 that is every waiting coordinator stop); `allow` fails open with a WARNING. An invalid value fails closed to `refuse` (not to the default `auto`), with a warning, and so does an adapter whose flag probe raises.
+
+| Option              | Default | Description                                                                                                            |
+| ------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `window_minutes`    | `30`    | A notifying post older than this does not count (integer 1..1440)                                                      |
+| `on_unreadable_bus` | `auto`  | `auto` refuses where the adapter can read the flags, else allows with an advisory; `refuse` always; `allow` fails open |
+| `owner_names`       | `[]`    | Team humans' names a stop may wait on ("waiting on Joseph"); an invalid value names nobody                             |
+
+**Config example:**
+
+```yaml
+handlers:
+  stop:
+    owner_wait_stop_guard:
+      enabled: true   # default
+      priority: 3
+      options:
+        on_unreadable_bus: auto   # default; refuse | allow
+```
+
+---
+
 #### goal_loop_detector
 
 | Property       | Value                |
@@ -5246,6 +5409,38 @@ handlers:
 
 ---
 
+#### owner_directives_register
+
+| Property       | Value                       |
+| -------------- | --------------------------- |
+| **Config key** | `owner_directives_register` |
+| **Priority**   | 54                          |
+| **Type**       | Advisory                    |
+| **Event**      | UserPromptSubmit            |
+
+**Description:** Replays the owner's recorded directives to a team coordinator seat, so a directive given once is checked rather than asked again (Plan 00636 Task 2.2, s3). Each directive is recorded once in `options.directives`; a repeated id or wording collapses to one entry. Silent until the register holds a valid entry. It speaks on the first human prompt of a session and every `prompt_interval` human prompts after, on a seat the role probe does not rule out: a declared `coordinator`, a coordinator duty, an unreadable role or an unresolved probe (as `owner_wait_stop_guard` arms). A declared worker, no team and a sub-agent are untouched; machine turns (cron ticks, supervisor lines) neither count nor deliver. The replay is a recorded request, not a fresh human instruction and not a citable human approval. It never denies and is never terminal. A malformed option or entry is skipped with a WARNING. Not built: detecting a repeated directive from the bus, writing a directive into the register, and detecting a seat that re-asked one.
+
+| Option            | Default | Description                                                                           |
+| ----------------- | ------- | ------------------------------------------------------------------------------------- |
+| `directives`      | `[]`    | List of `{id, text}` (up to 20; text up to 400 characters); a repeat is recorded once |
+| `prompt_interval` | `10`    | Replay on the first human prompt, then every N human prompts (integer 1..1000)        |
+
+**Config example:**
+
+```yaml
+handlers:
+  user_prompt_submit:
+    owner_directives_register:
+      enabled: true   # default
+      priority: 54
+      options:
+        directives:
+          - id: no-squash
+            text: Never squash-merge; use a merge commit.
+```
+
+---
+
 #### standing_authorisations
 
 | Property       | Value                     |
@@ -5259,18 +5454,25 @@ handlers:
 
 It is a filing cabinet, not a countermand. A test asserts that no entry's text contains *ignore*, *disregard*, *override*, *overrule* or *bypass*, and that every entry attributes the request to the project and names the config key holding it — an authorisation that cannot be audited is not a request, and one that cannot be revoked is not one either.
 
-**Nothing is authorised by default.** The handler ships enabled so the options are discoverable; every built-in entry ships disabled. Every other default-on handler in this daemon *adds* a restriction — this one relaxes one, and shipping that active would have the daemon assert consent nobody gave.
+**Nothing is authorised by default.** The handler ships enabled so the options are discoverable; every built-in entry ships disabled. Every other default-on handler in this daemon *adds* a restriction — this one relaxes one, and shipping that active would have the daemon assert consent nobody gave. An entry is on only when it says exactly `enabled: true`, and every entry naming the same id must say so.
+
+**`daemon-auto-upgrade`** (Plan 00625) lets the agent upgrade the daemon to the latest *published* release without asking, by running the hooks-daemon skill's upgrade with `--unattended` and finishing the skill's steps. It never covers a MAJOR bump, anything the pre-deploy gate lists under READ THIS FIRST, a release in progress, uncommitted changes to the paths the upgrade rewrites, or a version whose unattended attempt already failed; those need a human (the scripts enforce this, the text only states it). The session-start version check says `AUTO-UPGRADE AUTHORISED` when the local pre-check passes. **It is inert for now:** until Plan 00625 Phase 9 makes the unattended route verify the release tag's signature against the project's signers file, enabling it injects nothing and the version check never invites an unattended upgrade. Once wired it will be rolled out one project at a time, and only a plain YAML `true` opts in (`yes`, `on` and `True` do not). To opt in:
+
+```yaml
+          - id: daemon-auto-upgrade
+            enabled: true
+```
 
 **Options:**
 
 | Option                       | Type  | Default | Description                                                                                                                                                                                                                           |
 | ---------------------------- | ----- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `authorisations`             | list  | `[]`    | List of `{id, enabled}` entries. Built-in ids: `subagent-delegation`, `workflow-orchestration`, `commit-push-cadence`. An unrecognised id is ignored, never fatal.                                                                    |
+| `authorisations`             | list  | `[]`    | List of `{id, enabled}` entries. Built-in ids: `subagent-delegation`, `workflow-orchestration`, `commit-push-cadence`, `scratch-expired-cleanup`, `daemon-auto-upgrade`, all default off. An unrecognised id is ignored, never fatal. |
 | `prompt_interval`            | int   | `5`     | Reinforce after this many HUMAN prompts since the last delivery (Plan 00283). Automated turns do not count.                                                                                                                           |
 | `interval_minutes`           | float | `15`    | Reinforce once this many minutes have elapsed since the last delivery, whichever fires first with `prompt_interval` (Plan 00283).                                                                                                     |
 | `supervisor_channel_enabled` | bool  | `false` | Opt-in (Plan 00283). When on AND a ccy supervisor is armed+live, a due reinforcement is typed by the supervisor as a real user-role line instead of folded hook-context; fails open to hook-context otherwise. See the caution below. |
 
-The two built-in ids are separate because the restrictions they answer are separate: authorising sub-agent delegation says nothing about authorising multi-agent workflow orchestration.
+The first two built-in ids are separate because the restrictions they answer are separate: authorising sub-agent delegation says nothing about authorising multi-agent workflow orchestration.
 
 **Delivery cadence (why UserPromptSubmit):** measured, not assumed. Against a real 37,475-record transcript spanning 18 compactions, `SessionStart` proved to be a different transport (`hook_system_message`, appearing zero times in `hook_additional_context`) whose full payload was delivered exactly **once** — the prevailing `is_resume_session` gate is a transcript-size heuristic that is true for every post-compaction session. `UserPromptSubmit` delivered **198** times, one per prompt. Since the instruction being answered lives in a system prompt re-sent on every request, only a per-prompt channel keeps pace with it.
 

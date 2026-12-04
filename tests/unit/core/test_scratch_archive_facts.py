@@ -49,6 +49,16 @@ class TestEntryInUse:
         reading = ProcessCwdReading({7: ROOT / "ee"}, ())
         assert live(reading=reading) is False
 
+    @pytest.mark.parametrize("held", ["e/log", ".sweeping-e/log", "e/deep/lib.so"])
+    def test_a_file_held_open_under_either_name_is_live(self, held: str) -> None:
+        """DESIGN.md open-descriptor row: a cwd elsewhere does not hide an open file."""
+        reading = ProcessCwdReading({7: Path("/elsewhere")}, (), {7: (ROOT / held,)})
+        assert live(reading=reading) is True
+
+    def test_a_file_open_in_a_sibling_sharing_the_prefix_is_not_the_entry(self) -> None:
+        reading = ProcessCwdReading({7: Path("/elsewhere")}, (), {7: (ROOT / "ee" / "log",)})
+        assert live(reading=reading) is False
+
     def test_an_unreadable_pid_is_live(self) -> None:
         assert live(reading=ProcessCwdReading({1: Path("/elsewhere")}, (9,))) is True
 
@@ -69,6 +79,28 @@ class TestEntryInUse:
     )
     def test_a_background_command_naming_either_path_is_live(self, command: str) -> None:
         assert live(background=BackgroundRecords((command,))) is True
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "tail -f /p/untracked/scratch/ee/log",
+            "make -C untracked/scratch/e2",
+            "cat untracked/scratch/e.bak",
+        ],
+    )
+    def test_a_background_command_naming_a_sibling_sharing_the_prefix_is_not_live(
+        self, command: str
+    ) -> None:
+        """Plan 00646: a whole path component is matched, so ``e`` is not ``ee`` or ``e2``."""
+        assert live(background=BackgroundRecords((command,))) is False
+
+    @pytest.mark.parametrize(
+        "text", ["make -C /p/untracked/scratch/e", "OUT=untracked/scratch/.sweeping-e/log"]
+    )
+    def test_a_live_process_naming_either_path_is_live(self, text: str) -> None:
+        """Plan 00646: a job without a tracked record is still held while it runs."""
+        reading = ProcessCwdReading({7: Path("/elsewhere")}, (), {}, {7: text})
+        assert live(reading=reading) is True
 
     def test_takes_no_age_signal(self) -> None:
         # The signature itself is the pin: no ctime, birth or min-age input exists.

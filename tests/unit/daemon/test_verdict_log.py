@@ -14,6 +14,7 @@ from claude_code_hooks_daemon.core.chain import HandlerVerdict
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.daemon.verdict_log import (
     VERDICT_LOG_FILENAME,
+    append_handler_note,
     append_verdicts,
     build_verdict_lines,
     escape_hatch_used,
@@ -102,6 +103,48 @@ class TestBuildVerdictLines:
         assert line["mode"] == "block"
         assert line["overridden"] is False
         assert line.get("ts")
+
+    def test_agent_is_the_payload_agent_id_on_every_line(self) -> None:
+        decisions = [HandlerVerdict(handler="h1", decision=Decision.DENY, terminal=True)]
+        lines = build_verdict_lines(
+            decisions=decisions,
+            hook_input={
+                "agent_id": "agent-7",
+                "tool_input": {"command": 'MUST_STASH_BECAUSE="urgent"; git stash'},
+            },
+            event="PreToolUse",
+            tool_name="Bash",
+            session_id="s",
+        )
+        assert len(lines) == 2
+        assert [line["agent"] for line in lines] == ["agent-7", "agent-7"]
+
+    def test_agent_is_none_for_the_main_thread(self) -> None:
+        decisions = [HandlerVerdict(handler="h1", decision=Decision.ALLOW, terminal=False)]
+        lines = build_verdict_lines(
+            decisions=decisions,
+            hook_input={},
+            event="PreToolUse",
+            tool_name="Bash",
+            session_id="s",
+        )
+        assert "agent" in lines[0]
+        assert lines[0]["agent"] is None
+
+    def test_handler_note_line_carries_agent(self, tmp_path: Path) -> None:
+        for agent in ("agent-7", None):
+            target = append_handler_note(
+                log_dir=tmp_path,
+                session_id="s",
+                event="PreToolUse",
+                tool_name="Task",
+                handler="h",
+                verdict="unmeasured",
+                detail={},
+                agent=agent,
+            )
+        written = [json.loads(row) for row in target.read_text().splitlines()]
+        assert [row["agent"] for row in written] == ["agent-7", None]
 
     def test_rule_defaults_to_none_in_line(self) -> None:
         decisions = [HandlerVerdict(handler="h1", decision=Decision.ALLOW, terminal=False)]

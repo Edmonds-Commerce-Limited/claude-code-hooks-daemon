@@ -223,6 +223,15 @@ class RuleID:
     #: recorded a one-shot approval for that branch.
     MERGE_TO_MAIN_APPROVAL: str = "R-MERGE-TO-MAIN-APPROVAL"
 
+    #: A coordinator team seat's push, delete, world-writable chmod or merge
+    #: into main with no cited questions-room line a declared human sent.
+    HUMAN_APPROVAL_MISSING: str = "R-HUMAN-APPROVAL-MISSING"
+
+    #: A test, build, lint or QA command in a session holding a teamchat seat
+    #: with duty host (or with a probe that stops answering in a session that
+    #: resolved a seat).
+    HOST_SEAT_LANE: str = "R-HOST-SEAT-LANE"
+
     # ------------------------------------------------------------------
     # docs_qa_edit / docs_qa_commit_gate handlers (gate-level granularity)
     # ------------------------------------------------------------------
@@ -269,6 +278,9 @@ class RuleID:
 
     #: A main-thread stop that leaves workable issues for the next cron tick.
     STOP_IDLE_WITH_WORKABLE_ISSUE: str = "R-STOP-IDLE-WITH-WORKABLE-ISSUE"
+
+    #: A coordinator's waiting stop with an owner-facing thread not recently bumped, notifying.
+    STOP_OWNER_WAIT_UNBUMPED: str = "R-STOP-OWNER-WAIT-UNBUMPED"
 
     #: Stop attempted right after a QA tool's own output indicated failure.
     STOP_QA_FAILURE: str = "R-STOP-QA-FAILURE"

@@ -28,8 +28,19 @@ from claude_code_hooks_daemon.config.exception_entries import (
     plain_patterns,
     unreasoned_entries,
 )
+from claude_code_hooks_daemon.config.release_call import (
+    RELEASE_CALL_CONFIG_PATH,
+    RELEASE_CALL_KEY,
+    ReleaseCallConfig,
+    project_root_of,
+    read_release_call,
+)
 from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
 from claude_code_hooks_daemon.constants import ConfigKey, EventKey, Timeout, wired_event_metas
+from claude_code_hooks_daemon.constants.claude_md_format import (
+    DEFAULT_MAX_BLOCK_TOKENS,
+    ClaudeMdRulesFormat,
+)
 from claude_code_hooks_daemon.constants.events import EventType
 from claude_code_hooks_daemon.constants.handlers import HANDLER_KEY_ALIASES
 from claude_code_hooks_daemon.core.handler_scope import (
@@ -2570,11 +2581,32 @@ class BranchesConfig(BaseModel):
             touches the file fail). It reports a stale block once, in the log
             and at SessionStart; ``regenerate-docs`` on a pull-request branch
             writes it, and it is committed there
+        unstarted_grace_hours: How long a branch sitting at the default (or an
+            integration line) tip that has made no commit of its own stays OPEN work
+            instead of reading as merged. Without it a branch made for a sub-agent is
+            counted in the merged pool and swept before its first commit. Only a reflog
+            entry that made a commit (commit, cherry-pick, revert, a merge or pull that
+            says "Merge made by") counts as work; a rebase, reset, fast-forward or
+            unlabelled update does not. The age is the reflog's oldest entry; with no
+            reflog (or one git cannot read) it is the linked worktree's creation, else
+            the loose ref file's time, else the tip commit's date. Older than this the
+            branch is merged
+            again.
+        evacuation_quiet_minutes: How long an entry in a MERGED worktree's
+            ``untracked/scratch/`` must have been unchanged before its age
+            alone stops holding the worktree. ``branch-sweep --clean --apply``
+            and ``worktree-reap --reap`` archive such an entry (restorable) and
+            then remove the worktree, instead of waiting for its scratch TTL.
+            An entry something is using, and a kept, protected or stuck one,
+            still holds it. ``0`` archives a young entry at once. Plain
+            ``scratch-sweep --apply`` keeps honouring the TTL
     """
 
     model_config = ConfigDict(extra="forbid")
 
     default: str = Field(default=BRANCH_DEFAULT_AUTO, min_length=1)
+    unstarted_grace_hours: int = Field(default=24, ge=1)
+    evacuation_quiet_minutes: int = Field(default=60, ge=0)
     home: list[str] = Field(default_factory=list)
     home_commit: bool = True
     remote: str = Field(default="origin", min_length=1)
@@ -2833,6 +2865,13 @@ class ScratchConfig(BaseModel):
     max_ttl_hours: Annotated[int, Field(ge=1)] = Field(default=72)
     max_lifetime_hours: Annotated[int, Field(ge=1)] = Field(default=168)
     min_age_minutes: Annotated[int, Field(ge=0)] = Field(default=30)
+    background_record_max_age_hours: Annotated[int, Field(ge=1)] = Field(
+        default=24,
+        description=(
+            "How long a tracked background command with no recorded pid keeps the "
+            "scratch entries it names LIVE; one with a pid holds while that process runs"
+        ),
+    )
     sweep: ScratchSweepConfig = Field(default_factory=ScratchSweepConfig)
     archive: ScratchArchiveConfig = Field(default_factory=ScratchArchiveConfig)
     keep: ScratchKeepConfig = Field(default_factory=ScratchKeepConfig)
@@ -3332,19 +3371,23 @@ class PromotionConfig(BaseModel):
     so the safe default is pure progressive disclosure (every blocking
     handler reduced to a rule-table row, verbose only on first fire).
 
-    ``bin/hooks-daemon block-report`` re-derives a RECOMMENDED promoted set
-    from this project's own transcripts using ``min_blocks``/
-    ``min_sessions`` as its threshold — the recommendation is advisory; the
+    ``bin/hooks-daemon block-report`` recommends additions to the HOT RULE
+    list (``claude_md.hot_rules``) from this project's own transcripts, using
+    ``min_blocks`` and ``min_agents`` as its per-rule threshold. It makes no
+    promotion recommendation: prose promotion is the project's choice. The
     committed ``promoted_handlers`` list is the contract the injector
     actually reads.
 
     Attributes:
         promoted_handlers: Handler config keys whose guidance stays fully
             resident in the injected block.
-        min_blocks: Total block count ``block-report`` uses as its
-            promotion-recommendation threshold.
-        min_sessions: Distinct-session count ``block-report`` uses as its
-            promotion-recommendation threshold.
+        min_blocks: Deny count a rule needs for ``block-report`` to recommend
+            it as hot.
+        min_sessions: Still loaded so existing configs keep working, but no
+            longer used by any recommendation: sub-agents run under their
+            parent's session, so a session count cannot measure spread.
+        min_agents: Distinct agents (transcript files) that must have been
+            denied by a rule for ``block-report`` to recommend it as hot.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3354,12 +3397,17 @@ class PromotionConfig(BaseModel):
         description="Handler config keys whose guidance stays fully resident",
     )
     min_blocks: int = Field(
-        default=5, ge=0, description="Block-count threshold for the promotion recommendation"
+        default=5, ge=0, description="Deny-count threshold for the hot-rule recommendation"
     )
     min_sessions: int = Field(
         default=2,
         ge=0,
-        description="Distinct-session threshold for the promotion recommendation",
+        description="Deprecated: loaded for compatibility, used by no recommendation",
+    )
+    min_agents: int = Field(
+        default=2,
+        ge=0,
+        description="Distinct-agent threshold for the hot-rule recommendation",
     )
 
 
@@ -3371,10 +3419,67 @@ class ClaudeMdOwnership(StrEnum):
     CUSTOM = "custom"
 
 
-class ClaudeMdConfig(BaseModel):
-    """Injected-``CLAUDE.md``-block configuration (Plan 00116, 00599).
+_RULE_ID_SHAPE = re.compile(r"^R-[A-Z0-9]+(?:-[A-Z0-9]+)*$")
+
+
+class HotRulesConfig(BaseModel):
+    """Project adjustment of the shipped hot-rule list (Plan 00644).
+
+    The tiered block keeps a hot rule's ``ID: blocked - fix`` line resident.
+    The list ships as data (``constants/claude_md_hot_rules.py``); ``add``
+    appends rules after it and ``remove`` drops rules from it. An ID must have
+    the ``R-SCREAMING-KEBAB`` shape, and one ID in both lists is an error.
+    Whether an ``add`` entry exists is judged by the injector, which warns and
+    reports it at SessionStart: project handlers declare their own IDs and are
+    loaded after config, so existence cannot be judged here.
 
     Attributes:
+        add: Rule IDs made resident in addition to the shipped list.
+        remove: Rule IDs taken off the shipped list.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    add: list[str] = Field(default_factory=list, description="Rule IDs to make resident")
+    remove: list[str] = Field(default_factory=list, description="Rule IDs to demote")
+
+    @field_validator("add", "remove")
+    @classmethod
+    def _check_shape(cls, ids: list[str]) -> list[str]:
+        """Each entry is a rule ID, not a handler key or free text."""
+        malformed = [rule_id for rule_id in ids if not _RULE_ID_SHAPE.match(rule_id)]
+        if malformed:
+            raise ValueError(f"claude_md.hot_rules entries must be rule IDs (R-...): {malformed}")
+        return ids
+
+    @model_validator(mode="after")
+    def _check_disjoint(self) -> "HotRulesConfig":
+        """An ID cannot be both added and removed."""
+        both = sorted(set(self.add) & set(self.remove))
+        if both:
+            raise ValueError(f"claude_md.hot_rules lists {both} in both add and remove")
+        return self
+
+    def effective_ids(self) -> tuple[str, ...]:
+        """The shipped list minus ``remove``, then ``add`` entries not already present."""
+        from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
+
+        removed = set(self.remove)
+        ids = [rule_id for rule_id in HOT_RULE_IDS if rule_id not in removed]
+        ids += [rule_id for rule_id in dict.fromkeys(self.add) if rule_id not in ids]
+        return tuple(ids)
+
+
+class ClaudeMdConfig(BaseModel):
+    """Injected-``CLAUDE.md``-block configuration (Plan 00116, 00599, 00644).
+
+    Attributes:
+        rules_format: ``tiered`` (default), ``list`` or ``table``; see
+            ``ClaudeMdRulesFormat``. ``list`` and ``table`` are kept for one
+            release cycle.
+        hot_rules: Adjustments to the shipped hot-rule list, read by ``tiered``.
+        max_block_tokens: Estimated-token size above which SessionStart
+            advises trimming the block; never a deny.
         promotion: Data-driven handler promotion policy (Decision I).
         ownership: ``own`` (default) leads the block with the ownership
             sentence and enables the daemon's ownership hint drops; ``off``
@@ -3385,6 +3490,16 @@ class ClaudeMdConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    rules_format: ClaudeMdRulesFormat = Field(
+        default=ClaudeMdRulesFormat.TIERED,
+        description="tiered | list | table: how enforced rules are rendered",
+    )
+    hot_rules: HotRulesConfig = Field(default_factory=HotRulesConfig)
+    max_block_tokens: int = Field(
+        default=DEFAULT_MAX_BLOCK_TOKENS,
+        ge=1,
+        description="Estimated tokens above which SessionStart advises trimming the block",
+    )
     promotion: PromotionConfig = Field(default_factory=PromotionConfig)
     ownership: ClaudeMdOwnership = Field(
         default=ClaudeMdOwnership.OWN,
@@ -3488,6 +3603,41 @@ class ReferenceReposConfig(BaseModel):
         return normalised
 
 
+class TeamSeatConfig(BaseModel):
+    """The teamchat role probe (Plan 00631; utils/teamchat_seat).
+
+    Attributes:
+        detection: ``auto`` runs the kit's ``whoami`` when the session carries
+            a teamchat runtime; ``off`` never runs it and reads every session
+            as in no team
+        resolve_ttl_seconds: How long one answer is reused; a role change
+            takes effect within one TTL
+        teams_in_use: Whether this project holds teamchat team seats. Only
+            the generated guidance and the optimise review read it (Plan
+            00474, ruling D4): the team-only handlers' rules are written into
+            CLAUDE.md, and the handlers called relevant, only when it is true.
+            The handlers themselves stay enabled either way and are silent
+            off a team seat.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    detection: Literal["auto", "off"] = Field(
+        default="auto", description="Probe the session's teamchat seat (auto) or never (off)"
+    )
+    resolve_ttl_seconds: Annotated[int, Field(ge=1, le=3600)] = Field(
+        default=60, description="Seconds one role answer is reused"
+    )
+    teams_in_use: bool = Field(
+        default=False,
+        description="This project holds teamchat seats; team-only guidance is written",
+    )
+
+    @property
+    def detection_enabled(self) -> bool:
+        return self.detection == "auto"
+
+
 class Config(BaseModel):
     """Root configuration model for hooks daemon.
 
@@ -3508,6 +3658,9 @@ class Config(BaseModel):
             session hostname (Plan 00479)
         claude_md: Injected ``<hooksdaemon>`` block configuration, currently
             the handler-promotion policy (Plan 00116 Decision I)
+        team_seat: The teamchat role probe's detection and TTL (Plan 00631)
+        release_call: The coordinator release-call gate (Plan 00643), a
+            property read from its own write-protected file, never from here
     """
 
     model_config = ConfigDict(extra="allow")
@@ -3534,6 +3687,7 @@ class Config(BaseModel):
     persistent_crons: PersistentCronsConfig = Field(default_factory=PersistentCronsConfig)
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
     claude_md: ClaudeMdConfig = Field(default_factory=ClaudeMdConfig)
+    team_seat: TeamSeatConfig = Field(default_factory=TeamSeatConfig)
     hosts: dict[str, HostConfig] = Field(
         default_factory=dict,
         description="Per-host settings keyed by label (Plan 00479)",
@@ -3555,6 +3709,24 @@ class Config(BaseModel):
     #: The document ``load`` parsed (before ``or {}``), kept so a start-up step that
     #: needs the raw mapping reuses it instead of parsing the file again.
     _source_document: Any = PrivateAttr(default=None)
+
+    #: The ``release_call`` block, read by ``load`` from its own write-protected
+    #: file (Plan 00643); disabled for a config built any other way.
+    _release_call: ReleaseCallConfig = PrivateAttr(default_factory=ReleaseCallConfig)
+    #: Why ``load`` refused that file: the gate stays off and the validators
+    #: report it, so a bad block never stops the daemon serving every other guard.
+    _release_call_error: str | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_release_call_in_main_config(cls, data: Any) -> Any:
+        """The release-call gate is read only from its own protected file."""
+        if isinstance(data, dict) and RELEASE_CALL_KEY in data:
+            raise ValueError(
+                f"{RELEASE_CALL_KEY} is not read from this file: set it in "
+                f"{RELEASE_CALL_CONFIG_PATH}, which the project keeps write-protected"
+            )
+        return data
 
     @model_validator(mode="wrap")
     @classmethod
@@ -3724,7 +3896,20 @@ class Config(BaseModel):
         config = cls.model_validate(data)
         config._source_path = path.resolve()
         config._source_document = document
+        config._release_call, config._release_call_error = read_release_call(
+            project_root_of(path), data if isinstance(data, dict) else {}
+        )
         return config
+
+    @property
+    def release_call(self) -> ReleaseCallConfig:
+        """The coordinator release-call gate; disabled unless its own file enables it."""
+        return self._release_call
+
+    @property
+    def release_call_error(self) -> str | None:
+        """Why ``load`` refused the release-call block (the gate is then off), else None."""
+        return self._release_call_error
 
     @property
     def source_document(self) -> Any:

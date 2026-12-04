@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.core import scratch_verdict as verdict_mod
 from claude_code_hooks_daemon.core.scratch_clock import EntryAge
 from claude_code_hooks_daemon.core.scratch_references import References
 from claude_code_hooks_daemon.core.scratch_repos import RepoFindings, RepoKind
 from claude_code_hooks_daemon.core.scratch_verdict import (
+    KEEP_MARKER,
     NOT_CLASSIFIED,
     NOT_EVALUATED,
     TRACKED_UNKNOWN,
@@ -17,9 +21,14 @@ from claude_code_hooks_daemon.core.scratch_verdict import (
     Proof,
     RepositoryMarker,
     Verdict,
+    has_keep_marker,
+    keep_marker_present,
+    marker_keeps,
+    uncovered_nodes,
 )
 from claude_code_hooks_daemon.core.scratch_verdict import judge as real_judge
-from claude_code_hooks_daemon.core.scratch_walk import EntryStats, Node, NodeKind
+from claude_code_hooks_daemon.core.scratch_verdict import marker_keeps as real_marker_keeps
+from claude_code_hooks_daemon.core.scratch_walk import EntryStats, Node, NodeKind, kind_of
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded, finished, stopped
 
 _DUE = EntryAge(age_seconds=48 * 3600.0, due=True, lifetime_exceeded=None)
@@ -92,17 +101,83 @@ class TestKept:
         walk = stopped(_stats(Node("e", D, 0), Node("e/.scratch-keep", F, 1)), "deadline")
         assert _judge(walk) is Verdict.STUCK
 
+    @pytest.mark.parametrize("kind", [F, L, D, S])
+    def test_a_marker_of_any_kind_at_the_top_keeps(self, kind: NodeKind) -> None:
+        """N767: a link, a directory or a special file named the marker keeps too."""
+        walk = finished(_stats(Node("e", D, 0), Node("e/.scratch-keep", kind, 0)))
+        assert _judge(walk) is Verdict.KEPT
+
+    def test_a_marker_below_the_top_does_not_keep(self) -> None:
+        walk = finished(
+            _stats(Node("e", D, 0), Node("e/sub", D, 0), Node("e/sub/.scratch-keep", F, 1))
+        )
+        assert _judge(walk) is not Verdict.KEPT
+
+
+class TestOneKeepMarkerRule:
+    """N767: one rule decides the marker, from a walk node or from a fresh ``lstat``."""
+
+    @pytest.mark.parametrize("kind", list(NodeKind))
+    def test_any_node_named_the_marker_keeps(self, kind: NodeKind) -> None:
+        assert marker_keeps(kind) is True
+
+    def test_no_node_does_not_keep(self) -> None:
+        assert marker_keeps(None) is False
+
+    def test_absent_is_not_kept(self, tmp_path: Path) -> None:
+        assert keep_marker_present(tmp_path) is False
+
     @pytest.mark.parametrize(
-        "node",
+        ("shape", "kind"),
         [
-            Node("e/.scratch-keep", L, 0),
-            Node("e/.scratch-keep", D, 0, empty=True),
-            Node("e/sub/.scratch-keep", F, 1),
+            ("regular", NodeKind.FILE),
+            ("symlink", NodeKind.SYMLINK),
+            ("dangling", NodeKind.SYMLINK),
+            ("loop", NodeKind.SYMLINK),
+            ("directory", NodeKind.DIRECTORY),
         ],
     )
-    def test_only_a_regular_file_at_the_top_counts(self, node: Node) -> None:
-        walk = finished(_stats(Node("e", D, 0), Node("e/sub", D, 0), node))
-        assert _judge(walk) is not Verdict.KEPT
+    def test_each_shape_is_read_without_following_and_keeps(
+        self, tmp_path: Path, shape: str, kind: NodeKind
+    ) -> None:
+        marker = tmp_path / KEEP_MARKER
+        if shape == "regular":
+            marker.write_text("hold\n")
+        elif shape == "symlink":
+            (tmp_path / "target").write_text("hold\n")
+            marker.symlink_to(tmp_path / "target")
+        elif shape == "dangling":
+            marker.symlink_to(tmp_path / "nowhere")
+        elif shape == "loop":
+            marker.symlink_to(marker)
+        else:
+            marker.mkdir()
+        assert kind_of(os.lstat(marker).st_mode) is kind
+        assert keep_marker_present(tmp_path) is True
+
+    @pytest.mark.parametrize("error", [PermissionError, NotADirectoryError, OSError])
+    def test_an_lstat_failing_other_than_absent_keeps(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+    ) -> None:
+        def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            raise error("cannot read")
+
+        seen: list[NodeKind | None] = []
+
+        def spy(kind: NodeKind | None) -> bool:
+            seen.append(kind)
+            return real_marker_keeps(kind)
+
+        monkeypatch.setattr(os, "lstat", lstat)
+        monkeypatch.setattr(verdict_mod, "marker_keeps", spy)
+        assert keep_marker_present(tmp_path) is True
+        assert seen == [NodeKind.UNREAD]
+
+    @pytest.mark.parametrize("kind", [F, L, D, S])
+    def test_the_walk_and_the_lstat_agree(self, kind: NodeKind) -> None:
+        """``has_keep_marker`` reads a walked node through the same rule."""
+        stats = _stats(Node("e", D, 0), Node("e/.scratch-keep", kind, 0))
+        assert has_keep_marker(stats) is marker_keeps(kind)
 
 
 class TestLivenessUnknown:
@@ -187,7 +262,7 @@ class TestOrdering:
                 Node("e", D, 0),
                 Node("e/.git", D, 0),
                 Node("e/.git/HEAD", F, 21),
-                Node("e/.git/objects/ab/cdef", F, 90),
+                Node("e/.git/objects", D, 0, empty=True),
                 Node("e/probe.py", F, 40),
                 git_markers=("e/.git",),
             )
@@ -196,6 +271,86 @@ class TestOrdering:
         judgement = judge(walk, age=_DUE, liveness=(), repos=repos)
         assert judgement.verdict is Verdict.DISPOSABLE
         assert judgement.proofs == (Proof.P7,)
+
+
+class TestObjectStoreNeverShortHeld:
+    """Task 3.9 finding 1: a borrower anywhere on disk may lean on a repository's objects.
+
+    ``git clone --shared`` outside the project cannot be enumerated, so no proof
+    may cover an object store: the entry is UNCERTAIN and gets the long hold.
+    """
+
+    def _walk(self, *extra: Node) -> Bounded[EntryStats]:
+        return finished(
+            _stats(
+                Node("e", D, 0),
+                Node("e/.git", D, 0),
+                Node("e/.git/HEAD", F, 21),
+                Node("e/.git/objects/ab/cdef", F, 90),
+                *extra,
+                git_markers=("e/.git",),
+            )
+        )
+
+    def test_p7_does_not_cover_loose_objects(self) -> None:
+        repos = RepoFindings(kinds={"e/.git": RepoKind.STANDALONE}, standalone_roots=("e",))
+        judgement = judge(self._walk(), age=_DUE, liveness=(), repos=repos)
+        assert judgement.verdict is Verdict.UNCERTAIN
+        assert judgement.uncovered == ("e/.git/objects/ab/cdef",)
+
+    def test_p4_does_not_cover_a_pack(self) -> None:
+        repos = RepoFindings(
+            kinds={"e/.git": RepoKind.RELATED},
+            p4_covered=("e/.git",),
+            p4_git_dirs=("e/.git",),
+            other_roots=("e",),
+        )
+        pack = Node("e/.git/objects/pack/pack-1.pack", F, 900)
+        judgement = judge(self._walk(pack), age=_DUE, liveness=(), repos=repos)
+        assert judgement.verdict is Verdict.UNCERTAIN
+        assert "e/.git/objects/pack/pack-1.pack" in judgement.uncovered
+
+    def test_a_bare_repository_object_store_is_uncovered(self) -> None:
+        walk = finished(
+            _stats(
+                Node("e", D, 0),
+                Node("e/b.git/HEAD", F, 21),
+                Node("e/b.git/objects/ab/cdef", F, 90),
+            )
+        )
+        repos = RepoFindings(kinds={"e/b.git": RepoKind.STANDALONE}, standalone_roots=("e/b.git",))
+        assert judge(walk, age=_DUE, liveness=(), repos=repos).verdict is Verdict.UNCERTAIN
+
+    def test_a_log_shaped_name_in_an_object_store_is_not_p1(self) -> None:
+        walk = finished(
+            _stats(
+                Node("e", D, 0),
+                Node("e/.git/HEAD", F, 21),
+                Node("e/.git/objects/qa-x.log", F, 90),
+            )
+        )
+        repos = RepoFindings(kinds={"e/.git": RepoKind.STANDALONE}, standalone_roots=("e",))
+        assert judge(walk, age=_DUE, liveness=(), repos=repos).verdict is Verdict.UNCERTAIN
+
+    def test_a_symlink_head_still_marks_the_store(self) -> None:
+        walk = finished(
+            _stats(
+                Node("e", D, 0),
+                Node("e/.git/HEAD", L, 10),
+                Node("e/.git/objects/ab/cdef", F, 90),
+            )
+        )
+        repos = RepoFindings(kinds={"e/.git": RepoKind.STANDALONE}, standalone_roots=("e",))
+        assert judge(walk, age=_DUE, liveness=(), repos=repos).verdict is Verdict.UNCERTAIN
+
+    def test_p3_is_not_offered_an_object_store(self) -> None:
+        """P3 can never cover an object; hashing one would only spend the shared budget."""
+        repos = RepoFindings(kinds={"e/.git": RepoKind.STANDALONE}, standalone_roots=("e",))
+        assert uncovered_nodes(self._walk().value.nodes, repos) is None
+
+    def test_an_objects_folder_with_no_head_beside_it_is_ordinary(self) -> None:
+        walk = finished(_stats(Node("e", D, 0), Node("e/objects/run.log", F, 5)))
+        assert judge(walk, age=_DUE, liveness=()).verdict is Verdict.DISPOSABLE
 
     def test_p7_covers_only_the_repository_subtree_not_its_neighbours(self) -> None:
         walk = finished(

@@ -1,7 +1,7 @@
 """Each blocking verdict keeps the worktree on a real repository (Plan 00627 Task 6.2).
 
 One test per verdict the evacuation gate refuses that is not covered by
-``test_worktree_evacuate.py``: PROTECTED, REFERENCED, STUCK, liveness unknown,
+``test_worktree_evacuate.py``: PROTECTED, STUCK, liveness unknown,
 a foreign owner, no birth stamp and an incomplete walk. Each runs
 ``worktree-reap --reap`` through the CLI on a real repository with a real
 linked worktree, and asserts the worktree is kept, nothing in its scratch is
@@ -129,17 +129,6 @@ class TestEachBlockingVerdictKeepsTheWorktree:
         rc, out = _run(tree, capsys)
 
         _assert_kept(tree, rc, out, before, "clone: PROTECTED")
-
-    def test_referenced(self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]) -> None:
-        """A tracked file on the worktree's branch names a path in the entry."""
-        commit_file(_main(tree), "NOTES.md", "see untracked/scratch/old/a.txt\n", "cite it")
-        git(_worktree(tree), "merge", "-q", "--ff-only", "main")
-        _due_entry(tree)
-        before = _inodes(_scratch(tree))
-
-        rc, out = _run(tree, capsys)
-
-        _assert_kept(tree, rc, out, before, "old: REFERENCED")
 
     def test_stuck(
         self, tree: ScratchTree, tmp_path: Path, capsys: pytest.CaptureFixture[str]

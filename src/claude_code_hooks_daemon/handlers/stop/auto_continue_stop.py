@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from pydantic import ValidationError
 
@@ -72,22 +72,57 @@ from claude_code_hooks_daemon.utils.retention import cap_log_file
 from claude_code_hooks_daemon.utils.session_modes import declared_blocked_entry
 from claude_code_hooks_daemon.utils.stand_in_cron import (
     DEFAULT_STAND_IN_DELAY_HOURS,
+    STAND_IN_DELAY_OPTION,
     delay_hours_problem,
-    stand_in_verdict,
+    previous_awaiting_human_entered_at,
+    stand_in_requirement,
     validate_delay_hours,
 )
 from claude_code_hooks_daemon.utils.stop_hook_helpers import (
     get_transcript_reader,
     has_recent_stop_hook_block,
     is_stop_hook_active,
+    recent_stop_hook_block_texts,
     transcript_is_readable,
 )
+from claude_code_hooks_daemon.utils.team_role_gate import coordinator_advisory_armed
+from claude_code_hooks_daemon.utils.teamchat_seat import (
+    SeatContext,
+    SessionSignals,
+    shared_resolver,
+)
 from claude_code_hooks_daemon.utils.usage_pause_gate import hook_is_usage_paused
+from claude_code_hooks_daemon.utils.wind_down import running_background_ids, wind_down_note
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.config.models import TeamSeatConfig
 
 logger = logging.getLogger(__name__)
 
-# The handler option whose setter validates the stand-in delay.
-_STAND_IN_DELAY_OPTION = "stand_in_delay_hours"
+
+class _SeatResolver(Protocol):
+    def resolve(self, signals: SessionSignals) -> SeatContext: ...
+
+
+def _last_block_is_owner_wait_guard(transcript_path: str | None) -> bool:
+    """Whether the LATEST Stop-hook block was owner_wait_stop_guard's (Plan 00636 N1).
+
+    That guard runs first and the chain shows only the first deny, so a re-stop
+    after it has not yet met this handler's refusals. Any read fault answers
+    False: an unverifiable re-entry stands down, as before.
+    """
+    try:
+        texts = recent_stop_hook_block_texts(transcript_path)
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="an unreadable block marker cannot be attributed, so the re-entry stands down",
+            level=logging.DEBUG,
+        )
+        return False
+    return bool(texts) and RuleID.STOP_OWNER_WAIT_UNBUMPED in texts[-1]
+
 
 # Plan 00181: stop-events.jsonl is append-only and was never bounded (644 KB
 # observed). Cap it after each write; on breach keep the newest half so a busy
@@ -684,6 +719,10 @@ class AutoContinueStopHandler(StopHandlerBase):
         self.__stand_in_delay_hours: float = DEFAULT_STAND_IN_DELAY_HOURS
         # Injectable config source (tests substitute a fixed Config).
         self._config_loader: Callable[[], Config] = self._default_config_loader
+        # Plan 00636 Task 2.4: the coordinator gate for the wind-down note.
+        # Injected by the registry from the top-level ``team_seat:`` block.
+        self._team_seat: TeamSeatConfig | None = None
+        self._resolver: _SeatResolver | None = None
 
     @property
     def _stand_in_delay_hours(self) -> float:
@@ -704,10 +743,10 @@ class AutoContinueStopHandler(StopHandlerBase):
         the whole handler.
         """
         problems: dict[str, str] = {}
-        if _STAND_IN_DELAY_OPTION in options:
-            problem = delay_hours_problem(options[_STAND_IN_DELAY_OPTION])
+        if STAND_IN_DELAY_OPTION in options:
+            problem = delay_hours_problem(options[STAND_IN_DELAY_OPTION])
             if problem is not None:
-                problems[_STAND_IN_DELAY_OPTION] = problem
+                problems[STAND_IN_DELAY_OPTION] = problem
         return problems
 
     def _default_config_loader(self) -> Config:
@@ -720,7 +759,9 @@ class AutoContinueStopHandler(StopHandlerBase):
             logger.debug("auto_continue_stop: cannot load config: %s", exc)
             return default_config()
 
-    def _stand_in_block(self, hook_input: dict[str, Any]) -> BlockingResult | None:
+    def _stand_in_block(
+        self, hook_input: dict[str, Any], *, previous_entered_at: float | None
+    ) -> BlockingResult | None:
         """The block for an awaiting-human stop that left no stand-in cron.
 
         Gated on the same ``persistent_crons.enabled`` master switch as the
@@ -730,12 +771,12 @@ class AutoContinueStopHandler(StopHandlerBase):
         and under focus. A BLOCKED mode does not silence it: this very stop
         enters awaiting-human, and the stand-in is what answers it (Plan 00501).
         """
-        autonomy = autonomy_verdict(hook_input)
-        if not autonomy.environment_allowed or autonomy.session.focus_task is not None:
-            return None
-        if not self._config_loader().persistent_crons.enabled:
-            return None
-        verdict = stand_in_verdict(hook_input, delay_hours=self._stand_in_delay_hours)
+        verdict = stand_in_requirement(
+            hook_input,
+            config=self._config_loader(),
+            delay_hours=self._stand_in_delay_hours,
+            previous_entered_at=previous_entered_at,
+        )
         if verdict is None:
             return None
         return verdict.under_rule(self._rules_by_id[RuleID.STOP_STAND_IN_MISSING])
@@ -783,8 +824,18 @@ class AutoContinueStopHandler(StopHandlerBase):
                 )
                 return False
             if has_recent_stop_hook_block(transcript_path):
-                logger.debug("Stop hook re-entry confirmed by transcript block marker - skipping")
-                return False
+                if not _last_block_is_owner_wait_guard(transcript_path):
+                    logger.debug(
+                        "Stop hook re-entry confirmed by transcript block marker - skipping"
+                    )
+                    return False
+                # Plan 00636 N1: the chain showed only owner_wait_stop_guard's
+                # deny, so this handler's own refusal was never seen. Judge the
+                # re-stop afresh; its own deny is the next marker, so it never loops.
+                logger.info(
+                    "stop_hook_active=true after owner_wait_stop_guard's deny - "
+                    "treating as fresh Stop event"
+                )
             logger.info(
                 "stop_hook_active=true but no prior block marker — silent-stop bug,"
                 " treating as fresh Stop event"
@@ -860,9 +911,18 @@ class AutoContinueStopHandler(StopHandlerBase):
                     self._log_stop_event(hook_input, Decision.DENY, reason)
                     return result
                 logger.info("STOPPING BECAUSE: prefix detected - allowing stop")
+                # Read BEFORE the marker is written: the write replaces the entry. Only a
+                # stop that declares awaiting-human writes one, so only it needs the read.
+                previous_entered_at = (
+                    previous_awaiting_human_entered_at(hook_input)
+                    if _declares_human_blocked(text)
+                    else None
+                )
                 marker_written = self._maybe_record_human_blocked_marker(hook_input, text)
                 if marker_written:
-                    stand_in = self._stand_in_block(hook_input)
+                    stand_in = self._stand_in_block(
+                        hook_input, previous_entered_at=previous_entered_at
+                    )
                     if stand_in is not None:
                         self._log_stop_event(hook_input, Decision.DENY, stand_in.reason or "")
                         return stand_in
@@ -927,6 +987,9 @@ class AutoContinueStopHandler(StopHandlerBase):
             challenge = self._goal_ledger_challenge(hook_input)
             if challenge is not None:
                 reason = f"{reason}\n\n{challenge}"
+            wind_down = self._wind_down_note(hook_input)
+            if wind_down is not None:
+                reason = f"{reason}\n\n{wind_down}"
             result = BlockingResult(
                 decision=Decision.DENY, reason=reason, rule=RuleID.STOP_NO_REASON
             )
@@ -938,6 +1001,35 @@ class AutoContinueStopHandler(StopHandlerBase):
         result = BlockingResult(decision=Decision.ALLOW)
         self._log_stop_event(hook_input, Decision.ALLOW, "")
         return result
+
+    def _seat_resolver(self) -> _SeatResolver:
+        return self._resolver if self._resolver is not None else shared_resolver(self._team_seat)
+
+    def _coordinator_armed(self, hook_input: dict[str, Any]) -> bool:
+        try:
+            context = self._seat_resolver().resolve(SessionSignals.from_hook_input(hook_input))
+            return coordinator_advisory_armed(hook_input, context)
+        except Exception as exc:  # the seat probe is a boundary; the note only adds text
+            log_and_continue(
+                logger,
+                exc,
+                reason="auto_continue_stop could not read the seat, so the wind-down note counts as armed: it only adds text to a refusal already being given",
+                level=logging.WARNING,
+            )
+            return True
+
+    def _wind_down_note(self, hook_input: dict[str, Any]) -> str | None:
+        """The s8 wind-down note for a coordinator's no-reason stop around running agents.
+
+        Plan 00636 Task 2.4, advise-only. Appended to the existing refusal and
+        never given on its own: a Stop ALLOW carrying context makes Claude Code
+        continue the turn, so a standalone advisory would itself cost a failed
+        stop. The seat probe runs only when the payload reports a running task.
+        """
+        running = running_background_ids(hook_input)
+        if running is None or not self._coordinator_armed(hook_input):
+            return None
+        return wind_down_note(running)
 
     def _render_branch_message(self, rule_id: str, hook_input: dict[str, Any]) -> str:
         """Verbose-first/terse-after DENY message for one of the branch rules.

@@ -20,7 +20,9 @@ DESIGN.md section 5.2. One run, under the store lock, in this order:
    tracked file still names.
 
 REFERENCED, STUCK, PROTECTED and LIVE entries are never touched; that REFERENCED
-is not archived diverges from DESIGN 5.2 (recorded in DESIGN section 13).
+is not archived diverges from DESIGN 5.2 (recorded in DESIGN section 13). The one
+exception is a worktree evacuation of a merged branch (``Pressure.evacuating``),
+which also archives a REFERENCED entry, old or young, into a never-expiring archive.
 """
 
 from __future__ import annotations
@@ -70,7 +72,7 @@ from claude_code_hooks_daemon.core.scratch_archive_pack import (
     PackResult,
     TarTool,
     pack,
-    refuse_foreign_owner,
+    refuse_unrestorable,
 )
 from claude_code_hooks_daemon.core.scratch_archive_remove import (
     RemoveRefused,
@@ -86,7 +88,7 @@ from claude_code_hooks_daemon.core.scratch_session import (
     remove_empty_session_dir,
 )
 from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport, pending_verdict
-from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER, Verdict
+from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
 from claude_code_hooks_daemon.utils.birth_time import BirthStamp, birth_stamp
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
@@ -95,12 +97,18 @@ _LOG = logging.getLogger(__name__)
 #: The only verdicts an apply run acts on, and only when the entry is due.
 ACTIONABLE = frozenset({Verdict.DISPOSABLE, Verdict.UNCERTAIN})
 
+#: What a worktree evacuation may archive while the entry is held by its age alone.
+_EVACUABLE_YOUNG = ACTIONABLE | {Verdict.REFERENCED}
+
 #: Step names passed to ``after_step`` (the crash-test seam).
 STEP_CLAIM = "claim"
 STEP_PACK = "pack"
 STEP_APPEND = "append"
 
 RESTORE_COMMAND = "hooks-daemon scratch-sweep restore {archive_id}"
+
+#: The :class:`EntryOutcome` outcome of an entry packed, recorded and removed.
+OUTCOME_ARCHIVED = "archived"
 
 
 @dataclass(frozen=True)
@@ -140,6 +148,13 @@ class Pressure:
     #: ``(path, birth stamp)`` of each consented entry: the run packs a not-due
     #: entry only while its name still holds that very inode (device, inode, birth).
     identities: frozenset[tuple[str, BirthStamp]] = frozenset()
+    #: True only for a worktree evacuation of a merged branch (Plan 00646 Task 2.9):
+    #: ``idle_hours`` is then the quiet window, a young entry a tracked file names
+    #: (``ttl_hold`` REFERENCED) is a candidate too, and a young entry is archived
+    #: under at least the UNCERTAIN retention. A REFERENCED entry, old or young, is
+    #: archived as REFERENCED with a null ``expires_at`` (never expires). Never set
+    #: for ``scratch-sweep --apply``.
+    evacuating: bool = False
 
 
 def pressure_for(
@@ -451,20 +466,10 @@ def _session_kept(session_dir: Path) -> bool:
     """True when the session holds a ``.scratch-keep`` now, or that cannot be read (fail closed).
 
     Read again at apply time: a marker added after the classification still
-    holds every child. Any ``lstat`` failure but "absent" counts as kept, and a
-    link counts like the file.
+    holds every child. Decided by :func:`keep_marker_present`, the rule the
+    classification and an entry root's marker are read by.
     """
-    try:
-        os.lstat(session_dir / KEEP_MARKER)
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        log_and_continue(
-            _LOG,
-            exc,
-            reason=f"{session_dir}: keep marker unreadable, read as kept (fail closed)",
-        )
-    return True
+    return keep_marker_present(session_dir)
 
 
 def apply_sessions(
@@ -474,14 +479,19 @@ def apply_sessions(
     for_session: Callable[[str], ApplyFacts],
     *,
     after_step: Callable[[str, str], None] = _no_step,
+    record_names: Mapping[str, str] | None = None,
 ) -> tuple[tuple[str, ApplyResult], ...]:
     """One apply pass per session directory a fresh ``facts`` classification lists.
 
     Run after the root's own pass with the same lock held. Each session
     directory is a root of its own whose entries are its children; the
     directory itself is never an entry here. ``for_session(name)`` supplies
-    the facts (normally :func:`session_facts`).
+    the facts (normally :func:`session_facts`). ``record_names`` maps a session
+    directory to the directory its children's records name, for a worktree's
+    session whose restore directory in the main checkout has another name
+    (the same session id); a session not in it is recorded under its own name.
     """
+    names = record_names or {}
     store.require_lock("apply")
     listed = [(Path(sub.root).name, sub.identity) for sub in facts.classify().sessions]
     results: list[tuple[str, ApplyResult]] = []
@@ -494,7 +504,7 @@ def apply_sessions(
         sub_settings = dataclasses.replace(
             settings,
             root=settings.root / name,
-            original_prefix=f"{settings.original_prefix}/{name}",
+            original_prefix=f"{settings.original_prefix}/{names.get(name, name)}",
             expected_identity=identity,
         )
         try:
@@ -597,7 +607,7 @@ def _fingerprint_all(
             listing = walk_tree(
                 root_fd, name, max_inodes=settings.max_inodes, max_depth=settings.max_depth
             )
-            refuse_foreign_owner(listing, name)
+            refuse_unrestorable(listing, name)
             prints[name] = fingerprint_of(listing)
         except PackRefused as exc:
             foreign[name] = EntryOutcome(name, "refused", str(exc))
@@ -625,9 +635,32 @@ def _candidate(row: EntryRow, pressure: Pressure | None) -> bool:
     return (
         pressure is not None
         and not row.due
-        and row.ttl_hold in ACTIONABLE
-        and row.age_hours >= pressure.idle_hours
+        and row.ttl_hold in (_EVACUABLE_YOUNG if pressure.evacuating else ACTIONABLE)
+        and row.idle_for() >= pressure.idle_hours * 3600.0
     )
+
+
+def _evacuating_referenced(row: EntryRow, pressure: Pressure | None) -> bool:
+    """True for a REFERENCED row (old, or young by ``ttl_hold``) of a worktree evacuation."""
+    return (
+        pressure is not None
+        and pressure.evacuating
+        and row.walk_complete
+        # A session directory is a container judged by its children, never packed whole.
+        and not is_session_dir_name(row.name)
+        and pending_verdict(row) is Verdict.REFERENCED
+    )
+
+
+def _reference_holds(row: EntryRow, pressure: Pressure | None) -> bool:
+    """False only for a REFERENCED row of an evacuation.
+
+    The claim-time reference re-check exists so that nothing a tracked file
+    cites is lost. Such a row is cited by definition, and its archive never
+    expires (:func:`_record`), so the re-check would only refuse what the
+    never-expiring archive already protects. Every other row is still checked.
+    """
+    return not _evacuating_referenced(row, pressure)
 
 
 def _pressured(row: EntryRow, pressure: Pressure | None, root: str | Path) -> bool:
@@ -644,7 +677,7 @@ def _actionable(row: EntryRow, pressure: Pressure | None, root: str | Path) -> b
     if not row.walk_complete:
         return False
     if row.due:
-        return row.verdict in ACTIONABLE
+        return row.verdict in ACTIONABLE or _evacuating_referenced(row, pressure)
     return _pressured(row, pressure, root)
 
 
@@ -662,9 +695,13 @@ def _skip_reason(row: EntryRow) -> str:
     return f"{pending_verdict(row).value} (not yet due: within its TTL)"
 
 
-def _safe(facts: ApplyFacts, name: str) -> bool:
-    """A fresh liveness and reference reading both say the entry may go."""
-    return not facts.entry_live(name) and not facts.referenced(name)
+def _safe(facts: ApplyFacts, name: str, *, check_references: bool = True) -> bool:
+    """A fresh liveness and reference reading both say the entry may go.
+
+    ``check_references`` is False only for a young REFERENCED row of a worktree
+    evacuation (:func:`_reference_holds`); liveness is always read.
+    """
+    return not facts.entry_live(name) and not (check_references and facts.referenced(name))
 
 
 def _apply_row(
@@ -708,7 +745,9 @@ def _apply_row(
             expected,
             max_inodes=settings.max_inodes,
             max_depth=settings.max_depth,
-            liveness_ok=lambda: _safe(facts, name),
+            liveness_ok=lambda: _safe(
+                facts, name, check_references=_reference_holds(row, settings.pressure)
+            ),
         )
     except (ClaimRefused, ValueError) as exc:
         return EntryOutcome(name, "refused", str(exc))
@@ -772,26 +811,34 @@ def _archive_claimed(
         )
     except RemoveRefused as exc:
         return EntryOutcome(name, "left-claimed", str(exc), packed.archive_id)
-    return EntryOutcome(name, "archived", "", packed.archive_id)
+    return EntryOutcome(name, OUTCOME_ARCHIVED, "", packed.archive_id)
 
 
 def _record(row: EntryRow, packed: PackResult, settings: ApplySettings) -> ArchiveRecord:
-    verdict = pending_verdict(row).value
+    verdict = pending_verdict(row)
     proofs = row.proofs if row.ttl_hold is None else row.ttl_hold_proofs
+    evacuating = settings.pressure is not None and settings.pressure.evacuating
+    if evacuating and not row.due and verdict is Verdict.DISPOSABLE:
+        # A young entry has not earned the short hold.
+        verdict, proofs = Verdict.UNCERTAIN, ()
+    verdict_name = verdict.value
     packed_at = settings.clock()
-    hold = settings.retention_hours[verdict]
-    if settings.pressure is not None and not row.due:
-        # Packing early is not removing early: the TTL's remainder is added.
-        hold += max(0.0, settings.pressure.ttl_hours - row.age_hours)
-    expires_at = packed_at + timedelta(hours=hold)
+    expires_at: datetime | None = None
+    if not (evacuating and verdict is Verdict.REFERENCED):
+        # A cited entry's archive never expires (null ``expires_at``), however old it is.
+        hold = settings.retention_hours[verdict_name]
+        if settings.pressure is not None and not row.due:
+            # Packing early is not removing early: the TTL's remainder is added.
+            hold += max(0.0, settings.pressure.ttl_hours - row.age_hours)
+        expires_at = packed_at + timedelta(hours=hold)
     return ArchiveRecord(
         archive_id=packed.archive_id,
         original_path=str(PurePosixPath(settings.original_prefix) / row.name),
         checkout=settings.checkout,
-        verdict=verdict,
+        verdict=verdict_name,
         proof_ids=tuple(proof.value for proof in proofs),
         packed_at=packed_at.isoformat(),
-        expires_at=expires_at.isoformat(),
+        expires_at=expires_at.isoformat() if expires_at is not None else None,
         counts=dict(packed.counts),
         archive_size=packed.size,
         sha256=packed.sha256,

@@ -248,11 +248,11 @@ class TestMinimum:
         assert not _store(tree).exists()
         assert f"worktree-reap --reap --only {_NAME}" in out
 
-    def test_session_children_keep_the_worktree_without_asking(
+    def test_a_session_named_link_keeps_the_worktree_without_asking(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
         now = _due_and_young(tree)
-        _write(_scratch(tree) / _SESSION / "child.txt", b"session work", now - 5 * _DAY)
+        (_scratch(tree) / _SESSION).symlink_to("/elsewhere")
 
         rc = _reap(tree, reap=True, now=now, confirm=_never_asked)
 
@@ -521,7 +521,11 @@ class TestBackgroundRecords:
         record = _background_file(_main(tree) if checkout == "main" else _worktree(tree))
         record.parent.mkdir(parents=True, exist_ok=True)
         command = f"tail -f {_scratch(tree).resolve()}/old/a.txt"
-        record.write_text(json.dumps({"command": command}) + "\n", encoding="utf-8")
+        # Recorded at the injected clock: a record holds only while it may still be
+        # running (Plan 00646), and one with no pid expires by age.
+        record.write_text(
+            json.dumps({"command": command, "recorded_at": now}) + "\n", encoding="utf-8"
+        )
 
         result = evacuate_scratch(
             _main(tree), _state(tree), reap=True, seams=_seams(now, confirm=_never_asked)
@@ -793,7 +797,7 @@ class TestEvacuationExpiresNothing:
             assert record.archive_id in listed, listed
 
 
-_BLOCKING = frozenset({"KEPT", "PROTECTED", "REFERENCED", "STUCK"})
+_BLOCKING = frozenset({"KEPT", "PROTECTED", "STUCK"})
 _KINDS = ("due_file", "due_dir", "young", "due_file", "kept", "live", "session", "fresh")
 
 
@@ -845,15 +849,28 @@ def _oracle(tree: ScratchTree, now: float, cwds: dict[int, Path]) -> list[str]:
         config=config.scratch,
         reference_roots=tuple(config.reference_repos.roots),
     )
+    quiet_seconds = config.branches.evacuation_quiet_minutes * 60.0
     document = report_json(sources.classify(root))
     if not document["complete"]:
         return ["incomplete"]
-    rows = [row for report in (document, *document["sessions"]) for row in report["entries"]]
-    return [
-        f"{row['name']}: {row['verdict']}"
-        for row in rows
-        if row["verdict"] in _BLOCKING or (row["verdict"] == "LIVE" and row["ttl_hold"] is None)
+    # A session container is never archived whole: its children are the rows that hold.
+    split = {Path(sub["root"]).name for sub in document["sessions"]}
+    rows = [row for row in document["entries"] if row["name"] not in split] + [
+        row for sub in document["sessions"] for row in sub["entries"]
     ]
+    return [f"{row['name']}: {row['verdict']}" for row in rows if _holds(row, quiet_seconds)]
+
+
+def _holds(row: dict[str, Any], quiet_seconds: float) -> bool:
+    """Whether a reap must keep the worktree for ``row`` (Plan 00646 Task 2.9 widened the young rows)."""
+    if row["verdict"] in _BLOCKING:
+        return True
+    if row["verdict"] != "LIVE":
+        return False
+    if row["ttl_hold"] is None:
+        return True
+    # Young: held by its age alone, so only a holding verdict underneath or a write inside the window.
+    return row["ttl_hold"] in {"KEPT", "PROTECTED", "STUCK"} or row["idle_seconds"] < quiet_seconds
 
 
 class TestProperty:

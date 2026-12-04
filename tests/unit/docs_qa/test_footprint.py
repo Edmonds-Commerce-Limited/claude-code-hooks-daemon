@@ -20,6 +20,7 @@ from claude_code_hooks_daemon.docs_qa.instructions_contract import (
     default_contract_dir,
     load_contract,
 )
+from claude_code_hooks_daemon.utils.token_estimate import estimate_tokens
 from claude_code_hooks_daemon.utils.vendor_paths import VendorScope
 
 
@@ -366,6 +367,33 @@ class TestSizeGuidance:
         totals = _measure(root, contract).totals
         assert (totals.launch_lines, totals.on_demand_lines) == (2, 1)
         assert (totals.launch_files, totals.on_demand_files) == (1, 1)
+
+
+class TestTokenEstimate:
+    """Plan 00644 design section 9: the report ranks by the unit the context is billed in."""
+
+    def test_each_entry_carries_its_estimate(
+        self, root: Path, contract: InstructionsContract
+    ) -> None:
+        _write(root / "CLAUDE.md", "x" * 35 + "\n")
+        entry = _entry(_measure(root, contract), "CLAUDE.md")
+        assert entry.estimated_tokens == estimate_tokens("x" * 35 + "\n") == 10
+        assert entry.to_dict()["estimated_tokens"] == 10
+
+    def test_totals_sum_the_estimates_per_load_time(
+        self, root: Path, contract: InstructionsContract
+    ) -> None:
+        _write(root / "CLAUDE.md", "x" * 35 + "\n")
+        _write(root / "pkg" / "CLAUDE.md", "y" * 71 + "\n")
+        totals = _measure(root, contract).totals
+        assert (totals.launch_estimated_tokens, totals.on_demand_estimated_tokens) == (10, 20)
+
+    def test_the_text_report_shows_the_estimate(
+        self, root: Path, contract: InstructionsContract
+    ) -> None:
+        _write(root / "CLAUDE.md", "x" * 35 + "\n")
+        text = format_footprint(_measure(root, contract))
+        assert "about 10 estimated tokens" in text
 
 
 class TestContractFields:

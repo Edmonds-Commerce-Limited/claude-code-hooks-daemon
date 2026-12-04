@@ -17,6 +17,15 @@ Claude Code also stamps an explicit ``origin.kind``; when present it must be
 carries no marker. A record without the field (older Claude Code) is judged by
 the markers alone.
 
+A slash command the human typed (``/release``) is recorded wrapped in
+``<command-message>``/``<command-name>``/``<command-args>`` tags, which are
+machine-traffic markers for every other purpose. Such a record counts only when
+its content is NOTHING but those tag elements, its ``origin.kind`` is explicitly
+``human`` (a local command record has no origin, and supervisor keystrokes land
+in that shape), it carries no tool linkage (a skill the model starts through the
+Skill tool is recorded ``isMeta`` with a ``sourceToolUseID``), and the tag
+payload itself carries no marker. Prose that merely quotes the tags is rejected.
+
 Only the tail of the transcript is read. A prompt buried under more output than
 that reads as absent, which is the fail-closed direction: the project's own
 declaration stands. Every unreadable or malformed input reads as "no human".
@@ -26,6 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -59,6 +69,20 @@ _ORIGIN_FIELD: Final[str] = "origin"
 _ORIGIN_KIND_FIELD: Final[str] = "kind"
 _ORIGIN_HUMAN: Final[str] = "human"
 
+# Fields that tie a user record to a tool call: the record is the product of
+# the model's own action, never something a human typed.
+_TOOL_LINK_FIELDS: Final[tuple[str, ...]] = (
+    "sourceToolUseID",
+    "sourceToolAssistantUUID",
+    "toolUseResult",
+)
+
+# One element of a typed slash-command record, with any surrounding whitespace.
+_SLASH_ELEMENT: Final[re.Pattern[str]] = re.compile(
+    r"\s*<(command-(?:message|name|args))>(.*?)</\1>\s*", re.DOTALL
+)
+_SLASH_REQUIRED_TAGS: Final[tuple[str, ...]] = ("command-name", "command-message")
+
 
 def _read_tail_lines(path: Path) -> list[str]:
     """The complete lines within the last ``_TAIL_BYTES`` of ``path``, oldest first."""
@@ -83,20 +107,52 @@ def _read_tail_lines(path: Path) -> list[str]:
     return lines
 
 
+def _slash_command_payload(content: str) -> str | None:
+    """The tag payloads of a content made ONLY of slash-command elements, else None.
+
+    Exactly one ``<command-name>`` and one ``<command-message>`` element are
+    required, as Claude Code always writes both; any text outside the elements
+    (prose quoting the tags, a pasted transcript) yields None.
+    """
+    payloads: list[str] = []
+    tags: list[str] = []
+    position = 0
+    while position < len(content):
+        element = _SLASH_ELEMENT.match(content, position)
+        if element is None:
+            return None
+        tags.append(element.group(1))
+        payloads.append(element.group(2))
+        position = element.end()
+    if any(tags.count(tag) != 1 for tag in _SLASH_REQUIRED_TAGS):
+        return None
+    return "\n".join(payloads)
+
+
 def _is_human_prompt(record: dict[str, Any], session_id: str | None) -> bool:
     """Whether ``record`` is a genuine human prompt of ``session_id``."""
     if record.get(_TYPE_FIELD) != USER_RECORD_TYPE:
         return False
     if any(record.get(flag) for flag in EXCLUDE_FLAGS):
         return False
+    if any(field in record for field in _TOOL_LINK_FIELDS):
+        return False
     if session_id is not None and record.get(_SESSION_ID_FIELD) != session_id:
         return False
     origin = record.get(_ORIGIN_FIELD)
-    if isinstance(origin, dict) and origin.get(_ORIGIN_KIND_FIELD) != _ORIGIN_HUMAN:
+    origin_kind = origin.get(_ORIGIN_KIND_FIELD) if isinstance(origin, dict) else None
+    if isinstance(origin, dict) and origin_kind != _ORIGIN_HUMAN:
         return False
     message = record.get(_MESSAGE_FIELD)
     content = message.get(_CONTENT_FIELD) if isinstance(message, dict) else None
-    return isinstance(content, str) and is_genuine_text(content, EXCLUDE_CONTENT_MARKERS)
+    if not isinstance(content, str):
+        return False
+    if is_genuine_text(content, EXCLUDE_CONTENT_MARKERS):
+        return True
+    if origin_kind != _ORIGIN_HUMAN:
+        return False
+    payload = _slash_command_payload(content)
+    return payload is not None and is_genuine_text(payload, EXCLUDE_CONTENT_MARKERS)
 
 
 def _timestamp_seconds(record: dict[str, Any]) -> float:

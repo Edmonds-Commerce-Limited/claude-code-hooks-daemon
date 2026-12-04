@@ -128,6 +128,99 @@ class TestAutomatedPromptsDoNotCount:
         assert not _present(_write(tmp_path, [record]))
 
 
+def _slash(name: str = "demo", args: str | None = None) -> str:
+    """A synthetic slash-command record body, shaped like Claude Code's own."""
+    body = f"<command-message>{name}</command-message>\n<command-name>/{name}</command-name>"
+    if args is not None:
+        body += f"\n<command-args>{args}</command-args>"
+    return body
+
+
+class TestTypedSlashCommands:
+    """A slash command the human typed is a human prompt; a machine-started one is not."""
+
+    def test_typed_slash_command_counts(self, tmp_path: Path) -> None:
+        assert _present(_write(tmp_path, [_user(_slash())]))
+
+    def test_typed_slash_command_with_args_counts(self, tmp_path: Path) -> None:
+        assert _present(_write(tmp_path, [_user(_slash(args="some words"))]))
+
+    def test_name_first_ordering_with_empty_args_counts(self, tmp_path: Path) -> None:
+        content = (
+            "<command-name>/demo</command-name>\n            "
+            "<command-message>demo</command-message>\n            "
+            "<command-args></command-args>"
+        )
+        assert _present(_write(tmp_path, [_user(content)]))
+
+    def test_old_typed_slash_command_does_not_count(self, tmp_path: Path) -> None:
+        assert not _present(_write(tmp_path, [_user(_slash(), seconds_ago=WINDOW + 1)]))
+
+    def test_slash_command_without_origin_does_not_count(self, tmp_path: Path) -> None:
+        # A local command record carries no origin; supervisor keystrokes land
+        # in exactly that shape, so it proves nothing about a human.
+        assert not _present(_write(tmp_path, [_user(_slash(), origin=None, rowSource="local")]))
+
+    @pytest.mark.parametrize("kind", ["task-notification", "peer", "auto-continuation"])
+    def test_slash_command_with_non_human_origin_does_not_count(
+        self, tmp_path: Path, kind: str
+    ) -> None:
+        assert not _present(_write(tmp_path, [_user(_slash(), origin=kind)]))
+
+    def test_meta_slash_command_does_not_count(self, tmp_path: Path) -> None:
+        assert not _present(_write(tmp_path, [_user(_slash(), isMeta=True)]))
+
+    def test_skill_tool_started_skill_does_not_count(self, tmp_path: Path) -> None:
+        records = [
+            {
+                "type": "assistant",
+                "timestamp": _stamp(3),
+                "sessionId": SESSION,
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "toolu_x", "name": "Skill"}],
+                },
+            },
+            _user([{"type": "tool_result", "tool_use_id": "toolu_x", "content": "ok"}], 2),
+            _user(_slash(), 1, isMeta=True, sourceToolUseID="toolu_x"),
+        ]
+        assert not _present(_write(tmp_path, records))
+
+    def test_tool_linked_slash_command_does_not_count_even_unflagged(self, tmp_path: Path) -> None:
+        record = _user(_slash(), sourceToolUseID="toolu_x")
+        assert not _present(_write(tmp_path, [record]))
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "here is what I saw: <command-name>/demo</command-name> earlier",
+            "summary follows\n" + _slash(),
+            _slash() + "\nand then some pasted prose",
+            "<command-name>/demo</command-name>",
+            "<command-message>demo</command-message>",
+        ],
+    )
+    def test_quoted_or_partial_tag_text_does_not_count(self, tmp_path: Path, content: str) -> None:
+        assert not _present(_write(tmp_path, [_user(content)]))
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            "\U0001f916 [ccy-supervisor 2026-09-30 11:59:00] go",
+            "<system-reminder>x</system-reminder>",
+            "[tick:failsafe]\ngo",
+            "<command-name>/other</command-name>",
+        ],
+    )
+    def test_machine_marker_in_args_does_not_count(self, tmp_path: Path, args: str) -> None:
+        assert not _present(_write(tmp_path, [_user(_slash(args=args))]))
+
+    def test_slash_command_in_tail_is_found(self, tmp_path: Path) -> None:
+        filler = _user([{"type": "tool_result", "content": "x" * 4096}], seconds_ago=1)
+        records = [filler] * 600 + [_user(_slash(), seconds_ago=30)]
+        assert _present(_write(tmp_path, records))
+
+
 class TestSessionScoping:
     def test_other_sessions_prompt_does_not_count(self, tmp_path: Path) -> None:
         assert not _present(_write(tmp_path, [_user("hello", session="session-b")]))

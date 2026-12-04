@@ -25,7 +25,10 @@ import math
 import time
 from typing import Any, Final, cast
 
+from claude_code_hooks_daemon.config.models import Config, handler_options
+from claude_code_hooks_daemon.constants.handlers import HandlerID
 from claude_code_hooks_daemon.core.result_types import BlockingResult
+from claude_code_hooks_daemon.utils.autonomy import autonomy_verdict, session_policy
 from claude_code_hooks_daemon.utils.cron_enforcement import SessionCron, parse_session_crons
 from claude_code_hooks_daemon.utils.cron_tick import (
     TickKind,
@@ -33,6 +36,8 @@ from claude_code_hooks_daemon.utils.cron_tick import (
     tick_sentinel,
     with_tick_sentinel,
 )
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.session_modes import ModeLabel, SessionModeEntry
 from claude_code_hooks_daemon.utils.stop_hook_helpers import is_stop_hook_active
 
 logger = logging.getLogger(__name__)
@@ -41,7 +46,11 @@ DEFAULT_STAND_IN_DELAY_HOURS: Final[float] = 3.0
 #: The awaiting-human marker expires after 24 hours by default; a stand-in that
 #: would fire at or after that would find no live marker and do nothing.
 MAX_STAND_IN_DELAY_HOURS: Final[float] = 24.0
+#: A backed-off delay stays below this, so the stand-in still fires inside the marker's day.
+BACKOFF_CEILING_HOURS: Final[float] = 23.0
 STAND_IN_SENTINEL: Final[str] = tick_sentinel(TickKind.STAND_IN)
+#: ``auto_continue_stop``'s option holding the stand-in delay in hours.
+STAND_IN_DELAY_OPTION: Final[str] = "stand_in_delay_hours"
 _SECONDS_PER_HOUR: Final[int] = 3600
 
 _PROMPT_BODY: Final[str] = (
@@ -57,7 +66,9 @@ _PROMPT_BODY: Final[str] = (
     "rewrites, upgrade approvals, anything a guard says to ask the user. If the "
     "question is one of those, record that the stand-in declined and stay blocked.\n"
     "- Record the choice or decline with `mkplan.bash --journal` as the stand-in's "
-    "ruling, never as the owner's. A later real owner message can overturn it."
+    "ruling, never as the owner's. A later real owner message can overturn it.\n"
+    "- A repeat decline with the question unchanged since the last journalled one "
+    "gets NO new journal entry; a ruling that changes anything is always journalled."
 )
 
 
@@ -96,6 +107,24 @@ def validate_delay_hours(value: object) -> float:
     if problem is not None:
         raise ValueError(problem)
     return float(cast("float", value))
+
+
+def backed_off_delay_hours(
+    delay_hours: float, *, previous_entered_at: float | None, now: float
+) -> float:
+    """The delay for a stand-in, longer when this stop repeats one nobody answered.
+
+    ``previous_entered_at`` is when the still-live awaiting-human entry of the
+    session was made (``None`` when the session is not awaiting a human). Each
+    stop replaces that entry, so ``now - previous_entered_at`` is the gap since
+    the last stop that no human message ended; waiting twice that gap doubles the
+    cadence each round (3h, 6h, 12h) up to ``BACKOFF_CEILING_HOURS``. A human
+    message ends the entry, so the next stop starts again at ``delay_hours``.
+    """
+    if previous_entered_at is None or previous_entered_at >= now:
+        return delay_hours
+    gap_hours = (now - previous_entered_at) / _SECONDS_PER_HOUR
+    return min(max(delay_hours, round(2 * gap_hours, 1)), max(delay_hours, BACKOFF_CEILING_HOURS))
 
 
 def one_off_schedule(now: float, delay_hours: float) -> str:
@@ -145,3 +174,67 @@ def stand_in_verdict(
         return None
     when = time.time() if now is None else now
     return BlockingResult.deny(_render_reason(one_off_schedule(when, delay_hours), delay_hours))
+
+
+def configured_delay_hours(config: Config) -> float:
+    """``auto_continue_stop``'s ``stand_in_delay_hours`` from ``config``; the default when invalid.
+
+    An invalid value is reported at session start by the handler's
+    ``validate_options``, so here it simply falls back like the handler does.
+    """
+    options = handler_options(config.handlers.stop.get(HandlerID.AUTO_CONTINUE_STOP.config_key))
+    value = options.get(STAND_IN_DELAY_OPTION, DEFAULT_STAND_IN_DELAY_HOURS)
+    if delay_hours_problem(value) is not None:
+        return DEFAULT_STAND_IN_DELAY_HOURS
+    return float(value)
+
+
+def previous_awaiting_human_entered_at(hook_input: dict[str, Any]) -> float | None:
+    """When the session's still-live awaiting-human entry was made, or ``None``.
+
+    A caller that goes on to write THIS stop's entry must read this first: the
+    write replaces the entry, so afterwards the registry holds only this stop.
+    """
+    entries: tuple[SessionModeEntry, ...] = ()
+    try:
+        entries = session_policy(hook_input).entries
+    except (RuntimeError, OSError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="no readable session modes, so no backoff (best-effort, like the marker write)",
+            level=logging.DEBUG,
+        )
+    for entry in entries:
+        if entry.label is ModeLabel.AWAITING_HUMAN:
+            return entry.entered_at
+    return None
+
+
+def stand_in_requirement(
+    hook_input: dict[str, Any],
+    *,
+    config: Config,
+    delay_hours: float,
+    previous_entered_at: float | None,
+    now: float | None = None,
+) -> BlockingResult | None:
+    """The stand-in deny an ``[awaiting-human]`` stop owes, or ``None`` when none is owed.
+
+    ``previous_entered_at`` is :func:`previous_awaiting_human_entered_at` as read
+    BEFORE this stop wrote its own entry; it lengthens the delay for a repeat stop.
+
+    The ONE gate both ``auto_continue_stop`` and ``owner_wait_stop_guard`` use, so the
+    guard's earlier deny can carry the requirement the chain would otherwise hide
+    (Plan 00636 F1). Silent where autonomy is off for this environment or session
+    is focused (Plan 00498), and unless ``persistent_crons.enabled``; a BLOCKED mode
+    does not silence it, because this stop enters awaiting-human (Plan 00501).
+    """
+    autonomy = autonomy_verdict(hook_input)
+    if not autonomy.environment_allowed or autonomy.session.focus_task is not None:
+        return None
+    if not config.persistent_crons.enabled:
+        return None
+    when = time.time() if now is None else now
+    delay = backed_off_delay_hours(delay_hours, previous_entered_at=previous_entered_at, now=when)
+    return stand_in_verdict(hook_input, delay_hours=delay, now=when)

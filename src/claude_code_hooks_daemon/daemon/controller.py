@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from claude_code_hooks_daemon.config.models import ChainConfig, Config, VerdictLogConfig
+from claude_code_hooks_daemon.config.release_call import project_root_of
 from claude_code_hooks_daemon.config.validator import ConfigValidator
 from claude_code_hooks_daemon.constants.modes import DaemonMode, ModeConstant
 from claude_code_hooks_daemon.constants.protocol import RequestEnvelopeField
@@ -68,6 +69,7 @@ if TYPE_CHECKING:
         ProjectHandlersConfig,
         ReferenceReposConfig,
         ScratchConfig,
+        TeamSeatConfig,
         WorktreeConfig,
     )
     from claude_code_hooks_daemon.core.handler import Handler
@@ -258,6 +260,7 @@ class DaemonController:
         reference_repos: "ReferenceReposConfig | None" = None,
         branches: "BranchesConfig | None" = None,
         scratch: "ScratchConfig | None" = None,
+        team_seat: "TeamSeatConfig | None" = None,
         chain_deadline_problems: list[str] | None = None,
         config_fingerprint: str | None = None,
         config_problems: list[str] | None = None,
@@ -383,6 +386,7 @@ class DaemonController:
             reference_repos=reference_repos,
             branches=branches,
             scratch=scratch,
+            team_seat=team_seat,
             config_problems=self._config_problems,
         )
 
@@ -456,6 +460,9 @@ class DaemonController:
             on_request=claude_md_on_request,
             branches=branches,
             ownership_statement=ownership.ownership_statement(claude_md),
+            rules_format=claude_md.rules_format if claude_md else None,
+            hot_rule_ids=claude_md.hot_rules.effective_ids() if claude_md else None,
+            max_block_tokens=claude_md.max_block_tokens if claude_md else None,
         )
         ownership.configure(claude_md)
         # Wired now, not after the injection: the SessionStart that started this
@@ -529,6 +536,12 @@ class DaemonController:
         if self._claude_md_injector is None:
             return []
         return self._claude_md_injector.current_notices()
+
+    def claude_md_stale_notices(self) -> list[str]:
+        """The CLAUDE.md notices that need an action, without the size advice; empty before initialise."""
+        if self._claude_md_injector is None:
+            return []
+        return self._claude_md_injector.stale_notices()
 
     def take_deferred_startup(self) -> list[tuple[str, Callable[[], object]]]:
         """Hand over, once, the start-up steps ``initialise`` held back.
@@ -1088,7 +1101,9 @@ class DaemonController:
                 config_dict = ConfigLoader.require_mapping(loaded_config.source_document)
             else:
                 config_dict = ConfigLoader.load(config_path)
-            errors = ConfigValidator.validate(config_dict)
+            errors = ConfigValidator.validate(
+                config_dict, project_root=project_root_of(config_path)
+            )
             if errors:
                 self._degraded = True
                 self._config_errors = errors

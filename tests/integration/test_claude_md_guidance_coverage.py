@@ -109,6 +109,10 @@ _EARNS_GUIDANCE: dict[str, str] = {
     "IdleWorkableIssueStopGateHandler": (
         "T1 denies a main-thread idle stop while a workable issue is cached and nothing is in flight"
     ),
+    "OwnerWaitStopGuardHandler": (
+        "T1 denies a coordinator seat's waiting stop until each open owner thread got a "
+        "notifying bus post, and the agent must know the reply commands"
+    ),
     "SubagentFullQaBlockerHandler": "T1 denies a full-suite QA run inside a subagent",
     "SubagentWorktreeWriteGuardHandler": (
         "T1 denies a subagent's Write/Edit into another checkout of its repository"
@@ -143,6 +147,16 @@ _EARNS_GUIDANCE: dict[str, str] = {
         "the guidance carries what the deny cannot: that the route is the "
         "human's, so the agent reports the branch ready and stops rather "
         "than polls -- same shape as plan_close_approval's reason"
+    ),
+    "HumanApprovalCheckHandler": (
+        "T1 denies a coordinator seat's uncited push, delete, chmod or merge into "
+        "main under mode: block, and the guidance carries the cite syntax the "
+        "agent must type before the act, which a deny can only teach after it"
+    ),
+    "HostSeatLaneGuardHandler": (
+        "T1 denies a host-duty seat's test, build, lint or QA command under mode: "
+        "block, and the guidance tells the agent before it reaches for pytest that "
+        "the work belongs in a worker seat, which a deny can only teach after it"
     ),
     "PipBreakSystemHandler": "T1 denies --break-system-packages",
     "PipeBlockerHandler": "T1 denies expensive pipes to head/tail",
@@ -382,6 +396,12 @@ _EARNS_GUIDANCE: dict[str, str] = {
         "know before acting that exporting a patch protects the worktree and branch "
         "from removal until its next prompt"
     ),
+    "CiStateReadingHandler": (
+        "T3 the ask-the-seat rule governs what a coordinator says about another "
+        "seat's code at any time, not only after a gh CI command; and the agent "
+        "needs to know before reporting a run stuck that queued under the "
+        "threshold is normal waiting"
+    ),
     "CleanupAfterMergeHandler": (
         "T3 the deletion happens after the merge the agent already ran, so the "
         "fire-time report cannot change the merge: the agent needs to know BEFORE "
@@ -535,6 +555,10 @@ _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
         "T4: branch_stop_guard's section states the shared guard, its three-block "
         "limit and the sub-agent scope; a second section would bill the same fact twice"
     ),
+    "OwnerDirectivesRegisterHandler": (
+        "T4: the replay IS the whole message, delivered on the first prompt and re-delivered "
+        "on a cadence; it never denies, so a resident section would bill the same fact twice"
+    ),
     "DispatchModelRecorderHandler": "observe-only sensor, no agent-facing action",
     "BranchRejectAgentBinderHandler": "observe-only sensor, no agent-facing action",
     "BranchRejectVerdictRecorderHandler": "observe-only sensor, no agent-facing action",
@@ -668,6 +692,16 @@ _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
     "SuggestStatusLineHandler": "T4 fires once at session start with the full remedy",
     "VersionCheckHandler": "T4 fires once at session start with the full remedy",
     "ContractStalenessHandler": "T4 fires once at session start with the full remedy",
+    "CoordinatorBoardHandler": (
+        "T4 the session-start note IS the content, repeated on every new, resumed "
+        "or compacted session of a coordinator seat; resident text would reach "
+        "every non-team project for nothing"
+    ),
+    "CoordinatorConductHandler": (
+        "T4 the session-start conduct and return notes ARE the content, given on "
+        "every new, resumed or compacted session of a coordinator seat; resident "
+        "text would reach every non-team project for nothing"
+    ),
     "RemoteDocsCommitGateHandler": (
         "T4 the deny names every offending staged file, its specific problem "
         "and the capture command. The standing policy — that the tree is "
@@ -999,11 +1033,14 @@ class TestGuidanceActuallyReachesClaudeMd:
         classes = _discover_handler_classes()
         present = self._markers_in_claude_md()
 
+        # Promoted prose is marked by display name; a tiered handler or
+        # advisory line names its handler by config key (Plan 00644).
         missing = sorted(
             f"{class_name} (name={classes[class_name]().name})"
             for class_name in _EARNS_GUIDANCE
             if class_name not in _DORMANT_IN_THIS_PROJECT
             and classes[class_name]().name not in present
+            and classes[class_name]().config_key not in present
         )
 
         assert not missing, (

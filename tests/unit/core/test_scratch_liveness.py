@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from claude_code_hooks_daemon.core.scratch_liveness import (
     BackgroundRecords,
     LivenessInputs,
+    command_names_path,
     entry_liveness,
     read_background_records,
     read_process_cwds,
@@ -54,6 +56,33 @@ class TestReadProcessCwds:
         assert dict(reading.cwds) == {123: work.resolve()}
         assert reading.unreadable == (125,)
 
+    def test_a_non_dumpable_agent_is_not_an_unreadable_process(self, tmp_path: Path) -> None:
+        # ssh-agent and gpg-agent mark themselves non-dumpable, so without
+        # CAP_SYS_PTRACE their /proc/<pid>/cwd refuses even root. One such
+        # agent in the container must not make every sweep and every worktree
+        # evacuation "classification incomplete" for ever.
+        proc = tmp_path / "proc"
+        (proc / "51" / "cwd").mkdir(parents=True)  # not a link: readlink fails
+        (proc / "51" / "comm").write_text("ssh-agent\n", encoding="utf-8")
+        (proc / "52" / "cwd").mkdir(parents=True)
+        (proc / "52" / "comm").write_text("some-worker\n", encoding="utf-8")
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert reading.unreadable == (52,)
+
+    def test_a_gpg_agent_is_not_an_unreadable_process_either(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        (proc / "61" / "cwd").mkdir(parents=True)
+        (proc / "61" / "comm").write_text("gpg-agent\n", encoding="utf-8")
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert reading.unreadable == ()
+
+    def test_a_pid_with_no_readable_comm_stays_unreadable(self, tmp_path: Path) -> None:
+        """Without a comm to name the process, the fail-closed rule still applies."""
+        proc = tmp_path / "proc"
+        (proc / "71" / "cwd").mkdir(parents=True)  # cwd unreadable, and no comm file at all
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert reading.unreadable == (71,)
+
     def test_skips_its_own_pid(self, tmp_path: Path) -> None:
         proc = tmp_path / "proc"
         (proc / "7").mkdir(parents=True)
@@ -66,6 +95,100 @@ class TestReadProcessCwds:
         reading = read_process_cwds(proc_root=tmp_path / "absent", own_pid=1)
         assert dict(reading.cwds) == {}
         assert reading.unreadable == ()
+
+
+def _process(proc: Path, pid: int, cwd: Path) -> Path:
+    entry = proc / str(pid)
+    entry.mkdir(parents=True)
+    (entry / "cwd").symlink_to(cwd)
+    return entry
+
+
+class TestReadOpenFiles:
+    """DESIGN.md open-descriptor row: a file held open inside an entry is seen.
+
+    A process whose working directory is elsewhere can hold a descriptor or a
+    memory map on a file in the entry; a write through it after the pack would
+    land in an unlinked inode and be lost.
+    """
+
+    def test_each_descriptor_link_to_a_path_is_read(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        entry = _process(proc, 40, tmp_path)
+        (entry / "fd").mkdir()
+        (entry / "fd" / "0").symlink_to("/dev/null")
+        (entry / "fd" / "3").symlink_to("/p/untracked/scratch/e/log")
+        (entry / "fd" / "4").symlink_to("socket:[123]")
+        (entry / "fd" / "5").symlink_to("pipe:[9]")
+        (entry / "fd" / "6").symlink_to("anon_inode:[eventpoll]")
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert set(reading.open_paths[40]) == {
+            Path("/dev/null"),
+            Path("/p/untracked/scratch/e/log"),
+        }
+        assert reading.unreadable == ()
+
+    def test_a_deleted_file_still_names_where_it_was(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        entry = _process(proc, 41, tmp_path)
+        (entry / "fd").mkdir()
+        (entry / "fd" / "3").symlink_to("/p/untracked/scratch/e/log (deleted)")
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert reading.open_paths[41] == (Path("/p/untracked/scratch/e/log"),)
+
+    def test_each_mapped_file_is_read(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        entry = _process(proc, 42, tmp_path)
+        (entry / "maps").write_text(
+            "7f00-7f01 r-xp 00000000 08:01 12 /p/untracked/scratch/e/lib.so\n"
+            "7f01-7f02 rw-p 00000000 00:00 0 \n"
+            "7f02-7f03 rw-p 00000000 00:00 0 [heap]\n"
+            "7f03-7f04 rw-s 00000000 08:01 13 /p/untracked/scratch/e/a b.db\n",
+            encoding="utf-8",
+        )
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert set(reading.open_paths[42]) == {
+            Path("/p/untracked/scratch/e/lib.so"),
+            Path("/p/untracked/scratch/e/a b.db"),
+        }
+
+    def test_an_unlistable_descriptor_table_makes_the_pid_unreadable(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        entry = _process(proc, 43, tmp_path)
+        (entry / "fd").write_text("not a directory", encoding="utf-8")
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert reading.unreadable == (43,)
+
+    def test_an_unreadable_map_makes_the_pid_unreadable(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        entry = _process(proc, 44, tmp_path)
+        (entry / "maps").mkdir()  # reading a directory fails
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert reading.unreadable == (44,)
+
+    def test_an_unreadable_descriptor_link_makes_the_pid_unreadable(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        entry = _process(proc, 45, tmp_path)
+        (entry / "fd").mkdir()
+        (entry / "fd" / "3").mkdir()  # not a link: readlink fails with EINVAL
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert reading.unreadable == (45,)
+
+    def test_an_exited_process_holds_nothing_open(self, tmp_path: Path) -> None:
+        """No ``fd`` or ``maps`` at all: the process is gone, so it holds no file."""
+        proc = tmp_path / "proc"
+        _process(proc, 46, tmp_path)
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert reading.open_paths.get(46, ()) == ()
+        assert reading.unreadable == ()
+
+    def test_this_process_own_open_file_is_seen_on_the_real_proc(self, tmp_path: Path) -> None:
+        held = tmp_path / "held.log"
+        with held.open("w", encoding="utf-8"):
+            reading = read_process_cwds(own_pid=-1)
+        import os
+
+        assert held in reading.open_paths.get(os.getpid(), ())
 
 
 class TestReadBackgroundRecords:
@@ -112,6 +235,223 @@ class TestReadBackgroundRecords:
         state = tmp_path / "bg.jsonl"
         state.write_bytes(b"\xff\xfe\n")
         assert read_background_records(state).error
+
+
+_START_TICKS = 4242
+
+
+def _proc_with(tmp_path: Path, pid: int, start_ticks: int = _START_TICKS) -> Path:
+    """A fake ``/proc`` holding one process whose ``stat`` carries ``start_ticks``."""
+    proc = tmp_path / "proc"
+    (proc / str(pid)).mkdir(parents=True)
+    fields = ["S", *["0"] * 18, str(start_ticks), "0"]
+    (proc / str(pid) / "stat").write_text(f"{pid} (sleep x) {' '.join(fields)}\n")
+    return proc
+
+
+def _write_records(state: Path, *records: dict[str, object], mtime: float | None = None) -> None:
+    state.write_text("".join(json.dumps(record) + "\n" for record in records))
+    if mtime is not None:
+        os.utime(state, (mtime, mtime))
+
+
+class TestBackgroundRecordsExpire:
+    """Plan 00646: a record holds an entry only while its process can still be running."""
+
+    def test_an_exited_pid_falls_back_to_the_pidless_window(self, tmp_path: Path) -> None:
+        """The pid may be a wrapper whose child still runs: hold as if no pid was known."""
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "sleep 9 &", "pid": 77, "recorded_at": _NOW - 3600})
+        proc = tmp_path / "proc"
+        proc.mkdir()
+        records = read_background_records(state, now=_NOW, max_age_hours=24, proc_root=proc)
+        assert records.commands == ("sleep 9 &",)
+
+    def test_an_exited_pid_past_the_pidless_window_holds_nothing(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "sleep 9 &", "pid": 77, "recorded_at": _NOW - 25 * 3600})
+        proc = tmp_path / "proc"
+        proc.mkdir()
+        records = read_background_records(state, now=_NOW, max_age_hours=24, proc_root=proc)
+        assert records == BackgroundRecords((), "")
+
+    def test_a_record_whose_pid_is_alive_holds_whatever_its_age(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        old = _NOW - 30 * 86400
+        record = {"command": "sleep 9 &", "pid": 77, "pid_start": _START_TICKS, "recorded_at": old}
+        _write_records(state, record)
+        proc = _proc_with(tmp_path, 77)
+        records = read_background_records(state, now=_NOW, proc_root=proc)
+        assert records.commands == ("sleep 9 &",)
+
+    def test_a_reused_pid_falls_back_to_the_pidless_window(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        fresh = {"command": "fresh &", "pid": 77, "pid_start": 1, "recorded_at": _NOW - 60}
+        old = {"command": "old &", "pid": 77, "pid_start": 1, "recorded_at": _NOW - 25 * 3600}
+        _write_records(state, old, fresh)
+        proc = _proc_with(tmp_path, 77, start_ticks=_START_TICKS)
+        records = read_background_records(state, now=_NOW, max_age_hours=24, proc_root=proc)
+        assert records.commands == ("fresh &",)
+
+    def test_an_unreadable_process_counts_as_alive(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        record = {"command": "sleep 9 &", "pid": 77, "pid_start": 1, "recorded_at": 0}
+        _write_records(state, record)
+        proc = tmp_path / "proc"
+        (proc / "77" / "stat").mkdir(parents=True)  # reading it fails, but not as "gone"
+        records = read_background_records(state, now=_NOW, proc_root=proc)
+        assert records.commands == ("sleep 9 &",)
+
+    def test_a_pidless_record_older_than_the_limit_holds_nothing(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "sleep 9 &", "recorded_at": _NOW - 25 * 3600})
+        records = read_background_records(state, now=_NOW, max_age_hours=24)
+        assert records.commands == ()
+
+    def test_a_pidless_record_within_the_limit_holds(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "sleep 9 &", "recorded_at": _NOW - 23 * 3600})
+        records = read_background_records(state, now=_NOW, max_age_hours=24)
+        assert records.commands == ("sleep 9 &",)
+
+    def test_a_legacy_record_is_dated_by_the_next_dated_record(self, tmp_path: Path) -> None:
+        """A line with no time is no younger than the first dated line written after it."""
+        state = tmp_path / "bg.jsonl"
+        _write_records(
+            state,
+            {"command": "old &"},
+            {"command": "new &", "recorded_at": _NOW - 48 * 3600},
+            {"command": "fresh &", "recorded_at": _NOW},
+            mtime=_NOW,
+        )
+        records = read_background_records(state, now=_NOW, max_age_hours=24)
+        assert records.commands == ("fresh &",)
+
+    def test_a_legacy_record_with_none_after_it_is_dated_by_the_file(self, tmp_path: Path) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, {"command": "old &"}, mtime=_NOW - 48 * 3600)
+        assert read_background_records(state, now=_NOW, max_age_hours=24).commands == ()
+        os.utime(state, (_NOW - 60, _NOW - 60))
+        assert read_background_records(state, now=_NOW, max_age_hours=24).commands == ("old &",)
+
+    @pytest.mark.parametrize(
+        "record",
+        [
+            {"command": "a", "recorded_at": "yesterday"},
+            {"command": "a", "pid": "77"},
+            {"command": "a", "pid": 77, "pid_start": "x"},
+        ],
+    )
+    def test_a_malformed_time_or_pid_is_an_error(
+        self, tmp_path: Path, record: dict[str, object]
+    ) -> None:
+        state = tmp_path / "bg.jsonl"
+        _write_records(state, record)
+        assert read_background_records(state, now=_NOW).error
+
+
+class TestCommandNamesPath:
+    """Plan 00646: a needle is matched as whole path components, never as a substring."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat untracked/scratch/rv-p625",
+            "cat untracked/scratch/rv-p625/x.txt",
+            "cd 'untracked/scratch/rv-p625' && ls",
+            "ls /w/untracked/scratch/rv-p625;",
+            'X="untracked/scratch/rv-p625"',
+            "PYTHONPATH=untracked/scratch/rv-p625:src pytest",
+            "docker run -v $PWD/untracked/scratch/rv-p625:/data img",
+            "echo ${D:-untracked/scratch/rv-p625}",
+            "ls [untracked/scratch/rv-p625]",
+            "cp untracked/scratch/rv-p625\\\n  /dest",
+            "tool --dirs=untracked/scratch/rv-p625,other",
+            "f(untracked/scratch/rv-p625)",
+            "a=untracked/scratch/rv-p625=b",
+            "cat xuntracked/scratch/rv-p625",
+        ],
+    )
+    def test_the_entry_or_a_path_inside_it_is_named(self, command: str) -> None:
+        """When unsure whether a command names the entry, it does: a false hold costs disk."""
+        assert command_names_path(command, "untracked/scratch/rv-p625")
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat untracked/scratch/rv-p625b/x",
+            "cat untracked/scratch/rv-p625.bak",
+            "cat untracked/scratch/rv-p625_old",
+        ],
+    )
+    def test_a_sibling_sharing_the_prefix_is_not_named(self, command: str) -> None:
+        assert not command_names_path(command, "untracked/scratch/rv-p625")
+
+    @pytest.mark.parametrize(
+        "command",
+        ["ls untracked/scratch/s-X", "ls untracked/scratch/s-X/", "rm untracked/scratch/s-X/*"],
+    )
+    def test_the_directory_itself_is_named(self, command: str) -> None:
+        assert command_names_path(command, "untracked/scratch/s-X", itself=True)
+
+    def test_a_child_path_does_not_name_the_directory_itself(self) -> None:
+        command = "pytest > untracked/scratch/s-X/out.txt 2>&1"
+        assert not command_names_path(command, "untracked/scratch/s-X", itself=True)
+        assert command_names_path(command, "untracked/scratch/s-X")
+
+
+class TestLiveProcessesHoldWhatTheyName:
+    """Plan 00646: a running process naming an entry, or holding a file in it, holds it."""
+
+    def test_a_process_whose_cmdline_or_environment_names_the_entry_is_live(self) -> None:
+        inputs = LivenessInputs(
+            cwds={1: Path("/elsewhere")},
+            background=BackgroundRecords(()),
+            min_age_minutes=30,
+            now=_NOW,
+            process_texts={9: f"python worker.py --out {ENTRY}/x.log"},
+        )
+        reasons = entry_liveness(
+            ENTRY, relative=None, root_ctime_ns=_OLD_CTIME_NS, birth=None, inputs=inputs
+        )
+        assert reasons == ("process 9 names the entry in its command line or environment",)
+
+    def test_a_process_holding_a_file_inside_the_entry_is_live(self) -> None:
+        inputs = LivenessInputs(
+            cwds={1: Path("/elsewhere")},
+            background=BackgroundRecords(()),
+            min_age_minutes=30,
+            now=_NOW,
+            open_paths={9: (ENTRY / "deep" / "x.log",)},
+        )
+        reasons = entry_liveness(
+            ENTRY, relative=None, root_ctime_ns=_OLD_CTIME_NS, birth=None, inputs=inputs
+        )
+        assert reasons == ("process 9 holds a file inside the entry open",)
+
+    def test_cmdline_and_environment_are_read(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        work = tmp_path / "work"
+        work.mkdir()
+        (proc / "123").mkdir(parents=True)
+        (proc / "123" / "cwd").symlink_to(work)
+        (proc / "123" / "cmdline").write_bytes(b"make\0-C\0untracked/scratch/x\0")
+        (proc / "123" / "environ").write_bytes(b"OUT=untracked/scratch/y\0HOME=/root\0")
+        (proc / "123" / "fd").mkdir()
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        text = reading.texts[123]
+        assert "-C untracked/scratch/x" in text
+        assert "OUT=untracked/scratch/y" in text
+
+    def test_an_unreadable_environment_is_an_unreadable_process(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        work = tmp_path / "work"
+        work.mkdir()
+        (proc / "123").mkdir(parents=True)
+        (proc / "123" / "cwd").symlink_to(work)
+        (proc / "123" / "environ").mkdir()  # reading fails, but not as "exited"
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        assert reading.unreadable == (123,)
 
 
 class TestProcessCwds:

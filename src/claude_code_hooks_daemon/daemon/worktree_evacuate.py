@@ -1,9 +1,11 @@
 """Evacuate a linked worktree's scratch so ``worktree-reap --reap`` can remove it (Plan 00627 Task 6.2).
 
 The only caller is ``cmd_worktree_reap``, and only when every path a removal
-would lose is under ``untracked/scratch/``. Root-level entries only; the gate
-(:mod:`core.worktree_scratch_evacuation`) refuses a session directory, and
-every other hold, before anything is asked.
+would lose is under ``untracked/scratch/``. The gate
+(:mod:`core.worktree_scratch_evacuation`) refuses every hold before anything is
+asked. A session directory's children are archived like root entries, after
+the same-named session directory is made in the main checkout (so each restores
+there), and the emptied session directory is then removed (Plan 00646 Task 2.7).
 
 Order, per worktree: preconditions, GNU tar, one fresh classification and the
 all-or-nothing gate, then the typed question at a terminal. Only after a yes
@@ -24,31 +26,43 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import math
 import os
 import shlex
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final, Protocol
 
 from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
     EvacuationGate,
     evacuation_gate,
+    session_names,
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
-if TYPE_CHECKING:
-    from claude_code_hooks_daemon.core.worktree_reaping import WorktreeState
+
+class EvacuationTarget(Protocol):
+    """The worktree being evacuated: ``WorktreeState`` from the reap, or the sweep's own."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def path(self) -> Path: ...
+
 
 _LOG = logging.getLogger(__name__)
 
 SCRATCH_PREFIX: Final[str] = "untracked/scratch/"
 _SCRATCH_RELATIVE: Final[str] = "untracked/scratch"
 _KEEP: Final[str] = "KEEP   "
+_OFFER: Final[str] = "OFFER   "
 #: A leftover claim is done when removed after its archive, or renamed back
 #: (then judged again, and required to be archived, as an entry).
 _RESUME_DONE: Final[frozenset[str]] = frozenset({"removed", "renamed-back"})
@@ -128,7 +142,7 @@ def confirm_evacuate_interactively(
 
 def evacuate_scratch(
     main: Path,
-    state: WorktreeState,
+    state: EvacuationTarget,
     *,
     reap: bool,
     seams: EvacuateSeams | None = None,
@@ -176,7 +190,10 @@ def evacuate_scratch(
     sources = _sources(main, worktree, config, seams)
     report = sources.classify(sweep_root)
     gate = evacuation_gate(
-        report, ttl_hours=float(sweep_root.ttl_hours), max_inodes=sources.max_inodes
+        report,
+        ttl_hours=float(sweep_root.ttl_hours),
+        max_inodes=sources.max_inodes,
+        quiet_minutes=config.branches.evacuation_quiet_minutes,
     )
     if gate.blockers:
         return keep(*gate.blockers)
@@ -185,7 +202,7 @@ def evacuate_scratch(
         return Evacuation(
             False,
             (
-                f"OFFER   {name}: --reap at a terminal asks to archive {gate.entries} scratch "
+                f"{_OFFER}{name}: --reap at a terminal asks to archive {gate.entries} scratch "
                 f"entries ({gate.not_due} not yet due) into the main checkout's store: {names}",
             ),
         )
@@ -198,6 +215,75 @@ def evacuate_scratch(
     if changed:
         return keep(f"after the answer: {changed}; nothing was changed")
     return _pack(sources, sweep_root, gate, tar, name, seams.after_step)
+
+
+@dataclass(frozen=True)
+class _SweepTarget:
+    """A worktree ``branch-sweep --clean`` evacuates: its directory name and path."""
+
+    name: str
+    path: Path
+
+
+def _machine_consent(_relative: str, _gate: EvacuationGate) -> bool:
+    """The sweep's consent: given only for a branch already proven merged (Plan 00646 Q1)."""
+    return True
+
+
+def sweep_evacuator(
+    main: Path,
+    *,
+    seams: EvacuateSeams | None = None,
+    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
+) -> Callable[[str, Path, bool], tuple[bool, tuple[str, ...]]]:
+    """The evacuator ``branch_cleanup.clean_sweep`` calls for a merged scratch-only worktree.
+
+    Plan 00646 Task 2.3 (N774). The sweep only calls it once the branch is proven
+    merged and a removal would lose nothing but ``untracked/scratch/``, so the
+    typed phrase is replaced by that proof; everything else is
+    :func:`evacuate_scratch` unchanged: the all-or-nothing gate, the archive into
+    the main checkout's store and a restore line per entry. A process whose
+    working directory is inside the worktree refuses it, before the archive and
+    again before packing. ``process_cwds`` is that probe's seam (pid -> cwd); an
+    empty read (no ``/proc``, nothing readable) is liveness unknown and refuses.
+    With ``dry_run`` the gate is asked and nothing is packed: True means it
+    would let every entry through.
+    """
+    from claude_code_hooks_daemon.core.worktree_reaping import (
+        default_process_cwds,
+        live_pids_under,
+    )
+
+    read_cwds = process_cwds or default_process_cwds
+    machine = dataclasses.replace(seams or EvacuateSeams(), confirm=_machine_consent)
+
+    def live(worktree: Path) -> str | None:
+        cwds = read_cwds()
+        if not cwds:
+            # The probe never sees its own process, so an empty read is a failed one.
+            return "liveness unknown: no process working directory could be read"
+        pids = live_pids_under(worktree, cwds)
+        if not pids:
+            return None
+        listed = ", ".join(str(pid) for pid in pids)
+        return f"a live process has its working directory inside it (pids {listed})"
+
+    def evacuate(_branch: str, worktree: Path, dry_run: bool) -> tuple[bool, tuple[str, ...]]:
+        reason = live(worktree)
+        if reason is not None:
+            return False, (f"{_KEEP} {worktree.name}: evacuation refused: {reason}",)
+        result = evacuate_scratch(
+            main,
+            _SweepTarget(worktree.name, worktree),
+            reap=not dry_run,
+            seams=machine,
+            recheck=lambda: live(worktree),
+        )
+        if dry_run:
+            return all(line.startswith(_OFFER) for line in result.lines), result.lines
+        return result.evacuated, result.lines
+
+    return evacuate
 
 
 def _precondition_refusal(main: Path, worktree: Path, seams: EvacuateSeams) -> tuple[str, str]:
@@ -264,7 +350,10 @@ def _pack(
     name: str,
     after_step: Callable[[str, str], None] | None,
 ) -> Evacuation:
-    """One ``apply_sweep`` under the main store's lock, bound to ``gate.consent``."""
+    """One ``apply_sweep`` plus one per session directory, under the main store's lock.
+
+    Bound to ``gate.consent``; the session pass is the ``scratch-sweep --apply`` one.
+    """
     from claude_code_hooks_daemon.core.scratch_archive import (
         ArchiveStore,
         StoreBusy,
@@ -273,29 +362,38 @@ def _pack(
     from claude_code_hooks_daemon.core.scratch_archive_apply import (
         ApplyFacts,
         ApplySettings,
+        apply_sessions,
         apply_sweep,
+        session_facts,
     )
-    from claude_code_hooks_daemon.core.scratch_archive_facts import LazyReferences, entry_in_use
+    from claude_code_hooks_daemon.core.scratch_archive_facts import LazyReferences
     from claude_code_hooks_daemon.core.scratch_references import build_references
+    from claude_code_hooks_daemon.core.scratch_sweep import SweepReport
 
     resolved = Path(sweep_root.path).resolve()
 
-    def entry_live(entry: str) -> bool:
-        return entry_in_use(
-            entry,
-            root=resolved,
-            relative_root=_SCRATCH_RELATIVE,
-            reading=sources.cwds(),
-            background=sources.background(),
-        )
-
+    parent_references = LazyReferences(
+        lambda: build_references(sources.project_git(), _SCRATCH_RELATIVE)
+    )
     facts = ApplyFacts(
         classify=lambda: sources.classify(sweep_root),
-        entry_live=entry_live,
-        referenced=LazyReferences(
-            lambda: build_references(sources.project_git(), _SCRATCH_RELATIVE)
-        ),
+        entry_live=_live_in(sources, resolved, _SCRATCH_RELATIVE),
+        referenced=parent_references,
     )
+
+    def for_session(session: str) -> Any:
+        relative = f"{_SCRATCH_RELATIVE}/{session}"
+        return session_facts(
+            facts,
+            session,
+            session_dir=Path(sweep_root.path) / session,
+            child_live=_live_in(sources, resolved / session, relative),
+            child_referenced=LazyReferences(
+                lambda: build_references(sources.project_git(), relative)
+            ),
+            container_referenced=parent_references.root_named,
+        )
+
     settings = ApplySettings(
         root=Path(sweep_root.path),
         original_prefix=_SCRATCH_RELATIVE,
@@ -308,45 +406,323 @@ def _pack(
         pressure=gate.consent,
         expire=False,
     )
+    steps = after_step or _no_step
+    approved = frozenset(gate.sessions)
+    unapproved: set[str] = set()
+
+    def approved_classify() -> SweepReport:
+        """The fresh classification narrowed to the gate's sessions; others are noted, never packed."""
+        report = facts.classify()
+        unapproved.update(session_names(report) - approved)
+        return dataclasses.replace(
+            report,
+            sessions=tuple(sub for sub in report.sessions if Path(sub.root).name in approved),
+        )
+
+    # Before the store is opened: a session the gate never saw has no twin in the
+    # main checkout, so nothing is archived for it (all or nothing, like every recheck).
+    appeared = session_names(facts.classify()) - approved
+    if appeared:
+        return Evacuation(
+            False,
+            (
+                f"{_KEEP} {name}: evacuation refused: a session directory appeared after the "
+                f"gate: {', '.join(sorted(appeared))}; nothing was changed",
+            ),
+        )
     try:
         with ArchiveStore.open(sources.store_path) as store, store.lock():
-            if after_step is None:
-                result = apply_sweep(store, facts, settings)
-            else:
-                result = apply_sweep(store, facts, settings, after_step=after_step)
+            # Under the store lock, before anything is archived: a restore opens the
+            # session directory in the main checkout and never creates it.
+            record_names, mirror_refusal = _mirror_sessions(
+                Path(sources.store_checkout) / _SCRATCH_RELATIVE,
+                Path(sweep_root.path),
+                gate.sessions,
+                sources,
+                store,
+            )
+            if mirror_refusal:
+                return Evacuation(False, (f"{_KEEP} {name}: evacuation refused: {mirror_refusal}",))
+            result = apply_sweep(store, facts, settings, after_step=steps)
+            sessions = apply_sessions(
+                store,
+                dataclasses.replace(facts, classify=approved_classify),
+                settings,
+                for_session,
+                after_step=steps,
+                record_names=record_names,
+            )
+        removal = _remove_evacuated_sessions(
+            Path(sweep_root.path), sessions, facts.entry_live, gate.sessions, sources
+        )
     except (StoreRefused, StoreBusy, OSError) as exc:
         _LOG.warning("worktree-reap: evacuation of %s refused: %s", name, exc)
         return Evacuation(False, (f"{_KEEP} {name}: evacuation refused: {exc}",))
     restore = daemon_cli_command_for_docs("scratch-sweep", "restore")
-    # A killed earlier run's claim is listed as a row and finished by resume, not
-    # in ``entries``: once removed it is archived; renamed back, it is an entry again.
-    finished = [
-        (resumed.name, resumed.removed.archive_id)
-        for resumed in result.resumed
-        if resumed.outcome == "removed" and resumed.removed is not None
+    parts = [
+        ("", result, frozenset(gate.sessions)),
+        *((f"{session}/", sub, frozenset[str]()) for session, sub in sessions),
     ]
-    archived = finished + [
-        (outcome.name, outcome.archive_id) for outcome in result.entries if outcome.archive_id
-    ]
+    archived: list[tuple[str, str]] = []
+    unfinished: list[str] = []
+    acted = 0
+    for prefix, part, ignore in parts:
+        part_archived, part_unfinished, part_acted = _read_result(prefix, part, ignore)
+        archived.extend(part_archived)
+        unfinished.extend(part_unfinished)
+        acted += part_acted
+    processed = {done for done, _ in sessions}
+    unfinished.extend(
+        f"{session}: session directory not processed"
+        for session in gate.sessions
+        if session not in processed
+    )
+    unfinished.extend(
+        f"{session}: a session directory appeared during the run; nothing in it was archived"
+        for session in sorted(unapproved)
+    )
+    unfinished.extend(removal)
+    if acted < gate.entries:
+        unfinished.append(f"{gate.entries - acted} entries were not acted on")
     lines = [
         f"ARCHIVED {name}: {entry} archive {archive_id}; restore it from the "
         f"main checkout with `{restore} {shlex.quote(archive_id)}`"
         for entry, archive_id in archived
     ]
+    lines.extend(f"{_KEEP} {name}: evacuation refused: {reason}" for reason in unfinished)
+    return Evacuation(not unfinished, tuple(lines))
+
+
+def _no_step(_step: str, _name: str) -> None:
+    """The default ``after_step``: nothing."""
+
+
+def _live_in(sources: Any, root: Path, relative_root: str) -> Callable[[str], bool]:
+    """Whether an entry of ``root`` (shown to git as ``relative_root``) is in use now."""
+    from claude_code_hooks_daemon.core.scratch_archive_facts import entry_in_use
+
+    def entry_live(entry: str) -> bool:
+        return entry_in_use(
+            entry,
+            root=root,
+            relative_root=relative_root,
+            reading=sources.cwds(),
+            background=sources.background(),
+        )
+
+    return entry_live
+
+
+def _mirror_sessions(
+    main_root: Path, worktree_root: Path, names: Sequence[str], sources: Any, store: Any
+) -> tuple[dict[str, str], str]:
+    """Make each session directory of ``names`` in the main checkout's scratch root.
+
+    Returns ``(record names, refusal)``: the refusal is "" when every session
+    has its directory. Restore opens the record's session directory there and
+    never creates it, so without this a session child's archive could not come
+    back once the worktree is gone (DESIGN.md section 13). The worktree
+    session's manifest is carried over (id, birth, checkout, branch; no
+    entries: its children are archived), or, when it has none, one is made from
+    the directory name with the worktree as its checkout. An existing real
+    directory of the name is used as it is.
+
+    When the main checkout already holds a directory for the same session id
+    under another name, the children are archived INTO it: ``record names``
+    maps the worktree's session directory to that name, its manifest is left
+    untouched, and a child whose name is already taken there refuses (a second
+    same-id twin could not be restored: restore finds the directory by the name
+    the record carries). The same clash rule holds for an existing directory of
+    the worktree's own name, and a child a live archive record already names
+    there counts as taken (``store`` is open and locked by the caller).
+    """
+    from claude_code_hooks_daemon.core.scratch_session import (
+        SessionError,
+        ensure_session_dir,
+        read_manifest,
+    )
+
+    record_names: dict[str, str] = {}
+    for session in names:
+        existing = main_root / session
+        if existing.is_symlink() or (existing.exists() and not existing.is_dir()):
+            return record_names, f"{existing} is not a real directory; restore needs one"
+        if existing.is_dir():
+            taken = _taken_child(worktree_root / session, existing, store)
+            if taken:
+                return record_names, taken
+            continue
+        manifest = read_manifest(worktree_root / session)
+        try:
+            if manifest is not None:
+                made = ensure_session_dir(
+                    main_root,
+                    manifest.session_id,
+                    now=datetime.fromtimestamp(manifest.born, UTC),
+                    checkout=manifest.checkout,
+                    branch=manifest.branch,
+                    name=session,
+                )
+            else:
+                made = ensure_session_dir(
+                    main_root,
+                    session.rsplit("-", 1)[1],
+                    now=sources.now(),
+                    checkout=str(sources.repo.resolve()),
+                    branch=None,
+                    name=session,
+                )
+        except SessionError as exc:
+            return (
+                record_names,
+                f"{session}: the main checkout's session directory could not be made: {exc}",
+            )
+        if made.path.name != session:
+            taken = _taken_child(worktree_root / session, made.path, store)
+            if taken:
+                return record_names, taken
+            record_names[session] = made.path.name
+    return record_names, ""
+
+
+def _taken_child(source: Path, target: Path, store: Any) -> str:
+    """The refusal naming both paths when a child of ``source`` is already taken in ``target``; else "".
+
+    Taken means on disk in ``target``, or named by a live (not expired) archive
+    record under the store lock the caller holds: a second record for the same
+    original path could not be restored. Nothing is ever overwritten or renamed:
+    a name clash keeps the worktree. ``source``'s own manifest is not a child (it
+    is never archived).
+    """
+    from claude_code_hooks_daemon.core.scratch_archive_expire import expired_ids
+    from claude_code_hooks_daemon.core.scratch_session import MANIFEST_NAME
+
+    try:
+        children = sorted(item.name for item in source.iterdir())
+    except OSError as exc:
+        return f"{source}: its children could not be listed: {type(exc).__name__}"
+    gone = expired_ids(store.read_events())
+    live = {
+        record.original_path: record.archive_id
+        for record in store.read_index().records
+        if record.archive_id not in gone
+    }
+    for child in children:
+        if child == MANIFEST_NAME:
+            continue
+        clash = f"already holds {target / child}"
+        if not os.path.lexists(target / child):
+            archive_id = live.get(f"{_SCRATCH_RELATIVE}/{target.name}/{child}")
+            if archive_id is None:
+                continue
+            clash = f"already has a live archive {archive_id} for {target / child}"
+        return (
+            f"{source / child}: the main checkout's session directory for this session "
+            f"{clash}; a worktree entry never replaces or is renamed over it: a human "
+            "moves one of them aside or restores that archive, then runs worktree-reap again"
+        )
+    return ""
+
+
+def _read_result(
+    prefix: str, result: Any, ignore: frozenset[str]
+) -> tuple[list[tuple[str, str]], list[str], int]:
+    """``(archived (label, id), unfinished reasons, entries acted on)`` of one apply pass.
+
+    ``ignore`` names the session containers of the root pass: judged, never
+    packed whole, so their ``not-actionable`` outcome is expected. A killed
+    earlier run's claim is listed as a row and finished by resume, not in
+    ``entries``: once removed it is archived; renamed back, it is an entry again.
+    """
+    finished = [
+        (f"{prefix}{resumed.name}", resumed.removed.archive_id)
+        for resumed in result.resumed
+        if resumed.outcome == "removed" and resumed.removed is not None
+    ]
+    entries = [outcome for outcome in result.entries if outcome.name not in ignore]
+    archived = finished + [
+        (f"{prefix}{outcome.name}", outcome.archive_id) for outcome in entries if outcome.archive_id
+    ]
     unfinished = [
-        f"{outcome.name}: {outcome.outcome}" + (f" ({outcome.reason})" if outcome.reason else "")
-        for outcome in result.entries
+        f"{prefix}{outcome.name}: {outcome.outcome}"
+        + (f" ({outcome.reason})" if outcome.reason else "")
+        for outcome in entries
         if outcome.outcome != "archived"
     ] + [
-        f"{resumed.name}: leftover claim {resumed.outcome}"
+        f"{prefix}{resumed.name}: leftover claim {resumed.outcome}"
         + (f" ({resumed.reason})" if resumed.reason else "")
         for resumed in result.resumed
         if resumed.outcome not in _RESUME_DONE
     ]
     if not result.complete:
-        unfinished.append("run incomplete: " + "; ".join(result.incomplete_reasons))
-    acted = len(result.entries) + len(finished)
-    if acted < gate.entries:
-        unfinished.append(f"{gate.entries - acted} entries were not acted on")
-    lines.extend(f"{_KEEP} {name}: evacuation refused: {reason}" for reason in unfinished)
-    return Evacuation(not unfinished, tuple(lines))
+        reasons = "; ".join(result.incomplete_reasons)
+        unfinished.append(f"{prefix or 'root'}: run incomplete: {reasons}")
+    return archived, unfinished, len(entries) + len(finished)
+
+
+def _remove_evacuated_sessions(
+    root: Path,
+    sessions: Sequence[tuple[str, Any]],
+    entry_live: Callable[[str], bool],
+    expected: Sequence[str],
+    sources: Any,
+) -> list[str]:
+    """Remove each session directory left holding only its manifest; the reasons one stays.
+
+    Removed by the evacuation itself rather than tolerated by the worktree's
+    blockers: only a directory this run has just emptied and proved empty (under
+    the session lock, nothing live in it) goes, and one that fails to go keeps
+    the worktree with its reason. A directory without a manifest is removed when
+    it is empty.
+    """
+    from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
+
+    done = {session for session, result in sessions if result.complete}
+    reasons: list[str] = []
+    try:
+        root_fd = open_dir(root)
+    except OSError as exc:
+        return [f"{root} could not be opened to remove the evacuated sessions: {exc}"]
+    try:
+        for session in expected:
+            if session not in done:
+                continue
+            reason = _remove_session(root, root_fd, session, entry_live, sources)
+            if reason:
+                reasons.append(f"{session}: session directory not removed: {reason}")
+    finally:
+        os.close(root_fd)
+    return reasons
+
+
+def _remove_session(
+    root: Path, root_fd: int, session: str, entry_live: Callable[[str], bool], sources: Any
+) -> str:
+    """ "" when ``session`` was removed, else why it stays (never a half-removed directory).
+
+    Only through :func:`remove_empty_session_dir`, which locks the directory,
+    requires it empty and unheld, and checks the name still holds it. A
+    directory with no manifest is given one first (the helper refuses without).
+    """
+    from claude_code_hooks_daemon.core.scratch_session import (
+        SessionError,
+        read_manifest_reading,
+        remove_empty_session_dir,
+        write_missing_manifest,
+    )
+
+    def held() -> bool:
+        return entry_live(session)
+
+    if read_manifest_reading(root / session).manifest is None:
+        try:
+            write_missing_manifest(
+                root / session,
+                session.rsplit("-", 1)[1],
+                now=sources.now(),
+                checkout=str(sources.repo.resolve()),
+                branch=None,
+            )
+        except SessionError as exc:
+            return f"no manifest could be written so it could not be removed: {exc}"
+    return remove_empty_session_dir(root_fd, session, born_before=math.inf, held=held)

@@ -19,6 +19,8 @@ Usage:
 
 from __future__ import annotations
 
+from typing import Final
+
 
 class HookInputField:
     """Hook input field names (snake_case) - single source of truth.
@@ -56,6 +58,14 @@ class HookInputField:
     # connected process's environment. Absent when the session set neither.
     # Consumed via utils.cron_hosts.effective_hostname (Plan 00470 Task 6.1).
     SESSION_HOSTNAME = "hooks_daemon_hostname"
+    # NOT sent by Claude Code: the session's TEAMCHAT_RUNTIME and TEAMCHAT_KIT,
+    # stamped like SESSION_HOSTNAME (init.sh, or the daemon from the connected
+    # process's environment). The pair comes from one source: a readable
+    # session environment replaces or removes payload values. Absent
+    # outside a teamchat session. Consumed via
+    # utils.teamchat_seat.SessionSignals.from_hook_input (Plan 00631 Task 2.2).
+    TEAMCHAT_RUNTIME = "teamchat_runtime"
+    TEAMCHAT_KIT = "teamchat_kit"
     # NOT sent by Claude Code: set by the generated status-line forwarder's fast
     # path (issue #131) to ask the Status per-event socket for the bare status
     # text instead of the JSON response. The daemon pops it before dispatch.
@@ -242,7 +252,18 @@ class RequestEnvelopeField:
     RELAY_UNUSED = "relay_unused"
 
 
+#: The session environment variables a teamchat seat is read from. Defined in
+#: this leaf module because both ``daemon.server`` (stamping them on the
+#: payload) and ``utils.teamchat_seat`` (reading them) need them, and the seat
+#: module reaches the ``daemon`` package through ``safe_signal``: a definition
+#: in ``teamchat_seat`` makes a cold import circular.
+TEAMCHAT_RUNTIME_ENV_VAR: Final[str] = "TEAMCHAT_RUNTIME"
+TEAMCHAT_KIT_ENV_VAR: Final[str] = "TEAMCHAT_KIT"
+
+
 __all__ = [
+    "TEAMCHAT_KIT_ENV_VAR",
+    "TEAMCHAT_RUNTIME_ENV_VAR",
     "HookInputField",
     "HookOutputField",
     "PermissionDecision",

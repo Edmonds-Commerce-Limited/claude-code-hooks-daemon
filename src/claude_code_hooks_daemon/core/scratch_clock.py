@@ -7,8 +7,9 @@ and ``tar -x`` restore old mtimes, so the ctime and the birth stop a fresh copy
 looking expired. ``touch`` keeps an mtime fresh for ever, so past
 ``max_lifetime_hours`` from birth the entry is due whatever its mtime.
 
-Phase 1 records no birth anywhere, so the lifetime backstop has no input yet;
-the result says so rather than pretending it was checked.
+The sweep reads the birth from the filesystem (``statx``). Where the filesystem
+reports none the lifetime backstop has no input, and the result says so rather
+than pretending it was checked.
 """
 
 from __future__ import annotations

@@ -160,6 +160,10 @@ class Priority:
     # non-terminal so auto_continue_stop still runs behind it.
     IDLE_WORKABLE_ISSUE_STOP_GATE = 4
 
+    # Plan 00636 Task 2.1a: ahead of the idle gate (4) and the terminal
+    # auto_continue_stop (10); non-terminal, so both still run behind it.
+    OWNER_WAIT_STOP_GUARD = 3
+
     # Plan 00501 Phase 6: an observer that must see every main-thread stop, so
     # it runs ahead of the terminal auto_continue_stop (10); non-terminal.
     GOAL_LOOP_DETECTOR = 5
@@ -259,6 +263,14 @@ class Priority:
     # Shares 20 with GIT_BRANCH/GIT_STASH the way those two share it: the
     # command sets are disjoint.
     MERGE_TO_MAIN_APPROVAL = 20
+    # Plan 00634: after the safety guards (destructive_git 10,
+    # dangerous_permissions 15) and the merge approval gate (20), so a
+    # coordinator seat's act reaches it only when nothing denied it first.
+    HUMAN_APPROVAL_CHECK = 21
+    # Plan 00635: in the Safety band and well before long_running_command_guard
+    # (40), so a host seat's test run is told its lane, not to background it.
+    # Shares 21 with human_approval_check: the command sets are disjoint.
+    HOST_SEAT_LANE_GUARD = 21
 
     # Plan 00275: safety-band guard on git messages, beside git_message_backtick
     # (20) and the git-workflow opinions at 19-20. Matches a disjoint hazard
@@ -379,6 +391,9 @@ class Priority:
     # Scratch inventory refresher (Priority: 42 - PostToolUse sensor; Plan 00627
     # Task 5.1. Starts a background inventory refresh; nothing depends on its order.)
     SCRATCH_INVENTORY_REFRESHER = 42
+    # CI state reading (Priority: 44 - PostToolUse advisory; Plan 00636 Task 2.3.
+    # Reads gh output already printed; no other PostToolUse handler reads it.)
+    CI_STATE_READING = 44
 
     # Evacuation turn marker (Priority: 43 - UserPromptSubmit bookkeeping; Plan
     # 00558 Task 4.5. Advances the main thread's turn counter; never terminal.)
@@ -572,6 +587,13 @@ class Priority:
     # session needs (it names the agents to re-brief), so it speaks ahead of the
     # guard-drift report, which only fires on a new session in practice.
     WORK_QUEUE_REBRIEF = 48
+    # Plan 00636 Task 2.5: shares the slot above. Both re-brief a coordinator
+    # on a new, resumed or compacted session; this one names where peers'
+    # state comes from. Cheap, and silent off a coordinator seat.
+    COORDINATOR_BOARD = 48
+    # Plan 00636 Task 2.6: same slot and reason; this one carries the conduct
+    # note and, on resume or compact, what to re-read before acting.
+    COORDINATOR_CONDUCT = 48
     # Plan 00498: the first SessionStart advisory. Every cron, goal and recovery
     # advisory below is silent where autonomy is off, so this one line is what
     # tells the session the quiet is deliberate; it must not be read last.
@@ -669,6 +691,10 @@ class Priority:
     # the injected context block sits AFTER the user's prompt, so a higher
     # number is the recency position within it.
     STANDING_AUTHORISATIONS = 57
+    # Plan 00636 Task 2.2: just before the standing authorisations, so the
+    # owner's recorded directives sit next to them at the recency end of the
+    # injected block; silent unless a coordinator seat has a register.
+    OWNER_DIRECTIVES_REGISTER = 54
     # Plan 00395, placed after standing_authorisations even though Plan 00223
     # chose that recency slot deliberately. Safe because this handler is
     # SILENT whenever the versions match, so on almost every turn it adds
@@ -727,7 +753,9 @@ class PriorityRange:
     TEST_MAX = 9
 
     SAFETY_MIN = 10
-    SAFETY_MAX = 20
+    # Plan 00634: 21 so human_approval_check runs after the merge gate (20)
+    # and still sits in the Safety band; a tie at 20 would sort it first.
+    SAFETY_MAX = 21
 
     QUALITY_MIN = 25
     QUALITY_MAX = 35

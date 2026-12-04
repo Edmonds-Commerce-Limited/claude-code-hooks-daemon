@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -227,6 +227,51 @@ def _proof_targets(
         ):
             targets.append(refname)
     return targets
+
+
+def _surviving_holder(
+    directory: Path,
+    tip: str,
+    own_ref: str,
+    refs: dict[str, tuple[str, str]],
+    remote: str,
+    doomed: Collection[str],
+) -> str | None:
+    """A remote-tracking ref that still exists and contains ``tip``, else None.
+
+    The owner's rule (Q14): a branch whose every commit is an ancestor of another
+    branch that survives the command loses nothing when it goes. One
+    ``for-each-ref --contains`` lists the refs holding the tip; ``doomed`` (every
+    branch the same command deletes) and the branch itself never count, and the
+    ``HEAD`` alias is not a branch. The first holder by name is returned so the
+    answer is stable, and the caller anchors it so the remote's live tip is confirmed.
+    """
+    prefix = f"{REMOTES_PREFIX}{remote}/"
+    held = run_git(
+        directory,
+        "for-each-ref",
+        f"--contains={tip}",
+        "--format=%(refname)",
+        prefix,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if held.returncode != 0:
+        logger.warning(
+            "git for-each-ref --contains %s failed (exit %s): no surviving holder is read, so the "
+            "branch is left to the other proof tiers",
+            tip,
+            held.returncode,
+        )
+        return None
+    for ref in sorted(held.stdout.splitlines()):
+        if (
+            ref != own_ref
+            and ref not in doomed
+            and ref != f"{prefix}HEAD"
+            and refs.get(ref, ("", ""))[1] == "commit"
+        ):
+            return ref
+    return None
 
 
 class ProofUnavailableError(RuntimeError):
@@ -780,6 +825,17 @@ def _merged_tracking_tips(
         # default that sets the merge base, is confirmed live by `_live_tip_problems`
         # through the anchors.
         doomed = {f"{REMOTES_PREFIX}{remote}/{n}" for n in (*names, *also_deleting)}
+        # Contained in another branch that survives this command (Q14): every commit
+        # is held there, so the delete loses nothing. Tried after the cheaper history
+        # tiers (so their evidence is the one cached) and never for an integration line.
+        for name in sorted(feature_names):
+            if tracking[name] in proven:
+                continue
+            holder = _surviving_holder(directory, tips[name], tracking[name], refs, remote, doomed)
+            if holder is not None:
+                proven.add(tracking[name])
+                evidence[name] = TIER_MERGED
+                anchored_by[tracking[name]] = holder
         holders = [
             target
             for target in _proof_targets(remote, default, branches, refs)
@@ -957,6 +1013,40 @@ def _push_url_problems(
     return problems
 
 
+def live_refs_problem(directory: Path, remote: str, expected: Mapping[str, str]) -> str | None:
+    """Why ``remote`` does not hold every branch of ``expected`` at its sha, or None.
+
+    Asks the fetch URL and then every other push URL (where a delete goes), each with
+    ``git ls-remote``; it never fetches. A failed listing, an unreadable push URL and a
+    branch missing or at another sha are all problems: nothing unconfirmed passes. A
+    URL is never quoted, as it can carry a credential.
+    """
+    names = sorted(expected)
+    live, failures = live_remote_listing(directory, remote, names)
+    if failures:
+        return f"`git ls-remote {remote}` failed ({'; '.join(failures)}), so nothing is confirmed"
+    moved = [name for name in names if live.get(name) != expected[name]]
+    if moved:
+        return (
+            f"{remote} does not hold {', '.join(f'`{n}`' for n in moved)} at the commit "
+            f"`{REMOTES_PREFIX}{remote}/` records (it moved or is gone); run `git fetch "
+            f"{remote}` and retry"
+        )
+    urls = _other_push_urls(directory, remote)
+    if urls is None:
+        return (
+            f"a push URL of {remote} could not be read, so the delete's destination is unconfirmed"
+        )
+    for url in urls:
+        pushed, failed = live_remote_listing(directory, url, names)
+        if failed or any(pushed.get(name) != expected[name] for name in names):
+            return (
+                f"a push URL of {remote} (where the delete goes) does not hold the same "
+                "commits as its fetch URL, so the delete's destination is unconfirmed"
+            )
+    return None
+
+
 def prove_remote_merged(
     directory: Path,
     remote: str,
@@ -1020,6 +1110,7 @@ __all__ = [
     "TAGS_PREFIX",
     "RemoteProof",
     "branch_name",
+    "live_refs_problem",
     "live_remote_listing",
     "live_remote_tips",
     "named_ref_problem",

@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.core.scratch_sweep import (
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict
 from claude_code_hooks_daemon.core.scratch_walk import WalkBudget
 from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
+from claude_code_hooks_daemon.utils.birth_time import BirthStamp
 from tests.support.scratch_tree import (
     GitProject,
     ScratchTree,
@@ -61,13 +62,16 @@ def _sweep(
     reference_roots: tuple[str, ...] = ("untracked/repos",),
     unreadable: tuple[int, ...] = (),
     scandir: Callable[[str], AbstractContextManager[Iterator[os.DirEntry[str]]]] | None = None,
+    commands: tuple[str, ...] = (),
+    process_texts: dict[int, str] | None = None,
 ) -> SweepReport:
     inputs = LivenessInputs(
         cwds={1: Path("/elsewhere")} if cwds is None else cwds,
-        background=BackgroundRecords((), error),
+        background=BackgroundRecords(commands, error),
         min_age_minutes=30,
         now=now,
         unreadable_pids=unreadable,
+        process_texts=process_texts or {},
     )
     config = config or ScratchConfig()
     return run_sweep(
@@ -280,12 +284,80 @@ class TestRunSweep:
         assert row.verdict.value == "LIVE"
         assert row.repository.value == "found"
 
-    def test_the_no_birth_note_is_reported_once(self, tmp_path: Path) -> None:
+    def test_the_no_birth_note_is_reported_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sweep_mod, "birth_stamp", lambda _fd, _name: None)
         tree = build_scratch_tree(tmp_path)
         tree.file("a.txt")
         tree.file("b.txt")
         report = _sweep(tree, now=_now())
         assert sum("birth" in note for note in report.notes) == 1
+
+    def test_an_unreadable_birth_is_surfaced_by_name_and_the_sweep_goes_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def stamp(_fd: int, name: str) -> BirthStamp:
+            if name == "broken.txt":
+                raise PermissionError(13, "Permission denied", name)
+            return BirthStamp(birth_ns=int(_now() * 1_000_000_000), ino=1, dev=1)
+
+        monkeypatch.setattr(sweep_mod, "birth_stamp", stamp)
+        tree = build_scratch_tree(tmp_path)
+        tree.file("broken.txt")
+        tree.file("fine.txt")
+        report = _sweep(tree, now=_now())
+        assert {row.name for row in report.rows} == {"broken.txt", "fine.txt"}
+        named = [note for note in report.notes if "broken.txt" in note]
+        assert len(named) == 1
+        assert "birth" in named[0]
+        assert "Permission denied" in named[0]
+
+
+class TestMaximumLifetimeBackstop:
+    """Plan 00646: the entry's filesystem birth time feeds the maximum-lifetime backstop."""
+
+    def _born(self, monkeypatch: pytest.MonkeyPatch, birth: float) -> None:
+        def stamp(_fd: int, _name: str) -> BirthStamp:
+            return BirthStamp(birth_ns=int(birth * 1_000_000_000), ino=1, dev=1)
+
+        monkeypatch.setattr(sweep_mod, "birth_stamp", stamp)
+
+    def test_an_entry_past_its_lifetime_is_due_however_fresh(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        tree.file("touched.txt")
+        now = time.time() + 3600  # past the minimum age, well inside the 24h TTL
+        tree.set_tree_mtime("touched.txt", now - 60)
+        self._born(monkeypatch, now - 200 * 3600)
+        report = _sweep(tree, now=now)
+        (row,) = report.rows
+        assert row.due is True
+        assert row.verdict.value in {"DISPOSABLE", "UNCERTAIN"}
+        assert not any("birth" in note for note in report.notes)
+
+    def test_an_entry_within_its_lifetime_keeps_its_ttl(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        tree.file("touched.txt")
+        now = time.time() + 3600
+        tree.set_tree_mtime("touched.txt", now - 60)
+        self._born(monkeypatch, now - 2 * 3600)
+        (row,) = _sweep(tree, now=now).rows
+        assert row.due is False
+
+    def test_a_live_entry_past_its_lifetime_stays_live(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        tree.file("held/x.txt")
+        now = time.time() + 3600
+        self._born(monkeypatch, now - 200 * 3600)
+        report = _sweep(tree, now=now, cwds={7: (tree.root / "held").resolve()})
+        (row,) = report.rows
+        assert row.verdict.value == "LIVE"
 
 
 class TestRendering:
@@ -672,7 +744,12 @@ class TestCrossEntryDependencies:
         git(parent, "worktree", "add", "-q", "-b", "side", str(gp.tree.root / "e" / "side"))
         now = _now()
         _old(gp.tree, now)
-        assert _verdicts(_git_sweep(gp, now)) == {"e": "DISPOSABLE"}
+        # Not PROTECTED; UNCERTAIN only because an object store is never proved (finding 1).
+        report = _git_sweep(gp, now)
+        assert _verdicts(report) == {"e": "UNCERTAIN"}
+        row = next(row for row in report.rows if row.name == "e")
+        assert row.uncovered
+        assert all("/objects/" in path for path in row.uncovered)
 
     def test_n2_a_separate_git_dir_whose_work_tree_is_outside_is_protected(
         self, tmp_path: Path
@@ -688,7 +765,7 @@ class TestCrossEntryDependencies:
         row = next(row for row in report.rows if row.name == "gd")
         assert "separate-git-dir" in " ".join(row.reasons)
 
-    def test_n2_a_separate_git_dir_with_its_work_tree_in_the_entry_is_disposable(
+    def test_n2_a_separate_git_dir_with_its_work_tree_in_the_entry_is_not_protected(
         self, tmp_path: Path
     ) -> None:
         gp = build_git_project(tmp_path)
@@ -698,9 +775,13 @@ class TestCrossEntryDependencies:
         commit_file(entry / "wt", "work.txt", "throwaway\n")
         now = _now()
         _old(gp.tree, now)
-        assert _verdicts(_git_sweep(gp, now)) == {"e": "DISPOSABLE"}
+        report = _git_sweep(gp, now)
+        assert _verdicts(report) == {"e": "UNCERTAIN"}
+        row = next(row for row in report.rows if row.name == "e")
+        assert any(path.startswith("e/gd/objects/") for path in row.uncovered)
 
-    def test_an_unreadable_pointer_makes_disposable_rows_stuck(self, tmp_path: Path) -> None:
+    def test_an_unreadable_pointer_makes_a_possible_lender_stuck(self, tmp_path: Path) -> None:
+        """A standalone repository is UNCERTAIN (finding 1) and still never acted on."""
         gp = build_git_project(tmp_path)
         gp.standalone("a")
         gp.tree.directory("b")
@@ -709,6 +790,17 @@ class TestCrossEntryDependencies:
         _old(gp.tree, now)
         report = _git_sweep(gp, now)
         assert _verdicts(report)["a"] == "STUCK"
+        assert not report.complete
+
+    def test_an_unreadable_pointer_makes_disposable_rows_stuck(self, tmp_path: Path) -> None:
+        gp = build_git_project(tmp_path)
+        gp.tree.file("a.log")
+        gp.tree.directory("b")
+        os.mkfifo(gp.tree.root / "b" / ".git")
+        now = _now()
+        _old(gp.tree, now)
+        report = _git_sweep(gp, now)
+        assert _verdicts(report)["a.log"] == "STUCK"
         assert not report.complete
         assert any("b/.git" in reason for reason in report.incomplete_reasons)
 
@@ -917,6 +1009,65 @@ class TestSessionChildrenAreTheEntries:
         assert children["work"] == "LIVE"
         assert children["cache"] == "DISPOSABLE"
 
+    def test_a_background_command_naming_one_child_holds_only_that_child(
+        self, tmp_path: Path
+    ) -> None:
+        """Plan 00646: a command writing into ``<session>/work`` is no hold on ``cache``."""
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        self._session(tree)
+        tree.file(f"{_SESSION}/work/notes.txt", b"n")
+        _old(tree, now)
+        command = f"pytest > untracked/scratch/{_SESSION}/work/out.txt 2>&1"
+        children = _children(_sweep(tree, now=now, commands=(command,)))
+        assert children["work"] == "LIVE"
+        assert children["cache"] == "DISPOSABLE"
+
+    def test_a_command_inside_the_session_using_dotdot_holds_every_child(
+        self, tmp_path: Path
+    ) -> None:
+        """Plan 00646: ``cd <session>/work && cat ../cache/x`` reaches a sibling."""
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        self._session(tree)
+        tree.file(f"{_SESSION}/work/notes.txt", b"n")
+        _old(tree, now)
+        command = f"cd untracked/scratch/{_SESSION}/work && cat ../cache/m.pyc"
+        children = _children(_sweep(tree, now=now, commands=(command,)))
+        assert children == {"cache": "LIVE", "work": "LIVE"}
+
+    def test_a_live_process_naming_one_child_holds_it(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        self._session(tree)
+        tree.file(f"{_SESSION}/work/notes.txt", b"n")
+        _old(tree, now)
+        text = f"python job.py --out {(tree.root / _SESSION / 'work').resolve()}/r.json"
+        children = _children(_sweep(tree, now=now, process_texts={9: text}))
+        assert children == {"cache": "DISPOSABLE", "work": "LIVE"}
+
+    def test_a_live_process_naming_the_session_itself_holds_every_child(
+        self, tmp_path: Path
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        self._session(tree)
+        tree.file(f"{_SESSION}/work/notes.txt", b"n")
+        _old(tree, now)
+        text = f"bash -c 'cd {(tree.root / _SESSION).resolve()} && make'"
+        children = _children(_sweep(tree, now=now, process_texts={9: text}))
+        assert children == {"cache": "LIVE", "work": "LIVE"}
+
+    def test_a_background_command_naming_the_session_itself_holds_every_child(
+        self, tmp_path: Path
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        self._session(tree)
+        _old(tree, now)
+        command = f"cd untracked/scratch/{_SESSION} && make"
+        assert _children(_sweep(tree, now=now, commands=(command,))) == {"cache": "LIVE"}
+
     def test_a_not_due_session_does_not_block_a_due_child(self, tmp_path: Path) -> None:
         tree = build_scratch_tree(tmp_path)
         now = _now()
@@ -1120,3 +1271,101 @@ class TestTtlHold:
         report = _sweep(tree, now=now, config=_WEEK)
         (sub,) = report.sessions
         assert _held(sub, "cache") is Verdict.KEPT
+
+
+def _place_marker(directory: Path, shape: str) -> None:
+    """Put a ``.scratch-keep`` of ``shape`` directly in ``directory``."""
+    marker = directory / ".scratch-keep"
+    if shape == "regular":
+        marker.write_text("hold\n")
+    elif shape == "symlink":
+        (directory / "reason.txt").write_text("hold\n")
+        marker.symlink_to(directory / "reason.txt")
+    elif shape == "dangling":
+        marker.symlink_to(directory / "nowhere")
+    elif shape == "loop":
+        marker.symlink_to(marker)
+    elif shape == "directory":
+        marker.mkdir()
+        (marker / "why.txt").write_text("hold\n")
+    else:
+        raise ValueError(shape)
+
+
+_MARKER_SHAPES = ("regular", "symlink", "dangling", "loop", "directory")
+
+
+class TestOneKeepMarkerRule:
+    """N767: the entry root and the session directory read ``.scratch-keep`` by one rule.
+
+    Any node of that name keeps, whatever its type: a marker that cannot be
+    read safely must never lead to an archive.
+    """
+
+    def _entry_verdict(self, tmp_path: Path, shape: str) -> str:
+        tree = build_scratch_tree(tmp_path / "entry")
+        now = _now()
+        tree.file("pinned/a.log", b"x")
+        _place_marker(tree.root / "pinned", shape)
+        _old(tree, now)
+        return _verdicts(_sweep(tree, now=now))["pinned"]
+
+    def _session_child_verdict(self, tmp_path: Path, shape: str) -> str:
+        tree = build_scratch_tree(tmp_path / "session")
+        now = _now()
+        tree.file(f"{_SESSION}/.scratch-session.json", b"{}")
+        tree.file(f"{_SESSION}/cache/__pycache__/m.pyc", b"pyc")
+        _place_marker(tree.root / _SESSION, shape)
+        _old(tree, now)
+        return _children(_sweep(tree, now=now))["cache"]
+
+    @pytest.mark.parametrize("shape", _MARKER_SHAPES)
+    def test_an_entry_root_marker_of_any_shape_keeps(self, tmp_path: Path, shape: str) -> None:
+        assert self._entry_verdict(tmp_path, shape) == "KEPT"
+
+    @pytest.mark.parametrize("shape", _MARKER_SHAPES)
+    def test_a_session_marker_of_any_shape_keeps_every_child(
+        self, tmp_path: Path, shape: str
+    ) -> None:
+        assert self._session_child_verdict(tmp_path, shape) == "KEPT"
+
+    @pytest.mark.parametrize("shape", _MARKER_SHAPES)
+    def test_the_two_checks_agree(self, tmp_path: Path, shape: str) -> None:
+        assert self._entry_verdict(tmp_path, shape) == self._session_child_verdict(tmp_path, shape)
+
+    def test_a_symlinked_entry_marker_reason_is_not_followed(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("pinned/a.log", b"x")
+        _place_marker(tree.root / "pinned", "symlink")
+        _old(tree, now)
+        (row,) = [row for row in _sweep(tree, now=now).rows if row.name == "pinned"]
+        assert row.reasons == ("pinned by .scratch-keep: (no reason given)",)
+
+    def test_a_marker_below_the_top_of_an_entry_does_not_keep(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("cache/__pycache__/m.pyc", b"pyc")
+        tree.file("cache/__pycache__/.scratch-keep", b"hold\n")
+        _old(tree, now)
+        assert _verdicts(_sweep(tree, now=now))["cache"] != "KEPT"
+
+    def test_an_unreadable_session_marker_keeps_every_child(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An ``lstat`` failing other than 'absent' is read as kept (fail closed)."""
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file(f"{_SESSION}/.scratch-session.json", b"{}")
+        tree.file(f"{_SESSION}/cache/__pycache__/m.pyc", b"pyc")
+        _old(tree, now)
+        real_lstat = os.lstat
+        marker = str(tree.root / _SESSION / ".scratch-keep")
+
+        def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            if os.fspath(path) == marker:
+                raise PermissionError(13, "Permission denied")
+            return real_lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "lstat", lstat)
+        assert _children(_sweep(tree, now=now))["cache"] == "KEPT"

@@ -204,6 +204,19 @@ handlers:
       enabled: false         # worktree.merge_to_main_requires_human_approval is true (Plan 00367)
       priority: 20            # Enable for worktree-based projects; inert until the key is true
 
+    human_approval_check:   # A coordinator team seat's push, delete, world-writable chmod or
+      enabled: true          # merge into main needs a cited questions-room line a human sent.
+      priority: 21            # Silent with no team seat (a never-answering probe is none). block denies EVERY coordinator
+      options:                # push until fedora-desktop issue 369 lands: the default verifier refuses every cite.
+        mode: advise           # off | advise | block
+        coordinator_seats_only: true   # arm only coordinator seats (and unreadable roles)
+
+    host_seat_lane_guard:   # A teamchat seat with duty host runs no test, build, lint or QA
+      enabled: true          # command: host seats are for deployment and triage.
+      priority: 21            # Silent with no team seat, a never-answering probe or a null duty; only duty host arms it.
+      options:
+        mode: advise           # off | advise | block
+
     lock_file_edit_blocker: # Prevents editing package lock files
       enabled: true
       priority: 19
@@ -602,6 +615,12 @@ handlers:
       enabled: true
       priority: 39
 
+    ci_state_reading:  # Read a coordinator seat's gh CI output as queued, stuck, pending or unknown (Plan 00636 Task 2.3)
+      enabled: true
+      priority: 44
+      # options:
+      #   stuck_after_minutes: 30  # a run queued this long (1..1440) reads as STUCK
+
     lint_on_edit:            # Language-aware lint validation after Write/Edit
       enabled: false           # Enable for automatic lint validation (Shell, Python, Go, Rust, etc.)
       priority: 25
@@ -720,6 +739,14 @@ handlers:
     autonomy_notice:  # Says once that autonomy is off in this environment, and why (Plan 00498)
       enabled: true   # Advisory only; silent wherever the top-level `autonomy:` block allows autonomy
       priority: 47
+
+    coordinator_board:  # Tell a coordinator seat that peers' state is `teamchat status`, never teamchat's files (Plan 00636 Task 2.5)
+      enabled: true   # Advisory only; silent off a team coordinator seat
+      priority: 48
+
+    coordinator_conduct:  # A coordinator seat's bus conduct each session; on resume/compact, what to re-read (Plan 00636 Task 2.6)
+      enabled: true   # Advisory only; silent off a team coordinator seat
+      priority: 48
 
     work_queue_rebrief:  # On resume/compact, list the agents the durable work queue records as running (Plan 00470 Task 3.3)
       enabled: true      # Advisory only; silent unless a queue exists and something is running
@@ -957,6 +984,15 @@ handlers:
       enabled: true  # Never denies; never terminal
       priority: 41
 
+    owner_directives_register:  # Replay the owner's recorded directives to a coordinator seat (Plan 00636 Task 2.2)
+      enabled: true  # Silent until options.directives lists one; advisory, never denies, never terminal
+      priority: 54
+      # options:
+      #   prompt_interval: 10  # replay on the first human prompt, then every N human prompts (1..1000)
+      #   directives:          # each directive once; a repeated id or wording is recorded once
+      #     - id: no-squash
+      #       text: Never squash-merge; use a merge commit.
+
     standing_authorisations:  # Replay a standing request THIS project recorded (Plan 00223)
       # The HANDLER ships on so the options are discoverable; every
       # AUTHORISATION below ships off, so this is inert until you opt in.
@@ -973,6 +1009,17 @@ handlers:
           - id: workflow-orchestration
             enabled: false
           - id: commit-push-cadence
+            enabled: false
+          # Unconfirmed expired-scratch cleanup through the archiving
+          # housekeeping step only (`housekeeping --run scratch-sweep-apply`).
+          - id: scratch-expired-cleanup
+            enabled: false
+          # Automatic upgrades to the latest published release, via the
+          # hooks-daemon skill's `upgrade --unattended` (Plan 00625). Only an
+          # exact `enabled: true` turns it on. Never covers a MAJOR bump, a
+          # READ THIS FIRST gate escalation, a release in progress, uncommitted
+          # changes to the daemon's own paths, or a version whose attempt failed.
+          - id: daemon-auto-upgrade
             enabled: false
 
     daemon_upgrade_detector:  # Notice the INSTALLED daemon version changing underneath a running process (Plan 00395)
@@ -1000,6 +1047,13 @@ handlers:
     branch_stop_guard:  # Denies (three times at most) a stop leaving a dirty worktree, unpushed commits or a merged branch (Plan 00558 Task 4.4)
       enabled: true
       priority: 9
+
+    owner_wait_stop_guard:  # Refuses a coordinator seat's waiting stop until each open owner thread got a notifying bus post (Plan 00636 Task 2.1a)
+      enabled: true         # Inert unless the session holds a team where this seat probes as coordinator; never terminal
+      priority: 3
+      # options:
+      #   window_minutes: 30          # A notifying post older than this does not count (1..1440)
+      #   on_unreadable_bus: auto     # `auto` (default) refuses an unconfirmable wait only where the bus adapter can read notify flags, else allows with an advisory; `refuse` always denies it; `allow` fails open with a WARNING
 
     idle_workable_issue_stop_gate:  # Refuses an idle stop while a workable issue is cached and nothing is in flight (Plan 00470 Phase 7)
       enabled: true         # Inert unless the project declares an `issue-sdlc` persistent cron job; never terminal
@@ -1339,6 +1393,14 @@ pseudo_events:
 #       max_used_percent: 80   # 0 < x <= 100, applies to both windows
 #       five_hour: 85          # optional per-window override
 #       seven_day: 70          # optional per-window override
+
+# Teamchat seats (Plans 00631, 00474). The team-only handlers stay enabled
+# and are silent in any session that resolves no team seat; this block only
+# says whether their guidance is written into CLAUDE.md for this project.
+# team_seat:
+#   teams_in_use: true        # default false: no team rules in the CLAUDE.md block
+#   detection: auto           # auto | off (off: every session reads as in no team)
+#   resolve_ttl_seconds: 60   # 1..3600, how long one role answer is reused
 
 # Documentation SSoT enforcement (Plan 00284): one canonical home per fact,
 # everything else points. OPT-IN: disabled by default. Enabling this feeds

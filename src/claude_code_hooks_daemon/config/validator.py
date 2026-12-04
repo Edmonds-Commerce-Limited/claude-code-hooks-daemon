@@ -15,9 +15,11 @@ import importlib
 import logging
 import pkgutil
 import re
+from pathlib import Path
 from typing import Any, ClassVar
 
 from claude_code_hooks_daemon.config.models import LogLevel, handler_options
+from claude_code_hooks_daemon.config.release_call import read_release_call
 from claude_code_hooks_daemon.constants import (
     HANDLER_KEY_ALIASES,
     RETIRED_HANDLER_OPTIONS,
@@ -171,7 +173,7 @@ class ConfigValidator:
                     module = importlib.import_module(modname)
                     for attr_name in dir(module):
                         attr = getattr(module, attr_name)
-                        if is_discoverable_handler(attr):
+                        if is_discoverable_handler(attr, modname):
                             # Convert class name to snake_case config key
                             handler_config_name = ConfigValidator._to_snake_case(attr.__name__)
                             handlers.add(handler_config_name)
@@ -333,12 +335,19 @@ class ConfigValidator:
         return messages
 
     @staticmethod
-    def validate(config: dict[str, Any], *, validate_handler_names: bool = True) -> list[str]:
+    def validate(
+        config: dict[str, Any],
+        *,
+        validate_handler_names: bool = True,
+        project_root: Path | None = None,
+    ) -> list[str]:
         """Validate configuration and return list of error messages.
 
         Args:
             config: Configuration dictionary to validate
             validate_handler_names: If False, skip handler name validation (for testing)
+            project_root: The project the config belongs to; when known, the
+                release-call block in its own file is checked too (Plan 00643)
 
         Returns:
             List of error messages (empty if valid)
@@ -364,11 +373,24 @@ class ConfigValidator:
         # Validate plugins section (optional)
         errors.extend(ConfigValidator._validate_plugins(config))
 
+        errors.extend(ConfigValidator.release_call_errors(config, project_root))
+
         # A retired option loads (never an error) but is always named.
         for message in ConfigValidator.retired_option_messages(config):
             logger.warning(message)
 
         return errors
+
+    @staticmethod
+    def release_call_errors(config: dict[str, Any], project_root: Path | None) -> list[str]:
+        """Why the release-call block of ``project_root`` was refused, as an error list.
+
+        Loading never stops on a bad block (the route just stays off), so this
+        is where it becomes visible: degraded mode, ``config validate`` and
+        every CLI command's installation check. No file, no error.
+        """
+        _block, problem = read_release_call(project_root, config)
+        return [problem] if problem is not None else []
 
     @staticmethod
     def _validate_version(config: dict[str, Any]) -> list[str]:

@@ -12,7 +12,7 @@ from a walk that did not finish:
    readable, or some pids were not), the walk did not finish, or a file has
    another name outside the entry. Nothing is concluded about an entry that
    was not read whole.
-3. KEPT: a regular ``.scratch-keep`` file directly in the entry (a human's
+3. KEPT: a ``.scratch-keep`` of any kind directly in the entry (a human's
    pin, R15; an agent may not create one, ``R-SCRATCH-KEEP-MARKER``). An
    agent's bounded pause is a keep on the ARCHIVE, not an entry verdict.
    Also STUCK, after KEPT: a repository in the entry could not be classified
@@ -30,7 +30,10 @@ from a walk that did not finish:
    files. P7 covers a standalone repository's work tree and git directory: the
    coordinator's ruling applying the owner's "scratch repo ... no value"
    (DESIGN.md section 0). It stops at the deepest other repository root, and
-   files beside the repository are judged on their own.
+   files beside the repository are judged on their own. Neither P4 nor P7
+   covers a non-empty node in a git directory's ``objects`` store: a clone
+   anywhere on disk may borrow it through ``alternates``, so an entry holding
+   a repository with objects is UNCERTAIN (the long hold), never DISPOSABLE.
 
 Coverage is judged over every non-directory node and every empty directory.
 P1 trusts a regular file's own basename only; P2 covers anything, links and
@@ -44,16 +47,22 @@ from __future__ import annotations
 import dataclasses
 import enum
 import fnmatch
+import logging
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from claude_code_hooks_daemon.core.scratch_clock import EntryAge
 from claude_code_hooks_daemon.core.scratch_references import References
 from claude_code_hooks_daemon.core.scratch_repos import RepoFindings
-from claude_code_hooks_daemon.core.scratch_walk import EntryStats, Node, NodeKind
+from claude_code_hooks_daemon.core.scratch_walk import EntryStats, Node, NodeKind, kind_of
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.regenerable_paths import is_regenerable
+
+_LOG = logging.getLogger(__name__)
 
 #: Plan 00560's consumed message, body and journal shapes, plus log shapes (P1).
 CONSUMED_SHAPES: tuple[str, ...] = (
@@ -92,7 +101,8 @@ VENV_MARKER = "pyvenv.cfg"
 #: The rungs of the order not evaluated yet, in order.
 NOT_EVALUATED: tuple[str, ...] = ()
 
-#: A regular file of this name at the top of an entry pins it for ever (R15).
+#: A node of this name, of any kind, at the top of an entry or session directory
+#: pins it for ever (R15; :func:`marker_keeps`).
 KEEP_MARKER = ".scratch-keep"
 
 #: How many uncovered paths a judgement keeps, so a huge entry stays small in memory.
@@ -278,16 +288,48 @@ def _p7(path: str, repos: RepoFindings | None) -> bool:
     return bool(holders) and max(holders)[1]
 
 
+#: The name of a git directory's object store, beside its ``HEAD``.
+_OBJECTS = "objects"
+
+
+def object_stores(nodes: Sequence[Node]) -> tuple[str, ...]:
+    """Every ``objects`` directory beside a ``HEAD`` (of any kind): a git directory's store.
+
+    Git accepts a symbolic-link ``HEAD``, so the kind is not checked: a false
+    match only over-protects.
+    """
+    suffix = "/HEAD"
+    return tuple(
+        f"{node.path[: -len(suffix)]}/{_OBJECTS}" for node in nodes if node.path.endswith(suffix)
+    )
+
+
+def in_object_store(node: Node, stores: Sequence[str]) -> bool:
+    """True for a non-empty node in an object store, which only P5 may cover (finding 1).
+
+    A clone made with ``git clone --shared`` anywhere on disk borrows these
+    objects through its ``alternates`` file, and no walk of the project can find
+    it, so P4 and P7 must not give the store the short hold.
+    """
+    return any(_under(node.path, store) for store in stores) and not (
+        node.empty or (node.kind is NodeKind.FILE and node.size == 0)
+    )
+
+
 def _coverage(
     nodes: Sequence[Node],
     repos: RepoFindings | None = None,
     p3: frozenset[str] = frozenset(),
 ) -> tuple[tuple[Proof, ...], list[str]]:
     venvs = _venv_directories(nodes)
+    stores = object_stores(nodes)
     used: set[Proof] = set()
     uncovered: list[str] = []
     for node in nodes:
         if node.kind is NodeKind.DIRECTORY and not node.empty:
+            continue
+        if in_object_store(node, stores):
+            uncovered.append(node.path)
             continue
         if _p4(node.path, repos):
             proof: Proof | None = Proof.P4
@@ -304,11 +346,19 @@ def _coverage(
     return tuple(proof for proof in Proof if proof in used), uncovered
 
 
-def uncovered_nodes(nodes: Sequence[Node], repos: RepoFindings | None) -> list[Node]:
-    """Every node no proof but P3 could still cover (the whole list, never capped)."""
+def uncovered_nodes(nodes: Sequence[Node], repos: RepoFindings | None) -> list[Node] | None:
+    """Every node no proof but P3 could still cover (the whole list, never capped).
+
+    None when an uncovered node is in an object store: P3 can never cover one,
+    so hashing the rest would only spend the shared budget.
+    """
     _proofs, uncovered = _coverage(nodes, repos)
     wanted = set(uncovered)
-    return [node for node in nodes if node.path in wanted]
+    found = [node for node in nodes if node.path in wanted]
+    stores = object_stores(nodes)
+    if any(in_object_store(node, stores) for node in found):
+        return None
+    return found
 
 
 #: Said when an entry holds a repository and no classification was run.
@@ -321,12 +371,50 @@ WITHIN_TTL = "within its TTL"
 TRACKED_UNKNOWN = "the project's tracked files could not be listed"
 
 
+def marker_keeps(kind: NodeKind | None) -> bool:
+    """The one keep-marker rule: a node named :data:`KEEP_MARKER` keeps, whatever its kind.
+
+    ``kind`` is what an ``lstat`` of ``<directory>/.scratch-keep`` found, or
+    None when nothing has that name. A regular file, a symlink (to a file,
+    dangling, or a loop), a directory, a special file, and a name that could
+    not be read (:attr:`NodeKind.UNREAD`) all keep: the marker is a human's pin
+    (R15), and a marker that cannot be read safely must never lead to an
+    archive. Used for an entry root (:func:`has_keep_marker`, from the walk)
+    and for a session directory (:func:`keep_marker_present`, a fresh read).
+    """
+    return kind is not None
+
+
+def keep_marker_present(directory: Path) -> bool:
+    """True when ``directory`` holds a keep marker now, by :func:`marker_keeps`.
+
+    Read by ``lstat``, so a link is never followed. Only ``FileNotFoundError``
+    means absent; any other failure is :attr:`NodeKind.UNREAD`, read as kept.
+    Not ``utils.path_predicates``: those follow links, so they would read a
+    dangling or looping marker as absent.
+    """
+    try:
+        kind = kind_of(os.lstat(directory / KEEP_MARKER).st_mode)
+    except FileNotFoundError:
+        return marker_keeps(None)
+    except OSError as exc:
+        log_and_continue(
+            _LOG,
+            exc,
+            reason=f"{directory}: keep marker unreadable, read as kept (fail closed)",
+        )
+        kind = NodeKind.UNREAD
+    return marker_keeps(kind)
+
+
 def has_keep_marker(stats: EntryStats) -> bool:
-    """True when the walk found a regular :data:`KEEP_MARKER` directly in the entry."""
+    """True when the walk found a node named :data:`KEEP_MARKER` directly in the entry.
+
+    Decided by :func:`marker_keeps`, the rule a session directory's marker is read by.
+    """
     wanted = f"{stats.name}/{KEEP_MARKER}"
-    return stats.kind is NodeKind.DIRECTORY and any(
-        node.path == wanted and node.kind is NodeKind.FILE for node in stats.nodes
-    )
+    found = next((node.kind for node in stats.nodes if node.path == wanted), None)
+    return marker_keeps(found)
 
 
 def judge(
@@ -452,5 +540,7 @@ __all__ = [
     "Verdict",
     "has_keep_marker",
     "judge",
+    "keep_marker_present",
+    "marker_keeps",
     "uncovered_nodes",
 ]

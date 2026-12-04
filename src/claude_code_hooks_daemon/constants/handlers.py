@@ -347,6 +347,21 @@ class HandlerID:
         config_key="merge_to_main_approval",
         display_name="merge-to-main-approval",
     )
+    # Human approval check (Plan 00634): a coordinator team seat's push,
+    # delete, world-writable chmod or merge into main needs a cited
+    # questions-room line a declared human sent.
+    HUMAN_APPROVAL_CHECK = HandlerIDMeta(
+        class_name="HumanApprovalCheckHandler",
+        config_key="human_approval_check",
+        display_name="human-approval-check",
+    )
+    # Host seat lane guard (Plan 00635): a session holding a teamchat seat
+    # with duty host runs no test, build, lint or QA command.
+    HOST_SEAT_LANE_GUARD = HandlerIDMeta(
+        class_name="HostSeatLaneGuardHandler",
+        config_key="host_seat_lane_guard",
+        display_name="host-seat-lane-guard",
+    )
     # Backtick substitution in a git message (Plan 00219): backticks inside a
     # DOUBLE-quoted -m are executed by bash, not quoted, so the span is
     # replaced by the command's stdout and the text is silently lost.
@@ -787,6 +802,13 @@ class HandlerID:
         config_key="cleanup_after_merge",
         display_name="cleanup-after-merge",
     )
+    # Plan 00636 Task 2.3 (s5): a coordinator seat's gh CI output is read as
+    # queued, stuck, pending or unknown, with the ask-the-seat rule.
+    CI_STATE_READING = HandlerIDMeta(
+        class_name="CiStateReadingHandler",
+        config_key="ci_state_reading",
+        display_name="ci-state-reading",
+    )
     # Scratch inventory refresher (PostToolUse) -- Plan 00627 Task 5.1: refreshes
     # the cached scratch inventory after a directory-creating command into scratch.
     SCRATCH_INVENTORY_REFRESHER = HandlerIDMeta(
@@ -920,6 +942,13 @@ class HandlerID:
         class_name="IdleHousekeepingAdvisoryHandler",
         config_key="idle_housekeeping_advisory",
         display_name="idle-housekeeping-advisory",
+    )
+    # Plan 00636 Task 2.2 (s3): the owner's recorded directives are replayed to a
+    # coordinator seat so a directive given once is never re-asked.
+    OWNER_DIRECTIVES_REGISTER = HandlerIDMeta(
+        class_name="OwnerDirectivesRegisterHandler",
+        config_key="owner_directives_register",
+        display_name="owner-directives-register",
     )
     STANDING_AUTHORISATIONS = HandlerIDMeta(
         class_name="StandingAuthorisationsHandler",
@@ -1246,6 +1275,20 @@ class HandlerID:
         config_key="autonomy_notice",
         display_name="autonomy-notice",
     )
+    # Plan 00636 Task 2.5 (s7, B5): a coordinator seat is told where peers'
+    # state comes from (`teamchat status`) and that an unreadable seat is unknown.
+    COORDINATOR_BOARD = HandlerIDMeta(
+        class_name="CoordinatorBoardHandler",
+        config_key="coordinator_board",
+        display_name="coordinator-board",
+    )
+    # Plan 00636 Task 2.6 (B1, B4, B6, s11): a coordinator seat is told its bus
+    # conduct each session, and what to re-read after a resume or compaction.
+    COORDINATOR_CONDUCT = HandlerIDMeta(
+        class_name="CoordinatorConductHandler",
+        config_key="coordinator_conduct",
+        display_name="coordinator-conduct",
+    )
     # Plan 00470 Task 3.3: on a resumed or compacted session, list the agents the
     # durable work queue records as still running, with their respawn facts.
     WORK_QUEUE_REBRIEF = HandlerIDMeta(
@@ -1270,6 +1313,13 @@ class HandlerID:
         class_name="CronSubagentStopEnforcerHandler",
         config_key="cron_subagent_stop_enforcer",
         display_name="cron-subagent-stop-enforcer",
+    )
+    # Plan 00636 Task 2.1a: a coordinator seat's stop that waits on a human is
+    # refused until each open owner-facing thread got a recent notifying post.
+    OWNER_WAIT_STOP_GUARD = HandlerIDMeta(
+        class_name="OwnerWaitStopGuardHandler",
+        config_key="owner_wait_stop_guard",
+        display_name="owner-wait-stop-guard",
     )
     # Plan 00470 Phase 7: an idle stop that defers workable issues to the next
     # cron tick is refused on facts (work queue, cached workable issues).

@@ -1,4 +1,4 @@
-# Drafted by Plan 00621.
+# Drafted by Plan 00621 and Plan 00644.
 version: "3.77.0"
 
 truth_changes:
@@ -14,3 +14,19 @@ truth_changes:
       lint failure; any other exit allows the edit with a "NOT checked"
       advisory. When `actions-qa` is not installed nothing is printed on an
       edit; the new `workflow_linter_advisor` suggests it at session start.
+  - topic: generated-docs
+    was: >
+      Every enforced rule not under a promoted handler is one row of a
+      `| ID | Blocked | Why | Fix |` table in the injected CLAUDE.md block
+      (the v3.57.0 contract: "every rule still has a row"), and advisory
+      handlers are one bullet each. A rule's first block message in a session
+      does not print its Fix or the explain-rule pointer.
+    now: >
+      By default (`claude_md.rules_format: tiered`, Plan 00644) the block is
+      tiered: hot rules (a shipped list, adjusted by `claude_md.hot_rules`) are
+      one `ID: blocked - fix` line each, every other enforcing handler is one
+      `key: blocked [rule IDs]` line, and advisories are one line of names,
+      each tier in an XML section tag. Every rule ID is still resident; the Why
+      is not. Every block message filed under a rule carries its Fix and the
+      `explain-rule <ID>` pointer after the handler's own text, followed only
+      by the `To disable:` line. `list` and `table` are kept for one release.
