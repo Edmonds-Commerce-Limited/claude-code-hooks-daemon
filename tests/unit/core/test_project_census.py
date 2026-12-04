@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -19,6 +20,7 @@ from claude_code_hooks_daemon.core.project_census import (
     ScopeKind,
     census_file_path,
     decide_scope,
+    deepest_root,
     discover_projects,
     load_census_file,
     missing_file_text,
@@ -468,3 +470,51 @@ class TestOtherDaemonConfig:
         report = read_project(Project(repo, None), budget_seconds=30.0)
         assert report.unreadable == ""
         assert report.branches is not None
+
+
+class TestTeamIsAFunctionOfThePathAndTheRoots:
+    def _roots(self, tmp_path: Path) -> tuple[list[CensusRoot], Path]:
+        outer = tmp_path / "outer-root"
+        make_project(outer, "outer-proj")
+        inner = outer / "nested"
+        make_project(inner, "inner-proj")
+        roots = [
+            CensusRoot(path=str(outer), team="alpha"),
+            CensusRoot(path=str(inner), team="beta"),
+        ]
+        return roots, inner
+
+    @pytest.mark.parametrize("inodes", [1, 2, 3, 4, 5, 6])
+    def test_a_spent_walk_budget_never_gives_a_nested_project_the_outer_team(
+        self, tmp_path: Path, inodes: int
+    ) -> None:
+        roots, _ = self._roots(tmp_path)
+        found = discover_projects(
+            roots, max_depth=3, budget=WalkBudget(seconds=30, max_inodes=inodes)
+        )
+        teams = {p.path.name: p.team for p in found.projects}
+        assert teams.get("inner-proj", "beta") == "beta"
+
+    def test_deepest_root_is_one_shared_function(self, tmp_path: Path) -> None:
+        roots, inner = self._roots(tmp_path)
+        assert deepest_root(inner / "x" / "y", roots) == roots[1]
+        assert deepest_root(Path(roots[0].path) / "other", roots) == roots[0]
+        assert deepest_root(tmp_path / "elsewhere", roots) is None
+
+    def test_an_unreadable_directory_is_attributed_to_the_deepest_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        roots, inner = self._roots(tmp_path)
+        (inner / "locked").mkdir()
+        real = os.scandir
+
+        def scandir(path: Any) -> Any:
+            if Path(path) == inner / "locked":
+                raise PermissionError(13, "denied")
+            return real(path)
+
+        monkeypatch.setattr(os, "scandir", scandir)
+        found = discover_projects(roots, max_depth=3, budget=_budget())
+        unreadable = [p for p in found.problems if "cannot read" in p.text]
+        assert unreadable
+        assert {p.root.team for p in unreadable} == {"beta"}

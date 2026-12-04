@@ -5,8 +5,10 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tests.support import teamchat
@@ -429,3 +431,41 @@ class TestNestedRootsDoNotLeak:
         )
         assert code == EXIT_OK
         assert "beta" not in out
+
+
+class TestNestedRootBudgetAndProblems:
+    def test_a_budget_spent_inside_the_nested_root_never_shows_its_project_to_alpha(
+        self, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        outer = tmp_path / "alpha-root"
+        make_project(outer, "alpha-proj")
+        inner = outer / "deeper"
+        secret = make_project(inner, "beta-secret")
+        _write_file(home, [(outer, "alpha"), (inner, "beta")])
+        monkeypatch.setattr("claude_code_hooks_daemon.daemon.project_census_cli.WALK_MAX_INODES", 2)
+        runner = _whoami(teamchat.whoami(teamchat.seat("alpha", "worker")))
+        _, out, _ = _run(home, environ=_SEAT_ENV, under_claude_code=True, runner=runner)
+        assert str(secret) not in out
+        assert "beta-secret" not in out
+
+    def test_an_unreadable_dir_in_a_nested_root_is_not_named_to_alpha(
+        self, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        outer = tmp_path / "alpha-root"
+        make_project(outer, "alpha-proj")
+        inner = outer / "deeper"
+        make_project(inner, "beta-proj")
+        locked = inner / "locked-dir"
+        locked.mkdir()
+        _write_file(home, [(outer, "alpha"), (inner, "beta")])
+        real = os.scandir
+
+        def scandir(path: Any) -> Any:
+            if Path(path) == locked:
+                raise PermissionError(13, "denied")
+            return real(path)
+
+        monkeypatch.setattr(os, "scandir", scandir)
+        runner = _whoami(teamchat.whoami(teamchat.seat("alpha", "worker")))
+        _, out, _ = _run(home, environ=_SEAT_ENV, under_claude_code=True, runner=runner)
+        assert "locked-dir" not in out

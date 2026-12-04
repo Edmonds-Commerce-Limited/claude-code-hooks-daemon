@@ -22,7 +22,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
@@ -235,6 +235,7 @@ class RootProblem:
     root: CensusRoot
     text: str
     walk_stopped: bool = False
+    path: Path | None = None
 
 
 @dataclass
@@ -266,34 +267,50 @@ def _children(directory: Path) -> tuple[list[Path], str]:
     return sorted(found), ""
 
 
+def deepest_root(path: Path, roots: list[CensusRoot]) -> CensusRoot | None:
+    """The declared root with the longest path that contains ``path`` (None when none does).
+
+    THE one rule that decides whose a project or a problem is. It is a pure function of
+    the path and the declared roots, never of how far a walk got, so a spent walk budget
+    cannot hand a nested root's project to the outer root's team.
+    """
+    target = path.resolve()
+    best: CensusRoot | None = None
+    best_depth = -1
+    for root in roots:
+        base = root.resolved().resolve()
+        if (target == base or target.is_relative_to(base)) and len(base.parts) > best_depth:
+            best, best_depth = root, len(base.parts)
+    return best
+
+
 def _walk_root(
     root: CensusRoot,
     max_depth: int,
     budget: WalkBudget,
-    found: dict[Path, tuple[int, Project]],
+    found: dict[Path, Path],
     problems: list[RootProblem],
 ) -> None:
-    """Walk one root. A project already found under a deeper root keeps that root's team."""
+    """Walk one root, recording the projects found and what could not be done."""
     top = root.resolved()
     if not top.is_dir():
-        problems.append(RootProblem(root, f"root not found: {top}"))
+        problems.append(RootProblem(root, f"root not found: {top}", path=top))
         return
-    weight = len(top.resolve().parts)
     pending: list[tuple[Path, int]] = [(top, 0)]
     while pending:
         directory, depth = pending.pop()
         reason = budget.spend()
         if reason:
-            problems.append(RootProblem(root, f"walk stopped under {top}: {reason}", True))
+            text = f"walk stopped under {top}: {reason}"
+            problems.append(RootProblem(root, text, True, directory))
             return
         children, error = _children(directory)
         if error:
-            problems.append(RootProblem(root, error))
+            problems.append(RootProblem(root, error, path=directory))
         for child in children:
             if (child / _GIT_ENTRY).exists():
-                key = child.resolve()
-                if is_census_project(child) and (key not in found or found[key][0] < weight):
-                    found[key] = (weight, Project(child, root.team))
+                if is_census_project(child):
+                    found[child.resolve()] = child
             elif depth + 1 < max_depth:
                 pending.append((child, depth + 1))
 
@@ -301,17 +318,29 @@ def _walk_root(
 def discover_projects(roots: list[CensusRoot], *, max_depth: int, budget: WalkBudget) -> Discovery:
     """Every project under ``roots`` once, never descending into a git checkout.
 
-    A project under two roots (one nested in the other) takes the team of the DEEPEST
-    root containing it; a teamless deepest root makes its team unknown. Walking every
-    root and deciding afterwards means no team's walk can leak another team's project.
+    Each project and each problem belongs to the :func:`deepest_root` containing it,
+    decided from the full declared list after the walk: a teamless deepest root makes the
+    team unknown. Nothing is attributed by the walk that happened to reach it.
     """
     out = Discovery()
-    found: dict[Path, tuple[int, Project]] = {}
+    found: dict[Path, Path] = {}
+    raw: list[RootProblem] = []
     for root in roots:
-        _walk_root(root, max_depth, budget, found, out.problems)
+        _walk_root(root, max_depth, budget, found, raw)
         if budget.spent_reason:
             break
-    out.projects = sorted((entry[1] for entry in found.values()), key=lambda p: str(p.path))
+    seen: set[tuple[Path | None, str]] = set()
+    for problem in raw:
+        owner = deepest_root(problem.path, roots) if problem.path is not None else None
+        key = (problem.path, problem.text)
+        if key not in seen:
+            seen.add(key)
+            out.problems.append(replace(problem, root=owner or problem.root))
+    projects = [
+        Project(path, owner.team if (owner := deepest_root(path, roots)) else None)
+        for path in found.values()
+    ]
+    out.projects = sorted(projects, key=lambda p: str(p.path))
     return out
 
 
