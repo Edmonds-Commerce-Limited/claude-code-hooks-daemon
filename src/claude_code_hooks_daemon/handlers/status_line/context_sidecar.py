@@ -166,13 +166,30 @@ class ContextSidecarHandler(StatusLineHandlerBase):
             "ts": self._now(),
             "seq": self._seq,
             "writer_pid": os.getpid(),
-            COMPACT_BEFORE_LIMIT_FIELD: self._compact_before_limit(
+            COMPACT_BEFORE_LIMIT_FIELD: self._guarded_compact_before_limit(
                 hook_input, used_pct, window_size
             ),
         }
 
         self._write_sidecar(session_id, payload)
         return AdvisoryResult(context=[])
+
+    def _guarded_compact_before_limit(
+        self, hook_input: dict[str, Any], used_pct: float, window_size: int
+    ) -> dict[str, str | float | int] | None:
+        """``_compact_before_limit``, or None when it fails, so the sidecar is still written."""
+        try:
+            return self._compact_before_limit(hook_input, used_pct, window_size)
+        except Exception as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=(
+                    "compact_before_limit is an optional sidecar field; the red/critical "
+                    "signals must still be written"
+                ),
+            )
+            return None
 
     def _compact_before_limit(
         self, hook_input: dict[str, Any], used_pct: float, window_size: int

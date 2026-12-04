@@ -3396,12 +3396,11 @@ class UsageCompactionConfig(BaseModel):
         )
 
 
-def _first_set(*values: float | None) -> float:
-    """The first value that is not None; the last argument is always a real default."""
-    for value in values:
-        if value is not None:
-            return value
-    raise ValueError("a default is required")
+def _first_set(override: float | None, shared: float | None, default: float) -> float:
+    """The override if set, else the shared value if set, else the default."""
+    if override is not None:
+        return override
+    return default if shared is None else shared
 
 
 class HostConfig(BaseModel):

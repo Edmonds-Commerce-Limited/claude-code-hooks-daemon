@@ -1401,14 +1401,15 @@ pseudo_events:
 # context sidecar (`compact_before_limit`); the ccy supervisor injects it at a
 # safe point. A window whose `hosts:` usage_ceiling is at or below its threshold
 # is left to the pause path, which compacts at the pause.
-# usage_compaction:
-#   enabled: true
 # The windows rise at different speeds (a small-allowance account's 5-hour window
 # rose about 50 points an hour near the limit; the weekly one 1 point an hour or
 # less), so the defaults differ: 80 for the 5-hour window, 90 for the weekly one.
-#   threshold_percent: 85      # optional, 1 to 99: both windows without an override
-#   five_hour: 80              # optional, 1 to 99 (default 80)
-#   seven_day: 90              # optional, 1 to 99 (default 90)
+# Optional keys, each 1 to 99: five_hour and seven_day set one window each;
+# threshold_percent sets every window that has no value of its own. Use one style.
+# usage_compaction:
+#   enabled: true
+#   five_hour: 80              # default 80
+#   seven_day: 90              # default 90
 #   min_context_tokens: 100000 # a smaller context is not worth compacting
 
 # Teamchat seats (Plans 00631, 00474). The team-only handlers stay enabled

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.config.models import Config
+from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.handlers.status_line.context_sidecar import (
     _SIDECAR_SUBDIR,
     ContextSidecarHandler,
@@ -115,3 +116,30 @@ class TestCompactBeforeLimitField:
         )
         handler.handle(_payload(used_pct=60.0, five_hour_pct=92.0))
         assert self._written()["compact_before_limit"] is not None
+
+    def test_a_failing_config_loader_still_writes_the_sidecar(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        def failing_loader() -> Config:
+            raise TypeError("loader broke")
+
+        handler._config_loader = failing_loader
+        handler.handle(_payload(used_pct=95.0, five_hour_pct=92.0))
+        written = self._written()
+        assert written["compact_before_limit"] is None
+        assert written["red"] is True
+
+    def test_real_config_loader_reads_the_project_file(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "project"
+        (project / ".claude").mkdir(parents=True)
+        (project / ".claude" / "hooks-daemon.yaml").write_text(
+            "version: '1.0'\nusage_compaction:\n  five_hour: 95\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(ProjectContext, "project_root", classmethod(lambda cls: project))
+        handler = ContextSidecarHandler()
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=92.0))
+        assert self._written()["compact_before_limit"] is None
+        handler.handle(_payload(used_pct=60.0, five_hour_pct=96.0))
+        assert self._written()["compact_before_limit"]["used_percent"] == 96.0

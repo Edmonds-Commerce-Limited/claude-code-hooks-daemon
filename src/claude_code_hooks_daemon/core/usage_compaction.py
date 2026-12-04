@@ -9,7 +9,8 @@ supervisor, which alone decides when it is safe to inject ``/compact``.
 Due means all of: the feature is enabled, the context is at or above the floor,
 and a live subscription window is at or above its threshold. A missing or
 expired reading is never due. A window whose host usage ceiling is at or below
-that window's threshold is left to the pause path, which compacts at the pause.
+that window's threshold, or that is already at or above its ceiling, is left to
+the pause path, which compacts at the pause.
 """
 
 from __future__ import annotations
@@ -68,7 +69,9 @@ def pre_limit_compaction_due(
         now: Epoch seconds, so a window past its ``resets_at`` reads as absent.
 
     Returns:
-        The crossed window (the higher percentage when both crossed), or None.
+        The crossed window (the higher percentage when both crossed; an exact tie
+        goes to ``five_hour``, the first candidate), or None. A window already at
+        or above its ceiling is paused, and the pause owns that compaction.
     """
     if snapshot is None or not config.enabled or context_tokens < config.min_context_tokens:
         return None
@@ -92,6 +95,6 @@ def pre_limit_compaction_due(
         if window is not None
         and window.resets_at > now
         and window.used_percentage >= threshold
-        and (limit is None or limit > threshold)
+        and (limit is None or (limit > threshold and window.used_percentage < limit))
     ]
     return max(due, key=lambda record: record.used_percent) if due else None

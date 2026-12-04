@@ -7,7 +7,13 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from claude_code_hooks_daemon.config.models import Config, UsageCompactionConfig
+from claude_code_hooks_daemon.config.models import (
+    USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT,
+    USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS,
+    USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT,
+    Config,
+    UsageCompactionConfig,
+)
 from claude_code_hooks_daemon.core.usage_compaction import (
     CompactionDue,
     pre_limit_compaction_due,
@@ -47,9 +53,9 @@ class TestConfig:
         config = Config().usage_compaction
         assert config.enabled is True
         assert config.threshold_percent is None
-        assert config.min_context_tokens == 100_000
-        assert config.effective_five_hour == 80
-        assert config.effective_seven_day == 90
+        assert config.min_context_tokens == USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS
+        assert config.effective_five_hour == USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT
+        assert config.effective_seven_day == USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT
 
     def test_general_threshold_applies_to_both_windows_without_an_override(self) -> None:
         config = UsageCompactionConfig(threshold_percent=70)
@@ -91,6 +97,17 @@ class TestDecision:
     def test_not_due_below_the_threshold(self) -> None:
         assert _due(_snapshot(five=79.9, seven=89.9)) is None
 
+    def test_default_thresholds_are_the_constants(self) -> None:
+        five = float(USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT)
+        seven = float(USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT)
+        assert _due(_snapshot(five=five - 0.1, seven=seven - 0.1)) is None
+        assert _due(_snapshot(five=five)) is not None
+        assert _due(_snapshot(seven=seven)) is not None
+
+    def test_exact_tie_goes_to_five_hour(self) -> None:
+        due = _due(_snapshot(five=92.0, seven=92.0))
+        assert due == CompactionDue("five_hour", 92.0, FUTURE)
+
     def test_higher_window_is_reported_when_both_cross(self) -> None:
         due = _due(_snapshot(five=91.0, seven=95.0))
         assert due == CompactionDue("seven_day", 95.0, FUTURE + 1)
@@ -99,10 +116,16 @@ class TestDecision:
         assert _due(_snapshot(five=99.0), config=UsageCompactionConfig(enabled=False)) is None
 
     def test_not_due_below_the_context_floor(self) -> None:
-        assert _due(_snapshot(five=99.0), context=99_999.0) is None
+        assert (
+            _due(_snapshot(five=99.0), context=USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS - 1.0)
+            is None
+        )
 
     def test_due_exactly_at_the_context_floor(self) -> None:
-        assert _due(_snapshot(five=99.0), context=100_000.0) is not None
+        assert (
+            _due(_snapshot(five=99.0), context=float(USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS))
+            is not None
+        )
 
     def test_no_snapshot_is_never_due(self) -> None:
         assert _due(None) is None
@@ -134,6 +157,12 @@ class TestCeilingInteraction:
     def test_ceiling_above_the_threshold_is_fine(self) -> None:
         ceiling = HostUsageCeiling(five_hour=95.0, seven_day=None, matched_labels=("x",))
         assert _due(_snapshot(five=92.0), ceiling=ceiling) is not None
+
+    def test_window_at_or_above_its_ceiling_is_paused_not_due(self) -> None:
+        ceiling = HostUsageCeiling(five_hour=85.0, seven_day=None, matched_labels=("x",))
+        assert _due(_snapshot(five=90.0), ceiling=ceiling) is None
+        assert _due(_snapshot(five=85.0), ceiling=ceiling) is None
+        assert _due(_snapshot(five=84.0), ceiling=ceiling) is not None
 
     def test_stand_down_is_per_window(self) -> None:
         ceiling = HostUsageCeiling(five_hour=80.0, seven_day=None, matched_labels=("x",))
