@@ -4143,7 +4143,7 @@ def _outside_glob_mention(
     for form in _normalised_token_forms(token):
         if "\0" in form or form.startswith("~") or not _is_glob_shaped(form):
             continue
-        components = [part for part in form.split("/") if part not in ("", ".")]
+        components = _glob_components(form)
         if not components or _names_no_place(form, components):
             continue
         bases = ["/"] if form.startswith("/") else [cwd for cwd in cwds if _is_directory(cwd)]
@@ -4823,7 +4823,7 @@ def expand_directory_glob(base: str, pattern: str) -> Bounded[list[str]]:
     """
     current = ["/"] if pattern.startswith("/") else [base]
     listed = 0
-    components = [part for part in pattern.split("/") if part not in ("", ".")]
+    components = _glob_components(pattern)
     for depth, component in enumerate(components):
         if component == "**":
             component = "*"
@@ -4894,6 +4894,7 @@ _WORD_GLOB_UNREADABLE: Final[str] = (
 #: past NAME_MAX or PATH_MAX names nothing the shell could open either (N117).
 _ABSENT_ERRNOS: Final[frozenset[int]] = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG})
 _GLOBSTAR: Final[str] = "**"
+_WORD_GLOB_UNREADABLE_PATTERN: Final[str] = "a globbed word holds a pattern the guard cannot read"
 #: An extglob operator (``?( *( +( @( !(``), live once ``shopt -s extglob`` is on.
 _EXTGLOB_OPENER: Final[re.Pattern[str]] = re.compile(r"[?*+@!]\(")
 
@@ -5096,6 +5097,8 @@ class _WordGlobWalk:
         if not _component_is_pattern(component):
             return self._literal(reached, component, last)
         pattern = _component_regex(component, not self.default_semantics)
+        if pattern is None:
+            raise _WordGlobStopped(_WORD_GLOB_UNREADABLE_PATTERN)
         hidden = component.startswith(".") or not self.default_semantics
         return [
             found
@@ -5120,6 +5123,8 @@ class _WordGlobWalk:
         if not links:
             return []
         pattern = _component_regex(component, not self.default_semantics)
+        if pattern is None:
+            raise _WordGlobStopped(_WORD_GLOB_UNREADABLE_PATTERN)
         hidden = component.startswith(".") or not self.default_semantics
         return [
             _Reached(f"{reached.path.rstrip('/')}/{listed.name}", True)
@@ -5213,36 +5218,80 @@ _EXTGLOB_REGEX: Final[dict[str, str]] = {
 _ANY_NAME_REGEX: Final[str] = ".*"
 
 
-def _extglob_regex(component: str) -> str:
-    """Regex for a component holding extglob groups; a group that does not close is anything.
+#: What an extglob group with no option left reads as: it matches the empty
+#: name for ``?(`` and ``*(``, any name for ``!(``, and nothing for ``@(``/``+(``.
+_EMPTY_GROUP_REGEX: Final[dict[str, str]] = {"?": "", "*": "", "!": ".*", "@": "(?!)", "+": "(?!)"}
 
-    A group that does not close here had its word split (at a ``|``, a paren
-    or a ``/``, as in a quoted jq ``+(.b//"")``) before it reached the guard,
-    and a nested group is not read. Both are widened to anything, the
-    superset of what the group could have matched, so the word is judged
-    against the protected globs instead of being refused outright.
+
+def _glob_components(word: str) -> list[str]:
+    """``word`` split at each ``/`` outside an extglob group, empty and ``.`` parts dropped.
+
+    Bash reads an extglob group that holds a ``/`` (``@(/|*)``) as ONE path
+    component, so the ``/`` is not a split point. A group that never closes
+    keeps the rest of the word as one component, which
+    :func:`_component_regex` reads as unreadable.
     """
-    if any(char in component for char in _UNTRANSLATED_IN_EXTGLOB):
-        # A bracket, an escape or a quote beside a group is not read here: anything.
-        return _ANY_NAME_REGEX
+    components: list[str] = []
+    start = 0
+    depth = 0
+    index = 0
+    while index < len(word):
+        if _EXTGLOB_OPENER.match(word, index) is not None:
+            depth += 1
+            index += 2
+            continue
+        char = word[index]
+        if depth and char == "(":
+            depth += 1
+        elif depth and char == ")":
+            depth -= 1
+        elif char == "/" and not depth:
+            components.append(word[start:index])
+            start = index + 1
+        index += 1
+    components.append(word[start:])
+    return [part for part in components if part not in ("", ".")]
+
+
+def _extglob_regex(component: str) -> str | None:
+    """Regex for a component holding extglob groups; None when a group does not close.
+
+    No name holds a ``/``, so an option that does can never match: each is
+    dropped here and the rest is compiled;
+    a group left with no option reads by :data:`_EMPTY_GROUP_REGEX` (the jq
+    ``+(.b//"")`` matches nothing). A group that does not close anywhere in
+    the word is a bash syntax error (None, so the caller fails closed). A
+    nested group, or a bracket, an escape or a quote beside a group, is not
+    read here and is widened to anything.
+    """
     parts: list[str] = []
+    widened = False
     index = 0
     while index < len(component):
         opener = _EXTGLOB_OPENER.match(component, index)
         if opener is None:
+            widened = widened or component[index] in _UNTRANSLATED_IN_EXTGLOB
             parts.append(_shell_glob_regex(component[index]))
             index += 1
             continue
         close = component.find(")", opener.end())
         if close == -1:
-            return _ANY_NAME_REGEX
+            return None
         body = component[opener.end() : close]
         if "(" in body:
             return _ANY_NAME_REGEX
-        alternatives = "|".join(_shell_glob_regex(alternative) for alternative in body.split("|"))
-        parts.append(_EXTGLOB_REGEX[component[index]].format(alternatives))
+        options = [option for option in body.split("|") if "/" not in option]
+        widened = widened or any(
+            char in option for option in options for char in _UNTRANSLATED_IN_EXTGLOB
+        )
+        operator = component[index]
+        if not options:
+            parts.append(_EMPTY_GROUP_REGEX[operator])
+        else:
+            alternatives = "|".join(_shell_glob_regex(option) for option in options)
+            parts.append(_EXTGLOB_REGEX[operator].format(alternatives))
         index = close + 1
-    return "".join(parts)
+    return _ANY_NAME_REGEX if widened else "".join(parts)
 
 
 #: Distinct word components whose translation is kept; a command repeats few of them.
@@ -5250,18 +5299,20 @@ _COMPONENT_REGEX_CACHE_SIZE: Final[int] = 4096
 
 
 @functools.lru_cache(maxsize=_COMPONENT_REGEX_CACHE_SIZE)
-def _component_regex(component: str, ignore_case: bool = True) -> re.Pattern[str]:
-    """``component`` as a whole-name regex matching at least what bash would.
+def _component_regex(component: str, ignore_case: bool = True) -> re.Pattern[str] | None:
+    """``component`` as a whole-name regex matching at least what bash would; None if unreadable.
 
     Every shell pattern this module matches is read here (Ledger 00474 N716):
     a plain glob by :func:`_shell_glob_regex`, an extglob (``@(a|b)``) by
     :func:`_extglob_regex`; one whose group does not close in the component
-    matches any name (a valid jq ``+(.b//"")`` splits that way). ``ignore_case`` is for a caller that cannot rule
+    cannot be read: None. ``ignore_case`` is for a caller that cannot rule
     ``nocaseglob`` in or out: a name matches under EITHER reading, since a
     case-blind negated bracket (``[!b]``) excludes ``B``, which bash's default matches.
     """
     if _EXTGLOB_OPENER.search(component) is not None:
         translated = _extglob_regex(component)
+        if translated is None:
+            return None
     else:
         translated = _shell_glob_regex(component)
     either = f"(?:{translated})|(?i:{translated})" if ignore_case else translated
@@ -5358,7 +5409,8 @@ def _component_spells(spelling: str, name: str, *, ignore_case: bool = True) -> 
     """
     if not _component_is_pattern(spelling):
         return spelling == name
-    return _component_regex(spelling, ignore_case).match(name) is not None
+    pattern = _component_regex(spelling, ignore_case)
+    return pattern is None or pattern.match(name) is not None
 
 
 def expand_word_glob(
@@ -5385,7 +5437,7 @@ def expand_word_glob(
     absolute = pattern.startswith("/")
     start = "/" if absolute else base
     walk = _WordGlobWalk(default_semantics=default_semantics, listings=_glob_listings())
-    components = [part for part in pattern.split("/") if part not in ("", ".")]
+    components = _glob_components(pattern)
     try:
         if walk.listings.exhausted:
             # Spent is spent: a later word is not judged on what the budget happened to cover.
@@ -5453,7 +5505,7 @@ def _glob_link_mention(
             continue
         for base in _glob_bases(form, cwds):
             if extglob:
-                components = [part for part in form.split("/") if part not in ("", ".")]
+                components = _glob_components(form)
                 found = _glob_spelling_mention(base, components, patterns, project_root)
                 if found is not None:
                     return found
@@ -6421,7 +6473,7 @@ def _overflow_mention(
     bases = cwds.link_bases(token)
     if bases is None:
         return patterns[0]
-    if any(_component_is_pattern(part) for part in token.split("/")):
+    if any(_component_is_pattern(part) for part in _glob_components(token)):
         return _overflow_glob_mention(token, bases, patterns, project_root)
     if not all(_links_resolve(f"{base}/{token}") for base in bases):
         return patterns[0]
@@ -6447,7 +6499,7 @@ def _overflow_glob_mention(
     expansion that cannot finish, or a match whose links do not resolve (a
     loop, a refused stat), is a finding (fail closed).
     """
-    components = [part for part in token.split("/") if part not in ("", ".")]
+    components = _glob_components(token)
     literal = "/".join(
         itertools.takewhile(lambda part: not _component_is_pattern(part), components)
     )
