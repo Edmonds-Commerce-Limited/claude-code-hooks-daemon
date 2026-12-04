@@ -9625,3 +9625,13 @@ The review's harmless main gaps are recorded as N771.
 **Severity**: HIGH: a branch made for new work fills the merged pool and blocks the next creation.
 
 **Status**: ✅ Fixed by Plan 00646 Task 2.11 (release note 150): the guard's merged set applies the inventory's rule through one shared judgement (`branch_reflog.judge_branch`/`unstarted_names`) over one batched reflog read, and a cross-check test pins the inventory's and the guard's pool membership together.
+
+### N832 — `worktree-reap --reap` refuses a merged agent worktree whose only blocker is scratch
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `worktree-reap --reap --only <name>` on a merged agent worktree under `.claude/worktrees/` whose only blocker was `untracked/scratch/` printed `KEEP <name>: evacuation refused: no typed confirmation at a terminal (stdin and stdout both a TTY); nothing was changed; a human runs ...` and exited 1. `branch-sweep --clean` skips every such worktree and names exactly that command as the route, so the two never met.
+
+**Severity**: HIGH: merged agent worktrees fill the merged pool and need a human to clear them.
+
+**Status**: ✅ Fixed by Plan 00646 Task 2.3 follow-up (release note 155): under `--reap` a worktree that passes every keep check gets the sweep's machine consent; the archive, restore lines, re-checks and live-process refusal are unchanged.
