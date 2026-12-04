@@ -7390,8 +7390,9 @@ class _ScratchSources:
     store_checkout: Path | None = None
     #: Other checkouts' background records that may name this root (an evacuation).
     extra_background: tuple[Path, ...] = ()
-    #: Release a finished background command's hold on an entry once it has been quiet this
-    #: many minutes (a merged worktree's evacuation); None keeps every record's hold.
+    #: Release the hold of a background command not shown running (no pid, or an exited one)
+    #: once its entry has been quiet this many minutes (a merged worktree's evacuation,
+    #: N846); None keeps every hold, as every scratch-sweep path does.
     release_finished_after_minutes: float | None = None
     #: When set, ``cwds`` reads the process table through it, so a run reads it once.
     shared_reading: Any = None
