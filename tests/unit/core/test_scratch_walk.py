@@ -152,6 +152,14 @@ class TestTimes:
         stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
         assert stats.newest_mtime_ns == ctime_ns
 
+    def test_newest_ctime_sees_a_write_that_kept_the_old_mtime(self, tree: ScratchTree) -> None:
+        tree.file("e/deep/a", mtime=_OLD)
+        tree.set_tree_mtime("e", _OLD)
+        stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
+        assert stats.newest_mtime_ns == int(_OLD * 1e9)
+        assert stats.newest_ctime_ns == os.lstat(tree.root / "e/deep/a").st_ctime_ns
+        assert stats.newest_ctime_ns > stats.newest_mtime_ns
+
     def test_root_ctime_is_recorded(self, tree: ScratchTree) -> None:
         tree.directory("e")
         stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value

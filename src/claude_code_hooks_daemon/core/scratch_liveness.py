@@ -422,6 +422,15 @@ def finished_commands_name(finished: tuple[str, ...], entry: Path, relative: str
     )
 
 
+def finished_released(inputs: LivenessInputs, idle_seconds: float | None) -> bool:
+    """Whether an entry unchanged for ``idle_seconds`` is quiet enough to release finished records.
+
+    False when the caller asked for no release, or the idle time is unknown.
+    """
+    quiet = inputs.finished_quiet_seconds
+    return quiet is not None and idle_seconds is not None and idle_seconds >= quiet
+
+
 #: Characters that continue a file name: after the needle, only these make it another
 #: entry (``rv-p625b``, ``rv-p625.bak``). Anything else ends the path (Plan 00646).
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
@@ -727,10 +736,9 @@ def entry_liveness(
             for needle in needles
         ):
             reasons.append("a tracked background command names the entry")
-        quiet = inputs.finished_quiet_seconds
         if (
-            (quiet is None or idle_seconds is None or idle_seconds < quiet)
-            and finished_commands_name(inputs.background.finished, entry, relative)
+            finished_commands_name(inputs.background.finished, entry, relative)
+            and not finished_released(inputs, idle_seconds)
             and "a tracked background command names the entry" not in reasons
         ):
             reasons.append(
@@ -761,6 +769,7 @@ __all__ = [
     "command_names_path",
     "entry_liveness",
     "finished_commands_name",
+    "finished_released",
     "process_start_ticks",
     "read_background_records",
     "read_process_cwds",

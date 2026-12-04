@@ -6824,6 +6824,9 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
 #: ``scratch-sweep``'s default budget: the whole run, not one entry (Plan 00627 Task 1.7).
 SCRATCH_SWEEP_DEFAULT_SECONDS: Final[float] = 300.0
 SECONDS_PER_MINUTE: Final[float] = 60.0
+#: A finished background record is never released sooner than this, whatever
+#: ``branches.evacuation_quiet_minutes`` says (0 must not release at once).
+FINISHED_RELEASE_MIN_QUIET_SECONDS: Final[float] = SECONDS_PER_MINUTE
 SCRATCH_SWEEP_DEFAULT_MAX_INODES: Final[int] = 5_000_000
 
 
@@ -7469,7 +7472,10 @@ class _ScratchSources:
             finished_quiet_seconds=(
                 None
                 if self.release_finished_after_minutes is None
-                else self.release_finished_after_minutes * SECONDS_PER_MINUTE
+                else max(
+                    self.release_finished_after_minutes * SECONDS_PER_MINUTE,
+                    FINISHED_RELEASE_MIN_QUIET_SECONDS,
+                )
             ),
         )
         return scratch_sweep.run_sweep(

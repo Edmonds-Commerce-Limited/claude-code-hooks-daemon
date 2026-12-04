@@ -97,6 +97,9 @@ class Evacuation:
 
     evacuated: bool
     lines: tuple[str, ...]
+    #: True only for the dry run's answer: the gate let every entry through and ``--reap``
+    #: would archive them. Nothing was packed. The preview reads this, never the line text.
+    offered: bool = False
 
 
 def only_scratch(blockers: Sequence[str]) -> bool:
@@ -174,9 +177,7 @@ def evacuate_scratch(
     if gate.blockers:
         return keep(*gate.blockers)
     names = ", ".join(row.name for row in report.rows)
-    released = _released_notes(
-        sources, report, worktree, name, config.branches.evacuation_quiet_minutes
-    )
+    released = _released_notes(report, name, archived=reap and tar is not None)
     if not reap or tar is None:
         return Evacuation(
             False,
@@ -185,6 +186,7 @@ def evacuate_scratch(
                 f"{_OFFER}{name}: --reap archives {gate.entries} scratch entries "
                 f"({gate.not_due} not yet due) into the main checkout's store: {names}",
             ),
+            offered=True,
         )
     if not (seams.confirm or machine_consent)(relative, gate):
         return keep("consent was withheld; nothing was changed")
@@ -195,31 +197,23 @@ def evacuate_scratch(
     return dataclasses.replace(packed, lines=(*released, *packed.lines))
 
 
-def _released_notes(
-    sources: Any, report: Any, worktree: Path, name: str, quiet_minutes: float
-) -> tuple[str, ...]:
-    """One line per entry a finished background command named but no longer holds (N838).
+def _released_notes(report: Any, name: str, *, archived: bool) -> tuple[str, ...]:
+    """One line per entry whose finished background command was released (N838).
 
-    Its recorded process exited and the entry has been unchanged for the quiet window.
+    Read from the rows of the classification the gate judged (``released_by_finished``),
+    so the note and the verdict come from one read of the records. ``archived`` is False
+    for the dry run, which words it as what ``--reap`` will do: nothing is packed then.
     """
-    from claude_code_hooks_daemon.core.scratch_liveness import finished_commands_name
-
-    finished = sources.background().finished
-    if not finished:
-        return ()
+    outcome = "archived restorable" if archived else "will be archived restorable"
     split = session_names(report)
     notes: list[str] = []
     for part in (report, *report.sessions):
         for row in part.rows:
-            path = Path(part.root).resolve() / row.name
-            if (part is report and row.name in split) or not finished_commands_name(
-                finished, path, path_relative_to(path, worktree.resolve()).as_posix()
-            ):
+            if (part is report and row.name in split) or not row.released_by_finished:
                 continue
             notes.append(
                 f"RELEASED {name}: {row.name}: a finished background command (its recorded "
-                f"process exited) names it, and it was unchanged for {quiet_minutes:g} minute(s); "
-                "archived restorable"
+                f"process exited) names it, and it was quiet past the release window; {outcome}"
             )
     return tuple(notes)
 
@@ -282,7 +276,7 @@ def sweep_evacuator(
             recheck=lambda: live(worktree),
         )
         if dry_run:
-            return all(line.startswith(_OFFER) for line in result.lines), result.lines
+            return result.offered, result.lines
         return result.evacuated, result.lines
 
     return evacuate
