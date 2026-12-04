@@ -514,6 +514,179 @@ class TestRelativeNeedleStaysInItsCheckout:
         assert reasons == ("a tracked background command names the session directory",)
 
 
+T_REL = "untracked/scratch/t.txt"
+T_ROOT = "/workspace/untracked/worktrees/wt"
+T_OTHER = "/workspace/untracked/worktrees/OTHER"
+T_RECORD = (
+    f"cd {T_OTHER} && mkdir -p untracked/scratch && PYTHONPATH=src python -m pytest -q x.py "
+    f"> {T_REL} 2>&1; tail -n 12 {T_REL}"
+)
+
+
+class TestLeadingCdResolvesRelativeNeedle:
+    """A first-statement ``cd <literal absolute path>`` fixes where a bare relative token points."""
+
+    def test_the_real_record_does_not_pin_another_checkouts_entry(self) -> None:
+        assert not command_names_path(T_RECORD, T_REL, root=T_ROOT)
+
+    def test_a_semicolon_after_the_cd_pins(self) -> None:
+        """A failed cd followed by ``;`` runs the rest in the original directory."""
+        assert command_names_path(f"cd {T_OTHER}; cat {T_REL}", T_REL, root=T_ROOT)
+
+    def test_a_lone_ampersand_pins(self) -> None:
+        """``cd /other && sleep 9 & rm ...``: the cd ran in a background subshell."""
+        command = f"cd {T_OTHER} && sleep 9 & rm -rf {T_REL}"
+        assert command_names_path(command, T_REL, root=T_ROOT)
+
+    @pytest.mark.parametrize("redirect", ["&& true", "> o 2>&1", "&> o"])
+    def test_a_non_lone_ampersand_does_not_pin(self, redirect: str) -> None:
+        command = f"cd {T_OTHER} && cat {T_REL} {redirect}"
+        assert not command_names_path(command, T_REL, root=T_ROOT)
+
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            f'tmux new -c {T_ROOT} "rm -rf {T_REL}"',
+            f"docker compose --project-directory {T_ROOT} run x {T_REL}",
+            f"systemd-run --working-directory={T_ROOT} rm {T_REL}",
+            f"just -d {T_ROOT} rm {T_REL}",
+            f"tool -v {T_ROOT}:/d {T_REL}",
+            f"tool --dir={T_ROOT}/sub {T_REL}",
+            f"tool {T_ROOT}/*/x {T_REL}",
+        ],
+    )
+    def test_a_tool_that_can_move_its_own_directory_pins(self, tool: str) -> None:
+        assert command_names_path(f"cd {T_OTHER} && {tool}", T_REL, root=T_ROOT)
+
+    def test_an_absolute_path_inside_a_symlink_alias_of_root_pins(self, tmp_path: Path) -> None:
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real)
+        command = f"cd {T_OTHER} && tool --where {alias}/sub {T_REL}"
+        assert command_names_path(command, T_REL, root=str(real))
+
+    @pytest.mark.parametrize("dynamic", ["$HOME", "${R}", "$(pwd)", "`pwd`", "~/x"])
+    def test_a_runtime_built_path_in_the_rest_pins(self, dynamic: str) -> None:
+        command = f"cd {T_OTHER} && tool {dynamic}/w {T_REL}"
+        assert command_names_path(command, T_REL, root=T_ROOT)
+
+    def test_an_absolute_path_elsewhere_in_the_rest_does_not_pin(self) -> None:
+        command = f"cd {T_OTHER} && tool /usr/bin/x $? {T_REL}"
+        assert not command_names_path(command, T_REL, root=T_ROOT)
+
+    def test_a_cd_target_with_a_dotdot_component_pins(self) -> None:
+        assert command_names_path(f"cd {T_OTHER}/../wt && cat {T_REL}", T_REL, root=T_ROOT)
+        assert command_names_path(f"cd {T_OTHER}/.. && cat {T_REL}", T_REL, root=T_ROOT)
+
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            f'tmux new -d -c ../../.. "rm -rf {T_REL}"',
+            f"just -d ../../.. clean {T_REL}",
+            f"tool --dir=../.. {T_REL}",
+            f"tool '..' {T_REL}",
+            f"just -d.. clean {T_REL}",
+            f"tool --dirs=a,.. {T_REL}",
+            f"cat a..b {T_REL}",
+        ],
+    )
+    def test_any_dotdot_in_the_rest_pins(self, tool: str) -> None:
+        # Any `..` holds, even inside a name: a flag glued to `..` climbs, and a
+        # stray dotted name only delays cleanup.
+        command = f"cd {T_OTHER} && {tool}"
+        assert command_names_path(command, T_REL, root=T_ROOT)
+
+    def test_a_symlinked_untracked_in_the_other_checkout_pins(self, tmp_path: Path) -> None:
+        root = tmp_path / "root"
+        (root / "untracked" / "scratch").mkdir(parents=True)
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "untracked").symlink_to(root / "untracked")
+        assert command_names_path(f"cd {other} && cat {T_REL}", T_REL, root=str(root))
+
+    def test_a_symlinked_scratch_in_the_other_checkout_pins(self, tmp_path: Path) -> None:
+        root = tmp_path / "root"
+        (root / "untracked" / "scratch").mkdir(parents=True)
+        other = tmp_path / "other"
+        (other / "untracked").mkdir(parents=True)
+        (other / "untracked" / "scratch").symlink_to(root / "untracked" / "scratch")
+        assert command_names_path(f"cd {other} && cat {T_REL}", T_REL, root=str(root))
+
+    def test_a_separate_real_checkout_still_releases(self, tmp_path: Path) -> None:
+        root = tmp_path / "root"
+        (root / "untracked" / "scratch").mkdir(parents=True)
+        other = tmp_path / "other"
+        (other / "untracked" / "scratch").mkdir(parents=True)
+        assert not command_names_path(f"cd {other} && cat {T_REL}", T_REL, root=str(root))
+
+    def test_a_dot_slash_token_resolves_the_same(self) -> None:
+        assert not command_names_path(f"cd {T_OTHER} && cat ./{T_REL}", T_REL, root=T_ROOT)
+
+    def test_a_cd_into_this_checkout_pins(self) -> None:
+        assert command_names_path(f"cd {T_ROOT} && cat {T_REL}", T_REL, root=T_ROOT)
+
+    def test_a_cd_through_a_symlink_to_this_checkout_pins(self, tmp_path: Path) -> None:
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real)
+        assert command_names_path(f"cd {alias} && cat {T_REL}", T_REL, root=str(real))
+
+    def test_an_unknown_root_pins(self) -> None:
+        assert command_names_path(T_RECORD, T_REL)
+
+    def test_no_leading_cd_pins(self) -> None:
+        assert command_names_path(f"mkdir x && cat {T_REL}", T_REL, root=T_ROOT)
+
+    @pytest.mark.parametrize(
+        "target",
+        ['"$X"', "~/x", "$(pwd)", "$X", "`pwd`", "'/a b'", "/a/*", "/a\\ b", "untracked/x"],
+    )
+    def test_a_dynamic_or_relative_cd_target_pins(self, target: str) -> None:
+        assert command_names_path(f"cd {target} && cat {T_REL}", T_REL, root=T_ROOT)
+
+    @pytest.mark.parametrize(
+        "later",
+        [
+            f"cd {T_ROOT}",
+            f"pushd {T_ROOT}",
+            "popd",
+            "CHDIR x",
+            f"git -C {T_ROOT} add {T_REL}",
+            f"make --directory={T_ROOT} -f {T_REL}",
+            f"pytest --rootdir {T_ROOT} {T_REL}",
+            f"npm --prefix {T_ROOT} run x {T_REL}",
+            f"git --work-tree={T_ROOT} add {T_REL}",
+            f"git --git-dir={T_ROOT}/.git add {T_REL}",
+            f"tool --cwd {T_ROOT} {T_REL}",
+            f"env -C {T_ROOT} cat {T_REL}",
+            f"python -c \"import os; os.chdir('{T_ROOT}')\"",
+        ],
+    )
+    def test_a_later_base_change_pins(self, later: str) -> None:
+        command = f"cd {T_OTHER} && {later} && cat {T_REL}"
+        assert command_names_path(command, T_REL, root=T_ROOT)
+
+    def test_a_later_cd_after_the_needle_still_pins(self) -> None:
+        command = f"cd {T_OTHER} && cat {T_REL}; cd {T_ROOT}"
+        assert command_names_path(command, T_REL, root=T_ROOT)
+
+    def test_a_climbing_token_pins(self) -> None:
+        assert command_names_path(f"cd {T_OTHER} && cat ../{T_REL}", T_REL, root=T_ROOT)
+
+    def test_one_climbing_occurrence_pins_even_beside_a_resolved_one(self) -> None:
+        command = f"cd {T_OTHER} && cat {T_REL} ../{T_REL}"
+        assert command_names_path(command, T_REL, root=T_ROOT)
+
+    def test_the_absolute_prefix_rule_still_decides_its_own_occurrence(self) -> None:
+        command = f"cd {T_OTHER} && cat {T_ROOT}/{T_REL}"
+        assert command_names_path(command, T_REL, root=T_ROOT)
+
+    def test_an_absolute_needle_ignores_the_leading_cd(self) -> None:
+        assert command_names_path(f"cd {T_OTHER} && cat {T_ROOT}/{T_REL}", f"{T_ROOT}/{T_REL}")
+
+
 class TestLiveProcessesHoldWhatTheyName:
     """Plan 00646: a running process naming an entry, or holding a file in it, holds it."""
 
