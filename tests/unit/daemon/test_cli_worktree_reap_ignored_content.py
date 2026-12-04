@@ -50,7 +50,13 @@ def repo(tmp_path: Path) -> Path:
     (path / ".gitignore").write_text("untracked/\n.claude/worktrees/\n", encoding="utf-8")
     _git(path, "add", ".gitignore")
     _git(path, "commit", "-m", "Initial commit")
-    _git(path, "worktree", "add", "-b", _NAME, str(path / ".claude" / "worktrees" / _NAME))
+    worktree = path / ".claude" / "worktrees" / _NAME
+    _git(path, "worktree", "add", "-b", _NAME, str(worktree))
+    # Started and merged: a worktree that never committed is not given consent.
+    (worktree / "work.txt").write_text("done\n", encoding="utf-8")
+    _git(worktree, "add", "work.txt")
+    _git(worktree, "commit", "-m", "Work")
+    _git(path, "merge", "--ff-only", _NAME)
     return path
 
 
@@ -62,7 +68,9 @@ def _reap(repo: Path, *, reap: bool) -> int:
     args = argparse.Namespace(
         project_root=str(repo), base_branch="main", reap=reap, only=None, reap_branches=False
     )
-    return cmd_worktree_reap(args, age_fn=lambda _p: 999_999.0, process_cwds_fn=lambda: {})
+    return cmd_worktree_reap(
+        args, age_fn=lambda _p: 999_999.0, process_cwds_fn=lambda: {1: Path("/elsewhere")}
+    )
 
 
 def _line_for(out: str) -> str:
@@ -174,7 +182,7 @@ def test_a_note_written_after_the_blockers_check_is_not_deleted(
     rc = cmd_worktree_reap(
         args,
         age_fn=lambda _p: 999_999.0,
-        process_cwds_fn=lambda: {},
+        process_cwds_fn=lambda: {1: Path("/elsewhere")},
         blockers_fn=check_then_write,
     )
 

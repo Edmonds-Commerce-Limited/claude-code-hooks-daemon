@@ -3,20 +3,20 @@
 The only caller is ``cmd_worktree_reap``, and only when every path a removal
 would lose is under ``untracked/scratch/``. The gate
 (:mod:`core.worktree_scratch_evacuation`) refuses every hold before anything is
-asked. A session directory's children are archived like root entries, after
+packed. A session directory's children are archived like root entries, after
 the same-named session directory is made in the main checkout (so each restores
-there), and the emptied session directory is then removed (Plan 00646 Task 2.7).
+there), and the emptied session directory is then removed (Plan 00646 Task 2.3, 2.7).
 
 Order, per worktree: preconditions, GNU tar, one fresh classification and the
 all-or-nothing gate, then machine consent (the caller has proven the branch
-merged). Only after consent
+started and merged: :func:`unstarted_refusal`). Only after consent
 is the main checkout's store opened (opening creates it, so no refusal path
 reaches it), and one ``apply_sweep`` runs with expiry off, bound to the consent
 decided before packing. Every entry must come back ``archived``;
 otherwise the worktree is kept and each archive made is named with its
 restore command. Time passes before packing, so every keep predicate
 (live processes, work-queue holds, git locks, reapability) is read again after
-the answer, before packing, and again with the blockers before removal: only a
+consent, before packing, and again with the blockers before removal: only a
 worktree nothing keeps reaches ``git worktree remove``.
 
 The consent is the merged proof, not a typed phrase (Plan 00646 Q1); the
@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.core.worktree_scratch_evacuation import (
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, parse_worktree_porcelain, run_git
+from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 
@@ -72,8 +73,10 @@ Confirm = Callable[[str, EvacuationGate], bool]
 
 @dataclass(frozen=True)
 class EvacuateSeams:
-    """Test seams; the defaults are the real terminal, clock, processes and git."""
+    """Test seams; the defaults are the real clock, processes and git."""
 
+    #: A test seam only: no production caller sets it (the sweep pins
+    #: :func:`machine_consent`); tests use it to observe or withhold consent.
     confirm: Confirm | None = None
     wall_clock: Callable[[], float] = time.time
     #: Must be non-empty when given: an empty map reads as "liveness unknown".
@@ -99,6 +102,47 @@ def only_scratch(blockers: Sequence[str]) -> bool:
     )
 
 
+def unstarted_refusal(
+    repo: Path, branch: str | None, worktree: Path, *, grace_hours: int
+) -> str | None:
+    """Why ``branch`` is not proven merged-after-starting, or None when it is.
+
+    "No commit ahead of the base" also describes a worktree made at the base that
+    never started. Consent needs the sweep's own judgement
+    (:func:`branch_reflog.judge_branch`, as the inventory reads it): a branch with
+    no commit of its own inside the grace window, or a detached HEAD, is not it.
+    """
+    from claude_code_hooks_daemon.core.branch_reflog import (
+        Unstarted,
+        creation_time,
+        judge_branch,
+        parse_reflogs,
+        read_common_dir,
+        reflogs_args,
+    )
+
+    if not branch:
+        return "detached HEAD: no branch, so not proven merged"
+    reflogs = parse_reflogs(run_git(repo, *reflogs_args([branch])))
+    tip = run_git(repo, "log", "-1", "--format=%ct", f"refs/heads/{branch}")
+    if tip.returncode != 0 or not tip.stdout.strip().isdigit():
+        return f"the tip of {branch} could not be read, so it is not proven merged"
+    committed = float(tip.stdout.strip())
+    common = read_common_dir(repo, timeout=branch_metadata_timeout())
+    found = judge_branch(
+        branch,
+        reflogs,
+        now=time.time(),
+        grace_seconds=grace_hours * 3600,
+        fallback_created=lambda name: creation_time(
+            name, committed, worktrees={branch: worktree}, common_dir=common
+        ),
+    )
+    if found == Unstarted.YES:
+        return "unstarted: never committed, so not proven merged"
+    return None
+
+
 def machine_consent(_relative: str, _gate: EvacuationGate) -> bool:
     """The consent given for a branch already proven merged (Plan 00646 Q1).
 
@@ -120,9 +164,8 @@ def evacuate_scratch(
 
     The caller has proven the worktree merged and otherwise clean, so consent is
     :func:`machine_consent` unless a test seam answers instead.
-    ``recheck`` runs after consent and before anything is packed: the question
-    waits as long as the human takes, so the caller's keep predicates are read
-    again, and any reason it returns keeps the scratch untouched.
+    ``recheck`` runs after consent and before anything is packed: time passes
+    before packing, so the caller's keep predicates are read again, and any reason it returns keeps the scratch untouched.
     """
     seams = seams or EvacuateSeams()
     name = state.name
@@ -180,7 +223,7 @@ def evacuate_scratch(
         return keep("consent was withheld; nothing was changed")
     changed = recheck() if recheck is not None else None
     if changed:
-        return keep(f"after the answer: {changed}; nothing was changed")
+        return keep(f"before packing: {changed}; nothing was changed")
     return _pack(sources, sweep_root, gate, tar, name, seams.after_step)
 
 
@@ -202,7 +245,7 @@ def sweep_evacuator(
 
     Plan 00646 Task 2.3 (N774). The sweep only calls it once the branch is proven
     merged and a removal would lose nothing but ``untracked/scratch/``, so the
-    typed phrase is replaced by that proof; everything else is
+    consent is that proof; everything else is
     :func:`evacuate_scratch` unchanged: the all-or-nothing gate, the archive into
     the main checkout's store and a restore line per entry. A process whose
     working directory is inside the worktree refuses it, before the archive and
@@ -272,7 +315,7 @@ def _precondition_refusal(main: Path, worktree: Path, seams: EvacuateSeams) -> t
     try:
         relative = path_relative_to(worktree.resolve(), main.resolve()).as_posix()
     except ValueError:
-        return f"{worktree} is not inside {main}, so it has no phrase to type", ""
+        return f"{worktree} is not inside {main}, so it has no path relative to it", ""
     root = worktree / "untracked" / "scratch"
     if (worktree / "untracked").is_symlink() or root.is_symlink() or not root.is_dir():
         return f"{root} is not a real directory", ""

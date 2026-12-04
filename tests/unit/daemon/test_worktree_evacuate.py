@@ -76,6 +76,10 @@ def _build(base: Path) -> ScratchTree:
     commit_file(project, ".gitignore", "untracked/\n.claude/worktrees/\n", "ignore worktrees")
     git(project, "push", "-q", "origin", "main")
     git(project, "worktree", "add", "-q", "-b", _NAME, str(project / _RELATIVE))
+    # A branch with a commit of its own, merged: a worktree that never started is kept.
+    commit_file(project / _RELATIVE, "work.txt", "done\n", "work")
+    git(project, "merge", "-q", "--ff-only", _NAME)
+    git(project, "push", "-q", "origin", "main")
     (project / ".claude" / "hooks-daemon").mkdir(parents=True, exist_ok=True)
     return built.tree
 
@@ -153,7 +157,7 @@ def _reap(
     return cmd_worktree_reap(
         args,
         age_fn=lambda _p: 999_999.0,
-        process_cwds_fn=lambda: {},
+        process_cwds_fn=lambda: {1: Path("/elsewhere")},
         evacuate_seams=EvacuateSeams(
             confirm=confirm,
             wall_clock=lambda: now,
@@ -294,7 +298,7 @@ class TestMinimum:
         assert "--reap archives" in out
 
 
-class TestTheQuestion:
+class TestConsent:
     def _gate(self) -> EvacuationGate:
         return EvacuationGate(
             blockers=(),
@@ -304,7 +308,7 @@ class TestTheQuestion:
             by_verdict=(("DISPOSABLE", 2),),
         )
 
-    def test_no_option_stands_in_for_the_question(self) -> None:
+    def test_no_option_stands_in_for_the_consent(self) -> None:
         args = build_parser().parse_args(["worktree-reap"])
         keys = [key for key in vars(args) if "confirm" in key or "yes" in key]
         assert keys == []
@@ -658,6 +662,8 @@ _OTHER = "agent-evac-2"
 def _add_worktree(tree: ScratchTree, name: str) -> Path:
     path = _main(tree) / ".claude" / "worktrees" / name
     git(_main(tree), "worktree", "add", "-q", "-b", name, str(path))
+    commit_file(path, f"{name}.txt", "done\n", f"work of {name}")
+    git(_main(tree), "merge", "-q", "--ff-only", name)
     return path
 
 
@@ -828,7 +834,7 @@ class TestProperty:
             cmd_worktree_reap(
                 args,
                 age_fn=lambda _p: 999_999.0,
-                process_cwds_fn=lambda: {},
+                process_cwds_fn=lambda: {1: Path("/elsewhere")},
                 evacuate_seams=EvacuateSeams(
                     confirm=_yes, wall_clock=_clock_at(now), process_cwds=_cwds_of(cwds)
                 ),
