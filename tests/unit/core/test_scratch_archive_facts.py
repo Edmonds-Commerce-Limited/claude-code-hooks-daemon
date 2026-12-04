@@ -236,3 +236,17 @@ class TestSharedReading:
         now[0] = 5.0
         shared()
         assert len(reads) == 2
+
+    def test_a_discarded_reading_is_read_again_at_once(self) -> None:
+        reads: list[int] = []
+
+        def read() -> ProcessCwdReading:
+            reads.append(1)
+            return QUIET
+
+        shared = SharedReading(read, lambda: 100.0)
+        shared()
+        shared()
+        shared.discard()
+        shared()
+        assert len(reads) == 2

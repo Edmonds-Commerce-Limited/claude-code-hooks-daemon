@@ -500,12 +500,13 @@ class TestTheProcessTableIsReadOncePerRun:
         for number in range(entries):
             tree.file(f"e{number}/f.txt", b"x")
             tree.set_tree_mtime(f"e{number}", now - 5 * _DAY)
-        if entries > 1:
-            _session_children(tree, now)
+        _session_children(tree, now)
         reads: list[int] = []
 
         def cwds() -> dict[int, Path]:
-            reads.append(1)
+            # A read made while an entry is claimed is the post-rename check: always fresh.
+            if not any(tree.root.glob(".sweeping-*")):
+                reads.append(1)
             return {1: Path("/elsewhere")}
 
         assert _run(_parse(_project(tree), "--apply", "--json"), now=now, cwds=cwds) == 0
@@ -520,3 +521,48 @@ class TestTheProcessTableIsReadOncePerRun:
         one = self._reads(tmp_path / "one", 1, capsys)
         many = self._reads(tmp_path / "many", 6, capsys)
         assert many == one
+
+
+class TestThePostRenameCheckReadsFresh:
+    """The claim's liveness re-check runs after the rename, so it never reuses an older read."""
+
+    def test_a_process_that_moves_in_during_the_claim_keeps_the_entry(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        now = time.time() + 3 * _DAY
+        _old_entry(tree, now)
+        root = tree.root.resolve()
+
+        def cwds() -> dict[int, Path]:
+            # Nobody is inside before the rename; a process is inside the claimed name after it.
+            if (tree.root / ".sweeping-old").exists():
+                return {1: Path("/elsewhere"), 4: root / ".sweeping-old" / "sub"}
+            return {1: Path("/elsewhere")}
+
+        assert _run(_parse(_project(tree), "--apply", "--json"), now=now, cwds=cwds) == 0
+        document = json.loads(capsys.readouterr().out)
+        (outcome,) = [row for row in document["entries"] if row["name"] == "old"]
+        assert outcome["outcome"] != "archived", document
+        assert (tree.root / "old" / "a.txt").read_bytes() == b"alpha"
+
+
+class TestSessionSiblingsThroughTheCli:
+    """Plan 00646 Task 2.5: work inside one session child holds that child, not its sibling."""
+
+    def test_the_sibling_is_archived_and_the_worked_in_child_is_kept(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        now = time.time() + 3 * _DAY
+        tree.file(f"{_SESSION}/cache/a.txt", b"cache")
+        tree.file(f"{_SESSION}/work/a.txt", b"work")
+        tree.set_tree_mtime(_SESSION, now - 5 * _DAY)
+        held = tree.root.resolve() / _SESSION / "work"
+        args = _parse(_project(tree), "--apply", "--json")
+        assert _run(args, now=now, cwds=lambda: {4: held}) == 0
+        document = json.loads(capsys.readouterr().out)
+        (session,) = document["sessions"]
+        outcomes = {row["name"]: row["outcome"] for row in session["entries"]}
+        assert outcomes["cache"] == "archived", session
+        assert outcomes["work"] != "archived", session
+        assert (tree.root / _SESSION / "work" / "a.txt").read_bytes() == b"work"
+        assert not (tree.root / _SESSION / "cache").exists()

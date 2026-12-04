@@ -117,6 +117,10 @@ class SharedReading:
         self._max_age = max_age_seconds
         self._held: tuple[float, ProcessCwdReading] | None = None
 
+    def discard(self) -> None:
+        """Forget the held reading: the next call reads the process table now."""
+        self._held = None
+
     def __call__(self) -> ProcessCwdReading:
         now = self._clock()
         if self._held is None or not 0 <= now - self._held[0] < self._max_age:

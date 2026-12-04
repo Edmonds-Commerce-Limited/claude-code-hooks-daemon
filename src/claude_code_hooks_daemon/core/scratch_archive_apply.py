@@ -125,6 +125,9 @@ class ApplyFacts:
     classify: Callable[[], SweepReport]
     entry_live: Callable[[str], bool]
     referenced: Callable[[str], bool]
+    #: Called just before the post-rename liveness check: drops any shared process
+    #: reading, so that check always reads the process table fresh.
+    discard_shared_reading: Callable[[], None] = lambda: None
 
 
 @dataclass(frozen=True)
@@ -461,6 +464,7 @@ def session_facts(
             _session_kept(session_dir) or child_live(name) or container_live()
         ),
         referenced=lambda name: container_referenced() or child_referenced(name),
+        discard_shared_reading=parent.discard_shared_reading,
     )
 
 
@@ -697,6 +701,12 @@ def _skip_reason(row: EntryRow) -> str:
     return f"{pending_verdict(row).value} (not yet due: within its TTL)"
 
 
+def _safe_fresh(facts: ApplyFacts, name: str, *, check_references: bool) -> bool:
+    """:func:`_safe` after the claim's rename, on a process table read now, never an older one."""
+    facts.discard_shared_reading()
+    return _safe(facts, name, check_references=check_references)
+
+
 def _safe(facts: ApplyFacts, name: str, *, check_references: bool = True) -> bool:
     """A fresh liveness and reference reading both say the entry may go.
 
@@ -747,7 +757,7 @@ def _apply_row(
             expected,
             max_inodes=settings.max_inodes,
             max_depth=settings.max_depth,
-            liveness_ok=lambda: _safe(
+            liveness_ok=lambda: _safe_fresh(
                 facts, name, check_references=_reference_holds(row, settings.pressure)
             ),
         )

@@ -7353,7 +7353,7 @@ class _ScratchSources:
     #: Other checkouts' background records that may name this root (an evacuation).
     extra_background: tuple[Path, ...] = ()
     #: When set, ``cwds`` reads the process table through it, so a run reads it once.
-    shared_reading: Callable[[], Any] | None = None
+    shared_reading: Any = None
 
     def with_shared_reading(self) -> "_ScratchSources":
         """These sources, reading the process table once per run (:class:`SharedReading`)."""
@@ -7363,6 +7363,11 @@ class _ScratchSources:
 
         fresh = dataclasses.replace(self, shared_reading=None)
         return dataclasses.replace(self, shared_reading=SharedReading(fresh.cwds, self.wall_clock))
+
+    def discard_shared_reading(self) -> None:
+        """Make the next process-table read fresh (a no-op when nothing is shared)."""
+        if self.shared_reading is not None:
+            self.shared_reading.discard()
 
     def container_live(self, root: Path, relative_root: str, session: str) -> bool:
         """True when session directory ``session`` holds every child, by the sweep's own rule."""
@@ -7616,6 +7621,7 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         classify=lambda: sources.classify(sweep_root),
         entry_live=live_in(resolved, relative),
         referenced=parent_references,
+        discard_shared_reading=sources.discard_shared_reading,
     )
 
     def for_session(name: str) -> ApplyFacts:
