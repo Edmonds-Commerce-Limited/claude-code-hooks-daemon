@@ -253,6 +253,9 @@ class TestStillRefused:
 #: Daemon runtime that lives in ``<project>/untracked/`` only in self-install mode;
 #: a client's daemon keeps it under ``.claude/hooks-daemon/untracked/``.
 _SELF_INSTALL_RUNTIME = [
+    "untracked/.daemon-down-stops.log",
+    "untracked/.daemon-down-stops.sess-1.Stop",
+    "untracked/.daemon-down-stops.sess-1.SubagentStop.agent-1",
     "untracked/.exec-bit-checked",
     "untracked/.protected-paths.snapshot",
     "untracked/bin/hooks-relay",
