@@ -100,7 +100,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00479: subscription usage monitor and ceiling](00479-subscription-usage-monitor-and-ceiling/PLAN.md) - In Progress (status-line 5h/weekly usage and a per-host usage ceiling that pauses; Phase 9: compact a large session before either window reaches the account limit, so it never resumes from a cold cache; Phase 9 on by default at 97%; owner decided no backstop past the override, and Task 7.1's spawn cutoff on by default at 95%)
 
-- [00648: daemon memory trim](00648-daemon-memory-trim/PLAN.md) - Not Started, High (#401; the owner's ask to trim the daemon's memory: measure baseline and growth, cut what the measurement names, then an RSS ceiling that recycles the daemon cleanly)
+- [00648: daemon memory trim](00648-daemon-memory-trim/PLAN.md) - In Progress, High (#401; the owner's ask to trim the daemon's memory: measure baseline and growth, cut what the measurement names, then an RSS ceiling that recycles the daemon cleanly)
 
 - [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - Not Started, Medium (the owner's ask to design keeping plans and journals on a meta branch apart from the code, with tooling that links each code commit to its plan commit; dogfooded here first, then every plan migrated and CLAUDE/Plan mounted from it)
 
