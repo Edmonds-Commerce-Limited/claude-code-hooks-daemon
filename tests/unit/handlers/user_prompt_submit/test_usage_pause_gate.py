@@ -49,6 +49,7 @@ from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_do
 from claude_code_hooks_daemon.utils.usage_pause import (
     WINDOW_FIVE_HOUR,
     UsagePause,
+    override_path,
     read_usage_pause,
     write_usage_override,
     write_usage_pause,
@@ -451,7 +452,7 @@ class TestResume:
     ) -> None:
         _record_due(tmp_path)
         write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
-        handler = _handler(tmp_path, snapshot=_snapshot(five=95.0))
+        handler = _handler(tmp_path, snapshot=_snapshot(five=90.0))
         result = _run(handler, tmp_path, _input(gate.USAGE_RESUME_PROMPT))
         text = "\n".join(result.context)
         assert "NOT confirmed" in text
@@ -701,7 +702,7 @@ class TestOwnerOverride:
         self, tmp_path: Path
     ) -> None:
         write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
-        handler = _handler(tmp_path, snapshot=_snapshot(five=95.0))
+        handler = _handler(tmp_path, snapshot=_snapshot(five=90.0))
         result = _run(handler, tmp_path, _input("owner: I cleared it, do the thing"))
         assert result.decision == Decision.ALLOW
         assert "USAGE CEILING REACHED" not in "\n".join(result.context)
@@ -711,12 +712,12 @@ class TestOwnerOverride:
         self, tmp_path: Path
     ) -> None:
         write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
-        handler = _handler(tmp_path, snapshot=_snapshot(five=95.0))
+        handler = _handler(tmp_path, snapshot=_snapshot(five=90.0))
         result = _run(handler, tmp_path, _input("owner: carry on"))
         assert result.decision == Decision.ALLOW
         text = "\n".join(result.context)
         assert "five_hour" in text
-        assert "95%" in text
+        assert "90%" in text
         assert "80%" in text
         assert "override" in text
 
@@ -730,7 +731,7 @@ class TestOwnerOverride:
     def test_a_raising_usage_loader_under_an_override_still_allows(self, tmp_path: Path) -> None:
         """The gate is a SAFETY handler: an exception would become a DENY of every prompt."""
         write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
-        handler = _handler(tmp_path, snapshot=_snapshot(five=95.0))
+        handler = _handler(tmp_path, snapshot=_snapshot(five=90.0))
 
         def boom(_now: float) -> UsageSnapshot | None:
             raise RuntimeError("snapshot parse bug")
@@ -748,16 +749,205 @@ class TestOwnerOverride:
     def test_no_notice_for_synthetic_traffic(self, tmp_path: Path) -> None:
         """A probe's exemption is an override too; its verdict must not gain context."""
         write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
-        handler = _handler(tmp_path, snapshot=_snapshot(five=95.0))
+        handler = _handler(tmp_path, snapshot=_snapshot(five=90.0))
         hook_input = {**_input(), "synthetic_source": "test-probe"}
         assert not _run(handler, tmp_path, hook_input).context
 
     def test_the_override_ends_with_its_window(self, tmp_path: Path) -> None:
         write_usage_override(tmp_path, _SESSION, until=_NOW + 10, now=_NOW)
-        handler = _handler(tmp_path, snapshot=_snapshot(five=95.0))
+        handler = _handler(tmp_path, snapshot=_snapshot(five=90.0))
         handler._clock = lambda: _NOW + 11
         result = _run(handler, tmp_path, _input("later"))
         assert "USAGE CEILING REACHED" in "\n".join(result.context)
+
+
+def _override(tmp_path: Path) -> None:
+    write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
+
+
+def _unreadable_override(tmp_path: Path) -> None:
+    """A marker that exists but cannot be read: a directory sits where the file should."""
+    override_path(tmp_path, _SESSION).mkdir(parents=True)
+
+
+def _backstop_config(limit: float | None = 80.0, **backstop: Any) -> Config:
+    base = _config(limit)
+    return Config(hosts=base.hosts, usage_backstop=backstop) if backstop else base
+
+
+class TestBackstopPausesThroughTheOverride:
+    """Plan 00479 Task 6.2: at 95% of either window the override no longer suppresses the pause."""
+
+    def test_a_window_at_the_backstop_pauses_despite_the_override(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=95.0))
+        result = _run(handler, tmp_path, _input("carry on"))
+        assert result.decision == Decision.ALLOW
+        assert "USAGE CEILING REACHED" in "\n".join(result.context)
+        pause = read_usage_pause(tmp_path, _SESSION, now=_NOW)
+        assert pause is not None
+        assert "backstop" in pause.reason
+
+    def test_the_seven_day_window_trips_it_too(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(seven=96.0))
+        _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
+
+    def test_just_below_the_backstop_the_override_still_holds(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=94.9))
+        result = _run(handler, tmp_path, _input("carry on"))
+        assert "USAGE CEILING REACHED" not in "\n".join(result.context)
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is None
+
+    def test_a_host_with_no_ceiling_is_still_paused_at_the_backstop(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, config=_config(None), snapshot=_snapshot(five=97.0))
+        _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
+
+    def test_the_threshold_is_configurable(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        config = _backstop_config(threshold_percent=90)
+        handler = _handler(tmp_path, config=config, snapshot=_snapshot(five=91.0))
+        _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
+
+    def test_a_per_window_threshold_beats_the_shared_one(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        config = _backstop_config(threshold_percent=90, five_hour=99)
+        handler = _handler(tmp_path, config=config, snapshot=_snapshot(five=96.0))
+        _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is None
+
+    def test_switched_off_the_override_suppresses_as_before(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        config = _backstop_config(enabled=False)
+        handler = _handler(tmp_path, config=config, snapshot=_snapshot(five=99.0))
+        _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is None
+
+    def test_without_an_override_the_hosts_own_ceiling_decides(self, tmp_path: Path) -> None:
+        """The backstop only caps the override; a host with a higher ceiling keeps it."""
+        handler = _handler(tmp_path, config=_config(99.0), snapshot=_snapshot(five=96.0))
+        _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is None
+
+    def test_an_unreadable_marker_does_not_suppress_the_backstop(self, tmp_path: Path) -> None:
+        """No known end counts as an override, and an override never beats the backstop."""
+        _unreadable_override(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=96.0))
+        _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
+
+    def test_an_unreadable_marker_still_suppresses_below_the_backstop(
+        self, tmp_path: Path
+    ) -> None:
+        _unreadable_override(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=90.0))
+        result = _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is None
+        assert "cannot be read" in "\n".join(result.context)
+
+
+class TestBackstopPauseHolds:
+    def test_a_held_prompt_is_not_lifted_by_a_host_without_a_ceiling(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, config=_config(None), snapshot=_snapshot(five=97.0))
+        _run(handler, tmp_path, _input("starts the pause"))
+        result = _run(handler, tmp_path, _input("a later prompt"))
+        assert result.decision == Decision.DENY
+
+    def test_the_held_prompt_lifts_once_usage_is_below_the_backstop(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=97.0))
+        _run(handler, tmp_path, _input("starts the pause"))
+        handler._usage_loader = lambda now: _snapshot(five=90.0)
+        result = _run(handler, tmp_path, _input("a later prompt"))
+        assert result.decision == Decision.ALLOW
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is None
+
+    def test_an_early_resume_tick_keeps_a_backstop_pause_without_a_ceiling(
+        self, tmp_path: Path
+    ) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, config=_config(None), snapshot=_snapshot(five=97.0))
+        _run(handler, tmp_path, _input("starts the pause"))
+        result = _run(handler, tmp_path, _input(gate.USAGE_RESUME_PROMPT))
+        assert result.decision == Decision.DENY
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
+
+    def test_a_due_resume_tick_still_over_the_backstop_stays_paused(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        _record_due(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=97.0))
+        result = _run(handler, tmp_path, _input(gate.USAGE_RESUME_PROMPT))
+        assert "STILL OVER" in "\n".join(result.context)
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
+
+
+class TestResumeUnderAnOverrideCarriesTheNotice:
+    """The lift under an override tells the model the ceiling is still suppressed."""
+
+    def test_the_lift_carries_the_suppression_notice(self, tmp_path: Path) -> None:
+        _record_due(tmp_path)
+        _override(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=90.0))
+        result = _run(handler, tmp_path, _input(gate.USAGE_RESUME_PROMPT))
+        text = "\n".join(result.context)
+        assert "PAUSE" in text
+        assert "USAGE CEILING SUPPRESSED" in text
+        assert "usage is back under" not in text
+
+    def test_a_lift_without_an_override_carries_no_notice(self, tmp_path: Path) -> None:
+        _record_due(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=10.0))
+        text = "\n".join(_run(handler, tmp_path, _input(gate.USAGE_RESUME_PROMPT)).context)
+        assert "SUPPRESSED" not in text
+
+
+class TestCompactionPassesTheHold:
+    """A held session can still compact: the pre-limit compaction and a supervisor compact."""
+
+    @pytest.mark.parametrize(
+        "prompt", ["/compact", "/compact do nothing until the resume cron fires", "  /compact\n"]
+    )
+    def test_a_compact_prompt_passes_a_held_session(self, tmp_path: Path, prompt: str) -> None:
+        _record(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=91.0))
+        result = _run(handler, tmp_path, _input(prompt))
+        assert result.decision == Decision.ALLOW
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
+
+    @pytest.mark.parametrize("prompt", ["/compactor", "please /compact now", "/compaction x"])
+    def test_a_prompt_that_only_mentions_compact_is_still_held(
+        self, tmp_path: Path, prompt: str
+    ) -> None:
+        _record(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=91.0))
+        assert _run(handler, tmp_path, _input(prompt)).decision == Decision.DENY
+
+    def test_a_compact_passes_a_backstop_pause_under_an_override(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=97.0))
+        _run(handler, tmp_path, _input("starts the pause"))
+        assert _run(handler, tmp_path, _input("/compact")).decision == Decision.ALLOW
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
+
+    def test_a_compact_is_not_the_prompt_that_starts_a_pause(self, tmp_path: Path) -> None:
+        """The pre-limit compaction arrives before any pause: it must run, not be refused."""
+        handler = _handler(tmp_path, snapshot=_snapshot(five=91.0))
+        result = _run(handler, tmp_path, _input("/compact"))
+        assert result.decision == Decision.ALLOW
+        assert "USAGE CEILING REACHED" not in "\n".join(result.context)
+
+    def test_no_precompact_handler_consults_the_usage_pause(self) -> None:
+        """PreCompact is gated by nothing in the usage pause: no handler there reads it."""
+        import claude_code_hooks_daemon.handlers.pre_compact as pre_compact
+
+        for path in Path(pre_compact.__file__).parent.glob("*.py"):
+            assert "usage_pause" not in path.read_text(encoding="utf-8"), path.name
 
 
 class TestOwnerEscapeIsDocumented:

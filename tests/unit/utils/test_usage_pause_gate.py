@@ -593,8 +593,15 @@ class TestStartPause:
     def test_an_owner_override_stops_any_pause_starting(self, tmp_path: Path) -> None:
         with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
             write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
-            assert gate.try_start_pause(self._input(), self._env(_snapshot(five=95.0))) is None
+            assert gate.try_start_pause(self._input(), self._env(_snapshot(five=90.0))) is None
             assert list(tmp_path.rglob("*.usage-paused")) == []
+
+    def test_an_owner_override_does_not_stop_a_backstop_pause(self, tmp_path: Path) -> None:
+        with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
+            write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
+            pause = gate.try_start_pause(self._input(), self._env(_snapshot(five=95.0)))
+            assert pause is not None
+            assert "backstop" in pause.reason
 
     def test_an_expired_override_no_longer_applies(self, tmp_path: Path) -> None:
         with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
