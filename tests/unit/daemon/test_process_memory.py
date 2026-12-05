@@ -53,6 +53,11 @@ class TestProcessMemoryFormatting:
         assert memory.rss_mib == 211
         assert memory.peak_rss_mib == 342
 
+    def test_mib_rounds_down(self) -> None:
+        memory = ProcessMemory(rss_kib=1535, peak_rss_kib=1023)
+        assert memory.rss_mib == 1
+        assert memory.peak_rss_mib == 0
+
 
 class TestReadProcessMemory:
     def test_reads_a_proc_style_tree(self, tmp_path: Path) -> None:
@@ -78,8 +83,7 @@ class TestMemoryStatusLine:
         assert memory_status_line(42, proc_root=tmp_path) == "Memory: 211 MiB RSS (peak 342 MiB)"
 
     def test_unavailable(self, tmp_path: Path) -> None:
-        assert memory_status_line(42, proc_root=tmp_path) == "Memory: unavailable"
-        assert MEMORY_UNAVAILABLE_LINE == "Memory: unavailable"
+        assert memory_status_line(42, proc_root=tmp_path) == MEMORY_UNAVAILABLE_LINE
 
 
 @pytest.fixture(autouse=True)
@@ -127,3 +131,10 @@ class TestStatusVerbPrintsMemory:
     ) -> None:
         out = self._run(tmp_path, capsys, "Memory: unavailable")
         assert "Memory: unavailable" in out
+
+    def test_memory_line_sits_between_pid_and_socket(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        out = self._run(tmp_path, capsys, "Memory: 1 MiB RSS (peak 2 MiB)")
+        starts = [line.split(":", 1)[0] for line in out.splitlines()]
+        assert starts.index("PID") < starts.index("Memory") < starts.index("Socket")

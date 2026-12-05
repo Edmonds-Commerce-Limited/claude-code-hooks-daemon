@@ -35,12 +35,12 @@ class ProcessMemory:
 
     @property
     def rss_mib(self) -> int:
-        """Current resident set size in whole MiB."""
+        """Current resident set size in whole MiB, rounded down."""
         return self.rss_kib // KIB_PER_MIB
 
     @property
     def peak_rss_mib(self) -> int:
-        """Peak resident set size in whole MiB."""
+        """Peak resident set size in whole MiB, rounded down."""
         return self.peak_rss_kib // KIB_PER_MIB
 
 
@@ -69,7 +69,16 @@ def read_process_memory(pid: int, proc_root: Path = PROC_ROOT) -> ProcessMemory 
             ),
             level=logging.DEBUG,
         )
-    return parse_proc_status_memory(text)
+    memory = parse_proc_status_memory(text)
+    if memory is None and text:
+        logger.debug(
+            "read_process_memory: %s for pid %d was read but holds no %s/%s kB fields",
+            PROC_STATUS_FILENAME,
+            pid,
+            RSS_FIELD,
+            PEAK_RSS_FIELD,
+        )
+    return memory
 
 
 def memory_status_line(pid: int, proc_root: Path = PROC_ROOT) -> str:
