@@ -39,6 +39,7 @@ import shutil
 import socket
 import subprocess  # nosec B404 - subprocess used for daemon management (systemctl) only
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -7287,14 +7288,72 @@ def _scratch_pressure_notice(report: Any, pressure: Any) -> str:
     )
 
 
+#: The one running ``scratch-inventory-refresh`` child, if any (single-flight guard).
+_inventory_child: "subprocess.Popen[bytes] | None" = None
+_inventory_child_lock = threading.Lock()
+
+
+def cmd_scratch_inventory_refresh(args: argparse.Namespace) -> int:
+    """``scratch-inventory-refresh``: internal; classify once and write the cached inventory.
+
+    Run as a short-lived child of the daemon (Plan 00648 Task 2.5) so the
+    classification's memory goes back to the OS when it exits instead of staying
+    in the daemon as allocator high-water.
+
+    Returns:
+        0 when the file was written; 1 on failure, leaving the cached file unchanged.
+    """
+    repo = get_project_path(getattr(args, "project_root", None))
+    try:
+        _refresh_scratch_inventory(repo)
+    except Exception as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="scratch inventory refresh failed; the cached file is unchanged",
+            level=logging.ERROR,
+        )
+        return 1
+    return 0
+
+
 def start_scratch_inventory_refresh(repo: Path) -> Any:
-    """Refresh ``untracked/scratch-inventory.json`` in a background thread.
+    """Refresh ``untracked/scratch-inventory.json`` in a detached child process.
 
     The SessionStart entry point of Plan 00627 Task 5.1: one fresh
     classification of the project's scratch root with the default budget,
-    exactly what ``scratch-sweep`` runs. Returns the thread, or ``None`` when a
-    refresh is already running.
+    exactly what ``scratch-sweep`` runs, done by ``scratch-inventory-refresh``
+    in its own process. Returns the child, or ``None`` when the previous child
+    is still running.
     """
+    global _inventory_child
+    with _inventory_child_lock:
+        if _inventory_child is not None and _inventory_child.poll() is None:
+            return None
+        argv = [
+            sys.executable,
+            "-m",
+            DAEMON_CLI_MODULE,
+            "--project-root",
+            str(repo),
+            "scratch-inventory-refresh",
+        ]
+        child = subprocess.Popen(  # nosec B603 - fixed argv, no shell
+            argv,
+            cwd=repo,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        _inventory_child = child
+    # Reaps the child so no zombie outlives it.
+    threading.Thread(target=child.wait, name="scratch-inventory-reaper", daemon=True).start()
+    return child
+
+
+def _refresh_scratch_inventory(repo: Path) -> None:
+    """Classify the project's scratch root and write the cached inventory file."""
     from claude_code_hooks_daemon.core import scratch_inventory
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
 
@@ -7316,9 +7375,10 @@ def start_scratch_inventory_refresh(repo: Path) -> Any:
         process_cwds=None,
         git_runner=None,
     )
-    return scratch_inventory.refresh_in_background(
+    scratch_inventory.refresh_inventory(
         repo / "untracked" / scratch_inventory.INVENTORY_FILE,
         lambda: sources.classify(sweep_root),
+        now=time.time(),
         caps=config.scratch.caps,
         store=lambda: _scratch_store_status(sources.store_path, sources.retention_hours()),
     )
@@ -15762,6 +15822,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", dest="status_json", action="store_true", help="Print the archives as JSON"
     )
     parser_scratch_sweep.set_defaults(func=cmd_scratch_sweep)
+
+    # Internal (Plan 00648 Task 2.5): the daemon spawns this; it has no help line.
+    parser_scratch_inventory_refresh = subparsers.add_parser(
+        "scratch-inventory-refresh", help=argparse.SUPPRESS
+    )
+    parser_scratch_inventory_refresh.set_defaults(func=cmd_scratch_inventory_refresh)
 
     # scratch command (Plan 00627 Task 4.2): entries in the session directory.
     parser_scratch = subparsers.add_parser(
