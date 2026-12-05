@@ -3,9 +3,10 @@
 Off by default and free when off: nothing here runs, and ``tracemalloc`` is never
 started, unless ``HOOKS_DAEMON_TRACEMALLOC`` is truthy. When on, the daemon
 traces its own allocations and writes ``tracemalloc.Snapshot`` files under
-``<project>/untracked/tracemalloc/``: on request (:meth:`TracemallocProfiler.dump`)
-and, when ``HOOKS_DAEMON_TRACEMALLOC_INTERVAL_SECONDS`` is set, at that interval.
-Diff two snapshots with ``scripts/measure_daemon_memory.py diff``.
+``<project>/untracked/tracemalloc/``: one final snapshot when the daemon shuts down
+(:meth:`TracemallocProfiler.finish`) and, when
+``HOOKS_DAEMON_TRACEMALLOC_INTERVAL_SECONDS`` is set, one per interval. Only the
+newest ``MAX_KEPT_SNAPSHOTS`` the profiler wrote are kept. Diff two snapshots with ``scripts/measure_daemon_memory.py diff``.
 
 tracemalloc multiplies the process's memory use, so this is a diagnosis tool,
 never a setting to leave on.
@@ -29,6 +30,8 @@ INTERVAL_ENV = "HOOKS_DAEMON_TRACEMALLOC_INTERVAL_SECONDS"
 SNAPSHOT_DIRNAME = "tracemalloc"
 SNAPSHOT_SUFFIX = ".snap"
 TRACE_FRAMES = 1
+# Snapshots are tens of MB on a long-running daemon: keep only the newest this many.
+MAX_KEPT_SNAPSHOTS = 10
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"", "0", "false", "no", "off"})
 _STOP_JOIN_SECONDS = 5.0
@@ -45,6 +48,7 @@ class TracemallocProfiler:
         self.out_dir = out_dir
         self._interval = interval_seconds
         self._sequence = 0
+        self._written: list[Path] = []
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -80,7 +84,37 @@ class TracemallocProfiler:
                 raise SnapshotDumpError(
                     f"cannot write snapshot under {self.out_dir}: {exc}"
                 ) from exc
+            self._written.append(path)
+            self._prune()
             return path
+
+    def finish(self) -> None:
+        """Write a final snapshot, then stop; a failed write is logged, never raised."""
+        try:
+            self.dump()
+        except SnapshotDumpError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="Snapshot dump failed: the final snapshot of a diagnostic is one data point, and the daemon is shutting down regardless",
+                level=logging.ERROR,
+            )
+        finally:
+            self.stop()
+
+    def _prune(self) -> None:
+        """Delete the oldest snapshots this profiler wrote beyond ``MAX_KEPT_SNAPSHOTS``."""
+        while len(self._written) > MAX_KEPT_SNAPSHOTS:
+            oldest = self._written.pop(0)
+            try:
+                oldest.unlink(missing_ok=True)
+            except OSError as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="Snapshot prune failed: an old diagnostic snapshot that cannot be deleted costs disk, never the daemon",
+                    level=logging.WARNING,
+                )
 
     def stop(self) -> None:
         """Stop the interval thread and tracing; safe to call twice."""

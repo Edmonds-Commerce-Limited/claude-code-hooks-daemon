@@ -17,7 +17,8 @@ Four measurements, each a subcommand, none of which touches a running daemon:
                 file-state scan costs for a given repository.
 ``replay``      In-process: drive the controller through N synthetic hook events
                 (Task 1.2), dumping tracemalloc snapshots after a warm-up and at
-                the end, with the size of each candidate cache at ten checkpoints.
+                the end, with the size of each candidate cache at the start and after
+                each tenth of the events (eleven checkpoints).
 ``diff``        Top allocation sites by size growth between two snapshots.
 
 Run it with the project venv's python and ``PYTHONPATH=<checkout>/src``. See
@@ -163,10 +164,10 @@ def _cli(root: Path, verb: str, checkout: Path) -> subprocess.CompletedProcess[s
     )
 
 
-def refuse_existing_root(root: Path) -> None:
-    """Raise unless ``root`` is absent or an empty directory."""
+def refuse_existing_root(root: Path, flag: str = "--root") -> None:
+    """Raise unless ``root`` is absent or an empty directory; ``flag`` names it in the error."""
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
-        raise ValueError(f"--root must be a new, empty directory, not {root}")
+        raise ValueError(f"{flag} must be a new, empty directory, not {root}")
 
 
 def _pid_from_start_output(output: str) -> int:
@@ -503,6 +504,7 @@ def measure_replay(root: Path, events: int, snapshot_dir: Path) -> dict[str, obj
     import gc
 
     refuse_existing_root(root)
+    refuse_existing_root(snapshot_dir, "--snapshot-dir")
     prepare_scratch_root(Path(__file__).resolve().parents[1], root)
     cli = importlib.import_module(DAEMON_CLI_MODULE)
     config = importlib.import_module("claude_code_hooks_daemon.config.models").Config
@@ -615,7 +617,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     replay.add_argument("--root", type=Path, required=True, help="new, empty throwaway root")
     replay.add_argument("--events", type=int, required=True)
-    replay.add_argument("--snapshot-dir", type=Path, required=True)
+    replay.add_argument(
+        "--snapshot-dir", type=Path, required=True, help="new, empty snapshot directory"
+    )
     diff = sub.add_parser("diff", help="top allocation-site growth between two snapshots")
     diff.add_argument("--before", type=Path, required=True)
     diff.add_argument("--after", type=Path, required=True)

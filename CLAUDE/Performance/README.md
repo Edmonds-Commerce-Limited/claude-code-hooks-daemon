@@ -179,9 +179,10 @@ results under `assets/results/`. Method:
 
 `HOOKS_DAEMON_TRACEMALLOC=1` makes the daemon trace its own allocations
 (Plan 00648, GitHub #401). Off by default and free when off. Snapshots go to
-`<project>/untracked/tracemalloc/*.snap`, one per interval when
-`HOOKS_DAEMON_TRACEMALLOC_INTERVAL_SECONDS` is a positive number, and on request
-through `TracemallocProfiler.dump()`. A bad value is logged at ERROR and the
+`<project>/untracked/tracemalloc/*.snap`: one final snapshot when the daemon shuts
+down, and one per interval when `HOOKS_DAEMON_TRACEMALLOC_INTERVAL_SECONDS` is a
+positive number. Only the newest 10 snapshots the profiler wrote are kept
+(`MAX_KEPT_SNAPSHOTS`). A bad value is logged at ERROR and the
 daemon starts without the profile. tracemalloc multiplies the daemon's memory,
 so never leave it on. Compare two snapshots with
 `scripts/measure_daemon_memory.py diff --before A.snap --after B.snap`; the

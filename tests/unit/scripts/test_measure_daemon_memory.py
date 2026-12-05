@@ -109,6 +109,36 @@ class TestRefuseExistingRoot:
         measure.refuse_existing_root(tmp_path / "new")
         measure.refuse_existing_root(tmp_path)
 
+    def test_the_message_names_the_flag(self, measure: ModuleType, tmp_path: Path) -> None:
+        (tmp_path / "old.snap").write_text("x")
+        with pytest.raises(ValueError, match="--snapshot-dir"):
+            measure.refuse_existing_root(tmp_path, "--snapshot-dir")
+
+
+class TestMeasureReplay:
+    """``measure_replay`` end to end, at a size that stays fast."""
+
+    def test_a_populated_snapshot_dir_is_refused(self, measure: ModuleType, tmp_path: Path) -> None:
+        snapshots = tmp_path / "snap"
+        snapshots.mkdir()
+        (snapshots / "before.snap").write_text("old")
+        with pytest.raises(ValueError, match="--snapshot-dir"):
+            measure.measure_replay(tmp_path / "root", 10, snapshots)
+        assert not (tmp_path / "root").exists()
+
+    def test_ten_events_give_snapshots_and_checkpoints(
+        self, measure: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(measure, "REPLAY_WARMUP_EVENTS", 0)
+        result = measure.measure_replay(tmp_path / "root", 10, tmp_path / "snap")
+        assert result["events"] == 10
+        assert result["error_responses"] == 0
+        checkpoints = result["checkpoints"]
+        assert [c["events"] for c in checkpoints] == list(range(11))
+        assert (tmp_path / "snap" / "before.snap").is_file()
+        assert (tmp_path / "snap" / "after.snap").is_file()
+        assert checkpoints[-1]["candidates"]["config_cache._CACHE"] == 1
+
 
 class TestPercentile:
     """The sample-time table's formatting helper."""

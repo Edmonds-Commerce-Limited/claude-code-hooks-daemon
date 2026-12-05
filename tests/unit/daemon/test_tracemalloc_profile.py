@@ -56,7 +56,8 @@ class TestEnabled:
         assert held
         assert written.parent == profiler.out_dir
         loaded = tracemalloc.Snapshot.load(str(written))
-        assert loaded.statistics("lineno")
+        sites = {stat.traceback[0].filename for stat in loaded.statistics("lineno")}
+        assert __file__ in sites
         profiler.stop()
 
     def test_successive_dumps_do_not_overwrite(self, tmp_path: Path) -> None:
@@ -106,9 +107,69 @@ class TestBadPath:
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and "Snapshot dump failed" not in caplog.text:
             time.sleep(0.02)
-        assert profiler.is_running
+        thread = profiler._thread
+        assert thread is not None
+        assert thread.is_alive()
+        failures_so_far = caplog.text.count("Snapshot dump failed")
+        deadline = time.monotonic() + 5
+        while (
+            time.monotonic() < deadline
+            and caplog.text.count("Snapshot dump failed") <= failures_so_far
+        ):
+            time.sleep(0.02)
+        assert caplog.text.count("Snapshot dump failed") > failures_so_far
         profiler.stop()
+        assert not thread.is_alive()
+
+
+class TestRetention:
+    """Interval dumps cannot fill the disk: only the newest snapshots are kept."""
+
+    def test_only_the_newest_snapshots_are_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(tp, "MAX_KEPT_SNAPSHOTS", 3)
+        profiler = tp.start_if_enabled(tmp_path, {tp.ENABLE_ENV: "1"})
+        assert profiler is not None
+        written = [profiler.dump() for _ in range(6)]
+        profiler.stop()
+        assert sorted(profiler.out_dir.glob("*.snap")) == sorted(written[-3:])
+
+    def test_files_the_profiler_did_not_write_are_left_alone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(tp, "MAX_KEPT_SNAPSHOTS", 1)
+        profiler = tp.start_if_enabled(tmp_path, {tp.ENABLE_ENV: "1"})
+        assert profiler is not None
+        profiler.out_dir.mkdir(parents=True)
+        foreign = profiler.out_dir / "00000000T000000-00001.snap"
+        foreign.write_bytes(b"x")
+        profiler.dump()
+        profiler.dump()
+        profiler.stop()
+        assert foreign.exists()
+        assert len(list(profiler.out_dir.glob("*.snap"))) == 2
+
+
+class TestFinish:
+    """finish() writes the last snapshot, then stops."""
+
+    def test_finish_writes_a_final_snapshot_and_stops(self, tmp_path: Path) -> None:
+        profiler = tp.start_if_enabled(tmp_path, {tp.ENABLE_ENV: "1"})
+        assert profiler is not None
+        profiler.finish()
+        assert len(list(profiler.out_dir.glob("*.snap"))) == 1
+        assert not tracemalloc.is_tracing()
+
+    def test_finish_with_an_unwritable_dir_logs_and_still_stops(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        (tmp_path / "untracked").write_text("not a directory", encoding="utf-8")
+        profiler = tp.start_if_enabled(tmp_path, {tp.ENABLE_ENV: "1"})
+        assert profiler is not None
+        profiler.finish()
         assert "Snapshot dump failed" in caplog.text
+        assert not tracemalloc.is_tracing()
 
 
 class TestStop:

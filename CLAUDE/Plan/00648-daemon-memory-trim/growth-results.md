@@ -16,6 +16,8 @@ The daemon itself profiles with `HOOKS_DAEMON_TRACEMALLOC=1` (and `HOOKS_DAEMON_
 
 A 5000-event run was started first and stopped at about 5,200 s of wall clock with no output (see the timing section), so the two scales are 500 and 1500.
 
+Figures the script does not reproduce are marked "one-off manual observation" below.
+
 ## Candidate containers (entry counts at the start and end of the measured window)
 
 | Candidate                                                     | 500 events | 1500 events | Grows with N? | Verdict                                                                                                             |
@@ -29,6 +31,8 @@ A 5000-event run was started first and stopped at about 5,200 s of wall clock wi
 | `registry._DISCOVERY_CACHE`, `ConfigValidator._handler_cache` | 1, 14      | 1, 14       | no            | Bounded (event types and the handler set)                                                                           |
 | `core/handler_history` record deque                           | fills      | fills       | up to 1,000   | Bounded: `deque(maxlen=1000)`; the 790 records in the diff are the fill-up, not a leak                              |
 | `write_clobber_guard` per-session path set                    | 50 sites   | 150 sites   | up to 2,000   | Bounded by `_MAX_PATHS_PER_SESSION`; it fills with each new Edit path until the cap                                 |
+
+The `handler_history` and `write_clobber_guard` rows are not among the script's entry counts: they come from the object counts in the tracemalloc `diff` output (the `handler_history.py` and `write_clobber_guard.py` sites), so "50 sites" and "150 sites" are allocation-site counts and "fills" is read from the diff, not from a size.
 
 No candidate container grew without a bound. The Python-traced total was 2.77 MB at the end of the 500 run and 6.63 MB at the end of the 1500 run, and the diff of the 500 run is dominated by the two capped structures above (69,520 B and 18,936 B at `handler_history.py:96/102`).
 
@@ -51,7 +55,7 @@ Rank 1 at 1500 is one large allocation (2 objects, 3.8 MB) attributed to the `sy
 | ----------------- | ------- | ------- | ------- | ------- | ------- | ------- |
 | VmRSS kB          | 114,448 | 116,248 | 122,280 | 129,300 | 140,204 | 145,204 |
 
-RSS climbed 30.8 MB over 1,500 events (Pss 101,236 to 133,108 kB); the 500 run climbed 6.5 MB. The Python-traced total grew 3.9 MB over the same window, so most of the RSS climb is memory tracemalloc does not see (allocator arenas freed but retained, C-level buffers, subprocess output), or a transient. The curve steepens rather than flattens inside 1,500 events, and the abandoned 5000-event process held 147-162 MB when it was stopped. This is the finding to chase in Task 2.2: no container above explains it.
+RSS climbed 30.8 MB over 1,500 events (Pss 101,236 to 133,108 kB); the 500 run climbed 6.5 MB. The Python-traced total grew 3.9 MB over the same window, so most of the RSS climb is memory tracemalloc does not see (allocator arenas freed but retained, C-level buffers, subprocess output), or a transient. The curve steepens rather than flattens inside 1,500 events, and the abandoned 5000-event process held 147-162 MB when it was stopped (a one-off manual observation of that process's RSS; the script did not record it). This is the finding to chase in Task 2.2: no container above explains it.
 
 ## Time: a long session is superlinear
 
@@ -60,7 +64,7 @@ RSS climbed 30.8 MB over 1,500 events (Pss 101,236 to 133,108 kB); the 500 run c
 | 500    | 307           | 249                    | 58                             |
 | 1500   | 1,245         | 1,050                  | 195                            |
 
-Three times the events took four times as long, and the time per 50 events rose from 24 s to 45 s across the 1500 run. The 5000-event run had produced nothing after about 5,200 s. 80-85% of all time is the `Stop` event: 5.0 s per Stop at 500 events, 7.0 s at 1500. A separate profile of one Stop on a 10-request and on a 2,000-request transcript took 3.11 s and 4.64 s, so a Stop costs about 3 s fixed (its chain runs handlers on a worker thread, and the profile shows only the wait) plus about 0.76 ms per request in the transcript. One Stop exceeded the chain's 20 s dispatch budget and finished 402 s after it. The transcript-linear part is a read of the growing transcript per Stop. `get_transcript_reader` is a bounded tail read, so another Stop handler is the cause; the thread-level profile that names it was not run.
+Three times the events took four times as long, and the time per 50 events rose from 24 s to 45 s across the 1500 run. The 5000-event run had produced nothing after about 5,200 s. 80-85% of all time is the `Stop` event: 5.0 s per Stop at 500 events, 7.0 s at 1500. A separate profile of one Stop on a 10-request and on a 2,000-request transcript took 3.11 s and 4.64 s (a one-off manual observation, not reproduced by the script; the 0.76 ms per request is derived from those two figures only), which suggests a Stop costs about 3 s fixed (its chain runs handlers on a worker thread, and the profile shows only the wait) plus about 0.76 ms per request in the transcript. One Stop exceeded the chain's 20 s dispatch budget and finished 402 s after it (also a one-off manual observation). The transcript-linear part would be a read of the growing transcript per Stop. `get_transcript_reader` is a bounded tail read, so the inference is that another Stop handler is the cause; this is an inference, not a measurement, as the thread-level profile that would name it was not run.
 
 ## What the run does not show
 
