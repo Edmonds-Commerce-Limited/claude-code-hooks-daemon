@@ -500,21 +500,14 @@ _BASE_CHANGE = re.compile(
     re.IGNORECASE,
 )
 
-#: The four pieces of the line Claude Code wraps around every Bash command, each matched
-#: exactly. The first three run nothing that moves a directory: a source of the shell
-#: snapshot (functions and aliases), ``shopt``, and an edit of ``LD_LIBRARY_PATH``.
-_WRAPPER_SNAPSHOT = re.compile(
-    r"^(\S*bash -c )source [\w./-]*/\.claude/shell-snapshots/snapshot-[\w.-]*\.sh"
-    r" 2>/dev/null \|\| true && "
+#: The start of the line Claude Code wraps around every Bash command: ``bash -c`` sourcing
+#: a shell snapshot. What follows it is Claude Code's own prelude, which changes with
+#: every release, so it is recognised by where it sits, never by its text.
+_WRAPPER_START = re.compile(
+    r"^\S*bash -c source [\w./-]*/\.claude/shell-snapshots/snapshot-[\w.-]*\.sh(?=\s)"
 )
-_WRAPPER_SHOPT = re.compile(r"\\builtin shopt -u extglob 2>/dev/null \|\| true && ")
-_WRAPPER_LD_PATH = re.compile(
-    r"\{ 'eval' 'case \":\$\{LD_LIBRARY_PATH:-/\}:\" in \*\":(?P<p>[\w./-]+):\"\*\) :;; "
-    r"\*\) LD_LIBRARY_PATH=\"(?P=p)\$\{LD_LIBRARY_PATH:\+:\$LD_LIBRARY_PATH\}\";; esac' "
-    r"2>/dev/null \|\| :; \} && "
-)
-#: The command itself: ``eval '<literal>'`` (``'\''`` is an embedded quote), then the
-#: line that records the final directory.
+#: The end of that line: ``eval '<literal>'`` (``'\''`` is an embedded quote), then the
+#: line that records the final directory. The literal is the user's command.
 _WRAPPER_EVAL = re.compile(
     r"eval '(?P<literal>(?:[^']|'\\'')*)' < /dev/null && pwd -P >\| /tmp/claude-[0-9a-f]+-cwd\s*$"
 )
@@ -532,15 +525,21 @@ _CODE_RUNNING_WORDS = frozenset({"eval", "source", "."})
 _EXPORTED_FUNCTION = "BASH_FUNC_"
 
 
-def _without_claude_wrapper(command_line: str) -> str:
-    """The command line with the known Claude Code wrapper pieces replaced by what they run.
+def _split_claude_wrapper(command_line: str) -> tuple[str, str] | None:
+    """The ``(prelude, user command)`` of a Claude Code wrapper line, else ``None``.
 
-    A piece that does not match exactly stays in place, to be judged as it is.
+    A wrapper starts with ``bash -c source <snapshot>`` and ends with the
+    ``eval '<literal>' < /dev/null && pwd -P >| /tmp/claude-<hex>-cwd`` line. The
+    text between is Claude Code's prelude; the decoded literal is the command.
     """
-    text = _WRAPPER_SNAPSHOT.sub(r"\1", command_line, count=1)
-    text = _WRAPPER_SHOPT.sub("", text, count=1)
-    text = _WRAPPER_LD_PATH.sub("", text, count=1)
-    return _WRAPPER_EVAL.sub(lambda found: found.group("literal").replace("'\\''", "'"), text)
+    start = _WRAPPER_START.match(command_line)
+    if start is None:
+        return None
+    end = _WRAPPER_EVAL.search(command_line, start.end())
+    if end is None:
+        return None
+    literal = end.group("literal").replace("'\\''", "'")
+    return command_line[start.end() : end.start()], literal
 
 
 def _word_runs_code(word: str) -> bool:
@@ -551,8 +550,9 @@ def _word_runs_code(word: str) -> bool:
 def _runs_unseen_code(command_line: str, environment: str) -> bool:
     """Whether the process may run code its own text does not show, which may move the base.
 
-    Deny by default: after the known Claude Code wrapper is taken off, the line
-    is released only when everything it runs is visible text. It holds on a
+    Deny by default: for a recognised Claude Code wrapper only the user's command
+    (its eval literal) is judged, otherwise the whole line; it is released only
+    when everything judged is visible text. It holds on a
     backtick, on the word ``eval``, ``source`` or ``.`` in any quoting, on a
     ``$`` outside the value of a ``NAME=value`` word (a run-time command name or
     argument), and on any exported function in the environment (``BASH_FUNC_``).
@@ -561,7 +561,15 @@ def _runs_unseen_code(command_line: str, environment: str) -> bool:
     """
     if _EXPORTED_FUNCTION in environment:
         return True
-    text = _without_claude_wrapper(command_line)
+    text = command_line
+    split = _split_claude_wrapper(command_line)
+    if split is not None:
+        # The prelude is Claude Code's own text, fixed by the release and not by the
+        # user's command (which is only the literal), so the word rule would hold on
+        # its own `$` and `eval`. A directory change in it still holds.
+        prelude, text = split
+        if _BASE_CHANGE.search(prelude):
+            return True
     if "`" in text:
         return True
     if any(_word_runs_code(word) for word in _WORD_BREAKS.split(text)):

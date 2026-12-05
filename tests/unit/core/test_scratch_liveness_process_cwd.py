@@ -7,6 +7,7 @@ session id must not be held by it: the relative path never reaches the worktree.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar
 
@@ -241,12 +242,36 @@ USER_COMMAND = "PATH=/x/bin:$PATH python scripts/qa/run_pyright_check.py --json 
     f"{FILE_RELATIVE} 2>&1"
 )
 
+# The current Claude Code prelude (live probe, N869): unalias blocks and a long
+# LD_LIBRARY_PATH sanitiser whose own text holds `$`, `eval` and embedded quotes.
+CURRENT_PRELUDE = (
+    "{ \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && "
+    "{ \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 "
+    "|| true && { 'eval' 'case \":${LD_LIBRARY_PATH:-/}:\" in *[:\\;][!/]*) "
+    '__cc_lib_rest="${LD_LIBRARY_PATH}:"; while :; do case "$__cc_lib_rest" in '
+    "'\"'\"''\"'\"') break;; esac; __cc_lib_size=${#__cc_lib_rest}; "
+    "case \"$__cc_lib_entry\" in /*|'\"'\"'$ORIGIN'\"'\"') :;; *) __cc_lib_drop=1;; esac; "
+    "done;; esac' 2>/dev/null || :; } && "
+)
+CLAUDE_WRAPPER_CURRENT = (
+    f"/bin/bash -c source {SNAPSHOT} 2>/dev/null || true && {CURRENT_PRELUDE}"
+    f"eval '{USER_COMMAND}' < /dev/null && pwd -P >| /tmp/claude-553a-cwd"
+)
+
 
 def claude_wrapped(user_command: str) -> str:
     """The Claude Code wrapper line with ``user_command`` as its eval literal."""
     quoted = user_command.replace("'", "'\\''")
     wrapper = CLAUDE_WRAPPER.replace(f"eval '{USER_COMMAND}'", f"eval '{quoted}'")
     assert wrapper != CLAUDE_WRAPPER or user_command == USER_COMMAND
+    return wrapper
+
+
+def claude_wrapped_current(user_command: str) -> str:
+    """The current-release wrapper line with ``user_command`` as its eval literal."""
+    quoted = user_command.replace("'", "'\\''")
+    wrapper = CLAUDE_WRAPPER_CURRENT.replace(f"eval '{USER_COMMAND}'", f"eval '{quoted}'")
+    assert wrapper != CLAUDE_WRAPPER_CURRENT or user_command == USER_COMMAND
     return wrapper
 
 
@@ -328,9 +353,29 @@ class TestDenyByDefault:
         wrapper = claude_wrapped(f"echo 'it'; cat {FILE_RELATIVE}")
         assert process_entry(wrapper, OTHER_WORKTREE, self.ENVIRON) is False
 
-    def test_a_wrapper_piece_that_does_not_match_exactly_is_judged(self) -> None:
-        odd = CLAUDE_WRAPPER.replace("shopt -u extglob", "shopt -u extglob; eval $X")
-        assert process_entry(odd, OTHER_WORKTREE, self.ENVIRON) is True
+    def test_the_current_wrapper_with_a_visible_command_is_released(self) -> None:
+        environ = f"{self.ENVIRON} {NOISY_ENVIRON} OLDPWD=/main"
+        assert process_entry(CLAUDE_WRAPPER_CURRENT, OTHER_WORKTREE, environ) is False
+
+    @pytest.mark.parametrize("user, extra", ROUND_FOUR)
+    def test_inside_the_current_wrapper_literal_is_held(self, user: str, extra: str) -> None:
+        wrapper = claude_wrapped_current(user.format(f=FILE_RELATIVE))
+        assert process_entry(wrapper, OTHER_WORKTREE, f"{self.ENVIRON} {extra}") is True
+
+    @pytest.mark.parametrize("make", [claude_wrapped, claude_wrapped_current])
+    def test_a_directory_change_in_the_prelude_is_held(self, make: Callable[[str], str]) -> None:
+        wrapper = make(USER_COMMAND).replace(
+            "2>/dev/null || true && ", f"2>/dev/null || true && {CHDIR} /x && ", 1
+        )
+        assert wrapper != make(USER_COMMAND)
+        assert process_entry(wrapper, OTHER_WORKTREE, self.ENVIRON) is True
+
+    def test_a_line_ending_in_the_eval_literal_without_the_snapshot_start_is_judged_whole(
+        self,
+    ) -> None:
+        tail = f"eval '{USER_COMMAND}' < /dev/null && pwd -P >| /tmp/claude-1-cwd"
+        line = f"/bin/bash -c true && {tail}"
+        assert process_entry(line, OTHER_WORKTREE, self.ENVIRON) is True
 
 
 class TestACommandLineThatRunsUnseenCodeHolds:
