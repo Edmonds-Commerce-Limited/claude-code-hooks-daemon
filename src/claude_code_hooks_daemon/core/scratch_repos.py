@@ -65,6 +65,11 @@ from claude_code_hooks_daemon.core.branch_records import (
     ROUTE_KEY,
     TOUCHED_KEY,
 )
+from claude_code_hooks_daemon.core.scratch_worktree_release import (
+    POINTER_HOLD,
+    UNREADABLE_HOLD,
+    worktree_hold,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GitResult,
@@ -198,6 +203,9 @@ class RepoKind(enum.Enum):
     STANDALONE = "standalone"
     RELATED = "related"
     REGISTERED_WORKTREE = "registered worktree"
+    #: A registered worktree the sweep may release: detached, its HEAD held by a ref, no
+    #: tracked change (:mod:`~claude_code_hooks_daemon.core.scratch_worktree_release`).
+    DETACHED_WORKTREE = "detached worktree"
     OUTSIDE_POINTING = "points outside the entry"
     BROKEN = "not judged"
 
@@ -236,6 +244,9 @@ class RepoFindings:
     standalone_roots: tuple[str, ...] = ()
     #: Roots of every other repository: P7 stops at the deepest root holding a path.
     other_roots: tuple[str, ...] = ()
+    #: Roots (from the scratch root) of the DETACHED_WORKTREE repositories: once the entry
+    #: is archived the apply step removes their registrations.
+    releasable_worktrees: tuple[str, ...] = ()
 
 
 def _shas(text: str) -> list[str] | None:
@@ -486,6 +497,37 @@ def _target(base: Path, pointer: str, entry: Path, what: str) -> Path:
     return lexical
 
 
+def _worktree_hold(marker: Path, project: ProjectGit) -> str:
+    """What holds the registered worktree whose ``.git`` file is ``marker``; "" when it may go.
+
+    Git runs with ``--git-dir`` on the worktree's own record, which must lie in this
+    project's ``worktrees`` directory: a ``.git`` file naming anything else is not trusted.
+    """
+    try:
+        pointer = _read_pointer(marker, _GITDIR_PREFIX)
+    except _Broken:
+        return POINTER_HOLD
+    common = project.runner(project.root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common.returncode != 0 or not common.stdout.strip():
+        return UNREADABLE_HOLD.format(what="rev-parse --git-common-dir")
+    admin = Path(os.path.realpath(os.path.normpath(marker.parent / pointer)))
+    records = Path(os.path.realpath(Path(common.stdout.strip()) / "worktrees"))
+    if admin.parent != records:
+        return POINTER_HOLD
+
+    def run(*args: str) -> GitResult:
+        return project.runner(
+            marker.parent,
+            *NESTED_GIT_FLAGS,
+            f"--git-dir={admin}",
+            f"--work-tree={marker.parent}",
+            *args,
+            env=NESTED_GIT_ENV,
+        )
+
+    return worktree_hold(run)
+
+
 def _locate(root: Path, entry: Path, marker: str, project: ProjectGit) -> _Repo:
     path = root / marker
     try:
@@ -498,10 +540,13 @@ def _locate(root: Path, entry: Path, marker: str, project: ProjectGit) -> _Repo:
     if stat.S_ISREG(info.st_mode) and path.name == _GIT_MARKER:
         real_dir = Path(os.path.realpath(path.parent))
         if project.worktrees is not None and real_dir in project.worktrees:
+            hold = _worktree_hold(path, project)
+            if not hold:
+                raise _Decided(RepoKind.DETACHED_WORKTREE, "")
             raise _Decided(
                 RepoKind.REGISTERED_WORKTREE,
-                f"{marker} is a registered worktree of the project: remove it with "
-                f"`git worktree remove {shlex.quote(str(path.parent))}`, never a tree delete",
+                f"{marker} is a registered worktree of the project and {hold}; or remove it "
+                f"with `git worktree remove {shlex.quote(str(path.parent))}`, never a tree delete",
             )
         gitdir = _target(path.parent, _read_pointer(path, _GITDIR_PREFIX), entry, marker)
     elif stat.S_ISDIR(info.st_mode):
@@ -1053,6 +1098,7 @@ def classify_entry(
     covered: list[str] = []
     standalone: set[str] = set()
     others: set[str] = set()
+    releasable: list[str] = []
     for marker in [*markers, *_bare_candidates(root, node_set, markers)]:
         kind, reasons, cover = _classify_one(root, entry, marker, node_set, project)
         kinds[marker] = kind
@@ -1060,6 +1106,8 @@ def classify_entry(
             standalone.update(cover)
             continue
         others.add(marker.removesuffix(f"/{_GIT_MARKER}"))
+        if kind is RepoKind.DETACHED_WORKTREE:
+            releasable.append(marker.removesuffix(f"/{_GIT_MARKER}"))
         if kind is RepoKind.BROKEN:
             stuck.extend(reasons)
         elif reasons:
@@ -1078,6 +1126,7 @@ def classify_entry(
         git_dirs,
         tuple(sorted(standalone)),
         tuple(sorted(others - standalone)),
+        tuple(sorted(releasable)),
     )
 
 
@@ -1128,6 +1177,8 @@ def _classify_one(
             [f"{path_relative_to(repo.gitdir, root).as_posix()}/", *tracked],
         )
     except _Decided as decided:
+        if decided.kind is RepoKind.DETACHED_WORKTREE:
+            return decided.kind, [], []
         return (
             decided.kind,
             [str(decided) if marker in str(decided) else f"{marker}: {decided}"],

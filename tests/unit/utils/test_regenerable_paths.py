@@ -96,9 +96,7 @@ class TestSelfInstallRuntimeStores:
         "entry",
         ["untracked/cache-sidecar/", "untracked/stop-events.jsonl", "untracked/thread-registry/"],
     )
-    def test_they_are_not_defaults_because_a_client_keeps_them_elsewhere(
-        self, entry: str
-    ) -> None:
+    def test_they_are_not_defaults_because_a_client_keeps_them_elsewhere(self, entry: str) -> None:
         # Writers use ProjectContext.daemon_untracked_dir(): <project>/untracked/ only in
         # self-install mode, .claude/hooks-daemon/untracked/ in a client.
         assert is_regenerable(entry, DEFAULT_REGENERABLE_STORES) is False
