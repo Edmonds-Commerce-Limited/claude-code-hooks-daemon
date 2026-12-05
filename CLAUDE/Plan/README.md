@@ -216,7 +216,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
-- [00648: daemon memory trim](Completed/00648-daemon-memory-trim/PLAN.md) - Complete at merges of PR 427-429, 431, 433-435, 438, 440-442 and 445 + the archiving commit (GitHub #401: measured baseline and replayed growth, streamed transcript reads, capped caches, trimmed the git scan, moved the scratch inventory out of process, dropped the stale link-index copy, stopped the nitpick first read parsing the whole transcript, and added a recycling RSS ceiling; live daemon 371 MiB at 14 minutes before, 139 MiB after; release notes 194-196, 198)
+- [00648: daemon memory trim](Completed/00648-daemon-memory-trim/PLAN.md) - Complete at merges of PR 427-429, 431, 433-435, 438, 440-442 and 445 + the archiving commit (GitHub #401: measured baseline and replayed growth, streamed transcript reads, capped caches, trimmed the git scan, moved the scratch inventory out of process, dropped the stale link-index copy, stopped the nitpick first read parsing the whole transcript, and added a recycling RSS ceiling; live daemon 371 MiB at 14 minutes before, 139 MiB after; fresh-start RSS essentially unchanged; release notes 184-185, 187-188, 190-191, 193-196, 198)
 
 - [00647: start never kills a healthy daemon](Completed/00647-start-never-kills-a-healthy-daemon/PLAN.md) - Complete at merge `b0ed9c487` (PR 390) + the archiving commit (GitHub #382, closed: `start` reuses a live daemon of this project found through the discovery file instead of enforcing over it, and an env override that cannot be the current uid's is ignored with a loud warning; reproduction checked live after merge; release note 165)
 
@@ -341,18 +341,18 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 84 + 538 + 14 = **636 folders**, spanning
-  **633 distinct plan numbers** — three numbers carry two folders each, the
+- **Folder-to-number reconciliation**: 86 + 538 + 14 = **638 folders**, spanning
+  **635 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names
   (`001-`, `002-`, `003-`), so they count as present. That leaves **14** of the
-  647 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
+  649 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
   00145, 00191, 00195, 00210, 00258, 00300, 00303, 00325, 00611 — abandoned drafts, numbers
   burned by transient probes (00195 during the v3.51.0 acceptance run, 00258
   during the v3.54.0 one), one withdrawn duplicate (00210, scaffolded by a
   sub-agent that then found Plan 00208 already covered the work), and 00611,
   filed only on an unmerged work branch (commit `833dcf072`).
-  633 + 14 = 647. ✅
+  635 + 14 = 649. ✅
 
   Note on **00191**: it stays folderless deliberately. The number was claimed
   by a branch that renumbered itself and was never merged; Plan 00267

@@ -62,9 +62,9 @@ There is no memory ceiling, watchdog or recycle today. The only automatic exit i
 ## Success Criteria
 
 - [x] The measured baseline and the measured growth over a replayed long session, before and after, are both recorded in this plan ([BASELINE.md](BASELINE.md), [growth-results.md](growth-results.md), Task 2.5).
-- [x] The fresh-start RSS is measurably lower, and growth over the replayed session is bounded. Before: 324-355 MiB RSS in a long session, 455 MiB high-water; a fresh restart reached 371-389 MiB within 14 minutes. After: 111-123 MiB at restart, 139 MiB at 14 minutes; replay growth plateaus (Task 2.2 unit b).
+- [x] The fresh-start RSS is measurably lower, and growth over the replayed session is bounded. Met for the running daemon, not for the instant of start: the fresh-start RSS itself is essentially unchanged (111-114 MiB in BASELINE.md before, 111-123 MiB at restart after; Task 2.1 saved about 0.9 MB). What fell is the RSS a daemon reaches once it runs: before, 324-355 MiB in a long session with a 455 MiB high-water, and 371-389 MiB within 14 minutes of a restart; after, 139 MiB at 14 minutes. Replay growth plateaus (Task 2.2 unit b).
 - [x] The RSS ceiling recycles a daemon in a test without dropping a hook call.
-- [x] Shipped changes sit in the pending-release holding area (CLAUDE/UPGRADES/UNRELEASED/) until a release: release notes 194-196 and 198 (197 is Plan 00474's).
+- [x] Shipped changes sit in the pending-release holding area (CLAUDE/UPGRADES/UNRELEASED/) until a release: release notes 184-185, 187-188, 190-191, 193-196 and 198 (197 is Plan 00474's).
 
 ## Delivery & Milestones
 
