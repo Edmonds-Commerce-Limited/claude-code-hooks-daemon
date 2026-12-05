@@ -189,11 +189,27 @@ class LinkIndex:
         self.root = root
         self._listings = listings
         self._overflowed = overflowed
+        self._released: str | None = None
         self._lock = threading.Lock()
 
     @property
     def overflowed(self) -> bool:
         return self._overflowed
+
+    @property
+    def directory_count(self) -> int:
+        """How many directory listings the index holds."""
+        return len(self._listings)
+
+    def release(self, reason: str) -> None:
+        """Drop the listings while a rebuild replaces this index; each verify reports ``reason``.
+
+        Plan 00648 Task 2.5: a stale or corrupt index can never verify again, and
+        holding its listings beside the new build doubled the index's peak memory.
+        """
+        with self._lock:
+            self._listings = {}
+            self._released = reason
 
     def verify(self) -> Bounded[LinkScanResult]:
         """What the project holds NOW, or a stopped result naming why that cannot be told."""
@@ -201,6 +217,8 @@ class LinkIndex:
         if self._overflowed:
             return stopped(empty, _OVERFLOWED)
         with self._lock:
+            if self._released is not None:
+                return stopped(empty, self._released)
             return self._verify_locked(empty)
 
     def _verify_locked(self, empty: LinkScanResult) -> Bounded[LinkScanResult]:
@@ -243,6 +261,7 @@ class LinkIndex:
             seen[path] = current
             if len(seen) > BUILD_DIRECTORY_CAP:
                 self._overflowed = True
+                self._listings = {}
                 return stopped(empty, _OVERFLOWED)
             if current.unlistable or current.links:
                 holding.append(path)
@@ -335,6 +354,9 @@ def link_scan_for(root: str) -> Bounded[LinkScanResult] | None:
         return None
     result = held.verify()
     if not result.complete and result.reason in (_OVERFLOWED, _STALE, _DEADLINE, _CORRUPT):
+        if result.reason in (_STALE, _CORRUPT):
+            # Neither recovers on a later verify; a deadline miss may, so it keeps its listings.
+            held.release(result.reason)
         _start_build(key)
     return result
 
