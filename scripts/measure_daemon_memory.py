@@ -22,7 +22,7 @@ Four measurements, each a subcommand, none of which touches a running daemon:
 ``diff``        Top allocation sites by size growth between two snapshots.
 
 Run it with the project venv's python and ``PYTHONPATH=<checkout>/src``. See
-``CLAUDE/Plan/00648-daemon-memory-trim/BASELINE.md`` for the exact commands.
+``CLAUDE/Plan/Completed/00648-daemon-memory-trim/BASELINE.md`` for the exact commands.
 """
 
 from __future__ import annotations
