@@ -15,6 +15,8 @@ missing one fail locally rather than only in CI.
 
 import os
 import subprocess
+import threading
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -1043,15 +1045,36 @@ class TestRunGitRecords:
         assert status == 127
 
     def test_a_listing_that_outruns_the_timeout_is_killed(self, tmp_git_repo: Path) -> None:
+        started = time.monotonic()
         status = run_git_records(
             tmp_git_repo,
             "-c",
-            "alias.slow=!sleep 30",
+            "alias.slow=!sleep 10",
             "slow",
             on_record=lambda record: None,
             timeout=_SHORT_TIMEOUT,
         )
+        elapsed = time.monotonic() - started
         assert status == GIT_TIMED_OUT
+        # The alias's ``sleep`` is a grandchild holding git's stdout: killing git
+        # alone would leave this call blocked on it until the sleep ended.
+        assert elapsed < 5
+
+    def test_a_set_cancel_event_stops_git_promptly(self, tmp_git_repo: Path) -> None:
+        cancel = threading.Event()
+        threading.Timer(0.2, cancel.set).start()
+        started = time.monotonic()
+        status = run_git_records(
+            tmp_git_repo,
+            "-c",
+            "alias.slow=!sleep 10",
+            "slow",
+            on_record=lambda record: None,
+            timeout=Timeout.GIT_CONTEXT * 6,
+            cancel=cancel,
+        )
+        assert time.monotonic() - started < 5
+        assert status != 0
 
     def test_an_exhausted_deadline_spawns_nothing(self, tmp_git_repo: Path) -> None:
         with mock.patch("subprocess.Popen") as popen:

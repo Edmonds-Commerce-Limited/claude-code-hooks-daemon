@@ -26,11 +26,13 @@ from __future__ import annotations
 
 import logging
 import os
+import select
+import signal
 import subprocess  # nosec B404 — only ever runs the trusted system ``git`` binary
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -406,6 +408,7 @@ def run_git_records(
     on_record: Callable[[bytes], None],
     timeout: float = Timeout.GIT_CONTEXT,
     env: Mapping[str, str] | None = None,
+    cancel: threading.Event | None = None,
 ) -> int:
     """Run ``git -C <cwd> <args>`` and hand each NUL-terminated record to ``on_record``.
 
@@ -417,6 +420,11 @@ def run_git_records(
     "could not run" status when git could not start. Like :func:`run_git` it
     never raises for those, and a non-zero status means the records already
     delivered may be incomplete.
+
+    git runs in its own process group and the whole group is killed on timeout
+    or cancel, so a helper git spawned (an alias, a filter) that still holds the
+    stdout pipe cannot keep this call blocked. Setting ``cancel`` stops git and
+    returns promptly with a non-zero status.
     """
     argv = ["git", "-C", str(cwd), *args]
     active = _DEADLINE.get()
@@ -430,6 +438,7 @@ def run_git_records(
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             env=_child_environment(env),
+            start_new_session=True,
         )
     except OSError as exc:
         log_and_continue(
@@ -440,35 +449,68 @@ def run_git_records(
 
     def expire() -> None:
         timed_out.set()
-        process.kill()
+        _kill_group(process)
 
     timer = threading.Timer(timeout, expire)
     timer.start()
-    try:
-        _deliver_records(process, on_record)
-        status = process.wait()
-    finally:
-        timer.cancel()
-        if process.poll() is None:
-            process.kill()
+    with process:  # closes the stdout pipe whatever happens below
+        try:
+            cancelled = _deliver_records(process, on_record, cancel)
+            if cancelled:
+                _kill_group(process)
+            status = process.wait()
+        finally:
+            timer.cancel()
+            # Always: a helper may outlive git itself and still hold the pipe.
+            _kill_group(process)
             process.wait()
-    return GIT_TIMED_OUT if timed_out.is_set() else status
+    if timed_out.is_set():
+        return GIT_TIMED_OUT
+    return _CANCELLED_STATUS if cancelled else status
 
 
-def _deliver_records(process: subprocess.Popen[bytes], on_record: Callable[[bytes], None]) -> None:
-    """Feed ``on_record`` each NUL-terminated record of ``process``'s stdout."""
+#: Returned when the caller's ``cancel`` event stopped git (not a git exit status).
+_CANCELLED_STATUS: Final[int] = 130
+#: How often a silent git is checked for a cancel request, in seconds.
+_CANCEL_POLL_SECONDS: Final[float] = 0.1
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    """Kill git's whole process group (git runs as its own session leader)."""
+    with suppress(ProcessLookupError, PermissionError):  # group already gone
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def _deliver_records(
+    process: subprocess.Popen[bytes],
+    on_record: Callable[[bytes], None],
+    cancel: threading.Event | None,
+) -> bool:
+    """Feed ``on_record`` each NUL-terminated record of ``process``'s stdout.
+
+    Returns True when ``cancel`` was set and delivery stopped early.
+    """
     stream = process.stdout
     if stream is None:
-        return
+        return False
     pending = b""
     descriptor = stream.fileno()
-    while chunk := os.read(descriptor, _STREAM_CHUNK_BYTES):
+    while True:
+        if cancel is not None:
+            if cancel.is_set():
+                return True
+            if not select.select([descriptor], [], [], _CANCEL_POLL_SECONDS)[0]:
+                continue
+        chunk = os.read(descriptor, _STREAM_CHUNK_BYTES)
+        if not chunk:
+            break
         *records, pending = (pending + chunk).split(_NUL)
         for record in records:
             if record:
                 on_record(record)
     if pending:
         on_record(pending)
+    return False
 
 
 class _HasReturncode(Protocol):

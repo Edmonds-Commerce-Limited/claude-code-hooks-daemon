@@ -7,12 +7,14 @@ which ``--others`` alone never reports.
 """
 
 import subprocess
+import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from claude_code_hooks_daemon.utils import git_file_states
+from claude_code_hooks_daemon.utils import git_file_states, git_repo
 from claude_code_hooks_daemon.utils.git_file_states import (
     GitFileStates,
     gitignore_negation,
@@ -20,6 +22,7 @@ from claude_code_hooks_daemon.utils.git_file_states import (
     scan_git_file_states_for_event,
     unignore_advice,
 )
+from claude_code_hooks_daemon.utils.git_repo import git_deadline
 from claude_code_hooks_daemon.utils.protected_pathspecs import git_pathspecs
 from claude_code_hooks_daemon.utils.secret_file_matching import protected_among
 from tests.support.git_fixtures import git_setup_timeout
@@ -83,7 +86,7 @@ class TestScanGitFileStates:
         assert states is not None
         assert not states.is_ignored("sub/tracked_ignored.txt")
 
-    def test_all_paths_is_every_state(self, repo: Path) -> None:
+    def test_every_state_set_holds_its_paths(self, repo: Path) -> None:
         states = scan_git_file_states(repo)
         assert states is not None
         assert {"tracked.txt", "ignored.txt", "visible.txt", ".gitignore"} <= _every_path(states)
@@ -311,6 +314,75 @@ class TestAnIgnoredSymlinkToAProtectedTargetIsKept:
         assert specs is not None
         with patch.object(git_file_states, "run_git_records", return_value=124):
             assert scan_git_file_states(linked, pathspecs=specs) is None
+
+
+class TestTheLinkPassFollowsTheCaller:
+    PATTERNS = ("**/*.drprot",)
+
+    def test_a_callers_deadline_reaches_the_link_pass(self, repo: Path) -> None:
+        seen: list[object] = []
+
+        def fake(*args: object, **kwargs: object) -> int:
+            seen.append(git_repo._DEADLINE.get())
+            return 0
+
+        specs = git_pathspecs(self.PATTERNS, repo)
+        assert specs is not None
+        with patch.object(git_file_states, "run_git_records", side_effect=fake):
+            with git_deadline(time.monotonic() + 60):
+                scan_git_file_states(repo, pathspecs=specs)
+        assert seen
+        assert seen[0] is not None
+
+    def test_an_early_exit_stops_the_link_stream_promptly(self, repo: Path) -> None:
+        def stream(*args: object, **kwargs: object) -> int:
+            cancel = kwargs["cancel"]
+            assert isinstance(cancel, threading.Event)
+            return 130 if cancel.wait(20) else 0
+
+        failed = subprocess.CompletedProcess([], 1, "", "")
+        specs = git_pathspecs(self.PATTERNS, repo)
+        assert specs is not None
+        started = time.monotonic()
+        with (
+            patch.object(git_file_states, "run_git_records", side_effect=stream),
+            patch.object(git_file_states, "run_git", return_value=failed),
+        ):
+            assert scan_git_file_states(repo, pathspecs=specs) is None
+        assert time.monotonic() - started < 5
+
+
+class TestNonAsciiNamesAreJudged:
+    """git C-quotes a non-ASCII name unless listed with ``-z``."""
+
+    PATTERNS = ("**/*.drprot",)
+
+    @pytest.fixture()
+    def named(self, repo: Path) -> Path:
+        (repo / ".gitignore").write_text("ign/\n")
+        (repo / "ign").mkdir()
+        (repo / "ign" / "café.drprot").write_text("x\n")
+        (repo / "café.drprot").write_text("x\n")
+        _git(repo, "add", "-f", "café.drprot")
+        return repo
+
+    def test_the_whole_scan_finds_them(self, named: Path) -> None:
+        states = scan_git_file_states(named)
+        assert states is not None
+        assert states.protected_relpaths(named, self.PATTERNS) == [
+            "café.drprot",
+            "ign/café.drprot",
+        ]
+
+    def test_the_narrowed_scan_finds_them(self, named: Path) -> None:
+        specs = git_pathspecs(self.PATTERNS, named)
+        assert specs is not None
+        states = scan_git_file_states(named, pathspecs=specs)
+        assert states is not None
+        assert states.protected_relpaths(named, self.PATTERNS) == [
+            "café.drprot",
+            "ign/café.drprot",
+        ]
 
 
 class TestProtectedRelpaths:

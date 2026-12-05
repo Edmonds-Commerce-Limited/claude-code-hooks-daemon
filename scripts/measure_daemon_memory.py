@@ -364,7 +364,7 @@ def measure_gitscan(project_root: Path) -> dict[str, object]:
         "after": after,
         "tracked": len(states.tracked),
         "ignored_untracked": len(states.ignored_untracked),
-        "all_paths": len(states.all_paths),
+        "all_paths": len(states.tracked | states.visible | states.ignored_untracked),
     }
 
 

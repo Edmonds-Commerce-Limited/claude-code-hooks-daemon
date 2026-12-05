@@ -11,6 +11,7 @@ rules. Git also evaluates negations (``!path``) and rule order exactly as it
 will when the file is added, which a hand-rolled gitignore matcher would not.
 """
 
+import contextvars
 import logging
 import os
 import re
@@ -106,9 +107,22 @@ def scan_git_file_states(
     # The link pass is a second, streamed read of the ignored listing; it runs
     # beside the other listings (each is its own git process) so it costs their
     # slowest, not their sum.
+    # The worker runs in a copy of this context so a caller's ``git_deadline``
+    # bounds it too, and ``stop`` makes an early exit (an unanswered listing, an
+    # exception) kill the link stream instead of waiting for it to finish.
+    stop = threading.Event()
     with ThreadPoolExecutor(max_workers=1) as pool:
-        links = pool.submit(_ignored_untracked_symlinks, project_root, timeout)
-        return _scan(project_root, timeout, pathspecs, links)
+        links = pool.submit(
+            contextvars.copy_context().run,
+            _ignored_untracked_symlinks,
+            project_root,
+            timeout,
+            stop,
+        )
+        try:
+            return _scan(project_root, timeout, pathspecs, links)
+        finally:
+            stop.set()
 
 
 def _scan(
@@ -270,8 +284,12 @@ def unignore_advice(relpath: str) -> str:
     return _UNIGNORE_ADVICE.format(negation=gitignore_negation(relpath), relpath=relpath)
 
 
-def _ignored_untracked_symlinks(project_root: Path, timeout: float) -> frozenset[str] | None:
+def _ignored_untracked_symlinks(
+    project_root: Path, timeout: float, stop: threading.Event
+) -> frozenset[str] | None:
     """The ignored untracked paths that are symlinks, or ``None`` when git could not say.
+
+    Setting ``stop`` abandons the listing (the result is then ``None``).
 
     The whole listing is streamed and only links are kept, so memory stays with
     the (few) links rather than every ignored file of the working copy.
@@ -294,6 +312,7 @@ def _ignored_untracked_symlinks(project_root: Path, timeout: float) -> frozenset
         "--exclude-standard",
         on_record=keep_if_link,
         timeout=timeout,
+        cancel=stop,
     )
     if status != 0:
         logger.warning(
@@ -313,7 +332,9 @@ def _git_paths(
 ) -> frozenset[str] | None:
     # ``--`` ends the flags, so a pathspec can never be read as one.
     pathspec_args = () if pathspecs is None else ("--", *pathspecs)
-    result = run_git(project_root, "ls-files", *flags, *pathspec_args, timeout=timeout)
+    # ``-z``: without it git C-quotes a non-ASCII name ("caf\303\251"), which then
+    # matches no protected glob and names no file on disk.
+    result = run_git(project_root, "ls-files", "-z", *flags, *pathspec_args, timeout=timeout)
     if result.returncode != 0:
         # Exit 124 is run_git's "ran out of time"; 127 is "git could not run".
         logger.warning(
@@ -323,4 +344,4 @@ def _git_paths(
             timeout,
         )
         return None
-    return frozenset(line for line in result.stdout.splitlines() if line)
+    return frozenset(record for record in result.stdout.split("\0") if record)
