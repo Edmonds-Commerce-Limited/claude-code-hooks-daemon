@@ -10,15 +10,23 @@ when a nitpick trigger fires.
 
 from __future__ import annotations
 
+import json
 import logging
+import threading
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.core.transcript_reader import TranscriptReader
 from claude_code_hooks_daemon.nitpick.protocol import NitpickState
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.transcript_stream import ReverseLines
 
 logger = logging.getLogger(__name__)
+
+# A session with no stored offset yet reads from the start of its transcript.
+_FILE_START_OFFSET = 0
 
 # Pseudo-event name constant
 PSEUDO_EVENT_NAME = "nitpick"
@@ -34,6 +42,44 @@ _UTC_SUFFIX = "Z"
 _UTC_OFFSET = "+00:00"
 
 
+def _parse_timestamp(stamp: object) -> datetime | None:
+    """A transcript timestamp as an aware datetime, or None when absent or unparseable."""
+    if not isinstance(stamp, str) or not stamp:
+        return None
+
+    written_at: datetime | None = None
+    try:
+        written_at = datetime.fromisoformat(stamp.replace(_UTC_SUFFIX, _UTC_OFFSET))
+    except ValueError as error:
+        log_and_continue(
+            logger,
+            error,
+            reason="an unparseable timestamp leaves the record audited (fail open)",
+            level=logging.DEBUG,
+        )
+
+    if written_at is not None and written_at.tzinfo is None:
+        written_at = written_at.replace(tzinfo=UTC)
+    return written_at
+
+
+def _line_timestamp(line: bytes) -> datetime | None:
+    """The timestamp of one JSONL line, or None when it is not a record carrying one."""
+    data: object = None
+    try:
+        data = json.loads(line)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        log_and_continue(
+            logger,
+            error,
+            reason="a line that is not JSON has no timestamp and does not end the scan",
+            level=logging.DEBUG,
+        )
+    if not isinstance(data, dict):
+        return None
+    return _parse_timestamp(data.get(_TIMESTAMP_FIELD))
+
+
 class NitpickSetup:
     """Callable setup for the nitpick pseudo-event.
 
@@ -42,7 +88,7 @@ class NitpickSetup:
     assistant_messages, or None if no new messages to audit.
     """
 
-    __slots__ = ("_reader", "_started_at", "_states")
+    __slots__ = ("_lock", "_reader", "_started_at", "_states")
 
     def __init__(self, started_at: datetime | None = None) -> None:
         """Initialise with shared transcript reader and empty state map.
@@ -56,6 +102,7 @@ class NitpickSetup:
         self._reader = TranscriptReader()
         self._states: dict[str, NitpickState] = {}
         self._started_at = started_at or datetime.now(UTC)
+        self._lock = threading.Lock()
 
     def __call__(self, hook_input: dict[str, Any], session_id: str) -> dict[str, Any] | None:
         """Read transcript and return enriched hook_input.
@@ -72,15 +119,21 @@ class NitpickSetup:
         if not transcript_path:
             return None
 
-        state = self._get_or_create_state(session_id)
+        # Two triggers for one session can arrive together. The read-and-update
+        # of the offset is one step, so a fresh state is scanned and parsed once.
+        with self._lock:
+            state = self._get_or_create_state(session_id)
 
-        # Read new messages incrementally from last byte offset
-        new_messages, new_offset = self._reader.read_incremental(
-            transcript_path, state.last_byte_offset
-        )
+            if state.last_byte_offset == _FILE_START_OFFSET:
+                state.last_byte_offset = self._first_offset_at_or_after_start(transcript_path)
 
-        # Update byte offset
-        state.last_byte_offset = new_offset
+            # Read new messages incrementally from last byte offset
+            new_messages, new_offset = self._reader.read_incremental(
+                transcript_path, state.last_byte_offset
+            )
+
+            # Update byte offset
+            state.last_byte_offset = new_offset
 
         # Filter to assistant messages only
         assistant_messages = TranscriptReader.filter_assistant_messages(new_messages)
@@ -123,20 +176,41 @@ class NitpickSetup:
         silently dropped, and some fixtures carry no timestamp at all.
         """
         raw = getattr(message, "raw", None) or {}
-        stamp = raw.get(_TIMESTAMP_FIELD)
-        if not isinstance(stamp, str) or not stamp:
-            return True
+        written_at = _parse_timestamp(raw.get(_TIMESTAMP_FIELD))
+        return written_at is None or written_at >= self._started_at
 
+    def _first_offset_at_or_after_start(self, transcript_path: str) -> int:
+        """Byte offset of the first record written at or after the daemon start.
+
+        Scans the transcript backwards one bounded chunk at a time, parsing one
+        line at a time, and stops at the first record older than the start, so
+        the records written before the daemon started are never held in memory.
+        A line with no usable timestamp does not stop the scan: it is audited,
+        as ``_is_after_start`` audits it. Reaching byte 0 returns 0.
+        """
+        path = Path(transcript_path)
         try:
-            written_at = datetime.fromisoformat(stamp.replace(_UTC_SUFFIX, _UTC_OFFSET))
-        except ValueError:
-            logger.debug("NitpickSetup: unparseable transcript timestamp %r — auditing", stamp)
-            return True
-
-        if written_at.tzinfo is None:
-            written_at = written_at.replace(tzinfo=UTC)
-
-        return written_at >= self._started_at
+            size = path.stat().st_size
+            with path.open("rb") as handle:
+                cursor = size
+                boundary = size
+                for line in ReverseLines(handle, size):
+                    line_start = cursor - len(line)
+                    cursor = line_start - 1
+                    if line.strip():
+                        written_at = _line_timestamp(line)
+                        if written_at is not None and written_at < self._started_at:
+                            return boundary
+                    boundary = line_start
+        except OSError as error:
+            log_and_continue(
+                logger,
+                error,
+                reason=f"an unreadable {path} falls back to reading from byte 0, as before",
+                level=logging.DEBUG,
+            )
+            return _FILE_START_OFFSET
+        return _FILE_START_OFFSET
 
     def get_state(self, session_id: str) -> NitpickState | None:
         """Get the NitpickState for a session (for testing/inspection).
