@@ -8,6 +8,7 @@ session id must not be held by it: the relative path never reaches the worktree.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -250,6 +251,52 @@ class TestACommandLineThatRunsUnseenCodeHolds:
     def test_is_held(self, command: str, extra: str) -> None:
         environ = f"{self.ENVIRON} {extra}".strip()
         assert process_entry(command, OTHER_WORKTREE, environ) is True
+
+    STATEMENT_STARTS: ClassVar[list[tuple[str, str]]] = [
+        ("$PRE && cat {f}", PRE),
+        ('source "$RC" && cat {f}', "RC=rcfile"),
+        ('. "$RC" && cat {f}', "RC=rcfile"),
+        ("`cat g` && cat {f}", ""),
+        ("true\n$PRE\ncat {f}", PRE),
+        ("true\nsource rc\ncat {f}", ""),
+        ("if false; then :; else $PRE; fi; cat {f}", PRE),
+        ("if $PRE; then cat {f}; fi", PRE),
+        ("while $PRE; do cat {f}; done", PRE),
+        ("until $PRE; do cat {f}; done", PRE),
+        ("true; elif $PRE; then cat {f}", PRE),
+        ("! $PRE; cat {f}", PRE),
+        ("! time $PRE; cat {f}", PRE),
+        ("command $PRE; cat {f}", PRE),
+        ("builtin $PRE; cat {f}", PRE),
+        ("time $PRE; cat {f}", PRE),
+        ("exec $PRE; cat {f}", PRE),
+        ('exec source "$RC"; cat {f}', "RC=rcfile"),
+    ]
+
+    @pytest.mark.parametrize("user, extra", STATEMENT_STARTS)
+    def test_a_statement_start_inside_the_claude_code_eval_literal_is_held(
+        self, user: str, extra: str
+    ) -> None:
+        user_command = user.format(f=FILE_RELATIVE)
+        quoted = user_command.replace("'", "'\\''")
+        wrapper = CLAUDE_WRAPPER.replace(
+            f"eval 'PATH=/x/bin:$PATH python scripts/qa/run_pyright_check.py --json > "
+            f"{FILE_RELATIVE} 2>&1'",
+            f"eval '{quoted}'",
+        )
+        assert wrapper != CLAUDE_WRAPPER
+        environ = f"{self.ENVIRON} {extra}".strip()
+        assert process_entry(wrapper, OTHER_WORKTREE, environ) is True
+
+    @pytest.mark.parametrize("user, extra", STATEMENT_STARTS)
+    def test_a_statement_start_in_a_bare_dash_c_script_is_held(self, user: str, extra: str) -> None:
+        environ = f"{self.ENVIRON} {extra}".strip()
+        command = "bash -c " + user.format(f=FILE_RELATIVE)
+        assert process_entry(command, OTHER_WORKTREE, environ) is True
+
+    def test_a_dash_c_double_dash_script_is_held(self) -> None:
+        command = f'bash -c -- "$PRE"; cat {FILE_RELATIVE}'
+        assert process_entry(command, OTHER_WORKTREE, f"{self.ENVIRON} {self.PRE}") is True
 
     def test_the_real_claude_code_wrapper_is_judged_elsewhere(self) -> None:
         environ = f"PWD={OTHER_WORKTREE} {NOISY_ENVIRON} OLDPWD=/main"

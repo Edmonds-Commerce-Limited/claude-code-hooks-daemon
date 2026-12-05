@@ -504,9 +504,20 @@ _BASE_CHANGE = re.compile(
 #: text is in the command line and is judged like any other text.
 _EVAL_UNSEEN = re.compile(r"(?<![\w./-])['\"]?eval['\"]?(?:\s+(?!')|\s*$)")
 
-#: Where a statement starts: text start, a separator, a keyword, or the script after ``-c``.
-#: Leading ``NAME=value`` words are skipped (they run nothing).
-_STATEMENT_START = r"(?:^|[;&|{(]|\bthen\b|\bdo\b|(?<!\S)-[A-Za-z]*c(?=\s))\s*(?:\w+=\S*\s+)*"
+#: Words that run the command after them (or a condition list whose commands run).
+_COMMAND_PREFIX_WORDS = r"\b(?:then|do|else|elif|if|while|until|command|builtin|time|exec)\b|!"
+
+#: Where a statement starts, the one set every rule below shares: text or line start, a
+#: separator, a prefix word, the script after ``-c`` (or ``-c --``), or the opening
+#: quote of an ``eval`` literal (every Claude Code command runs as ``eval '<command>'``).
+_START_POINT = (
+    r"(?:^|[\n;&|{(]|" + _COMMAND_PREFIX_WORDS + r"|(?<!\S)-[A-Za-z]*c(?=\s)(?:\s+--(?=\s))?"
+    r"|(?<![\w./-])['\"]?eval['\"]?\s+')"
+)
+
+#: A statement start, then any ``NAME=value`` words and prefix words (they run nothing
+#: themselves) up to the command name.
+_STATEMENT_START = _START_POINT + r"\s*(?:(?:\w+=\S*|" + _COMMAND_PREFIX_WORDS + r")\s+)*"
 
 #: ``source`` or ``.`` at a statement start, and the file it reads.
 _SOURCE = re.compile(_STATEMENT_START + r"(?:source|\.)\s+['\"]?(\S*)")
