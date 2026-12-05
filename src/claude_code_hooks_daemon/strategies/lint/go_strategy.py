@@ -33,6 +33,18 @@ _MODULE_CONTEXT_MARKERS: tuple[str, ...] = (
     # a platform suffix), so there is nothing to vet: go exits 1 without a finding.
     "build constraints exclude all Go files",
 )
+# The installed Go cannot satisfy the module's `go` directive and will not fetch
+# a newer toolchain (`GOTOOLCHAIN=local`, or the download fails). Real messages:
+#   go: go.mod requires go >= 1.27 (running go 1.26.0; GOTOOLCHAIN=local)
+#   go: download go1.27 for linux/arm64: toolchain not available
+# Anchored to the start of a line with the `go: ` prefix the go command itself
+# prints, so a vet finding that merely quotes the text (`./f.go:5:2: ...`) is
+# never taken for an environment fault.
+_TOOLCHAIN_MISMATCH = re.compile(
+    r"^go: (?:go\.(?:mod|work) requires go >= \S+"
+    r"|download go\S+ for \S+: toolchain not available)",
+    re.MULTILINE,
+)
 
 
 #: ``gofmt -l -e`` lists unformatted files and exits 0 for them, so only a
@@ -120,7 +132,9 @@ class GoLintStrategy:
         in a repository that is not a Go module, while a real vet finding or a
         syntax error still denies.
         """
-        return any(marker in output for marker in _MODULE_CONTEXT_MARKERS)
+        return any(marker in output for marker in _MODULE_CONTEXT_MARKERS) or bool(
+            _TOOLCHAIN_MISMATCH.search(output)
+        )
 
     def get_acceptance_tests(self) -> list[Any]:
         """Return acceptance tests for Go lint strategy."""

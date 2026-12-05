@@ -140,6 +140,43 @@ class TestMockedShapes:
         assert result.decision.value == "allow"
         assert "NOT checked" in " ".join(result.context)
 
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "go: go.mod requires go >= 1.27 (running go 1.26.0; GOTOOLCHAIN=local)\n",
+            "go: go.work requires go >= 1.27 (running go 1.26.0; GOTOOLCHAIN=local)\n",
+            "go: downloading go1.27 (linux/arm64)\n"
+            "go: download go1.27 for linux/arm64: toolchain not available\n",
+        ],
+    )
+    @patch(_SUBPROCESS)
+    def test_a_go_toolchain_mismatch_is_an_advisory_not_a_deny(
+        self, mock_subprocess: MagicMock, handler: LintOnEditHandler, tmp_path: Path, message: str
+    ) -> None:
+        _module(tmp_path)
+        target = _write(tmp_path / "t.go", "package m\n")
+        failed = _failed(message)
+        failed.returncode = 1
+        mock_subprocess.run.side_effect = [_ok(), failed]
+
+        result = handler.handle(_hook_input(target))
+
+        assert result.decision.value == "allow"
+        assert "NOT checked" in " ".join(result.context)
+
+    @patch(_SUBPROCESS)
+    def test_a_finding_that_merely_quotes_a_toolchain_message_still_denies(
+        self, mock_subprocess: MagicMock, handler: LintOnEditHandler, tmp_path: Path
+    ) -> None:
+        _module(tmp_path)
+        target = _write(tmp_path / "q.go", "package m\n")
+        mock_subprocess.run.side_effect = [
+            _ok(),
+            _failed('./q.go:5:12: fmt.Printf format %d has arg "go.mod requires go >= 1.27"\n'),
+        ]
+
+        assert handler.handle(_hook_input(target)).decision.value == "deny"
+
 
 @_requires_go
 class TestLiveGoToolchain:
