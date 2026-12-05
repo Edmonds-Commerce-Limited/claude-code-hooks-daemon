@@ -10004,21 +10004,21 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Source**: the dogfood sweep after PR #411, worktree `fix-n846-merged-worktree-evacuation`.
 
-**Evidence**: "evacuation refused: classification incomplete: 6 git pointer(s) unknown (first: n846fix2/bt-red/test_an_unreadable_pointer_mak0/project/untracked/scratch/b/.git), so which entries other entries depend on is unknown". The directory is a pytest base-temp copy whose fixtures are built to hold unreadable `.git` pointers. Nothing changes them, so every later sweep refuses the same way.
+**Evidence**: "evacuation refused: classification incomplete: 6 git pointer(s) unknown (first: n846fix2/bt-red/test_an_unreadable_pointer_mak0/project/untracked/scratch/b/.git), so which entries other entries depend on is unknown". The directory is a pytest base-temp copy whose fixtures are built to hold unreadable `.git` pointers. Nothing changes them, so every later sweep refused the same way.
 
-**Severity**: MEDIUM: one test capture in a worktree's scratch keeps a merged branch in the pool for good, with no route out but a human.
+**Severity**: MEDIUM: one test capture in a worktree's scratch kept a merged branch in the pool for good, with no route out but a human.
 
-**Status**: ⬜ Open. Fix direction: find out what an unknown pointer can actually depend on. If a pointer that cannot be read, or whose target is gone, can hold no work but the files beside it, judge it as such rather than failing the whole classification. Otherwise hold only the entry that contains it, not every entry. Test first, with a real unreadable pointer.
+**Status**: ✅ Fixed. An unreadable pointer can name only the files beside it plus refs in a git directory that archiving never touches, and an evacuation deletes nothing without a restorable archive. So an evacuation no longer fails the whole classification on it: every actionable row stays STUCK (archived never-expiring) while PROTECTED, KEPT and LIVE rows still hold. A plain sweep keeps the incomplete report, and its message now names the way out. Release note 176.
 
 ### N860 — a merged worktree's loose `untracked/` file is held as live by a reference nothing running makes
 
 **Source**: the dogfood sweep after PR #411, worktree `fix-n846-pidless-record-release`.
 
-**Evidence**: "evacuation refused: untracked/green.txt: renamed-back (entry is live)", and the same for `untracked/qa.txt`. The other loose files and scratch entries of that worktree were archived in the same pass, and two scratch entries a background command named were released as quiet past the release window. Not yet established: what names these two files. Candidates are a pid-less background record from another worktree naming the same relative path, which the loose-entry liveness check may not release as the scratch path does, or a live process.
+**Evidence**: "evacuation refused: untracked/green.txt: renamed-back (entry is live)", and the same for `untracked/qa.txt`. Established: no running process and no pid record names either file (`untracked/background-processes.jsonl` holds no pid at all, and the loose-entry check ignores finished records). Tracked files of that branch cite them: `tests/integration/test_background_tracker_harvester_roundtrip.py` names `untracked/qa.txt` and a Plan 00254 journal names `untracked/green.txt`. The claim's reference re-check refused a loose entry a tracked file names, and the claim reports every refusal as "entry is live".
 
-**Severity**: MEDIUM: a merged branch stays in the pool while the false hold lasts.
+**Severity**: MEDIUM: a merged branch stayed in the pool for as long as any tracked file cited a capture's name.
 
-**Status**: ⬜ Open. Fix direction: find what holds them. If it is a record or process for another checkout, or a quiet pid-less record, apply the scratch path's release rules and the process working-directory check (N855) to loose entries too. A real hold stays a hold.
+**Status**: ✅ Fixed. A loose entry a tracked file cites (or whose references are unknown) is judged REFERENCED and archived never-expiring, exactly as the scratch path does. A real live process or running record still holds. Release note 176.
 
 ### N861 — project_containment resolves a relative redirect target against the project root, ignoring a leading `cd`
 

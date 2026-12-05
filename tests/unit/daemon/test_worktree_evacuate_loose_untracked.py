@@ -225,6 +225,35 @@ class TestEvacuation:
         assert _restore(main, archive_id) == 1
         assert (main / "untracked" / "brief.md").read_bytes() == b"mine"
 
+    def test_n860_a_note_a_tracked_file_cites_is_archived_never_expiring(self, main: Path) -> None:
+        """A tracked journal cites ``untracked/qa.txt``: the cited file is archived, not refused.
+
+        The scratch path archives a REFERENCED entry under a never-expiring hold; a loose
+        entry gets the same rule, so a cited capture no longer keeps the worktree.
+        """
+        now = time.time() + 3 * _DAY
+        worktree = _worktree(main)
+        (worktree / "journal.md").write_text("tailed untracked/qa.txt\n", encoding="utf-8")
+        git(worktree, "add", "journal.md")
+        git(worktree, "commit", "-q", "-m", "cite a capture")
+        _old(worktree / "untracked" / "qa.txt", b"qa", now)
+        _old(worktree / "untracked" / "other.txt", b"other", now)
+
+        result = _evacuate(main, now)
+
+        assert result.evacuated, result.lines
+        ids = _ids(result)
+        assert len(ids) == 2
+        assert not (worktree / "untracked" / "qa.txt").exists()
+        records = (main / "untracked" / "scratch-archive" / "index.jsonl").read_text()
+        parsed = [json.loads(line) for line in records.splitlines()]
+        by_path = {record["original_path"]: record for record in parsed}
+        assert by_path["untracked/qa.txt"]["verdict"] == "REFERENCED"
+        assert by_path["untracked/qa.txt"]["expires_at"] is None
+        assert by_path["untracked/other.txt"]["expires_at"] is not None
+        for archive_id in ids:
+            assert _restore(main, archive_id) == 0
+
     def test_a_background_command_naming_a_note_keeps_it(self, main: Path) -> None:
         now = time.time() + 3 * _DAY
         _old(_worktree(main) / "untracked" / "brief.md", b"brief", now)

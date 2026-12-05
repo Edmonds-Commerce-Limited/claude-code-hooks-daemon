@@ -7402,6 +7402,8 @@ class _ScratchSources:
     release_finished_after_minutes: float | None = None
     #: Classify a young entry's repositories too (a merged worktree's evacuation, N846).
     classify_young_repos: bool = False
+    #: A merged worktree's evacuation: an unreadable git pointer is a note, not a refusal of the sweep (N859).
+    evacuating: bool = False
     #: When set, ``cwds`` reads the process table through it, so a run reads it once.
     shared_reading: Any = None
 
@@ -7534,6 +7536,7 @@ class _ScratchSources:
             scandir=self.scandir,
             plan_dir=self.config.plan_workflow.directory,
             classify_young_repos=self.classify_young_repos,
+            evacuating=self.evacuating,
         )
 
 

@@ -344,7 +344,11 @@ class TestFreshFacts:
         entry(root, "e1")
         fake = FakeFacts([row("e1")], referenced={"e1"})
         result = apply_sweep(store, fake.facts(), settings(root, tar))
-        assert outcome_of(result, "e1").outcome == "renamed-back"
+        outcome = outcome_of(result, "e1")
+        assert outcome.outcome == "renamed-back"
+        # N860: the refusal names the reference, not liveness.
+        assert "referenced" in outcome.reason
+        assert "live" not in outcome.reason
         assert (root / "e1" / "a.txt").exists()
 
     def test_a_failing_fact_source_refuses_the_entry(

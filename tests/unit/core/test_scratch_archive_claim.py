@@ -203,10 +203,36 @@ class TestClaim:
     def test_liveness_failure_renames_back(self, root: Path, root_fd: int) -> None:
         _entry(root)
         expected = fingerprint_at(root_fd, "e1", max_inodes=100)
-        result = claim(root_fd, "e1", expected, max_inodes=100, liveness_ok=lambda: False)
+        result = claim(
+            root_fd, "e1", expected, max_inodes=100, liveness_check=lambda: "entry is live"
+        )
         assert isinstance(result, RenamedBack)
         assert "live" in result.reason
         assert (root / "e1" / "a.txt").exists()
+
+    def test_the_checks_own_reason_is_carried_to_the_renamed_back_result(
+        self, root: Path, root_fd: int
+    ) -> None:
+        _entry(root)
+        expected = fingerprint_at(root_fd, "e1", max_inodes=100)
+        result = claim(
+            root_fd,
+            "e1",
+            expected,
+            max_inodes=100,
+            liveness_check=lambda: "entry is referenced by a tracked file",
+        )
+        assert isinstance(result, RenamedBack)
+        assert result.reason == "entry is referenced by a tracked file"
+
+    def test_a_check_returning_none_keeps_the_claim(self, root: Path, root_fd: int) -> None:
+        _entry(root)
+        expected = fingerprint_at(root_fd, "e1", max_inodes=100)
+        result = claim(root_fd, "e1", expected, max_inodes=100, liveness_check=lambda: None)
+        assert not isinstance(result, RenamedBack)
+        result.close()
+        result_name = result.claimed_name
+        assert (root / result_name / "a.txt").exists()
 
     def test_never_replaces_an_existing_claim_name_dir(self, root: Path, root_fd: int) -> None:
         _entry(root)
