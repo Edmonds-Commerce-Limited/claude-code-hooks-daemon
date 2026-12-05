@@ -466,9 +466,12 @@ owner override above.
   - On 2026-10-10 at 09:35 UTC the gate lifted a later pause by itself, on an `issue-sdlc` tick: it re-read usage,
     found it back under the ceiling, and released the session about 22.5 hours before the pause's recorded resume
     (2026-10-11 08:02). So an early lift on falling usage is observed; a lift at the resume time is not.
-  - Still open: Task 6.1. The override hid the window's climb to 100%.
+  - Task 6.1 (an active override made visible) has since landed.
 
-  Left unticked until Phase 6 lands.
+  **Blocked on an external event.** Every task is done. What is left unobserved is the cron swap
+  and the lift at the resume time, and those need this repository's always-on session to reach
+  80% of a window and stay paused through its reset. No agent can cause that. Ticked from that
+  session's transcript when it happens.
 
 - [x] Missing or stale usage data never stops a session (Task 4.7; acceptance step 6 and the
   chain test).
