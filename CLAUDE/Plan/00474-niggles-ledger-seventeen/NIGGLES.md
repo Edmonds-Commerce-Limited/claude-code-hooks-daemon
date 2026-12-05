@@ -10262,4 +10262,4 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM. Each such worktree, and everything under it, stays in scratch for good and counts against the scratch cap.
 
-**Status**: ⬜ Open. Fix direction: list those daemon runtime stores as regenerable, and give a detached, clean worktree inside scratch (HEAD held by a ref, nothing but regenerable or archived content) a removal route in the scratch sweep that archives its loose files first.
+**Status**: ✅ Fixed. The three runtime stores are in the self-install regenerable list, and the scratch sweep now archives a detached worktree in scratch (HEAD held by a ref, no tracked change) whole once it is due and then prunes its record; a worktree on an unheld commit, with tracked changes or with a branch stays PROTECTED, its reason naming the fix.

@@ -7809,6 +7809,7 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
     )
     from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, find_gnu_tar
     from claude_code_hooks_daemon.core.scratch_references import build_references
+    from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
 
     try:
         tar = find_gnu_tar()
@@ -7867,6 +7868,8 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         # so expiry here would judge the main checkout's archives by this
         # checkout's claims and references (Task 6.2 row): expire nothing.
         expire=(sources.store_checkout or sources.repo).resolve() == sources.repo.resolve(),
+        # A detached worktree the sweep archives has its record pruned afterwards (N880).
+        release_worktrees=WorktreeRelease(sources.repo),
     )
     if not settings.expire:
         print(

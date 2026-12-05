@@ -74,6 +74,16 @@ SELF_INSTALL_RUNTIME_STORES: tuple[str, ...] = (
     "untracked/daemon.launch.lock",
     "untracked/relay-build/",
     "untracked/relay-repair/",
+    # The Stop handler's event log (auto_continue_stop) and the per-session heartbeats
+    # (thread_registry) are rebuilt on the daemon's next start. Like the per-agent cache
+    # rows below they are written under ProjectContext.daemon_untracked_dir(), so a
+    # worktree whose own hooks ran holds them (N880).
+    # cache-sidecar/ is NOT rebuilt: its rows are spend-lever evidence (kept 90 days,
+    # see daemon/paths.py). It is listed, as spend-ledger/ is in the default list, because
+    # a merged worktree's copy is discardable, not because it can be regenerated.
+    "untracked/cache-sidecar/",
+    "untracked/stop-events.jsonl",
+    "untracked/thread-registry/",
 )
 
 #: The scratch notes directory: always a blocker, whatever a project lists.

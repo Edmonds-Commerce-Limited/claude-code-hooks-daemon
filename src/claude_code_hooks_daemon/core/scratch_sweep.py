@@ -87,6 +87,7 @@ from claude_code_hooks_daemon.core.scratch_walk import (
     list_entries,
     walk_entry,
 )
+from claude_code_hooks_daemon.core.scratch_worktree_release import RELEASE_REASON
 from claude_code_hooks_daemon.core.untracked_roots import SweepRoot
 from claude_code_hooks_daemon.utils.birth_time import birth_stamp
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded
@@ -206,6 +207,9 @@ class EntryRow:
     #: (:func:`_carried_down`), never because the entry itself is in use. A merged
     #: worktree's evacuation re-reads that hold with live signals alone (N846).
     held_by_container: bool = False
+    #: Roots, from the scratch root, of the detached worktrees in the entry that the apply
+    #: step releases (archive, then prune) once the entry is archived (N880).
+    releasable_worktrees: tuple[str, ...] = ()
 
     def idle_for(self) -> float:
         """Seconds idle: the exact reading, else the rounded ``age_hours``."""
@@ -951,6 +955,9 @@ def _judge_entry(
     )
     if judgement.verdict is Verdict.UNCERTAIN:
         judgement = _with_p3(root, walk, age, repos, git, judgement)
+    releasable = repos.releasable_worktrees if repos is not None else ()
+    if releasable and judgement.verdict in _ACTIONABLE:
+        judgement = dataclasses.replace(judgement, reasons=(*judgement.reasons, RELEASE_REASON))
     proposal = propose(
         name,
         kind=stats.kind,
@@ -984,6 +991,7 @@ def _judge_entry(
         ttl_hold_proofs=judgement.ttl_hold_proofs,
         idle_seconds=age.age_seconds,
         released_by_finished=released,
+        releasable_worktrees=releasable,
     )
     return row, _entry_pointers(root, resolved_root, name, walk)
 
