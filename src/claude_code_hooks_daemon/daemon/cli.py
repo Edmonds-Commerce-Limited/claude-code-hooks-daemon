@@ -7291,6 +7291,8 @@ def _scratch_pressure_notice(report: Any, pressure: Any) -> str:
 #: The one running ``scratch-inventory-refresh`` child, if any (single-flight guard).
 _inventory_child: "subprocess.Popen[bytes] | None" = None
 _inventory_child_lock = threading.Lock()
+#: How much of a failed refresh child's stderr reaches the daemon log (characters).
+_INVENTORY_CHILD_STDERR_TAIL = 2000
 
 
 def cmd_scratch_inventory_refresh(args: argparse.Namespace) -> int:
@@ -7343,13 +7345,25 @@ def start_scratch_inventory_refresh(repo: Path) -> Any:
             cwd=repo,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             start_new_session=True,
         )
         _inventory_child = child
-    # Reaps the child so no zombie outlives it.
-    threading.Thread(target=child.wait, name="scratch-inventory-reaper", daemon=True).start()
+    threading.Thread(
+        target=_reap_inventory_child, args=(child,), name="scratch-inventory-reaper", daemon=True
+    ).start()
     return child
+
+
+def _reap_inventory_child(child: "subprocess.Popen[bytes]") -> None:
+    """Wait for the refresh child so no zombie outlives it; log its stderr if it failed."""
+    _, err = child.communicate()
+    if child.returncode:
+        logger.error(
+            "scratch inventory refresh child exited %d; the cached file is unchanged: %s",
+            child.returncode,
+            (err or b"").decode("utf-8", errors="replace")[-_INVENTORY_CHILD_STDERR_TAIL:],
+        )
 
 
 def _refresh_scratch_inventory(repo: Path) -> None:

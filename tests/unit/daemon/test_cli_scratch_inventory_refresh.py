@@ -81,8 +81,27 @@ def test_start_spawns_a_detached_child(tmp_path: Path, monkeypatch: pytest.Monke
     assert kwargs["start_new_session"] is True
     assert kwargs["stdin"] == subprocess.DEVNULL
     assert kwargs["stdout"] == subprocess.DEVNULL
-    assert kwargs["stderr"] == subprocess.DEVNULL
+    assert kwargs["stderr"] == subprocess.PIPE
     assert "shell" not in kwargs
+
+
+def test_a_failed_child_is_logged_with_its_stderr(caplog: pytest.LogCaptureFixture) -> None:
+    child = MagicMock()
+    child.communicate.return_value = (None, b"Traceback: boom\n")
+    child.returncode = 1
+    with caplog.at_level("ERROR"):
+        cli._reap_inventory_child(child)
+    assert "exited 1" in caplog.text
+    assert "Traceback: boom" in caplog.text
+
+
+def test_a_successful_child_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    child = MagicMock()
+    child.communicate.return_value = (None, b"")
+    child.returncode = 0
+    with caplog.at_level("ERROR"):
+        cli._reap_inventory_child(child)
+    assert caplog.text == ""
 
 
 def test_start_is_single_flight_while_a_child_runs(
