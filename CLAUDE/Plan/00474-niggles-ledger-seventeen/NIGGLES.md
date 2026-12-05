@@ -10213,3 +10213,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. It blocks a correctly briefed agent entirely until the dispatcher changes directory.
 
 **Status**: ⬜ Open. Recorded only. Fix direction: take the agent's worktree from where it first works, or from the dispatch declaration, not from the dispatcher's directory.
+
+### N876 — branch-sweep: a hard-linked file's change through its other name kept a scratch entry LIVE
+
+**Source**: dogfooding a `branch-sweep --clean --remote --apply` run.
+
+**Evidence**: a merged worktree held a local `git clone` of an active repository. Every object file of the clone was hard-linked to the source repository, and git freshening an existing loose object in the source moved the shared inode's times. The entry's newest change time kept moving, so a finished-background-command record never released and the entry was held LIVE ("changed inside the quiet window") although nothing in the entry had been written.
+
+**Severity**: MEDIUM. A worktree holding a clone of a busy repository could never be evacuated.
+
+**Status**: ✅ Fixed by PR #432. The walk no longer counts the times of a hard-linked regular file unless every name of its inode is inside the entry; other LIVE signals are unchanged.

@@ -121,6 +121,15 @@ def kind_of(mode: int) -> NodeKind:
     return NodeKind.SPECIAL
 
 
+@dataclass
+class _LinkedFile:
+    """A hard-linked regular file: its link count, the names the walk met, one stat."""
+
+    nlink: int
+    names: int
+    info: os.stat_result
+
+
 class _Walk:
     """The state of one entry's walk."""
 
@@ -131,6 +140,7 @@ class _Walk:
         self._scandir = scandir
         self._specials: list[str] = []
         self._markers: list[str] = []
+        self._linked: dict[tuple[int, int], _LinkedFile] = {}
         self.stats = EntryStats(name="", kind=NodeKind.UNREAD, root_ctime_ns=0)
 
     def run(self, name: str) -> str:
@@ -172,9 +182,10 @@ class _Walk:
         if info.st_dev != device:
             return f"{rel} is on a second device"
         kind = kind_of(info.st_mode)
-        mtime_ns = info.st_ctime_ns if info.st_mtime_ns > self._now_ns else info.st_mtime_ns
-        self.stats.newest_mtime_ns = max(self.stats.newest_mtime_ns, mtime_ns)
-        self.stats.newest_ctime_ns = max(self.stats.newest_ctime_ns, info.st_ctime_ns)
+        if kind is NodeKind.FILE and info.st_nlink > 1:
+            self._defer_linked(info)
+        else:
+            self._count_change(info)
         if path.name == GIT_MARKER:
             self._markers.append(rel)
         if kind is not NodeKind.DIRECTORY:
@@ -199,6 +210,28 @@ class _Walk:
             pending.append((child_path, f"{rel}/{child}", child_info))
         return ""
 
+    def _count_change(self, info: os.stat_result) -> None:
+        """Let this inode's mtime and ctime move the entry's newest-change times."""
+        mtime_ns = info.st_ctime_ns if info.st_mtime_ns > self._now_ns else info.st_mtime_ns
+        self.stats.newest_mtime_ns = max(self.stats.newest_mtime_ns, mtime_ns)
+        self.stats.newest_ctime_ns = max(self.stats.newest_ctime_ns, info.st_ctime_ns)
+
+    def _defer_linked(self, info: os.stat_result) -> None:
+        """Hold a hard-linked file's change times back until its link count is known.
+
+        A write through a name OUTSIDE the entry (git freshening an object of the
+        repository a local ``git clone`` shares objects with) moves the inode's times
+        although nobody worked in the entry; counting it would keep such an entry
+        LIVE for as long as the other name is busy. When every name of the inode is
+        inside the entry the write was the owner's own, so :meth:`finish` counts it.
+        """
+        key = (info.st_dev, info.st_ino)
+        seen = self._linked.get(key)
+        if seen is None:
+            self._linked[key] = _LinkedFile(info.st_nlink, 1, info)
+        else:
+            seen.names += 1
+
     def _record_leaf(self, rel: str, kind: NodeKind, info: os.stat_result) -> None:
         self.stats.nodes.append(Node(rel, kind, info.st_size))
         self.stats.bytes += info.st_size
@@ -209,6 +242,9 @@ class _Walk:
 
     def finish(self) -> EntryStats:
         """The stats, with the lists that need the whole walk filled in."""
+        for linked in self._linked.values():
+            if linked.names >= linked.nlink:
+                self._count_change(linked.info)
         self.stats.special_files = tuple(sorted(self._specials))
         self.stats.git_markers = tuple(sorted(self._markers))
         self.stats.nodes.sort(key=lambda node: node.path)
