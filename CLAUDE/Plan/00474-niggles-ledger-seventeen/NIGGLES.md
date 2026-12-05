@@ -10085,3 +10085,21 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM: a pre-existing class gap. The guard judges words it can see, but this reader takes its paths from another command's output.
 
 **Status**: ⬜ Open. Fix direction: treat a dereferencing archiver that reads names on stdin (`cpio -L`/`--dereference`, `pax -L`, `tar -h -T -`) as reading every path under the current directory, so its links are checked. Otherwise record the shape as an accepted uncovered row in the corpus. Add tests for the literal and computed `cd` forms.
+
+### N866 — secret_file_guard: running a written script is never judged on its content, so the Write check is the only stop
+
+**Source**: the adversarial review of PR #422 (issue #421), which was rejected.
+
+**Evidence** (origin/main 1015e1291, both verdicts reproduced):
+
+- The Bash route judges only the command line. `bash x.sh`, `./x.sh`, `source x.sh`, `. x.sh`, `sh -c "$(cat x.sh)"`, `make` and `python3 x.py` are allowed whatever the script contains. No code in `secret_file_guard.py` or `secret_file_matching.py` reads a script named on a command line; their only file reads are git-config lookups. The script-content check's docstring (`secret_file_guard.py` around 1907) notes the script runs later and nothing checks it then.
+- So the Write check (R-SECRET-SCRIPT-AUTHOR) is the only stop on a script that reads a protected file, and any gap in it is a gap in the guard.
+- Gaps on main with a FINISHED link scan, so not caused by PR #422: a written script holding `tar -C "$R" -hcf - .` is allowed, and so is `cat ../dl`, where `dl` is a folder holding a link to a protected file. A `plan/ci.yml` that runs such commands is also allowed.
+
+**Severity**: HIGH: a two-step route, write and then run, around a secrets guard. Each gap in the Write check becomes a read.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Judge a script's content when it is run, at least for `bash`/`sh`/`source`/`.`/`./x` naming a file in the project, by running the same content scan the Write route uses.
+- Close the finished-scan gaps above, with tests.
+- Treat YAML CI files that run shell (`run:` blocks) as scripts.
