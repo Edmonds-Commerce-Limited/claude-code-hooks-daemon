@@ -810,6 +810,21 @@ def _flush_before_fork() -> None:
             _detach_from_a_closed_reader(stream)
 
 
+def _start_memory_profile(project_path: Path) -> None:
+    """Start the opt-in tracemalloc profile (Plan 00648); a bad setting is logged, not fatal."""
+    from claude_code_hooks_daemon.daemon import tracemalloc_profile
+
+    try:
+        tracemalloc_profile.start_if_enabled(project_path, os.environ)
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="the tracemalloc profile is a diagnostic: a mistyped setting is reported loudly and the daemon starts without it",
+            level=logging.ERROR,
+        )
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     """Start daemon in background.
 
@@ -1133,6 +1148,8 @@ def _start_under_launch_lock(
         serving=_serving,
         deferred_startup=controller.take_deferred_startup(),
     )
+
+    _start_memory_profile(project_path)
 
     try:
         asyncio.run(daemon.start())

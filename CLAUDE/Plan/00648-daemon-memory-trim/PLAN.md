@@ -30,13 +30,18 @@ There is no memory ceiling, watchdog or recycle today. The only automatic exit i
 ### Phase 1: Measure
 
 - [x] ✅ **Task 1.1**: Baseline. Measure RSS, PSS and USS of a freshly started daemon, and `python -X importtime` for its imports. List the heaviest modules and handlers loaded at start that most sessions never use. Done: see [BASELINE.md](BASELINE.md) (script `scripts/measure_daemon_memory.py`).
-- [ ] ⬜ **Task 1.2**: Growth. Run a daemon under `tracemalloc` (opt-in, behind an environment variable) through a replayed long session: tool calls, sub-agent stops, status-line ticks. Diff snapshots by allocation site. The candidates the source read named (#401) are `transcript_spend` per-transcript request-id sets and whole-tail reads, plus module-level dicts in `validation`, `config_cache`, `spend_ledger`, `shell_snapshot`, `path_exclusion` and `registry`.
+- [x] ✅ **Task 1.2**: Growth. Run a daemon under `tracemalloc` (opt-in, behind an environment variable) through a replayed long session: tool calls, sub-agent stops, status-line ticks. Diff snapshots by allocation site. The candidates the source read named (#401) are `transcript_spend` per-transcript request-id sets and whole-tail reads, plus module-level dicts in `validation`, `config_cache`, `spend_ledger`, `shell_snapshot`, `path_exclusion` and `registry`. Done: see [growth-results.md](growth-results.md) (`HOOKS_DAEMON_TRACEMALLOC`, `scripts/measure_daemon_memory.py replay` and `diff`).
 - [x] ✅ **Task 1.3**: A `hooks-daemon` verb or status field that reports the daemon's own RSS and peak, so seats can see it without `ps`.
 
 ### Phase 2: Trim
 
 - [ ] ⬜ **Task 2.1**: Lazy-load handlers and heavy modules that are disabled or rarely fire, guided by Task 1.1.
-- [ ] ⬜ **Task 2.2**: Bound or evict every cache and per-session structure that Task 1.2 shows growing, with tests that hold the bound.
+- [ ] ⬜ **Task 2.2**: Bound or evict every cache and per-session structure that Task 1.2 shows growing, with tests that hold the bound. Targets from [growth-results.md](growth-results.md):
+  - RSS grows with the event count while the Python-traced total stays flat. Find the untraced growth first (allocator fragmentation, a C extension or per-event subprocess output); that is where the RSS climb is.
+  - `core/handler_history.py` record deque and `write_clobber_guard` per-session path set: bounded by their caps (1,000 records, 2,000 paths), so they only need the cap kept under test.
+  - `utils/path_exclusion._TOKEN_CACHE`, `shell_snapshot._cache`, `validation._REPO_DETECTION_CACHE`, `config_cache._CACHE`, `registry._DISCOVERY_CACHE`: no growth with N here; give the ones keyed by an open-ended value (`_TOKEN_CACHE` by pattern, `shell_snapshot._cache` by directory, `_REPO_DETECTION_CACHE` by path) a size cap anyway, since a real session has more distinct keys than this replay.
+  - `transcript_spend` entries: evicted at SubagentStop, so bounded while agents stop; an agent that never stops keeps its request-id set. Add an idle eviction.
+  - Stop events cost seconds each and grow with the transcript (see the timing table); that makes a long session's total time quadratic. Find the transcript-linear part before Task 2.3.
 - [ ] ⬜ **Task 2.3**: Stream transcript reads instead of reading a whole tail into memory.
 
 ### Phase 3: Ceiling

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -114,3 +115,52 @@ class TestPercentile:
 
     def test_kib_to_mib_one_decimal(self, measure: ModuleType) -> None:
         assert measure.kib_to_mib(211724) == pytest.approx(206.8, abs=0.05)
+
+
+class TestReplayHelpers:
+    """The synthetic-session builders of the ``replay`` mode (Plan 00648 Task 1.2)."""
+
+    def test_each_appended_request_has_a_new_id(self, measure: ModuleType, tmp_path: Path) -> None:
+        transcript = tmp_path / "t" / "s.jsonl"
+        measure.append_requests(transcript, 0, 2)
+        measure.append_requests(transcript, 2, 2)
+        ids = [json.loads(line)["requestId"] for line in transcript.read_text().splitlines()]
+        assert ids == ["req_0", "req_1", "req_2", "req_3"]
+
+    def test_the_event_cycle_covers_every_kind(self, measure: ModuleType, tmp_path: Path) -> None:
+        transcript = tmp_path / "s.jsonl"
+        events = [measure.replay_event(i, tmp_path, transcript) for i in range(10)]
+        assert [e["event"] for e in events] == [
+            "PreToolUse",
+            "PostToolUse",
+            "PreToolUse",
+            "PostToolUse",
+            "PreToolUse",
+            "PostToolUse",
+            "Status",
+            "PreToolUse",
+            "SubagentStop",
+            "Stop",
+        ]
+
+    def test_paths_and_agents_are_new_each_cycle(self, measure: ModuleType, tmp_path: Path) -> None:
+        transcript = tmp_path / "s.jsonl"
+        first = measure.replay_event(8, tmp_path, transcript)["hook_input"]
+        second = measure.replay_event(18, tmp_path, transcript)["hook_input"]
+        assert first["agent_id"] != second["agent_id"]
+        assert first["agent_transcript_path"] != second["agent_transcript_path"]
+
+    def test_diff_ranks_sites_by_growth(self, measure: ModuleType, tmp_path: Path) -> None:
+        import tracemalloc
+
+        tracemalloc.start(1)
+        try:
+            tracemalloc.take_snapshot().dump(str(tmp_path / "a.snap"))
+            held = [bytes(1000) for _ in range(200)]
+            tracemalloc.take_snapshot().dump(str(tmp_path / "b.snap"))
+        finally:
+            tracemalloc.stop()
+        rows = measure.diff_snapshots(tmp_path / "a.snap", tmp_path / "b.snap", 5)
+        assert held
+        assert rows[0]["size_diff"] >= 200_000
+        assert len(rows) <= 5
