@@ -358,13 +358,24 @@ class TestParkedPool:
         config = _config(parked={"cap": 3})
         assert creation_verdict(repo, config, "fresh", now=NOW).decision == "allow"
 
-    def test_parked_pool_at_cap_denies_with_its_own_rule(self, repo: Path) -> None:
+    def test_parked_pool_exactly_at_cap_allows_with_a_warning(self, repo: Path) -> None:
+        """Issue 387: a cap is the number allowed, so a pool AT it still lets work start."""
         _parked_repo(repo, 2)
+        verdict = creation_verdict(repo, _config(parked={"cap": 2}), "fresh", now=NOW)
+        assert verdict.decision == "warn"
+        assert verdict.rule_id is None
+        text = "\n".join(verdict.lines)
+        assert "Parked branches: 2 (cap 2" in text and "are at the cap" in text
+        assert "before starting another" not in text
+
+    def test_parked_pool_over_cap_denies_with_its_own_rule(self, repo: Path) -> None:
+        _parked_repo(repo, 3)
         verdict = creation_verdict(repo, _config(parked={"cap": 2}), "fresh", now=NOW)
         assert verdict.decision == "deny"
         assert verdict.rule_id == RuleID.BRANCH_PARKED_POOL
         text = "\n".join(verdict.lines)
-        assert "Parked branches: 2 (cap 2" in text
+        assert "Parked branches: 3 (cap 2" in text and "are over the cap" in text
+        assert "are at the cap" not in text
         assert "branches.parked.cap" in text
         assert "held0" in text and "held1" in text
         assert "branch-park held0 --clear" in text
@@ -372,8 +383,15 @@ class TestParkedPool:
         assert POOL_DELETE_CONDITION in text
 
     def test_unset_parked_cap_follows_the_wip_cap(self, repo: Path) -> None:
-        _parked_repo(repo, 2)
+        _parked_repo(repo, 3)
         assert creation_verdict(repo, _config(cap=2), "fresh", now=NOW).decision == "deny"
+        assert creation_verdict(repo, _config(cap=3), "fresh", now=NOW).decision == "warn"
+
+    def test_a_stale_park_still_denies_when_the_pool_is_only_at_cap(self, repo: Path) -> None:
+        _parked_repo(repo, 2, days_ago=40)
+        verdict = creation_verdict(repo, _config(parked={"cap": 2}), "fresh", now=NOW)
+        assert verdict.decision == "deny"
+        assert verdict.rule_id == RuleID.BRANCH_PARKED_POOL
 
     def test_a_stale_parked_branch_denies_under_the_cap(self, repo: Path) -> None:
         _parked_repo(repo, 1, days_ago=31)
@@ -511,14 +529,47 @@ class TestMergedPool:
         config = _config(merged={"mode": "off"})
         assert build_inventory(repo, config, now=NOW).records["done"].stale is False
 
-    def test_merged_at_cap_denies_with_its_own_rule_and_clean_line(self, repo: Path) -> None:
+    def test_merged_exactly_at_cap_allows_with_a_warning(self, repo: Path) -> None:
         for name in ("a", "b"):
+            _keep(repo, _merged_distinct(repo, name), days_ago=1)
+        verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
+        assert verdict.decision == "warn"
+        assert verdict.rule_id is None
+        assert "are at the cap" in "\n".join(verdict.lines)
+
+    def test_merged_over_cap_heading_says_over(self, repo: Path) -> None:
+        for name in ("a", "b", "c"):
+            _keep(repo, _merged_distinct(repo, name), days_ago=1)
+        verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
+        assert "are over the cap" in "\n".join(verdict.lines)
+
+    def test_a_stale_merged_branch_still_denies_when_the_pool_is_only_at_cap(
+        self, repo: Path
+    ) -> None:
+        tip = _merged_distinct(repo, "a")
+        labels = {
+            "a": {
+                "group": "merged",
+                "action": None,
+                "stage": None,
+                "stale": "true",
+                "local_tip": tip,
+            }
+        }
+        verdict = creation_verdict(
+            repo, _config(merged={"cap": 1}), "fresh", labels=labels, now=NOW
+        )
+        assert verdict.decision == "deny"
+        assert verdict.rule_id == RuleID.BRANCH_MERGED_POOL
+
+    def test_merged_over_cap_denies_with_its_own_rule_and_clean_line(self, repo: Path) -> None:
+        for name in ("a", "b", "c"):
             _keep(repo, _merged_distinct(repo, name), days_ago=1)
         verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
         assert verdict.decision == "deny"
         assert verdict.rule_id == RuleID.BRANCH_MERGED_POOL
         text = "\n".join(verdict.lines)
-        assert "Merged branches: 2 (cap 2, branches.merged.cap)" in text
+        assert "Merged branches: 3 (cap 2, branches.merged.cap)" in text
         assert "branch-sweep --clean" in text
         assert "branch-keep a --reason" in text
         assert "branch-sweep deletes only what its proof shows loses nothing" in text

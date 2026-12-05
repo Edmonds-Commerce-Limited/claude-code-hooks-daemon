@@ -876,14 +876,19 @@ def _parked_pool_lines(
     stale_names = {work.name for work in stale}
     head = f"Parked branches: {len(parked)} (cap {cap}, branches.parked.cap)"
     if len(parked) >= cap:
-        head += " are at the cap"
+        head += " are over the cap" if len(parked) > cap else " are at the cap"
     if stale:
         head += (
             f"; {len(stale)} stale (past branches.parked.max_age_days "
             f"{config.effective_pool_max_age(Pool.PARKED)})"
         )
+    advice = (
+        "Clear or merge one before starting another"
+        if len(parked) > cap or stale
+        else "Creating is still allowed, but clear or merge one soon"
+    )
     lines = [
-        f"{head}. Clear or merge one before starting another, or delete it "
+        f"{head}. {advice}, or delete it "
         f"({POOL_DELETE_CONDITION}); {POOL_PARK_CLAUSE} if it must be re-parked:"
     ]
     park = daemon_cli_command_for_docs("branch-park")
@@ -938,7 +943,7 @@ def _merged_pool_lines(
     stale_names = {work.name for work in stale}
     head = f"Merged branches: {len(merged)} (cap {cap}, branches.merged.cap)"
     if len(merged) >= cap:
-        head += " are at the cap"
+        head += " are over the cap" if len(merged) > cap else " are at the cap"
     if stale:
         head += (
             f"; {len(stale)} stale (neither deleted nor kept: stale from day 0 whatever its "
@@ -1181,7 +1186,10 @@ def creation_report(
         sections.append(
             ReportSection(
                 RuleID.BRANCH_PARKED_POOL,
-                config.parked.mode == "block",
+                # A cap is the number allowed: at it creation only warns (issue 387);
+                # a pool over it, or a stale park, refuses.
+                config.parked.mode == "block"
+                and (len(parked) > config.effective_pool_cap(Pool.PARKED) or bool(stale_parked)),
                 True,
                 tuple(lines),
                 tuple(fixes),
@@ -1192,7 +1200,9 @@ def creation_report(
         sections.append(
             ReportSection(
                 RuleID.BRANCH_MERGED_POOL,
-                config.merged.mode == "block",
+                # Same as the parked pool: at the cap it warns, over it or stale it refuses.
+                config.merged.mode == "block"
+                and (len(merged) > config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)),
                 True,
                 tuple(lines),
                 tuple(fixes),

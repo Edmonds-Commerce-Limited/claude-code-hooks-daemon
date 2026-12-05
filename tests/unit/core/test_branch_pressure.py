@@ -157,9 +157,11 @@ class TestCreationIsABackstop:
         assert report.blockers[0].refuses is False
         assert report.may_create is True
 
-    def test_other_pools_still_deny_at_their_cap(self, repo: Path) -> None:
-        _git(repo, "branch", "done", "main")
-        age_branch_reflog(repo, "done", hours=48)
+    def test_other_pools_still_deny_over_their_cap(self, repo: Path) -> None:
+        for name in ("done", "done2"):
+            _git(repo, "commit", "-q", "--allow-empty", "-m", f"main {name}")
+            _git(repo, "branch", name, "main")
+            age_branch_reflog(repo, name, hours=48)
         verdict = creation_verdict(repo, _config(50, merged={"cap": 1}), "fresh")
         assert verdict.decision == "deny"
         assert verdict.rule_id == RuleID.BRANCH_MERGED_POOL

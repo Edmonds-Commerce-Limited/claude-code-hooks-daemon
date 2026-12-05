@@ -168,7 +168,8 @@ class TestInventoryAndPools:
             }
         )
         verdict = creation_verdict(repo, config, "fresh")
-        assert verdict.decision == "deny"
+        # The pool is exactly at its cap: counted and reported, but creation is allowed.
+        assert verdict.decision == "warn"
         assert any("Parked branches: 1" in line for line in verdict.lines)
 
     def test_new_work_on_top_of_the_park_stays_parked(self, repo: Path) -> None:
@@ -213,7 +214,7 @@ class TestInventoryAndPools:
             }
         )
         verdict = creation_verdict(repo, config, "fresh")
-        assert verdict.decision == "deny"
+        assert verdict.decision == "warn"
         assert any("Parked branches: 1" in line for line in verdict.lines)
 
 

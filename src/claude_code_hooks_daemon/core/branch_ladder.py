@@ -95,7 +95,8 @@ def pool_base(config: BranchesConfig, pool: Pool) -> int:
     """The count at which creation is refused: the 100 percent of the ladder."""
     if pool == Pool.OPEN:
         return config.effective_wip_cap() + config.wip.creation_grace
-    return config.effective_pool_cap(pool)
+    # A cap is the number allowed: the parked and merged pools refuse one past it.
+    return config.effective_pool_cap(pool) + 1
 
 
 class LadderThrottle:
