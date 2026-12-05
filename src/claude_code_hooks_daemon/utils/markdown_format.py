@@ -21,7 +21,6 @@ import logging
 import re
 from typing import Any, Final
 
-import mdformat
 import yaml
 
 from claude_code_hooks_daemon.utils.conflict_markers import (
@@ -210,6 +209,10 @@ def format_markdown_text(content: str) -> str:
     to handle — the handler and injector fail safe (allow/skip), the CLI
     reports the error per file.
     """
+    # Imported here, not at module level: this module is imported by the daemon's
+    # start path for its frontmatter helpers, and mdformat is only needed to format.
+    import mdformat
+
     frontmatter, body = split_frontmatter(content)
     formatted_body = mdformat.text(
         body,
