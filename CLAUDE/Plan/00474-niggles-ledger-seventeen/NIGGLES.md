@@ -10092,7 +10092,7 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Evidence** (origin/main 1015e1291, both verdicts reproduced):
 
-- The Bash route judges only the command line. `bash x.sh`, `./x.sh`, `source x.sh`, `. x.sh`, `sh -c "$(cat x.sh)"`, `make` and `python3 x.py` are allowed whatever the script contains. The handler's own docstring says "nothing checks the file at the time of use".
+- The Bash route judges only the command line. `bash x.sh`, `./x.sh`, `source x.sh`, `. x.sh`, `sh -c "$(cat x.sh)"`, `make` and `python3 x.py` are allowed whatever the script contains. No code in `secret_file_guard.py` or `secret_file_matching.py` reads a script named on a command line; their only file reads are git-config lookups. The script-content check's docstring (`secret_file_guard.py` around 1907) notes the script runs later and nothing checks it then.
 - So the Write check (R-SECRET-SCRIPT-AUTHOR) is the only stop on a script that reads a protected file, and any gap in it is a gap in the guard.
 - Gaps on main with a FINISHED link scan, so not caused by PR #422: a written script holding `tar -C "$R" -hcf - .` is allowed, and so is `cat ../dl`, where `dl` is a folder holding a link to a protected file. A `plan/ci.yml` that runs such commands is also allowed.
 
