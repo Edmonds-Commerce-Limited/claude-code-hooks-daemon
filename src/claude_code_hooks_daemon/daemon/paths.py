@@ -2363,6 +2363,66 @@ def cleanup_socket_discovery_file(project_dir: Path | str) -> None:
         )
 
 
+def draining_marker_path(pid_path: Path, pid: int) -> Path:
+    """The marker a daemon of ``pid`` writes beside ``pid_path`` once it begins shutting down."""
+    return pid_path.with_name(f"{pid_path.name}.draining.{pid}")
+
+
+def mark_draining(pid_path: Path, pid: int) -> None:
+    """Record that daemon ``pid`` has begun shutting down and is draining in-flight calls.
+
+    Written BEFORE the socket and PID file are unlinked, so no successor can
+    see the daemon unlisted but unmarked. A daemon that goes on to be stopped
+    while draining loses nothing it has not already lost.
+    """
+    marker = draining_marker_path(pid_path, pid)
+    try:
+        marker.write_text(str(pid))
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"without the draining marker {marker} a successor's enforcement may stop this daemon before its drain ends; shutdown must finish",
+        )
+
+
+def clear_draining(pid_path: Path, pid: int) -> None:
+    """Remove daemon ``pid``'s draining marker; a missing one is fine."""
+    marker = draining_marker_path(pid_path, pid)
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"a draining marker {marker} left behind expires on its own after the drain bound, and shutdown must finish",
+        )
+
+
+def is_draining(pid_path: Path, pid: int, max_age_seconds: float) -> bool:
+    """True when daemon ``pid`` marked itself draining within ``max_age_seconds``.
+
+    The caller passes a bound above the drain plus its margin
+    (``Timeout.DAEMON_SHUTDOWN``): it keeps the spare finite, as a marker left
+    by a daemon killed mid-drain, or outliving it under a reused pid, stops
+    sparing once it is older. (A parameter, as this module is also run
+    standalone and cannot import the package's constants.)
+    """
+    marker = draining_marker_path(pid_path, pid)
+    try:
+        age = time.time() - marker.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"an unreadable draining marker {marker} is not proof of a drain, so the peer is not spared",
+        )
+        return False
+    return age <= max_age_seconds
+
+
 def is_pid_alive(pid: int) -> bool:
     """
     Check if process with given PID is running.

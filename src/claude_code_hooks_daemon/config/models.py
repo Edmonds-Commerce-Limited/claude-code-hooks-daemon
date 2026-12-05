@@ -2046,8 +2046,8 @@ class MemoryConfig(BaseModel):
     Attributes:
         rss_ceiling_mib: Resident memory, in MiB, past which the daemon recycles
             itself: it finishes in-flight requests, exits cleanly, and the next
-            hook call lazy-starts a fresh one. 0 disables the ceiling; any other
-            value must be at least ``RSS_CEILING_FLOOR_MIB``. The default is
+            hook call lazy-starts a fresh one. 0 disables the ceiling; a value
+            below ``RSS_CEILING_FLOOR_MIB`` is raised to it with a warning. The default is
             about twice the 350 MiB high-water seen on a live daemon.
     """
 
@@ -2061,12 +2061,22 @@ class MemoryConfig(BaseModel):
     @field_validator("rss_ceiling_mib")
     @classmethod
     def _zero_or_at_least_the_floor(cls, value: int) -> int:
-        """Refuse a ceiling a fresh daemon would already be over."""
-        if value != 0 and value < RSS_CEILING_FLOOR_MIB:
-            raise ValueError(
-                f"rss_ceiling_mib must be 0 (off) or at least {RSS_CEILING_FLOOR_MIB}, "
-                f"got {value}"
+        """Raise a ceiling a fresh daemon would already be over to the floor.
+
+        Clamped, not refused: an invalid config puts the daemon in degraded
+        mode, which is far worse than a ceiling a little higher than asked.
+        """
+        if value < 0:
+            raise ValueError(f"rss_ceiling_mib must be 0 (off) or positive, got {value}")
+        if 0 < value < RSS_CEILING_FLOOR_MIB:
+            logger.warning(
+                "daemon.memory.rss_ceiling_mib %d is below the %d MiB floor (a fresh daemon "
+                "would recycle on every hook call); using %d",
+                value,
+                RSS_CEILING_FLOOR_MIB,
+                RSS_CEILING_FLOOR_MIB,
             )
+            return RSS_CEILING_FLOOR_MIB
         return value
 
 

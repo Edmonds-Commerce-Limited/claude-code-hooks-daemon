@@ -1127,11 +1127,21 @@ def _start_under_launch_lock(
         published.append(True)
         launch.release()
 
+    def _release_discovery() -> None:
+        # At shutdown START, before the socket path is unlinked: a successor
+        # writes the same file (the same socket path under the AF_UNIX
+        # fallback) only after it binds, so removing it any later could delete
+        # the successor's. A path comparison cannot tell the two apart.
+        if published:
+            published.clear()
+            cleanup_socket_discovery_file(project_path)
+
     daemon = HooksDaemon(
         daemon_config,
         controller,
         start_lock_waiting=reporter.start_lock_waiting,
         serving=_serving,
+        runtime_paths_released=_release_discovery,
         deferred_startup=controller.take_deferred_startup(),
         untracked_dir=_daemon_untracked_dir(project_path),
     )
@@ -1155,8 +1165,10 @@ def _start_under_launch_lock(
         sys.exit(1)
     finally:
         launch.release()
-        if published:
-            cleanup_socket_discovery_file(project_path)
+        # Only a daemon that never reached shutdown (a crash): a shutdown has
+        # already released the file at its start, and may since have lost it
+        # to a successor.
+        _release_discovery()
 
     sys.exit(0)
 

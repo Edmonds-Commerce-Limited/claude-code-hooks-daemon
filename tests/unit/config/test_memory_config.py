@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from pydantic import ValidationError
 
@@ -33,10 +35,26 @@ def test_the_floor_is_accepted() -> None:
 
 
 @pytest.mark.parametrize("too_low", [1, 100, RSS_CEILING_FLOOR_MIB - 1])
-def test_a_ceiling_below_the_floor_is_refused(too_low: int) -> None:
-    """A ceiling under what a fresh daemon holds would recycle it on every hook call."""
-    with pytest.raises(ValidationError, match="rss_ceiling_mib"):
-        MemoryConfig(rss_ceiling_mib=too_low)
+def test_a_ceiling_below_the_floor_is_raised_to_it_with_a_warning(
+    too_low: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A ceiling under what a fresh daemon holds is clamped, never a config error.
+
+    An invalid config would put the whole daemon in degraded mode.
+    """
+    with caplog.at_level(logging.WARNING, logger="claude_code_hooks_daemon.config.models"):
+        config = MemoryConfig(rss_ceiling_mib=too_low)
+    assert config.rss_ceiling_mib == RSS_CEILING_FLOOR_MIB
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(
+        "rss_ceiling_mib" in r.getMessage() and str(too_low) in r.getMessage() for r in warnings
+    )
+
+
+def test_zero_logs_no_warning(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="claude_code_hooks_daemon.config.models"):
+        MemoryConfig(rss_ceiling_mib=0)
+    assert not [r for r in caplog.records if "rss_ceiling_mib" in r.getMessage()]
 
 
 def test_a_non_integer_ceiling_is_refused() -> None:

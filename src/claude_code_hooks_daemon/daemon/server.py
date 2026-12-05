@@ -48,8 +48,10 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.daemon.config import DaemonConfig
 from claude_code_hooks_daemon.daemon.memory_log_handler import MemoryLogHandler
 from claude_code_hooks_daemon.daemon.paths import (
+    clear_draining,
     get_untracked_dir,
     is_pid_alive,
+    mark_draining,
     parse_pid_text,
     socket_path_overflow,
 )
@@ -1287,6 +1289,7 @@ class HooksDaemon:
         "_is_new_controller",
         "_rss_check_interval",
         "_rss_reader",
+        "_runtime_paths_released",
         "_serving",
         "_shutdown_requested",
         "_shutdown_task",
@@ -1308,6 +1311,7 @@ class HooksDaemon:
         idle_check_interval: int = 60,
         start_lock_waiting: Callable[[bool], None] | None = None,
         serving: Callable[[], None] | None = None,
+        runtime_paths_released: Callable[[], None] | None = None,
         deferred_startup: Sequence[tuple[str, Callable[[], object]]] = (),
         untracked_dir: Path | None = None,
         rss_reader: RssReader = current_rss_mib,
@@ -1323,6 +1327,10 @@ class HooksDaemon:
                 lock another start holds, and False once it has the lock
             serving: Called once ``start`` has bound and published the
                 daemon, which ends the start
+            runtime_paths_released: Called when shutdown begins, just before
+                the socket and PID file are unlinked, so whatever else the
+                daemon published about them (the socket discovery file) goes
+                before a successor can write its own
             deferred_startup: ``(description, step)`` pairs of start-up work that
                 does not change how a request is answered. ``start`` runs them
                 in a worker thread once the socket is bound, so requests are
@@ -1341,6 +1349,7 @@ class HooksDaemon:
         self.controller = controller
         self._start_lock_waiting = start_lock_waiting
         self._serving = serving
+        self._runtime_paths_released = runtime_paths_released
         self._deferred_startup = deferred_startup
         self.server: asyncio.Server | None = None
         self._event_servers: dict[str, asyncio.Server] = {}
@@ -2345,7 +2354,17 @@ class HooksDaemon:
         Synchronous (no await), so another process sees them all go together.
         Removal failures other than an already-missing path are logged, never
         raised: shutdown must finish.
+
+        Marks this daemon draining FIRST: from here its listener is bound to an
+        unlinked path, and a successor's enforcement must not take it for a
+        serving peer to stop while calls are still in flight.
         """
+        pid_file_path = self.config.pid_file_path_obj
+        if pid_file_path is not None:
+            mark_draining(pid_file_path, os.getpid())
+        if self._runtime_paths_released is not None:
+            self._runtime_paths_released()
+
         socket_path = self.config.socket_path_obj
         if socket_path is not None:
             from claude_code_hooks_daemon.daemon.paths import get_event_socket_dir_from_untracked
@@ -2367,7 +2386,6 @@ class HooksDaemon:
             socket_path.unlink()
             logger.debug("Removed socket: %s", socket_path)
 
-        pid_file_path = self.config.pid_file_path_obj
         if pid_file_path and pid_file_path.exists():
             pid_file_path.unlink()
             logger.debug("Removed PID file: %s", pid_file_path)
@@ -2436,6 +2454,11 @@ class HooksDaemon:
             event_server.close()
             await event_server.wait_closed()
         self._event_servers = {}
+
+        # Drained and closed: nothing is in flight, so the marker has done its job.
+        pid_file_path = self.config.pid_file_path_obj
+        if pid_file_path is not None:
+            clear_draining(pid_file_path, os.getpid())
 
         # started_event marks "is currently live", not "has started at
         # least once" -- clear it so a caller polling `is_set()` observes
