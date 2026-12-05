@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -47,6 +48,7 @@ from claude_code_hooks_daemon.skill_scan.constants import (
 )
 from claude_code_hooks_daemon.skill_scan.extraction import is_genuine_text
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.transcript_stream import ReverseLines
 
 logger = logging.getLogger(__name__)
 
@@ -84,27 +86,26 @@ _SLASH_ELEMENT: Final[re.Pattern[str]] = re.compile(
 _SLASH_REQUIRED_TAGS: Final[tuple[str, ...]] = ("command-name", "command-message")
 
 
-def _read_tail_lines(path: Path) -> list[str]:
-    """The complete lines within the last ``_TAIL_BYTES`` of ``path``, oldest first."""
+def _tail_lines_newest_first(path: Path) -> Iterator[str]:
+    """The complete lines within the last ``_TAIL_BYTES`` of ``path``, newest first.
+
+    Streamed backwards in bounded chunks, so a caller that stops at the latest
+    prompt never reads the rest of the window. An unreadable transcript yields
+    no lines.
+    """
     try:
         with path.open("rb") as handle:
             size = handle.seek(0, 2)
-            start = max(0, size - _TAIL_BYTES)
-            handle.seek(start)
-            raw = handle.read()
+            # A cut landing mid-line costs the window its first fragment.
+            for raw in ReverseLines(handle, size, max(0, size - _TAIL_BYTES)):
+                yield raw.decode("utf-8", errors="replace")
     except OSError as exc:
         log_and_continue(
             logger,
             exc,
-            reason=f"an unreadable transcript {path} yields no lines ([]), so no human prompt is found and the session is treated as unattended",
+            reason=f"an unreadable transcript {path} yields no lines, so no human prompt is found and the session is treated as unattended",
             level=logging.DEBUG,
         )
-        return []
-    lines = raw.decode("utf-8", errors="replace").splitlines()
-    if start > 0 and lines:
-        # The cut almost certainly landed mid-line.
-        lines = lines[1:]
-    return lines
 
 
 def _slash_command_payload(content: str) -> str | None:
@@ -189,7 +190,9 @@ def human_prompt_within(
         automated prompt neither renews nor hides it. A future-dated prompt
         (clock skew, corruption) is not proof of presence.
     """
-    for line in reversed(_read_tail_lines(transcript_path)):
+    for line in _tail_lines_newest_first(transcript_path):
+        if not line.strip():
+            continue
         try:
             record = json.loads(line)
         except json.JSONDecodeError as exc:

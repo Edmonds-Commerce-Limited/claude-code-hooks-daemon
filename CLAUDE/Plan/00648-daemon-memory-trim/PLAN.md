@@ -31,13 +31,13 @@ There is no memory ceiling, watchdog or recycle today. The only automatic exit i
 
 - [x] ✅ **Task 1.1**: Baseline. Measure RSS, PSS and USS of a freshly started daemon, and `python -X importtime` for its imports. List the heaviest modules and handlers loaded at start that most sessions never use. Done: see [BASELINE.md](BASELINE.md) (script `scripts/measure_daemon_memory.py`).
 - [ ] ⬜ **Task 1.2**: Growth. Run a daemon under `tracemalloc` (opt-in, behind an environment variable) through a replayed long session: tool calls, sub-agent stops, status-line ticks. Diff snapshots by allocation site. The candidates the source read named (#401) are `transcript_spend` per-transcript request-id sets and whole-tail reads, plus module-level dicts in `validation`, `config_cache`, `spend_ledger`, `shell_snapshot`, `path_exclusion` and `registry`.
-- [ ] ⬜ **Task 1.3**: A `hooks-daemon` verb or status field that reports the daemon's own RSS and peak, so seats can see it without `ps`.
+- [x] ✅ **Task 1.3**: A `hooks-daemon` verb or status field that reports the daemon's own RSS and peak, so seats can see it without `ps`.
 
 ### Phase 2: Trim
 
 - [ ] ⬜ **Task 2.1**: Lazy-load handlers and heavy modules that are disabled or rarely fire, guided by Task 1.1.
 - [ ] ⬜ **Task 2.2**: Bound or evict every cache and per-session structure that Task 1.2 shows growing, with tests that hold the bound.
-- [ ] ⬜ **Task 2.3**: Stream transcript reads instead of reading a whole tail into memory.
+- [x] ✅ **Task 2.3**: Stream transcript reads instead of reading a whole tail into memory. Done: `utils/transcript_stream.py` (forward and reverse bounded-chunk line streamers) now serves `transcript_spend`, `TranscriptReader.load_tail`, `human_presence`, `model_fallback_records`, `stop_hook_helpers`, `goal_loop.read_new_lines` and `transcript_tail.read_tail`. On a 105 MB synthetic transcript the first spend read peaks at 10.4 MB (was 322.7 MB); the tail readers fell from 3-6 MB to 0.15-2.8 MB.
 - [x] ✅ **Task 2.4**: Trim the whole-repository git scan. The event scan shared by the two SessionStart sweeps is narrowed with the protected-glob pathspecs (as the index build already was), the stored `all_paths` union is deleted, and `protected_relpaths` sorts a chain of the state sets. Review fix: a narrowed scan also streams the full ignored listing (`run_git_records`, in a thread beside the other listings) and keeps only symlinks, so an ignored untracked link whose target is protected is no longer lost, for the sweeps and the index build alike (the stream runs git in its own process group, killed whole on timeout or early exit). The listings now use `-z`, so non-ASCII protected names are no longer C-quoted and missed. Measured with tracemalloc on a working copy of 228k ignored files (event scan): retained 53.3 MB to 1.6 MB, peak 84.4 MB to 2.5 MB, wall 2.28 s (main) / 1.81 s (before the symlink fix) / 2.2 s (after); protected verdicts identical (23 files, same list).
 
 ### Phase 3: Ceiling

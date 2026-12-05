@@ -142,6 +142,11 @@ def read_process_cwds(
 #: The ``/proc/<pid>`` files whose text may name a path a running job works in.
 _PROCESS_TEXT_FILES = ("cmdline", "environ")
 
+#: Between the command line and the environment in a process's text. It holds a
+#: NUL, which the text never otherwise does (:func:`_process_text` makes every
+#: NUL a space), so no command line can forge it.
+ENVIRON_SEPARATOR = "\n\0\n"
+
 
 def _process_text(entry: Path) -> str:
     """The process's command line and environment, NUL separators made spaces.
@@ -163,7 +168,7 @@ def _process_text(entry: Path) -> str:
             )
             continue
         parts.append(raw.replace(b"\0", b" ").decode("utf-8", errors="replace"))
-    return "\n".join(parts)
+    return ENVIRON_SEPARATOR.join(parts)
 
 
 #: Processes that mark themselves non-dumpable, so without CAP_SYS_PTRACE the
@@ -495,6 +500,92 @@ _BASE_CHANGE = re.compile(
     re.IGNORECASE,
 )
 
+#: The start of the line Claude Code wraps around every Bash command: ``bash -c`` sourcing
+#: a shell snapshot. What follows it is Claude Code's own prelude, which changes with
+#: every release, so it is recognised by where it sits, never by its text.
+_WRAPPER_START = re.compile(
+    r"^\S*bash -c source [\w./-]*/\.claude/shell-snapshots/snapshot-[\w.-]*\.sh(?=\s)"
+)
+#: The end of that line: ``eval '<literal>'`` (``'\''`` or ``'"'"'`` is an embedded quote),
+#: then the line that records the final directory (``< /dev/null`` is optional). The
+#: literal is the user's command.
+_WRAPPER_EVAL = re.compile(
+    r"eval '(?P<literal>(?:[^']|'\\''|'\"'\"')*)'(?: < /dev/null)? && pwd -P >\| "
+    r"/tmp/claude-[0-9a-f]+-cwd\s*$"
+)
+
+#: Where a ``$`` test ends a word. Not ``{}()``: ``${X:+...}`` inside a value still parses.
+_DOLLAR_WORD_BREAKS = re.compile(r"[\s;&|]+")
+
+#: A non-empty ``BASH_ENV=`` or ``ENV=`` entry: the shell sources that file, which can ``cd``.
+_STARTUP_FILE_VARIABLE = re.compile(r"(?:^|[\s\x00])(?:BASH_ENV|ENV)=\S")
+
+#: A ``NAME=`` word: its value may hold ``$`` (``PATH=/x/bin:$PATH``) and runs nothing.
+_ASSIGNMENT_WORD = re.compile(r"[A-Za-z_]\w*=")
+
+#: Where one shell word ends besides whitespace.
+_WORD_BREAKS = re.compile(r"[\s;&|(){}<>]+")
+
+#: A word that runs the text of a variable or a file.
+_CODE_RUNNING_WORDS = frozenset({"eval", "source", "."})
+
+#: The prefix of a function exported through the environment.
+_EXPORTED_FUNCTION = "BASH_FUNC_"
+
+
+def _split_claude_wrapper(command_line: str) -> tuple[str, str] | None:
+    """The ``(prelude, user command)`` of a Claude Code wrapper line, else ``None``.
+
+    A wrapper starts with ``bash -c source <snapshot>`` and ends with the
+    ``eval '<literal>' < /dev/null && pwd -P >| /tmp/claude-<hex>-cwd`` line. The
+    text between is Claude Code's prelude; the decoded literal is the command.
+    """
+    start = _WRAPPER_START.match(command_line)
+    if start is None:
+        return None
+    end = _WRAPPER_EVAL.search(command_line, start.end())
+    if end is None:
+        return None
+    literal = end.group("literal").replace("'\\''", "'").replace("'\"'\"'", "'")
+    return command_line[start.end() : end.start()], literal
+
+
+def _word_runs_code(word: str) -> bool:
+    """Whether a shell word names ``eval``, ``source`` or ``.`` (any quoting, any backslash)."""
+    return re.sub(r"['\"\\]", "", word) in _CODE_RUNNING_WORDS
+
+
+def _runs_unseen_code(command_line: str, environment: str) -> bool:
+    """Whether the process may run code its own text does not show, which may move the base.
+
+    Deny by default: for a recognised Claude Code wrapper only the user's command
+    (its eval literal) is judged, otherwise the whole line; it is released only
+    when everything judged is visible text. It holds on a
+    backtick, on the word ``eval``, ``source`` or ``.`` in any quoting, on a
+    ``$`` outside the value of a ``NAME=value`` word (a run-time command name or
+    argument), and on any exported function in the environment (``BASH_FUNC_``).
+    A list of statement starts can never be complete; a false hold only delays
+    cleanup by the life of the process.
+    """
+    if _EXPORTED_FUNCTION in environment or _STARTUP_FILE_VARIABLE.search(environment):
+        return True
+    text = command_line
+    split = _split_claude_wrapper(command_line)
+    if split is not None:
+        # The prelude is Claude Code's own text, fixed by the release and not by the
+        # user's command (which is only the literal), so the word rule would hold on
+        # its own `$` and `eval`. A directory change in it is held by the caller,
+        # which searches the whole line for :data:`_BASE_CHANGE`.
+        _, text = split
+    if "`" in text:
+        return True
+    if any(_word_runs_code(word) for word in _WORD_BREAKS.split(text)):
+        return True
+    return any(
+        "$" in word and not _ASSIGNMENT_WORD.match(word) for word in _DOLLAR_WORD_BREAKS.split(text)
+    )
+
+
 #: A single ``&`` backgrounds the statement before it (the ``cd`` runs in a subshell);
 #: ``&&``, ``>&``, ``&>`` and ``2>&1`` are not lone.
 _LONE_AMPERSAND = re.compile(r"(?<![&>])&(?![&>])")
@@ -594,8 +685,21 @@ def _cwd_elsewhere(command: str, needle: str, root: str, cwd: Path) -> bool:
     """
     if not _pwd_is_cwd(command, cwd):
         return False
+    # A path named in the command line is resolved by that command line: an
+    # environment that merely holds ``..`` or the word ``cd`` (``CDPATH``,
+    # ``LESS``) moves nothing. A path named only in the environment (the command
+    # line is ``eval "$CMD"``) is run by whatever the environment holds, so the
+    # whole text is judged. Text with no separator is judged whole too.
+    command_line, _, environment = command.partition(ENVIRON_SEPARATOR)
+    if needle in command_line:
+        command = command_line
     settled = _without_cd_to(command, needle, cwd)
-    if settled is None or _BASE_CHANGE.search(settled) or _has_dotdot_word(settled):
+    if (
+        settled is None
+        or _BASE_CHANGE.search(settled)
+        or _has_dotdot_word(settled)
+        or _runs_unseen_code(settled, environment)
+    ):
         return False
     return os.path.realpath(cwd / needle) != os.path.realpath(Path(root) / needle)
 
@@ -833,6 +937,7 @@ def entry_liveness(
 __all__ = [
     "COMMAND_KEY",
     "DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS",
+    "ENVIRON_SEPARATOR",
     "NON_DUMPABLE_AGENT_COMMS",
     "PARENT_DIR",
     "PID_KEY",

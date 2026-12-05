@@ -31,6 +31,7 @@ from typing import Any, Final
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
+from claude_code_hooks_daemon.utils.transcript_stream import iter_lines
 from claude_code_hooks_daemon.utils.transcript_tail import (
     WEIGHT_OUTPUT,
     as_int,
@@ -331,25 +332,28 @@ class TranscriptSpendCache:
                 stat = os.fstat(handle.fileno())
                 if stat.st_ino != entry.inode or stat.st_size < entry.offset:
                     entry = _Entry(inode=stat.st_ino)
-                handle.seek(entry.offset)
-                data = handle.read(stat.st_size - entry.offset)
-            complete = data.rfind(b"\n") + 1
+                # Streamed: only complete lines count, and the offset moves past
+                # exactly those, so a half-written last line is read again later.
+                complete = 0
+                for raw in iter_lines(handle, entry.offset, stat.st_size):
+                    if not raw.terminated:
+                        break
+                    complete += len(raw.data) + 1
+                    if not raw.data.strip():
+                        continue
+                    try:
+                        record = json.loads(raw.data)
+                    except (ValueError, UnicodeDecodeError) as exc:
+                        log_and_continue(
+                            logger,
+                            exc,
+                            reason="a complete line that is not a transcript record carries no usage; it is parsed once, then the offset moves past it",
+                            level=logging.DEBUG,
+                        )
+                        continue
+                    if isinstance(record, dict):
+                        _apply(entry, record)
             moved = complete > 0
-            for line in data[:complete].split(b"\n"):
-                if not line.strip():
-                    continue
-                try:
-                    record = json.loads(line)
-                except (ValueError, UnicodeDecodeError) as exc:
-                    log_and_continue(
-                        logger,
-                        exc,
-                        reason="a complete line that is not a transcript record carries no usage; it is parsed once, then the offset moves past it",
-                        level=logging.DEBUG,
-                    )
-                    continue
-                if isinstance(record, dict):
-                    _apply(entry, record)
             entry.offset += complete
             self._entries[transcript] = entry
             if moved:
