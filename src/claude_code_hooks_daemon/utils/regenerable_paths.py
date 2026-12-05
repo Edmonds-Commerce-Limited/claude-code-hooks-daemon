@@ -64,6 +64,10 @@ DEFAULT_REGENERABLE_STORES: tuple[str, ...] = (
 #: under ``.claude/hooks-daemon/untracked/``, so in a client these names are the
 #: project's own files and are never treated as regenerable.
 SELF_INSTALL_RUNTIME_STORES: tuple[str, ...] = (
+    # init.sh's per-session daemon-down stop counters and their log.
+    "untracked/.daemon-down-stops.*",
+    # init.sh's hourly throttle for its exec-bit repair, under the daemon root.
+    "untracked/.exec-bit-checked",
     "untracked/.protected-paths.snapshot",
     "untracked/bin/",
     "untracked/cleanup_status.json",
