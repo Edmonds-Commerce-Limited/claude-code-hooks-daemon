@@ -79,6 +79,14 @@ class TestGenuinePrompts:
         assert not _present(_write(tmp_path, [_user("hello", seconds_ago=-600)]))
 
 
+class TestUnicodeLineSeparators:
+    def test_prompt_holding_unicode_separators_is_one_record(self, tmp_path: Path) -> None:
+        line_sep, paragraph_sep = chr(0x2028), chr(0x2029)
+        prompt = f"first{line_sep}second{paragraph_sep}third\x85fourth"
+        raw = json.dumps(_user(prompt), ensure_ascii=False) + "\n"
+        assert _present(_write(tmp_path, [], raw=raw))
+
+
 class TestAutomatedPromptsDoNotCount:
     @pytest.mark.parametrize(
         "content",

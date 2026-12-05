@@ -37,7 +37,7 @@ There is no memory ceiling, watchdog or recycle today. The only automatic exit i
 
 - [ ] ⬜ **Task 2.1**: Lazy-load handlers and heavy modules that are disabled or rarely fire, guided by Task 1.1.
 - [ ] ⬜ **Task 2.2**: Bound or evict every cache and per-session structure that Task 1.2 shows growing, with tests that hold the bound.
-- [ ] ⬜ **Task 2.3**: Stream transcript reads instead of reading a whole tail into memory.
+- [x] ✅ **Task 2.3**: Stream transcript reads instead of reading a whole tail into memory. Done: `utils/transcript_stream.py` (forward and reverse bounded-chunk line streamers) now serves `transcript_spend`, `TranscriptReader.load_tail`, `human_presence`, `model_fallback_records`, `stop_hook_helpers`, `goal_loop.read_new_lines` and `transcript_tail.read_tail`. On a 105 MB synthetic transcript the first spend read peaks at 10.4 MB (was 322.7 MB); the tail readers fell from 3-6 MB to 0.15-2.8 MB.
 
 ### Phase 3: Ceiling
 
