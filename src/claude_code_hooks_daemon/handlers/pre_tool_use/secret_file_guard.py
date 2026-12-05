@@ -63,6 +63,7 @@ from claude_code_hooks_daemon.utils import (
     shell_expansion,
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_exclusion import (
@@ -136,6 +137,25 @@ _CAUSED_TOKEN_LINE: Final[str] = (
     "No protected name matched; the word denied for the reason above, at {where}: `{token}`"
 )
 _UNPLACED_TOKEN: Final[str] = "a decoded form of a word"
+#: The longest stretch of the caller's text a deny reason quotes (one line, one word).
+_QUOTE_MAX_CHARS: Final[int] = 80
+_QUOTE_ELLIPSIS: Final[str] = "..."
+
+
+def _quoted(text: str) -> str:
+    """``text`` as a deny reason may quote it: no secret-list term, one line, short.
+
+    THE one place a word or line of the caller's input enters a reason. A term
+    of the secret word list never appears in a reason, a log or a transcript, so
+    the text passes the shared redactor first (a list that cannot be read
+    withholds the text instead), and only then is it cut, so a cut cannot leave
+    half a term behind.
+    """
+    redacted = str(sr.redact_structure_active(text))
+    first_line = redacted.split("\n", 1)[0]
+    if len(first_line) <= _QUOTE_MAX_CHARS:
+        return first_line
+    return first_line[:_QUOTE_MAX_CHARS] + _QUOTE_ELLIPSIS
 
 
 def _wrapper(subcommand: str) -> str:
@@ -2172,7 +2192,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 or ""
             )
             line = _TOKEN_LINE if cause is None else _CAUSED_TOKEN_LINE
-            message += "\n" + line.format(where=_token_position(haystack, token), token=token)
+            message += "\n" + line.format(
+                where=_token_position(haystack, token), token=_quoted(token)
+            )
 
         return GatingResult(decision=Decision.DENY, reason=message, rule=rule.rule_id)
 
@@ -2192,19 +2214,22 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if token.startswith("#!"):
                 return _SCRIPT_UNPLACED_CAUSE
             where = _token_position(content, token)
-            return (
-                f"{_SCRIPT_UNPLACED_CAUSE}\n{_CAUSED_TOKEN_LINE.format(where=where, token=token)}"
-            )
+            caused = _CAUSED_TOKEN_LINE.format(where=where, token=_quoted(token))
+            return f"{_SCRIPT_UNPLACED_CAUSE}\n{caused}"
         named = (
             f"{_SCRIPT_UNPLACED_CAUSE}\n"
-            f"The computed directory change is `{change.line_text}` on line {change.line_number}."
+            f"The computed directory change is `{_quoted(change.line_text)}` "
+            f"on line {change.line_number}."
         )
         word = self._first_unplaced_word(hook_input, change.rescan_from)
         whole_word = re.compile(rf"(?<![\w$-]){re.escape(word)}(?!\w)") if word else None
         found = whole_word.search(content, change.operand_end) if whole_word else None
         if word is None or found is None:
             return f"{named} No word after it could be singled out."
-        return f"{named} The first word after it that could not be placed is `{word}`, at {_position_at(content, found.start())}."
+        return (
+            f"{named} The first word after it that could not be placed is `{_quoted(word)}`, "
+            f"at {_position_at(content, found.start())}."
+        )
 
     def _first_unplaced_word(self, hook_input: dict[str, Any], text: str) -> str | None:
         """The first word of ``text`` the scan cannot place after a computed move, else None."""
@@ -2262,7 +2287,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if command is not None and cwd is not None and link.startswith(cwd.rstrip("/") + "/"):
                 shown = os.path.relpath(link, cwd)
             return (
-                f"Denied because `{shown}` is a link to a directory outside the project. "
+                f"Denied because `{_quoted(shown)}` is a link to a directory outside the project. "
                 "The protected-file index lists only this "
                 "project, so a glob or search through that link cannot be checked, and it is "
                 "denied whether or not the target holds a protected file. To read it, run the "

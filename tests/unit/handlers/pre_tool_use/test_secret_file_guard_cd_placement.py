@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
 )
 from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+from claude_code_hooks_daemon.utils import secret_redaction as sr
 
 _PROTECTED = "id_" + "rsa"
 
@@ -358,3 +359,95 @@ def test_a_shebang_beside_a_computed_cd_keeps_its_verdict_and_is_not_named(
     assert 'cd "$R" && pwd' in reason
     assert "#!" not in reason
     assert "No word after it could be singled out" in reason
+
+
+# ── A quoted word never carries a secret-list term (GitHub #421) ─────────────
+# The denial quotes the caller's own line and word to be useful. A term of the secret
+# word list must never reach a reason, so each quote passes the shared redactor first.
+
+_TERM = "quokka-" + "fixture-term"
+_REDACTED = sr.REDACTED_PLACEHOLDER
+
+SCRIPT_BODIES_WITH_A_TERM = [
+    f'cd "$R/{_TERM}"\ncat notes\n',
+    f'cd "$R" && export TOKEN={_TERM}\ncat notes\n',
+    f'tar --directory="$R" -cf - evidence # {_TERM}\n',
+    f'cd "$R"\ncat {_TERM}\n',
+    f'cd "$R"\ncat notes {_TERM}\n',
+    f'pushd "$R" # {_TERM}\ncat key\n',
+]
+
+
+@pytest.fixture()
+def word_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fixture secret word list holding one term, found as the daemon finds the real one."""
+    path = tmp_path / ("block-words." + "secret")
+    path.write_text(f"{_TERM}\n")
+    monkeypatch.setattr(sr, "_resolve_active_path", lambda: path)
+    sr.reset_terms_cache()
+    return path
+
+
+@pytest.mark.parametrize("body", SCRIPT_BODIES_WITH_A_TERM)
+def test_a_script_denial_never_quotes_a_secret_term(
+    unscanned: Project, word_list: Path, body: str
+) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + body)
+    assert reason is not None
+    assert _TERM not in reason.lower()
+
+
+def test_a_redacted_quote_keeps_its_line_and_column(unscanned: Project, word_list: Path) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + f'cd "$R"\ncat {_TERM}\n')
+    assert reason is not None
+    assert _TERM not in reason
+    assert _REDACTED in reason
+    assert "line 4, column 5" in reason
+
+
+def test_a_bash_denial_naming_an_unplaced_word_never_quotes_a_secret_term(
+    unscanned: Project, word_list: Path
+) -> None:
+    reason = _denial(unscanned, f"cd fx/$R && cat {_TERM}")
+    assert reason is not None
+    assert _TERM not in reason
+    assert "could not place" in reason
+
+
+def test_a_loop_list_word_denial_never_quotes_a_secret_term(
+    unscanned: Project, word_list: Path
+) -> None:
+    reason = _denial(unscanned, f"for r in {_TERM}; do (cd fx/$r && pwd); done")
+    assert reason is not None
+    assert _TERM not in reason
+
+
+def test_a_quoted_line_is_one_short_line(unscanned: Project) -> None:
+    long_line = 'cd "$R" && ' + "x" * 300
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + long_line + "\ncat notes\n")
+    assert reason is not None
+    assert "x" * 300 not in reason
+    assert guard_module._quoted("a\nb") == "a"
+    assert len(guard_module._quoted(long_line)) <= (
+        guard_module._QUOTE_MAX_CHARS + len(guard_module._QUOTE_ELLIPSIS)
+    )
+
+
+def test_with_no_word_list_the_quote_is_unchanged(
+    unscanned: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sr, "_resolve_active_path", lambda: tmp_path / "absent-list")
+    sr.reset_terms_cache()
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
+    assert reason is not None
+    assert "`notes`" in reason
+
+
+def test_an_unreadable_word_list_withholds_the_quote_and_keeps_the_verdict(
+    unscanned: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sr, "_resolve_active_path", lambda: tmp_path)
+    sr.reset_terms_cache()
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + f'cd "$R"\ncat {_TERM}\n')
+    assert reason is not None
+    assert _TERM not in reason
