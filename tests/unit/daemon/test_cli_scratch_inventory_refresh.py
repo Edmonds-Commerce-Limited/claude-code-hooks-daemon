@@ -69,8 +69,9 @@ def test_verb_parses_and_has_no_help_line() -> None:
 def test_start_spawns_a_detached_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     popen = MagicMock()
     popen.return_value.poll.return_value = None
+    popen.return_value.communicate.return_value = (None, b"")
     monkeypatch.setattr(cli.subprocess, "Popen", popen)
-    result = cli.start_scratch_inventory_refresh(tmp_path)
+    result =cli.start_scratch_inventory_refresh(tmp_path)
     assert result is not None
     argv = popen.call_args.args[0]
     assert argv[:3] == [sys.executable, "-m", cli.DAEMON_CLI_MODULE]
@@ -109,6 +110,7 @@ def test_start_is_single_flight_while_a_child_runs(
 ) -> None:
     popen = MagicMock()
     popen.return_value.poll.return_value = None
+    popen.return_value.communicate.return_value = (None, b"")
     monkeypatch.setattr(cli.subprocess, "Popen", popen)
     assert cli.start_scratch_inventory_refresh(tmp_path) is not None
     assert cli.start_scratch_inventory_refresh(tmp_path) is None
@@ -120,6 +122,7 @@ def test_start_spawns_again_once_the_child_has_exited(
 ) -> None:
     popen = MagicMock()
     popen.return_value.poll.return_value = 0
+    popen.return_value.communicate.return_value = (None, b"")
     monkeypatch.setattr(cli.subprocess, "Popen", popen)
     assert cli.start_scratch_inventory_refresh(tmp_path) is not None
     assert cli.start_scratch_inventory_refresh(tmp_path) is not None
