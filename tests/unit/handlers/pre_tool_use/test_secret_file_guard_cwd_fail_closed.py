@@ -464,12 +464,14 @@ class _ScandirCounter:
     """
 
     def __init__(self, root: Path) -> None:
-        self._root = str(root)
+        self._root = root
         self._inner = os.scandir
         self.count = 0
 
     def __call__(self, path: Any = ".") -> Any:
-        if os.fspath(path).startswith(self._root):
+        # An fd or bytes path from another thread is passed through uncounted:
+        # the guard lists absolute str directories only.
+        if isinstance(path, (str, os.PathLike)) and Path(path).is_relative_to(self._root):
             self.count += 1
         return self._inner(path)
 
