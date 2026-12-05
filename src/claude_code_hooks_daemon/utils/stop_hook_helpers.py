@@ -144,8 +144,8 @@ def _read_tail_lines(transcript_path: str, lookback: int) -> list[str]:
         The trailing lines, oldest first. Fewer than ``lookback`` when the file
         is shorter or when the scan ceiling is reached first.
     """
-    if lookback <= 0:
-        return []
+    if lookback < 1:
+        raise ValueError(f"lookback must be at least 1, got {lookback}")
     with open(transcript_path, "rb") as handle:
         size = handle.seek(_FILE_START_OFFSET, os.SEEK_END)
         # A window opening mid-record loses its leading fragment inside ReverseLines.

@@ -7,7 +7,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from claude_code_hooks_daemon.utils.stop_hook_helpers import (
+    _read_tail_lines,
     get_transcript_reader,
     has_recent_stop_hook_block,
     is_stop_hook_active,
@@ -463,6 +466,15 @@ class TestRecentStopHookBlockTexts:
         path = self._write(tmp_path / "t.jsonl", [feedback, *([noise] * 5)])
         assert recent_stop_hook_block_texts(path, lookback=3) == ()
         assert len(recent_stop_hook_block_texts(path, lookback=10)) == 1
+
+
+class TestReadTailLinesLookback:
+    @pytest.mark.parametrize("lookback", [0, -1])
+    def test_lookback_below_one_is_rejected(self, tmp_path: Path, lookback: int) -> None:
+        path = tmp_path / "t.jsonl"
+        path.write_text("a\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="lookback"):
+            _read_tail_lines(str(path), lookback)
 
 
 class _CountingHandle:

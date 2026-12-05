@@ -165,6 +165,20 @@ class TestReadNewLines:
         lines, _ = read_new_lines(path, checkpoint, tail_bytes=1024)
         assert lines == ["partial-done"]
 
+    def test_unicode_line_separators_do_not_split_a_record(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.jsonl"
+        line_sep, paragraph_sep = chr(0x2028), chr(0x2029)
+        record = f"a{line_sep}b{paragraph_sep}c\x85d"
+        path.write_bytes((record + "\n").encode("utf-8"))
+        lines, checkpoint = read_new_lines(path, None, tail_bytes=1024)
+        assert lines == [record]
+        assert checkpoint.offset == path.stat().st_size
+        with path.open("ab") as handle:
+            handle.write(b"next\n")
+        lines, checkpoint = read_new_lines(path, checkpoint, tail_bytes=1024)
+        assert lines == ["next"]
+        assert checkpoint.offset == path.stat().st_size
+
     def test_a_backlog_beyond_the_tail_is_skipped_to_the_tail(self, tmp_path: Path) -> None:
         path = tmp_path / "t.jsonl"
         path.write_text("a\n", encoding="utf-8")

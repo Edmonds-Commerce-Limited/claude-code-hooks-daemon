@@ -87,8 +87,8 @@ class ReverseLines:
 
     Equivalent to ``reversed(window.split(b"\\n"))``, except that when ``floor``
     is past the file start the window's first line (a fragment cut by the
-    window) is dropped. After the iteration ``reached_start`` says whether the
-    walk got back to the file's first byte.
+    window) is dropped. ``reached_start`` says whether the window starts at
+    byte 0; that is fixed at construction and does not depend on iterating.
     """
 
     def __init__(
@@ -101,7 +101,7 @@ class ReverseLines:
 
     @property
     def reached_start(self) -> bool:
-        """True when the window began at the file's first byte."""
+        """True when the window starts at byte 0, as fixed at construction."""
         return self._floor == 0
 
     def __iter__(self) -> Iterator[bytes]:
