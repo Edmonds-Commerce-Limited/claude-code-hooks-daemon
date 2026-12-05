@@ -876,7 +876,18 @@ def build_and_save_corpus(
     documents: dict[str, DocRecord] = {}
     for abs_path in iter_corpus_paths(project_root, policy):
         rel_path = str(path_relative_to(abs_path, project_root))
-        stat = abs_path.stat()
+        try:
+            stat = abs_path.stat()
+        except FileNotFoundError as exc:
+            # Removed between enumeration and here: a concurrent git merge or
+            # checkout moving the file. The corpus caches what is on disk.
+            log_and_continue(
+                logger,
+                exc,
+                reason="a file removed after enumeration is not on disk, so it is left out of the corpus",
+                level=logging.INFO,
+            )
+            continue
         cached = previous_documents.get(rel_path)
         if (
             cached is not None
@@ -887,6 +898,14 @@ def build_and_save_corpus(
             continue
         try:
             text = abs_path.read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a file removed between its stat and its read is not on disk, so it is left out of the corpus",
+                level=logging.INFO,
+            )
+            continue
         except UnicodeDecodeError:
             documents[rel_path] = DocRecord(
                 rel_path=rel_path, mtime_ns=stat.st_mtime_ns, size=stat.st_size, links=()
