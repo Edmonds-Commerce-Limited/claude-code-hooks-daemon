@@ -2390,10 +2390,12 @@ def _marker_names_live_process(marker: Path, pid: int) -> bool:
     """True when ``marker`` was written by the process now holding ``pid``.
 
     A marker with no recorded start time (one a platform without ``/proc``
-    wrote) is taken as the pid's own, as only its age then bounds it.
+    wrote), or one that is empty or unparsable (no ``pid:`` form at all), is
+    taken as the pid's own: only its age then bounds it. The conservative
+    reading, as the marker is atomically written and so never half-seen.
     """
     try:
-        recorded = marker.read_text().partition(":")[2]
+        text = marker.read_text()
     except OSError as e:
         log_and_continue(
             logger,
@@ -2401,7 +2403,23 @@ def _marker_names_live_process(marker: Path, pid: int) -> bool:
             reason=f"an unreadable draining marker {marker} names no process, so it is not proof of a drain",
         )
         return False
+    _head, separator, recorded = text.partition(":")
+    if not separator:
+        return True
     return recorded == process_start_ticks(pid)
+
+
+def _marker_is_unparsable(marker: Path) -> bool:
+    """True when ``marker`` is readable but holds no ``pid:starttime`` form (empty, say)."""
+    try:
+        return ":" not in marker.read_text()
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"an unreadable draining marker {marker} is not parsable, so the stale-marker check judges it by its process",
+        )
+        return False
 
 
 def mark_draining(pid_path: Path, pid: int) -> None:
@@ -2413,9 +2431,18 @@ def mark_draining(pid_path: Path, pid: int) -> None:
     ``pid:starttime`` so a later process reusing the pid is not mistaken for it.
     """
     marker = draining_marker_path(pid_path, pid)
+    # Imported here, not at module level: this file is also loaded by path with
+    # no package on sys.path.
+    from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
+
+    # Written beside the marker then renamed onto it: `write_text` truncates
+    # first, and a reader in that window would see an empty marker.
+    scratch = unique_temp_path(marker)
     try:
-        marker.write_text(f"{pid}:{process_start_ticks(pid)}")
+        scratch.write_text(f"{pid}:{process_start_ticks(pid)}")
+        scratch.replace(marker)
     except OSError as e:
+        scratch.unlink(missing_ok=True)
         log_and_continue(
             logger,
             e,
@@ -2460,16 +2487,34 @@ def is_draining(pid_path: Path, pid: int, max_age_seconds: float) -> bool:
     return age <= max_age_seconds and _marker_names_live_process(marker, pid)
 
 
-def remove_stale_draining_markers(pid_path: Path) -> None:
+def _marker_age(marker: Path) -> float:
+    """Seconds since ``marker`` was modified; infinite when it cannot be statted (so: old)."""
+    try:
+        return time.time() - marker.stat().st_mtime
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"a draining marker {marker} that cannot be statted has no age, so it is taken as old",
+        )
+        return float("inf")
+
+
+def remove_stale_draining_markers(pid_path: Path, max_age_seconds: float) -> None:
     """Remove every draining marker beside ``pid_path`` whose process is gone or was replaced.
 
     Run at daemon start: a daemon killed mid-drain leaves its marker, and the
-    pid may since belong to another process.
+    pid may since belong to another process. A marker it cannot parse is kept
+    while it is younger than ``max_age_seconds`` (it may be a drain's own,
+    seen mid-write), and removed once older.
     """
     prefix = f"{pid_path.name}.draining."
     for marker in pid_path.parent.glob(f"{prefix}*"):
         suffix = marker.name[len(prefix) :]
-        if suffix.isdigit() and _marker_names_live_process(marker, int(suffix)):
+        if suffix.isdigit() and _marker_is_unparsable(marker):
+            if _marker_age(marker) <= max_age_seconds:
+                continue
+        elif suffix.isdigit() and _marker_names_live_process(marker, int(suffix)):
             continue
         try:
             marker.unlink(missing_ok=True)

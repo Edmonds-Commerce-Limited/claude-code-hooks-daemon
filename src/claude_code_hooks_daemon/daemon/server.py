@@ -26,6 +26,7 @@ import struct
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -1224,12 +1225,15 @@ async def close_listeners_within(
     servers: list[asyncio.Server],
     open_writers: set[asyncio.StreamWriter],
     grace_seconds: float,
+    abort_wait_seconds: float = Timeout.DAEMON_ABORT_WAIT,
 ) -> int:
     """Close ``servers`` and wait ``grace_seconds`` for their connections, then abort the rest.
 
     ``Server.wait_closed()`` (3.12+) waits for every open connection with no
     deadline, and a client that never hangs up would hold a shutdown open past
-    its draining marker. Returns how many connections were aborted.
+    its draining marker. After the abort the listeners get ``abort_wait_seconds``
+    to finish closing, so the whole call takes at most the sum of the two.
+    Returns how many connections were aborted.
     """
     for server in servers:
         server.close()
@@ -1245,7 +1249,18 @@ async def close_listeners_within(
         )
         for writer in remaining:
             writer.transport.abort()
-        await closed
+        try:
+            await asyncio.wait_for(closed, timeout=abort_wait_seconds)
+        except TimeoutError as e:
+            log_and_continue(
+                logger,
+                e,
+                reason=(
+                    f"listeners still not closed {abort_wait_seconds:.1f}s after aborting "
+                    f"{len(remaining)} connection(s); shutdown must finish inside its bound"
+                ),
+                level=logging.ERROR,
+            )
         return len(remaining)
     return 0
 
@@ -2475,7 +2490,11 @@ class HooksDaemon:
         # Imported here: the install package imports this module at load time.
         from claude_code_hooks_daemon.install.relay_repair import stop_owned_repairs
 
-        stopped = await asyncio.get_running_loop().run_in_executor(None, stop_owned_repairs)
+        # On a pool of its own: the loop's default executor may be full of
+        # handler threads the drain abandoned, and queueing behind them would
+        # put an unbounded wait ahead of a bounded one.
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="repair-stop") as pool:
+            stopped = await asyncio.get_running_loop().run_in_executor(pool, stop_owned_repairs)
         if stopped:
             logger.info("Stopped relay repair process(es) %s", stopped)
 
@@ -3024,4 +3043,4 @@ class HooksDaemon:
         pid_file_path.parent.mkdir(parents=True, exist_ok=True)
         pid_file_path.write_text(str(pid))
         logger.debug("Wrote PID %d to %s", pid, pid_file_path)
-        remove_stale_draining_markers(pid_file_path)
+        remove_stale_draining_markers(pid_file_path, Timeout.DAEMON_DRAINING_MARKER_MAX_AGE)

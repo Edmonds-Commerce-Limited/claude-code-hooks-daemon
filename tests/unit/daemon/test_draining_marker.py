@@ -10,9 +10,12 @@ at shutdown start; enforcement spares a pid whose marker is fresh.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.daemon.enforcement import enforce_single_daemon
@@ -59,10 +62,81 @@ def test_a_stale_marker_no_longer_spares(tmp_path: Path) -> None:
     assert not is_draining(pid_path, 4242, _BOUND)
 
 
+def test_drain_bound_is_the_sum_of_one_term_per_shutdown_step() -> None:
+    """Each wait server.py's shutdown makes has a term; the bound is exactly their sum."""
+    terms = (
+        Timeout.DAEMON_BACKLOG_SETTLE,
+        Timeout.DAEMON_ACTIVE_REQUEST_DRAIN,
+        Timeout.DAEMON_ACTIVE_REQUEST_DRAIN_POLL,
+        Timeout.DAEMON_DEBOUNCER_STOP,
+        Timeout.DAEMON_REPAIR_STOP_DEADLINE,
+        Timeout.DAEMON_CONNECTION_CLOSE_GRACE,
+        Timeout.DAEMON_ABORT_WAIT,
+    )
+    assert Timeout.DAEMON_DRAIN_BOUND == pytest.approx(sum(terms))
+    assert Timeout.DAEMON_REPAIR_STOP_DEADLINE == 2 * Timeout.DAEMON_REPAIR_STOP_GRACE
+
+
+def test_the_waits_after_the_drain_fit_the_margin_the_sigterm_grace_gives_them() -> None:
+    after_drain = (
+        Timeout.DAEMON_DEBOUNCER_STOP
+        + Timeout.DAEMON_REPAIR_STOP_DEADLINE
+        + Timeout.DAEMON_CONNECTION_CLOSE_GRACE
+        + Timeout.DAEMON_ABORT_WAIT
+    )
+    assert after_drain <= Timeout.DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN
+
+
 def test_marker_max_age_outlasts_the_whole_drain() -> None:
     """A marker must not expire while the drain it announces can still be running."""
     assert Timeout.DAEMON_DRAINING_MARKER_MAX_AGE > Timeout.DAEMON_DRAIN_BOUND
-    assert Timeout.DAEMON_CONNECTION_CLOSE_GRACE < Timeout.DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN
+
+
+def test_an_empty_marker_spares_while_young_and_not_once_old(tmp_path: Path) -> None:
+    """A reader that finds the marker empty must not conclude there is no drain."""
+    pid_path = tmp_path / "d.pid"
+    marker = draining_marker_path(pid_path, 4242)
+    marker.write_text("")
+    assert is_draining(pid_path, 4242, _BOUND)
+    old = time.time() - _BOUND - 5
+    os.utime(marker, (old, old))
+    assert not is_draining(pid_path, 4242, _BOUND)
+
+
+def test_start_keeps_a_young_unparsable_marker_and_removes_an_old_one(tmp_path: Path) -> None:
+    pid_path = tmp_path / "d.pid"
+    young = draining_marker_path(pid_path, 4242)
+    young.write_text("")
+    old_marker = draining_marker_path(pid_path, 4243)
+    old_marker.write_text("garbage")
+    old = time.time() - _BOUND - 5
+    os.utime(old_marker, (old, old))
+    remove_stale_draining_markers(pid_path, _BOUND)
+    assert young.exists()
+    assert not old_marker.exists()
+
+
+def test_the_marker_is_written_by_rename_never_truncated_in_place(tmp_path: Path) -> None:
+    """A reader polling through repeated marks never sees an empty marker."""
+    pid_path = tmp_path / "d.pid"
+    marker = draining_marker_path(pid_path, os.getpid())
+    mark_draining(pid_path, os.getpid())
+    stop = threading.Event()
+    seen: list[str] = []
+
+    def read_loop() -> None:
+        while not stop.is_set():
+            seen.append(marker.read_text())
+
+    reader = threading.Thread(target=read_loop)
+    reader.start()
+    for _ in range(300):
+        mark_draining(pid_path, os.getpid())
+    stop.set()
+    reader.join()
+    assert seen
+    assert "" not in seen
+    assert [p.name for p in tmp_path.iterdir()] == [marker.name], "no temp file is left behind"
 
 
 def test_marker_records_pid_and_start_time(tmp_path: Path) -> None:
@@ -91,7 +165,7 @@ def test_start_removes_markers_of_gone_or_reused_pids(tmp_path: Path) -> None:
     live_pid = os.getppid()
     mark_draining(pid_path, live_pid)
     kept = draining_marker_path(pid_path, live_pid)
-    remove_stale_draining_markers(pid_path)
+    remove_stale_draining_markers(pid_path, _BOUND)
     assert not gone.exists()
     assert not reused.exists()
     assert kept.exists()

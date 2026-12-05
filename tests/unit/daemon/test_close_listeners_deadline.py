@@ -8,14 +8,18 @@ draining marker's life. The daemon aborts what is still open once the grace ends
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import cast
 
 import pytest
+from tests.load_scaling import scaled_seconds
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.daemon.server import close_listeners_within
 
 
@@ -50,8 +54,39 @@ def test_open_connection_is_aborted_after_the_grace(caplog: pytest.LogCaptureFix
     with caplog.at_level(logging.WARNING):
         aborted, elapsed = asyncio.run(_abort_an_open_connection())
     assert aborted == 1
-    assert elapsed < 5
+    assert elapsed < scaled_seconds(5.0)
     assert "aborted 1" in caplog.text
+
+
+class _NeverCloses:
+    """A listener whose ``wait_closed`` never completes, whatever is aborted."""
+
+    def close(self) -> None:
+        return None
+
+    async def wait_closed(self) -> None:
+        await asyncio.Event().wait()
+
+
+def test_the_wait_after_the_abort_is_bounded(caplog: pytest.LogCaptureFixture) -> None:
+    """The whole call takes at most the close grace plus the abort wait."""
+    grace, abort_wait = 0.2, 0.2
+    stuck = cast("asyncio.Server", _NeverCloses())
+
+    async def scenario() -> float:
+        started = time.monotonic()
+        await close_listeners_within([stuck], set(), grace, abort_wait)
+        return time.monotonic() - started
+
+    with caplog.at_level(logging.ERROR):
+        elapsed = asyncio.run(scenario())
+    assert elapsed < grace + abort_wait + scaled_seconds(1.0)
+    assert "still not closed" in caplog.text
+
+
+def test_the_default_abort_wait_is_the_term_the_drain_bound_counts() -> None:
+    default = inspect.signature(close_listeners_within).parameters["abort_wait_seconds"].default
+    assert default == Timeout.DAEMON_ABORT_WAIT
 
 
 def test_no_open_connection_closes_without_abort() -> None:

@@ -228,7 +228,7 @@ def _discovered_socket(rig: _Rig) -> Path | None:
 
 def _is_live_socket(path: Path) -> bool:
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    probe.settimeout(2)
+    probe.settimeout(scaled_seconds(2.0))
     try:
         probe.connect(str(path))
     except OSError:
