@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import subprocess
 import tarfile
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -96,6 +97,14 @@ def _claim(parent_fd: int, name: str, store: ArchiveStore | None = None) -> Clai
     result = claim(parent_fd, name, expected, max_inodes=MAX)
     assert isinstance(result, Claimed)
     return result
+
+
+TAR_SECONDS = 60
+
+
+def _tar(tar: TarTool, *args: str) -> None:
+    """Run GNU tar with ``args``; a non-zero exit (a difference, for ``--compare``) fails."""
+    subprocess.run([tar.path, *args], check=True, capture_output=True, timeout=TAR_SECONDS)
 
 
 def _loose(root: Path, names: tuple[str, ...]) -> dict[str, bytes]:
@@ -224,8 +233,18 @@ class TestPackBatch:
             handle.write(b"end")
         if (root / "holey").stat().st_blocks * 512 >= 4 * 1024 * 1024:
             pytest.skip("this filesystem stores no holes")
+        original = (root / "holey").read_bytes()
         result = pack_batch([_claim(root_fd, "holey")], store, new_archive_id(), tar=tar)
         assert result.size < 1024 * 1024
+        # Restore through GNU tar: the bytes come back and the holes are still holes.
+        archive = store.path / f"{result.archive_id}.tar"
+        dest = root.parent / "restored"
+        dest.mkdir()
+        _tar(tar, "--extract", "--sparse", "--file", str(archive), "--directory", str(dest))
+        restored = dest / f"{CLAIM_PREFIX}holey"
+        assert restored.read_bytes() == original
+        assert restored.stat().st_blocks * 512 < 1024 * 1024
+        _tar(tar, "--compare", "--file", str(archive), "--directory", str(dest))
 
     def test_claims_from_two_directories_are_refused(
         self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool

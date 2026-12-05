@@ -599,10 +599,14 @@ def _cwd_elsewhere(command: str, needle: str, root: str, cwd: Path) -> bool:
     """
     if not _pwd_is_cwd(command, cwd):
         return False
-    # Only the command line can move the base: an environment that merely holds
-    # ``..`` or the word ``cd`` (``CDPATH``, ``LESS``) moves nothing. Text with no
-    # separator (a background record, a hand-made text) is judged whole.
-    command = command.split(ENVIRON_SEPARATOR, 1)[0]
+    # A path named in the command line is resolved by that command line: an
+    # environment that merely holds ``..`` or the word ``cd`` (``CDPATH``,
+    # ``LESS``) moves nothing. A path named only in the environment (the command
+    # line is ``eval "$CMD"``) is run by whatever the environment holds, so the
+    # whole text is judged. Text with no separator is judged whole too.
+    command_line = command.split(ENVIRON_SEPARATOR, 1)[0]
+    if needle in command_line:
+        command = command_line
     settled = _without_cd_to(command, needle, cwd)
     if settled is None or _BASE_CHANGE.search(settled) or _has_dotdot_word(settled):
         return False

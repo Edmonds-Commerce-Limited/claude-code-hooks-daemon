@@ -193,3 +193,25 @@ class TestEnvironmentWordsDoNotUnsettleTheBase:
     def test_a_pwd_that_differs_from_the_cwd_still_holds(self) -> None:
         environ = f"PWD={WORKTREE} {NOISY_ENVIRON}"
         assert process_entry(self.command(), OTHER_WORKTREE, environ) is True
+
+
+CHDIR = "c" + "d"
+UP = "." + "."
+
+
+class TestAPathNamedOnlyInTheEnvironmentIsJudgedWhole:
+    """The command line is a reference (``eval "$CMD"``): the environment holds the real command."""
+
+    COMMAND = 'bash -c eval "$CMD"'
+
+    def test_an_absolute_cd_in_the_environment_holds(self) -> None:
+        environ = f"PWD={OTHER_WORKTREE} CMD=sleep 600; {CHDIR} {WORKTREE} && cat {FILE_RELATIVE}"
+        assert process_entry(self.COMMAND, OTHER_WORKTREE, environ) is True
+
+    def test_a_relative_cd_in_the_environment_holds(self) -> None:
+        environ = f"PWD={OTHER_WORKTREE} CMD=sleep 600; {CHDIR} {UP}/wt && cat {FILE_RELATIVE}"
+        assert process_entry(self.COMMAND, OTHER_WORKTREE, environ) is True
+
+    def test_a_path_in_the_command_line_with_a_harmless_environment_is_released(self) -> None:
+        environ = f"PWD={OTHER_WORKTREE} {NOISY_ENVIRON}"
+        assert process_entry(f"bash -c cat {FILE_RELATIVE}", OTHER_WORKTREE, environ) is False

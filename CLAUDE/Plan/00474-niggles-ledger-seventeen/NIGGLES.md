@@ -10152,7 +10152,7 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM. It keeps a merged branch's worktree, and the owner's top priority is that tooling cleans merged branches.
 
-**Status**: ✅ Fixed on branch fix-sweep-false-keeps. The command line and the environment are now joined with `ENVIRON_SEPARATOR` (it holds a NUL, which the text never otherwise has), and only the command-line part is tested for base-changing words and `..`. An unknown cwd, a missing or differing `PWD`, a `cd` or `..` in the command line, and a process in the same checkout all still hold. Tests in `test_scratch_liveness_process_cwd.py`.
+**Status**: ✅ Fixed on branch fix-sweep-false-keeps. The command line and the environment are now joined with `ENVIRON_SEPARATOR` (it holds a NUL, which the text never otherwise has), and only the command-line part is tested for base-changing words and `..`, and only when the relative path occurs in the command line. A path named only in the environment (a command line of `eval "$CMD"`) is judged on the whole text as before, so an environment that could move the base keeps the entry LIVE. An unknown cwd, a missing or differing `PWD`, a `cd` or `..` in the command line, and a process in the same checkout all still hold. Tests in `test_scratch_liveness_process_cwd.py`, and a fake `/proc` read in `test_scratch_liveness.py`.
 
 ### N870 — branch-sweep: a sparse file in a scratch entry refuses evacuation for ever
 
