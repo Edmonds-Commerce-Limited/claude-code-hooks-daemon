@@ -4395,9 +4395,12 @@ def request_resend_after_vanished_daemon():
     never asks: every other failure still fails closed through fail().'''
     if response_mode or relay_failure or os.environ.get('_HOOKS_DAEMON_CONNECT_RETRIED'):
         return
+    saved = os.path.join(
+        os.environ.get('TMPDIR') or '/tmp',
+        'hooks-daemon-resend-%d-%s' % (os.getpid(), os.urandom(8).hex()),
+    )
     try:
-        import tempfile
-        fd, saved = tempfile.mkstemp(prefix='hooks-daemon-resend-')
+        fd = os.open(saved, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8', errors='surrogateescape') as handle:
             handle.write(raw)
     except (OSError, UnicodeError):

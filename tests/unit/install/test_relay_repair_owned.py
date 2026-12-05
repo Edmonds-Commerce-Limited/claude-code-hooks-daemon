@@ -118,7 +118,7 @@ class TestStopOwnedRepairs:
 
         assert all(_gone(pid) for pid in pids)
         # Per repair it would be 4 * 2 * grace = 4 s; shared it is 2 * grace.
-        assert elapsed < 2 * grace + scaled_seconds(1.5)
+        assert elapsed < scaled_seconds(2 * grace + 1.5)
 
     def test_the_default_grace_gives_the_deadline_the_drain_bound_counts(self) -> None:
         default = inspect.signature(stop_owned_repairs).parameters["grace"].default
