@@ -249,50 +249,34 @@ def test_an_unplaced_word_is_named_in_the_denial(unscanned: Project) -> None:
     assert "could not be worked out" not in reason
 
 
-# GitHub #421: a script WRITTEN to disk holding `tar -C "${R}" evidence` was denied as
-# "could not be worked out". `tar -C DIR` moves like a cd, so it is judged like one.
-SCRIPT_HEAD = '#!/usr/bin/env bash\nset -euo pipefail\nR="${1:-fx/repo-a}"\n'
+# ── The script-author route (GitHub #421) ────────────────────────────────────
+# A written script is not judged again when it is run, so a script the guard cannot
+# place stays denied. The denial names what it could not place.
 
-SCRIPT_ALLOWED = [
-    'tar -cf - -C "${R}" evidence',
-    'tar -cf - -C "$R" evidence',
-    'tar -cf - --directory="${R}" evidence',
-    'tar -cf - --directory "${R}" evidence',
-    'tar -cf "${R}.tar" -C "${R}" evidence docs',
-    'echo start\ntar -cf - -C "${R}" evidence\necho done',
-]
+SHEBANG = "#!/usr/bin/env bash\nset -euo pipefail\n"
 
+# Each shape the review of PR 422 proved must stay a denial, with the link scan unfinished.
 SCRIPT_DENIED = [
-    f"cat {_PROTECTED}",
-    f"cat fx/repo-a/../../{_PROTECTED}",
-    "tar -cf - -C fx/repo-a key",
-    "tar -cf - --directory=fx/repo-a key",
-    f'tar -cf - -C "$R" {_PROTECTED}',
-    f'tar -C "$R" -cf - {_PROTECTED}',
-    f'echo ok\ntar -cf - -C "${{R}}" evidence\ncat {_PROTECTED}',
-    f'echo ok\ntar -cf - -C "${{R}}" evidence\ncat fx/repo-a/../../{_PROTECTED}',
-]
-
-# `key` is a link out of the project, reached through a directory computed at run time:
-# only a finished link scan can place it, so an unfinished one lets the script be
-# written with an advisory (the command that runs it is still judged when it runs).
-SCRIPT_DENIED_WHEN_SCANNED = [
-    'tar -C "$R" -cf - key',
-    'tar -cf - -C "${R}" key',
-    'tar -cf - --directory="${R}" key',
-    'tar -cf - -C "${R}" evidence key',
+    'cd "$R" && cat "key"',
+    'cd "$R" && cat <key',
+    'cd "$R" && cat k*',
+    'cd "$R" && cat ../dl/*',
+    'cd "$R" && cat ../repo-a/key',
+    'cd "$R" && cat ../dl',
+    'cd "$R" && tar -hcf - ../dl',
+    'tar -C "$R" -hcf - .',
+    'tar --directory="$R" -hcf - .',
+    'tar -cf - -C "$R" key',
+    'cd "$R" && cat key',
+    'pushd "$R" >/dev/null\ncat key',
 ]
 
 
-def _script_denial(project: Project, body: str) -> str | None:
-    """The deny reason for a Write of a bash script holding ``body``, or None."""
+def _script_denial(project: Project, name: str, content: str) -> str | None:
     handler = SecretFileGuardHandler()
     hook_input: dict[str, Any] = {
         "tool_name": "Write",
-        "tool_input": {
-            "file_path": str(project.root / "plan" / "run.bash"),
-            "content": SCRIPT_HEAD + body + "\n",
-        },
+        "tool_input": {"file_path": str(project.root / name), "content": content},
         "cwd": str(project.root),
     }
     if not handler.matches(hook_input):
@@ -301,56 +285,76 @@ def _script_denial(project: Project, body: str) -> str | None:
     return result.reason if result.decision is Decision.DENY else None
 
 
-@pytest.mark.parametrize("body", SCRIPT_ALLOWED)
-def test_a_script_with_a_tar_directory_that_reads_nothing_protected_is_written(
-    scanned_or_not: Project, body: str
-) -> None:
-    assert _script_denial(scanned_or_not, body) is None
-
-
 @pytest.mark.parametrize("body", SCRIPT_DENIED)
-def test_a_script_that_reads_a_protected_path_is_still_denied(
-    scanned_or_not: Project, body: str
+@pytest.mark.parametrize("name", ["run.sh", "run", "Makefile", "run.py"])
+def test_a_script_that_cannot_be_placed_is_still_denied(
+    unscanned: Project, name: str, body: str
 ) -> None:
-    assert _script_denial(scanned_or_not, body) is not None
+    if name == "Makefile":
+        content = "all:\n\t" + body.replace("\n", "\n\t") + "\n"
+    elif name == "run.py":
+        content = f"import os\nos.system({body!r})\n"
+    else:
+        content = SHEBANG + body + "\n"
+    assert _script_denial(unscanned, name, content) is not None
 
 
-@pytest.mark.parametrize("body", SCRIPT_DENIED_WHEN_SCANNED)
-def test_a_link_reached_through_a_computed_tar_directory_is_denied_with_a_finished_scan(
-    project: Project, body: str
-) -> None:
-    assert _script_denial(project, body) is not None
-
-
-def test_an_unfinished_scan_allows_the_script_with_an_advisory_naming_the_word(
+def test_the_denial_names_the_word_its_line_and_the_computed_directory_change(
     unscanned: Project,
 ) -> None:
-    handler = SecretFileGuardHandler()
-    hook_input: dict[str, Any] = {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": str(unscanned.root / "plan" / "run.bash"),
-            "content": SCRIPT_HEAD + 'tar -cf - -C "${R}" evidence\n',
-        },
-        "cwd": str(unscanned.root),
-    }
-    assert handler.matches(hook_input)
-    result = handler.handle(hook_input)
-    assert result.decision is Decision.ALLOW
-    advisory = " ".join(result.context or [])
-    assert "`#!/usr/bin/env`" in advisory
-    assert "line 1" in advisory
-    assert "link scan did not finish" in advisory
+    content = SHEBANG + '# collect the evidence\nR=$(mktemp -d)\ntar -cf - -C "${R}" evidence\n'
+    reason = _script_denial(unscanned, "run.sh", content)
+    assert reason is not None
+    assert "`evidence`" in reason
+    assert "line 5, column 21" in reason
+    assert 'tar -cf - -C "${R}" evidence' in reason
+    assert "line 5" in reason
+    assert "#!" not in reason
+    assert "line 3" not in reason
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        'R=$X; tar -cf - -C "$R" evidence',
-        'tar -cf - --directory="$R" evidence',
-    ],
-)
-def test_the_same_tar_line_run_as_a_command_is_still_denied_with_an_unfinished_scan(
-    unscanned: Project, command: str
+def test_the_denial_names_a_cd_and_the_first_word_after_it(unscanned: Project) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
+    assert reason is not None
+    assert "`notes`" in reason
+    assert "line 4, column 5" in reason
+    assert 'cd "$R"' in reason
+    assert "line 3" in reason
+    assert "#!" not in reason
+
+
+def test_a_directory_option_is_named_as_the_directory_change_it_is(unscanned: Project) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'tar --directory="$R" -cf - evidence\n')
+    assert reason is not None
+    assert '--directory="$R"' in reason
+    assert "`evidence`" in reason
+
+
+def test_the_denial_explains_that_a_script_is_not_judged_again_when_run(
+    unscanned: Project,
 ) -> None:
-    assert _decision(unscanned, command) is Decision.DENY
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
+    assert reason is not None
+    assert "not judged again" in reason
+    assert "literal directories" in reason
+
+
+def test_a_plain_script_with_a_shebang_and_no_computed_cd_is_allowed(unscanned: Project) -> None:
+    assert _script_denial(unscanned, "run.sh", SHEBANG + "echo hello\n") is None
+
+
+@pytest.mark.parametrize("body", ['cd "$R" && pwd\n', 'for r in $LIST; do cd "$r" && pwd; done\n'])
+def test_a_script_of_command_names_after_a_computed_cd_is_allowed(
+    unscanned: Project, body: str
+) -> None:
+    assert _script_denial(unscanned, "run.sh", body) is None
+
+
+def test_a_shebang_beside_a_computed_cd_keeps_its_verdict_and_is_not_named(
+    unscanned: Project,
+) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R" && pwd\n')
+    assert reason is not None
+    assert 'cd "$R" && pwd' in reason
+    assert "#!" not in reason
+    assert "No word after it could be singled out" in reason

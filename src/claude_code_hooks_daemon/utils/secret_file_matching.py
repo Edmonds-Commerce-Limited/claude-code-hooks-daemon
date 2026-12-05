@@ -138,31 +138,6 @@ def process_view_mode(mode: ProcessViewMode) -> Iterator[None]:
         _PROCESS_VIEW_MODE.reset(token)
 
 
-# ── Words after a move whose link scan did not finish (GitHub #421) ──────────
-#: When set, a relative word read after such a move is RECORDED here instead of raising
-#: :class:`UnscannedWordError`; the guard's script-author route sets it. None (the
-#: default, and every caller but that route) keeps the word a denial.
-_UNPLACED_WORDS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
-    "secret_file_matching_unplaced_words", default=None
-)
-
-
-@contextlib.contextmanager
-def record_unplaced_words() -> Iterator[list[str]]:
-    """Collect, rather than refuse, each word :class:`UnscannedWordError` would deny.
-
-    A word is still judged on every other axis (its own spelling, the links the
-    finished part of the scan found); only the judgement that rests on the
-    unfinished scan is replaced by a record the caller reports.
-    """
-    words: list[str] = []
-    token = _UNPLACED_WORDS.set(words)
-    try:
-        yield words
-    finally:
-        _UNPLACED_WORDS.reset(token)
-
-
 # ── Config modes (additive/replace paradigm, mirrors command_hints) ──────────
 MODE_ADDITIVE: Final[str] = "additive"
 MODE_REPLACE: Final[str] = "replace"
@@ -6928,12 +6903,9 @@ def _overflow_mention(
     if not patterns or not isinstance(cwds, CwdSet):
         return None
     if cwds.unscanned and token not in cwds.not_read and _may_be_relative_path(token):
-        unplaced = _UNPLACED_WORDS.get()
-        if unplaced is None:
-            raise UnscannedWordError(
-                token, "a computed directory change's link scan stopped before it finished"
-            )
-        unplaced.append(token)
+        raise UnscannedWordError(
+            token, "a computed directory change's link scan stopped before it finished"
+        )
     if not cwds.overflowed or not cwds.could_be_link(token):
         return None
     bases = cwds.link_bases(token)
