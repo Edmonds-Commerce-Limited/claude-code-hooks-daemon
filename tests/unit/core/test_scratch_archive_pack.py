@@ -40,6 +40,8 @@ from claude_code_hooks_daemon.core.scratch_archive_pack import (
     verify_remaining,
 )
 
+SUBPROCESS_SECONDS = 60
+
 
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
@@ -238,20 +240,41 @@ class TestPack:
         assert _store_files(store) == []
         claimed.close()
 
-    def test_an_internal_hard_link_pair_is_refused(
+    def _restore(self, store: ArchiveStore, archive_id: str, tar: TarTool, dest: Path) -> None:
+        dest.mkdir()
+        archive = store.path / f"{archive_id}.tar"
+        args = ["--extract", "--file", str(archive), "--directory", str(dest)]
+        subprocess.run(
+            [tar.path, *args], check=True, capture_output=True, timeout=SUBPROCESS_SECONDS
+        )
+        compare = ["--compare", "--file", str(archive), "--directory", str(dest)]
+        done = subprocess.run(
+            [tar.path, *compare], capture_output=True, timeout=SUBPROCESS_SECONDS, check=False
+        )
+        assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"")
+
+    def test_an_internal_hard_link_pair_is_packed_as_two_regular_files(
         self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool
     ) -> None:
+        """N872: GNU tar --hard-dereference stores each name's content, never a link member."""
         entry = root / "e1"
         entry.mkdir()
-        (entry / "a").write_text("a")
+        (entry / "a").write_text("shared bytes")
         os.link(entry / "a", entry / "b")
         claimed = _claim(root_fd, "e1")
-        with pytest.raises(PackRefused, match="hard link"):
-            pack(claimed, store, new_archive_id(), tar=tar, max_inodes=100)
-        assert _store_files(store) == []
+        archive_id = new_archive_id()
+        pack(claimed, store, archive_id, tar=tar, max_inodes=100)
         claimed.close()
+        fd = store.open_archive(archive_id)
+        with os.fdopen(fd, "rb") as handle, tarfile.open(fileobj=handle) as archive:
+            types = {m.name: m.type for m in archive}
+        assert types["./a"] == types["./b"] == tarfile.REGTYPE
+        restored = root.parent / "restored"
+        self._restore(store, archive_id, tar, restored)
+        assert (restored / "a").read_text() == (restored / "b").read_text() == "shared bytes"
+        assert (restored / "a").stat().st_ino != (restored / "b").stat().st_ino
 
-    def test_a_hard_link_to_outside_content_is_refused(
+    def test_a_hard_link_to_outside_content_is_packed_and_leaves_it_alone(
         self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool, tmp_path: Path
     ) -> None:
         outside = tmp_path / "outside"
@@ -260,9 +283,66 @@ class TestPack:
         entry.mkdir()
         os.link(outside, entry / "inside")
         claimed = _claim(root_fd, "e1")
-        with pytest.raises(PackRefused, match="hard link"):
-            pack(claimed, store, new_archive_id(), tar=tar, max_inodes=100)
+        archive_id = new_archive_id()
+        pack(claimed, store, archive_id, tar=tar, max_inodes=100)
         claimed.close()
+        restored = root.parent / "restored"
+        self._restore(store, archive_id, tar, restored)
+        assert (restored / "inside").read_text() == "owned elsewhere"
+        assert outside.read_text() == "owned elsewhere"
+
+    def test_a_hard_link_to_a_protected_file_is_refused(
+        self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool, tmp_path: Path
+    ) -> None:
+        secret = tmp_path / "protected"
+        secret.write_text("SECRET-CONTENT")
+        entry = root / "e1"
+        entry.mkdir()
+        os.link(secret, entry / "innocent-name")
+        identity = (secret.stat().st_dev, secret.stat().st_ino)
+        claimed = _claim(root_fd, "e1")
+        with pytest.raises(PackRefused, match="protected"):
+            pack(
+                claimed,
+                store,
+                new_archive_id(),
+                tar=tar,
+                max_inodes=100,
+                protected_inodes=frozenset({identity}),
+            )
+        assert _store_files(store) == []
+        claimed.close()
+
+    def test_a_local_git_clone_with_hard_linked_objects_round_trips(
+        self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "source"
+        source.mkdir()
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        wait = SUBPROCESS_SECONDS
+        subprocess.run([*git, "init", "-q", str(source)], check=True, timeout=wait)
+        (source / "f.txt").write_text("tracked\n")
+        subprocess.run([*git, "-C", str(source), "add", "f.txt"], check=True, timeout=wait)
+        subprocess.run([*git, "-C", str(source), "commit", "-qm", "c"], check=True, timeout=wait)
+        entry = root / "e1"
+        entry.mkdir()
+        clone = entry / "clone"
+        subprocess.run([*git, "clone", "-q", str(source), str(clone)], check=True, timeout=wait)
+        linked = [p for p in (clone / ".git" / "objects").rglob("*") if p.is_file()]
+        assert any(p.stat().st_nlink > 1 for p in linked), "the clone made no hard links"
+        claimed = _claim(root_fd, "e1")
+        archive_id = new_archive_id()
+        pack(claimed, store, archive_id, tar=tar, max_inodes=10000)
+        claimed.close()
+        restored = root.parent / "restored"
+        self._restore(store, archive_id, tar, restored)
+        subprocess.run(
+            [*git, "-C", str(restored / "clone"), "fsck", "--strict"],
+            check=True,
+            capture_output=True,
+            timeout=wait,
+        )
+        assert (restored / "clone" / "f.txt").read_text() == "tracked\n"
 
     def test_a_file_of_another_owner_is_refused(
         self,

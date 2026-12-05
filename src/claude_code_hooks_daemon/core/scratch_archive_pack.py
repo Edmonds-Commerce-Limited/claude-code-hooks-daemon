@@ -6,10 +6,21 @@ working directory is the procfs magic link of a descriptor of the claimed
 inode, so a path swapped after the claim cannot redirect it. The member list is
 our own walk, NUL-separated and ``./``-prefixed, read ``--verbatim-files-from``
 on stdin with ``--no-recursion``: a name is never an option and tar never
-decides on its own what to include. Links are stored as links (never ``-h``);
-sockets, FIFOs and device nodes are skipped and listed; any non-directory with
-more than one hard link refuses the entry, because its other name may be
-outside it (stricter than DESIGN 5.3: an internal pair is refused too).
+decides on its own what to include. Symbolic links are stored as links (never
+``-h``); sockets, FIFOs and device nodes are skipped and listed.
+
+A file with more than one hard link is archived by CONTENT as a regular file
+(``--hard-dereference``), never as a tar link member. Removing one name deletes
+nothing: the other name, wherever it is, keeps the inode and its bytes, so the
+archive of this name loses none of the entry's own data; only the shared inode
+becomes separate inodes on a restore. (An earlier rule refused the entry, which
+kept a scratch ``git clone``, whose objects are hard links, for ever.) Two
+hazards stay covered. A change made through the other name between pack, verify
+and removal is caught by the unchanged checks (``tar --compare``, and removal's
+re-walk comparing link count, ctime, mtime and size), and a change after the
+last check costs nothing, because the other name holds the newer bytes. A hard
+link to a PROTECTED file (a caller-supplied set of ``(st_dev, st_ino)``) is
+still refused, so protected content is never copied into an archive.
 
 Verification, both ways:
 
@@ -199,15 +210,34 @@ def refuse_unrestorable(listing: TreeListing, claimed_name: str) -> None:
             raise PackRefused(f"{where!r}: its holes could not be checked")
 
 
+def refuse_protected_links(
+    listing: TreeListing, claimed_name: str, protected_inodes: frozenset[tuple[int, int]]
+) -> None:
+    """Raise :class:`PackRefused` if a hard-linked file is one of the ``(st_dev, st_ino)`` given.
+
+    A name in the entry can be a hard link to a protected file elsewhere; its
+    content must never be copied into an archive. Only a file with another name
+    can be that, so a singly linked file is never looked up.
+    """
+    for node in listing.nodes:
+        if node.nlink > 1 and node.kind != "dir" and (node.dev, node.ino) in protected_inodes:
+            raise PackRefused(
+                f"{node.rel or claimed_name!r} is a hard link to a protected file; "
+                "its content is never archived"
+            )
+
+
 def members_of(listing: TreeListing, claimed_name: str) -> Members:
-    """Turn a walk into tar's member list; refuse a special root or a multiply-linked file."""
+    """Turn a walk into tar's member list; refuse a special root.
+
+    A hard-linked file is a member like any other (see the module docstring);
+    directories cannot be hard-linked on Linux, and every other non-regular kind
+    is still skipped or refused below.
+    """
     counts = dict(Counter(n.kind for n in listing.nodes))
     root = listing.root
     if root.kind in SKIPPED_KINDS:
         raise PackRefused(f"the entry itself is a {root.kind}; it is never packed")
-    for node in listing.nodes:
-        if node.kind != "dir" and node.nlink > 1:
-            raise PackRefused(f"{node.rel or claimed_name!r} has {node.nlink} hard links")
     if root.kind != "dir":
         return Members(names=(f"./{claimed_name}",), skipped=(), counts=counts)
     names: list[str] = []
@@ -618,11 +648,14 @@ def tar_create_args() -> list[str]:
     """tar's argv for packing a NUL-separated, ``./``-prefixed member list read on stdin.
 
     ``--sparse`` stores a file's holes as holes, so a restore writes them as holes
-    again and a sparse file is no reason to refuse an entry.
+    again and a sparse file is no reason to refuse an entry. ``--hard-dereference``
+    stores a multiply-linked file's content as a regular file in every name, so
+    the archive holds only the member types :func:`read_member_names` allows.
     """
     return [
         "--create",
         "--sparse",
+        "--hard-dereference",
         "--file=-",
         *_COMMON,
         "--null",
@@ -751,11 +784,13 @@ def pack(
     max_inodes: int,
     max_depth: int = DEFAULT_MAX_DEPTH,
     timeout: float = DEFAULT_TAR_TIMEOUT_SECONDS,
+    protected_inodes: frozenset[tuple[int, int]] = frozenset(),
 ) -> PackResult:
     """Pack a claimed entry into ``<id>.tar``, verify it both ways and fsync it.
 
-    Raises :class:`PackRefused` with no archive left behind; the claim is the
-    caller's to release.
+    ``protected_inodes`` are ``(st_dev, st_ino)`` pairs whose content is never
+    archived (see :func:`refuse_protected_links`). Raises :class:`PackRefused`
+    with no archive left behind; the claim is the caller's to release.
     """
     try:
         listing = walk_tree(
@@ -766,6 +801,7 @@ def pack(
     if fingerprint_of(listing) != handle.fingerprint:
         raise PackRefused("fingerprint changed since the claim")
     refuse_unrestorable(listing, handle.claimed_name)
+    refuse_protected_links(listing, handle.claimed_name, protected_inodes)
     members = members_of(listing, handle.claimed_name)
     try:
         archive_fd = store.create_archive(archive_id)

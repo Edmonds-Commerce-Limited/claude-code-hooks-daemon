@@ -305,6 +305,8 @@ class ApplySettings:
     #: the main checkout's too, so expiry would judge the main checkout's archives
     #: by the worktree's claims and references. Reclaim and resume still run.
     expire: bool = True
+    #: ``(st_dev, st_ino)`` of protected files: a hard link to one is never archived.
+    protected_inodes: frozenset[tuple[int, int]] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -836,6 +838,7 @@ def _archive_claimed(
             tar=settings.tar,
             max_inodes=settings.max_inodes,
             max_depth=settings.max_depth,
+            protected_inodes=settings.protected_inodes,
         )
     except (PackRefused, OSError) as exc:
         # An I/O error mid-pack renames back like a refusal; a partial archive it

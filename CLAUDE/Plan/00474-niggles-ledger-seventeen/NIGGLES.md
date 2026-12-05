@@ -10173,3 +10173,43 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. It fails closed and costs one retry.
 
 **Status**: ⬜ Open. Fix direction: do not treat a quoted `tr` operand (or a word with no `/`, in command-argument position of a known text filter) as a path to resolve; add a test with the two command shapes above.
+
+### N872 — branch-sweep: scratch evacuation refuses any hard-linked file, which keeps merged worktrees for ever
+
+**Source**: `branch-sweep --clean --remote --apply` kept a merged worktree: `evacuation refused: m2: '.git/objects/00/...' has 2 hard links`.
+
+**Evidence**: the scratch entry was a local `git clone` of the repository, whose object files are hard links to the source repository (git's default for a local clone). `members_of` in `scratch_archive_pack.py` and `_loose_node` in `scratch_archive_batch.py` refused any non-directory with more than one link, on the reasoning that its other name may be outside the entry. Removing one name deletes nothing (the other name keeps the bytes), so the refusal protected no data.
+
+**Severity**: MEDIUM. Any scratch clone, or any entry holding a hard link, kept its worktree for ever.
+
+**Status**: ✅ Fixed on branch fix-sweep-hardlinks. A hard-linked file is archived by content as a regular file: `tar_create_args()` passes `--hard-dereference`, so no link member is written and the member-type check stays strict (directory, regular file, symlink). `tar --compare` stays clean, and a restore gives a regular file with identical bytes (the shared inode becomes separate inodes, nothing else is lost). A change through the other name after the last check costs nothing (that name holds the newer bytes); one before it is caught by the unchanged compare and by removal's re-walk of link count, ctime, mtime and size. A hard link to a protected file is still refused: `pack` and `pack_batch` take `protected_inodes` (a set of `(st_dev, st_ino)`), carried by `ApplySettings.protected_inodes`. Open follow-up: nothing yet fills that set from the project's protected-file patterns, so it is empty in a real run. Adopt's refusals (the ARCHIVE file having links) are unchanged. Tests in the pack and batch test files, including a real `git clone` that restores and passes `git fsck`.
+
+### N873 — CI: the full-suite job log shows only shard totals, never the failing test ids
+
+**Source**: diagnosing a red pull request.
+
+**Evidence**: the full-suite job log prints only totals per shard (for example "2 failed"). The failing test ids exist only in the run's uploaded artifacts (`first-error-lines-*.jsonl`), so finding the failure needs an artifact download.
+
+**Severity**: LOW. It costs a download per red run.
+
+**Status**: ⬜ Open. Recorded only. Fix direction: print the failing test ids (or the first error lines) into the job log or its summary.
+
+### N874 — safe_signal: `_kill_led_group` may skip its group kill on macOS for a zombie
+
+**Source**: a security review (unverified hypothesis).
+
+**Evidence**: `utils/safe_signal.py` `_kill_led_group` calls `os.getpgid(pid)` before `killpg`. On macOS `getpgid` on a zombie may raise ESRCH, so the group kill in `run_git_records` would be silently skipped and a helper holding stdout would block the timeout. To settle it, run `run_git_records(d, "-c", "alias.x=!sleep 20 & exit 0", "x", on_record=print, timeout=1)` on macOS.
+
+**Severity**: LOW until verified.
+
+**Status**: ⬜ Open. Recorded only; needs a macOS run.
+
+### N875 — subagent_worktree_write_guard: a sub-agent's "own" worktree is the main thread's directory at dispatch
+
+**Source**: a sub-agent dispatched with a brief naming its own worktree.
+
+**Evidence**: for `subagent_worktree_write_guard`, the sub-agent's own worktree is the main thread's current directory at dispatch, not the worktree its brief names. A correctly briefed agent dispatched while the main thread's shell sat in another worktree was denied every write.
+
+**Severity**: MEDIUM. It blocks a correctly briefed agent entirely until the dispatcher changes directory.
+
+**Status**: ⬜ Open. Recorded only. Fix direction: take the agent's worktree from where it first works, or from the dispatch declaration, not from the dispatcher's directory.

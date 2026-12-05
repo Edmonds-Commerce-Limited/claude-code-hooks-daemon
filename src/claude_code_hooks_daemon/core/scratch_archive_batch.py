@@ -13,8 +13,9 @@ like any entry, its proof being the restricted ``tar --compare`` of its one
 member (the partly-removed path), never the member set of the whole archive.
 
 Only regular files and symbolic links are loose files here: a directory is an
-entry of its own, and a special file is never packed. A file with more than one
-hard link, a claim from another directory, or a file changed since its claim
+entry of its own, and a special file is never packed. A hard-linked file is
+packed by content (see :mod:`scratch_archive_pack`). A hard link to a protected
+file, a claim from another directory, or a file changed since its claim
 refuses the whole batch and leaves no archive; the claims are the caller's to
 release. Nothing here removes anything but the unrecorded archive of a refused
 batch (through :meth:`ArchiveStore.discard_unrecorded`).
@@ -50,6 +51,7 @@ from claude_code_hooks_daemon.core.scratch_archive_pack import (
     batched_compare,
     digest_fd,
     read_member_names,
+    refuse_protected_links,
     refuse_unrestorable,
     run_tar,
     tar_create_args,
@@ -125,8 +127,12 @@ def _same_dir(fd_a: int, fd_b: int) -> bool:
     return (a.st_ino, a.st_dev) == (b.st_ino, b.st_dev)
 
 
-def _loose_node(handle: Claimed) -> Node:
-    """Walk one claimed loose file; refuse anything but an unchanged, singly linked file or link."""
+def _loose_node(handle: Claimed, protected_inodes: frozenset[tuple[int, int]]) -> Node:
+    """Walk one claimed loose file; refuse anything but an unchanged file or link.
+
+    A hard-linked file is packed by content (:mod:`scratch_archive_pack`), unless
+    it is a hard link to a protected file.
+    """
     try:
         listing = walk_tree(handle.parent_fd, handle.claimed_name, max_inodes=1)
     except WalkRefused as exc:
@@ -134,18 +140,19 @@ def _loose_node(handle: Claimed) -> Node:
     node = listing.root
     if node.kind not in LOOSE_KINDS:
         raise BatchRefused(f"{handle.name!r} is a {node.kind}, not a loose file")
-    if node.nlink > 1:
-        raise BatchRefused(f"{handle.name!r} has {node.nlink} hard links")
     if fingerprint_of(listing) != handle.fingerprint:
         raise BatchRefused(f"{handle.name!r} changed since its claim")
     try:
         refuse_unrestorable(listing, handle.name)
+        refuse_protected_links(listing, handle.name, protected_inodes)
     except PackRefused as exc:
         raise BatchRefused(str(exc)) from exc
     return node
 
 
-def _check_claims(claims: Sequence[Claimed]) -> list[Node]:
+def _check_claims(
+    claims: Sequence[Claimed], protected_inodes: frozenset[tuple[int, int]]
+) -> list[Node]:
     if not claims:
         raise BatchRefused("an empty batch")
     names = [c.claimed_name for c in claims]
@@ -155,7 +162,7 @@ def _check_claims(claims: Sequence[Claimed]) -> list[Node]:
     for handle in claims[1:]:
         if not _same_dir(first, handle.parent_fd):
             raise BatchRefused(f"{handle.name!r} is claimed in another directory")
-    return [_loose_node(c) for c in claims]
+    return [_loose_node(c, protected_inodes) for c in claims]
 
 
 def verify_batch(
@@ -201,15 +208,17 @@ def pack_batch(
     *,
     tar: TarTool,
     timeout: float = DEFAULT_TAR_TIMEOUT_SECONDS,
+    protected_inodes: frozenset[tuple[int, int]] = frozenset(),
 ) -> BatchPackResult:
     """Pack claimed loose files of one directory into ``<id>.tar``; verify and fsync it.
 
-    Raises :class:`BatchRefused` with no archive left; the claims are the
+    ``protected_inodes`` are ``(st_dev, st_ino)`` pairs whose content is never
+    archived. Raises :class:`BatchRefused` with no archive left; the claims are the
     caller's to release.
     """
     if not store.locked:
         raise BatchRefused("packing a batch needs the store lock")
-    nodes = _check_claims(claims)
+    nodes = _check_claims(claims, protected_inodes)
     parent_fd = claims[0].parent_fd
     claimed = [c.claimed_name for c in claims]
     try:
@@ -224,7 +233,7 @@ def pack_batch(
             os.close(archive_fd)
         os.fsync(store.dir_fd)
         size, sha = verify_batch(parent_fd, claimed, store, archive_id, tar=tar, timeout=timeout)
-        if [_loose_node(c) for c in claims] != nodes:
+        if [_loose_node(c, protected_inodes) for c in claims] != nodes:
             raise VerifyFailed("a file changed while the batch was packed")
     except (BatchRefused, VerifyFailed, OSError) as exc:
         store.discard_unrecorded(archive_id)
