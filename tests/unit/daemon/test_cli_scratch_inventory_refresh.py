@@ -62,8 +62,32 @@ def test_verb_parses_and_has_no_help_line() -> None:
     parser = cli.build_parser()
     parsed = parser.parse_args(["scratch-inventory-refresh"])
     assert parsed.func is cli.cmd_scratch_inventory_refresh
+    subparsers = next(
+        action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+    )
+    help_of = {choice.dest: choice.help for choice in subparsers._choices_actions}
+    assert help_of["scratch-inventory-refresh"] == argparse.SUPPRESS
     listing = parser.format_help().split("positional arguments:")[-1]
     assert "scratch-inventory-refresh  " not in listing
+
+
+def test_a_reaper_that_cannot_start_ends_the_child_and_frees_the_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    popen = MagicMock()
+    popen.return_value.poll.return_value = None
+    popen.return_value.communicate.return_value = (None, b"")
+    monkeypatch.setattr(cli.subprocess, "Popen", popen)
+
+    def refuse(_self: object) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(cli.threading.Thread, "start", refuse)
+    with pytest.raises(RuntimeError):
+        cli.start_scratch_inventory_refresh(tmp_path)
+    popen.return_value.kill.assert_called_once_with()
+    popen.return_value.communicate.assert_called_once_with()
+    assert cli._inventory_child is None
 
 
 def test_start_spawns_a_detached_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -71,10 +95,10 @@ def test_start_spawns_a_detached_child(tmp_path: Path, monkeypatch: pytest.Monke
     popen.return_value.poll.return_value = None
     popen.return_value.communicate.return_value = (None, b"")
     monkeypatch.setattr(cli.subprocess, "Popen", popen)
-    result =cli.start_scratch_inventory_refresh(tmp_path)
+    result = cli.start_scratch_inventory_refresh(tmp_path)
     assert result is not None
     argv = popen.call_args.args[0]
-    assert argv[:3] == [sys.executable, "-m", cli.DAEMON_CLI_MODULE]
+    assert argv[:4] == [sys.executable, "-P", "-m", cli.DAEMON_CLI_MODULE]
     assert argv[-1] == "scratch-inventory-refresh"
     assert str(tmp_path) in argv
     kwargs = popen.call_args.kwargs
@@ -137,3 +161,15 @@ def test_a_real_child_writes_the_file_and_is_reaped(tmp_path: Path) -> None:
     assert child.returncode == 0
     path = repo / "untracked" / scratch_inventory.INVENTORY_FILE
     assert scratch_inventory.read_inventory(path).inventory is not None
+
+
+def test_a_module_in_the_project_root_does_not_shadow_the_childs_imports(
+    tmp_path: Path,
+) -> None:
+    """The child runs with cwd at the project root: a project's own ``json.py`` must not load."""
+    repo = _repo(tmp_path)
+    (repo / "json.py").write_text("raise SystemExit(97)\n", encoding="utf-8")
+    child = cli.start_scratch_inventory_refresh(repo)
+    assert child is not None
+    child.wait(timeout=scaled_seconds(60))
+    assert child.returncode == 0

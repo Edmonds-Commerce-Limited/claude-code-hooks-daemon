@@ -7332,8 +7332,10 @@ def start_scratch_inventory_refresh(repo: Path) -> Any:
     with _inventory_child_lock:
         if _inventory_child is not None and _inventory_child.poll() is None:
             return None
+        # -P: the cwd is the project, whose own top-level modules must not shadow ours.
         argv = [
             sys.executable,
+            "-P",
             "-m",
             DAEMON_CLI_MODULE,
             "--project-root",
@@ -7349,9 +7351,18 @@ def start_scratch_inventory_refresh(repo: Path) -> Any:
             start_new_session=True,
         )
         _inventory_child = child
-    threading.Thread(
+    reaper = threading.Thread(
         target=_reap_inventory_child, args=(child,), name="scratch-inventory-reaper", daemon=True
-    ).start()
+    )
+    try:
+        reaper.start()
+    except RuntimeError:
+        # Nothing would drain the child's stderr or reap it: end it here.
+        child.kill()
+        child.communicate()
+        with _inventory_child_lock:
+            _inventory_child = None
+        raise
     return child
 
 
