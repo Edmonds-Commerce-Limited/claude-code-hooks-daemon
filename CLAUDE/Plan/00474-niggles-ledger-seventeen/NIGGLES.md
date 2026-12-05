@@ -10223,3 +10223,33 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. A worktree holding a clone of a busy repository could never be evacuated.
 
 **Status**: ✅ Fixed by PR #432. The walk no longer counts the times of a hard-linked regular file unless every name of its inode is inside the entry; other LIVE signals are unchanged.
+
+### N877 — tests: the secret_file_guard scandir spy counted scans outside its fixture
+
+**Source**: a full-suite CI run that failed one shard and passed on re-run.
+
+**Evidence**: the fail-closed test's `os.scandir` spy counted every call in the process, so a scan by unrelated code in the same window pushed the count past the asserted bound.
+
+**Severity**: LOW. A flaky test only; no runtime effect.
+
+**Status**: ✅ Fixed by PR #436. The spy now counts only paths under the test's own root.
+
+### N878 — branch-sweep: two init.sh runtime markers held merged worktrees for ever
+
+**Source**: dogfooding a `branch-sweep --clean --remote --apply` run.
+
+**Evidence**: `untracked/.exec-bit-checked` (the hourly exec-bit repair throttle) and the `untracked/.daemon-down-stops.*` counters and log were neither known regenerable stores nor scratch, so a merged worktree holding them was judged to carry loose work and kept.
+
+**Severity**: MEDIUM. Every merged worktree whose hooks had run was kept.
+
+**Status**: ✅ Fixed by PR #437. Both are listed in the self-install runtime stores.
+
+### N879 — branch-sweep: a clean pushed clone in scratch was held PROTECTED on a tip miscount
+
+**Source**: dogfooding a `branch-sweep --clean --remote --apply` run.
+
+**Evidence**: a merged worktree's scratch held a related clone with a long history. The tip query capped git's history walk with `--max-count`, so ancestors came back as tips, and an annotated tag was counted both as its tag object and as its commit: 354 tips reported against 156 real ones, past the 200 cap, so the clone was PROTECTED and the worktree kept.
+
+**Severity**: MEDIUM. Any merged worktree holding a long-history clone was kept for ever.
+
+**Status**: ✅ Fixed by PR #439. The count is of distinct peeled tip commits; the cap and every protection for unpushed work are unchanged.
