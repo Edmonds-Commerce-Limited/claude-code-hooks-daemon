@@ -2428,9 +2428,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "column, never the glob.\n\n"
             "**Authoring a script that references a protected path is also "
             "denied** (the write-then-execute route). Markdown/prose naming a "
-            "protected file stays writable. So is a script the guard cannot "
-            'place (`cd "$R"`, `tar -C "${R}"` with an unfinished link scan): the '
-            "content of a script is not judged again when it is run. The denial "
+            "protected file stays writable. A script the guard cannot place "
+            '(`cd "$R"`, `tar -C "${R}"` with an unfinished link scan) is DENIED, '
+            "because the content of a script is not judged again when it is run. The denial "
             "names the directory change and the first word it could not place, "
             "with its line and column. Write the script with literal "
             "directories, or run the commands directly where the Bash route can "
