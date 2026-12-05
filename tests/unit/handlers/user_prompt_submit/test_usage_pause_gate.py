@@ -32,6 +32,7 @@ from claude_code_hooks_daemon.config.models import (
     HostConfig,
     PersistentCronConfig,
     PersistentCronsConfig,
+    UsageBackstopConfig,
     UsageCeilingConfig,
 )
 from claude_code_hooks_daemon.constants import HandlerID, Priority
@@ -772,7 +773,9 @@ def _unreadable_override(tmp_path: Path) -> None:
 
 def _backstop_config(limit: float | None = 80.0, **backstop: Any) -> Config:
     base = _config(limit)
-    return Config(hosts=base.hosts, usage_backstop=backstop) if backstop else base
+    if not backstop:
+        return base
+    return Config(hosts=base.hosts, usage_backstop=UsageBackstopConfig.model_validate(backstop))
 
 
 class TestBackstopPausesThroughTheOverride:
