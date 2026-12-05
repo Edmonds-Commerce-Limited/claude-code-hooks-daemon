@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
 )
 from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+from claude_code_hooks_daemon.utils import secret_redaction as sr
 
 _PROTECTED = "id_" + "rsa"
 
@@ -247,3 +248,206 @@ def test_an_unplaced_word_is_named_in_the_denial(unscanned: Project) -> None:
     assert "`repo-a`" in reason
     assert "could not place" in reason
     assert "could not be worked out" not in reason
+
+
+# ── The script-author route (GitHub #421) ────────────────────────────────────
+# A written script is not judged again when it is run, so a script the guard cannot
+# place stays denied. The denial names what it could not place.
+
+SHEBANG = "#!/usr/bin/env bash\nset -euo pipefail\n"
+
+# Each shape the review of PR 422 proved must stay a denial, with the link scan unfinished.
+SCRIPT_DENIED = [
+    'cd "$R" && cat "key"',
+    'cd "$R" && cat <key',
+    'cd "$R" && cat k*',
+    'cd "$R" && cat ../dl/*',
+    'cd "$R" && cat ../repo-a/key',
+    'cd "$R" && cat ../dl',
+    'cd "$R" && tar -hcf - ../dl',
+    'tar -C "$R" -hcf - .',
+    'tar --directory="$R" -hcf - .',
+    'tar -cf - -C "$R" key',
+    'cd "$R" && cat key',
+    'pushd "$R" >/dev/null\ncat key',
+]
+
+
+def _script_denial(project: Project, name: str, content: str) -> str | None:
+    handler = SecretFileGuardHandler()
+    hook_input: dict[str, Any] = {
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(project.root / name), "content": content},
+        "cwd": str(project.root),
+    }
+    if not handler.matches(hook_input):
+        return None
+    result = handler.handle(hook_input)
+    return result.reason if result.decision is Decision.DENY else None
+
+
+@pytest.mark.parametrize("body", SCRIPT_DENIED)
+@pytest.mark.parametrize("name", ["run.sh", "run", "Makefile", "run.py"])
+def test_a_script_that_cannot_be_placed_is_still_denied(
+    unscanned: Project, name: str, body: str
+) -> None:
+    if name == "Makefile":
+        content = "all:\n\t" + body.replace("\n", "\n\t") + "\n"
+    elif name == "run.py":
+        content = f"import os\nos.system({body!r})\n"
+    else:
+        content = SHEBANG + body + "\n"
+    assert _script_denial(unscanned, name, content) is not None
+
+
+def test_the_denial_names_the_word_its_line_and_the_computed_directory_change(
+    unscanned: Project,
+) -> None:
+    content = SHEBANG + '# collect the evidence\nR=$(mktemp -d)\ntar -cf - -C "${R}" evidence\n'
+    reason = _script_denial(unscanned, "run.sh", content)
+    assert reason is not None
+    assert "`evidence`" in reason
+    assert "line 5, column 21" in reason
+    assert 'tar -cf - -C "${R}" evidence' in reason
+    assert "line 5" in reason
+    assert "#!" not in reason
+    assert "line 3" not in reason
+
+
+def test_the_denial_names_a_cd_and_the_first_word_after_it(unscanned: Project) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
+    assert reason is not None
+    assert "`notes`" in reason
+    assert "line 4, column 5" in reason
+    assert 'cd "$R"' in reason
+    assert "line 3" in reason
+    assert "#!" not in reason
+
+
+def test_a_directory_option_is_named_as_the_directory_change_it_is(unscanned: Project) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'tar --directory="$R" -cf - evidence\n')
+    assert reason is not None
+    assert '--directory="$R"' in reason
+    assert "`evidence`" in reason
+
+
+def test_the_denial_explains_that_a_script_is_not_judged_again_when_run(
+    unscanned: Project,
+) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
+    assert reason is not None
+    assert "not judged again" in reason
+    assert "literal directories" in reason
+
+
+def test_a_plain_script_with_a_shebang_and_no_computed_cd_is_allowed(unscanned: Project) -> None:
+    assert _script_denial(unscanned, "run.sh", SHEBANG + "echo hello\n") is None
+
+
+@pytest.mark.parametrize("body", ['cd "$R" && pwd\n', 'for r in $LIST; do cd "$r" && pwd; done\n'])
+def test_a_script_of_command_names_after_a_computed_cd_is_allowed(
+    unscanned: Project, body: str
+) -> None:
+    assert _script_denial(unscanned, "run.sh", body) is None
+
+
+def test_a_shebang_beside_a_computed_cd_keeps_its_verdict_and_is_not_named(
+    unscanned: Project,
+) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R" && pwd\n')
+    assert reason is not None
+    assert 'cd "$R" && pwd' in reason
+    assert "#!" not in reason
+    assert "No word after it could be singled out" in reason
+
+
+# ── A quoted word never carries a secret-list term (GitHub #421) ─────────────
+# The denial quotes the caller's own line and word to be useful. A term of the secret
+# word list must never reach a reason, so each quote passes the shared redactor first.
+
+_TERM = "quokka-" + "fixture-term"
+_REDACTED = sr.REDACTED_PLACEHOLDER
+
+SCRIPT_BODIES_WITH_A_TERM = [
+    f'cd "$R/{_TERM}"\ncat notes\n',
+    f'cd "$R" && export TOKEN={_TERM}\ncat notes\n',
+    f'tar --directory="$R" -cf - evidence # {_TERM}\n',
+    f'cd "$R"\ncat {_TERM}\n',
+    f'cd "$R"\ncat notes {_TERM}\n',
+    f'pushd "$R" # {_TERM}\ncat key\n',
+]
+
+
+@pytest.fixture()
+def word_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fixture secret word list holding one term, found as the daemon finds the real one."""
+    path = tmp_path / ("block-words." + "secret")
+    path.write_text(f"{_TERM}\n")
+    monkeypatch.setattr(sr, "_resolve_active_path", lambda: path)
+    sr.reset_terms_cache()
+    return path
+
+
+@pytest.mark.parametrize("body", SCRIPT_BODIES_WITH_A_TERM)
+def test_a_script_denial_never_quotes_a_secret_term(
+    unscanned: Project, word_list: Path, body: str
+) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + body)
+    assert reason is not None
+    assert _TERM not in reason.lower()
+
+
+def test_a_redacted_quote_keeps_its_line_and_column(unscanned: Project, word_list: Path) -> None:
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + f'cd "$R"\ncat {_TERM}\n')
+    assert reason is not None
+    assert _TERM not in reason
+    assert _REDACTED in reason
+    assert "line 4, column 5" in reason
+
+
+def test_a_bash_denial_naming_an_unplaced_word_never_quotes_a_secret_term(
+    unscanned: Project, word_list: Path
+) -> None:
+    reason = _denial(unscanned, f"cd fx/$R && cat {_TERM}")
+    assert reason is not None
+    assert _TERM not in reason
+    assert "could not place" in reason
+
+
+def test_a_loop_list_word_denial_never_quotes_a_secret_term(
+    unscanned: Project, word_list: Path
+) -> None:
+    reason = _denial(unscanned, f"for r in {_TERM}; do (cd fx/$r && pwd); done")
+    assert reason is not None
+    assert _TERM not in reason
+
+
+def test_a_quoted_line_is_one_short_line(unscanned: Project) -> None:
+    long_line = 'cd "$R" && ' + "x" * 300
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + long_line + "\ncat notes\n")
+    assert reason is not None
+    assert "x" * 300 not in reason
+    assert guard_module._quoted("a\nb") == "a"
+    assert len(guard_module._quoted(long_line)) <= (
+        guard_module._QUOTE_MAX_CHARS + len(guard_module._QUOTE_ELLIPSIS)
+    )
+
+
+def test_with_no_word_list_the_quote_is_unchanged(
+    unscanned: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sr, "_resolve_active_path", lambda: tmp_path / "absent-list")
+    sr.reset_terms_cache()
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
+    assert reason is not None
+    assert "`notes`" in reason
+
+
+def test_an_unreadable_word_list_withholds_the_quote_and_keeps_the_verdict(
+    unscanned: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sr, "_resolve_active_path", lambda: tmp_path)
+    sr.reset_terms_cache()
+    reason = _script_denial(unscanned, "run.sh", SHEBANG + f'cd "$R"\ncat {_TERM}\n')
+    assert reason is not None
+    assert _TERM not in reason
