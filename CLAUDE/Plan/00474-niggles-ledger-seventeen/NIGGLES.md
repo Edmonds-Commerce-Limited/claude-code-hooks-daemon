@@ -10130,8 +10130,8 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Evidence**:
 
 - `shell_expansion.py:392` raises `UnresolvableBraceQuotingError` with up to 80 characters of the text it was given when it meets an unclosed `${`. `shell_expansion.py:942` logs that error at DEBUG. Neither line passes the text through the secret-word redactor first.
-- On origin/main, any malformed `${` in a command or script reaches that sink. A secret-list term inside those 80 characters then lands in the daemon log. The rule for the secret word list is that a term never appears in any log.
-- PR #422's second unplaced-word scan in `secret_file_guard.py` strips option words (`_OPTION_WORD_RE`) before re-reading. That turns a valid `"${OPTS:- -v}"` into an unclosed `${`, so the sink can now be reached from valid input too. The probe showed the fixture term in the log and not in the deny reason. In that case the deny message also loses its word ("No word after it could be singled out").
+- On origin/main, a malformed `${` in a command or script can reach that sink (it is logged when `_may_hold_a_group` is false, and re-raised otherwise). A secret-list term inside those 80 characters then lands in the daemon log. The rule for the secret word list is that a term never appears in any log.
+- PR #422's second unplaced-word scan in `secret_file_guard.py` strips option words (`_OPTION_WORD_RE`) before re-reading. That turns a valid `"${OPTS:- -v}"` into an unclosed `${`, so the sink can now be reached from valid input too. The probe showed the fixture term in the log and not in the deny reason. In two of the three probe cases the deny message also loses its word ("No word after it could be singled out").
 
 **Severity**: LOW. It is DEBUG level only, and the log is local and gitignored, but it breaks a stated never-logged rule.
 
