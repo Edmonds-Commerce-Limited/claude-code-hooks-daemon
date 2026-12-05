@@ -10122,3 +10122,21 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 - On overrun, return a verdict well inside the hook timeout. For a Write or a Bash command too large to judge, that verdict is deny or an explicit advisory, following the owner's rulings on what cannot be judged. It is never a silent pass.
 - Add a timing test with a generous ceiling.
 - Also consider Claude Code's own `onFailure: "block"` on the PreToolUse hook entry (the same `hooks.md` line), so that any timeout blocks rather than passes. That is an owner decision, because it applies to every handler.
+
+### N868 — shell_expansion: an unclosed parameter expansion writes raw command text to the DEBUG log, unredacted
+
+**Source**: the D-SEC re-review of PR #422 at c3712dcee. The probe is under the coordinator session's `ci/probe-422d/` (`test_probe_422d.py`, output `out-head.txt`).
+
+**Evidence**:
+
+- `shell_expansion.py:392` raises `UnresolvableBraceQuotingError` with up to 80 characters of the text it was given when it meets an unclosed `${`. `shell_expansion.py:942` logs that error at DEBUG. Neither line passes the text through the secret-word redactor first.
+- On origin/main, a malformed `${` in a command or script can reach that sink (it is logged when `_may_hold_a_group` is false, and re-raised otherwise). A secret-list term inside those 80 characters then lands in the daemon log. The rule for the secret word list is that a term never appears in any log.
+- PR #422's second unplaced-word scan in `secret_file_guard.py` strips option words (`_OPTION_WORD_RE`) before re-reading. That turns a valid `"${OPTS:- -v}"` into an unclosed `${`, so the sink can now be reached from valid input too. The probe showed the fixture term in the log and not in the deny reason. In two of the three probe cases the deny message also loses its word ("No word after it could be singled out").
+
+**Severity**: LOW. It is DEBUG level only, and the log is local and gitignored, but it breaks a stated never-logged rule.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Pass every excerpt of caller text that the parsing utilities log through the shared redactor (`redact_structure_active`), or log only a length and an offset.
+- Have the secret_file_guard second scan blank out option words rather than delete them, so a valid expansion stays closed.
+- Add a test that a fixture term inside a malformed expansion never reaches a captured log record.
