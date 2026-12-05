@@ -11,16 +11,22 @@ rules. Git also evaluates negations (``!path``) and rule order exactly as it
 will when the file is added, which a hand-rolled gitignore matcher would not.
 """
 
+import contextvars
 import logging
+import os
 import re
+import stat
 import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.utils.git_repo import run_git
-from claude_code_hooks_daemon.utils.protected_pathspecs import PATHSPEC_MAGIC
+from claude_code_hooks_daemon.utils.git_repo import run_git, run_git_records
+from claude_code_hooks_daemon.utils.protected_pathspecs import PATHSPEC_MAGIC, git_pathspecs
 from claude_code_hooks_daemon.utils.secret_file_matching import protected_among
 
 logger = logging.getLogger(__name__)
@@ -39,7 +45,7 @@ class GitFileStates:
     tracked: frozenset[str]
     ignored_untracked: frozenset[str]
     ignored_tracked: frozenset[str]
-    all_paths: frozenset[str]
+    visible: frozenset[str]
     # Verdicts already reached, keyed by project root and pattern set (N289b).
     _protected: dict[tuple[str, tuple[str, ...]], list[str]] = field(
         default_factory=dict, init=False, repr=False, compare=False
@@ -59,7 +65,9 @@ class GitFileStates:
         key = (str(project_root), patterns)
         cached = self._protected.get(key)
         if cached is None:
-            relpaths = sorted(self.all_paths)
+            # The three states never share a path (git lists a file once per
+            # listing and ``--others`` excludes tracked ones), so no set is needed.
+            relpaths = sorted(chain(self.tracked, self.visible, self.ignored_untracked))
             absolutes = [str(project_root / relpath) for relpath in relpaths]
             hits = set(protected_among(absolutes, patterns))
             cached = [r for r, a in zip(relpaths, absolutes, strict=True) if a in hits]
@@ -83,12 +91,47 @@ def scan_git_file_states(
     copy that keeps virtualenvs and worktrees in an ignored directory it is
     orders of magnitude larger than the other three (N355). The result then lacks
     the ignored files no pathspec selects, so it is for callers that only judge
-    protected files (the index build), with ``pathspecs`` from
+    protected files (the index build and the SessionStart event scan), with
+    ``pathspecs`` from
     :func:`~claude_code_hooks_daemon.utils.protected_pathspecs.git_pathspecs`.
     The marker that makes a directory a virtualenv is added to it so the
     foreign-tree rule below still sees its trees. The other three listings stay
     whole: what git tracks or shows is the project's own and bounded.
+
+    A pathspec matches a link by its own name, but a protected-file verdict
+    follows the link to its target, so a second, streamed pass keeps every
+    ignored untracked symlink whatever its name (review of PR 429).
     """
+    if pathspecs is None:
+        return _scan(project_root, timeout, None, None)
+    # The link pass is a second, streamed read of the ignored listing; it runs
+    # beside the other listings (each is its own git process) so it costs their
+    # slowest, not their sum.
+    # The worker runs in a copy of this context so a caller's ``git_deadline``
+    # bounds it too, and ``stop`` makes an early exit (an unanswered listing, an
+    # exception) kill the link stream instead of waiting for it to finish.
+    stop = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        links = pool.submit(
+            contextvars.copy_context().run,
+            _ignored_untracked_symlinks,
+            project_root,
+            timeout,
+            stop,
+        )
+        try:
+            return _scan(project_root, timeout, pathspecs, links)
+        finally:
+            stop.set()
+
+
+def _scan(
+    project_root: Path,
+    timeout: float,
+    pathspecs: tuple[str, ...] | None,
+    links: Future[frozenset[str] | None] | None,
+) -> GitFileStates | None:
+    """The four listings of :func:`scan_git_file_states`, plus the ``links`` pass if narrowed."""
     tracked = _git_paths(project_root, timeout, "--cached")
     if tracked is None:
         return None
@@ -105,41 +148,56 @@ def scan_git_file_states(
     )
     if ignored_untracked is None:
         return None
-    ignored_untracked = _without_foreign_trees(ignored_untracked)
     ignored_tracked = _git_paths(
         project_root, timeout, "--cached", "--ignored", "--exclude-standard"
     )
     if ignored_tracked is None:
         return None
+    if links is not None:
+        symlinks = links.result()
+        if symlinks is None:
+            return None
+        # Merged before the foreign-tree rule so a link inside a virtualenv is
+        # dropped by the marker the narrowed listing carries.
+        ignored_untracked |= symlinks
+    ignored_untracked = _without_foreign_trees(ignored_untracked)
     return GitFileStates(
         tracked=tracked,
         ignored_untracked=ignored_untracked,
         ignored_tracked=ignored_tracked,
-        all_paths=tracked | visible | ignored_untracked,
+        visible=visible,
     )
 
 
-_event_scan: tuple[object, str, GitFileStates | None] | None = None
+_event_scan: tuple[object, tuple[str, tuple[str, ...] | None], GitFileStates | None] | None = None
 _event_scan_lock = threading.Lock()
 
 
-def scan_git_file_states_for_event(project_root: Path, event: object) -> GitFileStates | None:
+def scan_git_file_states_for_event(
+    project_root: Path, event: object, patterns: tuple[str, ...] | None = None
+) -> GitFileStates | None:
     """:func:`scan_git_file_states`, shared by every handler of ONE event dispatch.
 
     The chain hands the same ``event`` object to each handler it runs, so two
     handlers asking with that object get one scan between them instead of
     scanning the repository twice (N289b). A different ``event`` -- the next
-    dispatch -- or another ``project_root`` always rescans, so a result is never
-    older than the dispatch that asked for it. Only the most recent scan is
-    kept.
+    dispatch -- another ``project_root`` or another ``patterns`` always
+    rescans, so a result is never older than the dispatch that asked for it.
+    Only the most recent scan is kept.
+
+    ``patterns`` are the protected globs the caller will judge. The scan is
+    then narrowed as the index build's is (see :func:`scan_git_file_states`),
+    so the retained scan no longer holds every ignored file of the working
+    copy (Plan 00648). ``None`` lists everything.
     """
     global _event_scan
-    key = str(project_root)
+    key = (str(project_root), patterns)
     with _event_scan_lock:
         held = _event_scan
         if held is not None and held[0] is event and held[1] == key:
             return held[2]
-    scan = scan_git_file_states(project_root)
+    pathspecs = None if patterns is None else git_pathspecs(patterns, project_root)
+    scan = scan_git_file_states(project_root, pathspecs=pathspecs)
     with _event_scan_lock:
         _event_scan = (event, key, scan)
     return scan
@@ -167,8 +225,16 @@ def _without_foreign_trees(ignored_untracked: frozenset[str]) -> frozenset[str]:
     directory it sits in, and an ignored directory with none of these markers is
     still judged in full.
     """
+    foreign_roots = _foreign_roots(ignored_untracked)
+    if not foreign_roots:
+        return ignored_untracked
+    return frozenset(path for path in ignored_untracked if not _under_any(path, foreign_roots))
+
+
+def _foreign_roots(paths: frozenset[str]) -> set[str]:
+    """The directories among ``paths`` that are a virtualenv or a package manager's tree."""
     foreign_roots: set[str] = set()
-    for path in ignored_untracked:
+    for path in paths:
         directory, _, name = path.rpartition("/")
         if name == _VENV_MARKER_FILE and directory:
             foreign_roots.add(directory)
@@ -177,9 +243,7 @@ def _without_foreign_trees(ignored_untracked: frozenset[str]) -> frozenset[str]:
             if component == _PACKAGE_TREE_COMPONENT:
                 foreign_roots.add("/".join(parts[: depth + 1]))
                 break
-    if not foreign_roots:
-        return ignored_untracked
-    return frozenset(path for path in ignored_untracked if not _under_any(path, foreign_roots))
+    return foreign_roots
 
 
 def _under_any(path: str, roots: set[str]) -> bool:
@@ -220,6 +284,46 @@ def unignore_advice(relpath: str) -> str:
     return _UNIGNORE_ADVICE.format(negation=gitignore_negation(relpath), relpath=relpath)
 
 
+def _ignored_untracked_symlinks(
+    project_root: Path, timeout: float, stop: threading.Event
+) -> frozenset[str] | None:
+    """The ignored untracked paths that are symlinks, or ``None`` when git could not say.
+
+    Setting ``stop`` abandons the listing (the result is then ``None``).
+
+    The whole listing is streamed and only links are kept, so memory stays with
+    the (few) links rather than every ignored file of the working copy.
+    """
+    root = os.fsencode(project_root) + b"/"
+    found: set[str] = set()
+
+    def keep_if_link(record: bytes) -> None:
+        # One lstat on bytes: a Path per record made this pass several times slower.
+        with suppress(OSError):  # gone since git listed it: not a link to keep
+            if stat.S_ISLNK(os.lstat(root + record).st_mode):
+                found.add(record.decode("utf-8", errors="replace"))
+
+    status = run_git_records(
+        project_root,
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        on_record=keep_if_link,
+        timeout=timeout,
+        cancel=stop,
+    )
+    if status != 0:
+        logger.warning(
+            "git ls-files (ignored symlinks) failed with exit %d (124 = timed out after %gs)",
+            status,
+            timeout,
+        )
+        return None
+    return frozenset(found)
+
+
 def _git_paths(
     project_root: Path,
     timeout: float,
@@ -228,7 +332,9 @@ def _git_paths(
 ) -> frozenset[str] | None:
     # ``--`` ends the flags, so a pathspec can never be read as one.
     pathspec_args = () if pathspecs is None else ("--", *pathspecs)
-    result = run_git(project_root, "ls-files", *flags, *pathspec_args, timeout=timeout)
+    # ``-z``: without it git C-quotes a non-ASCII name ("caf\303\251"), which then
+    # matches no protected glob and names no file on disk.
+    result = run_git(project_root, "ls-files", "-z", *flags, *pathspec_args, timeout=timeout)
     if result.returncode != 0:
         # Exit 124 is run_git's "ran out of time"; 127 is "git could not run".
         logger.warning(
@@ -238,4 +344,4 @@ def _git_paths(
             timeout,
         )
         return None
-    return frozenset(line for line in result.stdout.splitlines() if line)
+    return frozenset(record for record in result.stdout.split("\0") if record)
