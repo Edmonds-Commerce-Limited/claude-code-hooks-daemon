@@ -6488,7 +6488,9 @@ def cmd_usage_pause(args: argparse.Namespace) -> int:
         override_note = (
             f"Until {resume_time_text(until)} (the latest reset among the windows over "
             "the ceiling, at most 8 days) no pause will be started for this session, even "
-            "if usage is still over the ceiling."
+            "if usage is still over the ceiling, unless either window reaches the usage "
+            "backstop (95% by default, `usage_backstop` in the config): the override never "
+            "holds past it."
         )
     try:
         removed = clear_usage_pause(untracked_dir, session_id)

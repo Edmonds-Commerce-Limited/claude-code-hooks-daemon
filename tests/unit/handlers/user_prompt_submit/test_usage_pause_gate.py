@@ -841,9 +841,7 @@ class TestBackstopPausesThroughTheOverride:
         _run(handler, tmp_path, _input("carry on"))
         assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
 
-    def test_an_unreadable_marker_still_suppresses_below_the_backstop(
-        self, tmp_path: Path
-    ) -> None:
+    def test_an_unreadable_marker_still_suppresses_below_the_backstop(self, tmp_path: Path) -> None:
         _unreadable_override(tmp_path)
         handler = _handler(tmp_path, snapshot=_snapshot(five=90.0))
         result = _run(handler, tmp_path, _input("carry on"))

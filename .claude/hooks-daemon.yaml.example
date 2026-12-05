@@ -1434,6 +1434,15 @@ pseudo_events:
 #   five_hour: 97                  # default 97 (1 to 99)
 #   seven_day: 97                  # default 97; threshold_percent sets both
 
+# The usage backstop (Plan 00479 Task 6.2). The owner's `usage-pause clear`
+# override suppresses the pause, but never past this: once either window reaches
+# it the session is paused whatever the override says, on every host. A /compact
+# prompt still passes a held session.
+# usage_backstop:
+#   enabled: true
+#   five_hour: 95                  # default 95 (1 to 99)
+#   seven_day: 95                  # default 95; threshold_percent sets both
+
 # Teamchat seats (Plans 00631, 00474). The team-only handlers stay enabled
 # and are silent in any session that resolves no team seat; this block only
 # says whether their guidance is written into CLAUDE.md for this project.

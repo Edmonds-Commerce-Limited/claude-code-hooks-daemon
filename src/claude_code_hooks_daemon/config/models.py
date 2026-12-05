@@ -3507,7 +3507,9 @@ class UsageBackstopConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = Field(default=True, description="Pause through the owner's override near the limit")
+    enabled: bool = Field(
+        default=True, description="Pause through the owner's override near the limit"
+    )
     threshold_percent: _CompactionPercent | None = Field(
         default=None,
         description="Threshold for both windows without an override (1 to 99); "

@@ -560,8 +560,10 @@ def _override_in_force(hook_input: Mapping[str, Any], now: float) -> bool:
     """Whether the owner's override covers this session; an unreadable marker counts."""
     session_id = str(hook_input.get(HookInputField.SESSION_ID) or "")
     directory = untracked_dir()
-    return bool(session_id) and directory is not None and usage_override_active(
-        directory, session_id, now=now
+    return (
+        bool(session_id)
+        and directory is not None
+        and usage_override_active(directory, session_id, now=now)
     )
 
 
