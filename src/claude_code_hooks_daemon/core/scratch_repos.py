@@ -606,16 +606,27 @@ def _checked(result: GitResult, what: str) -> str:
 
 
 def _refs(repo: _Repo, project: ProjectGit) -> dict[str, str]:
+    """Every ref's tip, an annotated tag peeled to the object it names.
+
+    A tag object and its commit are one tip: the reflog listing names the commit,
+    so counting the tag object too would double every annotated tag against
+    ``MAX_TIPS``. Containment is the same for both (git peels a tag to ask it).
+    """
     output = _checked(
-        _nested(repo, project, "for-each-ref", "--format=%(objectname) %(refname)"),
+        _nested(repo, project, "for-each-ref", "--format=%(objectname) %(*objectname) %(refname)"),
         f"{repo.marker}: listing refs",
     )
     refs: dict[str, str] = {}
     for line in output.splitlines():
-        sha, _, ref = line.partition(" ")
+        words = line.split(" ")
+        if len(words) != 3:
+            raise _Broken(f"{repo.marker}: unparseable ref listing")
+        sha, peeled, ref = words
         if not _SHA.fullmatch(sha) or not ref.startswith("refs/"):
             raise _Broken(f"{repo.marker}: unparseable ref listing")
-        refs[ref] = sha
+        if peeled and not _SHA.fullmatch(peeled):
+            raise _Broken(f"{repo.marker}: unparseable ref listing")
+        refs[ref] = peeled or sha
     return refs
 
 
@@ -780,10 +791,13 @@ def _reflog_tips(repo: _Repo, project: ProjectGit) -> list[str]:
             repo,
             project,
             "rev-list",
+            # Before --no-walk: after it git applies the cap while WALKING history, so
+            # ancestors of every tip come back as tips and any clone with more than
+            # MAX_TIPS commits is protected.
+            f"--max-count={MAX_TIPS + 1}",
             "--no-walk",
             "--reflog",
             "--all",
-            f"--max-count={MAX_TIPS + 1}",
         ),
         f"{repo.marker}: listing reflog commits",
     )

@@ -11,6 +11,7 @@ from pathlib import Path
 from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.daemon.paths import (
+    is_draining,
     read_pid_file,
     read_pid_file_text,
     read_socket_discovery_file,
@@ -86,6 +87,26 @@ def _serving_only(pids: list[int]) -> list[int]:
         if pid not in serving:
             logger.info(f"Sparing PID {pid}: it serves no socket, so it is a start under way")
     return serving
+
+
+def _not_draining(pids: list[int], pid_path: Path) -> list[int]:
+    """``pids`` less every daemon that has begun shutting down.
+
+    A stopping daemon unlinks its socket and PID file, then answers the calls
+    it already accepted. Its listener stays bound to the unlinked path, so it
+    still looks like a serving peer; signalling it would drop those calls. It
+    marks itself at shutdown start (``mark_draining``) and exits once drained,
+    so sparing it is bounded and leaves no second serving daemon.
+    """
+    kept = [
+        pid
+        for pid in pids
+        if not is_draining(pid_path, pid, Timeout.DAEMON_DRAINING_MARKER_MAX_AGE)
+    ]
+    for pid in pids:
+        if pid not in kept:
+            logger.info(f"Sparing PID {pid}: it is draining in-flight calls before it exits")
+    return kept
 
 
 def live_discovered_daemon(project_root: Path, socket_path: Path | None) -> tuple[Path, int] | None:
@@ -201,6 +222,7 @@ def enforce_single_daemon(
             other_daemons = [pid for pid in other_daemons if pid != published_pid]
 
     other_daemons = _serving_only(other_daemons)
+    other_daemons = _not_draining(other_daemons, pid_path)
 
     logger.debug(f"Found {len(other_daemons)} other daemon process(es)")
 

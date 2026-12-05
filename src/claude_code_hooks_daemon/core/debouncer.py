@@ -63,12 +63,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_PENDING = 256
-_SCHEDULER_JOIN_SECONDS = 2.0
+_SCHEDULER_JOIN_SECONDS = float(Timeout.DAEMON_DEBOUNCER_STOP)
 
 
 @dataclass(frozen=True)

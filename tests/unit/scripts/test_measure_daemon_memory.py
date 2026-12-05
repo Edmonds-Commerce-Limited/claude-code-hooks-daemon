@@ -144,6 +144,30 @@ class TestMeasureReplay:
         assert sizes[-1] == sizes[1]
 
 
+class TestReplayOptions:
+    """The untraced and flushed-turn variants of the replay (Plan 00648 Task 2.2)."""
+
+    def test_an_untraced_replay_writes_no_snapshots(
+        self, measure: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(measure, "REPLAY_WARMUP_EVENTS", 0)
+        result = measure.measure_replay(
+            tmp_path / "root", 10, tmp_path / "snap", trace=False, complete_turns=True
+        )
+        assert result["error_responses"] == 0
+        assert not (tmp_path / "snap" / "before.snap").exists()
+
+    def test_a_complete_turn_ends_in_a_text_block(
+        self, measure: ModuleType, tmp_path: Path
+    ) -> None:
+        transcript = tmp_path / "s.jsonl"
+        measure.append_requests(transcript, 0, 1, with_text=True)
+        measure.append_requests(transcript, 1, 1)
+        first, second = (json.loads(line) for line in transcript.read_text().splitlines())
+        assert first["message"]["content"][0]["text"] == measure.REPLAY_TURN_TEXT
+        assert "content" not in second["message"]
+
+
 class TestPercentile:
     """The sample-time table's formatting helper."""
 

@@ -19,6 +19,7 @@ from claude_code_hooks_daemon.core.scratch_walk import (
     list_entries,
     walk_entry,
 )
+from tests.support.git_fixtures import commit_content, run_git
 from tests.support.scratch_tree import ScratchTree, build_scratch_tree
 
 _OLD = 1_600_000_000.0
@@ -109,17 +110,77 @@ class TestSpecialAndMultiLinked:
         stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
         assert stats.special_files == ("e/pipe",)
 
-    def test_a_file_with_a_name_outside_is_multi_linked(self, tree: ScratchTree) -> None:
+    def test_a_hard_linked_file_is_walked_as_an_ordinary_file(self, tree: ScratchTree) -> None:
         dummy = tree.outside_dummy("d")
         tree.hardlink("e/second", dummy)
         stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
-        assert stats.multi_linked == ("e/second",)
+        assert stats.files == 1
+        assert stats.special_files == ()
 
-    def test_two_names_inside_the_same_entry_are_not_multi_linked(self, tree: ScratchTree) -> None:
-        first = tree.file("e/a")
-        tree.hardlink("e/b", first)
+
+class TestLinkedFileTimes:
+    """A change through a hard link's name outside the entry is not the entry's activity."""
+
+    def _touch_now(self, path: Path) -> None:
+        now = _now()
+        os.utime(path, (now, now), follow_symlinks=False)
+
+    def test_a_write_through_the_other_name_outside_does_not_move_the_times(
+        self, tree: ScratchTree
+    ) -> None:
+        outside = tree.outside_dummy("shared")
+        tree.file("e/old", mtime=_OLD)
+        linked = tree.hardlink("e/linked", outside)
+        tree.set_tree_mtime("e", _OLD)
+        os.utime(linked, (_OLD, _OLD), follow_symlinks=False)
+        directories_ctime = os.lstat(tree.root / "e").st_ctime_ns
+        self._touch_now(outside)
+        assert os.lstat(linked).st_mtime_ns > int(_OLD * 1e9)
         stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
-        assert stats.multi_linked == ()
+        assert stats.newest_mtime_ns == int(_OLD * 1e9)
+        assert stats.newest_ctime_ns == directories_ctime
+
+    def test_a_file_without_another_name_touched_now_still_moves_the_times(
+        self, tree: ScratchTree
+    ) -> None:
+        tree.file("e/old", mtime=_OLD)
+        plain = tree.file("e/plain", mtime=_OLD)
+        tree.set_tree_mtime("e", _OLD)
+        self._touch_now(plain)
+        stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
+        assert stats.newest_mtime_ns > int((_now() - 60) * 1e9)
+
+    def test_a_pair_of_names_both_inside_the_entry_still_moves_the_times(
+        self, tree: ScratchTree
+    ) -> None:
+        first = tree.file("e/first", mtime=_OLD)
+        tree.hardlink("e/second", first)
+        tree.set_tree_mtime("e", _OLD)
+        self._touch_now(first)
+        stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
+        assert stats.newest_mtime_ns > int((_now() - 60) * 1e9)
+
+    def test_a_local_clone_whose_source_object_is_freshened_stays_quiet(
+        self, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "source"
+        source.mkdir()
+        run_git(source, "init", "-q")
+        run_git(source, "config", "user.name", "t")
+        run_git(source, "config", "user.email", "t@t")
+        commit_content(source, "first")
+        root = tmp_path / "root"
+        root.mkdir()
+        run_git(root, "clone", "-q", str(source), str(root / "m2"))
+        for path in [root / "m2", *(root / "m2").rglob("*")]:
+            os.utime(path, (_OLD, _OLD), follow_symlinks=False)
+        shared = sorted(
+            path for path in (source / ".git" / "objects").glob("??/*") if path.stat().st_nlink > 1
+        )
+        assert shared
+        self._touch_now(shared[0])
+        stats = walk_entry(root, "m2", now=_now(), budget=_budget()).value
+        assert stats.newest_mtime_ns == int(_OLD * 1e9)
 
 
 class TestGitMarkers:
