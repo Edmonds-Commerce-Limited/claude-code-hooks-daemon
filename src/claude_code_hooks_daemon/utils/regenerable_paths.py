@@ -74,6 +74,13 @@ SELF_INSTALL_RUNTIME_STORES: tuple[str, ...] = (
     "untracked/daemon.launch.lock",
     "untracked/relay-build/",
     "untracked/relay-repair/",
+    # Per-agent cache rows (subagent_cache_aggregator), the Stop handler's event log
+    # (auto_continue_stop) and the per-session heartbeats (thread_registry) are all
+    # written under ProjectContext.daemon_untracked_dir(), so a worktree whose own hooks
+    # ran holds them (N880).
+    "untracked/cache-sidecar/",
+    "untracked/stop-events.jsonl",
+    "untracked/thread-registry/",
 )
 
 #: The scratch notes directory: always a blocker, whatever a project lists.
