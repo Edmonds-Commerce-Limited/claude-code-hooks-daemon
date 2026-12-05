@@ -130,6 +130,7 @@ class WorktreeReleaser(Protocol):
 
     def prune(self) -> str:
         """Drop the stale records after the trees are gone; returns a note."""
+        ...
 
 
 @dataclass(frozen=True)
