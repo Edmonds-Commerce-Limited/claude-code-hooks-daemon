@@ -455,3 +455,64 @@ class TestColonSplitYieldsNoWildcardOnlyPart:
         self, project: Path, command: str
     ) -> None:
         assert _verdict(project, command) is Decision.DENY
+
+
+_JQ_FILTER = f".{_SUFFIX}s[].name"
+_JQ_PROTECTED_FILTER_FILE = f"filter.{_SUFFIX}"
+_JQ_PROTECTED_OPERAND = f".{_SUFFIX}s.json"
+
+
+class TestJqFilterIsNotAFile:
+    """GitHub #400: a jq program is not a path, whoever hands it to jq.
+
+    The value of ``gh --jq``/``-q`` and the filter operand of ``jq`` are programs.
+    Every file jq or gh reads stays judged: a file operand after the filter, the
+    ``-f`` filter file, a ``--slurpfile``/``--rawfile`` file, ``gh --input`` and
+    ``gh -F field=@file``.
+    """
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"gh api repos/o/r/actions/{_SUFFIX}s --jq '{_JQ_FILTER}'",
+            f"gh api repos/o/r/actions/{_SUFFIX}s --jq='{_JQ_FILTER}'",
+            f"gh api repos/o/r/actions/{_SUFFIX}s -q '{_JQ_FILTER}'",
+            f"gh api repos/o/r/actions/{_SUFFIX}s -q '{_JQ_FILTER}' --paginate",
+            f"gh api repos/o/r/actions/{_SUFFIX}s --paginate --jq '{_JQ_FILTER}'",
+            f"jq '.{_SUFFIX}s[]' sub/plain.txt",
+            f"jq -r '{_JQ_FILTER}' sub/plain.txt",
+            f"jq '{_JQ_FILTER}'",
+            f"jq --arg k v '.{_SUFFIX}s' sub/plain.txt",
+            f"jq --argjson k 1 --indent 2 '.{_SUFFIX}s' sub/plain.txt",
+            f"jq --slurpfile k sub/plain.txt '.{_SUFFIX}s'",
+            f"echo {{}} | jq '.{_SUFFIX}s'",
+        ],
+    )
+    def test_jq_program_allowed(self, project: Path, command: str) -> None:
+        assert _verdict(project, command) is Decision.ALLOW
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"jq '.x' {_JQ_PROTECTED_OPERAND}",
+            f"jq . {_JQ_PROTECTED_OPERAND}",
+            f"jq -r '.a' {_PROTECTED}",
+            f"jq '.{_SUFFIX}s' {_PROTECTED}",
+            f"jq --arg k v '.x' {_PROTECTED}",
+            f"jq -f {_JQ_PROTECTED_FILTER_FILE} sub/plain.txt",
+            f"jq --from-file {_JQ_PROTECTED_FILTER_FILE} sub/plain.txt",
+            f"jq --slurpfile x {_PROTECTED} .",
+            f"jq --rawfile x {_PROTECTED} .",
+            f"gh api repos/o/r/x --input {_PROTECTED}",
+            f"gh api repos/o/r/x -F field=@{_PROTECTED}",
+            f"gh api repos/o/r/x --jq '.a' --input {_PROTECTED}",
+            f"echo $(jq . {_PROTECTED})",
+            f"cat sub/plain.txt > {_PROTECTED}",
+            f"cat sub/plain.txt | cat {_PROTECTED}",
+        ],
+    )
+    def test_file_jq_or_gh_reads_still_denied(self, project: Path, command: str) -> None:
+        assert _verdict(project, command) is Decision.DENY
+
+    def test_a_filter_word_outside_jq_and_gh_is_still_judged(self, project: Path) -> None:
+        assert _verdict(project, f"cat '{_JQ_FILTER}'") is Decision.DENY

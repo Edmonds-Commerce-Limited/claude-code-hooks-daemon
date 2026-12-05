@@ -2740,6 +2740,175 @@ def _is_git_search_word(word: str, command: str) -> bool:
     )
 
 
+#: A jq program is text jq compiles, never a file it opens (GitHub #400). Two
+#: hosts carry one: ``gh --jq <F>`` (also ``-q``, ``--jq=<F>``) and the first
+#: operand of ``jq``. Every file either reads stays a path: jq's other operands,
+#: ``-f``/``--from-file``, ``--slurpfile``/``--rawfile``, ``gh --input`` and
+#: ``gh -F field=@file``.
+_JQ_COMMAND: Final = "jq"
+_GH_COMMAND: Final = "gh"
+_GH_JQ_OPTIONS: Final = frozenset({"--jq", "-q"})
+_GH_JQ_ATTACHED_PREFIX: Final = "--jq="
+#: gh options whose separate value is read as text or a file, so the word after
+#: them is never an option of its own (``gh api --input --jq``).
+_GH_VALUE_OPTIONS: Final = frozenset(
+    {
+        "--input",
+        "-F",
+        "--field",
+        "-f",
+        "--raw-field",
+        "-H",
+        "--header",
+        "-X",
+        "--method",
+        "--hostname",
+        "--cache",
+        "-t",
+        "--template",
+        "-p",
+        "--preview",
+    }
+)
+_JQ_FILTER_FILE_OPTIONS: Final = frozenset({"-f", "--from-file"})
+#: jq options that take no value; a short cluster may join them (``-nr``).
+_JQ_VALUELESS_SHORT_CLUSTER: Final = re.compile(r"-[nrjaCMSsceRV]+")
+_JQ_VALUELESS_LONG_OPTIONS: Final = frozenset(
+    {
+        "--null-input",
+        "--raw-input",
+        "--slurp",
+        "--raw-output",
+        "--raw-output0",
+        "--join-output",
+        "--ascii-output",
+        "--compact-output",
+        "--color-output",
+        "--monochrome-output",
+        "--sort-keys",
+        "--tab",
+        "--exit-status",
+        "--seq",
+        "--stream",
+        "--stream-errors",
+        "--unbuffered",
+        "--binary",
+        "--args",
+        "--jsonargs",
+    }
+)
+#: jq options that take values, and how many words they consume.
+_JQ_OPTION_VALUE_COUNT: Final[dict[str, int]] = {
+    "--indent": 1,
+    "--arg": 2,
+    "--argjson": 2,
+    "--slurpfile": 2,
+    "--rawfile": 2,
+}
+_REDIRECT_CHARS: Final = "<>"
+
+
+def _jq_filter_index(args: list[str]) -> int | None:
+    """Index in ``args`` (the words after ``jq``) of its filter operand.
+
+    None when the filter comes from a file (``-f`` anywhere), or when an option
+    or operand is one this reading cannot place: the filter is then not proven.
+    """
+    if any(arg in _JQ_FILTER_FILE_OPTIONS for arg in args):
+        return None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if any(char in arg for char in _REDIRECT_CHARS):
+            return None
+        if arg == _END_OF_OPTIONS:
+            return index + 1 if index + 1 < len(args) else None
+        if not arg.startswith("-") or arg == "-":
+            return index
+        if arg in _JQ_VALUELESS_LONG_OPTIONS or _JQ_VALUELESS_SHORT_CLUSTER.fullmatch(arg):
+            index += 1
+        elif arg in _JQ_OPTION_VALUE_COUNT:
+            index += 1 + _JQ_OPTION_VALUE_COUNT[arg]
+        else:
+            return None
+    return None
+
+
+def _gh_jq_value_index(args: list[str], target: int) -> bool:
+    """Whether ``args[target]`` is the value of ``--jq``/``-q`` in a ``gh`` command."""
+    if _END_OF_OPTIONS in args[:target]:
+        return False
+    if args[target].startswith(_GH_JQ_ATTACHED_PREFIX):
+        return target < 1 or args[target - 1] not in _GH_VALUE_OPTIONS
+    return (
+        target >= 1
+        and args[target - 1] in _GH_JQ_OPTIONS
+        and (target < 2 or args[target - 2] not in _GH_VALUE_OPTIONS)
+    )
+
+
+def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
+    """Whether the occurrence at ``command[start:end]`` sits in a word that is a jq program.
+
+    Fails closed: a substitution, a redirect, a wrapper, an unreadable word or
+    an option this reading cannot place leaves the word judged as a path.
+    """
+    segment_start, _ = _scan_shell_prefix(command[:start])
+    if segment_start > 0 and command[segment_start - 1] in "(`":
+        return False
+    segment = command[segment_start : end + len(_segment_tail(command, end))]
+    spans = shell_word_spans(segment)
+    if not spans or spans[-1][1] != len(segment.rstrip()):
+        return False
+    target = next(
+        (
+            i
+            for i, (first, last) in enumerate(spans)
+            if first <= start - segment_start and end - segment_start <= last
+        ),
+        None,
+    )
+    if target is None:
+        return False
+    try:
+        split_words = [linear_shlex.split(segment[first:last]) for first, last in spans]
+    except ValueError:
+        return False
+    if any(len(parts) != 1 for parts in split_words):
+        return False
+    words = [parts[0] for parts in split_words]
+    host = next(
+        (i for i, word in enumerate(words) if word.rsplit("/", 1)[-1] in _JQ_PROGRAM_HOSTS),
+        None,
+    )
+    if host is None or host >= target:
+        return False
+    if not all(_ASSIGNMENT_WORD.match(word) for word in words[:host]):
+        return False
+    args = words[host + 1 :]
+    position = target - host - 1
+    if any(char in arg for arg in args[: position + 1] for char in _REDIRECT_CHARS):
+        return False
+    if words[host].rsplit("/", 1)[-1] == _GH_COMMAND:
+        return _gh_jq_value_index(args, position)
+    return _jq_filter_index(args) == position
+
+
+_JQ_PROGRAM_HOSTS: Final = frozenset({_JQ_COMMAND, _GH_COMMAND})
+
+
+def _is_jq_program_word(word: str, command: str) -> bool:
+    """Whether every occurrence of ``word`` sits in a word that is a jq program."""
+    # The token of ``--jq='F'`` is the resolved ``--jq=F``, which the command spells with quotes.
+    text = word.removeprefix(_GH_JQ_ATTACHED_PREFIX)
+    if not text:
+        return False
+    occurrences = [m.start() for m in re.finditer(re.escape(text), command)]
+    return bool(occurrences) and all(
+        _occurrence_is_jq_program(command, start, start + len(text)) for start in occurrences
+    )
+
+
 #: grep/rg options whose attached value is a file NAME filter, applied to the
 #: files found under the searched paths, never a path read from the cwd.
 _FILTER_VALUE_PREFIXES: Final = (
@@ -3345,6 +3514,7 @@ def iter_protected_mentions(
             return found
         if found is not None and (
             _is_git_search_word(word, command)
+            or _is_jq_program_word(word, command)
             or _is_scoped_filter_value(word, command, index, effective)
         ):
             return None
