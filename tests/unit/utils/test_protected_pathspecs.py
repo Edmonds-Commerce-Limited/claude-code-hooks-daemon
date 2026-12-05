@@ -217,7 +217,7 @@ class TestTheNarrowListingIsASuperset:
         assert narrow is not None
         wanted = full.protected_relpaths(tree, patterns)
         assert wanted, "the fixture must contain protected files"
-        assert set(wanted) <= narrow.all_paths
+        assert set(wanted) <= (narrow.tracked | narrow.visible | narrow.ignored_untracked)
 
     def test_the_verdict_on_the_narrow_scan_equals_the_verdict_on_the_full_scan(
         self, tree: Path

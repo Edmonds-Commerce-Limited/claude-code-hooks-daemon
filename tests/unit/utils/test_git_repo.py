@@ -26,13 +26,16 @@ from claude_code_hooks_daemon.utils.git_repo import (
     RELOCATING_VARIABLES,
     GitRepo,
     IsolatedGitEnv,
+    git_deadline,
     git_visible_paths,
     read_blobs,
     run_git,
+    run_git_records,
 )
 from tests.support.git_fixtures import git_setup_timeout
 
 _KEY = "hooksdaemon.testValue"
+_SHORT_TIMEOUT = 0.3
 
 
 def _nested_repo(outer: Path) -> Path:
@@ -1007,3 +1010,52 @@ class TestGitCommandErrors:
         except GIT_COMMAND_ERRORS:
             caught = True
         assert caught
+
+
+class TestRunGitRecords:
+    """The streamed listing: records arrive one by one and failures are statuses."""
+
+    def test_delivers_every_record(self, tmp_git_repo: Path) -> None:
+        (tmp_git_repo / "b.txt").write_text("x\n")
+        seen: list[bytes] = []
+        status = run_git_records(tmp_git_repo, "ls-files", "-z", "--others", on_record=seen.append)
+        assert status == 0
+        assert seen == [b"b.txt"]
+
+    def test_a_record_split_across_chunks_arrives_whole(self, tmp_git_repo: Path) -> None:
+        for name in ("one.txt", "two.txt", "three.txt"):
+            (tmp_git_repo / name).write_text("x\n")
+        seen: list[bytes] = []
+        with mock.patch("claude_code_hooks_daemon.utils.git_repo._STREAM_CHUNK_BYTES", 3):
+            status = run_git_records(
+                tmp_git_repo, "ls-files", "-z", "--others", on_record=seen.append
+            )
+        assert status == 0
+        assert sorted(seen) == [b"one.txt", b"three.txt", b"two.txt"]
+
+    def test_a_failing_git_reports_its_status(self, tmp_path: Path) -> None:
+        status = run_git_records(tmp_path, "ls-files", "-z", on_record=lambda record: None)
+        assert status != 0
+
+    def test_a_missing_git_is_a_status_not_an_exception(self, tmp_git_repo: Path) -> None:
+        with mock.patch("subprocess.Popen", side_effect=OSError("no git")):
+            status = run_git_records(tmp_git_repo, "ls-files", on_record=lambda record: None)
+        assert status == 127
+
+    def test_a_listing_that_outruns_the_timeout_is_killed(self, tmp_git_repo: Path) -> None:
+        status = run_git_records(
+            tmp_git_repo,
+            "-c",
+            "alias.slow=!sleep 30",
+            "slow",
+            on_record=lambda record: None,
+            timeout=_SHORT_TIMEOUT,
+        )
+        assert status == GIT_TIMED_OUT
+
+    def test_an_exhausted_deadline_spawns_nothing(self, tmp_git_repo: Path) -> None:
+        with mock.patch("subprocess.Popen") as popen:
+            with git_deadline(0.0, clock=lambda: 1.0):
+                status = run_git_records(tmp_git_repo, "ls-files", on_record=lambda record: None)
+        assert status == GIT_TIMED_OUT
+        popen.assert_not_called()

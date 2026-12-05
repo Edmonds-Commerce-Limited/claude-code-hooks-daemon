@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess  # nosec B404 — only ever runs the trusted system ``git`` binary
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -392,6 +393,82 @@ def run_git(
         return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", str(exc))
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(argv, _GIT_UNAVAILABLE, "", str(exc))
+
+
+#: Bytes read from a streamed git listing at a time.
+_STREAM_CHUNK_BYTES: Final[int] = 65536
+_NUL: Final[bytes] = b"\0"
+
+
+def run_git_records(
+    cwd: Path,
+    *args: str,
+    on_record: Callable[[bytes], None],
+    timeout: float = Timeout.GIT_CONTEXT,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Run ``git -C <cwd> <args>`` and hand each NUL-terminated record to ``on_record``.
+
+    For a listing too large to hold: stdout is read in chunks and no more than
+    one chunk plus one partial record is ever in memory, which ``run_git``
+    (it captures everything) cannot offer. ``args`` must make git emit ``-z``
+    records. Returns git's exit status, or ``GIT_TIMED_OUT`` when ``timeout``
+    (or an active :func:`git_deadline`) ran out and git was killed, or the
+    "could not run" status when git could not start. Like :func:`run_git` it
+    never raises for those, and a non-zero status means the records already
+    delivered may be incomplete.
+    """
+    argv = ["git", "-C", str(cwd), *args]
+    active = _DEADLINE.get()
+    if active is not None:
+        timeout = min(timeout, active[0] - active[1]())
+        if timeout <= 0:
+            return GIT_TIMED_OUT
+    try:
+        process = subprocess.Popen(  # nosec B603 B607 — fixed argv, no shell, trusted binary
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=_child_environment(env),
+        )
+    except OSError as exc:
+        log_and_continue(
+            logger, exc, reason="a git that cannot start is reported as the could-not-run status"
+        )
+        return _GIT_UNAVAILABLE
+    timed_out = threading.Event()
+
+    def expire() -> None:
+        timed_out.set()
+        process.kill()
+
+    timer = threading.Timer(timeout, expire)
+    timer.start()
+    try:
+        _deliver_records(process, on_record)
+        status = process.wait()
+    finally:
+        timer.cancel()
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    return GIT_TIMED_OUT if timed_out.is_set() else status
+
+
+def _deliver_records(process: subprocess.Popen[bytes], on_record: Callable[[bytes], None]) -> None:
+    """Feed ``on_record`` each NUL-terminated record of ``process``'s stdout."""
+    stream = process.stdout
+    if stream is None:
+        return
+    pending = b""
+    descriptor = stream.fileno()
+    while chunk := os.read(descriptor, _STREAM_CHUNK_BYTES):
+        *records, pending = (pending + chunk).split(_NUL)
+        for record in records:
+            if record:
+                on_record(record)
+    if pending:
+        on_record(pending)
 
 
 class _HasReturncode(Protocol):

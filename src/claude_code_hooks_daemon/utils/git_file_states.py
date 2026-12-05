@@ -12,15 +12,19 @@ will when the file is added, which a hand-rolled gitignore matcher would not.
 """
 
 import logging
+import os
 import re
+import stat
 import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import run_git, run_git_records
 from claude_code_hooks_daemon.utils.protected_pathspecs import PATHSPEC_MAGIC, git_pathspecs
 from claude_code_hooks_daemon.utils.secret_file_matching import protected_among
 
@@ -45,16 +49,6 @@ class GitFileStates:
     _protected: dict[tuple[str, tuple[str, ...]], list[str]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
-
-    @property
-    def all_paths(self) -> frozenset[str]:
-        """Every path git knows of, built on demand.
-
-        Not stored: a union set kept beside the three it is made of held a
-        second hash table of every path for as long as the scan lived (Plan
-        00648). The one internal use sorts the paths and needs no set.
-        """
-        return self.tracked | self.visible | self.ignored_untracked
 
     def is_ignored(self, relpath: str) -> bool:
         """True when an ignore rule matches ``relpath``, tracked or not."""
@@ -96,12 +90,34 @@ def scan_git_file_states(
     copy that keeps virtualenvs and worktrees in an ignored directory it is
     orders of magnitude larger than the other three (N355). The result then lacks
     the ignored files no pathspec selects, so it is for callers that only judge
-    protected files (the index build), with ``pathspecs`` from
+    protected files (the index build and the SessionStart event scan), with
+    ``pathspecs`` from
     :func:`~claude_code_hooks_daemon.utils.protected_pathspecs.git_pathspecs`.
     The marker that makes a directory a virtualenv is added to it so the
     foreign-tree rule below still sees its trees. The other three listings stay
     whole: what git tracks or shows is the project's own and bounded.
+
+    A pathspec matches a link by its own name, but a protected-file verdict
+    follows the link to its target, so a second, streamed pass keeps every
+    ignored untracked symlink whatever its name (review of PR 429).
     """
+    if pathspecs is None:
+        return _scan(project_root, timeout, None, None)
+    # The link pass is a second, streamed read of the ignored listing; it runs
+    # beside the other listings (each is its own git process) so it costs their
+    # slowest, not their sum.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        links = pool.submit(_ignored_untracked_symlinks, project_root, timeout)
+        return _scan(project_root, timeout, pathspecs, links)
+
+
+def _scan(
+    project_root: Path,
+    timeout: float,
+    pathspecs: tuple[str, ...] | None,
+    links: Future[frozenset[str] | None] | None,
+) -> GitFileStates | None:
+    """The four listings of :func:`scan_git_file_states`, plus the ``links`` pass if narrowed."""
     tracked = _git_paths(project_root, timeout, "--cached")
     if tracked is None:
         return None
@@ -118,12 +134,19 @@ def scan_git_file_states(
     )
     if ignored_untracked is None:
         return None
-    ignored_untracked = _without_foreign_trees(ignored_untracked)
     ignored_tracked = _git_paths(
         project_root, timeout, "--cached", "--ignored", "--exclude-standard"
     )
     if ignored_tracked is None:
         return None
+    if links is not None:
+        symlinks = links.result()
+        if symlinks is None:
+            return None
+        # Merged before the foreign-tree rule so a link inside a virtualenv is
+        # dropped by the marker the narrowed listing carries.
+        ignored_untracked |= symlinks
+    ignored_untracked = _without_foreign_trees(ignored_untracked)
     return GitFileStates(
         tracked=tracked,
         ignored_untracked=ignored_untracked,
@@ -188,8 +211,16 @@ def _without_foreign_trees(ignored_untracked: frozenset[str]) -> frozenset[str]:
     directory it sits in, and an ignored directory with none of these markers is
     still judged in full.
     """
+    foreign_roots = _foreign_roots(ignored_untracked)
+    if not foreign_roots:
+        return ignored_untracked
+    return frozenset(path for path in ignored_untracked if not _under_any(path, foreign_roots))
+
+
+def _foreign_roots(paths: frozenset[str]) -> set[str]:
+    """The directories among ``paths`` that are a virtualenv or a package manager's tree."""
     foreign_roots: set[str] = set()
-    for path in ignored_untracked:
+    for path in paths:
         directory, _, name = path.rpartition("/")
         if name == _VENV_MARKER_FILE and directory:
             foreign_roots.add(directory)
@@ -198,9 +229,7 @@ def _without_foreign_trees(ignored_untracked: frozenset[str]) -> frozenset[str]:
             if component == _PACKAGE_TREE_COMPONENT:
                 foreign_roots.add("/".join(parts[: depth + 1]))
                 break
-    if not foreign_roots:
-        return ignored_untracked
-    return frozenset(path for path in ignored_untracked if not _under_any(path, foreign_roots))
+    return foreign_roots
 
 
 def _under_any(path: str, roots: set[str]) -> bool:
@@ -239,6 +268,41 @@ def gitignore_negation(relpath: str) -> str:
 def unignore_advice(relpath: str) -> str:
     """The one wording both handlers use to take ``relpath`` out of ignore rules."""
     return _UNIGNORE_ADVICE.format(negation=gitignore_negation(relpath), relpath=relpath)
+
+
+def _ignored_untracked_symlinks(project_root: Path, timeout: float) -> frozenset[str] | None:
+    """The ignored untracked paths that are symlinks, or ``None`` when git could not say.
+
+    The whole listing is streamed and only links are kept, so memory stays with
+    the (few) links rather than every ignored file of the working copy.
+    """
+    root = os.fsencode(project_root) + b"/"
+    found: set[str] = set()
+
+    def keep_if_link(record: bytes) -> None:
+        # One lstat on bytes: a Path per record made this pass several times slower.
+        with suppress(OSError):  # gone since git listed it: not a link to keep
+            if stat.S_ISLNK(os.lstat(root + record).st_mode):
+                found.add(record.decode("utf-8", errors="replace"))
+
+    status = run_git_records(
+        project_root,
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        on_record=keep_if_link,
+        timeout=timeout,
+    )
+    if status != 0:
+        logger.warning(
+            "git ls-files (ignored symlinks) failed with exit %d (124 = timed out after %gs)",
+            status,
+            timeout,
+        )
+        return None
+    return frozenset(found)
 
 
 def _git_paths(
