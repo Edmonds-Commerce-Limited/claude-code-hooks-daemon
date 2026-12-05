@@ -243,6 +243,7 @@ def test_an_unplaced_word_is_named_in_the_denial(unscanned: Project) -> None:
     }
     assert handler.matches(hook_input)
     reason = handler.handle(hook_input).reason
+    assert reason is not None
     assert "`repo-a`" in reason
     assert "could not place" in reason
     assert "could not be worked out" not in reason
