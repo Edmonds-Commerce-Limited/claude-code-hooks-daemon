@@ -137,7 +137,11 @@ class TestMeasureReplay:
         assert [c["events"] for c in checkpoints] == list(range(11))
         assert (tmp_path / "snap" / "before.snap").is_file()
         assert (tmp_path / "snap" / "after.snap").is_file()
-        assert checkpoints[-1]["candidates"]["config_cache._CACHE"] == 1
+        # The cache is process-wide, so other tests in the same worker may have filled
+        # it. The replay adds its own project's entry once, then does not grow it per event.
+        sizes = [c["candidates"]["config_cache._CACHE"] for c in checkpoints]
+        assert sizes[-1] - sizes[0] == 1
+        assert sizes[-1] == sizes[1]
 
 
 class TestPercentile:
