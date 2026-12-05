@@ -6259,20 +6259,6 @@ class _DirectoryWalk:
                 self._add(directory, exists=True)
                 self.scanned[directory] = None
 
-    def add_root(self) -> None:
-        """The project root as one more place the command may run from (GitHub #406).
-
-        A move read out of an unbalanced segment (``echo "$(cd d``) has lost its
-        quote context, so where it runs is uncertain between the directories
-        already kept and the root. Its literal target is placed as for any
-        move, and the root is kept as a base: a word read after it is judged
-        from there too. It is no computed move, so no link scan stands in for it
-        (a scan that cannot finish would deny every later word).
-        """
-        root = resolve_project_root()
-        if root:
-            self._add(os.path.normpath(root))
-
     def to_toplevel(self) -> None:
         """A move to git's top level: an ancestor of where the command is, each one kept.
 
@@ -6482,8 +6468,9 @@ def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
     segment the split cannot read, or one that starts with an assignment, a
     redirection or a path, makes every word a read position.
     """
-    # Split at blanks only, never tokenised: a script of many lines must stay cheap, and a
-    # quoted or glued word then differs from the scan's token, so it is a read position.
+    # Split at blanks, never shell-tokenised (a script of many lines must stay cheap). A word
+    # that is not one clean name (quotes, a glued redirect) is marked read by every clean piece
+    # the scan judges it as, and only a clean first word is a command name.
     words = segment.split()
     if len(words) > 2 and words[0] == "for" and words[2] == "in":
         # `for NAME in LIST`: the variable name and `in` are syntax. The LIST words stay
@@ -6595,10 +6582,28 @@ def _note_word_role(
         # into at the expansion (`fx/`, `R`); they are the move's own spelling.
         walk.named_only.update(piece for piece in _OPERAND_PIECES.split(bare) if piece)
         walk.named_only.add(bare)
-    elif not loose and is_head and head and not set("/=") & set(head):
+    elif (
+        not loose
+        and is_head
+        and head
+        and not set("/=") & set(head)
+        and _OPERAND_PIECES.split(_bare_word(head)) == [_bare_word(head)]
+    ):
+        # Only a head that is already one clean word: `"key"` or `key>f` is a read.
         walk.named_only.add(_bare_word(head))
     else:
-        walk.read.add(bare)
+        _mark_read(walk, bare)
+
+
+def _mark_read(walk: _DirectoryWalk, word: str) -> None:
+    """Record ``word`` as a read position, in every spelling the scan may judge it as.
+
+    The scan judges the clean pieces of a word, never its quotes or redirects:
+    ``"key"``, ``<key`` and ``key>/dev/null`` are all a read of ``key``. So the
+    word and each piece it splits into at a non-path character are recorded.
+    """
+    walk.read.add(word)
+    walk.read.update(piece for piece in _OPERAND_PIECES.split(word) if piece)
 
 
 def _walk_words(
@@ -6628,11 +6633,11 @@ def _walk_words(
         # as it was: `>/dev/null cd x` still runs cd (review 614b R3).
         if redirect_file:
             redirect_file = False
-            walk.read.add(_bare_word(word))
+            _mark_read(walk, _bare_word(word))
             continue
         if _is_redirection(words, index):
             redirect_file = word in _REDIRECTION_OPERATORS
-            walk.read.add(_bare_word(word))
+            _mark_read(walk, _bare_word(word))
             continue
         if word and all(char in _SHELL_OPERATOR_CHARS for char in word):
             at_start, prefixed = True, False
@@ -6643,12 +6648,12 @@ def _walk_words(
         if prefix_value:
             # The value of `exec -a NAME`: the command is the word after it.
             prefix_value = False
-            walk.read.add(_bare_word(word))
+            _mark_read(walk, _bare_word(word))
             continue
         if at_start and (word in _BUILTIN_PREFIXES or (prefixed and word.startswith("-"))):
             prefix_value = prefixed and word in _PREFIX_OPTIONS_WITH_VALUE
             prefixed = True
-            walk.read.add(_bare_word(word))
+            _mark_read(walk, _bare_word(word))
             continue
         prefixed = False
         head, opened = word, False
@@ -6677,7 +6682,9 @@ def _walk_words(
             for move in moves:
                 walk.change(move)
                 if loose:
-                    walk.add_root()
+                    # The segment lost its quotes, so the target may be mis-split
+                    # (`cd 'a && b'`): no literal placement is certain.
+                    walk.indeterminate()
             if head in _DIRECTORY_CHANGE_COMMANDS:
                 operands[:] = [_bare_word(move) for move in moves if move]
             if name in COMMAND_WRAPPERS:

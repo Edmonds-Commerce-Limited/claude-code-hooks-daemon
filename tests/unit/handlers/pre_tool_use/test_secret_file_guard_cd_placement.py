@@ -31,8 +31,13 @@ from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 _PROTECTED = "id_" + "rsa"
 
-ALLOWED = [
+# A literal cd inside a quoted substitution is read from an unbalanced segment, whose
+# target may be mis-split, so it stays a computed move: allowed only with a finished scan.
+SCANNED_ONLY = [
     'echo "$(cd fx/repo-a && pwd)"',
+]
+
+ALLOWED = [
     "x=$(cd fx/repo-a && pwd); echo $x",
     "cd fx/repo-a && pwd",
     "for r in $LIST; do (cd fx/$r && pwd); done",
@@ -62,6 +67,32 @@ DENIED = [
     "cd fx/$R && cat $(echo dl)/" + _PROTECTED,
     "for r in dl; do (cd fx/$r && cat " + _PROTECTED + "); done",
     "cd fx/repo-a; cat ../dl/" + _PROTECTED,
+    # PR 417 review: `key` is a link out of the project. A name that is also a command
+    # name, a `$key` or a cd operand once is still a read wherever it is read in a
+    # spelling the scan judges as `key` (quoted, redirected, glued).
+    "cd fx/$R && key; cat key",
+    'cd fx/$R && key; cat "key"',
+    "cd fx/$R && key; cat 'key'",
+    "cd fx/$R && key; cat <key",
+    "cd fx/$R && key; cat key>/dev/null",
+    'cd fx/$R && echo $key; cat "key"',
+    "cd fx/$R && echo $key; wc -c <key",
+    'cd fx/$R; cd key || cat "key"',
+    "cd fx/$R; cd key || cat <key",
+    'for key in 1; do :; done; cd fx/$R && cat "key"',
+    'cd fx/$R && key; bash -c "cat key"',
+    "cd fx/$R && key; xargs cat <<< key",
+    "cd fx/$R && key; cat `echo key`",
+    "cd fx/$R && key; cat <(cat key)",
+    "cd fx/$R && key; source key",
+    'echo "$(cd fx/$R && cat key)"',
+    'echo "$(cd fx/$R && key; cat "key")"',
+    'echo "$(cd fx/$R && key; cat <key)"',
+    # A quoted body split at an operator loses its quotes: the target is mis-split, so
+    # the directory it really names (a link inside it) must still be reached.
+    "cd 'fx/my && dir' && cat lk",
+    "echo \"$(cd 'fx/my && dir' && cat lk)\"",
+    "cd 'fx/my && dir'; cat lk",
 ]
 
 # Words that read nothing protected while the link scan is complete, but that the
@@ -91,6 +122,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Project
     outside.mkdir()
     (outside / _PROTECTED).write_bytes(b"DUMMY\n")
     (root / "fx" / "dl").symlink_to(outside)
+    (root / "fx" / "repo-a" / "key").symlink_to(outside / _PROTECTED)
+    (root / "fx" / "my && dir").mkdir()
+    (root / "fx" / "my && dir" / "lk").symlink_to(outside / _PROTECTED)
     monkeypatch.chdir("/")
     protected_file_index.reset_index_cache()
     link_index.reset_link_indexes()
@@ -141,6 +175,13 @@ def test_a_cd_that_reaches_no_protected_path_is_allowed(
     scanned_or_not: Project, command: str
 ) -> None:
     assert _denial(scanned_or_not, command) is None
+
+
+def test_a_literal_cd_in_a_quoted_substitution_is_allowed_with_a_finished_scan(
+    project: Project,
+) -> None:
+    for command in SCANNED_ONLY:
+        assert _denial(project, command) is None
 
 
 @pytest.mark.parametrize("command", LOOP_LISTS)
