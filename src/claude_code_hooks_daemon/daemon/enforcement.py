@@ -98,7 +98,11 @@ def _not_draining(pids: list[int], pid_path: Path) -> list[int]:
     marks itself at shutdown start (``mark_draining``) and exits once drained,
     so sparing it is bounded and leaves no second serving daemon.
     """
-    kept = [pid for pid in pids if not is_draining(pid_path, pid, Timeout.DAEMON_SHUTDOWN)]
+    kept = [
+        pid
+        for pid in pids
+        if not is_draining(pid_path, pid, Timeout.DAEMON_DRAINING_MARKER_MAX_AGE)
+    ]
     for pid in pids:
         if pid not in kept:
             logger.info(f"Sparing PID {pid}: it is draining in-flight calls before it exits")

@@ -52,6 +52,19 @@ class Timeout:
     # after the drain (closing the server, removing the socket and PID files).
     DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN = 3  # seconds
     DAEMON_SIGTERM_GRACE = DAEMON_ACTIVE_REQUEST_DRAIN + DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN
+    # After the listeners close, the most a stopping daemon waits for the
+    # connections still open on them before it aborts those. Without it
+    # `wait_closed()` waits on every client for as long as the client likes.
+    # Inside DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN (with the relay repair stop).
+    DAEMON_CONNECTION_CLOSE_GRACE = 1  # seconds
+    # The longest a shutdown drain can run: the backlog settle, then the SIGTERM
+    # grace (the active-request drain plus the margin for the work after it).
+    DAEMON_DRAIN_BOUND = DAEMON_BACKLOG_SETTLE + DAEMON_SIGTERM_GRACE
+    # Past this age a draining marker stops sparing its daemon. It must
+    # outlast the drain, or enforcement would stop a daemon still answering
+    # calls; the slack covers a marker's mtime preceding the drain's first step.
+    DAEMON_DRAINING_MARKER_SLACK = 2  # seconds
+    DAEMON_DRAINING_MARKER_MAX_AGE = DAEMON_DRAIN_BOUND + DAEMON_DRAINING_MARKER_SLACK
     # A process that ignores SIGTERM for the whole `DAEMON_SIGTERM_GRACE`
     # period (Plan 00466 N40 review 2 MA2) is escalated to SIGKILL, which a
     # process cannot catch, block or ignore -- this second, shorter budget is

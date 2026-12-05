@@ -42,9 +42,6 @@ from tests.load_scaling import scaled_seconds
 
 _CLI = "claude_code_hooks_daemon.daemon.cli"
 _PAYLOAD = json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo hi"}})
-#: Seconds the in-flight call is held past the successor's first sighting, which
-#: must outlast enforcement's SIGTERM-to-SIGKILL wait.
-_HOLD_PAST_SUCCESSOR = Timeout.PROCESS_KILL_WAIT + 0.5
 
 _SITECUSTOMIZE = """\
 import os
@@ -56,6 +53,7 @@ from claude_code_hooks_daemon.daemon import controller, enforcement, rss_ceiling
 _TRIGGER = os.environ["RSS_TRIGGER_FILE"]
 _HOLD = os.environ["HOLD_FILE"]
 _DONE = os.environ["DONE_PREFIX"]
+_ENTERED = os.environ["ENTERED_FILE"]
 
 
 def _read_process_memory(pid):
@@ -78,10 +76,12 @@ _process = controller.DaemonController.process_request
 
 
 def _held(self, *args, **kwargs):
-    # A call made while the hold file exists is held until it is removed.
+    # A call made while the hold file exists is held until the test removes it.
+    # There is no deadline: a bound that expired under load would release the
+    # call before the successor's enforcement ran and let the test pass unfixed.
     if os.path.exists(_HOLD):
-        deadline = time.monotonic() + 15
-        while os.path.exists(_HOLD) and time.monotonic() < deadline:
+        open(_ENTERED, "w").write("entered")
+        while os.path.exists(_HOLD):
             time.sleep(0.05)
         result = _process(self, *args, **kwargs)
         open(_DONE + "." + str(os.getpid()), "w").write("answered")
@@ -168,6 +168,7 @@ def rig() -> Iterator[_Rig]:
             "RSS_TRIGGER_FILE": str(root / "rss-trigger"),
             "HOLD_FILE": str(root / "hold"),
             "DONE_PREFIX": str(root / "done"),
+            "ENTERED_FILE": str(root / "entered"),
             "LOG_PREFIX": str(root / "log"),
             "PYTHONPATH": os.pathsep.join(
                 [str(customize), *filter(None, [os.environ.get("PYTHONPATH", "")])]
@@ -280,7 +281,9 @@ def test_a_successor_started_during_the_drain_spares_it_and_keeps_its_discovery_
 
     caller = threading.Thread(target=_held_call)
     caller.start()
-    time.sleep(1.0)  # the call is inside the daemon's handler
+    assert _wait_for(
+        lambda: (rig.root / "entered").exists(), Timeout.REQUEST_DEFAULT
+    ), "the call never reached the daemon's handler"
 
     rig.trigger.write_text("over")
     assert _wait_for(
@@ -296,8 +299,8 @@ def test_a_successor_started_during_the_drain_spares_it_and_keeps_its_discovery_
         lambda: _current_pid(rig) not in (None, first_pid), 60
     ), "no successor daemon appeared"
 
-    # Hold the call past enforcement's SIGTERM-to-SIGKILL window, then let it finish.
-    time.sleep(_HOLD_PAST_SUCCESSOR)
+    # The successor's enforcement has run (its pid is published); the call is
+    # still held, so a wrongly stopped daemon would already have dropped it.
     rig.hold.unlink()
     caller.join(timeout=scaled_seconds(60))
     second.join(timeout=scaled_seconds(60))

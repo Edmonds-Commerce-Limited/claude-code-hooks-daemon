@@ -2368,16 +2368,53 @@ def draining_marker_path(pid_path: Path, pid: int) -> Path:
     return pid_path.with_name(f"{pid_path.name}.draining.{pid}")
 
 
+_STAT_START_TIME_INDEX = 19  # field 22 of /proc/<pid>/stat, counted after the ')' of comm
+
+
+def process_start_ticks(pid: int) -> str:
+    """The start time of ``pid`` (field 22 of ``/proc/<pid>/stat``), or "" when unreadable.
+
+    With the pid it identifies one process: a reused pid has another start time.
+    """
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return ""
+    fields = raw.rpartition(")")[2].split()
+    if len(fields) <= _STAT_START_TIME_INDEX:
+        return ""
+    return fields[_STAT_START_TIME_INDEX]
+
+
+def _marker_names_live_process(marker: Path, pid: int) -> bool:
+    """True when ``marker`` was written by the process now holding ``pid``.
+
+    A marker with no recorded start time (one a platform without ``/proc``
+    wrote) is taken as the pid's own, as only its age then bounds it.
+    """
+    try:
+        recorded = marker.read_text().partition(":")[2]
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"an unreadable draining marker {marker} names no process, so it is not proof of a drain",
+        )
+        return False
+    return recorded == process_start_ticks(pid)
+
+
 def mark_draining(pid_path: Path, pid: int) -> None:
     """Record that daemon ``pid`` has begun shutting down and is draining in-flight calls.
 
     Written BEFORE the socket and PID file are unlinked, so no successor can
     see the daemon unlisted but unmarked. A daemon that goes on to be stopped
-    while draining loses nothing it has not already lost.
+    while draining loses nothing it has not already lost. The marker holds
+    ``pid:starttime`` so a later process reusing the pid is not mistaken for it.
     """
     marker = draining_marker_path(pid_path, pid)
     try:
-        marker.write_text(str(pid))
+        marker.write_text(f"{pid}:{process_start_ticks(pid)}")
     except OSError as e:
         log_and_continue(
             logger,
@@ -2420,7 +2457,28 @@ def is_draining(pid_path: Path, pid: int, max_age_seconds: float) -> bool:
             reason=f"an unreadable draining marker {marker} is not proof of a drain, so the peer is not spared",
         )
         return False
-    return age <= max_age_seconds
+    return age <= max_age_seconds and _marker_names_live_process(marker, pid)
+
+
+def remove_stale_draining_markers(pid_path: Path) -> None:
+    """Remove every draining marker beside ``pid_path`` whose process is gone or was replaced.
+
+    Run at daemon start: a daemon killed mid-drain leaves its marker, and the
+    pid may since belong to another process.
+    """
+    prefix = f"{pid_path.name}.draining."
+    for marker in pid_path.parent.glob(f"{prefix}*"):
+        suffix = marker.name[len(prefix) :]
+        if suffix.isdigit() and _marker_names_live_process(marker, int(suffix)):
+            continue
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError as e:
+            log_and_continue(
+                logger,
+                e,
+                reason=f"a stale draining marker {marker} left behind expires on its own after the drain bound, and start must finish",
+            )
 
 
 def is_pid_alive(pid: int) -> bool:

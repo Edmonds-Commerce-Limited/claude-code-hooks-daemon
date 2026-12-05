@@ -21,6 +21,8 @@ from claude_code_hooks_daemon.daemon.paths import (
     draining_marker_path,
     is_draining,
     mark_draining,
+    process_start_ticks,
+    remove_stale_draining_markers,
 )
 from claude_code_hooks_daemon.utils.safe_signal import DaemonStop
 
@@ -55,6 +57,44 @@ def test_a_stale_marker_no_longer_spares(tmp_path: Path) -> None:
     old = time.time() - Timeout.DAEMON_SHUTDOWN - 5
     os.utime(marker, (old, old))
     assert not is_draining(pid_path, 4242, _BOUND)
+
+
+def test_marker_max_age_outlasts_the_whole_drain() -> None:
+    """A marker must not expire while the drain it announces can still be running."""
+    assert Timeout.DAEMON_DRAINING_MARKER_MAX_AGE > Timeout.DAEMON_DRAIN_BOUND
+    assert Timeout.DAEMON_CONNECTION_CLOSE_GRACE < Timeout.DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN
+
+
+def test_marker_records_pid_and_start_time(tmp_path: Path) -> None:
+    pid_path = tmp_path / "d.pid"
+    mark_draining(pid_path, os.getpid())
+    text = draining_marker_path(pid_path, os.getpid()).read_text()
+    assert text == f"{os.getpid()}:{process_start_ticks(os.getpid())}"
+    assert process_start_ticks(os.getpid())
+
+
+def test_a_reused_pid_with_another_start_time_is_not_spared(tmp_path: Path) -> None:
+    """A marker written by a dead daemon must not spare a new process on its pid."""
+    pid_path = tmp_path / "d.pid"
+    draining_marker_path(pid_path, os.getpid()).write_text(f"{os.getpid()}:1")
+    assert not is_draining(pid_path, os.getpid(), _BOUND)
+    mark_draining(pid_path, os.getpid())
+    assert is_draining(pid_path, os.getpid(), _BOUND)
+
+
+def test_start_removes_markers_of_gone_or_reused_pids(tmp_path: Path) -> None:
+    pid_path = tmp_path / "d.pid"
+    gone = draining_marker_path(pid_path, 2**22 + 12345)
+    gone.write_text(f"{2**22 + 12345}:99")
+    reused = draining_marker_path(pid_path, os.getpid())
+    reused.write_text(f"{os.getpid()}:1")
+    live_pid = os.getppid()
+    mark_draining(pid_path, live_pid)
+    kept = draining_marker_path(pid_path, live_pid)
+    remove_stale_draining_markers(pid_path)
+    assert not gone.exists()
+    assert not reused.exists()
+    assert kept.exists()
 
 
 def _enforce(tmp_path: Path, peers: list[int]) -> MagicMock:

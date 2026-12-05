@@ -53,6 +53,7 @@ from claude_code_hooks_daemon.daemon.paths import (
     is_pid_alive,
     mark_draining,
     parse_pid_text,
+    remove_stale_draining_markers,
     socket_path_overflow,
 )
 from claude_code_hooks_daemon.daemon.payload_capture import capture_payload, resolve_capture_dir
@@ -1219,6 +1220,36 @@ def get_memory_logs(
     return _memory_log_handler.get_logs(count, elide_arguments=elide_arguments)
 
 
+async def close_listeners_within(
+    servers: list[asyncio.Server],
+    open_writers: set[asyncio.StreamWriter],
+    grace_seconds: float,
+) -> int:
+    """Close ``servers`` and wait ``grace_seconds`` for their connections, then abort the rest.
+
+    ``Server.wait_closed()`` (3.12+) waits for every open connection with no
+    deadline, and a client that never hangs up would hold a shutdown open past
+    its draining marker. Returns how many connections were aborted.
+    """
+    for server in servers:
+        server.close()
+    closed = asyncio.gather(*(server.wait_closed() for server in servers))
+    try:
+        await asyncio.wait_for(asyncio.shield(closed), timeout=grace_seconds)
+    except TimeoutError:
+        remaining = list(open_writers)
+        logger.warning(
+            "Shutdown drain aborted %d connection(s) still open after %.1fs",
+            len(remaining),
+            grace_seconds,
+        )
+        for writer in remaining:
+            writer.transport.abort()
+        await closed
+        return len(remaining)
+    return 0
+
+
 async def _discard_unsecured_socket(server: asyncio.Server, path: Path) -> None:
     """Stop serving a per-event socket whose permissions could not be set.
 
@@ -1287,6 +1318,7 @@ class HooksDaemon:
         "_idle_check_interval",
         "_input_validators",
         "_is_new_controller",
+        "_open_writers",
         "_rss_check_interval",
         "_rss_reader",
         "_runtime_paths_released",
@@ -1369,6 +1401,9 @@ class HooksDaemon:
         # was none; a caller awaits it instead of guessing a duration.
         self.deferred_startup_done = asyncio.Event()
         self._active_requests = 0
+        # Client connections open now, so a shutdown can abort the ones that
+        # outlast its grace.
+        self._open_writers: set[asyncio.StreamWriter] = set()
         self._shutdown_requested = False
         # A new daemon lifetime may own repairs again (a stop refuses new ones).
         # Imported here: the install package imports this module at load time.
@@ -2170,6 +2205,7 @@ class HooksDaemon:
         for most events) is never overwritten.
         """
         self._active_requests += 1
+        self._open_writers.add(writer)
         self.last_activity = time.time()
         # Plan 00466 N40 M1: the chain deadline is measured from HERE, not
         # from wherever `_process_request` eventually gets scheduled --
@@ -2217,6 +2253,7 @@ class HooksDaemon:
                 await writer.drain()
         finally:
             self._active_requests -= 1
+            self._open_writers.discard(writer)
             await self._close_writer(writer)
 
     def _signal_handler(self, sig: signal.Signals) -> None:
@@ -2442,17 +2479,14 @@ class HooksDaemon:
         if stopped:
             logger.info("Stopped relay repair process(es) %s", stopped)
 
-        # Close server
-        if self.server:
-            self.server.close()
-            await self.server.wait_closed()
-
-        # Plan 00290: close every per-event listener (its events dir was
-        # removed with the other runtime paths). A no-op when the transport
-        # was never enabled (self._event_servers empty).
-        for event_server in self._event_servers.values():
-            event_server.close()
-            await event_server.wait_closed()
+        # Close the legacy listener and, Plan 00290, every per-event listener
+        # (its events dir was removed with the other runtime paths; none when
+        # that transport was never enabled). A connection still open after the
+        # grace is aborted, so the drain ends inside its draining marker's life.
+        listeners = [*([self.server] if self.server else []), *self._event_servers.values()]
+        await close_listeners_within(
+            listeners, self._open_writers, Timeout.DAEMON_CONNECTION_CLOSE_GRACE
+        )
         self._event_servers = {}
 
         # Drained and closed: nothing is in flight, so the marker has done its job.
@@ -2478,6 +2512,7 @@ class HooksDaemon:
             writer: Stream writer for outgoing data
         """
         self._active_requests += 1
+        self._open_writers.add(writer)
         self.last_activity = time.time()
 
         # Held outside the try so the dead-peer branch can tell an undelivered
@@ -2575,6 +2610,7 @@ class HooksDaemon:
 
         finally:
             self._active_requests -= 1
+            self._open_writers.discard(writer)
             await self._close_writer(writer)
 
     @staticmethod
@@ -2988,3 +3024,4 @@ class HooksDaemon:
         pid_file_path.parent.mkdir(parents=True, exist_ok=True)
         pid_file_path.write_text(str(pid))
         logger.debug("Wrote PID %d to %s", pid, pid_file_path)
+        remove_stale_draining_markers(pid_file_path)
