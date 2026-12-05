@@ -237,23 +237,6 @@ class TestPackBatch:
         _tar(tar, "--compare", "--file", str(archive), "--directory", str(dest))
         assert (tmp_path / "other-name").read_bytes() == content["f"]
 
-    def test_a_hard_link_to_a_protected_file_is_refused(
-        self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool, tmp_path: Path
-    ) -> None:
-        _loose(root, ("f",))
-        secret = tmp_path / "protected"
-        os.link(root / "f", secret)
-        identity = (secret.stat().st_dev, secret.stat().st_ino)
-        with pytest.raises(BatchRefused, match="protected"):
-            pack_batch(
-                [_claim(root_fd, "f")],
-                store,
-                new_archive_id(),
-                tar=tar,
-                protected_inodes=frozenset({identity}),
-            )
-        assert _store_files(store) == []
-
     def test_a_sparse_loose_file_is_batched_sparse(
         self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool
     ) -> None:

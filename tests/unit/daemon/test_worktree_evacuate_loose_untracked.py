@@ -378,8 +378,8 @@ class TestLooseDirectories:
         _old(late / "a.txt", b"a", now)
         original = module._judge_directories
 
-        def judge_then_pin(walked: Any) -> Any:
-            judged = original(walked)
+        def judge_then_pin(*args: Any) -> Any:
+            judged = original(*args)
             (late / ".scratch-keep").write_text("pinned just now")
             return judged
 
@@ -393,7 +393,10 @@ class TestLooseDirectories:
         assert (late / "a.txt").exists()
         assert _worktree(main).exists()
 
-    def test_a_directory_with_a_hard_linked_file_is_held(self, main: Path, tmp_path: Path) -> None:
+    def test_a_directory_with_a_hard_linked_file_is_archived_by_content(
+        self, main: Path, tmp_path: Path
+    ) -> None:
+        """N872: a name outside the entry keeps the bytes, so the link no longer holds it."""
         now = time.time() + 3 * _DAY
         outside = tmp_path / "outside.txt"
         outside.write_text("shared")
@@ -403,10 +406,33 @@ class TestLooseDirectories:
 
         result = _evacuate(main, now)
 
-        assert not result.evacuated
-        assert _ids(result) == []
-        assert "untracked/linked-dir: held, STUCK" in "\n".join(result.lines)
-        assert (linked / "shared.txt").exists()
+        assert result.evacuated, result.lines
+        (archive_id,) = _ids(result)
+        assert not linked.exists()
+        assert outside.read_text() == "shared"
+        assert _restore(main, archive_id) == 0
+        restored = main / "untracked" / "linked-dir" / "shared.txt"
+        assert restored.read_text() == "shared"
+        assert restored.stat().st_nlink == 1
+
+    def test_n872_a_local_git_clone_with_hard_linked_objects_is_evacuated(self, main: Path) -> None:
+        """A scratch clone of the project is evacuated, restores whole and passes ``git fsck``."""
+        now = time.time() + 3 * _DAY
+        clone = _worktree(main) / "untracked" / "clone-of-main"
+        git(main, "clone", "-q", str(main), str(clone))
+        objects = [p for p in (clone / ".git" / "objects").rglob("*") if p.is_file()]
+        assert any(p.stat().st_nlink > 1 for p in objects), "the clone made no hard links"
+        os.utime(clone, (now - 5 * _DAY, now - 5 * _DAY))
+
+        result = _evacuate(main, now)
+
+        assert result.evacuated, result.lines
+        (archive_id,) = _ids(result)
+        assert not clone.exists()
+        assert _restore(main, archive_id) == 0
+        restored = main / "untracked" / "clone-of-main"
+        git(restored, "fsck", "--strict")
+        assert git(restored, "rev-parse", "HEAD") == git(main, "rev-parse", "HEAD")
 
     def test_a_plain_notes_directory_is_archived(self, main: Path) -> None:
         now = time.time() + 3 * _DAY

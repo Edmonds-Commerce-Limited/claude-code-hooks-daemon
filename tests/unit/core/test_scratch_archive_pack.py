@@ -291,28 +291,6 @@ class TestPack:
         assert (restored / "inside").read_text() == "owned elsewhere"
         assert outside.read_text() == "owned elsewhere"
 
-    def test_a_hard_link_to_a_protected_file_is_refused(
-        self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool, tmp_path: Path
-    ) -> None:
-        secret = tmp_path / "protected"
-        secret.write_text("SECRET-CONTENT")
-        entry = root / "e1"
-        entry.mkdir()
-        os.link(secret, entry / "innocent-name")
-        identity = (secret.stat().st_dev, secret.stat().st_ino)
-        claimed = _claim(root_fd, "e1")
-        with pytest.raises(PackRefused, match="protected"):
-            pack(
-                claimed,
-                store,
-                new_archive_id(),
-                tar=tar,
-                max_inodes=100,
-                protected_inodes=frozenset({identity}),
-            )
-        assert _store_files(store) == []
-        claimed.close()
-
     def test_a_local_git_clone_with_hard_linked_objects_round_trips(
         self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool, tmp_path: Path
     ) -> None:

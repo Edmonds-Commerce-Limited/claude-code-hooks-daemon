@@ -15,7 +15,6 @@ import enum
 import os
 import stat
 import time
-from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -76,8 +75,6 @@ class EntryStats:
     newest_ctime_ns: int = 0
     nodes: list[Node] = field(default_factory=list)
     special_files: tuple[str, ...] = ()
-    #: Files with more names than the walk saw inside the entry: another name is elsewhere.
-    multi_linked: tuple[str, ...] = ()
     git_markers: tuple[str, ...] = ()
     #: Where an entry that is itself a link points; never followed.
     link_target: str | None = None
@@ -134,8 +131,6 @@ class _Walk:
         self._scandir = scandir
         self._specials: list[str] = []
         self._markers: list[str] = []
-        self._names: Counter[tuple[int, int]] = Counter()
-        self._link_counts: dict[tuple[int, int], tuple[int, list[str]]] = {}
         self.stats = EntryStats(name="", kind=NodeKind.UNREAD, root_ctime_ns=0)
 
     def run(self, name: str) -> str:
@@ -211,21 +206,10 @@ class _Walk:
             self._specials.append(rel)
         else:
             self.stats.files += 1
-        key = (info.st_dev, info.st_ino)
-        self._names[key] += 1
-        paths = self._link_counts.setdefault(key, (info.st_nlink, []))[1]
-        paths.append(rel)
 
     def finish(self) -> EntryStats:
         """The stats, with the lists that need the whole walk filled in."""
-        multi = [
-            path
-            for key, (nlink, paths) in self._link_counts.items()
-            if nlink > self._names[key]
-            for path in paths
-        ]
         self.stats.special_files = tuple(sorted(self._specials))
-        self.stats.multi_linked = tuple(sorted(multi))
         self.stats.git_markers = tuple(sorted(self._markers))
         self.stats.nodes.sort(key=lambda node: node.path)
         return self.stats

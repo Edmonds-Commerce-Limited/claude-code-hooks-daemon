@@ -109,17 +109,12 @@ class TestSpecialAndMultiLinked:
         stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
         assert stats.special_files == ("e/pipe",)
 
-    def test_a_file_with_a_name_outside_is_multi_linked(self, tree: ScratchTree) -> None:
+    def test_a_hard_linked_file_is_walked_as_an_ordinary_file(self, tree: ScratchTree) -> None:
         dummy = tree.outside_dummy("d")
         tree.hardlink("e/second", dummy)
         stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
-        assert stats.multi_linked == ("e/second",)
-
-    def test_two_names_inside_the_same_entry_are_not_multi_linked(self, tree: ScratchTree) -> None:
-        first = tree.file("e/a")
-        tree.hardlink("e/b", first)
-        stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
-        assert stats.multi_linked == ()
+        assert stats.files == 1
+        assert stats.special_files == ()
 
 
 class TestGitMarkers:
