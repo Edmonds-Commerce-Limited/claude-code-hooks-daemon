@@ -351,7 +351,12 @@ class TestLooseDirectories:
 
         assert not result.evacuated
         assert _ids(result) == []
-        assert "untracked/myclone: held, STUCK" in "\n".join(result.lines)
+        text = "\n".join(result.lines)
+        assert "untracked/myclone: held, STUCK: " in text
+        assert (
+            "myclone/.git is a repository unrelated to the project; "
+            "move it aside or archive it by hand"
+        ) in text
         assert (clone / "work.txt").exists()
         assert _worktree(main).exists()
 
@@ -378,8 +383,8 @@ class TestLooseDirectories:
         _old(late / "a.txt", b"a", now)
         original = module._judge_directories
 
-        def judge_then_pin(walked: Any) -> Any:
-            judged = original(walked)
+        def judge_then_pin(*args: Any) -> Any:
+            judged = original(*args)
             (late / ".scratch-keep").write_text("pinned just now")
             return judged
 
@@ -393,7 +398,10 @@ class TestLooseDirectories:
         assert (late / "a.txt").exists()
         assert _worktree(main).exists()
 
-    def test_a_directory_with_a_hard_linked_file_is_held(self, main: Path, tmp_path: Path) -> None:
+    def test_a_directory_with_a_hard_linked_file_is_archived_by_content(
+        self, main: Path, tmp_path: Path
+    ) -> None:
+        """N872: a name outside the entry keeps the bytes, so the link no longer holds it."""
         now = time.time() + 3 * _DAY
         outside = tmp_path / "outside.txt"
         outside.write_text("shared")
@@ -403,10 +411,103 @@ class TestLooseDirectories:
 
         result = _evacuate(main, now)
 
+        assert result.evacuated, result.lines
+        (archive_id,) = _ids(result)
+        assert not linked.exists()
+        assert outside.read_text() == "shared"
+        assert _restore(main, archive_id) == 0
+        restored = main / "untracked" / "linked-dir" / "shared.txt"
+        assert restored.read_text() == "shared"
+        assert restored.stat().st_nlink == 1
+
+    def test_n872_a_local_git_clone_with_hard_linked_objects_is_evacuated(self, main: Path) -> None:
+        """A scratch clone of the project is evacuated, restores whole and passes ``git fsck``."""
+        now = time.time() + 3 * _DAY
+        clone = _worktree(main) / "untracked" / "clone-of-main"
+        git(main, "clone", "-q", str(main), str(clone))
+        objects = [p for p in (clone / ".git" / "objects").rglob("*") if p.is_file()]
+        assert any(p.stat().st_nlink > 1 for p in objects), "the clone made no hard links"
+        os.utime(clone, (now - 5 * _DAY, now - 5 * _DAY))
+
+        result = _evacuate(main, now)
+
+        assert result.evacuated, result.lines
+        (archive_id,) = _ids(result)
+        assert not clone.exists()
+        assert _restore(main, archive_id) == 0
+        restored = main / "untracked" / "clone-of-main"
+        git(restored, "fsck", "--strict")
+        assert git(restored, "rev-parse", "HEAD") == git(main, "rev-parse", "HEAD")
+
+    def _held_clone(self, main: Path, now: float) -> Path:
+        clone = _worktree(main) / "untracked" / "work-clone"
+        git(main, "clone", "-q", str(main), str(clone))
+        os.utime(clone, (now - 5 * _DAY, now - 5 * _DAY))
+        return clone
+
+    def _assert_held_whole(self, main: Path, result: Evacuation, clone: Path) -> str:
         assert not result.evacuated
         assert _ids(result) == []
-        assert "untracked/linked-dir: held, STUCK" in "\n".join(result.lines)
-        assert (linked / "shared.txt").exists()
+        assert clone.exists()
+        assert (clone / ".git").exists()
+        assert _worktree(main).exists()
+        return "\n".join(result.lines)
+
+    def test_a_clone_with_an_unpushed_commit_is_held(self, main: Path) -> None:
+        now = time.time() + 3 * _DAY
+        clone = self._held_clone(main, now)
+        (clone / "new.txt").write_text("only here")
+        git(clone, "add", "new.txt")
+        git(clone, "commit", "-q", "-m", "unpushed")
+
+        text = self._assert_held_whole(main, _evacuate(main, now), clone)
+
+        assert "untracked/work-clone: held, PROTECTED: " in text
+        assert "commit tip(s) no live-verified remote tip contains" in text
+        assert (clone / "new.txt").read_text() == "only here"
+
+    def test_a_clone_with_a_dirty_tracked_file_is_held(self, main: Path) -> None:
+        now = time.time() + 3 * _DAY
+        clone = self._held_clone(main, now)
+        tracked = next(line for line in git(clone, "ls-files").splitlines() if line.strip()).strip()
+        (clone / tracked).write_text("edited and not committed")
+
+        text = self._assert_held_whole(main, _evacuate(main, now), clone)
+
+        assert "untracked/work-clone: held, PROTECTED: " in text
+        assert (clone / tracked).read_text() == "edited and not committed"
+
+    def test_a_clone_with_a_stash_is_held(self, main: Path) -> None:
+        now = time.time() + 3 * _DAY
+        clone = self._held_clone(main, now)
+        tracked = next(line for line in git(clone, "ls-files").splitlines() if line.strip()).strip()
+        (clone / tracked).write_text("stashed work")
+        git(clone, "stash", "push", "-q", "-m", "keep-me")
+
+        text = self._assert_held_whole(main, _evacuate(main, now), clone)
+
+        assert "untracked/work-clone: held, PROTECTED: " in text
+        assert "a stash" in text
+        assert "keep-me" in git(clone, "stash", "list")
+
+    def test_an_unreadable_project_holds_a_loose_repository(
+        self, main: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import claude_code_hooks_daemon.daemon.worktree_evacuate as module
+
+        now = time.time() + 3 * _DAY
+        clone = self._held_clone(main, now)
+        original = module._judge_directories
+        monkeypatch.setattr(
+            module,
+            "_judge_directories",
+            lambda root, walked, _read: original(root, walked, lambda: None),
+        )
+
+        text = self._assert_held_whole(main, _evacuate(main, now), clone)
+
+        assert "untracked/work-clone: held, " in text
+        assert "NOT_CLASSIFIED" in text or "STUCK" in text
 
     def test_a_plain_notes_directory_is_archived(self, main: Path) -> None:
         now = time.time() + 3 * _DAY
