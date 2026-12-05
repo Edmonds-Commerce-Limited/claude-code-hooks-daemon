@@ -10057,3 +10057,31 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW: wording, plus a missing early warning for the smallest cap.
 
 **Status**: ⬜ Open. Fix direction: correct both texts. Make the ladder show at least WARN once the count reaches the cap, with a test.
+
+### N864 — worktree-reap cannot clear a dangling, detached worktree a probe made inside a removed worktree's scratch
+
+**Source**: `worktree-reap --reap` on main after the PR #414 merge.
+
+**Evidence**:
+
+- `git worktree list --porcelain` lists `untracked/worktrees/fix-n846-merged-worktree-evacuation/untracked/scratch/n846fix2/red-tree`. It is detached, and git marks it `prunable gitdir file points to non-existent location`. An agent's RED probe made it inside its own worktree's scratch. The parent worktree was later removed by the sweep, which left the registration dangling.
+- `worktree-reap` keeps it: "could not verify which side made it". It prints a `git worktree remove` command, which is the manual step the tooling exists to avoid.
+- Nothing can be lost here. There is no branch, the HEAD commit is reachable, and the directory is gone. Yet the registration stays and is reported at every stop.
+
+**Severity**: LOW: noise at every stop, and a manual step for a case that has nothing to lose.
+
+**Status**: ⬜ Open. Fix direction: when a removal or evacuation takes away a worktree's directory, prune any registration nested under that path made from this side. Or let reap clear a detached, prunable registration whose path lies under a path this side removed. Either way, add a test. Agents' probes should make test worktrees outside the real repository's worktree list, which means using a temporary clone.
+
+### N865 — secret_file_guard: a dereferencing archiver fed file names on stdin reads link targets the guard never sees
+
+**Source**: the adversarial re-review of PR #417 (issue #406). Probe: `untracked/scratch/s-20261125T122917Z-897a829a/ci/probe-417c/test_probe_417c_cpio.py`.
+
+**Evidence**:
+
+- `cd fx/repo-a && ls | cpio -o -L` is allowed on origin/main. The file names come from `ls` output at run time, and `-L` makes cpio copy what each link points to. That includes a link to a protected file outside the project.
+- The same applies to `cpio -o --dereference`, `cpio -p -L` and `pax -w -L`.
+- PR #417 also allows the computed form, `cd fx/$R && ls | cpio -o -L`. That form adds no new route, because the literal form was already allowed.
+
+**Severity**: MEDIUM: a pre-existing class gap. The guard judges words it can see, but this reader takes its paths from another command's output.
+
+**Status**: ⬜ Open. Fix direction: treat a dereferencing archiver that reads names on stdin (`cpio -L`/`--dereference`, `pax -L`, `tar -h -T -`) as reading every path under the current directory, so its links are checked. Otherwise record the shape as an accepted uncovered row in the corpus. Add tests for the literal and computed `cd` forms.
