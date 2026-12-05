@@ -6,17 +6,14 @@ incomplete, when it was generated, the last cap level (which feeds
 ``previous`` so an incomplete inventory can only raise a cap verdict) and the
 archives that carry an expiry. It is built from a ``scratch_sweep`` report,
 never from a second walk, and written atomically. A hook only ever reads it;
-the refresh runs in a background thread.
+the refresh runs in a short-lived child process (``scratch-inventory-refresh``).
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import os
 import tempfile
-import threading
-import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -26,14 +23,9 @@ from claude_code_hooks_daemon.config.models import ScratchCapsConfig
 from claude_code_hooks_daemon.core.scratch_caps import CapCounts, CapLevel, CapReport, evaluate_caps
 from claude_code_hooks_daemon.core.scratch_store_view import StoreStatus
 from claude_code_hooks_daemon.core.scratch_sweep import SweepReport
-from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-
-logger = logging.getLogger(__name__)
 
 INVENTORY_FILE = "scratch-inventory.json"
 SCHEMA = 1
-
-_REFRESH_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -259,38 +251,3 @@ def refresh_inventory(
     )
     write_inventory(path, inventory)
     return inventory
-
-
-def refresh_in_background(
-    path: Path,
-    classify: Callable[[], SweepReport],
-    *,
-    caps: ScratchCapsConfig,
-    store: Callable[[], StoreStatus] | None = None,
-    clock: Callable[[], float] = time.time,
-) -> threading.Thread | None:
-    """Start one refresh in a daemon thread; ``None`` when a refresh is already running."""
-    if not _REFRESH_LOCK.acquire(blocking=False):
-        return None
-
-    def run() -> None:
-        try:
-            refresh_inventory(path, classify, now=clock(), caps=caps, store=store)
-        except Exception as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason="scratch inventory refresh failed in its background thread; "
-                "the cached file is unchanged",
-                level=logging.ERROR,
-            )
-        finally:
-            _REFRESH_LOCK.release()
-
-    thread = threading.Thread(target=run, name="scratch-inventory-refresh", daemon=True)
-    try:
-        thread.start()
-    except RuntimeError:
-        _REFRESH_LOCK.release()
-        raise
-    return thread

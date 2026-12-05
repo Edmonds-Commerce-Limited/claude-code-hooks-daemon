@@ -10253,3 +10253,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. Any merged worktree holding a long-history clone was kept for ever.
 
 **Status**: ✅ Fixed by PR #439. The count is of distinct peeled tip commits; the cap and every protection for unpushed work are unchanged.
+
+### N880 — scratch: a detached worktree a sub-agent leaves in scratch is held for ever
+
+**Source**: a measurement sub-agent that ran `git worktree add --detach` under its session's scratch directory.
+
+**Evidence**: the scratch sweep classifies a registered worktree of the project as PROTECTED and never archives it, and `branch-sweep` only removes worktrees that hold a merged branch. A plain `git worktree remove` is denied by `destructive_git`, because the worktree holds daemon runtime files its own hooks wrote (`untracked/cache-sidecar/`, `untracked/stop-events.jsonl`, `untracked/thread-registry/`), which are not in `branches.cleanup_after_merge.regenerable` nor in `utils/regenerable_paths.py`, plus the agent's own output. No tool removes it.
+
+**Severity**: MEDIUM. Each such worktree, and everything under it, stays in scratch for good and counts against the scratch cap.
+
+**Status**: ⬜ Open. Fix direction: list those daemon runtime stores as regenerable, and give a detached, clean worktree inside scratch (HEAD held by a ref, nothing but regenerable or archived content) a removal route in the scratch sweep that archives its loose files first.
