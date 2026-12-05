@@ -500,49 +500,73 @@ _BASE_CHANGE = re.compile(
     re.IGNORECASE,
 )
 
-#: ``eval`` (bare or quoted) whose argument is not a single-quoted literal. A literal's
-#: text is in the command line and is judged like any other text.
-_EVAL_UNSEEN = re.compile(r"(?<![\w./-])['\"]?eval['\"]?(?:\s+(?!')|\s*$)")
-
-#: Words that run the command after them (or a condition list whose commands run).
-_COMMAND_PREFIX_WORDS = r"\b(?:then|do|else|elif|if|while|until|command|builtin|time|exec)\b|!"
-
-#: Where a statement starts, the one set every rule below shares: text or line start, a
-#: separator, a prefix word, the script after ``-c`` (or ``-c --``), or the opening
-#: quote of an ``eval`` literal (every Claude Code command runs as ``eval '<command>'``).
-_START_POINT = (
-    r"(?:^|[\n;&|{(]|" + _COMMAND_PREFIX_WORDS + r"|(?<!\S)-[A-Za-z]*c(?=\s)(?:\s+--(?=\s))?"
-    r"|(?<![\w./-])['\"]?eval['\"]?\s+')"
+#: The four pieces of the line Claude Code wraps around every Bash command, each matched
+#: exactly. The first three run nothing that moves a directory: a source of the shell
+#: snapshot (functions and aliases), ``shopt``, and an edit of ``LD_LIBRARY_PATH``.
+_WRAPPER_SNAPSHOT = re.compile(
+    r"^(\S*bash -c )source [\w./-]*/\.claude/shell-snapshots/snapshot-[\w.-]*\.sh"
+    r" 2>/dev/null \|\| true && "
+)
+_WRAPPER_SHOPT = re.compile(r"\\builtin shopt -u extglob 2>/dev/null \|\| true && ")
+_WRAPPER_LD_PATH = re.compile(
+    r"\{ 'eval' 'case \":\$\{LD_LIBRARY_PATH:-/\}:\" in \*\":(?P<p>[\w./-]+):\"\*\) :;; "
+    r"\*\) LD_LIBRARY_PATH=\"(?P=p)\$\{LD_LIBRARY_PATH:\+:\$LD_LIBRARY_PATH\}\";; esac' "
+    r"2>/dev/null \|\| :; \} && "
+)
+#: The command itself: ``eval '<literal>'`` (``'\''`` is an embedded quote), then the
+#: line that records the final directory.
+_WRAPPER_EVAL = re.compile(
+    r"eval '(?P<literal>(?:[^']|'\\'')*)' < /dev/null && pwd -P >\| /tmp/claude-[0-9a-f]+-cwd\s*$"
 )
 
-#: A statement start, then any ``NAME=value`` words and prefix words (they run nothing
-#: themselves) up to the command name.
-_STATEMENT_START = _START_POINT + r"\s*(?:(?:\w+=\S*|" + _COMMAND_PREFIX_WORDS + r")\s+)*"
+#: A ``NAME=`` word: its value may hold ``$`` (``PATH=/x/bin:$PATH``) and runs nothing.
+_ASSIGNMENT_WORD = re.compile(r"[A-Za-z_]\w*=")
 
-#: ``source`` or ``.`` at a statement start, and the file it reads.
-_SOURCE = re.compile(_STATEMENT_START + r"(?:source|\.)\s+['\"]?(\S*)")
+#: Where one shell word ends besides whitespace.
+_WORD_BREAKS = re.compile(r"[\s;&|(){}<>]+")
 
-#: A ``$``-expansion or backtick as the command name of a statement.
-_DYNAMIC_COMMAND = re.compile(_STATEMENT_START + r"['\"]*[$`]")
+#: A word that runs the text of a variable or a file.
+_CODE_RUNNING_WORDS = frozenset({"eval", "source", "."})
 
-#: The file Claude Code sources at the start of every Bash command. It defines
-#: functions and aliases and never changes directory.
-_SHELL_SNAPSHOT = re.compile(r"/\.claude/shell-snapshots/snapshot-[^/\s]*\.sh$")
+#: The prefix of a function exported through the environment.
+_EXPORTED_FUNCTION = "BASH_FUNC_"
 
 
-def _runs_unseen_code(text: str) -> bool:
-    """Whether the command line runs code its own text does not show, which may move the base.
+def _without_claude_wrapper(command_line: str) -> str:
+    """The command line with the known Claude Code wrapper pieces replaced by what they run.
 
-    True for an ``eval`` of anything but a single-quoted literal, a ``source`` or
-    ``.`` of anything but a Claude Code shell snapshot (every Bash command
-    sources one, so holding on it would hold on all of them), or a ``$``
-    expansion or backtick as a command name. A ``$`` inside an argument
-    (``$PATH``) runs nothing and does not count. Conservative: a false hold only
-    delays cleanup.
+    A piece that does not match exactly stays in place, to be judged as it is.
     """
-    if _EVAL_UNSEEN.search(text) or _DYNAMIC_COMMAND.search(text):
+    text = _WRAPPER_SNAPSHOT.sub(r"\1", command_line, count=1)
+    text = _WRAPPER_SHOPT.sub("", text, count=1)
+    text = _WRAPPER_LD_PATH.sub("", text, count=1)
+    return _WRAPPER_EVAL.sub(lambda found: found.group("literal").replace("'\\''", "'"), text)
+
+
+def _word_runs_code(word: str) -> bool:
+    """Whether a shell word names ``eval``, ``source`` or ``.`` (any quoting, any backslash)."""
+    return re.sub(r"['\"\\]", "", word) in _CODE_RUNNING_WORDS
+
+
+def _runs_unseen_code(command_line: str, environment: str) -> bool:
+    """Whether the process may run code its own text does not show, which may move the base.
+
+    Deny by default: after the known Claude Code wrapper is taken off, the line
+    is released only when everything it runs is visible text. It holds on a
+    backtick, on the word ``eval``, ``source`` or ``.`` in any quoting, on a
+    ``$`` outside the value of a ``NAME=value`` word (a run-time command name or
+    argument), and on any exported function in the environment (``BASH_FUNC_``).
+    A list of statement starts can never be complete; a false hold only delays
+    cleanup by the life of the process.
+    """
+    if _EXPORTED_FUNCTION in environment:
         return True
-    return any(not _SHELL_SNAPSHOT.search(found.group(1)) for found in _SOURCE.finditer(text))
+    text = _without_claude_wrapper(command_line)
+    if "`" in text:
+        return True
+    if any(_word_runs_code(word) for word in _WORD_BREAKS.split(text)):
+        return True
+    return any("$" in word and not _ASSIGNMENT_WORD.match(word) for word in text.split())
 
 
 #: A single ``&`` backgrounds the statement before it (the ``cd`` runs in a subshell);
@@ -649,7 +673,7 @@ def _cwd_elsewhere(command: str, needle: str, root: str, cwd: Path) -> bool:
     # ``LESS``) moves nothing. A path named only in the environment (the command
     # line is ``eval "$CMD"``) is run by whatever the environment holds, so the
     # whole text is judged. Text with no separator is judged whole too.
-    command_line = command.split(ENVIRON_SEPARATOR, 1)[0]
+    command_line, _, environment = command.partition(ENVIRON_SEPARATOR)
     if needle in command_line:
         command = command_line
     settled = _without_cd_to(command, needle, cwd)
@@ -657,7 +681,7 @@ def _cwd_elsewhere(command: str, needle: str, root: str, cwd: Path) -> bool:
         settled is None
         or _BASE_CHANGE.search(settled)
         or _has_dotdot_word(settled)
-        or _runs_unseen_code(settled)
+        or _runs_unseen_code(settled, environment)
     ):
         return False
     return os.path.realpath(cwd / needle) != os.path.realpath(Path(root) / needle)

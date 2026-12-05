@@ -105,8 +105,16 @@ class TestRelativePathResolvesAgainstProcessCwd:
         assert container(f"ls {RELATIVE}", WORKTREE) is True
 
     def test_a_wrapper_cd_to_its_own_directory_changes_nothing(self) -> None:
-        wrapped = f"/bin/bash -c eval 'cd {MAIN} && {WATCH}' && pwd -P"
-        assert entry(wrapped, MAIN) is False
+        wrapped = claude_wrapped(f"cd {MAIN} && {WATCH}")
+        text = f"{wrapped}{ENVIRON_SEPARATOR}PWD={MAIN}"
+        held = entry_in_use(
+            SESSION,
+            root=ROOT,
+            relative_root="untracked/scratch",
+            reading=ProcessCwdReading({7: MAIN}, (), {}, {7: text}),
+            background=NO_BACKGROUND,
+        )
+        assert held is False
 
     def test_a_cd_to_another_directory_holds(self) -> None:
         moved = f"bash -c cd {WORKTREE} && cat {RELATIVE}/x"
@@ -229,6 +237,102 @@ CLAUDE_WRAPPER = (
 )
 
 
+USER_COMMAND = "PATH=/x/bin:$PATH python scripts/qa/run_pyright_check.py --json > " + (
+    f"{FILE_RELATIVE} 2>&1"
+)
+
+
+def claude_wrapped(user_command: str) -> str:
+    """The Claude Code wrapper line with ``user_command`` as its eval literal."""
+    quoted = user_command.replace("'", "'\\''")
+    wrapper = CLAUDE_WRAPPER.replace(f"eval '{USER_COMMAND}'", f"eval '{quoted}'")
+    assert wrapper != CLAUDE_WRAPPER or user_command == USER_COMMAND
+    return wrapper
+
+
+class TestDenyByDefault:
+    """Only a line whose every command is visible text is judged; anything else holds."""
+
+    PRE = f"PRE={CHDIR} {WORKTREE}"
+    ENVIRON = f"PWD={OTHER_WORKTREE}"
+
+    ROUND_FOUR: ClassVar[list[tuple[str, str]]] = [
+        ('MSG="a b" $PRE && cat {f}', PRE),
+        ("X='a b' $PRE && cat {f}", PRE),
+        ("T=$(date +%s) $PRE && cat {f}", PRE),
+        ('case "$M" in a) $PRE ;; esac; cat {f}', PRE),
+        ("2>/dev/null $PRE; cat {f}", PRE),
+        ("time -p $PRE; cat {f}", PRE),
+        ("command -p $PRE; cat {f}", PRE),
+        ('\\source "$RC" && cat {f}', "RC=rcfile"),
+        ('\\. "$RC" && cat {f}', "RC=rcfile"),
+        ("'eval' \"$PRE\"; cat {f}", PRE),
+        ('"source" rc; cat {f}', ""),
+        ("cat `echo {f}`", ""),
+    ]
+
+    @pytest.mark.parametrize("user, extra", ROUND_FOUR)
+    def test_inside_the_wrapper_literal_is_held(self, user: str, extra: str) -> None:
+        wrapper = claude_wrapped(user.format(f=FILE_RELATIVE))
+        assert process_entry(wrapper, OTHER_WORKTREE, f"{self.ENVIRON} {extra}") is True
+
+    @pytest.mark.parametrize("user, extra", ROUND_FOUR)
+    def test_bare_is_held(self, user: str, extra: str) -> None:
+        command = "bash -c " + user.format(f=FILE_RELATIVE)
+        assert process_entry(command, OTHER_WORKTREE, f"{self.ENVIRON} {extra}") is True
+
+    def test_an_exported_function_in_the_environment_is_held(self) -> None:
+        function = f"BASH_FUNC_setup%%=() {{  {CHDIR} {WORKTREE}\n}}"
+        command = claude_wrapped(f"setup && cat {FILE_RELATIVE}")
+        assert process_entry(command, OTHER_WORKTREE, f"{self.ENVIRON} {function}") is True
+
+    def test_an_exported_function_holds_when_the_needle_is_in_the_command_line(self) -> None:
+        function = f"BASH_FUNC_setup%%=() {{  {CHDIR} {WORKTREE}\n}}"
+        command = f"bash -c setup && cat {FILE_RELATIVE}"
+        assert process_entry(command, OTHER_WORKTREE, f"{self.ENVIRON} {function}") is True
+
+    @pytest.mark.parametrize(
+        "prefix",
+        [
+            ";",
+            "\n",
+            "&&",
+            "||",
+            "|",
+            "{",
+            "(",
+            "a)",
+            "then",
+            "else",
+            "if",
+            "!",
+            "time -p",
+            "command -p",
+            "exec",
+            'X="a b"',
+            "2>/dev/null",
+            "-c --",
+        ],
+    )
+    def test_every_generated_statement_start_is_held(self, prefix: str) -> None:
+        user = f"{prefix} $PRE; cat {FILE_RELATIVE}"
+        environ = f"{self.ENVIRON} {self.PRE}"
+        assert process_entry("bash -c " + user, OTHER_WORKTREE, environ) is True
+        assert process_entry(claude_wrapped(user), OTHER_WORKTREE, environ) is True
+
+    def test_a_user_command_with_visible_text_only_is_released(self) -> None:
+        environ = f"{self.ENVIRON} {NOISY_ENVIRON} OLDPWD=/main"
+        assert process_entry(CLAUDE_WRAPPER, OTHER_WORKTREE, environ) is False
+
+    def test_an_embedded_quote_in_the_literal_is_decoded_and_judged(self) -> None:
+        wrapper = claude_wrapped(f"echo 'it'; cat {FILE_RELATIVE}")
+        assert process_entry(wrapper, OTHER_WORKTREE, self.ENVIRON) is False
+
+    def test_a_wrapper_piece_that_does_not_match_exactly_is_judged(self) -> None:
+        odd = CLAUDE_WRAPPER.replace("shopt -u extglob", "shopt -u extglob; eval $X")
+        assert process_entry(odd, OTHER_WORKTREE, self.ENVIRON) is True
+
+
 class TestACommandLineThatRunsUnseenCodeHolds:
     """Code the text cannot show (eval, source, a run-time command name) may move the base."""
 
@@ -277,14 +381,7 @@ class TestACommandLineThatRunsUnseenCodeHolds:
     def test_a_statement_start_inside_the_claude_code_eval_literal_is_held(
         self, user: str, extra: str
     ) -> None:
-        user_command = user.format(f=FILE_RELATIVE)
-        quoted = user_command.replace("'", "'\\''")
-        wrapper = CLAUDE_WRAPPER.replace(
-            f"eval 'PATH=/x/bin:$PATH python scripts/qa/run_pyright_check.py --json > "
-            f"{FILE_RELATIVE} 2>&1'",
-            f"eval '{quoted}'",
-        )
-        assert wrapper != CLAUDE_WRAPPER
+        wrapper = claude_wrapped(user.format(f=FILE_RELATIVE))
         environ = f"{self.ENVIRON} {extra}".strip()
         assert process_entry(wrapper, OTHER_WORKTREE, environ) is True
 
