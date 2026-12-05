@@ -187,4 +187,4 @@ daemon starts without the profile. tracemalloc multiplies the daemon's memory,
 so never leave it on. Compare two snapshots with
 `scripts/measure_daemon_memory.py diff --before A.snap --after B.snap`; the
 replayed-session measurement is in
-[the plan's growth results](../Plan/00648-daemon-memory-trim/growth-results.md).
+[the plan's growth results](../Plan/Completed/00648-daemon-memory-trim/growth-results.md).

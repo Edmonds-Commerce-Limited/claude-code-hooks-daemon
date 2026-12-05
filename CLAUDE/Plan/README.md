@@ -100,8 +100,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00479: subscription usage monitor and ceiling](00479-subscription-usage-monitor-and-ceiling/PLAN.md) - In Progress (status-line 5h/weekly usage and a per-host usage ceiling that pauses; Phase 9: compact a large session before either window reaches the account limit, so it never resumes from a cold cache; Phase 9 on by default at 97%; owner decided no backstop past the override, and Task 7.1's spawn cutoff on by default at 95%)
 
-- [00648: daemon memory trim](00648-daemon-memory-trim/PLAN.md) - In Progress, High (#401; the owner's ask to trim the daemon's memory: measure baseline and growth, cut what the measurement names, then an RSS ceiling that recycles the daemon cleanly)
-
 - [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - Not Started, Medium (the owner's ask to design keeping plans and journals on a meta branch apart from the code, with tooling that links each code commit to its plan commit; dogfooded here first, then every plan migrated and CLAUDE/Plan mounted from it)
 
 - [00474: niggles ledger seventeen](00474-niggles-ledger-seventeen/PLAN.md) - Blocked on the owner ([owner questions](00474-niggles-ledger-seventeen/OWNER-QUESTIONS-261011.md)), the OPEN ledger for new niggles (00466 reached its PLAN.md size limit with N261; numbering continues, opening with N262: the release procedure has no check that the notes fit a GitHub release body) **Blocked on: the owner questions in its OWNER-QUESTIONS file.**
@@ -218,6 +216,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00648: daemon memory trim](Completed/00648-daemon-memory-trim/PLAN.md) - Complete at merges of PR 427-429, 431, 433-435, 438, 440-442 and 445 + the archiving commit (GitHub #401: measured baseline and replayed growth, streamed transcript reads, capped caches, trimmed the git scan, moved the scratch inventory out of process, dropped the stale link-index copy, stopped the nitpick first read parsing the whole transcript, and added a recycling RSS ceiling; live daemon 371 MiB at 14 minutes before, 139 MiB after; release notes 194-196, 198)
+
 - [00647: start never kills a healthy daemon](Completed/00647-start-never-kills-a-healthy-daemon/PLAN.md) - Complete at merge `b0ed9c487` (PR 390) + the archiving commit (GitHub #382, closed: `start` reuses a live daemon of this project found through the discovery file instead of enforcing over it, and an env override that cannot be the current uid's is ignored with a loud warning; reproduction checked live after merge; release note 165)
 
 - [00646: worktree hygiene and cross project introspection](Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) - Complete at `23645e8c2` (PR 371) + the archiving commit (N805: worktrees judged from the side their path resolves on, so no wrong-side prune; one keep/remove/human verdict, removal by a re-read proof; a read-only `project-census`; follow-up N838)
@@ -276,8 +276,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00601: session state contract and schemas](Completed/00601-session-state-contract-and-schemas/PLAN.md) - Complete at `896c8806b` + the archiving commit (niggle N616: `session-state --json` and `--watch`, versioned JSON Schemas shipped in the package, `schema_version` on `mode-history --json`, contract guide; release note 056; unreleased)
 
-- [00598: resolve venv prefers own slug over sibling view](Completed/00598-resolve-venv-prefers-own-slug-over-sibling-view/PLAN.md) - Complete at merge `81ebd9bf9` + CI fix `0be1b9d19` (main CI run 42967283894 green) + the archiving commit (GitHub #199, closed: an own-slug venv is probed first among equal ranks; a failing venv of another path's slug is skipped without the drift warning; release note 054)
-
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
 ## Blocked / On Hold Plans
@@ -335,15 +333,15 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Total Plans Created**: 649 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 537 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 538 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 87 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 86 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 85 + 537 + 14 = **636 folders**, spanning
+- **Folder-to-number reconciliation**: 84 + 538 + 14 = **636 folders**, spanning
   **633 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names
