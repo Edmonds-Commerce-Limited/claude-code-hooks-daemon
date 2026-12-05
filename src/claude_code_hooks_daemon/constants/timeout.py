@@ -41,6 +41,10 @@ class Timeout:
     # finish before it closes its socket (server.py's shutdown drain).
     DAEMON_ACTIVE_REQUEST_DRAIN = 5  # seconds
     DAEMON_ACTIVE_REQUEST_DRAIN_POLL = 0.1  # seconds between drain checks
+    # After a stopping daemon unlinks its socket, the pause that lets
+    # connections already queued on the listener be accepted before the drain
+    # counts active requests (server.py's shutdown).
+    DAEMON_BACKLOG_SETTLE = 0.1  # seconds
     # The SIGTERM grace `stop` gives a daemon before SIGKILL. Derived from the
     # drain (Plan 00533, issue #124): when the two were both 5s, a daemon
     # stopped under load was still draining when the grace ran out, so every
@@ -48,15 +52,45 @@ class Timeout:
     # after the drain (closing the server, removing the socket and PID files).
     DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN = 3  # seconds
     DAEMON_SIGTERM_GRACE = DAEMON_ACTIVE_REQUEST_DRAIN + DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN
+    # The waits server.py's shutdown makes AFTER the active-request drain, one
+    # term each. Their sum is DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN (a test proves
+    # it), so the stop's SIGTERM grace covers them.
+    # The debouncer's scheduler thread is joined this long at most.
+    DAEMON_DEBOUNCER_STOP = 0.5  # seconds
+    # Ending the relay repairs the daemon owns: one grace per phase (SIGTERM,
+    # then SIGKILL), shared by ALL repairs, so the stop takes at most the
+    # deadline however many there are.
+    DAEMON_REPAIR_STOP_GRACE = 0.5  # seconds per phase
+    DAEMON_REPAIR_STOP_DEADLINE = 2 * DAEMON_REPAIR_STOP_GRACE
+    # After the listeners close, the most a stopping daemon waits for the
+    # connections still open on them before it aborts those. Without it
+    # `wait_closed()` waits on every client for as long as the client likes.
+    DAEMON_CONNECTION_CLOSE_GRACE = 1  # seconds
+    # After those connections are aborted, the most the listeners take to finish closing.
+    DAEMON_ABORT_WAIT = 0.5  # seconds
+    # The longest a shutdown drain can run, one term per step of server
+    # shutdown: the backlog settle, the active-request drain with the one poll
+    # it can overshoot by, then the debouncer stop, the repair stop, the
+    # connection grace and the abort wait.
+    DAEMON_DRAIN_BOUND = (
+        DAEMON_BACKLOG_SETTLE
+        + DAEMON_ACTIVE_REQUEST_DRAIN
+        + DAEMON_ACTIVE_REQUEST_DRAIN_POLL
+        + DAEMON_DEBOUNCER_STOP
+        + DAEMON_REPAIR_STOP_DEADLINE
+        + DAEMON_CONNECTION_CLOSE_GRACE
+        + DAEMON_ABORT_WAIT
+    )
+    # Past this age a draining marker stops sparing its daemon. It must
+    # outlast the drain, or enforcement would stop a daemon still answering
+    # calls; the slack covers a marker's mtime preceding the drain's first step.
+    DAEMON_DRAINING_MARKER_SLACK = 2  # seconds
+    DAEMON_DRAINING_MARKER_MAX_AGE = DAEMON_DRAIN_BOUND + DAEMON_DRAINING_MARKER_SLACK
     # A process that ignores SIGTERM for the whole `DAEMON_SIGTERM_GRACE`
     # period (Plan 00466 N40 review 2 MA2) is escalated to SIGKILL, which a
     # process cannot catch, block or ignore -- this second, shorter budget is
     # only for the OS to actually reap it afterward.
     DAEMON_SIGKILL_GRACE = 2  # 2 seconds (wait after SIGKILL for the OS to reap)
-    # A stopping daemon ends the relay repair it started: this long after
-    # SIGTERM, then this long after SIGKILL. Twice this stays inside
-    # DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN, so the stop's own grace still holds.
-    DAEMON_REPAIR_STOP_GRACE = 1  # seconds per phase
     # A restart is a shutdown FOLLOWED BY a startup, so its budget is the sum.
     # Giving it DAEMON_SHUTDOWN alone asserts that stop-and-start fits inside
     # the stop budget -- structurally impossible whenever startup is the slower
