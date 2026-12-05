@@ -98,8 +98,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00484: DBF adoption and toolchain conformance](00484-dbf-adoption-and-toolchain-conformance/PLAN.md) - Blocked on the owner ([owner questions](00474-niggles-ledger-seventeen/OWNER-QUESTIONS-261011.md)) (owner ruling: fully adopt Defence Before Fix and link it, #65 and #67; assess the daemon as a DBF toolchain against TOOLING-SPEC and let DBF tools enumerate its defences) **Blocked on: the owner questions in Plan 00474's OWNER-QUESTIONS file.**
 
-- [00479: subscription usage monitor and ceiling](00479-subscription-usage-monitor-and-ceiling/PLAN.md) - In Progress (status-line 5h/weekly usage and a per-host usage ceiling that pauses; Phase 9: compact a large session before either window reaches the account limit, so it never resumes from a cold cache; Phase 9 on by default at 97%; owner decided no backstop past the override, and Task 7.1's spawn cutoff on by default at 95%)
-
 - [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - Not Started, Medium (the owner's ask to design keeping plans and journals on a meta branch apart from the code, with tooling that links each code commit to its plan commit; dogfooded here first, then every plan migrated and CLAUDE/Plan mounted from it)
 
 - [00474: niggles ledger seventeen](00474-niggles-ledger-seventeen/PLAN.md) - Blocked on the owner ([owner questions](00474-niggles-ledger-seventeen/OWNER-QUESTIONS-261011.md)), the OPEN ledger for new niggles (00466 reached its PLAN.md size limit with N261; numbering continues, opening with N262: the release procedure has no check that the notes fit a GitHub release body) **Blocked on: the owner questions in its OWNER-QUESTIONS file.**
@@ -280,6 +278,7 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Blocked / On Hold Plans
 
+- [00479: subscription usage monitor and ceiling](00479-subscription-usage-monitor-and-ceiling/PLAN.md) - Blocked on an external event (every task done; the cron swap and the lift at the resume time are observable only when the always-on datacentre session, host alias `github-softwaredev-lifecycle-unattended`, reaches 80% of a usage window)
 - [00616: secret guard regex token in interpreter code](00616-secret-guard-regex-token-in-interpreter-code/PLAN.md) - Blocked on the owner (#205, N626: should a glob-shaped token in interpreter code, such as the regex `.*?\n`, be judged against the protected-file index? Options A/B/C in PLAN.md)
 
 (00032, 00034 and 00035 were held on an upstream delegate-mode fix; the mode no longer exists, so they are cancelled below.)
