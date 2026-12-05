@@ -216,7 +216,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
-- [00648: daemon memory trim](Completed/00648-daemon-memory-trim/PLAN.md) - Complete at merges of PR 427-429, 431, 433-435, 438, 440-442 and 445 + the archiving commit (GitHub #401: measured baseline and replayed growth, streamed transcript reads, capped caches, trimmed the git scan, moved the scratch inventory out of process, dropped the stale link-index copy, stopped the nitpick first read parsing the whole transcript, and added a recycling RSS ceiling; live daemon 371 MiB at 14 minutes before, 139 MiB after; fresh-start RSS essentially unchanged; release notes 184-185, 187-188, 190-191, 193-196, 198)
+- [00648: daemon memory trim](Completed/00648-daemon-memory-trim/PLAN.md) - Complete at merges of PR 427-429, 431, 433-435, 438, 440-442 and 445 + the archiving commit (GitHub #401: measured, then trimmed transcript reads, caches, the git scan and three whole-tree jobs, plus a recycling RSS ceiling; live daemon 371 MiB at 14 minutes before, 139 MiB after)
 
 - [00647: start never kills a healthy daemon](Completed/00647-start-never-kills-a-healthy-daemon/PLAN.md) - Complete at merge `b0ed9c487` (PR 390) + the archiving commit (GitHub #382, closed: `start` reuses a live daemon of this project found through the discovery file instead of enforcing over it, and an env override that cannot be the current uid's is ignored with a loud warning; reproduction checked live after merge; release note 165)
 
