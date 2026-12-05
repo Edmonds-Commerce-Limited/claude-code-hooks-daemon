@@ -172,10 +172,6 @@ from claude_code_hooks_daemon.install.relay_deploy import (
     relay_binary_missing_warning,
 )
 from claude_code_hooks_daemon.install.relay_repair import relay_repair_status_lines
-from claude_code_hooks_daemon.install.release_notes import load_release_notes_between
-from claude_code_hooks_daemon.install.repair_install import repair_install, settings_path
-from claude_code_hooks_daemon.issue_report.build import build_report
-from claude_code_hooks_daemon.issue_report.upstream import filing_command
 from claude_code_hooks_daemon.qa.full_qa_lock import host_lock_path as qa_host_lock_path
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.claude_config import claude_config_dir, is_in_claude_config_dir
@@ -211,7 +207,6 @@ from claude_code_hooks_daemon.utils.permission_surface import (
 )
 from claude_code_hooks_daemon.utils.plugin_hooks import ACKNOWLEDGED_PLUGINS_OPTION, health_lines
 from claude_code_hooks_daemon.utils.relay_host import relay_fix_subcommand
-from claude_code_hooks_daemon.utils.report_scrubbing import scrub_report
 from claude_code_hooks_daemon.utils.safe_signal import (
     DaemonStop,
     RefusedSignalTarget,
@@ -10282,6 +10277,8 @@ def cmd_repair_install(args: argparse.Namespace) -> int:
         0 when nothing is broken (and, with ``--check``, nothing would change);
         1 otherwise.
     """
+    from claude_code_hooks_daemon.install.repair_install import repair_install, settings_path
+
     project_root = (args.project_root or Path.cwd()).resolve()
     try:
         report = repair_install(project_root, check=args.check)
@@ -13464,6 +13461,9 @@ def cmd_issue_report(args: argparse.Namespace) -> int:
         print(f"Cannot generate an issue report: {error}")
         return 1
 
+    from claude_code_hooks_daemon.install.release_notes import load_release_notes_between
+    from claude_code_hooks_daemon.issue_report.build import build_report
+    from claude_code_hooks_daemon.issue_report.upstream import filing_command
     from claude_code_hooks_daemon.version import __version__ as installed
 
     daemon_root = _issue_report_daemon_root()
@@ -13556,6 +13556,8 @@ def _scrub_bug_report(report: str, project_path: Path) -> str:
     the whole document passes through this one call on its way to disk or
     stdout.
     """
+    from claude_code_hooks_daemon.utils.report_scrubbing import scrub_report
+
     return scrub_report(
         report,
         project_root=project_path,
