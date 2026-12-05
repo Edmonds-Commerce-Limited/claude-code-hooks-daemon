@@ -1,8 +1,8 @@
 """Each blocking verdict keeps the worktree on a real repository (Plan 00627 Task 6.2).
 
 One test per verdict the evacuation gate refuses that is not covered by
-``test_worktree_evacuate.py``: PROTECTED, STUCK, liveness unknown,
-a foreign owner, no birth stamp and an incomplete walk. Each runs
+``test_worktree_evacuate.py``: PROTECTED, liveness unknown,
+a foreign owner, no birth stamp and an incomplete walk (a hard link is not one). Each runs
 ``worktree-reap --reap`` through the CLI on a real repository with a real
 linked worktree, and asserts the worktree is kept, nothing in its scratch is
 touched, no store is created and the question is never asked.
@@ -39,7 +39,7 @@ from claude_code_hooks_daemon.core import worktree_scratch_evacuation
 from claude_code_hooks_daemon.core.scratch_archive_claim import TreeListing, walk_tree
 from claude_code_hooks_daemon.daemon import cli
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
-from claude_code_hooks_daemon.daemon.worktree_evacuate import EvacuateSeams
+from claude_code_hooks_daemon.daemon.worktree_evacuate import Confirm, EvacuateSeams
 
 __all__ = ["_git_identity"]
 
@@ -87,6 +87,7 @@ def _run(
     capsys: pytest.CaptureFixture[str],
     *,
     process_cwds: Callable[[], Mapping[int, Path]] = lambda: _ELSEWHERE,
+    confirm: Confirm = _never_asked,
 ) -> tuple[int, str]:
     now = time.time() + _DAY + 60
     args = argparse.Namespace(
@@ -101,7 +102,7 @@ def _run(
         age_fn=lambda _p: 999_999.0,
         process_cwds_fn=lambda: {1: Path("/elsewhere")},
         evacuate_seams=EvacuateSeams(
-            confirm=_never_asked, wall_clock=lambda: now, process_cwds=process_cwds
+            confirm=confirm, wall_clock=lambda: now, process_cwds=process_cwds
         ),
     )
     return rc, capsys.readouterr().out
@@ -120,7 +121,6 @@ class TestEachBlockingVerdictKeepsTheWorktree:
         """A clone of the project holding a commit no remote holds (R6)."""
         clone = _scratch(tree) / "clone"
         clone.parent.mkdir(parents=True, exist_ok=True)
-        # --no-hardlinks: a hard-linked object has a name outside the entry (STUCK).
         git(_main(tree), "clone", "-q", "--no-hardlinks", str(_main(tree)), str(clone))
         commit_file(clone, "work.txt", "unpushed\n", "unpushed work")
         _old(clone)
@@ -130,22 +130,19 @@ class TestEachBlockingVerdictKeepsTheWorktree:
 
         _assert_kept(tree, rc, out, before, "clone: PROTECTED")
 
-    def test_stuck(
+    def test_a_hard_link_does_not_block(
         self, tree: ScratchTree, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A file with another name outside the entry cannot be packed: refused before any archive.
-
-        STUCK alone no longer blocks a merged worktree (N846); the hard link does,
-        because pack refuses it, so the gate names it before anything is touched.
-        """
+        """N872: a name outside the entry keeps the bytes, so the entry is archived and the worktree goes."""
         entry = _due_entry(tree)
         os.link(entry / "a.txt", tmp_path / "outside.txt")
         _old(entry)
-        before = _inodes(_scratch(tree))
 
-        rc, out = _run(tree, capsys)
+        rc, out = _run(tree, capsys, confirm=lambda _relative, _gate: True)
 
-        _assert_kept(tree, rc, out, before, "old: 'a.txt' has 2 hard links")
+        assert rc == 0, out
+        assert not _worktree(tree).is_dir(), out
+        assert (tmp_path / "outside.txt").read_bytes() == b"alpha"
 
     def test_liveness_unknown(self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]) -> None:
         """No process working directory was readable: "no process in it" is unproven."""

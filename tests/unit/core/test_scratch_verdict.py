@@ -43,7 +43,6 @@ S = NodeKind.SPECIAL
 def _stats(
     *nodes: Node,
     kind: NodeKind = NodeKind.DIRECTORY,
-    multi_linked: tuple[str, ...] = (),
     git_markers: tuple[str, ...] = (),
 ) -> EntryStats:
     name = nodes[0].path.split("/")[0] if nodes else "e"
@@ -52,7 +51,6 @@ def _stats(
         kind=kind,
         root_ctime_ns=1,
         nodes=list(nodes),
-        multi_linked=multi_linked,
         git_markers=git_markers,
     )
 
@@ -217,12 +215,6 @@ class TestOrdering:
     def test_an_unread_root_is_stuck(self) -> None:
         walk = stopped(_stats(kind=NodeKind.UNREAD), "entry e could not be read: OSError")
         assert _judge(walk) is Verdict.STUCK
-
-    def test_a_multi_linked_file_is_stuck(self) -> None:
-        walk = finished(_stats(Node("e", D, 0), Node("e/a.log", F, 3), multi_linked=("e/a.log",)))
-        judgement = judge(walk, age=_DUE, liveness=())
-        assert judgement.verdict is Verdict.STUCK
-        assert "e/a.log" in judgement.reasons[0]
 
     def test_stuck_comes_before_repository(self) -> None:
         walk = stopped(_stats(git_markers=("e/.git",)), "walk deadline reached")

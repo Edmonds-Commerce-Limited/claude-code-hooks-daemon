@@ -930,12 +930,7 @@ def _judge_entry(
     # A young entry's repositories are classified only for a merged worktree's
     # evacuation, so its ``ttl_hold`` says what it would be when due; plain pressure
     # mode keeps a young repository STUCK "not classified", never eligible (N846).
-    needs_git = (
-        not liveness
-        and (age.due or git.classify_young)
-        and walk.complete
-        and not stats.multi_linked
-    )
+    needs_git = not liveness and (age.due or git.classify_young) and walk.complete
     if needs_git and git.project is not None:
         repos = classify_entry(
             root,

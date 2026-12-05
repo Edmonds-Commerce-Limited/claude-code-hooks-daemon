@@ -311,7 +311,7 @@ def _archive_loose(
     oversize = {
         each: _oversize_reason(found) for each, found in walked.items() if not found.complete
     }
-    judged = _judge_directories(walked)
+    judged = _judge_directories(root, walked, sources.project_git)
     held = {each: why for each, why in _held_reasons(judged).items() if each not in oversize}
     packable = tuple(each for each in names if each not in oversize and each not in held)
     pinned_late: dict[str, str] = {}
@@ -409,24 +409,65 @@ def _oversize_reason(walked: Bounded[EntryStats]) -> str:
     return f"too large to archive ({walked.reason}): move it aside or archive it by hand"
 
 
-def _judge_directories(walked: Mapping[str, Bounded[EntryStats]]) -> Mapping[str, Judgement]:
+def _judge_directories(
+    root: Path,
+    walked: Mapping[str, Bounded[EntryStats]],
+    read_project: Callable[[], Any],
+) -> Mapping[str, Judgement]:
     """Each walked directory judged by the scratch ladder (``judge``), as due, idle and unreferenced.
 
     Tracked files and references are read by the caller's keep predicates, so they
-    are given as none here; a ``.git`` marker (no repository classification is run, so
-    STUCK), a keep marker (KEPT) and a hard link (STUCK) come out of the same rules a
-    scratch entry is held by.
+    are given as none here. A keep marker (KEPT) comes out of the same rule a scratch
+    entry is held by. A directory holding a ``.git`` marker has its repositories
+    classified by the scratch pass's own ``classify_entry`` against the project's git,
+    which ``read_project`` reads once and only when such a directory exists (None when
+    it could not be read, which keeps the entry STUCK): an unpushed or foreign
+    repository is held, a clean related one is archived. A hard link holds nothing:
+    the archive stores it by content.
     """
     from claude_code_hooks_daemon.core.scratch_clock import EntryAge
     from claude_code_hooks_daemon.core.scratch_references import References
+    from claude_code_hooks_daemon.core.scratch_repos import RepoKind, classify_entry
     from claude_code_hooks_daemon.core.scratch_verdict import judge
 
     due = EntryAge(age_seconds=0.0, due=True, lifetime_exceeded=None)
-    return {
-        each: judge(walk, age=due, liveness=(), references=References(sites=()))
-        for each, walk in walked.items()
-        if walk.complete
-    }
+    judged: dict[str, Judgement] = {}
+    project: Any = None
+    project_read = False
+    for each, walk in walked.items():
+        if not walk.complete:
+            continue
+        stats = walk.value
+        repos = None
+        if stats.git_markers and not project_read:
+            project, project_read = read_project(), True
+        if stats.git_markers and project is not None:
+            repos = classify_entry(
+                root,
+                each,
+                nodes=tuple(node.path for node in stats.nodes),
+                markers=stats.git_markers,
+                project=project,
+            )
+            standalone = sorted(
+                marker for marker, kind in repos.kinds.items() if kind is RepoKind.STANDALONE
+            )
+            if standalone:
+                # A repository with no tie to the project may hold work nothing else
+                # holds, and the scratch pass's own P7 ruling is not extended to a
+                # worktree's loose directories: it is held, as it was.
+                repos = dataclasses.replace(
+                    repos,
+                    stuck=(
+                        *repos.stuck,
+                        f"{standalone[0]} is a repository unrelated to the project; "
+                        "move it aside or archive it by hand",
+                    ),
+                )
+        judged[each] = judge(
+            walk, age=due, liveness=(), references=References(sites=()), repos=repos
+        )
+    return judged
 
 
 def _held_reasons(judged: Mapping[str, Judgement]) -> Mapping[str, str]:

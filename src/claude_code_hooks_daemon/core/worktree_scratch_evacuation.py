@@ -278,7 +278,7 @@ def _entry_blocker(root_fd: int, name: str, max_inodes: int, max_depth: int) -> 
     try:
         listing = walk_tree(root_fd, name, max_inodes=max_inodes, max_depth=max_depth)
         refuse_unrestorable(listing, name)
-        # A hard-linked file is refused by pack: said here, before anything is archived.
+        # A special root is refused by pack: said here, before anything is archived.
         members_of(listing, name)
     except PackRefused as exc:
         return f"{name}: {exc}"
