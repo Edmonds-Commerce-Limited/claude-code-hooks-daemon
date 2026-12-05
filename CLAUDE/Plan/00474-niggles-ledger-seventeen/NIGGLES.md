@@ -10263,3 +10263,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. Each such worktree, and everything under it, stays in scratch for good and counts against the scratch cap.
 
 **Status**: ✅ Fixed. The three runtime stores are in the self-install regenerable list, and the scratch sweep now archives a detached worktree in scratch (HEAD held by a ref, no tracked change) whole once it is due and then prunes its record; a worktree on an unheld commit, with tracked changes or with a branch stays PROTECTED, its reason naming the fix.
+
+### N881 — docs QA: a file removed mid-build crashes the post-merge report
+
+**Source**: a backgrounded `git merge --ff-only` that moved a plan folder into `Completed/`. A backgrounded Bash call fires PostToolUse when it launches, so `merge_qa_report` ran while the merge was still rewriting the tree.
+
+**Evidence**: `docs_qa/corpus.py` `build_and_save_corpus` lists candidates with `rglob`, then calls `stat()` and `read_text()` unguarded. A file removed in between raised `FileNotFoundError: .../CLAUDE/Plan/<plan>/PLAN.md`, and the handler crash was reported as "blocking for safety". `revalidate_corpus` in the same module already drops a vanished file.
+
+**Severity**: LOW. A spurious block on one tool call; the next sweep rebuilds the corpus.
+
+**Status**: ✅ Fixed. The build now handles an `OSError` as `revalidate_corpus` does: a file gone or unreachable at its `stat` is logged at INFO and left out; one unreadable at its `read_text` keeps a record with no links.
