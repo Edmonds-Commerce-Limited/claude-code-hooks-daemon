@@ -769,6 +769,25 @@ config_changes:
           enabled: true
           max_depth: 3
           per_project_budget_seconds: 10
+    - key: daemon.memory.rss_ceiling_mib
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00648 Task 3.1). The daemon checks its own resident memory
+        every 10 seconds and, past this many MiB, recycles itself: it logs a
+        WARNING, finishes the requests in flight, exits cleanly (socket, lock
+        and discovery file released), and the next hook call lazy-starts a
+        fresh daemon. On by default at 768 (about twice the 350 MiB high-water
+        seen on a live daemon); 0 disables it and a negative value is refused.
+        `status` shows the ceiling and the last recycle. The check is inert,
+        logged once at INFO, on a host with no readable /proc.
+      migration_note: >-
+        Nothing to do. Raise the value for a project whose daemon legitimately
+        holds more, or set 0 to switch the ceiling off.
+      example_yaml: |
+        daemon:
+          memory:
+            rss_ceiling_mib: 768
   changed:
     - key: branches.cleanup_after_merge.regenerable
       description: >-

@@ -8,6 +8,8 @@ daemon:
 
   stale_file_days: 7  # Remove daemon runtime files older than this (days)
   spend_ledger_retention_days: 90  # Keep each session's spend ledger this long (days)
+  memory:
+    rss_ceiling_mib: 768  # Recycle the daemon past this resident memory (MiB); 0 disables
 
   # Hook transport (Plan 00290, Plan 00529). The Rust relay is the default for
   # new installs: install/upgrade provisions the binary and the forwarders exec

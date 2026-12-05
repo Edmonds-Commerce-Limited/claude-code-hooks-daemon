@@ -2035,11 +2035,30 @@ class ChainConfig(BaseModel):
         return None
 
 
+class MemoryConfig(BaseModel):
+    """Daemon memory options (Plan 00648 Task 3.1).
+
+    Attributes:
+        rss_ceiling_mib: Resident memory, in MiB, past which the daemon recycles
+            itself: it finishes in-flight requests, exits cleanly, and the next
+            hook call lazy-starts a fresh one. 0 disables the ceiling. The
+            default is about twice the 350 MiB high-water seen on a live daemon.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rss_ceiling_mib: Annotated[int, Field(ge=0)] = Field(
+        default=768,
+        description="RSS in MiB past which the daemon recycles itself; 0 disables",
+    )
+
+
 class DaemonConfig(BaseModel):
     """Configuration for the daemon server.
 
     Attributes:
         idle_timeout_seconds: Seconds of inactivity before shutdown
+        memory: Memory options, including the RSS ceiling (Plan 00648)
         log_level: Logging level
         socket_path: Custom socket path (None = auto). EXEMPT from the
             repository-relative rule (Plan 00303): an AF_UNIX socket is
@@ -2081,6 +2100,10 @@ class DaemonConfig(BaseModel):
     idle_timeout_seconds: Annotated[int, Field(ge=1)] = Field(
         default=600,
         description="Idle timeout in seconds",
+    )
+    memory: MemoryConfig = Field(
+        default_factory=MemoryConfig,
+        description="Memory options: the RSS ceiling that recycles a bloated daemon",
     )
     log_level: LogLevel = Field(default=LogLevel.INFO, description="Log level")
     socket_path: str | Path | None = Field(default=None, description="Custom socket path")
