@@ -66,6 +66,34 @@ RSS climbed 30.8 MB over 1,500 events (Pss 101,236 to 133,108 kB); the 500 run c
 
 Three times the events took four times as long, and the time per 50 events rose from 24 s to 45 s across the 1500 run. The 5000-event run had produced nothing after about 5,200 s. 80-85% of all time is the `Stop` event: 5.0 s per Stop at 500 events, 7.0 s at 1500. A separate profile of one Stop on a 10-request and on a 2,000-request transcript took 3.11 s and 4.64 s (a one-off manual observation, not reproduced by the script; the 0.76 ms per request is derived from those two figures only), which suggests a Stop costs about 3 s fixed (its chain runs handlers on a worker thread, and the profile shows only the wait) plus about 0.76 ms per request in the transcript. One Stop exceeded the chain's 20 s dispatch budget and finished 402 s after it (also a one-off manual observation). The transcript-linear part would be a read of the growing transcript per Stop. `get_transcript_reader` is a bounded tail read, so the inference is that another Stop handler is the cause; this is an inference, not a measurement, as the thread-level profile that would name it was not run.
 
+## Task 2.2 unit (b): the untraced RSS climb and the Stop cost, explained
+
+Measured on current main plus the script's new `--no-trace` and `--complete-turns` options, same host. In-process replay, one thread.
+
+### The untraced RSS climb is tracemalloc's own bookkeeping, plus the capped structures filling
+
+| Run (1,500 events, flushed turns)                    | RSS at 0 events | RSS at 1,500 | Climb   |
+| ---------------------------------------------------- | --------------- | ------------ | ------- |
+| tracemalloc on (as Task 1.2 measured)                | 114.3 MB        | 137.0 MB     | 22.7 MB |
+| tracemalloc off                                      | 107.1 MB        | 115.3 MB     | 8.3 MB  |
+| tracemalloc off, `MALLOC_ARENA_MAX=1`                | 105.8 MB        | 112.1 MB     | 6.3 MB  |
+| tracemalloc off, `malloc_trim(0)` at each checkpoint | 105.6 MB        | 111.9 MB     | 6.3 MB  |
+
+- Allocator arenas are not the cause: one arena changes the climb by about 2 MB (run-to-run noise on this host), and `malloc_trim(0)` returns only 0.4 MB at any checkpoint. Threads are not the cause either: the process held one thread throughout.
+- About 14 MB of the traced run's climb is tracemalloc's own per-allocation trace table, which the traced total does not include. That is why 30.8 MB of RSS sat beside 3.9 MB of traced growth.
+- The remaining 6-8 MB is the two capped structures filling (1,000 decision records, 2,000 remembered paths) and lazy one-off state. It stops: untraced, 5,000 events, RSS is 107.0 / 113.2 / 115.3 / 116.3 MB at 0 / 1,000 / 1,500 / 2,000 events and then 116.3 MB (+-0.05 MB) at every checkpoint to 5,000. Growth is bounded; no allocator change is warranted, so none was made. `tests/unit/handlers/pre_tool_use/test_write_clobber_guard_caps.py` and `tests/unit/core/test_history_default_cap.py` (Task 2.2 unit a) hold both caps.
+
+### A Stop: 3 s is the unflushed-turn poll; the transcript-linear part was its per-poll re-parse
+
+Profiled per handler on a Stop with a text-less transcript tail (what the replay produced): all of it is `auto-continue-stop.handle`, in `_await_fresh_assistant_message`, which sleeps 0.1 s up to 30 times (a deliberate 3 s budget, pinned by `test_stop_poll_budget.py`) and re-parsed the 1 MiB tail on every attempt. The 3 s is therefore paid only when the turn's text has not flushed; the replay's synthetic requests carried no text, so every replayed Stop paid it. A flushed turn returns before the poll (`--complete-turns`): 1,500 events, 150 Stops, 25.5 s total, 0.17 s per Stop, against 5.26 s per Stop (263 s / 50) in the 500-event traced run on main.
+
+| Stop on an unflushed tail, one process   | 10 requests | 2,000 requests | per request |
+| ---------------------------------------- | ----------- | -------------- | ----------- |
+| Before (re-parse every attempt)          | 3.08 s      | 3.8-4.2 s      | 0.4 ms      |
+| After (parse only when the file changed) | 3.07 s      | 3.18 s         | 0.05 ms     |
+
+After the fix an unchanged file costs one `stat` per attempt, so the cost no longer scales with the transcript until the 1 MiB tail cap (about 4,500 of these requests), where it flattens either way. At 8,000 requests a Stop took 3.3-3.5 s.
+
 ## What the run does not show
 
 - A sub-agent that never reaches SubagentStop (its `transcript_spend` set is never evicted): the replay stops every agent.

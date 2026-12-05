@@ -394,26 +394,41 @@ CANDIDATE_CONTAINERS: tuple[tuple[str, str], ...] = (
 )
 
 
-def transcript_record(request_index: int, output_tokens: int) -> str:
-    """One assistant transcript line for API request ``request_index`` (a new request id)."""
+REPLAY_TURN_TEXT = "STOPPING BECAUSE: replayed turn complete."
+
+
+def transcript_record(request_index: int, output_tokens: int, with_text: bool = False) -> str:
+    """One assistant transcript line for API request ``request_index`` (a new request id).
+
+    ``with_text`` adds the closing text block a real, flushed turn carries; without it
+    the line is a text-less entry, which a Stop treats as an unflushed turn.
+    """
     usage = {
         "input_tokens": 3,
         "cache_read_input_tokens": 20_000 + request_index,
         "cache_creation_input_tokens": 400,
         "output_tokens": output_tokens,
     }
-    message = {"id": f"msg_{request_index}", "model": REPLAY_MODEL, "usage": usage}
+    message: dict[str, object] = {
+        "id": f"msg_{request_index}",
+        "model": REPLAY_MODEL,
+        "usage": usage,
+    }
+    if with_text:
+        message["role"] = "assistant"
+        message["content"] = [{"type": "text", "text": REPLAY_TURN_TEXT}]
     return json.dumps(
         {"type": "assistant", "requestId": f"req_{request_index}", "message": message}
     )
 
 
-def append_requests(path: Path, first_index: int, count: int) -> None:
+def append_requests(path: Path, first_index: int, count: int, with_text: bool = False) -> None:
     """Append ``count`` new requests to ``path``, the way a live transcript grows."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         for offset in range(count):
-            handle.write(transcript_record(first_index + offset, 10 + offset) + "\n")
+            line = transcript_record(first_index + offset, 10 + offset, with_text)
+            handle.write(line + "\n")
 
 
 def replay_event(index: int, root: Path, transcript: Path) -> dict[str, object]:
@@ -494,12 +509,23 @@ def replay_checkpoint(done: int, elapsed_seconds: float) -> dict[str, object]:
     }
 
 
-def measure_replay(root: Path, events: int, snapshot_dir: Path) -> dict[str, object]:
+def measure_replay(
+    root: Path,
+    events: int,
+    snapshot_dir: Path,
+    trace: bool = True,
+    complete_turns: bool = False,
+) -> dict[str, object]:
     """Replay ``events`` synthetic hook calls through an in-process daemon controller.
 
     A warm-up of ``REPLAY_WARMUP_EVENTS`` runs first (lazy imports and one-off
     caches are not growth); ``before.snap`` is taken after it and ``after.snap``
     at the end. ``root`` must be a new, empty directory.
+
+    ``trace=False`` runs without tracemalloc (which itself holds memory per live
+    allocation, so it inflates RSS) and writes no snapshots. ``complete_turns``
+    gives the main transcript's requests a closing text block, as a flushed turn
+    has; without it each Stop sees an unflushed tail and polls for three seconds.
     """
     import gc
 
@@ -521,7 +547,7 @@ def measure_replay(root: Path, events: int, snapshot_dir: Path) -> dict[str, obj
     def run(first: int, count: int) -> None:
         nonlocal request_counter, failures
         for index in range(first, first + count):
-            append_requests(transcript, request_counter, REPLAY_REQUESTS_PER_EVENT)
+            append_requests(transcript, request_counter, REPLAY_REQUESTS_PER_EVENT, complete_turns)
             if index % REPLAY_EVENT_KINDS == AGENT_FIRST_KIND:
                 agent = f"a{index // REPLAY_EVENT_KINDS:07d}"
                 agent_file = transcript.parent / REPLAY_SESSION_ID / "subagents"
@@ -540,10 +566,12 @@ def measure_replay(root: Path, events: int, snapshot_dir: Path) -> dict[str, obj
                 failures += 1
 
     snapshot_dir.mkdir(parents=True, exist_ok=True)
-    tracemalloc.start(REPLAY_SNAPSHOT_FRAMES)
+    if trace:
+        tracemalloc.start(REPLAY_SNAPSHOT_FRAMES)
     run(0, REPLAY_WARMUP_EVENTS)
     gc.collect()
-    tracemalloc.take_snapshot().dump(str(snapshot_dir / "before.snap"))
+    if trace:
+        tracemalloc.take_snapshot().dump(str(snapshot_dir / "before.snap"))
     begin = time.monotonic()
     checkpoints = [replay_checkpoint(0, 0.0)]
     step = max(1, events // REPLAY_CHECKPOINTS)
@@ -555,8 +583,9 @@ def measure_replay(root: Path, events: int, snapshot_dir: Path) -> dict[str, obj
         gc.collect()
         checkpoints.append(replay_checkpoint(done, time.monotonic() - begin))
     traced_now, traced_peak = tracemalloc.get_traced_memory()
-    tracemalloc.take_snapshot().dump(str(snapshot_dir / "after.snap"))
-    tracemalloc.stop()
+    if trace:
+        tracemalloc.take_snapshot().dump(str(snapshot_dir / "after.snap"))
+        tracemalloc.stop()
     return {
         "events": events,
         "error_responses": failures,
@@ -620,13 +649,25 @@ def main(argv: list[str] | None = None) -> int:
     replay.add_argument(
         "--snapshot-dir", type=Path, required=True, help="new, empty snapshot directory"
     )
+    replay.add_argument(
+        "--no-trace", action="store_true", help="run without tracemalloc (no snapshots written)"
+    )
+    replay.add_argument(
+        "--complete-turns",
+        action="store_true",
+        help="give the main transcript's requests a closing text block (a flushed turn)",
+    )
     diff = sub.add_parser("diff", help="top allocation-site growth between two snapshots")
     diff.add_argument("--before", type=Path, required=True)
     diff.add_argument("--after", type=Path, required=True)
     diff.add_argument("--top", type=int, default=TOP_N_ALLOCATIONS)
     args = parser.parse_args(argv)
     if args.mode == "replay":
-        _print(measure_replay(args.root, args.events, args.snapshot_dir))
+        _print(
+            measure_replay(
+                args.root, args.events, args.snapshot_dir, not args.no_trace, args.complete_turns
+            )
+        )
     elif args.mode == "diff":
         _print(diff_snapshots(args.before, args.after, args.top))
     elif args.mode == "gitscan":
