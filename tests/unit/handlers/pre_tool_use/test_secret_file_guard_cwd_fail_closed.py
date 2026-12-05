@@ -16,6 +16,7 @@ throughout, as in the daemon.
 
 import os
 import subprocess
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -460,7 +461,9 @@ class _ScandirCounter:
     ``patch.object(sfm.os, "scandir")`` replaces ``os.scandir`` for the whole process,
     so a background thread another test left running in the same worker adds its
     listings to a bare call count. Counting only paths under this test's own tree
-    keeps the bound about the guard's work.
+    keeps the bound about the guard's work. The link index the guard's first call
+    starts building lists this same tree from its own thread; that build is the
+    index's work, not the guard's, and on a slow runner it overlaps the count.
     """
 
     def __init__(self, root: Path) -> None:
@@ -471,6 +474,8 @@ class _ScandirCounter:
     def __call__(self, path: Any = ".") -> Any:
         # An fd or bytes path from another thread is passed through uncounted:
         # the guard lists absolute str directories only.
+        if threading.current_thread().name == link_index.BUILD_THREAD_NAME:
+            return self._inner(path)
         if isinstance(path, (str, os.PathLike)) and Path(path).is_relative_to(self._root):
             self.count += 1
         return self._inner(path)

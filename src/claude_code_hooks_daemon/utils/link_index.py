@@ -336,6 +336,9 @@ def build_link_index(root: str) -> LinkIndex:
 
 # ── Cache, built in the background ──────────────────────────────────────────
 
+#: The name of the thread that builds an index in the background.
+BUILD_THREAD_NAME: Final[str] = "link-index-build"
+
 _lock = threading.Lock()
 _indexes: OrderedDict[str, LinkIndex] = OrderedDict()
 _building: dict[str, threading.Thread] = {}
@@ -376,7 +379,7 @@ def _start_build(key: str) -> None:
         if key in _building or now < _retry_after.get(key, 0.0):
             return
         thread = threading.Thread(
-            target=_build_and_remember, args=(key,), name="link-index-build", daemon=True
+            target=_build_and_remember, args=(key,), name=BUILD_THREAD_NAME, daemon=True
         )
         _building[key] = thread
     thread.start()
