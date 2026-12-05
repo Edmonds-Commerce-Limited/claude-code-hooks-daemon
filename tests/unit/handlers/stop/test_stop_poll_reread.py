@@ -81,13 +81,13 @@ class TestPollSkipsUnchangedTranscript:
         parses.clear()
         sleeps = {"count": 0}
 
-        def grow_on_second_sleep(_seconds: float) -> None:
+        def grow_on_third_sleep(_seconds: float) -> None:
             sleeps["count"] += 1
             if sleeps["count"] == 3:
                 with transcript.open("a") as handle:
                     handle.write(_text_line("STOPPING BECAUSE: done") + "\n")
 
-        monkeypatch.setattr(auto_continue_stop.time, "sleep", grow_on_second_sleep)
+        monkeypatch.setattr(auto_continue_stop.time, "sleep", grow_on_third_sleep)
 
         result = AutoContinueStopHandler()._await_fresh_assistant_message(reader, None)
 

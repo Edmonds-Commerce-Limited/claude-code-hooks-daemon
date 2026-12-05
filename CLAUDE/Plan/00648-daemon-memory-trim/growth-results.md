@@ -81,7 +81,7 @@ Measured on current main plus the script's new `--no-trace` and `--complete-turn
 
 - Allocator arenas are not the cause: one arena changes the climb by about 2 MB (run-to-run noise on this host), and `malloc_trim(0)` returns only 0.4 MB at any checkpoint. Threads are not the cause either: the process held one thread throughout.
 - About 14 MB of the traced run's climb is tracemalloc's own per-allocation trace table, which the traced total does not include. That is why 30.8 MB of RSS sat beside 3.9 MB of traced growth.
-- The remaining 6-8 MB is the two capped structures filling (1,000 decision records, 2,000 remembered paths) and lazy one-off state. It stops: untraced, 5,000 events, RSS is 107.0 / 113.2 / 115.3 / 116.3 MB at 0 / 1,000 / 1,500 / 2,000 events and then 116.3 MB (+-0.05 MB) at every checkpoint to 5,000. Growth is bounded; no allocator change is warranted, so none was made. `tests/unit/handlers/pre_tool_use/test_write_clobber_guard_cap.py` holds both caps.
+- The remaining 6-8 MB is the two capped structures filling (1,000 decision records, 2,000 remembered paths) and lazy one-off state. It stops: untraced, 5,000 events, RSS is 107.0 / 113.2 / 115.3 / 116.3 MB at 0 / 1,000 / 1,500 / 2,000 events and then 116.3 MB (+-0.05 MB) at every checkpoint to 5,000. Growth is bounded; no allocator change is warranted, so none was made. `tests/unit/handlers/pre_tool_use/test_write_clobber_guard_caps.py` and `tests/unit/core/test_history_default_cap.py` (Task 2.2 unit a) hold both caps.
 
 ### A Stop: 3 s is the unflushed-turn poll; the transcript-linear part was its per-poll re-parse
 
