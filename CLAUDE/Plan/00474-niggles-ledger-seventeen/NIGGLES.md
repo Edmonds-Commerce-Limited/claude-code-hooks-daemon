@@ -10103,3 +10103,21 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 - Judge a script's content when it is run, at least for `bash`/`sh`/`source`/`.`/`./x` naming a file in the project, by running the same content scan the Write route uses.
 - Close the finished-scan gaps above, with tests.
 - Treat YAML CI files that run shell (`run:` blocks) as scripts.
+
+### N867 — secret_file_guard: a very large script or command outruns the hook timeout and goes through unjudged
+
+**Source**: the D-RULE review of PR #422. Probes are under the coordinator session's `ci/probe-422b/`, and the timings below are copied from them.
+
+**Evidence** (the same on origin/main 1015e1291 and on the PR head):
+
+- Judging a script of 50,000 `cd "$R" && cat x` lines, or a `tar` with 100,000 `-C x` operands, takes 140s to over 150s.
+- That passes the 60s hook timeout, so Claude Code lets the call through with no verdict: it fails open.
+- The guard's own 5s deadlines do not bound this path. The cost builds up outside them.
+
+**Severity**: MEDIUM. An agent cannot trip it by accident with an ordinary script, but a crafted or generated input passes the guard unjudged.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Find the stage that grows without bound, and put it under the guard's deadline.
+- On overrun, return a verdict well inside the hook timeout. For a Write or a Bash command too large to judge, that verdict is deny or an explicit advisory, following the owner's rulings on what cannot be judged. It is never a silent pass.
+- Add a timing test with a generous ceiling.
