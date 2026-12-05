@@ -147,6 +147,28 @@ def test_the_discovery_file_appears_only_once_the_socket_is_bound(
     assert not _discovery_file(tmp_path).exists(), "the owner clears its own file on shutdown"
 
 
+def test_shutdown_writes_a_final_memory_snapshot_and_stops_tracing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tracemalloc
+
+    monkeypatch.setenv("HOOKS_DAEMON_TRACEMALLOC", "1")
+    monkeypatch.delenv("HOOKS_DAEMON_TRACEMALLOC_INTERVAL_SECONDS", raising=False)
+    traced_while_serving: list[bool] = []
+
+    def _serves(_built: dict[str, Any]) -> None:
+        traced_while_serving.append(tracemalloc.is_tracing())
+
+    try:
+        assert _run_daemon_child(tmp_path, _serves, monkeypatch) == 0
+    finally:
+        if tracemalloc.is_tracing():
+            tracemalloc.stop()
+    assert traced_while_serving == [True]
+    assert len(list((tmp_path / "untracked" / "tracemalloc").glob("*.snap"))) == 1
+    assert not tracemalloc.is_tracing()
+
+
 def test_a_crash_after_binding_clears_the_file_it_published(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
