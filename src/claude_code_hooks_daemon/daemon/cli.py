@@ -245,6 +245,7 @@ if TYPE_CHECKING:
     from claude_code_hooks_daemon.daemon.project_handler_health import (
         ProjectHandlerHealthState,
     )
+    from claude_code_hooks_daemon.daemon.tracemalloc_profile import TracemallocProfiler
     from claude_code_hooks_daemon.daemon.worktree_evacuate import EvacuateSeams
     from claude_code_hooks_daemon.rule_explain.checks import CheckEntry
 
@@ -810,6 +811,26 @@ def _flush_before_fork() -> None:
             _detach_from_a_closed_reader(stream)
 
 
+def _start_memory_profile(project_path: Path) -> "TracemallocProfiler | None":
+    """Start the opt-in tracemalloc profile (Plan 00648); a bad setting is logged, not fatal.
+
+    Returns the running profiler, which the caller finishes at shutdown, or None.
+    """
+    from claude_code_hooks_daemon.daemon import tracemalloc_profile
+
+    profiler: TracemallocProfiler | None = None
+    try:
+        profiler = tracemalloc_profile.start_if_enabled(project_path, os.environ)
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="the tracemalloc profile is a diagnostic: a mistyped setting is reported loudly and the daemon starts without it",
+            level=logging.ERROR,
+        )
+    return profiler
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     """Start daemon in background.
 
@@ -1134,6 +1155,8 @@ def _start_under_launch_lock(
         deferred_startup=controller.take_deferred_startup(),
     )
 
+    memory_profile = _start_memory_profile(project_path)
+
     try:
         asyncio.run(daemon.start())
     except DaemonAlreadyRunningError as e:
@@ -1152,6 +1175,8 @@ def _start_under_launch_lock(
         traceback.print_exc()
         sys.exit(1)
     finally:
+        if memory_profile is not None:
+            memory_profile.finish()
         launch.release()
         if published:
             cleanup_socket_discovery_file(project_path)

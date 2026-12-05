@@ -15,6 +15,11 @@ Four measurements, each a subcommand, none of which touches a running daemon:
                 ``--trace`` the top tracemalloc allocation sites at the traced peak.
 ``gitscan``     In-process, read-only: the memory one whole-repository git
                 file-state scan costs for a given repository.
+``replay``      In-process: drive the controller through N synthetic hook events
+                (Task 1.2), dumping tracemalloc snapshots after a warm-up and at
+                the end, with the size of each candidate cache at the start and after
+                each tenth of the events (eleven checkpoints).
+``diff``        Top allocation sites by size growth between two snapshots.
 
 Run it with the project venv's python and ``PYTHONPATH=<checkout>/src``. See
 ``CLAUDE/Plan/00648-daemon-memory-trim/BASELINE.md`` for the exact commands.
@@ -159,10 +164,10 @@ def _cli(root: Path, verb: str, checkout: Path) -> subprocess.CompletedProcess[s
     )
 
 
-def refuse_existing_root(root: Path) -> None:
-    """Raise unless ``root`` is absent or an empty directory."""
+def refuse_existing_root(root: Path, flag: str = "--root") -> None:
+    """Raise unless ``root`` is absent or an empty directory; ``flag`` names it in the error."""
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
-        raise ValueError(f"--root must be a new, empty directory, not {root}")
+        raise ValueError(f"{flag} must be a new, empty directory, not {root}")
 
 
 def _pid_from_start_output(output: str) -> int:
@@ -368,6 +373,219 @@ def measure_gitscan(project_root: Path) -> dict[str, object]:
     }
 
 
+REPLAY_SESSION_ID = "replay0session"
+REPLAY_WARMUP_EVENTS = 50
+REPLAY_CHECKPOINTS = 10
+REPLAY_EVENT_KINDS = 10
+AGENT_FIRST_KIND = 7  # the cycle position where an agent's first call, and its transcript, appear
+REPLAY_FILES_PER_SESSION = 40
+REPLAY_REQUESTS_PER_EVENT = 2
+REPLAY_AGENT_REQUESTS = 3
+REPLAY_MODEL = "claude-replay-model"
+REPLAY_SNAPSHOT_FRAMES = 1
+# Module-level containers the plan names as growth candidates: (module, attribute).
+CANDIDATE_CONTAINERS: tuple[tuple[str, str], ...] = (
+    ("claude_code_hooks_daemon.daemon.validation", "_REPO_DETECTION_CACHE"),
+    ("claude_code_hooks_daemon.utils.config_cache", "_CACHE"),
+    ("claude_code_hooks_daemon.utils.spend_ledger", "_caches"),
+    ("claude_code_hooks_daemon.utils.shell_snapshot", "_cache"),
+    ("claude_code_hooks_daemon.utils.path_exclusion", "_TOKEN_CACHE"),
+    ("claude_code_hooks_daemon.handlers.registry", "_DISCOVERY_CACHE"),
+)
+
+
+def transcript_record(request_index: int, output_tokens: int) -> str:
+    """One assistant transcript line for API request ``request_index`` (a new request id)."""
+    usage = {
+        "input_tokens": 3,
+        "cache_read_input_tokens": 20_000 + request_index,
+        "cache_creation_input_tokens": 400,
+        "output_tokens": output_tokens,
+    }
+    message = {"id": f"msg_{request_index}", "model": REPLAY_MODEL, "usage": usage}
+    return json.dumps(
+        {"type": "assistant", "requestId": f"req_{request_index}", "message": message}
+    )
+
+
+def append_requests(path: Path, first_index: int, count: int) -> None:
+    """Append ``count`` new requests to ``path``, the way a live transcript grows."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        for offset in range(count):
+            handle.write(transcript_record(first_index + offset, 10 + offset) + "\n")
+
+
+def replay_event(index: int, root: Path, transcript: Path) -> dict[str, object]:
+    """Request ``index`` of the synthetic session: a cycle of ten kinds of hook call.
+
+    Paths and commands vary with ``index`` the way a real session's do, so a
+    cache keyed by them shows its growth. Agent ids are new each cycle.
+    """
+    kind = index % REPLAY_EVENT_KINDS
+    base: dict[str, object] = {
+        "session_id": REPLAY_SESSION_ID,
+        "transcript_path": str(transcript),
+        "cwd": str(root),
+    }
+    source = str(root / "src" / f"module_{index % REPLAY_FILES_PER_SESSION}.py")
+    unique = str(root / "src" / f"new_{index}.py")
+    agent = f"a{index // REPLAY_EVENT_KINDS:07d}"
+    tools: dict[int, tuple[str, str, dict[str, object]]] = {
+        0: ("PreToolUse", "Bash", {"command": f"git status && echo {index}"}),
+        1: ("PostToolUse", "Bash", {"command": f"git status && echo {index}"}),
+        2: ("PreToolUse", "Read", {"file_path": source}),
+        3: ("PostToolUse", "Read", {"file_path": source}),
+        4: ("PreToolUse", "Edit", {"file_path": unique, "old_string": "a", "new_string": "b"}),
+        5: ("PostToolUse", "Edit", {"file_path": unique, "old_string": "a", "new_string": "b"}),
+        7: ("PreToolUse", "Bash", {"command": f"ls {source}"}),
+    }
+    if kind in tools:
+        event, tool, tool_input = tools[kind]
+        hook_input = {**base, "tool_name": tool, "tool_input": tool_input}
+        if kind == 7:
+            hook_input.update(agent_id=agent, agent_type="general-purpose")
+        return {"event": event, "hook_input": hook_input}
+    if kind == 8:
+        agent_path = transcript.parent / REPLAY_SESSION_ID / "subagents" / f"agent-{agent}.jsonl"
+        return {
+            "event": "SubagentStop",
+            "hook_input": {
+                **base,
+                "agent_id": agent,
+                "agent_type": "general-purpose",
+                "agent_transcript_path": str(agent_path),
+            },
+        }
+    if kind == 9:
+        return {"event": "Stop", "hook_input": {**base, "stop_hook_active": False}}
+    return {
+        "event": "Status",
+        "hook_input": {**base, "model": {"id": REPLAY_MODEL, "display_name": "Replay"}},
+    }
+
+
+def candidate_sizes() -> dict[str, int]:
+    """Entry counts of the plan's growth candidates, read from the live modules."""
+    sizes: dict[str, int] = {}
+    for module_name, attribute in CANDIDATE_CONTAINERS:
+        container = getattr(importlib.import_module(module_name), attribute)
+        sizes[f"{module_name.rsplit('.', 1)[1]}.{attribute}"] = len(container)
+    validator = importlib.import_module("claude_code_hooks_daemon.config.validator")
+    sizes["validator.ConfigValidator._handler_cache"] = len(
+        validator.ConfigValidator._handler_cache
+    )
+    ledger = importlib.import_module("claude_code_hooks_daemon.utils.spend_ledger")
+    caches = list(ledger._caches.values())
+    sizes["transcript_spend.entries_resident"] = sum(cache.resident() for cache in caches)
+    sizes["transcript_spend.seen_request_ids"] = sum(
+        len(entry.seen_ids) for cache in caches for entry in cache._entries.values()
+    )
+    return sizes
+
+
+def replay_checkpoint(done: int, elapsed_seconds: float) -> dict[str, object]:
+    """Memory, candidate sizes and elapsed time after ``done`` replayed events."""
+    return {
+        "events": done,
+        "elapsed_seconds": round(elapsed_seconds, 1),
+        "status": current_status(),
+        "candidates": candidate_sizes(),
+    }
+
+
+def measure_replay(root: Path, events: int, snapshot_dir: Path) -> dict[str, object]:
+    """Replay ``events`` synthetic hook calls through an in-process daemon controller.
+
+    A warm-up of ``REPLAY_WARMUP_EVENTS`` runs first (lazy imports and one-off
+    caches are not growth); ``before.snap`` is taken after it and ``after.snap``
+    at the end. ``root`` must be a new, empty directory.
+    """
+    import gc
+
+    refuse_existing_root(root)
+    refuse_existing_root(snapshot_dir, "--snapshot-dir")
+    prepare_scratch_root(Path(__file__).resolve().parents[1], root)
+    cli = importlib.import_module(DAEMON_CLI_MODULE)
+    config = importlib.import_module("claude_code_hooks_daemon.config.models").Config
+    controller = cli._build_initialised_controller(
+        config.find_and_load(root), root, defer_nonessential_startup=True
+    )
+    for _description, step in controller.take_deferred_startup():
+        step()
+    transcript = root / "untracked" / "replay" / "projects" / f"{REPLAY_SESSION_ID}.jsonl"
+    request_counter = 0
+    failures = 0
+    seconds_by_kind: dict[str, float] = {}
+
+    def run(first: int, count: int) -> None:
+        nonlocal request_counter, failures
+        for index in range(first, first + count):
+            append_requests(transcript, request_counter, REPLAY_REQUESTS_PER_EVENT)
+            if index % REPLAY_EVENT_KINDS == AGENT_FIRST_KIND:
+                agent = f"a{index // REPLAY_EVENT_KINDS:07d}"
+                agent_file = transcript.parent / REPLAY_SESSION_ID / "subagents"
+                append_requests(
+                    agent_file / f"agent-{agent}.jsonl",
+                    request_counter + 1_000_000,
+                    REPLAY_AGENT_REQUESTS,
+                )
+            request_counter += REPLAY_REQUESTS_PER_EVENT
+            request = replay_event(index, root, transcript)
+            started = time.monotonic()
+            response = controller.process_request(request)
+            label = f"{request['event']}:{index % REPLAY_EVENT_KINDS}"
+            seconds_by_kind[label] = seconds_by_kind.get(label, 0.0) + time.monotonic() - started
+            if "error" in response:
+                failures += 1
+
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    tracemalloc.start(REPLAY_SNAPSHOT_FRAMES)
+    run(0, REPLAY_WARMUP_EVENTS)
+    gc.collect()
+    tracemalloc.take_snapshot().dump(str(snapshot_dir / "before.snap"))
+    begin = time.monotonic()
+    checkpoints = [replay_checkpoint(0, 0.0)]
+    step = max(1, events // REPLAY_CHECKPOINTS)
+    done = 0
+    while done < events:
+        batch = min(step, events - done)
+        run(REPLAY_WARMUP_EVENTS + done, batch)
+        done += batch
+        gc.collect()
+        checkpoints.append(replay_checkpoint(done, time.monotonic() - begin))
+    traced_now, traced_peak = tracemalloc.get_traced_memory()
+    tracemalloc.take_snapshot().dump(str(snapshot_dir / "after.snap"))
+    tracemalloc.stop()
+    return {
+        "events": events,
+        "error_responses": failures,
+        "traced_bytes_at_end": traced_now,
+        "traced_peak_bytes": traced_peak,
+        "transcript_bytes": transcript.stat().st_size,
+        "seconds_by_event_kind": {k: round(v, 1) for k, v in sorted(seconds_by_kind.items())},
+        "checkpoints": checkpoints,
+    }
+
+
+def diff_snapshots(before: Path, after: Path, top: int) -> list[dict[str, object]]:
+    """The ``top`` allocation sites by size growth between two saved snapshots."""
+    old = tracemalloc.Snapshot.load(str(before))
+    new = tracemalloc.Snapshot.load(str(after))
+    rows: list[dict[str, object]] = []
+    for stat in new.compare_to(old, "lineno")[:top]:
+        frame = stat.traceback[0]
+        rows.append(
+            {
+                "site": f"{frame.filename}:{frame.lineno}",
+                "size_diff": stat.size_diff,
+                "size": stat.size,
+                "count_diff": stat.count_diff,
+            }
+        )
+    return rows
+
+
 def _print(data: object) -> None:
     print(json.dumps(data, indent=2, default=lambda row: row.__dict__))
 
@@ -394,8 +612,24 @@ def main(argv: list[str] | None = None) -> int:
     peak.add_argument("--trace", action="store_true", help="run under tracemalloc (adds overhead)")
     gitscan = sub.add_parser("gitscan", help="memory of one whole-repository git file-state scan")
     gitscan.add_argument("--root", type=Path, required=True, help="a git repository (read-only)")
+    replay = sub.add_parser(
+        "replay", help="replay N synthetic hook events, snapshotting allocations"
+    )
+    replay.add_argument("--root", type=Path, required=True, help="new, empty throwaway root")
+    replay.add_argument("--events", type=int, required=True)
+    replay.add_argument(
+        "--snapshot-dir", type=Path, required=True, help="new, empty snapshot directory"
+    )
+    diff = sub.add_parser("diff", help="top allocation-site growth between two snapshots")
+    diff.add_argument("--before", type=Path, required=True)
+    diff.add_argument("--after", type=Path, required=True)
+    diff.add_argument("--top", type=int, default=TOP_N_ALLOCATIONS)
     args = parser.parse_args(argv)
-    if args.mode == "gitscan":
+    if args.mode == "replay":
+        _print(measure_replay(args.root, args.events, args.snapshot_dir))
+    elif args.mode == "diff":
+        _print(diff_snapshots(args.before, args.after, args.top))
+    elif args.mode == "gitscan":
         _print(measure_gitscan(args.root))
     elif args.mode == "daemon":
         _print(measure_daemon(args.checkout, args.root, args.full_clone))
