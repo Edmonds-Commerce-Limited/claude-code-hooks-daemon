@@ -13,6 +13,7 @@ from typing import IO, Any, BinaryIO, cast
 import pytest
 
 from claude_code_hooks_daemon.utils.transcript_tail import (
+    INITIAL_WINDOW_BYTES,
     MAX_WINDOW_BYTES,
     NoUsageInTail,
     TailReading,
@@ -189,14 +190,17 @@ class TestReadTail:
             read_tail(path)
         assert "not a transcript record" in caplog.text
 
-    def test_trailing_line_larger_than_the_window_doubles(self, tmp_path: Path) -> None:
-        """A 300 KB trailing record is found by doubling the 64 KiB window."""
+    def test_trailing_line_larger_than_a_chunk_is_read_in_bounded_chunks(
+        self, tmp_path: Path
+    ) -> None:
+        """A 300 KB trailing record is found in several reads, none above the 64 KiB chunk."""
         lines = [user()] * 3 + [assistant(777, pad=300_000)]
         path = write_lines(tmp_path / "t.jsonl", lines)
         reads: list[int] = []
         reading = read_tail(path, opener=counting_opener(reads))
         assert reading is not None and reading.context_tokens == 787
-        assert 1 < len(reads) <= 4
+        assert 1 < len(reads) <= 6
+        assert max(reads) <= INITIAL_WINDOW_BYTES
 
     def test_read_count_does_not_scale_with_file_size(self, tmp_path: Path) -> None:
         """The same number of reads for a 1 MB and an 8 MB transcript."""
