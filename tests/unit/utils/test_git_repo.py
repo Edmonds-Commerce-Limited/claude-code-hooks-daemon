@@ -1073,7 +1073,7 @@ class TestRunGitRecords:
                 "alias.slow=!sleep 10",
                 "slow",
                 on_record=lambda record: None,
-                timeout=Timeout.GIT_CONTEXT * 6,
+                timeout=git_setup_timeout(),
                 cancel=cancel,
             )
         finally:
