@@ -41,7 +41,7 @@ There is no memory ceiling, watchdog or recycle today. The only automatic exit i
 
 ### Phase 3: Ceiling
 
-- [ ] ⬜ **Task 3.1**: A configurable RSS ceiling. The daemon checks its RSS between requests and, past the ceiling, restarts itself cleanly (the socket stays answerable; no hook call is lost). It is on by default with a generous value, logged, and shown in status.
+- [ ] ⬜ **Task 3.1**: A configurable RSS ceiling. The daemon checks its RSS between requests and, past the ceiling, recycles itself cleanly: it removes its socket and PID file, finishes its in-flight requests and exits, and the next hook call (or the client's one resend, for a call that had already found the old daemon) lazy-starts a successor, so no hook call is denied for it. It is on by default with a generous value, floored at 256 MiB (or 0 for off), logged, and shown in status whether or not a daemon runs. A daemon over the ceiling at its first check logs an ERROR and keeps serving.
 
 ## Success Criteria
 

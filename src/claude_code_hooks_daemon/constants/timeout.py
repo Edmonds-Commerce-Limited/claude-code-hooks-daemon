@@ -41,6 +41,10 @@ class Timeout:
     # finish before it closes its socket (server.py's shutdown drain).
     DAEMON_ACTIVE_REQUEST_DRAIN = 5  # seconds
     DAEMON_ACTIVE_REQUEST_DRAIN_POLL = 0.1  # seconds between drain checks
+    # After a stopping daemon unlinks its socket, the pause that lets
+    # connections already queued on the listener be accepted before the drain
+    # counts active requests (server.py's shutdown).
+    DAEMON_BACKLOG_SETTLE = 0.1  # seconds
     # The SIGTERM grace `stop` gives a daemon before SIGKILL. Derived from the
     # drain (Plan 00533, issue #124): when the two were both 5s, a daemon
     # stopped under load was still draining when the grace ran out, so every

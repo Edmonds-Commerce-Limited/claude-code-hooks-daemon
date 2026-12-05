@@ -11,6 +11,7 @@ Logging:
 
 import asyncio
 import contextlib
+import datetime
 import enum
 import errno
 import fcntl
@@ -53,6 +54,13 @@ from claude_code_hooks_daemon.daemon.paths import (
     socket_path_overflow,
 )
 from claude_code_hooks_daemon.daemon.payload_capture import capture_payload, resolve_capture_dir
+from claude_code_hooks_daemon.daemon.rss_ceiling import (
+    RSS_CHECK_INTERVAL_SECONDS,
+    RecycleRecord,
+    RssReader,
+    current_rss_mib,
+    watch_rss_ceiling,
+)
 from claude_code_hooks_daemon.daemon.session_mode_ipc import handle_session_mode_action
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.cli_command import recovery_command
@@ -1251,6 +1259,11 @@ def get_log_count() -> int:
     return _memory_log_handler.get_record_count()
 
 
+def _utc_timestamp() -> str:
+    """The current UTC time as an ISO-8601 string, to the second."""
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class HooksDaemon:
     """Asyncio Unix socket server for hook request handling.
 
@@ -1272,10 +1285,13 @@ class HooksDaemon:
         "_idle_check_interval",
         "_input_validators",
         "_is_new_controller",
+        "_rss_check_interval",
+        "_rss_reader",
         "_serving",
         "_shutdown_requested",
         "_shutdown_task",
         "_start_lock_waiting",
+        "_untracked_dir",
         "config",
         "controller",
         "deferred_startup_done",
@@ -1293,6 +1309,9 @@ class HooksDaemon:
         start_lock_waiting: Callable[[bool], None] | None = None,
         serving: Callable[[], None] | None = None,
         deferred_startup: Sequence[tuple[str, Callable[[], object]]] = (),
+        untracked_dir: Path | None = None,
+        rss_reader: RssReader = current_rss_mib,
+        rss_check_interval: float = RSS_CHECK_INTERVAL_SECONDS,
     ) -> None:
         """Initialise hooks daemon.
 
@@ -1309,8 +1328,16 @@ class HooksDaemon:
                 in a worker thread once the socket is bound, so requests are
                 served while they run. A step that fails is logged and the
                 rest still run; the daemon keeps serving.
+            untracked_dir: Where an RSS-ceiling recycle is recorded for
+                ``status``; None records nothing
+            rss_reader: Reads this process's RSS in MiB (None when unreadable);
+                replaceable so a test need not grow real memory
+            rss_check_interval: Seconds between RSS-ceiling checks
         """
         self.config = config
+        self._untracked_dir = untracked_dir
+        self._rss_reader = rss_reader
+        self._rss_check_interval = rss_check_interval
         self.controller = controller
         self._start_lock_waiting = start_lock_waiting
         self._serving = serving
@@ -1581,10 +1608,27 @@ class HooksDaemon:
         # restarts once an abandoned handler dispatch has run too long.
         straggler_monitor_task = asyncio.create_task(self._monitor_straggler_health())
 
+        # Recycle past the RSS ceiling (Plan 00648 Task 3.1): the ordinary
+        # shutdown, so in-flight requests finish; the next hook call
+        # lazy-starts a fresh daemon.
+        rss_task = asyncio.create_task(
+            watch_rss_ceiling(
+                self.config.memory.rss_ceiling_mib,
+                self._rss_reader,
+                self._rss_check_interval,
+                self._recycle_for_memory,
+                self._untracked_dir,
+                _utc_timestamp,
+            )
+        )
+
         # Wait for shutdown event
         await self.shutdown_event.wait()
 
         # Cancel background tasks
+        rss_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await rss_task
         idle_monitor_task.cancel()
         touch_task.cancel()
         straggler_monitor_task.cancel()
@@ -1599,6 +1643,10 @@ class HooksDaemon:
             await deferred_startup_task
 
         logger.info("Daemon shutdown complete")
+
+    async def _recycle_for_memory(self, record: RecycleRecord) -> None:
+        """Shut down because the RSS passed its ceiling (already logged and recorded)."""
+        await self.shutdown()
 
     async def _run_deferred_startup(self) -> None:
         """Run the deferred start-up steps in a worker thread, then say they are done."""
@@ -2291,13 +2339,47 @@ class HooksDaemon:
             logger.debug("Straggler health monitor cancelled")
             raise
 
+    def _release_runtime_paths(self) -> None:
+        """Remove the per-event socket dir, the socket and the PID file, in one step.
+
+        Synchronous (no await), so another process sees them all go together.
+        Removal failures other than an already-missing path are logged, never
+        raised: shutdown must finish.
+        """
+        socket_path = self.config.socket_path_obj
+        if socket_path is not None:
+            from claude_code_hooks_daemon.daemon.paths import get_event_socket_dir_from_untracked
+
+            events_dir = get_event_socket_dir_from_untracked(socket_path.parent)
+            if events_dir.exists():
+                try:
+                    shutil.rmtree(events_dir)
+                    logger.debug("Removed per-event socket dir: %s", events_dir)
+                except OSError as e:
+                    log_and_continue(
+                        logger,
+                        e,
+                        reason=f"an events dir {events_dir} left behind at shutdown is cleared by the next start's stale-dir removal, and shutdown must finish",
+                        level=logging.ERROR,
+                    )
+
+        if socket_path and socket_path.exists():
+            socket_path.unlink()
+            logger.debug("Removed socket: %s", socket_path)
+
+        pid_file_path = self.config.pid_file_path_obj
+        if pid_file_path and pid_file_path.exists():
+            pid_file_path.unlink()
+            logger.debug("Removed PID file: %s", pid_file_path)
+
     async def shutdown(self) -> None:
         """Gracefully shutdown the daemon.
 
         - Sets shutdown flag
+        - Removes the socket and PID files, so a new hook call lazy-starts a
+          successor instead of finding this daemon
         - Waits for active requests to complete
         - Closes server
-        - Removes socket and PID files
         - Sets shutdown event
         """
         if self._shutdown_requested:
@@ -2305,6 +2387,19 @@ class HooksDaemon:
 
         self._shutdown_requested = True
         logger.info("Shutting down daemon...")
+
+        # Leave the socket and PID file FIRST, before the drain and before any
+        # listener closes (Plan 00648 Task 3.1 review). A client treats a live
+        # PID file as "a daemon is there" and skips the lazy start, so a PID
+        # file that outlived the listener answered its connect with a refusal
+        # and the PreToolUse was denied. With the paths gone first, a hook call
+        # arriving during the drain lazy-starts a successor on the same paths,
+        # and every call this daemon already accepted is still answered by it.
+        # Nothing here removes a path later: by then the successor may own it.
+        self._release_runtime_paths()
+        # Connections already queued on the listener when the path vanished are
+        # accepted (and so counted as active requests) before the drain looks.
+        await asyncio.sleep(Timeout.DAEMON_BACKLOG_SETTLE)
 
         # Wait for active requests to complete, for at most the drain budget
         # `stop`'s SIGTERM grace (Timeout.DAEMON_SIGTERM_GRACE) is derived from.
@@ -2334,42 +2429,13 @@ class HooksDaemon:
             self.server.close()
             await self.server.wait_closed()
 
-        # Plan 00290: close every per-event listener and remove the whole
-        # events dir (unlinking each socket individually is redundant once
-        # the directory itself is gone). A no-op when the transport was
-        # never enabled (self._event_servers empty, events_dir absent).
+        # Plan 00290: close every per-event listener (its events dir was
+        # removed with the other runtime paths). A no-op when the transport
+        # was never enabled (self._event_servers empty).
         for event_server in self._event_servers.values():
             event_server.close()
             await event_server.wait_closed()
         self._event_servers = {}
-
-        socket_path = self.config.socket_path_obj
-        if socket_path is not None:
-            from claude_code_hooks_daemon.daemon.paths import get_event_socket_dir_from_untracked
-
-            events_dir = get_event_socket_dir_from_untracked(socket_path.parent)
-            if events_dir.exists():
-                try:
-                    shutil.rmtree(events_dir)
-                    logger.debug("Removed per-event socket dir: %s", events_dir)
-                except OSError as e:
-                    log_and_continue(
-                        logger,
-                        e,
-                        reason=f"an events dir {events_dir} left behind at shutdown is cleared by the next start's stale-dir removal, and shutdown must finish",
-                        level=logging.ERROR,
-                    )
-
-        # Cleanup socket file
-        if socket_path and socket_path.exists():
-            socket_path.unlink()
-            logger.debug("Removed socket: %s", socket_path)
-
-        # Cleanup PID file
-        pid_file_path = self.config.pid_file_path_obj
-        if pid_file_path and pid_file_path.exists():
-            pid_file_path.unlink()
-            logger.debug("Removed PID file: %s", pid_file_path)
 
         # started_event marks "is currently live", not "has started at
         # least once" -- clear it so a caller polling `is_set()` observes

@@ -135,6 +135,7 @@ from claude_code_hooks_daemon.daemon.process_verification import (
     is_this_users_process,
     root_names_project,
 )
+from claude_code_hooks_daemon.daemon.rss_ceiling import rss_ceiling_status_lines
 from claude_code_hooks_daemon.daemon.server import (
     DaemonAlreadyRunningError,
     DaemonIdentity,
@@ -1132,6 +1133,7 @@ def _start_under_launch_lock(
         start_lock_waiting=reporter.start_lock_waiting,
         serving=_serving,
         deferred_startup=controller.take_deferred_startup(),
+        untracked_dir=_daemon_untracked_dir(project_path),
     )
 
     try:
@@ -1712,6 +1714,24 @@ def _load_status_transport_config(project_path: Path) -> _StatusTransport:
         return _StatusTransport(None, f"{location}: {first['msg']}")
 
 
+def _rss_ceiling_status_lines(project_path: Path) -> list[str]:
+    """The RSS-ceiling lines for ``status``; an unreadable config is said, never dropped."""
+    try:
+        ceiling_mib = Config.find_and_load(project_path).daemon.memory.rss_ceiling_mib
+    except (FileNotFoundError, PydanticValidationError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                "cmd_status: no readable config means no ceiling to report; the transport "
+                "check already names an invalid config loudly"
+            ),
+            level=logging.DEBUG,
+        )
+        return ["RSS ceiling: unknown (config unreadable)"]
+    return rss_ceiling_status_lines(ceiling_mib, _daemon_untracked_dir(project_path))
+
+
 def _print_transport_status_warnings(project_path: Path, transport: _StatusTransport) -> None:
     """Print the loud transport WARNING lines: unreadable config, or an unusable relay binary."""
     if transport.problem is not None:
@@ -1772,6 +1792,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("Daemon: NOT RUNNING")
         print(f"Socket: {socket_path}")
         print(f"PID file: {pid_path}")
+        # A recycled daemon is not running until the next hook call: this is
+        # when an operator asks what happened.
+        for line in _rss_ceiling_status_lines(project_path):
+            print(line)
         _print_install_stamp_line()
         for line in last_build_lines(_daemon_untracked_dir(project_path).parent):
             print(line)
@@ -1786,6 +1810,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     print("Daemon: RUNNING")
     print(f"PID: {pid}")
     print(memory_status_line(pid))
+    for line in _rss_ceiling_status_lines(project_path):
+        print(line)
     print(f"Socket: {socket_path} ({'exists' if socket_exists else 'MISSING'})")
     print(f"PID file: {pid_path}")
     _print_install_stamp_line()
