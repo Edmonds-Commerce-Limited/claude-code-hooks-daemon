@@ -10103,3 +10103,22 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 - Judge a script's content when it is run, at least for `bash`/`sh`/`source`/`.`/`./x` naming a file in the project, by running the same content scan the Write route uses.
 - Close the finished-scan gaps above, with tests.
 - Treat YAML CI files that run shell (`run:` blocks) as scripts.
+
+### N867 — secret_file_guard: a very large script or command outruns the hook timeout and goes through unjudged
+
+**Source**: the D-RULE review of PR #422. Probes are under the coordinator session's `ci/probe-422b/`, and the timings below are copied from them.
+
+**Evidence** (the same on origin/main 1015e1291 and on the PR head):
+
+- Judging a script of 50,000 `cd "$R" && cat x` lines, or a `tar` with 100,000 `-C x` operands, takes over 150s. All eight runs were killed at the probe's 150s cap: main and the PR head, scanned and unscanned.
+- That passes the 60s hook timeout set in `.claude/settings.json`. For a timed-out PreToolUse command hook, Claude Code continues the call through the normal permission flow (vendored `hooks.md`, around line 933). So it fails open.
+- In practice, the guard's own 5s deadline (`SCAN_DEADLINE_SECONDS`) does not bound it. Smaller runs show the cost growing faster than the input: 5,000 lines take 5-10s, and 10,000 take 15s. The probe did not isolate which stage it is.
+
+**Severity**: MEDIUM. An agent cannot trip it by accident with an ordinary script, but a crafted or generated input passes the guard unjudged.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Find the stage that grows without bound, and put it under the guard's deadline.
+- On overrun, return a verdict well inside the hook timeout. For a Write or a Bash command too large to judge, that verdict is deny or an explicit advisory, following the owner's rulings on what cannot be judged. It is never a silent pass.
+- Add a timing test with a generous ceiling.
+- Also consider Claude Code's own `onFailure: "block"` on the PreToolUse hook entry (the same `hooks.md` line), so that any timeout blocks rather than passes. That is an owner decision, because it applies to every handler.
