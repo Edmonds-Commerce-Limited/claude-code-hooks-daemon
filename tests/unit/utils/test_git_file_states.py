@@ -25,6 +25,7 @@ from claude_code_hooks_daemon.utils.git_file_states import (
 from claude_code_hooks_daemon.utils.git_repo import git_deadline
 from claude_code_hooks_daemon.utils.protected_pathspecs import git_pathspecs
 from claude_code_hooks_daemon.utils.secret_file_matching import protected_among
+from tests.load_scaling import scaled_seconds
 from tests.support.git_fixtures import git_setup_timeout
 
 
@@ -349,7 +350,7 @@ class TestTheLinkPassFollowsTheCaller:
             patch.object(git_file_states, "run_git", return_value=failed),
         ):
             assert scan_git_file_states(repo, pathspecs=specs) is None
-        assert time.monotonic() - started < 5
+        assert time.monotonic() - started < scaled_seconds(5)
 
 
 class TestNonAsciiNamesAreJudged:

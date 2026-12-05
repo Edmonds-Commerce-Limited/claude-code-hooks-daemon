@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     run_git,
     run_git_records,
 )
+from tests.load_scaling import scaled_seconds
 from tests.support.git_fixtures import git_setup_timeout
 
 _KEY = "hooksdaemon.testValue"
@@ -1059,7 +1060,7 @@ class TestRunGitRecords:
         assert status == GIT_TIMED_OUT
         # The alias's ``sleep`` is a grandchild holding git's stdout: killing git
         # alone would leave this call blocked on it until the sleep ended.
-        assert elapsed < 5
+        assert elapsed < scaled_seconds(5)
 
     def test_a_set_cancel_event_stops_git_promptly(self, tmp_git_repo: Path) -> None:
         cancel = threading.Event()
@@ -1078,7 +1079,7 @@ class TestRunGitRecords:
             )
         finally:
             trigger.cancel()
-        assert time.monotonic() - started < 5
+        assert time.monotonic() - started < scaled_seconds(5)
         assert status == GIT_CANCELLED
 
     def test_an_exhausted_deadline_spawns_nothing(self, tmp_git_repo: Path) -> None:
