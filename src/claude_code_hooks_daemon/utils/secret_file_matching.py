@@ -2749,6 +2749,11 @@ _JQ_COMMAND: Final = "jq"
 _GH_COMMAND: Final = "gh"
 _GH_JQ_OPTIONS: Final = frozenset({"--jq", "-q"})
 _GH_JQ_ATTACHED_PREFIX: Final = "--jq="
+_GH_API_SUBCOMMAND: Final = "api"
+_GH_JSON_OPTION: Final = "--json"
+#: jq keywords that load a module file named by the filter (any occurrence, even
+#: in a string literal, voids the exemption).
+_JQ_MODULE_KEYWORD: Final = re.compile(r"\b(?:import|include)\b")
 #: gh options whose separate value is read as text or a file, so the word after
 #: them is never an option of its own (``gh api --input --jq``).
 _GH_VALUE_OPTIONS: Final = frozenset(
@@ -2834,6 +2839,18 @@ def _jq_filter_index(args: list[str]) -> int | None:
     return None
 
 
+def _gh_takes_jq_filter(args: list[str]) -> bool:
+    """Whether the gh command in ``args`` really takes a jq filter.
+
+    ``gh api`` does, and so does a command that carries ``--json``; elsewhere
+    ``-q`` is another option's value (``gh gist create -d -q <file>``).
+    """
+    return bool(args) and (
+        args[0] == _GH_API_SUBCOMMAND
+        or any(arg == _GH_JSON_OPTION or arg.startswith(f"{_GH_JSON_OPTION}=") for arg in args)
+    )
+
+
 def _gh_jq_value_index(args: list[str], target: int) -> bool:
     """Whether ``args[target]`` is the value of ``--jq``/``-q`` in a ``gh`` command."""
     if _END_OF_OPTIONS in args[:target]:
@@ -2889,8 +2906,11 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     position = target - host - 1
     if any(char in arg for arg in args[: position + 1] for char in _REDIRECT_CHARS):
         return False
+    if _JQ_MODULE_KEYWORD.search(words[target]):
+        # ``import "x" as $d`` and ``include "x"`` open files the filter names.
+        return False
     if words[host].rsplit("/", 1)[-1] == _GH_COMMAND:
-        return _gh_jq_value_index(args, position)
+        return _gh_takes_jq_filter(args) and _gh_jq_value_index(args, position)
     return _jq_filter_index(args) == position
 
 

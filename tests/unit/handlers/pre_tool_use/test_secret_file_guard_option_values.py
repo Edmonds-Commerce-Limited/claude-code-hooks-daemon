@@ -486,6 +486,9 @@ class TestJqFilterIsNotAFile:
             f"jq --argjson k 1 --indent 2 '.{_SUFFIX}s' sub/plain.txt",
             f"jq --slurpfile k sub/plain.txt '.{_SUFFIX}s'",
             f"echo {{}} | jq '.{_SUFFIX}s'",
+            f"gh pr list --json number -q '.{_SUFFIX}s'",
+            f"gh pr list --json number --jq '.{_SUFFIX}s'",
+            f"gh api x --jq '.{_SUFFIX}s[]'",
         ],
     )
     def test_jq_program_allowed(self, project: Path, command: str) -> None:
@@ -509,6 +512,22 @@ class TestJqFilterIsNotAFile:
             f"echo $(jq . {_PROTECTED})",
             f"cat sub/plain.txt > {_PROTECTED}",
             f"cat sub/plain.txt | cat {_PROTECTED}",
+            # jq modules open the files a filter names.
+            f"jq -n 'import \"{_PROTECTED}\" as $d; $d'",
+            f"jq -n 'include \"{_PROTECTED}\"; f'",
+            f"jq -n 'import \"./{_PROTECTED}\" as $d; $d'",
+            f"jq -n 'import \"{_PROTECTED}\" as $d; $d' > copy.json",
+            f"jq 'import \"{_PROTECTED}\" as $d; $d' sub/plain.txt",
+            f"gh api x --jq 'import \"{_PROTECTED}\" as $d; $d'",
+            f"gh api x --jq='include \"{_PROTECTED}\"; f'",
+            f"jq -L . '.{_SUFFIX}s' sub/plain.txt",
+            f"jq -L. '.{_SUFFIX}s' sub/plain.txt",
+            f"jq -Ldir '.{_SUFFIX}s' sub/plain.txt",
+            f"jq --library-path dir '.{_SUFFIX}s' sub/plain.txt",
+            f"jq --library-path=dir '.{_SUFFIX}s' sub/plain.txt",
+            # -q is another gh option's value, not the jq option.
+            f"gh gist create -d -q {_PROTECTED}",
+            f"gh release create v1 --notes -q {_PROTECTED}",
         ],
     )
     def test_file_jq_or_gh_reads_still_denied(self, project: Path, command: str) -> None:
