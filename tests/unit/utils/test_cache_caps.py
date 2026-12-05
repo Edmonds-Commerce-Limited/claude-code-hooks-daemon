@@ -98,7 +98,8 @@ class TestRepoDetectionCache:
         cap = validation.REPO_DETECTION_CACHE_MAX_ENTRIES
         with patch("subprocess.run") as run:
             run.return_value = MagicMock(
-                returncode=0, stdout="https://github.com/x/claude-code-hooks-daemon.git\n"
+                returncode=0,
+                stdout="https://github.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon.git\n",
             )
             assert is_hooks_daemon_repo(tmp_path / "first") is True
             for index in range(cap + 5):
