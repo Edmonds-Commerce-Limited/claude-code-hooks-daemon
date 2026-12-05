@@ -523,6 +523,10 @@ class TestRecoverableCommits:
         commit_file(repo, "lost.txt", "only here\n")
         git(repo, "tag", "-a", "-m", "keep", "keep-me")
         git(repo, "reset", "-q", "--hard", "origin/main")
+        # Leave the tag as the only thing holding the commit: the reset keeps it in
+        # the HEAD reflog and in ORIG_HEAD, which would protect the clone on their own.
+        git(repo, "reflog", "expire", "--expire=now", "--all")
+        git(repo, "update-ref", "-d", "ORIG_HEAD")
         findings = _classify(gp, "e")
         assert _UNHELD in " ".join(findings.protected)
         assert findings.p4_covered == ()
