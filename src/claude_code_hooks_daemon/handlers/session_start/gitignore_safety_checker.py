@@ -334,10 +334,10 @@ class GitignoreSafetyCheckerHandler(SessionStartHandlerBase):
         the protection verdicts are shared with the other sweep of this same
         event (N289b).
         """
-        states = scan_git_file_states_for_event(project_root, hook_input)
+        patterns = resolve_configured_patterns()
+        states = scan_git_file_states_for_event(project_root, hook_input, patterns)
         if states is None:
             return []
-        patterns = resolve_configured_patterns()
         found: list[_Ciphertext] = []
         for relpath in states.protected_relpaths(project_root, patterns):
             absolute = project_root / relpath
