@@ -93,6 +93,18 @@ DENIED = [
     "cd 'fx/my && dir' && cat lk",
     "echo \"$(cd 'fx/my && dir' && cat lk)\"",
     "cd 'fx/my && dir'; cat lk",
+    # A here-doc body is read by the command, one name per line (`cpio -o -L` copies what
+    # each link points to). An odd delimiter is not judged as a path, so a command with
+    # a here-doc gets no exemption at all.
+    "cd fx/$R && cpio -o -L <<'-'\nkey\n-",
+    "cd fx/$R && cpio -o --dereference <<'-'\nkey\n-",
+    "cd fx/$R && cpio -o -L <<'.'\nkey\n.",
+    "cd fx/$R && cpio -o -L <<'--'\nkey\n--",
+    "cd fx/$R && cpio -o -L <<'/'\nkey\n/",
+    'cd fx/$R && cpio -o <<"-"\nkey\n-',
+    "cd fx/$R && cpio -oL <<'-'\nkey\n-",
+    "cd fx/$R && tar -c -h -T - <<'-'\nkey\n-",
+    "cd fx/$R && tar --dereference -c -T - <<'-'\nkey\n-",
 ]
 
 # Words that read nothing protected while the link scan is complete, but that the
@@ -103,6 +115,8 @@ DENIED_UNSCANNED = [
     "cd fx/$R && source repo-a",
     "cd fx/$R && pwd; cat fx",
     "cd fx/$R && cat fx/repo-a; cd fx/repo-a",
+    "cd fx/$R && cpio -o -L <<'-'\nkey\n-",
+    "cd fx/$R && cat <<'.'\nrepo-a\n.",
 ]
 
 

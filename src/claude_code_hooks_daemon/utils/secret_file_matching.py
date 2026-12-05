@@ -6206,6 +6206,10 @@ class CwdSet(tuple[str, ...]):
         return tuple(dict.fromkeys(bases))
 
 
+#: A here-doc operator (`<<`, `<<-`), never the here-string `<<<`.
+_HEREDOC_OPENER: Final[re.Pattern[str]] = re.compile(r"(?<!<)<<(?!<)")
+
+
 class _DirectoryWalk:
     """The directories a command moves through, gathered word by word (review F1)."""
 
@@ -6378,13 +6382,16 @@ class _DirectoryWalk:
                 self._add(joined, exists=True)
 
     def result(self) -> CwdSet:
+        # A here-doc body is read by its command one name per line, and an odd delimiter
+        # (`-`, `.`, `/`) is not judged as a path: no word is exempt in such a command.
+        exempt = frozenset() if _HEREDOC_OPENER.search(self.command) else self.named_only
         return CwdSet(
             self.directories,
             list(self.existing),
             unscanned=self.unscanned,
             scanned=tuple(self.scanned),
             named=self.named,
-            not_read=frozenset(self.named_only - self.read),
+            not_read=frozenset(exempt - self.read),
         )
 
 
