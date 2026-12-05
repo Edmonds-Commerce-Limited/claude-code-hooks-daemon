@@ -15,13 +15,13 @@ import logging
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.core.transcript_reader import TranscriptReader
 from claude_code_hooks_daemon.nitpick.protocol import NitpickState
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.transcript_stream import ReverseLines
+from claude_code_hooks_daemon.utils.transcript_stream import ReverseLines, iter_lines
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ class NitpickSetup:
     assistant_messages, or None if no new messages to audit.
     """
 
-    __slots__ = ("_lock", "_reader", "_started_at", "_states")
+    __slots__ = ("_meta_lock", "_reader", "_session_locks", "_started_at", "_states")
 
     def __init__(self, started_at: datetime | None = None) -> None:
         """Initialise with shared transcript reader and empty state map.
@@ -102,7 +102,10 @@ class NitpickSetup:
         self._reader = TranscriptReader()
         self._states: dict[str, NitpickState] = {}
         self._started_at = started_at or datetime.now(UTC)
-        self._lock = threading.Lock()
+        # One lock per session, handed out under a short-held meta lock, so a
+        # slow first read in one session never blocks another session.
+        self._meta_lock = threading.Lock()
+        self._session_locks: dict[str, threading.Lock] = {}
 
     def __call__(self, hook_input: dict[str, Any], session_id: str) -> dict[str, Any] | None:
         """Read transcript and return enriched hook_input.
@@ -121,7 +124,7 @@ class NitpickSetup:
 
         # Two triggers for one session can arrive together. The read-and-update
         # of the offset is one step, so a fresh state is scanned and parsed once.
-        with self._lock:
+        with self._lock_for(session_id):
             state = self._get_or_create_state(session_id)
 
             if state.last_byte_offset == _FILE_START_OFFSET:
@@ -187,11 +190,23 @@ class NitpickSetup:
         the records written before the daemon started are never held in memory.
         A line with no usable timestamp does not stop the scan: it is audited,
         as ``_is_after_start`` audits it. Reaching byte 0 returns 0.
+
+        A transcript whose first record is already at or after the start is a
+        new session: it returns 0 without the backward scan.
+
+        The boundary assumes timestamps never decrease down the file. Records
+        before the newest pre-start record are not read, so a record stamped
+        after the start but written before an older-stamped one is not
+        audited, and neither is a record with no timestamp that sits before
+        the boundary. Records after the boundary are all audited, timestamped
+        or not.
         """
         path = Path(transcript_path)
         try:
             size = path.stat().st_size
             with path.open("rb") as handle:
+                if self._first_record_is_after_start(handle, size):
+                    return _FILE_START_OFFSET
                 cursor = size
                 boundary = size
                 for line in ReverseLines(handle, size):
@@ -211,6 +226,27 @@ class NitpickSetup:
             )
             return _FILE_START_OFFSET
         return _FILE_START_OFFSET
+
+    def _first_record_is_after_start(self, handle: IO[bytes], size: int) -> bool:
+        """Whether the first non-blank line carries a timestamp at or after the start.
+
+        Reads forward from byte 0 and stops at that line, so only one line is
+        held. A first record with no usable timestamp answers False.
+        """
+        for raw in iter_lines(handle, _FILE_START_OFFSET, size):
+            if not raw.data.strip():
+                continue
+            written_at = _line_timestamp(raw.data)
+            return written_at is not None and written_at >= self._started_at
+        return False
+
+    def _lock_for(self, session_id: str) -> threading.Lock:
+        """The lock serialising one session's read-and-update of its offset."""
+        with self._meta_lock:
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                lock = self._session_locks[session_id] = threading.Lock()
+            return lock
 
     def get_state(self, session_id: str) -> NitpickState | None:
         """Get the NitpickState for a session (for testing/inspection).
@@ -232,6 +268,7 @@ class NitpickSetup:
         Returns:
             NitpickState for the session
         """
-        if session_id not in self._states:
-            self._states[session_id] = NitpickState()
-        return self._states[session_id]
+        with self._meta_lock:
+            if session_id not in self._states:
+                self._states[session_id] = NitpickState()
+            return self._states[session_id]

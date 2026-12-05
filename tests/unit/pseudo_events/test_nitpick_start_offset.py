@@ -28,6 +28,8 @@ NEW_RECORD_COUNT = 3
 MEMORY_TEST_OLD_BYTES = 6 * 1024 * 1024
 MEMORY_TEST_PEAK_BOUND_BYTES = 1024 * 1024
 MEMORY_TEST_RECORD_TEXT_BYTES = 2000
+# Upper bound on how long a thread may be waited on in the lock tests.
+BLOCK_TIMEOUT_SECONDS = 10.0
 
 
 def _stamp(when: datetime) -> str:
@@ -221,3 +223,101 @@ class TestFirstReadIsSerialised:
                 thread.join()
 
         assert len(scans) == 1
+
+    def test_a_slow_first_read_in_one_session_does_not_block_another_session(
+        self, tmp_path: Path
+    ) -> None:
+        path_a = tmp_path / "a.jsonl"
+        path_b = tmp_path / "b.jsonl"
+        _write(path_a, [_old(0), _new(0)])
+        _write(path_b, [_old(0), _new(1)])
+        setup = NitpickSetup(started_at=DAEMON_START)
+        a_inside = threading.Event()
+        release_a = threading.Event()
+        original = TranscriptReader.read_incremental
+
+        def gated(self: TranscriptReader, transcript_path: str, byte_offset: int) -> Any:
+            if transcript_path == str(path_a):
+                a_inside.set()
+                assert release_a.wait(timeout=BLOCK_TIMEOUT_SECONDS)
+            return original(self, transcript_path, byte_offset)
+
+        results: dict[str, Any] = {}
+
+        def fire(name: str, path: Path) -> None:
+            results[name] = setup({HookInputField.TRANSCRIPT_PATH: str(path)}, name)
+
+        with patch.object(TranscriptReader, "read_incremental", gated):
+            thread_a = threading.Thread(target=fire, args=("a", path_a))
+            thread_b = threading.Thread(target=fire, args=("b", path_b))
+            thread_a.start()
+            assert a_inside.wait(timeout=BLOCK_TIMEOUT_SECONDS)
+            thread_b.start()
+            thread_b.join(timeout=BLOCK_TIMEOUT_SECONDS)
+            b_finished = not thread_b.is_alive()
+            release_a.set()
+            thread_a.join(timeout=BLOCK_TIMEOUT_SECONDS)
+
+        assert b_finished, "session B waited on session A's first read"
+        assert results["b"] is not None
+        assert results["a"] is not None
+
+
+class TestNewSessionSkipsTheBackwardScan:
+    def test_a_first_record_after_the_start_returns_zero_without_scanning(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "t.jsonl"
+        _write(path, [_new(i) for i in range(NEW_RECORD_COUNT)])
+        setup = NitpickSetup(started_at=DAEMON_START)
+
+        with patch("claude_code_hooks_daemon.pseudo_events.nitpick.ReverseLines") as scan:
+            offset = setup._first_offset_at_or_after_start(str(path))
+
+        assert offset == 0
+        scan.assert_not_called()
+
+    def test_a_first_record_before_the_start_still_scans(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.jsonl"
+        offsets = _write(path, [_old(0), _new(0)])
+        setup = NitpickSetup(started_at=DAEMON_START)
+
+        assert setup._first_offset_at_or_after_start(str(path)) == offsets[1]
+
+
+class TestLineShapes:
+    def test_crlf_line_endings_keep_exact_offsets(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.jsonl"
+        lines = [json.dumps(_old(0)), json.dumps(_old(1)), json.dumps(_new(0))]
+        path.write_bytes(b"\r\n".join(line.encode() for line in lines) + b"\r\n")
+        boundary = sum(len(line) + 2 for line in lines[:2])
+
+        setup = NitpickSetup(started_at=DAEMON_START)
+
+        assert setup._first_offset_at_or_after_start(str(path)) == boundary
+        result = setup({HookInputField.TRANSCRIPT_PATH: str(path)}, "s")
+        assert result is not None
+        assert [m["uuid"] for m in result["assistant_messages"]] == ["new-0"]
+
+    def test_a_timestamp_equal_to_the_start_is_audited(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.jsonl"
+        exact = _entry("exact", "at the start", DAEMON_START)
+        offsets = _write(path, [_old(0), exact, _new(0)])
+
+        setup = NitpickSetup(started_at=DAEMON_START)
+
+        assert setup._first_offset_at_or_after_start(str(path)) == offsets[1]
+        result = setup({HookInputField.TRANSCRIPT_PATH: str(path)}, "s")
+        assert result is not None
+        assert [m["uuid"] for m in result["assistant_messages"]] == ["exact", "new-0"]
+
+    def test_an_unterminated_last_line_is_audited(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.jsonl"
+        first = json.dumps(_old(0))
+        path.write_text(first + "\n" + json.dumps(_new(0)))
+        setup = NitpickSetup(started_at=DAEMON_START)
+
+        assert setup._first_offset_at_or_after_start(str(path)) == len(first) + 1
+        result = setup({HookInputField.TRANSCRIPT_PATH: str(path)}, "s")
+        assert result is not None
+        assert [m["uuid"] for m in result["assistant_messages"]] == ["new-0"]

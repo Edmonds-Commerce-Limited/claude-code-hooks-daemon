@@ -10,5 +10,7 @@ written before the daemon started. On a 228 MB transcript that peaked at about
 scans the transcript backwards, a small chunk at a time, to the first record
 written at or after the daemon start, and parses only from there. A session
 that began after the daemon started is still audited from its first message,
-and records without a timestamp are still audited. Concurrent triggers for one
-session no longer read the same transcript twice.
+and a record without a timestamp is still audited when it sits after that
+point; such records before it are no longer audited. Concurrent triggers for
+one session no longer read the same transcript twice, and a slow first read in
+one session does not hold up another.
