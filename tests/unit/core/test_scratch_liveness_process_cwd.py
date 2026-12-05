@@ -281,7 +281,7 @@ class TestDenyByDefault:
     PRE = f"PRE={CHDIR} {WORKTREE}"
     ENVIRON = f"PWD={OTHER_WORKTREE}"
 
-    ROUND_FOUR: ClassVar[list[tuple[str, str]]] = [
+    RUN_TIME_COMMAND_CASES: ClassVar[list[tuple[str, str]]] = [
         ('MSG="a b" $PRE && cat {f}', PRE),
         ("X='a b' $PRE && cat {f}", PRE),
         ("T=$(date +%s) $PRE && cat {f}", PRE),
@@ -296,12 +296,12 @@ class TestDenyByDefault:
         ("cat `echo {f}`", ""),
     ]
 
-    @pytest.mark.parametrize("user, extra", ROUND_FOUR)
+    @pytest.mark.parametrize("user, extra", RUN_TIME_COMMAND_CASES)
     def test_inside_the_wrapper_literal_is_held(self, user: str, extra: str) -> None:
         wrapper = claude_wrapped(user.format(f=FILE_RELATIVE))
         assert process_entry(wrapper, OTHER_WORKTREE, f"{self.ENVIRON} {extra}") is True
 
-    @pytest.mark.parametrize("user, extra", ROUND_FOUR)
+    @pytest.mark.parametrize("user, extra", RUN_TIME_COMMAND_CASES)
     def test_bare_is_held(self, user: str, extra: str) -> None:
         command = "bash -c " + user.format(f=FILE_RELATIVE)
         assert process_entry(command, OTHER_WORKTREE, f"{self.ENVIRON} {extra}") is True
@@ -357,10 +357,59 @@ class TestDenyByDefault:
         environ = f"{self.ENVIRON} {NOISY_ENVIRON} OLDPWD=/main"
         assert process_entry(CLAUDE_WRAPPER_CURRENT, OTHER_WORKTREE, environ) is False
 
-    @pytest.mark.parametrize("user, extra", ROUND_FOUR)
+    @pytest.mark.parametrize("user, extra", RUN_TIME_COMMAND_CASES)
     def test_inside_the_current_wrapper_literal_is_held(self, user: str, extra: str) -> None:
         wrapper = claude_wrapped_current(user.format(f=FILE_RELATIVE))
         assert process_entry(wrapper, OTHER_WORKTREE, f"{self.ENVIRON} {extra}") is True
+
+    @pytest.mark.parametrize(
+        "user",
+        [
+            "X=1;$PRE && cat {f}",
+            "X=1&&$PRE&&cat {f}",
+            "A=b|$PRE; cat {f}",
+        ],
+    )
+    def test_a_statement_after_an_assignment_is_not_taken_into_it(self, user: str) -> None:
+        wrapper = claude_wrapped(user.format(f=FILE_RELATIVE))
+        assert process_entry(wrapper, OTHER_WORKTREE, f"{self.ENVIRON} {self.PRE}") is True
+
+    @pytest.mark.parametrize("name", ["BASH_ENV", "ENV"])
+    def test_a_startup_file_variable_in_the_environment_is_held(self, name: str) -> None:
+        environ = f"{self.ENVIRON} {name}=/tmp/rc.sh"
+        assert process_entry(CLAUDE_WRAPPER, OTHER_WORKTREE, environ) is True
+
+    def test_an_empty_startup_file_variable_is_not_held(self) -> None:
+        assert process_entry(CLAUDE_WRAPPER, OTHER_WORKTREE, f"{self.ENVIRON} BASH_ENV=") is False
+
+    @pytest.mark.parametrize(
+        "variant",
+        [
+            lambda w: w.replace("'\\''", "'\"'\"'"),
+            lambda w: w.replace(" < /dev/null", ""),
+        ],
+        ids=["double-quote-encoding", "no-dev-null"],
+    )
+    def test_the_other_live_wrapper_shapes_are_released_with_a_plain_command(
+        self, variant: Callable[[str], str]
+    ) -> None:
+        wrapper = variant(claude_wrapped(f"echo 'it'; cat {FILE_RELATIVE}"))
+        assert wrapper != claude_wrapped(f"echo 'it'; cat {FILE_RELATIVE}")
+        assert process_entry(wrapper, OTHER_WORKTREE, self.ENVIRON) is False
+
+    @pytest.mark.parametrize(
+        "variant",
+        [
+            lambda w: w.replace("'\\''", "'\"'\"'"),
+            lambda w: w.replace(" < /dev/null", ""),
+        ],
+        ids=["double-quote-encoding", "no-dev-null"],
+    )
+    def test_the_other_live_wrapper_shapes_are_held_with_code_inside(
+        self, variant: Callable[[str], str]
+    ) -> None:
+        wrapper = variant(claude_wrapped(f"echo 'it'; $PRE && cat {FILE_RELATIVE}"))
+        assert process_entry(wrapper, OTHER_WORKTREE, f"{self.ENVIRON} {self.PRE}") is True
 
     @pytest.mark.parametrize("make", [claude_wrapped, claude_wrapped_current])
     def test_a_directory_change_in_the_prelude_is_held(self, make: Callable[[str], str]) -> None:
@@ -401,7 +450,7 @@ class TestACommandLineThatRunsUnseenCodeHolds:
         environ = f"{self.ENVIRON} {extra}".strip()
         assert process_entry(command, OTHER_WORKTREE, environ) is True
 
-    STATEMENT_STARTS: ClassVar[list[tuple[str, str]]] = [
+    STATEMENT_START_CASES: ClassVar[list[tuple[str, str]]] = [
         ("$PRE && cat {f}", PRE),
         ('source "$RC" && cat {f}', "RC=rcfile"),
         ('. "$RC" && cat {f}', "RC=rcfile"),
@@ -422,7 +471,7 @@ class TestACommandLineThatRunsUnseenCodeHolds:
         ('exec source "$RC"; cat {f}', "RC=rcfile"),
     ]
 
-    @pytest.mark.parametrize("user, extra", STATEMENT_STARTS)
+    @pytest.mark.parametrize("user, extra", STATEMENT_START_CASES)
     def test_a_statement_start_inside_the_claude_code_eval_literal_is_held(
         self, user: str, extra: str
     ) -> None:
@@ -430,7 +479,7 @@ class TestACommandLineThatRunsUnseenCodeHolds:
         environ = f"{self.ENVIRON} {extra}".strip()
         assert process_entry(wrapper, OTHER_WORKTREE, environ) is True
 
-    @pytest.mark.parametrize("user, extra", STATEMENT_STARTS)
+    @pytest.mark.parametrize("user, extra", STATEMENT_START_CASES)
     def test_a_statement_start_in_a_bare_dash_c_script_is_held(self, user: str, extra: str) -> None:
         environ = f"{self.ENVIRON} {extra}".strip()
         command = "bash -c " + user.format(f=FILE_RELATIVE)
@@ -439,10 +488,6 @@ class TestACommandLineThatRunsUnseenCodeHolds:
     def test_a_dash_c_double_dash_script_is_held(self) -> None:
         command = f'bash -c -- "$PRE"; cat {FILE_RELATIVE}'
         assert process_entry(command, OTHER_WORKTREE, f"{self.ENVIRON} {self.PRE}") is True
-
-    def test_the_real_claude_code_wrapper_is_judged_elsewhere(self) -> None:
-        environ = f"PWD={OTHER_WORKTREE} {NOISY_ENVIRON} OLDPWD=/main"
-        assert process_entry(CLAUDE_WRAPPER, OTHER_WORKTREE, environ) is False
 
     def test_a_snapshot_is_the_only_source_that_is_seen_through(self) -> None:
         other = CLAUDE_WRAPPER.replace(SNAPSHOT, "/tmp/rc.sh")

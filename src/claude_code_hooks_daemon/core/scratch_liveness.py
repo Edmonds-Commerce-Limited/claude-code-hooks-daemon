@@ -506,11 +506,19 @@ _BASE_CHANGE = re.compile(
 _WRAPPER_START = re.compile(
     r"^\S*bash -c source [\w./-]*/\.claude/shell-snapshots/snapshot-[\w.-]*\.sh(?=\s)"
 )
-#: The end of that line: ``eval '<literal>'`` (``'\''`` is an embedded quote), then the
-#: line that records the final directory. The literal is the user's command.
+#: The end of that line: ``eval '<literal>'`` (``'\''`` or ``'"'"'`` is an embedded quote),
+#: then the line that records the final directory (``< /dev/null`` is optional). The
+#: literal is the user's command.
 _WRAPPER_EVAL = re.compile(
-    r"eval '(?P<literal>(?:[^']|'\\'')*)' < /dev/null && pwd -P >\| /tmp/claude-[0-9a-f]+-cwd\s*$"
+    r"eval '(?P<literal>(?:[^']|'\\''|'\"'\"')*)'(?: < /dev/null)? && pwd -P >\| "
+    r"/tmp/claude-[0-9a-f]+-cwd\s*$"
 )
+
+#: Where a ``$`` test ends a word. Not ``{}()``: ``${X:+...}`` inside a value still parses.
+_DOLLAR_WORD_BREAKS = re.compile(r"[\s;&|]+")
+
+#: A non-empty ``BASH_ENV=`` or ``ENV=`` entry: the shell sources that file, which can ``cd``.
+_STARTUP_FILE_VARIABLE = re.compile(r"(?:^|[\s\x00])(?:BASH_ENV|ENV)=\S")
 
 #: A ``NAME=`` word: its value may hold ``$`` (``PATH=/x/bin:$PATH``) and runs nothing.
 _ASSIGNMENT_WORD = re.compile(r"[A-Za-z_]\w*=")
@@ -538,7 +546,7 @@ def _split_claude_wrapper(command_line: str) -> tuple[str, str] | None:
     end = _WRAPPER_EVAL.search(command_line, start.end())
     if end is None:
         return None
-    literal = end.group("literal").replace("'\\''", "'")
+    literal = end.group("literal").replace("'\\''", "'").replace("'\"'\"'", "'")
     return command_line[start.end() : end.start()], literal
 
 
@@ -559,22 +567,23 @@ def _runs_unseen_code(command_line: str, environment: str) -> bool:
     A list of statement starts can never be complete; a false hold only delays
     cleanup by the life of the process.
     """
-    if _EXPORTED_FUNCTION in environment:
+    if _EXPORTED_FUNCTION in environment or _STARTUP_FILE_VARIABLE.search(environment):
         return True
     text = command_line
     split = _split_claude_wrapper(command_line)
     if split is not None:
         # The prelude is Claude Code's own text, fixed by the release and not by the
         # user's command (which is only the literal), so the word rule would hold on
-        # its own `$` and `eval`. A directory change in it still holds.
-        prelude, text = split
-        if _BASE_CHANGE.search(prelude):
-            return True
+        # its own `$` and `eval`. A directory change in it is held by the caller,
+        # which searches the whole line for :data:`_BASE_CHANGE`.
+        _, text = split
     if "`" in text:
         return True
     if any(_word_runs_code(word) for word in _WORD_BREAKS.split(text)):
         return True
-    return any("$" in word and not _ASSIGNMENT_WORD.match(word) for word in text.split())
+    return any(
+        "$" in word and not _ASSIGNMENT_WORD.match(word) for word in _DOLLAR_WORD_BREAKS.split(text)
+    )
 
 
 #: A single ``&`` backgrounds the statement before it (the ``cd`` runs in a subshell);
