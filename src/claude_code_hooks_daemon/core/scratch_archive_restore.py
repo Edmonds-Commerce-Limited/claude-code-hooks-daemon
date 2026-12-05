@@ -105,6 +105,7 @@ _KINDS = {
     tarfile.DIRTYPE: "dir",
     tarfile.REGTYPE: "file",
     tarfile.AREGTYPE: "file",
+    tarfile.GNUTYPE_SPARSE: "file",
     tarfile.SYMTYPE: "symlink",
 }
 _STORED_KINDS = ("dir", "file", "symlink")

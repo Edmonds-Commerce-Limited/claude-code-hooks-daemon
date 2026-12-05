@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core.scratch_archive_facts import entry_in_use
 from claude_code_hooks_daemon.core.scratch_liveness import (
+    ENVIRON_SEPARATOR,
     BackgroundRecords,
     LivenessInputs,
     checkout_root,
@@ -727,8 +729,33 @@ class TestLiveProcessesHoldWhatTheyName:
         (proc / "123" / "fd").mkdir()
         reading = read_process_cwds(proc_root=proc, own_pid=999)
         text = reading.texts[123]
+        assert ENVIRON_SEPARATOR in text
         assert "-C untracked/scratch/x" in text
         assert "OUT=untracked/scratch/y" in text
+
+    @pytest.mark.parametrize("word", ["CDPATH=..", "OLDPWD=.."])
+    def test_a_harmless_environment_does_not_hold_another_checkouts_entry(
+        self, tmp_path: Path, word: str
+    ) -> None:
+        # Read from a fake /proc, so the real separator between the two parts is used.
+        proc = tmp_path / "proc"
+        other = tmp_path / "other"
+        other.mkdir()
+        (proc / "123").mkdir(parents=True)
+        (proc / "123" / "cwd").symlink_to(other)
+        (proc / "123" / "cmdline").write_bytes(b"cat\0untracked/scratch/qa2.txt\0")
+        environ = f"PWD={other}\0{word}\0HOME=/root\0".encode()
+        (proc / "123" / "environ").write_bytes(environ)
+        (proc / "123" / "fd").mkdir()
+        reading = read_process_cwds(proc_root=proc, own_pid=999)
+        held = entry_in_use(
+            "qa2.txt",
+            root=tmp_path / "work" / "untracked" / "scratch",
+            relative_root="untracked/scratch",
+            reading=reading,
+            background=BackgroundRecords(()),
+        )
+        assert held is False
 
     def test_an_unreadable_environment_is_an_unreadable_process(self, tmp_path: Path) -> None:
         proc = tmp_path / "proc"

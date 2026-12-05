@@ -10140,3 +10140,36 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 - Pass every excerpt of caller text that the parsing utilities log through the shared redactor (`redact_structure_active`), or log only a length and an offset.
 - Have the secret_file_guard second scan blank out option words rather than delete them, so a valid expansion stays closed.
 - Add a test that a fixture term inside a malformed expansion never reaches a captured log record.
+
+### N869 — branch-sweep: a relative path in another checkout's process holds this checkout's entry LIVE
+
+**Source**: `branch-sweep --clean --remote --apply` (sweep 34) kept a merged worktree: `evacuation refused: qa2.txt: LIVE (process N names the entry in its command line or environment)`.
+
+**Evidence**:
+
+- The process had its working directory in a different worktree, and its command line named `untracked/scratch/qa2.txt` (relative). Resolved against that process's directory the text names the other worktree's file, not the entry being judged.
+- `_cwd_elsewhere` in `scratch_liveness.py` already resolves a bare relative path against the process's cwd, but it refused to do so when the process text held a base-changing word (`cd`, `-C`, `--directory`) or `..` anywhere. The text it tested was the command line AND the environment joined together, so a `CDPATH`, a `LESS=..` or similar environment value held the entry.
+
+**Severity**: MEDIUM. It keeps a merged branch's worktree, and the owner's top priority is that tooling cleans merged branches.
+
+**Status**: ✅ Fixed on branch fix-sweep-false-keeps. The command line and the environment are now joined with `ENVIRON_SEPARATOR` (it holds a NUL, which the text never otherwise has), and only the command-line part is tested for base-changing words and `..`, and only when the relative path occurs in the command line. A path named only in the environment (a command line of `eval "$CMD"`) is judged on the whole text as before, so an environment that could move the base keeps the entry LIVE. The command line is released only when everything it runs is visible text; anything that could run hidden code keeps the entry LIVE (`_runs_unseen_code`, deny by default, replacing four rounds of statement-start lists that each missed a start). The Claude Code wrapper is recognised by structure, not text (it starts with `bash -c source <*/.claude/shell-snapshots/snapshot-*.sh>` and ends with `eval '<literal>'`, optionally followed by `< /dev/null`, then `&& pwd -P >| /tmp/claude-<hex>-cwd`; an embedded quote is `'\''` or `'"'"'`): the prelude between is Claude Code's own and is not judged by the word rule (a `cd`/`pushd`/`-C` in it still holds), and only the decoded literal is judged; a line that is not a recognised wrapper is judged whole. An exact-text match of the prelude broke on a live Claude Code release (a probe of a real parent shell held). The entry is kept LIVE if the judged text holds a backtick, the word `eval`, `source` or `.` in any quoting, or a `$` outside the value of a `NAME=value` word, or if the environment holds a `BASH_FUNC_` exported function or a non-empty `BASH_ENV`/`ENV` (the shell sources that file, which can `cd`); the `$` test ends a word at whitespace, `;`, `&` and `|`. A false hold only delays cleanup by the life of the process. The real wrapper with the N869 user command is released. When the path is named only in the environment, the wrapper's literal does not hold it, so the whole line is judged and the entry holds (safe). An unknown cwd, a missing or differing `PWD`, a `cd` or `..` in the command line, and a process in the same checkout all still hold. Tests in `test_scratch_liveness_process_cwd.py`, and a fake `/proc` read in `test_scratch_liveness.py`.
+
+### N870 — branch-sweep: a sparse file in a scratch entry refuses evacuation for ever
+
+**Source**: the same sweep: `evacuation refused: m2: '<path>' is sparse; a restore would write it dense`.
+
+**Evidence**: `refuse_unrestorable` in `scratch_archive_pack.py` refused any entry holding a sparse file, on the belief that GNU tar restores a hole as written zeros. Experiment (GNU tar 1.35): a 50 MiB file with one 5-byte write packs to 12 KiB with `--create --sparse`, extracts as a 4 KiB-on-disk file with identical bytes; without `--sparse` the archive is 50 MiB and the restored file is dense. So the refusal was avoidable.
+
+**Severity**: MEDIUM. A built binary or a sparse image in an entry kept it, and its worktree, for ever.
+
+**Status**: ✅ Fixed on branch fix-sweep-false-keeps. `tar_create_args()` now passes `--sparse` (and the single-entry pack uses it instead of its own copy of the argv); the sparse refusal is gone; the header checks accept the GNU sparse member type. The xattr refusal stays (tar keeps no xattrs). Tests in the pack, batch and restore test files, including a round trip that restores the same bytes, still sparse.
+
+### N871 — secret_file_guard: the `\0` argument of `tr` is read as a path that cannot be resolved
+
+**Source**: a Bash command of the shape `readlink /proc/<pid>/cwd; tr '\0' ' ' < /proc/<pid>/cmdline | grep -o -E "..."`.
+
+**Evidence**: it was denied R-SECRET-BASH-MENTION ("a path in this command could not be resolved through a link"), naming the word `\0` at line 1, column 33. The same `tr '\0' ' ' < /proc/<pid>/cmdline | grep ...` without the `readlink` statement was allowed one call earlier. The `\0` argument of `tr` is a character escape, not a path.
+
+**Severity**: LOW. It fails closed and costs one retry.
+
+**Status**: ⬜ Open. Fix direction: do not treat a quoted `tr` operand (or a word with no `/`, in command-argument position of a known text filter) as a path to resolve; add a test with the two command shapes above.
