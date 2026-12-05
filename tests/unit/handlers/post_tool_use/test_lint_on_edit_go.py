@@ -145,6 +145,8 @@ class TestMockedShapes:
         [
             "go: go.mod requires go >= 1.27 (running go 1.26.0; GOTOOLCHAIN=local)\n",
             "go: go.work requires go >= 1.27 (running go 1.26.0; GOTOOLCHAIN=local)\n",
+            "go: ../go.work requires go >= 1.27 (running go 1.26.0; GOTOOLCHAIN=local)\n",
+            "go: /srv/ws/go.work requires go >= 1.27 (running go 1.26.0; GOTOOLCHAIN=local)\n",
             "go: downloading go1.27 (linux/arm64)\n"
             "go: download go1.27 for linux/arm64: toolchain not available\n",
         ],

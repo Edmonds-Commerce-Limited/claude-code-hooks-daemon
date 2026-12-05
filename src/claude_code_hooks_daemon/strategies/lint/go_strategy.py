@@ -36,12 +36,15 @@ _MODULE_CONTEXT_MARKERS: tuple[str, ...] = (
 # The installed Go cannot satisfy the module's `go` directive and will not fetch
 # a newer toolchain (`GOTOOLCHAIN=local`, or the download fails). Real messages:
 #   go: go.mod requires go >= 1.27 (running go 1.26.0; GOTOOLCHAIN=local)
+#   go: ../go.work requires go >= 1.27 (running go 1.26.0; GOTOOLCHAIN=local)
 #   go: download go1.27 for linux/arm64: toolchain not available
+# Go names the file by its path relative to vet's working directory (the module
+# root), so a go.work above the module appears as `../go.work`, or absolute.
 # Anchored to the start of a line with the `go: ` prefix the go command itself
 # prints, so a vet finding that merely quotes the text (`./f.go:5:2: ...`) is
 # never taken for an environment fault.
 _TOOLCHAIN_MISMATCH = re.compile(
-    r"^go: (?:go\.(?:mod|work) requires go >= \S+"
+    r"^go: (?:\S*go\.(?:mod|work) requires go >= \S+"
     r"|download go\S+ for \S+: toolchain not available)",
     re.MULTILINE,
 )
@@ -123,9 +126,9 @@ class GoLintStrategy:
         )
 
     def is_tool_unavailable_output(self, output: str) -> bool:
-        """Recognise `go vet` failing for want of a module rather than for code.
+        """Recognise `go vet` failing for want of a module, or of a new enough toolchain, rather than for code.
 
-        See ``_MODULE_CONTEXT_MARKERS``. `go` is on PATH and runs, so the
+        See ``_MODULE_CONTEXT_MARKERS`` and ``_TOOLCHAIN_MISMATCH``. `go` is on PATH and runs, so the
         handler's usual "tool absent" signal (FileNotFoundError) never fires,
         yet the non-zero exit says nothing about the file -- it never got that
         far. Degrading to an advisory ALLOW keeps a valid `.go` file writable
