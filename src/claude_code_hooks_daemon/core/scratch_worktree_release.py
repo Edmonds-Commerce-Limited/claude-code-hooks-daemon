@@ -37,6 +37,8 @@ WorktreeGit = Callable[..., GitResult]
 _HEADS: Final[str] = "refs/heads/"
 _SHORT_SHA: Final[int] = 12
 _GITLINK_MODE: Final[str] = "160000 "
+#: Ref namespaces git stores in the worktree's own record, so they go when it is pruned.
+_PER_WORKTREE_REFS: Final[tuple[str, ...]] = ("refs/worktree/", "refs/bisect/", "refs/rewritten/")
 #: ``status --porcelain=v1 -z`` records are ``XY path``.
 _STATUS_PATH_OFFSET: Final[int] = 3
 
@@ -45,7 +47,8 @@ BRANCH_HOLD: Final[str] = (
 )
 UNREADABLE_HOLD: Final[str] = "could not be checked for release ({what} failed): left in place"
 UNHELD_HEAD_HOLD: Final[str] = (
-    "is detached at {sha}, which no ref holds, so removing it would lose that commit: "
+    "is detached at {sha}, which no ref holds (a ref private to the worktree, such as "
+    "refs/worktree/* or refs/bisect/*, is deleted with it), so removing it would lose that commit: "
     "run `git branch <name> {sha}` in it so a ref holds it, and the scratch sweep then "
     "releases it"
 )
@@ -78,10 +81,14 @@ def worktree_hold(run: WorktreeGit) -> str:
     sha = revision.stdout.strip()
     if revision.returncode != 0 or not sha:
         return UNREADABLE_HOLD.format(what="rev-parse HEAD")
-    holders = run("for-each-ref", "--count=1", "--contains", sha, "--format=%(refname)")
+    holders = run("for-each-ref", "--contains", sha, "--format=%(refname)")
     if holders.returncode != 0:
         return UNREADABLE_HOLD.format(what="for-each-ref --contains")
-    if not holders.stdout.strip():
+    # Run on the worktree's record, git also lists the refs kept inside it, which the prune
+    # deletes with the record: only a shared ref keeps the commit.
+    if not any(
+        ref and not ref.startswith(_PER_WORKTREE_REFS) for ref in holders.stdout.splitlines()
+    ):
         return UNHELD_HEAD_HOLD.format(sha=sha[:_SHORT_SHA])
     status = run("status", "--porcelain=v1", "-z", "--untracked-files=no")
     if status.returncode != 0:

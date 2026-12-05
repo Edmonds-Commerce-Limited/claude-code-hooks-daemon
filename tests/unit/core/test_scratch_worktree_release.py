@@ -98,6 +98,39 @@ class TestOtherWorktreesStayProtected:
         assert sha[:12] in text
         assert findings.releasable_worktrees == ()
 
+    @pytest.mark.parametrize("ref", ["refs/worktree/keep", "refs/bisect/bad"])
+    def test_a_ref_private_to_the_worktree_does_not_hold_its_head(
+        self, gp: GitProject, ref: str
+    ) -> None:
+        # The record's directory, and every ref stored in it, is deleted by the prune.
+        target = _detached(gp, "wt")
+        commit_file(target, "work.txt", "only here\n", "private")
+        git(target, "update-ref", ref, "HEAD")
+        findings = _classify(gp, "wt")
+        text = " ".join(findings.protected)
+        assert "no ref" in text
+        assert "private to the worktree" in text
+        assert findings.releasable_worktrees == ()
+
+    def test_a_shared_ref_alongside_a_private_one_still_releases_it(self, gp: GitProject) -> None:
+        target = _detached(gp, "wt")
+        commit_file(target, "work.txt", "held\n", "held")
+        git(target, "update-ref", "refs/worktree/keep", "HEAD")
+        git(target, "branch", "keep")
+        assert _classify(gp, "wt").releasable_worktrees == ("wt",)
+
+    def test_a_committed_gitlink_protects_it(self, gp: GitProject) -> None:
+        target = _detached(gp, "wt")
+        head = git(target, "rev-parse", "HEAD")
+        git(target, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
+        git(target, "commit", "-q", "-m", "gitlink")
+        git(target, "branch", "keep")
+        findings = _classify(gp, "wt")
+        text = " ".join(findings.protected)
+        assert "gitlink" in text
+        assert "sub" in text
+        assert findings.releasable_worktrees == ()
+
     def test_uncommitted_tracked_changes_protect_it(self, gp: GitProject) -> None:
         target = _detached(gp, "wt")
         (target / "src" / "app.py").write_text("edited\n")
