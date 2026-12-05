@@ -6,6 +6,7 @@ ignore rule matches it -- including a TRACKED file an ignore rule matches,
 which ``--others`` alone never reports.
 """
 
+import dataclasses
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -192,6 +193,47 @@ class TestScanIsSharedWithinOneEvent:
 
     def test_not_a_repository_is_none(self, tmp_path: Path) -> None:
         assert scan_git_file_states_for_event(tmp_path, {}) is None
+
+
+class TestScanRetainsLessMemory:
+    """Plan 00648 (#401): one scan kept every path in a union set as well as in
+    the per-state sets, and the event scan listed every ignored file although
+    both sweeps judge only protected ones."""
+
+    PATTERNS = ("*.tok",)
+
+    def test_all_paths_is_derived_not_stored(self, repo: Path) -> None:
+        states = scan_git_file_states(repo)
+        assert states is not None
+        assert "all_paths" not in {f.name for f in dataclasses.fields(states)}
+        assert states.all_paths is not states.all_paths
+
+    def test_the_event_scan_lists_only_ignored_files_a_pattern_can_select(self, repo: Path) -> None:
+        (repo / ".gitignore").write_text("*.tok\nnoise.log\n")
+        (repo / "secret.tok").write_text("x\n")
+        (repo / "noise.log").write_text("x\n")
+        narrow = scan_git_file_states_for_event(repo, {}, self.PATTERNS)
+        full = scan_git_file_states(repo)
+        assert narrow is not None
+        assert full is not None
+        assert "noise.log" in full.ignored_untracked
+        assert "noise.log" not in narrow.ignored_untracked
+        assert narrow.protected_relpaths(repo, self.PATTERNS) == full.protected_relpaths(
+            repo, self.PATTERNS
+        )
+        assert narrow.is_ignored("secret.tok")
+
+    def test_a_pattern_set_without_a_sound_pathspec_lists_everything(self, repo: Path) -> None:
+        with patch.object(git_file_states, "git_pathspecs", return_value=None):
+            states = scan_git_file_states_for_event(repo, {}, self.PATTERNS)
+        assert states is not None
+        assert "ignored.txt" in states.ignored_untracked
+
+    def test_other_patterns_on_the_same_event_rescan(self, repo: Path) -> None:
+        event: dict[str, object] = {}
+        first = scan_git_file_states_for_event(repo, event, self.PATTERNS)
+        second = scan_git_file_states_for_event(repo, event, ("*.other",))
+        assert first is not second
 
 
 class TestProtectedRelpaths:

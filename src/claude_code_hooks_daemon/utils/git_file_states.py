@@ -15,12 +15,13 @@ import logging
 import re
 import threading
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.git_repo import run_git
-from claude_code_hooks_daemon.utils.protected_pathspecs import PATHSPEC_MAGIC
+from claude_code_hooks_daemon.utils.protected_pathspecs import PATHSPEC_MAGIC, git_pathspecs
 from claude_code_hooks_daemon.utils.secret_file_matching import protected_among
 
 logger = logging.getLogger(__name__)
@@ -39,11 +40,21 @@ class GitFileStates:
     tracked: frozenset[str]
     ignored_untracked: frozenset[str]
     ignored_tracked: frozenset[str]
-    all_paths: frozenset[str]
+    visible: frozenset[str]
     # Verdicts already reached, keyed by project root and pattern set (N289b).
     _protected: dict[tuple[str, tuple[str, ...]], list[str]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+
+    @property
+    def all_paths(self) -> frozenset[str]:
+        """Every path git knows of, built on demand.
+
+        Not stored: a union set kept beside the three it is made of held a
+        second hash table of every path for as long as the scan lived (Plan
+        00648). The one internal use sorts the paths and needs no set.
+        """
+        return self.tracked | self.visible | self.ignored_untracked
 
     def is_ignored(self, relpath: str) -> bool:
         """True when an ignore rule matches ``relpath``, tracked or not."""
@@ -59,7 +70,9 @@ class GitFileStates:
         key = (str(project_root), patterns)
         cached = self._protected.get(key)
         if cached is None:
-            relpaths = sorted(self.all_paths)
+            # The three states never share a path (git lists a file once per
+            # listing and ``--others`` excludes tracked ones), so no set is needed.
+            relpaths = sorted(chain(self.tracked, self.visible, self.ignored_untracked))
             absolutes = [str(project_root / relpath) for relpath in relpaths]
             hits = set(protected_among(absolutes, patterns))
             cached = [r for r, a in zip(relpaths, absolutes, strict=True) if a in hits]
@@ -115,31 +128,39 @@ def scan_git_file_states(
         tracked=tracked,
         ignored_untracked=ignored_untracked,
         ignored_tracked=ignored_tracked,
-        all_paths=tracked | visible | ignored_untracked,
+        visible=visible,
     )
 
 
-_event_scan: tuple[object, str, GitFileStates | None] | None = None
+_event_scan: tuple[object, tuple[str, tuple[str, ...] | None], GitFileStates | None] | None = None
 _event_scan_lock = threading.Lock()
 
 
-def scan_git_file_states_for_event(project_root: Path, event: object) -> GitFileStates | None:
+def scan_git_file_states_for_event(
+    project_root: Path, event: object, patterns: tuple[str, ...] | None = None
+) -> GitFileStates | None:
     """:func:`scan_git_file_states`, shared by every handler of ONE event dispatch.
 
     The chain hands the same ``event`` object to each handler it runs, so two
     handlers asking with that object get one scan between them instead of
     scanning the repository twice (N289b). A different ``event`` -- the next
-    dispatch -- or another ``project_root`` always rescans, so a result is never
-    older than the dispatch that asked for it. Only the most recent scan is
-    kept.
+    dispatch -- another ``project_root`` or another ``patterns`` always
+    rescans, so a result is never older than the dispatch that asked for it.
+    Only the most recent scan is kept.
+
+    ``patterns`` are the protected globs the caller will judge. The scan is
+    then narrowed as the index build's is (see :func:`scan_git_file_states`),
+    so the retained scan no longer holds every ignored file of the working
+    copy (Plan 00648). ``None`` lists everything.
     """
     global _event_scan
-    key = str(project_root)
+    key = (str(project_root), patterns)
     with _event_scan_lock:
         held = _event_scan
         if held is not None and held[0] is event and held[1] == key:
             return held[2]
-    scan = scan_git_file_states(project_root)
+    pathspecs = None if patterns is None else git_pathspecs(patterns, project_root)
+    scan = scan_git_file_states(project_root, pathspecs=pathspecs)
     with _event_scan_lock:
         _event_scan = (event, key, scan)
     return scan
