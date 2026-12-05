@@ -125,6 +125,7 @@ from claude_code_hooks_daemon.daemon.permission_audit import (
     audit_untracked_permissions,
     tighten_permissions,
 )
+from claude_code_hooks_daemon.daemon.process_memory import memory_status_line
 from claude_code_hooks_daemon.daemon.process_verification import (
     CALLER_ROOT_ENV_VAR,
     DAEMON_CLI_MODULE,
@@ -1784,6 +1785,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     print("Daemon: RUNNING")
     print(f"PID: {pid}")
+    print(memory_status_line(pid))
     print(f"Socket: {socket_path} ({'exists' if socket_exists else 'MISSING'})")
     print(f"PID file: {pid_path}")
     _print_install_stamp_line()
