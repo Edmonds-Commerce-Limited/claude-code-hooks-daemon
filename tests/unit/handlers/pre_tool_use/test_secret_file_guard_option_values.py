@@ -486,9 +486,8 @@ class TestJqFilterIsNotAFile:
             f"jq --argjson k 1 --indent 2 '.{_SUFFIX}s' sub/plain.txt",
             f"jq --slurpfile k sub/plain.txt '.{_SUFFIX}s'",
             f"echo {{}} | jq '.{_SUFFIX}s'",
-            f"gh pr list --json number -q '.{_SUFFIX}s'",
-            f"gh pr list --json number --jq '.{_SUFFIX}s'",
             f"gh api x --jq '.{_SUFFIX}s[]'",
+            f"gh api x --paginate -H 'a: b' -q '.{_SUFFIX}s[]'",
         ],
     )
     def test_jq_program_allowed(self, project: Path, command: str) -> None:
@@ -528,6 +527,23 @@ class TestJqFilterIsNotAFile:
             # -q is another gh option's value, not the jq option.
             f"gh gist create -d -q {_PROTECTED}",
             f"gh release create v1 --notes -q {_PROTECTED}",
+            # -f anywhere makes jq read the first operand as a program FILE.
+            f"jq {_PROTECTED} -nf",
+            f"jq -n {_PROTECTED} -rf",
+            f"jq {_PROTECTED} -rf d.json",
+            f"jq {_PROTECTED} --from-file d.json",
+            # -L after the filter, and modulemeta, which opens a module.
+            f"jq -n '\"{_PROTECTED}\"|modulemeta' -L .",
+            f"jq -n '\"{_PROTECTED}\"|modulemeta' --library-path .",
+            f"jq -n '\"{_PROTECTED}\"|modulemeta'",
+            f"jq '.{_SUFFIX}s' sub/plain.txt --unknown-option",
+            # Only gh api takes the exemption.
+            f"gh pr list --json number -q '.{_SUFFIX}s'",
+            f"gh pr list --json number --jq '.{_SUFFIX}s'",
+            f"gh gist create -d -q {_PROTECTED} -f --json",
+            f"gh api x --unknown-option --jq '.{_SUFFIX}s[]'",
+            f"gh api x --jq '.{_SUFFIX}s[]' --unknown-option",
+            f"gh api x -H -q {_PROTECTED}",
         ],
     )
     def test_file_jq_or_gh_reads_still_denied(self, project: Path, command: str) -> None:

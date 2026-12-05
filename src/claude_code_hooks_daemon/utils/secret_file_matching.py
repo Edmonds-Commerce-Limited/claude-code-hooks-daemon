@@ -2750,13 +2750,15 @@ _GH_COMMAND: Final = "gh"
 _GH_JQ_OPTIONS: Final = frozenset({"--jq", "-q"})
 _GH_JQ_ATTACHED_PREFIX: Final = "--jq="
 _GH_API_SUBCOMMAND: Final = "api"
-_GH_JSON_OPTION: Final = "--json"
-#: jq keywords that load a module file named by the filter (any occurrence, even
-#: in a string literal, voids the exemption).
-_JQ_MODULE_KEYWORD: Final = re.compile(r"\b(?:import|include)\b")
-#: gh options whose separate value is read as text or a file, so the word after
-#: them is never an option of its own (``gh api --input --jq``).
-_GH_VALUE_OPTIONS: Final = frozenset(
+#: jq keywords and builtins that load a module file named by the filter (any
+#: occurrence, even in a string literal, voids the exemption).
+_JQ_MODULE_KEYWORD: Final = re.compile(r"\b(?:import|include|modulemeta)\b")
+#: Every option ``gh api`` knows. Any other option word anywhere in the command
+#: voids the exemption, so the jq value is only ever the value of a real option.
+_GH_API_VALUELESS_OPTIONS: Final = frozenset(
+    {"--paginate", "--silent", "--include", "-i", "--verbose", "--slurp"}
+)
+_GH_API_VALUE_OPTIONS: Final = frozenset(
     {
         "--input",
         "-F",
@@ -2773,10 +2775,11 @@ _GH_VALUE_OPTIONS: Final = frozenset(
         "--template",
         "-p",
         "--preview",
+        *_GH_JQ_OPTIONS,
     }
 )
-_JQ_FILTER_FILE_OPTIONS: Final = frozenset({"-f", "--from-file"})
-#: jq options that take no value; a short cluster may join them (``-nr``).
+#: jq options that take no value; a short cluster may join them (``-nr``). The
+#: letters ``f`` (filter from a file) and ``L`` (library path) are not among them.
 _JQ_VALUELESS_SHORT_CLUSTER: Final = re.compile(r"-[nrjaCMSsceRV]+")
 _JQ_VALUELESS_LONG_OPTIONS: Final = frozenset(
     {
@@ -2816,52 +2819,54 @@ _REDIRECT_CHARS: Final = "<>"
 def _jq_filter_index(args: list[str]) -> int | None:
     """Index in ``args`` (the words after ``jq``) of its filter operand.
 
-    None when the filter comes from a file (``-f`` anywhere), or when an option
-    or operand is one this reading cannot place: the filter is then not proven.
+    Every argument is walked to the end. Each option word anywhere must be one
+    this reading knows (a valueless long option, a short group of safe letters,
+    or a value-taking option whose values are skipped); ``-f``, ``-L`` and any
+    unknown option anywhere return None, since jq then reads a file the filter
+    position does not name. The filter is the first non-option operand.
     """
-    if any(arg in _JQ_FILTER_FILE_OPTIONS for arg in args):
-        return None
+    filter_index: int | None = None
+    options_ended = False
     index = 0
     while index < len(args):
         arg = args[index]
-        if any(char in arg for char in _REDIRECT_CHARS):
-            return None
-        if arg == _END_OF_OPTIONS:
-            return index + 1 if index + 1 < len(args) else None
-        if not arg.startswith("-") or arg == "-":
-            return index
-        if arg in _JQ_VALUELESS_LONG_OPTIONS or _JQ_VALUELESS_SHORT_CLUSTER.fullmatch(arg):
-            index += 1
+        step = 1
+        if options_ended or not arg.startswith("-") or arg == "-":
+            filter_index = index if filter_index is None else filter_index
+        elif arg == _END_OF_OPTIONS:
+            options_ended = True
         elif arg in _JQ_OPTION_VALUE_COUNT:
-            index += 1 + _JQ_OPTION_VALUE_COUNT[arg]
-        else:
+            step += _JQ_OPTION_VALUE_COUNT[arg]
+        elif not (arg in _JQ_VALUELESS_LONG_OPTIONS or _JQ_VALUELESS_SHORT_CLUSTER.fullmatch(arg)):
             return None
-    return None
+        index += step
+    return filter_index
 
 
-def _gh_takes_jq_filter(args: list[str]) -> bool:
-    """Whether the gh command in ``args`` really takes a jq filter.
+def _gh_api_jq_value_index(args: list[str], target: int) -> bool:
+    """Whether ``args[target]`` is the value of a real ``--jq``/``-q`` of ``gh api``.
 
-    ``gh api`` does, and so does a command that carries ``--json``; elsewhere
-    ``-q`` is another option's value (``gh gist create -d -q <file>``).
+    Fails closed: ``args`` must start with ``api`` and every option word after
+    it, wherever it sits, must be a known ``gh api`` option (a value-taking one
+    skips its value); any other option word means the words cannot be placed.
     """
-    return bool(args) and (
-        args[0] == _GH_API_SUBCOMMAND
-        or any(arg == _GH_JSON_OPTION or arg.startswith(f"{_GH_JSON_OPTION}=") for arg in args)
-    )
-
-
-def _gh_jq_value_index(args: list[str], target: int) -> bool:
-    """Whether ``args[target]`` is the value of ``--jq``/``-q`` in a ``gh`` command."""
-    if _END_OF_OPTIONS in args[:target]:
+    if not args or args[0] != _GH_API_SUBCOMMAND:
         return False
-    if args[target].startswith(_GH_JQ_ATTACHED_PREFIX):
-        return target < 1 or args[target - 1] not in _GH_VALUE_OPTIONS
-    return (
-        target >= 1
-        and args[target - 1] in _GH_JQ_OPTIONS
-        and (target < 2 or args[target - 2] not in _GH_VALUE_OPTIONS)
-    )
+    found = False
+    index = 1
+    while index < len(args):
+        arg = args[index]
+        if arg.startswith(_GH_JQ_ATTACHED_PREFIX):
+            found = found or index == target
+        elif arg in _GH_API_VALUE_OPTIONS:
+            index += 1
+            if index >= len(args):
+                return False
+            found = found or (arg in _GH_JQ_OPTIONS and index == target)
+        elif arg.startswith("-") and arg not in _GH_API_VALUELESS_OPTIONS:
+            return False
+        index += 1
+    return found
 
 
 def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
@@ -2910,7 +2915,7 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
         # ``import "x" as $d`` and ``include "x"`` open files the filter names.
         return False
     if words[host].rsplit("/", 1)[-1] == _GH_COMMAND:
-        return _gh_takes_jq_filter(args) and _gh_jq_value_index(args, position)
+        return _gh_api_jq_value_index(args, position)
     return _jq_filter_index(args) == position
 
 
