@@ -586,9 +586,17 @@ class TestAWideCdInAProjectWithNoLinkOut:
             return Decision.ALLOW
         return handler.handle(hook_input).decision
 
-    @pytest.mark.parametrize("command", ["cd t/*/*/*; ls", "cd t && cd */*/*; ls"])
+    @pytest.mark.parametrize("command", ["cd t/*/*/*; ls t", "cd t && cd */*/*; ls t"])
     def test_a_wide_cd_past_the_scan_cap_denied(self, plain: Path, command: str) -> None:
         assert self._decide(plain, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", ["cd t/*/*/*; ls", "cd t && cd */*/*; ls"])
+    def test_a_command_name_alone_after_a_wide_cd_reads_no_path(
+        self, plain: Path, command: str
+    ) -> None:
+        # GitHub #406: `ls` names no path, so the cd's own spelling and the command
+        # name are not read positions; the word that follows them (above) is.
+        assert self._decide(plain, command) is Decision.ALLOW
 
     @pytest.mark.parametrize(
         "command",
