@@ -69,6 +69,7 @@ class Crash(BaseException):
 
 
 _SESSION = "s-20261101T000000Z-abcdefgh"
+TAR_SECONDS = 60
 
 
 @pytest.fixture
@@ -230,6 +231,82 @@ def _make_entry(root: Path, name: str = "e1") -> dict[str, str]:
     (entry / "sub" / "b.txt").write_text("beta")
     (entry / "rel-link").symlink_to("a.txt")
     return _tree(entry)
+
+
+class TestSparseFile:
+    """N870: a file with a hole is packed and restored with the same bytes and still sparse."""
+
+    def test_a_sparse_file_round_trips_sparse(
+        self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        size = 8 * 1024 * 1024
+        entry = root / "e1"
+        entry.mkdir()
+        with open(entry / "holey.bin", "wb") as handle:
+            handle.truncate(size)
+            handle.seek(size // 2)
+            handle.write(b"middle")
+        if (entry / "holey.bin").stat().st_blocks * 512 >= size:
+            pytest.skip("this filesystem stores no holes")
+        original = (entry / "holey.bin").read_bytes()
+        archive_id = _pack_entry(root, root_fd, store, tar, "e1")
+        _restore(store, root_fd, tar, archive_id)
+        restored = root / "e1" / "holey.bin"
+        assert restored.read_bytes() == original
+        assert restored.stat().st_blocks * 512 < size
+
+    def test_several_holes_with_data_between_round_trip(
+        self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        mib = 1024 * 1024
+        entry = root / "e1"
+        entry.mkdir()
+        with open(entry / "multi.bin", "wb") as handle:
+            handle.write(b"head")
+            handle.seek(2 * mib)
+            handle.write(b"first-island" * 100)
+            handle.seek(5 * mib + 7)
+            handle.write(b"second")
+            handle.seek(9 * mib)
+            handle.write(b"tail")
+        if (entry / "multi.bin").stat().st_blocks * 512 >= 4 * mib:
+            pytest.skip("this filesystem stores no holes")
+        original = (entry / "multi.bin").read_bytes()
+        self._round_trip(root, root_fd, store, tar, original, "multi.bin")
+
+    def test_an_all_hole_file_round_trips(
+        self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        mib = 1024 * 1024
+        entry = root / "e1"
+        entry.mkdir()
+        with open(entry / "empty.bin", "wb") as handle:
+            handle.truncate(6 * mib)
+        if (entry / "empty.bin").stat().st_blocks * 512 >= mib:
+            pytest.skip("this filesystem stores no holes")
+        original = (entry / "empty.bin").read_bytes()
+        self._round_trip(root, root_fd, store, tar, original, "empty.bin")
+
+    @staticmethod
+    def _round_trip(
+        root: Path, root_fd: int, store: ArchiveStore, tar: TarTool, original: bytes, name: str
+    ) -> None:
+        archive_id = _pack_entry(root, root_fd, store, tar, "e1")
+        _restore(store, root_fd, tar, archive_id)
+        restored = root / "e1" / name
+        assert restored.read_bytes() == original
+        assert restored.stat().st_blocks * 512 < len(original) // 2
+        # The archive extracted on its own compares clean against itself.
+        archive = str(store.path / f"{archive_id}.tar")
+        dest = root.parent / "extracted"
+        dest.mkdir()
+        for mode in ("--extract", "--compare"):
+            subprocess.run(
+                [tar.path, mode, "--sparse", "--file", archive, "--directory", str(dest)],
+                check=True,
+                capture_output=True,
+                timeout=TAR_SECONDS,
+            )
 
 
 # --- the between-directories no-replace rename ----------------------------------

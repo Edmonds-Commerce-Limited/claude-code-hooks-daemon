@@ -45,6 +45,7 @@ from typing import Any, Final, Protocol
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.session_modes import is_genuine_human_prompt
+from claude_code_hooks_daemon.utils.transcript_stream import iter_lines
 
 logger = logging.getLogger(__name__)
 
@@ -321,23 +322,25 @@ def read_new_lines(
             # One byte back tells whether ``start`` already sits on a line boundary.
             handle.seek(start - 1)
             mid_line = handle.read(1) != b"\n"
-        handle.seek(start)
-        data = handle.read(size - start)
-    if mid_line:
-        handle_start = data.find(b"\n")
-        if handle_start < 0:
-            # The whole tail is inside one unfinished line: ``start`` is not a
-            # boundary, so stay on the last known one (the file start on first
-            # sight) and let the next read skip to the tail again.
-            known_boundary = checkpoint.offset if checkpoint is not None else 0
-            return [], Checkpoint(path=str(path), inode=status.st_ino, offset=known_boundary)
-        start += handle_start + 1
-        data = data[handle_start + 1 :]
-    end = data.rfind(b"\n") + 1
-    complete = data[:end].decode("utf-8", errors="replace")
-    return complete.splitlines(), Checkpoint(
-        path=str(path), inode=status.st_ino, offset=start + end
-    )
+        # Streamed: one chunk and the unfinished line are held, never the window.
+        stream = iter_lines(handle, start, size)
+        if mid_line:
+            fragment = next(stream, None)
+            if fragment is None or not fragment.terminated:
+                # The whole tail is inside one unfinished line: ``start`` is not a
+                # boundary, so stay on the last known one (the file start on first
+                # sight) and let the next read skip to the tail again.
+                known_boundary = checkpoint.offset if checkpoint is not None else 0
+                return [], Checkpoint(path=str(path), inode=status.st_ino, offset=known_boundary)
+            start = fragment.offset + len(fragment.data) + 1
+        lines: list[str] = []
+        end = start
+        for raw in stream:
+            if not raw.terminated:
+                break
+            lines.append(raw.data.decode("utf-8", errors="replace").removesuffix("\r"))
+            end = raw.offset + len(raw.data) + 1
+    return lines, Checkpoint(path=str(path), inode=status.st_ino, offset=end)
 
 
 # --- config --------------------------------------------------------------------------

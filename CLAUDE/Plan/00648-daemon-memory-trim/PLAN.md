@@ -41,8 +41,8 @@ There is no memory ceiling, watchdog or recycle today. The only automatic exit i
   - `core/handler_history.py` record deque and `write_clobber_guard` per-session path set: bounded by their caps (1,000 records, 2,000 paths), so they only need the cap kept under test.
   - `utils/path_exclusion._TOKEN_CACHE`, `shell_snapshot._cache`, `validation._REPO_DETECTION_CACHE`, `config_cache._CACHE`, `registry._DISCOVERY_CACHE`: no growth with N here; give the ones keyed by an open-ended value (`_TOKEN_CACHE` by pattern, `shell_snapshot._cache` by directory, `_REPO_DETECTION_CACHE` by path) a size cap anyway, since a real session has more distinct keys than this replay.
   - `transcript_spend` entries: evicted at SubagentStop, so bounded while agents stop; an agent that never stops keeps its request-id set. Add an idle eviction.
-  - Stop events cost seconds each and grow with the transcript (see the timing table); that makes a long session's total time quadratic. Find the transcript-linear part before Task 2.3.
-- [ ] ⬜ **Task 2.3**: Stream transcript reads instead of reading a whole tail into memory.
+  - Stop events cost seconds each and grow with the transcript (see the timing table); that makes a long session's total time quadratic. Re-measure now that Task 2.3 streams the reads, then find the remaining transcript-linear part.
+- [x] ✅ **Task 2.3**: Stream transcript reads instead of reading a whole tail into memory. Done: `utils/transcript_stream.py` (forward and reverse bounded-chunk line streamers) now serves `transcript_spend`, `TranscriptReader.load_tail`, `human_presence`, `model_fallback_records`, `stop_hook_helpers`, `goal_loop.read_new_lines` and `transcript_tail.read_tail`. On a 105 MB synthetic transcript the first spend read peaks at 10.4 MB (was 322.7 MB); the tail readers fell from 3-6 MB to 0.15-2.8 MB.
 
 ### Phase 3: Ceiling
 

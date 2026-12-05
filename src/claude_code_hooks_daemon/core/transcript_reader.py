@@ -18,6 +18,7 @@ from typing import Any
 
 from claude_code_hooks_daemon.constants.tools import ToolName
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.transcript_stream import iter_tail_lines
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +26,6 @@ logger = logging.getLogger(__name__)
 _FILE_START_OFFSET = 0
 # Newline byte used to realign a mid-line seek to the next full JSONL record.
 _NEWLINE_BYTE = b"\n"
-# Newline used to split a decoded tail chunk into individual JSONL records.
-_NEWLINE_STR = "\n"
 # Default bounded tail-read window for load_tail(). 1 MiB is far larger than any
 # assistant text message or tool_result, so the recent-conversation accessors the
 # Stop handlers need (last assistant message, last tool_result) are always inside
@@ -260,18 +259,12 @@ class TranscriptReader:
             size: Current file size in bytes (already stat()-ed by the caller)
             max_bytes: Maximum number of trailing bytes to read
         """
-        start = max(_FILE_START_OFFSET, size - max_bytes)
         try:
             with path.open("rb") as f:
-                f.seek(start)
-                chunk = f.read()
-            text = chunk.decode("utf-8", errors="replace")
-            lines = text.split(_NEWLINE_STR)
-            if start > _FILE_START_OFFSET and lines:
-                # The window began mid-record; drop the partial leading fragment.
-                lines = lines[1:]
-            for line in lines:
-                self._ingest_record(line)
+                # Streamed line by line (the window opening mid-record loses its
+                # partial leading fragment), so the window is never held whole.
+                for raw in iter_tail_lines(f, size, max_bytes):
+                    self._ingest_record(raw.data.decode("utf-8", errors="replace"))
         except (OSError, UnicodeDecodeError, ValueError) as e:
             log_and_continue(
                 logger,
