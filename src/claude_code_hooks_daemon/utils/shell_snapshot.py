@@ -33,6 +33,7 @@ import threading
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.utils.bounded_fifo_map import BoundedFifoMap
 from claude_code_hooks_daemon.utils.claude_config import claude_config_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
@@ -85,7 +86,12 @@ _SETS_DOTGLOB_AMONG_OTHERS: Final[re.Pattern[str]] = re.compile(
 _Signature = tuple[int, tuple[tuple[str, int], ...]]
 
 _lock = threading.Lock()
-_cache: dict[str, tuple[_Signature, bool]] = {}
+#: Verdicts kept, one per snapshot directory. Capped because the directory comes
+#: from the caller; an evicted one is simply read again.
+SNAPSHOT_CACHE_MAX_ENTRIES: Final[int] = 64
+_cache: BoundedFifoMap[str, tuple[_Signature, bool]] = BoundedFifoMap(
+    max_entries=SNAPSHOT_CACHE_MAX_ENTRIES
+)
 
 
 def reset_snapshot_cache() -> None:

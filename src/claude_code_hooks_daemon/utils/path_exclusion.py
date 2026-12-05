@@ -27,9 +27,10 @@ import os
 import re
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
-from typing import NamedTuple, Protocol
+from typing import Final, NamedTuple, Protocol
 
 from claude_code_hooks_daemon.constants.layout import CORE_VENDORED_BUILD_DIR_NAMES
+from claude_code_hooks_daemon.utils.bounded_fifo_map import BoundedFifoMap
 from claude_code_hooks_daemon.utils.vendor_paths import VENDOR_DIRS_TOKEN, is_vendored_path
 
 
@@ -87,7 +88,14 @@ class _Token(NamedTuple):
 # Tokenized-pattern cache: the same handful of client globs are matched on
 # every Write/Edit, so tokenizing once per pattern is worth it -- mirrors the
 # old `_REGEX_CACHE`'s intent, just caching tokens instead of a compiled regex.
-_TOKEN_CACHE: dict[str, list[_Token]] = {}
+#
+# Capped: patterns come from client config, so the key set is open-ended. An
+# evicted pattern is simply tokenized again, so the cap costs time, never a
+# wrong answer.
+TOKEN_CACHE_MAX_ENTRIES: Final[int] = 512
+_TOKEN_CACHE: BoundedFifoMap[str, list[_Token]] = BoundedFifoMap(
+    max_entries=TOKEN_CACHE_MAX_ENTRIES
+)
 
 
 def _tokenize_glob(pattern: str) -> list[_Token]:
