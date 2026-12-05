@@ -90,6 +90,25 @@ class TestParseImporttime:
         assert measure.parse_importtime("hello\nimport time: self [us] | cumulative | x\n") == []
 
 
+class TestRefuseExistingRoot:
+    """The daemon mode starts and stops a daemon for --root, so it must be new."""
+
+    def test_a_populated_directory_is_refused(self, measure: ModuleType, tmp_path: Path) -> None:
+        (tmp_path / ".git").mkdir()
+        with pytest.raises(ValueError, match="new, empty directory"):
+            measure.refuse_existing_root(tmp_path)
+
+    def test_a_file_is_refused(self, measure: ModuleType, tmp_path: Path) -> None:
+        target = tmp_path / "f"
+        target.write_text("x")
+        with pytest.raises(ValueError, match="new, empty directory"):
+            measure.refuse_existing_root(target)
+
+    def test_an_absent_or_empty_root_is_accepted(self, measure: ModuleType, tmp_path: Path) -> None:
+        measure.refuse_existing_root(tmp_path / "new")
+        measure.refuse_existing_root(tmp_path)
+
+
 class TestPercentile:
     """The sample-time table's formatting helper."""
 

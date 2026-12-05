@@ -159,6 +159,12 @@ def _cli(root: Path, verb: str, checkout: Path) -> subprocess.CompletedProcess[s
     )
 
 
+def refuse_existing_root(root: Path) -> None:
+    """Raise unless ``root`` is absent or an empty directory."""
+    if root.exists() and (not root.is_dir() or any(root.iterdir())):
+        raise ValueError(f"--root must be a new, empty directory, not {root}")
+
+
 def _pid_from_start_output(output: str) -> int:
     """The daemon PID from ``Daemon started successfully (PID: N)``."""
     for line in output.splitlines():
@@ -182,7 +188,12 @@ def prepare_full_clone(checkout: Path, root: Path) -> None:
 
 
 def measure_daemon(checkout: Path, root: Path, full_clone: bool) -> dict[str, dict[str, int]]:
-    """Start a daemon for ``root``, sample it at ``SAMPLE_SECONDS``, stop it."""
+    """Start a daemon for ``root``, sample it at ``SAMPLE_SECONDS``, stop it.
+
+    ``root`` must be a new, empty directory: a daemon is started and stopped for
+    it, so pointing it at a real project would stop that project's daemon.
+    """
+    refuse_existing_root(root)
     if full_clone:
         prepare_full_clone(checkout, root)
     else:
@@ -190,10 +201,10 @@ def measure_daemon(checkout: Path, root: Path, full_clone: bool) -> dict[str, di
     started = _cli(root, "start", checkout)
     if started.returncode != 0:
         raise RuntimeError(f"daemon did not start: {started.stderr}")
-    pid = _pid_from_start_output(started.stdout)
-    begin = time.monotonic()
     samples: dict[str, dict[str, int]] = {}
     try:
+        pid = _pid_from_start_output(started.stdout)
+        begin = time.monotonic()
         for seconds in SAMPLE_SECONDS:
             time.sleep(max(0.0, begin + seconds - time.monotonic()))
             samples[f"{seconds}s"] = read_proc(pid)
