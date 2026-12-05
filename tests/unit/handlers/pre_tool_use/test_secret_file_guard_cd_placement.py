@@ -247,3 +247,110 @@ def test_an_unplaced_word_is_named_in_the_denial(unscanned: Project) -> None:
     assert "`repo-a`" in reason
     assert "could not place" in reason
     assert "could not be worked out" not in reason
+
+
+# GitHub #421: a script WRITTEN to disk holding `tar -C "${R}" evidence` was denied as
+# "could not be worked out". `tar -C DIR` moves like a cd, so it is judged like one.
+SCRIPT_HEAD = '#!/usr/bin/env bash\nset -euo pipefail\nR="${1:-fx/repo-a}"\n'
+
+SCRIPT_ALLOWED = [
+    'tar -cf - -C "${R}" evidence',
+    'tar -cf - -C "$R" evidence',
+    'tar -cf - --directory="${R}" evidence',
+    'tar -cf - --directory "${R}" evidence',
+    'tar -cf "${R}.tar" -C "${R}" evidence docs',
+    'echo start\ntar -cf - -C "${R}" evidence\necho done',
+]
+
+SCRIPT_DENIED = [
+    f"cat {_PROTECTED}",
+    f"cat fx/repo-a/../../{_PROTECTED}",
+    "tar -cf - -C fx/repo-a key",
+    "tar -cf - --directory=fx/repo-a key",
+    f'tar -cf - -C "$R" {_PROTECTED}',
+    f'tar -C "$R" -cf - {_PROTECTED}',
+    f'echo ok\ntar -cf - -C "${{R}}" evidence\ncat {_PROTECTED}',
+    f'echo ok\ntar -cf - -C "${{R}}" evidence\ncat fx/repo-a/../../{_PROTECTED}',
+]
+
+# `key` is a link out of the project, reached through a directory computed at run time:
+# only a finished link scan can place it, so an unfinished one lets the script be
+# written with an advisory (the command that runs it is still judged when it runs).
+SCRIPT_DENIED_WHEN_SCANNED = [
+    'tar -C "$R" -cf - key',
+    'tar -cf - -C "${R}" key',
+    'tar -cf - --directory="${R}" key',
+    'tar -cf - -C "${R}" evidence key',
+]
+
+
+def _script_denial(project: Project, body: str) -> str | None:
+    """The deny reason for a Write of a bash script holding ``body``, or None."""
+    handler = SecretFileGuardHandler()
+    hook_input: dict[str, Any] = {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": str(project.root / "plan" / "run.bash"),
+            "content": SCRIPT_HEAD + body + "\n",
+        },
+        "cwd": str(project.root),
+    }
+    if not handler.matches(hook_input):
+        return None
+    result = handler.handle(hook_input)
+    return result.reason if result.decision is Decision.DENY else None
+
+
+@pytest.mark.parametrize("body", SCRIPT_ALLOWED)
+def test_a_script_with_a_tar_directory_that_reads_nothing_protected_is_written(
+    scanned_or_not: Project, body: str
+) -> None:
+    assert _script_denial(scanned_or_not, body) is None
+
+
+@pytest.mark.parametrize("body", SCRIPT_DENIED)
+def test_a_script_that_reads_a_protected_path_is_still_denied(
+    scanned_or_not: Project, body: str
+) -> None:
+    assert _script_denial(scanned_or_not, body) is not None
+
+
+@pytest.mark.parametrize("body", SCRIPT_DENIED_WHEN_SCANNED)
+def test_a_link_reached_through_a_computed_tar_directory_is_denied_with_a_finished_scan(
+    project: Project, body: str
+) -> None:
+    assert _script_denial(project, body) is not None
+
+
+def test_an_unfinished_scan_allows_the_script_with_an_advisory_naming_the_word(
+    unscanned: Project,
+) -> None:
+    handler = SecretFileGuardHandler()
+    hook_input: dict[str, Any] = {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": str(unscanned.root / "plan" / "run.bash"),
+            "content": SCRIPT_HEAD + 'tar -cf - -C "${R}" evidence\n',
+        },
+        "cwd": str(unscanned.root),
+    }
+    assert handler.matches(hook_input)
+    result = handler.handle(hook_input)
+    assert result.decision is Decision.ALLOW
+    advisory = " ".join(result.context or [])
+    assert "`#!/usr/bin/env`" in advisory
+    assert "line 1" in advisory
+    assert "link scan did not finish" in advisory
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'R=$X; tar -cf - -C "$R" evidence',
+        'tar -cf - --directory="$R" evidence',
+    ],
+)
+def test_the_same_tar_line_run_as_a_command_is_still_denied_with_an_unfinished_scan(
+    unscanned: Project, command: str
+) -> None:
+    assert _decision(unscanned, command) is Decision.DENY

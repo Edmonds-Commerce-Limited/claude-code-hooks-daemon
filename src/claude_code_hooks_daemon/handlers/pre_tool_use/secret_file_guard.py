@@ -1711,6 +1711,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             script_mention = self._script_content_mention(path, tool_input, patterns, cwd)
             if script_mention is None:
                 return None
+            if script_mention[0] == _NOT_JUDGED_PATTERN:
+                return (*script_mention, _ADVISORY_ROUTE)
             return (script_mention[0], script_mention[1], "script")
         return None
 
@@ -1892,6 +1894,37 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         return encrypted_at_rest.is_encrypted_at_rest(absolute_path, resolve_project_root())
 
     def _script_content_mention(
+        self,
+        path: str,
+        tool_input: dict[str, Any],
+        patterns: tuple[str, ...],
+        cwd: str | None,
+    ) -> tuple[str, str] | None:
+        """A positive finding in authored script content, else the not-judged advisory, else None.
+
+        GitHub #421: a script holding a directory change computed when it runs
+        (``tar -C "${R}" evidence``) cannot have the words after it placed once
+        the project's link scan is unfinished. Written text runs nowhere yet,
+        and the owner's ruling (Plan 00483 A1) is that what the guard could not
+        judge is allowed with an advisory, so such a word no longer denies the
+        whole file. Every word it CAN judge still does: a protected name, a
+        link the finished scan placed, a literal ``tar -C DIR`` target. The
+        Bash route keeps denying these words: that command runs now.
+        """
+        with sfm.record_unplaced_words() as unplaced:
+            found = self._scan_script_content(path, tool_input, patterns, cwd)
+        if found is not None or not unplaced:
+            return found
+        content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
+        word = unplaced[0]
+        return (
+            _NOT_JUDGED_PATTERN,
+            f"the script changes directory to a place computed when it runs, and the project's "
+            f"link scan did not finish, so {len(unplaced)} relative word(s) after it were not "
+            f"followed through links (first: `{word}`, {_token_position(content, word)})",
+        )
+
+    def _scan_script_content(
         self,
         path: str,
         tool_input: dict[str, Any],
@@ -2283,7 +2316,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "column, never the glob.\n\n"
             "**Authoring a script that references a protected path is also "
             "denied** (the write-then-execute route). Markdown/prose naming a "
-            "protected file stays writable.\n\n"
+            "protected file stays writable. One narrow exception: relative words "
+            "after a directory change computed when the script runs (`tar -C "
+            '"${R}" evidence`) cannot be followed through links while the '
+            "project's link scan is unfinished; the script is then written with "
+            "an advisory naming the first such word. The same line typed as a "
+            "Bash command is still denied.\n\n"
             "**There is NO escape hatch** — no `MUST_..._BECAUSE`. An agent that "
             "can type its own justification has self-authorised disclosure. Only "
             "a HUMAN may lift protection, by editing the handler's config. Ask; "
