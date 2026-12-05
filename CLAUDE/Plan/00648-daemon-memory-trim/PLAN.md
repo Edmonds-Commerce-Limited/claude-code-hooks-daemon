@@ -1,6 +1,6 @@
 # Plan 00648: daemon memory trim
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-04
 **Owner**: dev
 **Priority**: High
@@ -29,7 +29,7 @@ There is no memory ceiling, watchdog or recycle today. The only automatic exit i
 
 ### Phase 1: Measure
 
-- [ ] ⬜ **Task 1.1**: Baseline. Measure RSS, PSS and USS of a freshly started daemon, and `python -X importtime` for its imports. List the heaviest modules and handlers loaded at start that most sessions never use.
+- [x] ✅ **Task 1.1**: Baseline. Measure RSS, PSS and USS of a freshly started daemon, and `python -X importtime` for its imports. List the heaviest modules and handlers loaded at start that most sessions never use. Done: see [BASELINE.md](BASELINE.md) (script `scripts/measure_daemon_memory.py`).
 - [ ] ⬜ **Task 1.2**: Growth. Run a daemon under `tracemalloc` (opt-in, behind an environment variable) through a replayed long session: tool calls, sub-agent stops, status-line ticks. Diff snapshots by allocation site. The candidates the source read named (#401) are `transcript_spend` per-transcript request-id sets and whole-tail reads, plus module-level dicts in `validation`, `config_cache`, `spend_ledger`, `shell_snapshot`, `path_exclusion` and `registry`.
 - [ ] ⬜ **Task 1.3**: A `hooks-daemon` verb or status field that reports the daemon's own RSS and peak, so seats can see it without `ps`.
 
