@@ -63,7 +63,7 @@ _MAX_LISTED: Final[int] = 10
 
 
 def _start_refresh(project_root: Path) -> None:
-    """Refresh the cached inventory in a background thread; never raises."""
+    """Refresh the cached inventory in a short-lived child process; never raises."""
     from claude_code_hooks_daemon.daemon.cli import start_scratch_inventory_refresh
 
     try:
