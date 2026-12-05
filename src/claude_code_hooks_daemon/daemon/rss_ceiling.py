@@ -107,16 +107,29 @@ async def watch_rss_ceiling(
 ) -> None:
     """Poll the RSS every ``interval_seconds``; on a breach record it and call ``recycle``.
 
-    Returns once it has recycled, when the ceiling is disabled, or (logged once at
-    INFO) when the RSS cannot be read on this host.
+    Returns once it has recycled, when the ceiling is disabled, (logged once at
+    INFO) when the RSS cannot be read on this host, or (logged once at ERROR) when
+    the very first reading is already over the ceiling: a fresh daemon over it
+    would be recycled into another one on every hook call, so it keeps serving.
     """
     if ceiling_mib <= 0:
         return
+    first_check = True
     while True:
         rss_mib = reader()
         if rss_mib is None:
             logger.info("RSS ceiling inert: this host exposes no readable process memory")
             return
+        if rss_mib > ceiling_mib and first_check:
+            logger.error(
+                "RSS %d MiB is already over the ceiling of %d MiB at the first check after "
+                "start: not recycling, as a fresh daemon would be over it too; the ceiling "
+                "is no longer watched. Raise daemon.memory.rss_ceiling_mib or set it to 0",
+                rss_mib,
+                ceiling_mib,
+            )
+            return
+        first_check = False
         if rss_mib > ceiling_mib:
             logger.warning(
                 "RSS %d MiB is over the ceiling of %d MiB: recycling the daemon after "

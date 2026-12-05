@@ -2339,13 +2339,47 @@ class HooksDaemon:
             logger.debug("Straggler health monitor cancelled")
             raise
 
+    def _release_runtime_paths(self) -> None:
+        """Remove the per-event socket dir, the socket and the PID file, in one step.
+
+        Synchronous (no await), so another process sees them all go together.
+        Removal failures other than an already-missing path are logged, never
+        raised: shutdown must finish.
+        """
+        socket_path = self.config.socket_path_obj
+        if socket_path is not None:
+            from claude_code_hooks_daemon.daemon.paths import get_event_socket_dir_from_untracked
+
+            events_dir = get_event_socket_dir_from_untracked(socket_path.parent)
+            if events_dir.exists():
+                try:
+                    shutil.rmtree(events_dir)
+                    logger.debug("Removed per-event socket dir: %s", events_dir)
+                except OSError as e:
+                    log_and_continue(
+                        logger,
+                        e,
+                        reason=f"an events dir {events_dir} left behind at shutdown is cleared by the next start's stale-dir removal, and shutdown must finish",
+                        level=logging.ERROR,
+                    )
+
+        if socket_path and socket_path.exists():
+            socket_path.unlink()
+            logger.debug("Removed socket: %s", socket_path)
+
+        pid_file_path = self.config.pid_file_path_obj
+        if pid_file_path and pid_file_path.exists():
+            pid_file_path.unlink()
+            logger.debug("Removed PID file: %s", pid_file_path)
+
     async def shutdown(self) -> None:
         """Gracefully shutdown the daemon.
 
         - Sets shutdown flag
+        - Removes the socket and PID files, so a new hook call lazy-starts a
+          successor instead of finding this daemon
         - Waits for active requests to complete
         - Closes server
-        - Removes socket and PID files
         - Sets shutdown event
         """
         if self._shutdown_requested:
@@ -2353,6 +2387,19 @@ class HooksDaemon:
 
         self._shutdown_requested = True
         logger.info("Shutting down daemon...")
+
+        # Leave the socket and PID file FIRST, before the drain and before any
+        # listener closes (Plan 00648 Task 3.1 review). A client treats a live
+        # PID file as "a daemon is there" and skips the lazy start, so a PID
+        # file that outlived the listener answered its connect with a refusal
+        # and the PreToolUse was denied. With the paths gone first, a hook call
+        # arriving during the drain lazy-starts a successor on the same paths,
+        # and every call this daemon already accepted is still answered by it.
+        # Nothing here removes a path later: by then the successor may own it.
+        self._release_runtime_paths()
+        # Connections already queued on the listener when the path vanished are
+        # accepted (and so counted as active requests) before the drain looks.
+        await asyncio.sleep(Timeout.DAEMON_BACKLOG_SETTLE)
 
         # Wait for active requests to complete, for at most the drain budget
         # `stop`'s SIGTERM grace (Timeout.DAEMON_SIGTERM_GRACE) is derived from.
@@ -2382,42 +2429,13 @@ class HooksDaemon:
             self.server.close()
             await self.server.wait_closed()
 
-        # Plan 00290: close every per-event listener and remove the whole
-        # events dir (unlinking each socket individually is redundant once
-        # the directory itself is gone). A no-op when the transport was
-        # never enabled (self._event_servers empty, events_dir absent).
+        # Plan 00290: close every per-event listener (its events dir was
+        # removed with the other runtime paths). A no-op when the transport
+        # was never enabled (self._event_servers empty).
         for event_server in self._event_servers.values():
             event_server.close()
             await event_server.wait_closed()
         self._event_servers = {}
-
-        socket_path = self.config.socket_path_obj
-        if socket_path is not None:
-            from claude_code_hooks_daemon.daemon.paths import get_event_socket_dir_from_untracked
-
-            events_dir = get_event_socket_dir_from_untracked(socket_path.parent)
-            if events_dir.exists():
-                try:
-                    shutil.rmtree(events_dir)
-                    logger.debug("Removed per-event socket dir: %s", events_dir)
-                except OSError as e:
-                    log_and_continue(
-                        logger,
-                        e,
-                        reason=f"an events dir {events_dir} left behind at shutdown is cleared by the next start's stale-dir removal, and shutdown must finish",
-                        level=logging.ERROR,
-                    )
-
-        # Cleanup socket file
-        if socket_path and socket_path.exists():
-            socket_path.unlink()
-            logger.debug("Removed socket: %s", socket_path)
-
-        # Cleanup PID file
-        pid_file_path = self.config.pid_file_path_obj
-        if pid_file_path and pid_file_path.exists():
-            pid_file_path.unlink()
-            logger.debug("Removed PID file: %s", pid_file_path)
 
         # started_event marks "is currently live", not "has started at
         # least once" -- clear it so a caller polling `is_set()` observes

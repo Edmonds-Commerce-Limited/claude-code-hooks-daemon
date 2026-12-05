@@ -1792,6 +1792,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("Daemon: NOT RUNNING")
         print(f"Socket: {socket_path}")
         print(f"PID file: {pid_path}")
+        # A recycled daemon is not running until the next hook call: this is
+        # when an operator asks what happened.
+        for line in _rss_ceiling_status_lines(project_path):
+            print(line)
         _print_install_stamp_line()
         for line in last_build_lines(_daemon_untracked_dir(project_path).parent):
             print(line)

@@ -119,6 +119,33 @@ def test_the_watch_requests_a_recycle_once_over_the_ceiling(
     assert "900" in warning.getMessage() and "768" in warning.getMessage()
 
 
+def test_a_daemon_already_over_the_ceiling_at_its_first_check_does_not_recycle(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A fresh daemon over the ceiling would only recycle into another one, forever."""
+    readings = 0
+
+    def _reader() -> int:
+        nonlocal readings
+        readings += 1
+        return 900
+
+    async def _recycle(record: RecycleRecord) -> None:
+        raise AssertionError("a daemon over the ceiling from the start must not recycle")
+
+    async def _run() -> None:
+        await watch_rss_ceiling(CEILING_MIB, _reader, 0.001, _recycle, tmp_path, lambda: "now")
+
+    with caplog.at_level(logging.ERROR, logger=rss_ceiling.logger.name):
+        asyncio.run(_run())
+
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert "900" in errors[0].getMessage() and "768" in errors[0].getMessage()
+    assert readings == 1, "the watch stops instead of polling on"
+    assert read_recycle_record(tmp_path) is None
+
+
 def test_the_watch_is_inert_when_rss_cannot_be_read(caplog: pytest.LogCaptureFixture) -> None:
     async def _recycle(record: RecycleRecord) -> None:
         raise AssertionError("an unreadable RSS must never recycle")

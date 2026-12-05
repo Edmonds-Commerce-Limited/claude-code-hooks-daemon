@@ -3741,6 +3741,49 @@ ensure_daemon() {
 }
 
 #
+# _hooks_daemon_resend_after_vanished_daemon() - Start a daemon and send a call
+# once more, when its first send found no daemon where this hook had just seen one.
+#
+# The window (Plan 00648 Task 3.1 review): a daemon that recycles itself, or is
+# stopped, removes its socket and PID file in one step. A hook that passed
+# ensure_daemon an instant before then connects to a path that is gone, and
+# before this resend that PreToolUse was denied for safety although nothing was
+# wrong. The daemon closes the window for every LATER caller (its paths go
+# before its drain, so ensure_daemon starts a successor); this closes it for the
+# one caller already past ensure_daemon. Nothing was sent, so no verdict can be
+# doubled.
+#
+# start_daemon, not ensure_daemon: ensure_daemon also enters CI passthrough
+# mode, which answers every call with an allow, so a failed start there would
+# fail OPEN. Here a failed start leaves the resend to meet the same failure and
+# deny. One resend only: the second send carries _HOOKS_DAEMON_CONNECT_RETRIED.
+#
+# Args:
+#   $1 - file holding the saved payload (removed here)
+#   $@ - the arguments send_request_stdin was called with
+_hooks_daemon_resend_after_vanished_daemon() {
+    local payload="$1"
+    shift
+    # The leaving daemon removes its socket and PID file in one step, so this
+    # wait is short: until the PID file no longer proves a daemon, or a
+    # successor has bound the socket.
+    local wait_until=$((SECONDS + 3))
+    while ((SECONDS < wait_until)); do
+        if [[ -S "$SOCKET_PATH" ]] || ! is_daemon_running; then
+            break
+        fi
+        sleep 0.1
+    done
+    if ! start_daemon; then
+        echo "HOOKS DAEMON: no daemon could be started after the connection failed; the call is judged on that failure" >&2
+    fi
+    local rv=0
+    _HOOKS_DAEMON_CONNECT_RETRIED=1 send_request_stdin "$@" < "$payload" || rv=$?
+    rm -f "$payload"
+    return "$rv"
+}
+
+#
 # send_request_stdin() - Send JSON from stdin to daemon via Unix socket
 #
 # CRITICAL: Reads JSON from stdin and sends directly to daemon.
@@ -4339,6 +4382,29 @@ def fail(error_type, error_details):
         emit_error_json(event_name, error_type, error_details)
     sys.exit(0)
 
+def request_resend_after_vanished_daemon():
+    '''Ask the shell to start a daemon and send this call once more.
+
+    Only for a connect() that found no daemon behind a path this hook saw live:
+    a daemon that is recycling (daemon.memory.rss_ceiling_mib) or stopping
+    removes its socket and PID file while a client is between its liveness
+    check and its connect. Nothing was sent, so no verdict can be doubled. The
+    payload is saved to a file (stdin is spent) and its path printed with
+    exit 75 for the shell to handle. The retry happens once (the shell marks
+    the resend), and a status or worktree call, or one a relay already failed,
+    never asks: every other failure still fails closed through fail().'''
+    if response_mode or relay_failure or os.environ.get('_HOOKS_DAEMON_CONNECT_RETRIED'):
+        return
+    try:
+        import tempfile
+        fd, saved = tempfile.mkstemp(prefix='hooks-daemon-resend-')
+        with os.fdopen(fd, 'w', encoding='utf-8', errors='surrogateescape') as handle:
+            handle.write(raw)
+    except (OSError, UnicodeError):
+        return
+    print(saved)
+    sys.exit(75)
+
 def render_status(output):
     '''Replicate the old status-line jq -r fallback (.error / .text / no-data).'''
     try:
@@ -4517,11 +4583,13 @@ except socket.timeout:
         'The daemon was reached but a handler ran past the budget (it is alive).')
 
 except FileNotFoundError:
+    request_resend_after_vanished_daemon()
     fail('socket_not_found',
         f'Daemon socket not found at {socket_path}. '
         'Daemon may not be running or socket was deleted.')
 
 except ConnectionRefusedError:
+    request_resend_after_vanished_daemon()
     fail('connection_refused',
         f'Daemon refusing connections at {socket_path}. '
         'Daemon may be shutting down or in error state.')
@@ -4557,6 +4625,16 @@ except Exception as e:
         "${HOOKS_DAEMON_ROOT_DIR:-}" "$_HOOKS_DAEMON_RELAY_UNUSED" <&3; printf 'x%s' "$?")"
     _rv="${_hd_answer##*x}"
     _hd_answer="${_hd_answer%x*}"
+    # The transport found no daemon behind a path this hook saw live and saved
+    # the payload for one resend (see _hooks_daemon_resend_after_vanished_daemon).
+    if [[ "$_rv" -eq 75 ]]; then
+        exec 3<&-
+        if [[ -n "$_nc_replay_payload" ]]; then
+            rm -f "$_nc_replay_payload"
+        fi
+        _hooks_daemon_resend_after_vanished_daemon "${_hd_answer%$'\n'}" "$@"
+        return $?
+    fi
     # Every PreToolUse path above answers and exits 0, so a failure here is
     # python3 missing or crashing: no guard's verdict can be trusted, and
     # Claude Code runs a call whose hook wrote nothing (Plan 00466 round 3,
@@ -4690,5 +4768,6 @@ export -f _hooks_daemon_end_launch
 export -f _hooks_daemon_is_down
 export -f ensure_daemon
 export -f _hooks_daemon_passthrough_response
+export -f _hooks_daemon_resend_after_vanished_daemon
 export -f send_request_stdin
 export -f forward_stop_event

@@ -2035,22 +2035,39 @@ class ChainConfig(BaseModel):
         return None
 
 
+#: The lowest non-zero ``daemon.memory.rss_ceiling_mib``. A ceiling under what a
+#: freshly started daemon already holds would recycle it on every hook call.
+RSS_CEILING_FLOOR_MIB: Final = 256
+
+
 class MemoryConfig(BaseModel):
     """Daemon memory options (Plan 00648 Task 3.1).
 
     Attributes:
         rss_ceiling_mib: Resident memory, in MiB, past which the daemon recycles
             itself: it finishes in-flight requests, exits cleanly, and the next
-            hook call lazy-starts a fresh one. 0 disables the ceiling. The
-            default is about twice the 350 MiB high-water seen on a live daemon.
+            hook call lazy-starts a fresh one. 0 disables the ceiling; any other
+            value must be at least ``RSS_CEILING_FLOOR_MIB``. The default is
+            about twice the 350 MiB high-water seen on a live daemon.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    rss_ceiling_mib: Annotated[int, Field(ge=0)] = Field(
+    rss_ceiling_mib: int = Field(
         default=768,
         description="RSS in MiB past which the daemon recycles itself; 0 disables",
     )
+
+    @field_validator("rss_ceiling_mib")
+    @classmethod
+    def _zero_or_at_least_the_floor(cls, value: int) -> int:
+        """Refuse a ceiling a fresh daemon would already be over."""
+        if value != 0 and value < RSS_CEILING_FLOOR_MIB:
+            raise ValueError(
+                f"rss_ceiling_mib must be 0 (off) or at least {RSS_CEILING_FLOOR_MIB}, "
+                f"got {value}"
+            )
+        return value
 
 
 class DaemonConfig(BaseModel):

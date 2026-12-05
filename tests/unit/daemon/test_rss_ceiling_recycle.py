@@ -21,7 +21,7 @@ from claude_code_hooks_daemon.config.models import DaemonConfig, LogLevel, Memor
 from claude_code_hooks_daemon.daemon.rss_ceiling import read_recycle_record
 from claude_code_hooks_daemon.daemon.server import HooksDaemon
 
-CEILING_MIB = 100
+CEILING_MIB = 256
 OVER_MIB = 900
 ALLOW: dict[str, Any] = {
     "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
@@ -62,11 +62,15 @@ class _GatedController:
 
 
 def _daemon(
-    tmp_path: Path, controller: _GatedController, rss: list[int], ceiling: int
+    tmp_path: Path,
+    controller: _GatedController,
+    rss: list[int],
+    ceiling: int,
+    pid_file: Path | None = None,
 ) -> HooksDaemon:
     config = DaemonConfig(
         socket_path=tmp_path / "d.sock",
-        pid_file_path=None,
+        pid_file_path=pid_file,
         idle_timeout_seconds=600,
         log_level=LogLevel.INFO,
         memory=MemoryConfig(rss_ceiling_mib=ceiling),
@@ -152,3 +156,55 @@ def test_a_disabled_ceiling_never_recycles(tmp_path: Path) -> None:
 
     asyncio.run(_scenario())
     assert read_recycle_record(tmp_path / "untracked") is None
+
+
+def test_a_recycling_daemon_leaves_the_paths_before_it_drains_so_a_successor_serves(
+    tmp_path: Path,
+) -> None:
+    """The socket and PID file go BEFORE the drain, so no client meets a live PID with no listener.
+
+    Once they are gone, a hook call goes through the lazy start and a successor
+    daemon binds the same path while the old one still finishes its request;
+    the old daemon's exit must not take the successor's socket or PID file.
+    """
+    socket_path = tmp_path / "d.sock"
+    pid_file = tmp_path / "d.pid"
+    old_controller = _GatedController()
+    new_controller = _GatedController()
+    new_controller.release.set()
+    rss = [CEILING_MIB - 1]
+
+    async def _scenario() -> None:
+        old = _daemon(tmp_path, old_controller, rss, CEILING_MIB, pid_file)
+        old_run = asyncio.create_task(old.start())
+        await asyncio.wait_for(old.started_event.wait(), timeout=scaled_seconds(20))
+        pid_file.write_text("1")
+
+        in_flight = asyncio.create_task(_call(socket_path))
+        await asyncio.to_thread(old_controller.entered.wait, scaled_seconds(20))
+
+        rss[0] = OVER_MIB
+        await asyncio.wait_for(_until_shutting_down(old), timeout=scaled_seconds(20))
+        assert not old_run.done(), "the old daemon is still draining its call"
+        assert not socket_path.exists(), "a draining daemon must not be found at the socket"
+        assert not pid_file.exists(), "a draining daemon must not be found by its PID file"
+
+        # The lazy start a hook call performs: it gets a daemon, not a refusal.
+        rss_new = [CEILING_MIB - 1]
+        new = _daemon(tmp_path, new_controller, rss_new, CEILING_MIB, pid_file)
+        new_run = asyncio.create_task(new.start())
+        await asyncio.wait_for(new.started_event.wait(), timeout=scaled_seconds(20))
+        pid_file.write_text("2")
+        assert await _call(socket_path) == ALLOW
+
+        old_controller.release.set()
+        assert await in_flight == ALLOW
+        await asyncio.wait_for(old_run, timeout=scaled_seconds(20))
+
+        assert socket_path.exists(), "the old daemon's exit must not remove its successor's socket"
+        assert pid_file.read_text() == "2", "nor its successor's PID file"
+        assert await _call(socket_path) == ALLOW
+        await new.shutdown()
+        await asyncio.wait_for(new_run, timeout=scaled_seconds(20))
+
+    asyncio.run(_scenario())
