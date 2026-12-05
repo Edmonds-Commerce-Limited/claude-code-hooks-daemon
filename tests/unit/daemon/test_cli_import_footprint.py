@@ -1,8 +1,11 @@
 """The daemon's start path must not import command-only code (Plan 00648 Task 2.1).
 
 ``daemon.cli`` is the daemon's entry module, so anything it imports at module
-level is resident in every running daemon. Commands that a running daemon never
-executes import their own helpers inside the command function instead.
+level is resident in every running daemon. The daemon start also runs
+``HandlerRegistry().discover()``, which imports every handler module, so the
+footprint is measured after discovery as well: that is what a running daemon holds.
+Commands that a running daemon never executes import their own helpers inside the
+command function instead.
 """
 
 import json
@@ -26,6 +29,28 @@ COMMAND_ONLY_MODULES = (
     "mdformat",
 )
 
+#: Command-only modules that stay out of a daemon that has also run handler discovery.
+#: ``branch_inventory``, ``github_issue_validity``, ``workable_issues`` and
+#: ``issue_report.upstream`` are not listed: enabled handlers use them at runtime
+#: (branch_sweep, github_issue_assignment_guard, idle_workable_issue_stop_gate,
+#: issue_filing_gate), so discovery loads them legitimately.
+ABSENT_AFTER_DISCOVERY = (
+    "claude_code_hooks_daemon.issue_report.build",
+    "claude_code_hooks_daemon.issue_report.assemble",
+    "claude_code_hooks_daemon.install.release_notes",
+    "claude_code_hooks_daemon.install.repair_install",
+    "claude_code_hooks_daemon.utils.report_scrubbing",
+    "mdformat",
+)
+
+_IMPORT_ENTRY_MODULES = (
+    "import claude_code_hooks_daemon.daemon.cli, claude_code_hooks_daemon.daemon.server"
+)
+_DISCOVER_HANDLERS = (
+    "from claude_code_hooks_daemon.handlers.registry import HandlerRegistry; "
+    "HandlerRegistry().discover()"
+)
+
 
 def _loaded_after_import(statement: str) -> set[str]:
     """Run ``statement`` in a fresh interpreter and return the loaded module names."""
@@ -45,7 +70,14 @@ class TestDaemonStartImportFootprint:
 
     @pytest.mark.parametrize("module", COMMAND_ONLY_MODULES)
     def test_cli_and_server_import_leaves_module_unloaded(self, module: str) -> None:
-        loaded = _loaded_after_import(
-            "import claude_code_hooks_daemon.daemon.cli, claude_code_hooks_daemon.daemon.server"
-        )
+        loaded = _loaded_after_import(_IMPORT_ENTRY_MODULES)
+        assert module not in loaded
+
+
+class TestRunningDaemonImportFootprint:
+    """After handler discovery, the modules no handler needs are still unloaded."""
+
+    @pytest.mark.parametrize("module", ABSENT_AFTER_DISCOVERY)
+    def test_discovery_leaves_module_unloaded(self, module: str) -> None:
+        loaded = _loaded_after_import(f"{_IMPORT_ENTRY_MODULES}; {_DISCOVER_HANDLERS}")
         assert module not in loaded
