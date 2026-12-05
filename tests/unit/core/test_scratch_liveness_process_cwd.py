@@ -215,3 +215,46 @@ class TestAPathNamedOnlyInTheEnvironmentIsJudgedWhole:
     def test_a_path_in_the_command_line_with_a_harmless_environment_is_released(self) -> None:
         environ = f"PWD={OTHER_WORKTREE} {NOISY_ENVIRON}"
         assert process_entry(f"bash -c cat {FILE_RELATIVE}", OTHER_WORKTREE, environ) is False
+
+
+SNAPSHOT = "/root/.claude/shell-snapshots/snapshot-bash-1764-ab12cd.sh"
+# The command line Claude Code gives every Bash command it runs (N869, process 3433388).
+CLAUDE_WRAPPER = (
+    f"/bin/bash -c source {SNAPSHOT} 2>/dev/null || true && \\builtin shopt -u extglob "
+    '2>/dev/null || true && { \'eval\' \'case ":${LD_LIBRARY_PATH:-/}:" in *":/x:"*) :;; '
+    '*) LD_LIBRARY_PATH="/x${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}";; esac\' 2>/dev/null '
+    "|| :; } && eval 'PATH=/x/bin:$PATH python scripts/qa/run_pyright_check.py --json "
+    f"> {FILE_RELATIVE} 2>&1' < /dev/null && pwd -P >| /tmp/claude-801b-cwd"
+)
+
+
+class TestACommandLineThatRunsUnseenCodeHolds:
+    """Code the text cannot show (eval, source, a run-time command name) may move the base."""
+
+    PRE = f"PRE={CHDIR} {WORKTREE}"
+    ENVIRON = f"PWD={OTHER_WORKTREE}"
+
+    @pytest.mark.parametrize(
+        "command, extra",
+        [
+            (f'bash -c eval "$PRE"; cat {FILE_RELATIVE}', PRE),
+            (f"bash -c $PRE; cat {FILE_RELATIVE}", PRE),
+            (f'bash -c source "$RC"; cat {FILE_RELATIVE}', "RC=rcfile"),
+            (f'bash -c . "$RC"; cat {FILE_RELATIVE}', "RC=rcfile"),
+            (f"bash -c `cat g`; cat {FILE_RELATIVE}", ""),
+            (f"bash -c eval '{CHDIR} /x && cat {FILE_RELATIVE}'", ""),
+            (f"bash -c $EDITOR {FILE_RELATIVE}", ""),
+            (f"bash -c true && $(pick) {FILE_RELATIVE}", ""),
+        ],
+    )
+    def test_is_held(self, command: str, extra: str) -> None:
+        environ = f"{self.ENVIRON} {extra}".strip()
+        assert process_entry(command, OTHER_WORKTREE, environ) is True
+
+    def test_the_real_claude_code_wrapper_is_judged_elsewhere(self) -> None:
+        environ = f"PWD={OTHER_WORKTREE} {NOISY_ENVIRON} OLDPWD=/main"
+        assert process_entry(CLAUDE_WRAPPER, OTHER_WORKTREE, environ) is False
+
+    def test_a_snapshot_is_the_only_source_that_is_seen_through(self) -> None:
+        other = CLAUDE_WRAPPER.replace(SNAPSHOT, "/tmp/rc.sh")
+        assert process_entry(other, OTHER_WORKTREE, self.ENVIRON) is True

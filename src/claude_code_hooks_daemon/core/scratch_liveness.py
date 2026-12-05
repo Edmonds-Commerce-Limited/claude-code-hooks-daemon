@@ -500,6 +500,40 @@ _BASE_CHANGE = re.compile(
     re.IGNORECASE,
 )
 
+#: ``eval`` (bare or quoted) whose argument is not a single-quoted literal. A literal's
+#: text is in the command line and is judged like any other text.
+_EVAL_UNSEEN = re.compile(r"(?<![\w./-])['\"]?eval['\"]?(?:\s+(?!')|\s*$)")
+
+#: Where a statement starts: text start, a separator, a keyword, or the script after ``-c``.
+#: Leading ``NAME=value`` words are skipped (they run nothing).
+_STATEMENT_START = r"(?:^|[;&|{(]|\bthen\b|\bdo\b|(?<!\S)-[A-Za-z]*c(?=\s))\s*(?:\w+=\S*\s+)*"
+
+#: ``source`` or ``.`` at a statement start, and the file it reads.
+_SOURCE = re.compile(_STATEMENT_START + r"(?:source|\.)\s+['\"]?(\S*)")
+
+#: A ``$``-expansion or backtick as the command name of a statement.
+_DYNAMIC_COMMAND = re.compile(_STATEMENT_START + r"['\"]*[$`]")
+
+#: The file Claude Code sources at the start of every Bash command. It defines
+#: functions and aliases and never changes directory.
+_SHELL_SNAPSHOT = re.compile(r"/\.claude/shell-snapshots/snapshot-[^/\s]*\.sh$")
+
+
+def _runs_unseen_code(text: str) -> bool:
+    """Whether the command line runs code its own text does not show, which may move the base.
+
+    True for an ``eval`` of anything but a single-quoted literal, a ``source`` or
+    ``.`` of anything but a Claude Code shell snapshot (every Bash command
+    sources one, so holding on it would hold on all of them), or a ``$``
+    expansion or backtick as a command name. A ``$`` inside an argument
+    (``$PATH``) runs nothing and does not count. Conservative: a false hold only
+    delays cleanup.
+    """
+    if _EVAL_UNSEEN.search(text) or _DYNAMIC_COMMAND.search(text):
+        return True
+    return any(not _SHELL_SNAPSHOT.search(found.group(1)) for found in _SOURCE.finditer(text))
+
+
 #: A single ``&`` backgrounds the statement before it (the ``cd`` runs in a subshell);
 #: ``&&``, ``>&``, ``&>`` and ``2>&1`` are not lone.
 _LONE_AMPERSAND = re.compile(r"(?<![&>])&(?![&>])")
@@ -608,7 +642,12 @@ def _cwd_elsewhere(command: str, needle: str, root: str, cwd: Path) -> bool:
     if needle in command_line:
         command = command_line
     settled = _without_cd_to(command, needle, cwd)
-    if settled is None or _BASE_CHANGE.search(settled) or _has_dotdot_word(settled):
+    if (
+        settled is None
+        or _BASE_CHANGE.search(settled)
+        or _has_dotdot_word(settled)
+        or _runs_unseen_code(settled)
+    ):
         return False
     return os.path.realpath(cwd / needle) != os.path.realpath(Path(root) / needle)
 
