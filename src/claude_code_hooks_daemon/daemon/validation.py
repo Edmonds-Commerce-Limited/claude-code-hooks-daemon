@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from claude_code_hooks_daemon.constants import ConfigKey, Timeout
+from claude_code_hooks_daemon.utils.bounded_fifo_map import BoundedFifoMap
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 
@@ -39,7 +40,13 @@ class InstallationError(Exception):
 # directory costs nothing and keeps this function cheap for any future
 # per-event caller. A stale entry would require someone re-pointing `origin`
 # mid-daemon; a restart heals it (see _clear cache below).
-_REPO_DETECTION_CACHE: dict[Path, bool] = {}
+#
+# Capped because the key is a caller-supplied path; an evicted directory forks
+# git once more.
+REPO_DETECTION_CACHE_MAX_ENTRIES = 256
+_REPO_DETECTION_CACHE: BoundedFifoMap[Path, bool] = BoundedFifoMap(
+    max_entries=REPO_DETECTION_CACHE_MAX_ENTRIES
+)
 
 
 def _clear_repo_detection_cache() -> None:
