@@ -196,10 +196,10 @@ class LinkIndex:
     def overflowed(self) -> bool:
         return self._overflowed
 
-    @property
-    def directory_count(self) -> int:
-        """How many directory listings the index holds."""
-        return len(self._listings)
+    def directory_count_for_tests(self) -> int:
+        """How many directory listings the index holds (tests only)."""
+        with self._lock:
+            return len(self._listings)
 
     def release(self, reason: str) -> None:
         """Drop the listings while a rebuild replaces this index; each verify reports ``reason``.

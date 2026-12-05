@@ -8,6 +8,7 @@ verification as such, so a caller denies.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import threading
@@ -48,6 +49,32 @@ def _settled(index: LinkIndex) -> LinkIndex:
     """``index`` with every directory listed long ago, so nothing is re-listed as racy."""
     index.age_for_tests(seconds=3600)
     return index
+
+
+def _cached_settled(tree: Path) -> LinkIndex:
+    """The cache's own index of ``tree``, built and settled."""
+    link_index.prewarm(str(tree))
+    link_index.wait_for_link_index(30.0)
+    held = _settled(link_index._indexes[str(tree)])
+    assert held.directory_count_for_tests() > 0
+    return held
+
+
+@contextlib.contextmanager
+def _rebuild_held_back(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A rebuild started inside the block finishes only once the block ends."""
+    gate = threading.Event()
+    real_build = link_index.build_link_index
+
+    def held_back(root: str) -> LinkIndex:
+        gate.wait(30.0)
+        return real_build(root)
+
+    monkeypatch.setattr(link_index, "build_link_index", held_back)
+    try:
+        yield
+    finally:
+        gate.set()
 
 
 def _scan(index: LinkIndex) -> tuple[set[str], set[str]]:
@@ -256,43 +283,64 @@ class TestCache:
         self, tree: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Plan 00648 Task 2.5: the old listings are not held beside the new build."""
-        link_index.prewarm(str(tree))
-        link_index.wait_for_link_index(30.0)
-        held = _settled(link_index._indexes[str(tree)])
-        assert held.directory_count > 0
+        held = _cached_settled(tree)
         (tree / "plain" / "late").symlink_to(tree.parent / "outside" / "dummy")
         monkeypatch.setattr(link_index, "VERIFY_RELIST_CAP", 0)
-        release = threading.Event()
-        real_build = link_index.build_link_index
+        with _rebuild_held_back(monkeypatch):
+            first = link_index.link_scan_for(str(tree))
+            assert first is not None
+            assert not first.complete
+            assert "stale" in first.reason
+            assert held.directory_count_for_tests() == 0
+            listed: list[str] = []
+            real_list = link_index._list
 
-        def slow_build(root: str) -> LinkIndex:
-            release.wait(30.0)
-            return real_build(root)
+            def spy(path: str, stat: os.stat_result | None) -> object:
+                listed.append(path)
+                return real_list(path, stat)
 
-        monkeypatch.setattr(link_index, "build_link_index", slow_build)
-        first = link_index.link_scan_for(str(tree))
-        assert first is not None
-        assert not first.complete
-        assert "stale" in first.reason
-        assert held.directory_count == 0
-        again = link_index.link_scan_for(str(tree))
-        assert again is not None
-        assert not again.complete
-        assert "stale" in again.reason
-        release.set()
+            monkeypatch.setattr(link_index, "_list", spy)
+            again = link_index.link_scan_for(str(tree))
+            assert again is not None
+            assert "stale" in again.reason
+            assert listed == []
         link_index.wait_for_link_index(30.0)
         assert link_index._indexes[str(tree)] is not held
+
+    def test_a_corrupt_index_lets_go_of_its_listings(
+        self, tree: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        held = _cached_settled(tree)
+        held.corrupt_for_tests()
+        with _rebuild_held_back(monkeypatch):
+            result = link_index.link_scan_for(str(tree))
+            assert result is not None
+            assert "corrupt" in result.reason
+            assert held.directory_count_for_tests() == 0
+
+    def test_an_index_past_its_verify_deadline_keeps_its_listings(
+        self, tree: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A deadline miss may pass on the next check, so nothing is dropped."""
+        held = _cached_settled(tree)
+        count = held.directory_count_for_tests()
+        monkeypatch.setattr(link_index, "VERIFY_DEADLINE_SECONDS", -1.0)
+        with _rebuild_held_back(monkeypatch):
+            result = link_index.link_scan_for(str(tree))
+            assert result is not None
+            assert "deadline" in result.reason
+            assert held.directory_count_for_tests() == count > 0
 
     def test_an_index_that_overflows_while_verifying_lets_go_of_its_listings(
         self, tree: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         index = _settled(build_link_index(str(tree)))
-        assert index.directory_count > 2
+        assert index.directory_count_for_tests() > 2
         monkeypatch.setattr(link_index, "BUILD_DIRECTORY_CAP", 2)
         result = index.verify()
         assert not result.complete
         assert index.overflowed
-        assert index.directory_count == 0
+        assert index.directory_count_for_tests() == 0
 
     def test_nothing_is_written_to_disk(self, tree: Path) -> None:
         before = sorted(str(path) for path in tree.parent.rglob("*"))
