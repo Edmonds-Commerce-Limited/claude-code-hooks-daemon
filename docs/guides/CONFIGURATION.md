@@ -273,7 +273,10 @@ usage backstop (Plan 00479 Task 6.2): once either window reaches it, 95% by
 default, the session is paused even while the override is in force, on every
 host with or without a ceiling. Below it the override works as before; with no
 override the host's own ceiling decides. An override marker that cannot be read
-counts as an override and does not suppress the backstop either.
+counts as an override and does not suppress the backstop either. The backstop applies only
+above a host's ceiling (per window, the higher of the two): a ceiling of 98
+with a backstop of 95 runs to 98 with or without an override, and config load
+warns that the backstop is inert there.
 
 ```yaml
 usage_backstop:                 # top level; on by default

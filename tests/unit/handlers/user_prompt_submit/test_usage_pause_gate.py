@@ -849,6 +849,72 @@ class TestBackstopPausesThroughTheOverride:
         assert "cannot be read" in "\n".join(result.context)
 
 
+class TestBackstopNeverBelowTheHostCeiling:
+    """The backstop only applies above the host's ceiling: an override never pauses EARLIER."""
+
+    def test_a_window_between_the_backstop_and_a_higher_ceiling_is_not_paused(
+        self, tmp_path: Path
+    ) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, config=_config(98.0), snapshot=_snapshot(five=96.0))
+        _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is None
+
+    def test_a_window_at_the_higher_ceiling_is_paused(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, config=_config(98.0), snapshot=_snapshot(five=98.5))
+        _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
+
+    def test_a_lower_ceiling_leaves_the_backstop_in_force(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, config=_config(80.0), snapshot=_snapshot(five=94.0))
+        _run(handler, tmp_path, _input("carry on"))
+        assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is None
+
+    def test_the_ceiling_is_taken_per_window(self, tmp_path: Path) -> None:
+        _override(tmp_path)
+        config = Config(
+            hosts={
+                _HOST: HostConfig(usage_ceiling=UsageCeilingConfig(five_hour=99.0, seven_day=80.0))
+            }
+        )
+        handler = _handler(tmp_path, config=config, snapshot=_snapshot(five=96.0, seven=96.0))
+        _run(handler, tmp_path, _input("carry on"))
+        pause = read_usage_pause(tmp_path, _SESSION, now=_NOW)
+        assert pause is not None
+        assert pause.window == "seven_day"
+
+
+class TestOverrideNoticeNamesTheBackstop:
+    def test_a_readable_marker_names_the_backstop_not_a_never_paused_claim(
+        self, tmp_path: Path
+    ) -> None:
+        _override(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=90.0))
+        text = "\n".join(_run(handler, tmp_path, _input("carry on")).context)
+        assert "backstop" in text
+        assert "95%" in text
+        assert "while the override lasts" not in text
+
+    def test_an_unreadable_marker_names_the_backstop_too(self, tmp_path: Path) -> None:
+        _unreadable_override(tmp_path)
+        handler = _handler(tmp_path, snapshot=_snapshot(five=10.0))
+        text = "\n".join(_run(handler, tmp_path, _input("carry on")).context)
+        assert "NOT paused even if usage is over the ceiling" not in text
+        assert "95%" in text
+
+    def test_with_the_backstop_off_the_notice_says_it_is_off_and_names_no_percentage(
+        self, tmp_path: Path
+    ) -> None:
+        _override(tmp_path)
+        config = _backstop_config(enabled=False)
+        handler = _handler(tmp_path, config=config, snapshot=_snapshot(five=90.0))
+        text = "\n".join(_run(handler, tmp_path, _input("carry on")).context)
+        assert "backstop is off" in text
+        assert "95%" not in text
+
+
 class TestBackstopPauseHolds:
     def test_a_held_prompt_is_not_lifted_by_a_host_without_a_ceiling(self, tmp_path: Path) -> None:
         _override(tmp_path)
@@ -909,7 +975,8 @@ class TestCompactionPassesTheHold:
     """A held session can still compact: the pre-limit compaction and a supervisor compact."""
 
     @pytest.mark.parametrize(
-        "prompt", ["/compact", "/compact do nothing until the resume cron fires", "  /compact\n"]
+        "prompt",
+        ["/compact", "/compact do nothing until the resume cron fires", "/compact\nkeep the plan"],
     )
     def test_a_compact_prompt_passes_a_held_session(self, tmp_path: Path, prompt: str) -> None:
         _record(tmp_path)
@@ -918,7 +985,10 @@ class TestCompactionPassesTheHold:
         assert result.decision == Decision.ALLOW
         assert read_usage_pause(tmp_path, _SESSION, now=_NOW) is not None
 
-    @pytest.mark.parametrize("prompt", ["/compactor", "please /compact now", "/compaction x"])
+    @pytest.mark.parametrize(
+        "prompt",
+        ["/compactor", "please /compact now", "/compaction x", "  /compact\n", "\n/compact"],
+    )
     def test_a_prompt_that_only_mentions_compact_is_still_held(
         self, tmp_path: Path, prompt: str
     ) -> None:

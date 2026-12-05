@@ -3960,6 +3960,37 @@ class Config(BaseModel):
         description="Pseudo-event configurations keyed by pseudo-event name",
     )
 
+    @model_validator(mode="after")
+    def warn_backstop_not_above_ceiling(self) -> Self:
+        """Warn when ``usage_backstop`` is at or below a host ceiling it can never act under.
+
+        At runtime the backstop is raised to the ceiling (an override never pauses earlier
+        than no override), so such a pair loads and works; the warning says the backstop is
+        inert for that window and host.
+        """
+        backstop = self.usage_backstop
+        if not backstop.enabled:
+            return self
+        for label, host in self.hosts.items():
+            ceiling = host.usage_ceiling
+            if ceiling is None:
+                continue
+            for window, limit, floor in (
+                ("five_hour", backstop.effective_five_hour, ceiling.effective_five_hour),
+                ("seven_day", backstop.effective_seven_day, ceiling.effective_seven_day),
+            ):
+                if floor is not None and limit <= floor:
+                    logger.warning(
+                        "usage_backstop %s (%s%%) is at or below the usage_ceiling of host %r "
+                        "(%s%%): the backstop only applies above the ceiling, so it is inert "
+                        "for that window there",
+                        window,
+                        limit,
+                        label,
+                        floor,
+                    )
+        return self
+
     # Legacy field mapping
     settings: dict[str, Any] | None = Field(default=None, exclude=True)
 

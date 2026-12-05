@@ -567,10 +567,20 @@ def _override_in_force(hook_input: Mapping[str, Any], now: float) -> bool:
     )
 
 
+def _above_ceiling(backstop: float, ceiling: float | None) -> float:
+    """The backstop for one window, never below the host's ceiling for it.
+
+    An override must not pause EARLIER than no override would: with a ceiling of 98 and a
+    backstop of 95 the session runs to 98 either way, and the backstop only applies above it.
+    """
+    return backstop if ceiling is None else max(backstop, ceiling)
+
+
 def _backstop_breaches(
-    config: Config, env: UsageEnvironment, *, require_fresh: bool
+    hook_input: Mapping[str, Any], env: UsageEnvironment, *, require_fresh: bool
 ) -> list[UsageBreach] | None:
     """The windows at or above the backstop; None when ``require_fresh`` and the reading is old."""
+    config = env.config_loader()
     backstop = config.usage_backstop
     if not backstop.enabled:
         return []
@@ -580,7 +590,12 @@ def _backstop_breaches(
         return None if require_fresh else []
     if require_fresh and not _reading_is_fresh(snapshot, now):
         return None
-    limits = HostUsageCeiling(backstop.effective_five_hour, backstop.effective_seven_day, ())
+    ceiling = session_ceiling(config, hook_input)
+    limits = HostUsageCeiling(
+        _above_ceiling(backstop.effective_five_hour, ceiling.five_hour),
+        _above_ceiling(backstop.effective_seven_day, ceiling.seven_day),
+        (),
+    )
     return find_breaches(snapshot, limits, backstop=True)
 
 
@@ -592,7 +607,7 @@ def pause_breaches(hook_input: Mapping[str, Any], env: UsageEnvironment) -> list
     then only the windows at or above the backstop count, ceiling or no ceiling.
     """
     if _override_in_force(hook_input, env.clock()):
-        return _backstop_breaches(env.config_loader(), env, require_fresh=False) or []
+        return _backstop_breaches(hook_input, env, require_fresh=False) or []
     return current_breaches(hook_input, env)
 
 
@@ -601,7 +616,7 @@ def fresh_pause_breaches(
 ) -> list[UsageBreach] | None:
     """:func:`pause_breaches`, but None when the reading is too old for an early tick to act on."""
     if _override_in_force(hook_input, env.clock()):
-        return _backstop_breaches(env.config_loader(), env, require_fresh=True)
+        return _backstop_breaches(hook_input, env, require_fresh=True)
     return fresh_breaches(hook_input, env)
 
 
@@ -619,8 +634,9 @@ def is_compaction_prompt(hook_input: Mapping[str, Any]) -> bool:
     prompt = hook_input.get(HookInputField.PROMPT)
     if not isinstance(prompt, str):
         return False
-    words = prompt.split(maxsplit=1)
-    return bool(words) and words[0] == COMPACT_COMMAND
+    return prompt == COMPACT_COMMAND or prompt.startswith(
+        (f"{COMPACT_COMMAND} ", f"{COMPACT_COMMAND}\n")
+    )
 
 
 def rebase_pause(
@@ -777,12 +793,12 @@ def _override_notices(hook_input: Mapping[str, Any], env: UsageEnvironment) -> l
     override = read_usage_override(directory, session_id, now=now)
     if override is None:
         return []
+    limit = _backstop_text(env.config_loader())
     if override.until is None:
         return [
             "USAGE CEILING SUPPRESSED: the owner's override (`usage-pause clear`) suppresses "
             f"the pause, and its marker cannot be read ({override.path}), so its end is "
-            "unknown and it holds until the marker is fixed or deleted. This session is NOT "
-            "paused even if usage is over the ceiling."
+            "unknown and it holds until the marker is fixed or deleted. " + limit
         ]
     breaches = current_breaches(hook_input, env)
     if not breaches:
@@ -793,10 +809,25 @@ def _override_notices(hook_input: Mapping[str, Any], env: UsageEnvironment) -> l
     )
     return [
         f"USAGE CEILING SUPPRESSED: {over}. The owner's override (`usage-pause clear`) "
-        f"suppresses the pause until {override_end_text(override.until, now=now)}, so this "
-        "session is NOT paused although usage is over the ceiling. Usage can reach the "
-        "account's hard limit, and then requests fail with HTTP 429, while the override lasts."
+        f"suppresses the pause until {override_end_text(override.until, now=now)}. " + limit
     ]
+
+
+def _backstop_text(config: Config) -> str:
+    """What the override can no longer suppress: the backstop's percentages, or the old risk."""
+    backstop = config.usage_backstop
+    if not backstop.enabled:
+        return (
+            "The usage backstop is off, so this session is NOT paused even if usage is over "
+            "the ceiling, up to the account's hard limit, where requests fail with HTTP 429."
+        )
+    return (
+        "This session is NOT paused below the usage backstop (usage_backstop: "
+        f"{_percent(backstop.effective_five_hour)} of the 5-hour window, "
+        f"{_percent(backstop.effective_seven_day)} of the 7-day window, or the host's "
+        "ceiling if that is higher); at or above it the session is paused whatever the "
+        "override says."
+    )
 
 
 def clear_pause(session_id: str) -> bool:
