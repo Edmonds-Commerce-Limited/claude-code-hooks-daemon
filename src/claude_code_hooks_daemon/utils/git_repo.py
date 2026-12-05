@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import os
-import select
+import selectors
 import signal
 import subprocess  # nosec B404 — only ever runs the trusted system ``git`` binary
 import threading
@@ -462,15 +462,19 @@ def run_git_records(
         finally:
             timer.cancel()
             # Always: a helper may outlive git itself and still hold the pipe.
+            # On a clean exit git is already reaped here, so with no helper
+            # left the group id is free; a new session leader reusing it in
+            # that instant is the one, impractical, residual risk (a precise
+            # fix needs os.waitid, which macOS lacks).
             _kill_group(process)
             process.wait()
     if timed_out.is_set():
         return GIT_TIMED_OUT
-    return _CANCELLED_STATUS if cancelled else status
+    return GIT_CANCELLED if cancelled else status
 
 
 #: Returned when the caller's ``cancel`` event stopped git (not a git exit status).
-_CANCELLED_STATUS: Final[int] = 130
+GIT_CANCELLED: Final[int] = 130
 #: How often a silent git is checked for a cancel request, in seconds.
 _CANCEL_POLL_SECONDS: Final[float] = 0.1
 
@@ -495,19 +499,23 @@ def _deliver_records(
         return False
     pending = b""
     descriptor = stream.fileno()
-    while True:
-        if cancel is not None:
-            if cancel.is_set():
-                return True
-            if not select.select([descriptor], [], [], _CANCEL_POLL_SECONDS)[0]:
-                continue
-        chunk = os.read(descriptor, _STREAM_CHUNK_BYTES)
-        if not chunk:
-            break
-        *records, pending = (pending + chunk).split(_NUL)
-        for record in records:
-            if record:
-                on_record(record)
+    # A selector, not select.select: that raises for a descriptor numbered 1024
+    # or above, which a long-lived daemon can reach.
+    with selectors.DefaultSelector() as selector:
+        selector.register(descriptor, selectors.EVENT_READ)
+        while True:
+            if cancel is not None:
+                if cancel.is_set():
+                    return True
+                if not selector.select(_CANCEL_POLL_SECONDS):
+                    continue
+            chunk = os.read(descriptor, _STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            *records, pending = (pending + chunk).split(_NUL)
+            for record in records:
+                if record:
+                    on_record(record)
     if pending:
         on_record(pending)
     return False

@@ -24,6 +24,7 @@ import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.git_repo import (
+    GIT_CANCELLED,
     GIT_TIMED_OUT,
     RELOCATING_VARIABLES,
     GitRepo,
@@ -1062,19 +1063,23 @@ class TestRunGitRecords:
 
     def test_a_set_cancel_event_stops_git_promptly(self, tmp_git_repo: Path) -> None:
         cancel = threading.Event()
-        threading.Timer(0.2, cancel.set).start()
+        trigger = threading.Timer(0.2, cancel.set)
+        trigger.start()
         started = time.monotonic()
-        status = run_git_records(
-            tmp_git_repo,
-            "-c",
-            "alias.slow=!sleep 10",
-            "slow",
-            on_record=lambda record: None,
-            timeout=Timeout.GIT_CONTEXT * 6,
-            cancel=cancel,
-        )
+        try:
+            status = run_git_records(
+                tmp_git_repo,
+                "-c",
+                "alias.slow=!sleep 10",
+                "slow",
+                on_record=lambda record: None,
+                timeout=Timeout.GIT_CONTEXT * 6,
+                cancel=cancel,
+            )
+        finally:
+            trigger.cancel()
         assert time.monotonic() - started < 5
-        assert status != 0
+        assert status == GIT_CANCELLED
 
     def test_an_exhausted_deadline_spawns_nothing(self, tmp_git_repo: Path) -> None:
         with mock.patch("subprocess.Popen") as popen:
