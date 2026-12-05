@@ -232,6 +232,29 @@ def _make_entry(root: Path, name: str = "e1") -> dict[str, str]:
     return _tree(entry)
 
 
+class TestSparseFile:
+    """N870: a file with a hole is packed and restored with the same bytes and still sparse."""
+
+    def test_a_sparse_file_round_trips_sparse(
+        self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        size = 8 * 1024 * 1024
+        entry = root / "e1"
+        entry.mkdir()
+        with open(entry / "holey.bin", "wb") as handle:
+            handle.truncate(size)
+            handle.seek(size // 2)
+            handle.write(b"middle")
+        if (entry / "holey.bin").stat().st_blocks * 512 >= size:
+            pytest.skip("this filesystem stores no holes")
+        original = (entry / "holey.bin").read_bytes()
+        archive_id = _pack_entry(root, root_fd, store, tar, "e1")
+        _restore(store, root_fd, tar, archive_id)
+        restored = root / "e1" / "holey.bin"
+        assert restored.read_bytes() == original
+        assert restored.stat().st_blocks * 512 < size
+
+
 # --- the between-directories no-replace rename ----------------------------------
 
 

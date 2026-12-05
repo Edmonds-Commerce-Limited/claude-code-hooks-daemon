@@ -13,6 +13,7 @@ import pytest
 
 from claude_code_hooks_daemon.core.scratch_archive_facts import container_in_use, entry_in_use
 from claude_code_hooks_daemon.core.scratch_liveness import (
+    ENVIRON_SEPARATOR,
     BackgroundRecords,
     ProcessCwdReading,
     command_names_path,
@@ -138,3 +139,57 @@ class TestRelativePathResolvesAgainstProcessCwd:
     def test_an_absolute_path_of_the_worktree_holds_whatever_the_cwd(self) -> None:
         text = f"bash -c cat {ROOT}/{SESSION}/x"
         assert entry(text, MAIN) is True
+
+
+OTHER_WORKTREE = Path("/main/untracked/worktrees/other")
+FILE_RELATIVE = "untracked/scratch/qa2.txt"
+# An environment that merely mentions words which would move a command's base directory.
+NOISY_ENVIRON = "HOME=/root LESS=.. MODE=cd OPTS=--directory CDPATH=.:.."
+
+
+def process_entry(
+    command: str, cwd: Path | None, environ: str, entry_root: Path = WORKTREE
+) -> bool:
+    """Whether a process with ``command`` and ``environ`` (split as read from /proc) holds a file."""
+    text = f"{command}{ENVIRON_SEPARATOR}{environ}"
+    cwds = {} if cwd is None else {7: cwd}
+    return entry_in_use(
+        "qa2.txt",
+        root=entry_root / "untracked" / "scratch",
+        relative_root="untracked/scratch",
+        reading=ProcessCwdReading(cwds, (), {}, {7: text}),
+        background=NO_BACKGROUND,
+    )
+
+
+class TestEnvironmentWordsDoNotUnsettleTheBase:
+    """N869: a relative path in another checkout's process is not this checkout's entry."""
+
+    def command(self) -> str:
+        return f"bash -c gh pr checks 1 > {FILE_RELATIVE} 2>&1"
+
+    def test_another_worktrees_process_does_not_hold_the_entry(self) -> None:
+        environ = f"PWD={OTHER_WORKTREE} {NOISY_ENVIRON}"
+        assert process_entry(self.command(), OTHER_WORKTREE, environ) is False
+
+    def test_a_process_in_the_same_checkout_still_holds(self) -> None:
+        environ = f"PWD={WORKTREE} {NOISY_ENVIRON}"
+        assert process_entry(self.command(), WORKTREE, environ) is True
+
+    def test_an_unknown_cwd_still_holds(self) -> None:
+        environ = f"PWD={OTHER_WORKTREE} {NOISY_ENVIRON}"
+        assert process_entry(self.command(), None, environ) is True
+
+    def test_a_cd_in_the_command_line_still_holds(self) -> None:
+        moved = f"bash -c cd {WORKTREE} && cat {FILE_RELATIVE}"
+        environ = f"PWD={OTHER_WORKTREE}"
+        assert process_entry(moved, OTHER_WORKTREE, environ) is True
+
+    def test_a_dotdot_in_the_command_line_still_holds(self) -> None:
+        climbing = f"bash -c cat ../{FILE_RELATIVE}"
+        environ = f"PWD={OTHER_WORKTREE}"
+        assert process_entry(climbing, OTHER_WORKTREE, environ) is True
+
+    def test_a_pwd_that_differs_from_the_cwd_still_holds(self) -> None:
+        environ = f"PWD={WORKTREE} {NOISY_ENVIRON}"
+        assert process_entry(self.command(), OTHER_WORKTREE, environ) is True

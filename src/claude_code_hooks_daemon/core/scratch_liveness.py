@@ -142,6 +142,11 @@ def read_process_cwds(
 #: The ``/proc/<pid>`` files whose text may name a path a running job works in.
 _PROCESS_TEXT_FILES = ("cmdline", "environ")
 
+#: Between the command line and the environment in a process's text. It holds a
+#: NUL, which the text never otherwise does (:func:`_process_text` makes every
+#: NUL a space), so no command line can forge it.
+ENVIRON_SEPARATOR = "\n\0\n"
+
 
 def _process_text(entry: Path) -> str:
     """The process's command line and environment, NUL separators made spaces.
@@ -163,7 +168,7 @@ def _process_text(entry: Path) -> str:
             )
             continue
         parts.append(raw.replace(b"\0", b" ").decode("utf-8", errors="replace"))
-    return "\n".join(parts)
+    return ENVIRON_SEPARATOR.join(parts)
 
 
 #: Processes that mark themselves non-dumpable, so without CAP_SYS_PTRACE the
@@ -594,6 +599,10 @@ def _cwd_elsewhere(command: str, needle: str, root: str, cwd: Path) -> bool:
     """
     if not _pwd_is_cwd(command, cwd):
         return False
+    # Only the command line can move the base: an environment that merely holds
+    # ``..`` or the word ``cd`` (``CDPATH``, ``LESS``) moves nothing. Text with no
+    # separator (a background record, a hand-made text) is judged whole.
+    command = command.split(ENVIRON_SEPARATOR, 1)[0]
     settled = _without_cd_to(command, needle, cwd)
     if settled is None or _BASE_CHANGE.search(settled) or _has_dotdot_word(settled):
         return False
@@ -833,6 +842,7 @@ def entry_liveness(
 __all__ = [
     "COMMAND_KEY",
     "DEFAULT_BACKGROUND_RECORD_MAX_AGE_HOURS",
+    "ENVIRON_SEPARATOR",
     "NON_DUMPABLE_AGENT_COMMS",
     "PARENT_DIR",
     "PID_KEY",

@@ -286,7 +286,6 @@ class TestPack:
         [
             ({"user_xattrs": ("user.note",)}, "user.note"),
             ({"user_xattrs": None}, "xattrs could not be read"),
-            ({"sparse": True}, "sparse"),
             ({"sparse": None}, "holes could not be checked"),
         ],
     )
@@ -309,9 +308,10 @@ class TestPack:
         assert _store_files(store) == []
         claimed.close()
 
-    def test_a_real_sparse_file_is_refused(
+    def test_a_real_sparse_file_is_packed_sparse(
         self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool
     ) -> None:
+        """N870: ``--sparse`` stores the holes, so a restore gives them back."""
         entry = _entry(root)
         with open(entry / "holey.bin", "wb") as handle:
             handle.truncate(4 * 1024 * 1024)
@@ -319,10 +319,9 @@ class TestPack:
         if (entry / "holey.bin").stat().st_blocks * 512 >= 4 * 1024 * 1024:
             pytest.skip("this filesystem stores no holes")
         claimed = _claim(root_fd, "e1")
-        with pytest.raises(PackRefused, match="sparse"):
-            pack(claimed, store, new_archive_id(), tar=tar, max_inodes=100)
-        assert _store_files(store) == []
+        result = pack(claimed, store, new_archive_id(), tar=tar, max_inodes=100)
         claimed.close()
+        assert result.size < 1024 * 1024
 
     def test_a_group_of_another_gid_is_refused(
         self,

@@ -65,7 +65,14 @@ DEFAULT_TAR_TIMEOUT_SECONDS = 600.0
 _TAR_ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
 _COMMON = ("--no-recursion", "--one-file-system", "--numeric-owner", "--format=gnu")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-_MEMBER_TYPES = (tarfile.DIRTYPE, tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.SYMTYPE)
+#: ``GNUTYPE_SPARSE`` is what ``tar --sparse`` makes of a regular file with holes.
+_MEMBER_TYPES = (
+    tarfile.DIRTYPE,
+    tarfile.REGTYPE,
+    tarfile.AREGTYPE,
+    tarfile.GNUTYPE_SPARSE,
+    tarfile.SYMTYPE,
+)
 _CHUNK = 1 << 20
 #: A member operand is a literal name: no glob, no backslash unquoting.
 _LITERAL_OPERANDS = ("--no-wildcards", "--no-unquote")
@@ -173,10 +180,11 @@ def refuse_foreign_owner(listing: TreeListing, claimed_name: str) -> None:
 def refuse_unrestorable(listing: TreeListing, claimed_name: str) -> None:
     """Raise :class:`PackRefused` unless a restore could give every inode back as it is.
 
-    Task 3.9 finding 3: GNU tar here stores no extended attributes and
-    restores a hole as written zeros, and ``tar --compare`` sees neither loss.
-    So an entry holding a ``user.*`` xattr or a sparse file, or one where
-    either could not be checked, is never archived and therefore never removed.
+    Task 3.9 finding 3: GNU tar here stores no extended attributes, and
+    ``tar --compare`` sees no such loss. So an entry holding a ``user.*`` xattr,
+    or one where the xattrs or the holes could not be checked, is never archived
+    and therefore never removed. A hole is no loss: the archive is made with
+    ``--sparse`` (:func:`tar_create_args`), which a restore writes back as a hole.
     """
     refuse_foreign_owner(listing, claimed_name)
     for node in listing.nodes:
@@ -189,8 +197,6 @@ def refuse_unrestorable(listing: TreeListing, claimed_name: str) -> None:
             )
         if node.sparse is None:
             raise PackRefused(f"{where!r}: its holes could not be checked")
-        if node.sparse:
-            raise PackRefused(f"{where!r} is sparse; a restore would write it dense")
 
 
 def members_of(listing: TreeListing, claimed_name: str) -> Members:
@@ -609,8 +615,20 @@ def run_tar(
 
 
 def tar_create_args() -> list[str]:
-    """tar's argv for packing a NUL-separated, ``./``-prefixed member list read on stdin."""
-    return ["--create", "--file=-", *_COMMON, "--null", "--verbatim-files-from", "--files-from=-"]
+    """tar's argv for packing a NUL-separated, ``./``-prefixed member list read on stdin.
+
+    ``--sparse`` stores a file's holes as holes, so a restore writes them as holes
+    again and a sparse file is no reason to refuse an entry.
+    """
+    return [
+        "--create",
+        "--sparse",
+        "--file=-",
+        *_COMMON,
+        "--null",
+        "--verbatim-files-from",
+        "--files-from=-",
+    ]
 
 
 def batched_compare(
@@ -799,7 +817,7 @@ def _create(
     except WalkRefused as exc:
         raise PackRefused(str(exc)) from exc
     names = b"".join(os.fsencode(n) + b"\0" for n in members.names)
-    args = ["--create", "--file=-", *_COMMON, "--null", "--verbatim-files-from", "--files-from=-"]
+    args = tar_create_args()
     try:
         proc = _run_tar(tar, args, cwd_fd=cwd_fd, stdin=names, stdout=archive_fd, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
