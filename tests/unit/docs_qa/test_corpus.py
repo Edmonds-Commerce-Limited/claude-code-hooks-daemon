@@ -6,6 +6,7 @@ import os
 import subprocess
 from collections.abc import Callable, Generator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -554,24 +555,25 @@ class TestBuildAndSaveCorpus:
         assert "CLAUDE/Vanished.md" not in corpus.documents
         assert "CLAUDE/Foo.md" in corpus.documents
 
-    def test_a_file_removed_between_stat_and_read_is_dropped_not_raised(
+    def test_a_file_unreadable_after_its_stat_keeps_an_empty_record_not_raised(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # Same shape as revalidate_corpus: identity kept, derived fields dropped.
         _scaffold(tmp_path)
         target = tmp_path / "CLAUDE" / "Foo.md"
         real_read_text = Path.read_text
 
-        def read_text(self: Path, encoding: str | None = None, errors: str | None = None) -> str:
+        def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
             if self == target:
                 raise FileNotFoundError(str(self))
-            return real_read_text(self, encoding=encoding, errors=errors)
+            return real_read_text(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", read_text)
         index_path = tmp_path / "untracked" / "docs-qa" / "index.json"
 
         corpus = build_and_save_corpus(tmp_path, DocumentationPolicy(), index_path)
 
-        assert "CLAUDE/Foo.md" not in corpus.documents
+        assert corpus.documents["CLAUDE/Foo.md"].links == ()
         assert "docs/Guide.md" in corpus.documents
 
 

@@ -10272,4 +10272,4 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: LOW. A spurious block on one tool call; the next sweep rebuilds the corpus.
 
-**Status**: ✅ Fixed. A file gone at its `stat` or its `read_text` is logged at INFO and left out of the corpus, as the revalidation path does.
+**Status**: ✅ Fixed. The build now handles an `OSError` as `revalidate_corpus` does: a file gone or unreachable at its `stat` is logged at INFO and left out; one unreadable at its `read_text` keeps a record with no links.
