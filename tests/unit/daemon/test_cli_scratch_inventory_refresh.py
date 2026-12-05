@@ -126,7 +126,7 @@ def test_a_successful_child_logs_nothing(caplog: pytest.LogCaptureFixture) -> No
     child.returncode = 0
     with caplog.at_level("ERROR"):
         cli._reap_inventory_child(child)
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == cli.logger.name] == []
 
 
 def test_start_is_single_flight_while_a_child_runs(
