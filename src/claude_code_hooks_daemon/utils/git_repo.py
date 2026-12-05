@@ -32,7 +32,7 @@ import subprocess  # nosec B404 — only ever runs the trusted system ``git`` bi
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -42,6 +42,10 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.realpath import realpath
+from claude_code_hooks_daemon.utils.safe_signal import (
+    RefusedSignalTarget,
+    signal_own_session_group,
+)
 from claude_code_hooks_daemon.utils.secret_file_matching import (
     path_is_protected,
     resolve_configured_patterns,
@@ -453,21 +457,22 @@ def run_git_records(
 
     timer = threading.Timer(timeout, expire)
     timer.start()
+    cancelled = False
     with process:  # closes the stdout pipe whatever happens below
+        drained = False
         try:
             cancelled = _deliver_records(process, on_record, cancel)
-            if cancelled:
+            drained = not cancelled
+        finally:
+            # A drained stdout means every writer, helpers included, has closed
+            # it, so only a cancel or a raising callback leaves git to stop. The
+            # group is killed before the reap, while git's unreaped pid still
+            # holds the group id; the timer stays armed through the wait, so a
+            # git that hangs after closing stdout is still stopped.
+            if not drained:
                 _kill_group(process)
             status = process.wait()
-        finally:
             timer.cancel()
-            # Always: a helper may outlive git itself and still hold the pipe.
-            # On a clean exit git is already reaped here, so with no helper
-            # left the group id is free; a new session leader reusing it in
-            # that instant is the one, impractical, residual risk (a precise
-            # fix needs os.waitid, which macOS lacks).
-            _kill_group(process)
-            process.wait()
     if timed_out.is_set():
         return GIT_TIMED_OUT
     return GIT_CANCELLED if cancelled else status
@@ -480,9 +485,21 @@ _CANCEL_POLL_SECONDS: Final[float] = 0.1
 
 
 def _kill_group(process: subprocess.Popen[bytes]) -> None:
-    """Kill git's whole process group (git runs as its own session leader)."""
-    with suppress(ProcessLookupError, PermissionError):  # group already gone
-        os.killpg(process.pid, signal.SIGKILL)
+    """Kill git's whole process group (git runs as its own session leader).
+
+    Through :func:`signal_own_session_group`, which refuses a reaped leader (its
+    pid may be reused), pid 1 and this process's own group.
+    """
+    try:
+        signal_own_session_group(process, signal.SIGKILL)
+    except ProcessLookupError as exc:
+        log_and_continue(
+            logger, exc, reason="git and its group already exited", level=logging.DEBUG
+        )
+    except RefusedSignalTarget as exc:
+        log_and_continue(
+            logger, exc, reason="a group that is not provably git's is never signalled"
+        )
 
 
 def _deliver_records(
