@@ -85,10 +85,12 @@ from claude_code_hooks_daemon.utils.usage_pause_gate import (
     active_usage_pause,
     clear_pause,
     current_breaches,
-    fresh_breaches,
+    fresh_pause_breaches,
     hard_limit_holds,
+    is_compaction_prompt,
     is_resume_tick,
     override_notices,
+    pause_breaches,
     rebase_pause,
     render_lift_not_recorded_note,
     render_pause_directive,
@@ -137,7 +139,10 @@ def _rule() -> Rule:
             "It removes the pause record AND records an override that lasts until the\n"
             "latest reset among the windows over the ceiling (at most 8 days): while the\n"
             "override is valid no pause is started for this session, even though usage is\n"
-            "still over the ceiling. It then ends by itself and the ceiling applies again.\n"
+            "still over the ceiling, EXCEPT that a window at the backstop (95% by default,\n"
+            "`usage_backstop` in the config) pauses the session whatever the override says.\n"
+            "A `/compact` is never held. The override ends by itself and the ceiling applies\n"
+            "again.\n"
             "The `!` makes Claude Code run it as a shell command; without it, run it in a\n"
             "terminal at the project root. `usage-pause status` shows the record. The\n"
             "record also expires on its own an hour after the resume time."
@@ -227,6 +232,12 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
         env = self._env()
         if is_resume_tick(hook_input):
             return self._resume(hook_input, session_id, env)
+        if is_compaction_prompt(hook_input):
+            # A held session must still compact, and a compaction due before the limit
+            # arrives before any pause: neither is refused, and neither starts a pause (the
+            # next prompt or tool call does).
+            logger.info("usage_pause_gate: letting a compaction through")
+            return BlockingResult(decision=Decision.ALLOW)
         held = active_usage_pause(session_id, now=env.clock())
         if held is not None:
             return self._hold_or_lift(hook_input, session_id, held, env)
@@ -256,7 +267,7 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
                     f"ceiling re-check does not apply; the pause lifts at {until}."
                 ),
             )
-        breaches = current_breaches(hook_input, env)
+        breaches = pause_breaches(hook_input, env)
         if not breaches:
             logger.warning("usage_pause_gate: the ceiling no longer applies, lifting the pause")
             return self._lift(hook_input, session_id, held, env, verified_under_ceiling=True)
@@ -288,7 +299,7 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
         record = active_usage_pause(session_id, now=env.clock())
         if record is not None and not resume_is_due(record, now=env.clock()):
             return self._early_tick(hook_input, session_id, record, env)
-        breaches = current_breaches(hook_input, env)
+        breaches = pause_breaches(hook_input, env)
         if not breaches:
             return self._lift(hook_input, session_id, record, env, verified_under_ceiling=True)
         pause = start_pause(session_id, breaches, env)
@@ -320,7 +331,9 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
         is not read at all: no reading lifts or re-bases it before its resume time.
         """
         breaches = (
-            None if hard_limit_holds(record, now=env.clock()) else fresh_breaches(hook_input, env)
+            None
+            if hard_limit_holds(record, now=env.clock())
+            else fresh_pause_breaches(hook_input, env)
         )
         if breaches is not None and not breaches:
             logger.warning("usage_pause_gate: a fresh reading is under the ceiling, lifting early")
@@ -343,16 +356,25 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
         *,
         verified_under_ceiling: bool,
     ) -> BlockingResult:
-        """Clear the record and tell the model; never claim a lift that was not recorded."""
+        """Clear the record and tell the model; never claim a lift that was not recorded.
+
+        Under the owner's override the pause lifts when usage is below the BACKSTOP, which can
+        still be over the ceiling: the directive then does not claim usage is under it, and
+        carries the suppression notice (Task 6.1) the next ordinary prompt would carry.
+        """
         if not clear_pause(session_id):
             expires = record.expires_at if record is not None else env.clock()
             return BlockingResult(
                 decision=Decision.ALLOW,
                 context=[render_lift_not_recorded_note(expires_at=expires)],
             )
+        under_ceiling = verified_under_ceiling and not current_breaches(hook_input, env)
         return BlockingResult(
             decision=Decision.ALLOW,
-            context=[self._lifted_directive(hook_input, verified_under_ceiling)],
+            context=[
+                self._lifted_directive(hook_input, under_ceiling),
+                *override_notices(hook_input, env),
+            ],
         )
 
     def _lifted_directive(self, hook_input: dict[str, Any], verified_under_ceiling: bool) -> str:
@@ -408,8 +430,11 @@ class UsagePauseGateHandler(InitialThreadExemption, UserPromptSubmitHandlerBase)
             "every request fails until the reset. A human can type "
             f"`{clear_in_session()}` in the session: it removes the record and records an "
             "override until the latest reset among the windows over the ceiling (at most "
-            "8 days), during which no pause is started for the session; each prompt then "
-            "carries a `USAGE CEILING SUPPRESSED` line while a window is over its ceiling. "
+            "8 days), during which no pause is started for the session below the BACKSTOP "
+            "(95% of either window by default, `usage_backstop`): at the backstop the session "
+            "is paused whatever the override says. Each prompt under an override carries a "
+            "`USAGE CEILING SUPPRESSED` line while a window is over its ceiling. A `/compact` "
+            "prompt is never held, so a paused session can still compact. "
             "No ceiling, no usage data or an unknown host never pauses anything."
         )
 

@@ -267,7 +267,7 @@ class TestEntryFromTheToolGate:
         from claude_code_hooks_daemon.utils.usage_pause import write_usage_override
 
         handler = UsagePauseToolGateHandler()
-        _over_the_ceiling(handler)
+        _over_the_ceiling(handler, five=90.0)
         write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
         with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
             assert handler.matches(self._subagent_hook()) is False
@@ -326,10 +326,20 @@ class TestEntryFromTheToolGate:
         from claude_code_hooks_daemon.utils.usage_pause import write_usage_override
 
         handler = UsagePauseToolGateHandler()
-        _over_the_ceiling(handler)
+        _over_the_ceiling(handler, five=90.0)
         write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
         with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
             assert handler.matches(self._hook()) is False
+
+    def test_the_backstop_pauses_through_an_owner_override(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.utils.usage_pause import write_usage_override
+
+        handler = UsagePauseToolGateHandler()
+        _over_the_ceiling(handler, five=96.0)
+        write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
+        with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
+            assert handler.matches(self._hook()) is True
+            assert list(tmp_path.rglob("*.usage-paused")) != []
 
     def test_a_cron_tool_does_not_trigger_the_entry(self, tmp_path: Path) -> None:
         handler = UsagePauseToolGateHandler()

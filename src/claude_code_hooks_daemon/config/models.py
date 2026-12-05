@@ -3481,6 +3481,58 @@ class UsageSpawnCutoffConfig(BaseModel):
         )
 
 
+#: Default backstop for both windows: the owner's 95% (Plan 00479 Task 6.2).
+USAGE_BACKSTOP_DEFAULT_PERCENT: Final[int] = 95
+
+
+class UsageBackstopConfig(BaseModel):
+    """The usage level at which the owner's override stops suppressing the pause (Plan 00479 Task 6.2).
+
+    ``usage-pause clear`` suppresses the pause for a session, but never past this
+    backstop: once either window reaches it the session is paused whatever the
+    override says (owner decision, 2026-12-04). It applies on every host, whether or not
+    the host has a ``usage_ceiling``, and only while an override is in force: with no
+    override the host's own ceiling decides, as before. A compaction command still passes
+    a held session.
+
+    Attributes:
+        enabled: Switch for the backstop; on by default.
+        threshold_percent: When set, the threshold for BOTH windows that have no
+            override of their own.
+        five_hour: Threshold for the 5-hour window; unset means ``threshold_percent``,
+            else 95.
+        seven_day: Threshold for the 7-day window; unset means ``threshold_percent``,
+            else 95.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        default=True, description="Pause through the owner's override near the limit"
+    )
+    threshold_percent: _CompactionPercent | None = Field(
+        default=None,
+        description="Threshold for both windows without an override (1 to 99); "
+        "unset: each window's own default",
+    )
+    five_hour: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 5-hour window (default 95)"
+    )
+    seven_day: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 7-day window (default 95)"
+    )
+
+    @property
+    def effective_five_hour(self) -> float:
+        """The 5-hour threshold: its override, else ``threshold_percent``, else 95."""
+        return _first_set(self.five_hour, self.threshold_percent, USAGE_BACKSTOP_DEFAULT_PERCENT)
+
+    @property
+    def effective_seven_day(self) -> float:
+        """The 7-day threshold: its override, else ``threshold_percent``, else 95."""
+        return _first_set(self.seven_day, self.threshold_percent, USAGE_BACKSTOP_DEFAULT_PERCENT)
+
+
 class HostConfig(BaseModel):
     """Settings for the hosts one ``hosts:`` entry matches (Plan 00479).
 
@@ -3851,6 +3903,8 @@ class Config(BaseModel):
             limit (Plan 00479 Phase 9)
         usage_spawn_cutoff: Deny new sub-agent, workflow and background spawns
             near the account usage limit (Plan 00479 Task 7.1)
+        usage_backstop: The usage level at which the owner's override stops
+            suppressing the pause (Plan 00479 Task 6.2)
         claude_md: Injected ``<hooksdaemon>`` block configuration, currently
             the handler-promotion policy (Plan 00116 Decision I)
         team_seat: The teamchat role probe's detection and TTL (Plan 00631)
@@ -3897,10 +3951,45 @@ class Config(BaseModel):
         default_factory=UsageSpawnCutoffConfig,
         description="Deny new spawns near the account usage limit (Plan 00479 Task 7.1)",
     )
+    usage_backstop: UsageBackstopConfig = Field(
+        default_factory=UsageBackstopConfig,
+        description="Pause through the owner's override near the usage limit (Plan 00479 Task 6.2)",
+    )
     pseudo_events: dict[str, dict[str, Any]] = Field(
         default_factory=dict,
         description="Pseudo-event configurations keyed by pseudo-event name",
     )
+
+    @model_validator(mode="after")
+    def warn_backstop_not_above_ceiling(self) -> Self:
+        """Warn when ``usage_backstop`` is at or below a host ceiling it can never act under.
+
+        At runtime the backstop is raised to the ceiling (an override never pauses earlier
+        than no override), so such a pair loads and works; the warning says the backstop is
+        inert for that window and host.
+        """
+        backstop = self.usage_backstop
+        if not backstop.enabled:
+            return self
+        for label, host in self.hosts.items():
+            ceiling = host.usage_ceiling
+            if ceiling is None:
+                continue
+            for window, limit, floor in (
+                ("five_hour", backstop.effective_five_hour, ceiling.effective_five_hour),
+                ("seven_day", backstop.effective_seven_day, ceiling.effective_seven_day),
+            ):
+                if floor is not None and limit <= floor:
+                    logger.warning(
+                        "usage_backstop %s (%s%%) is at or below the usage_ceiling of host %r "
+                        "(%s%%): the backstop only applies above the ceiling, so it is inert "
+                        "for that window there",
+                        window,
+                        limit,
+                        label,
+                        floor,
+                    )
+        return self
 
     # Legacy field mapping
     settings: dict[str, Any] | None = Field(default=None, exclude=True)

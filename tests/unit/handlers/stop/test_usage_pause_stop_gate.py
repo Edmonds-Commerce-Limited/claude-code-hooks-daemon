@@ -282,9 +282,21 @@ class TestAFaultNeverTrapsTheSession:
     def test_an_owner_override_stops_the_entry_from_a_stop(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.utils.usage_pause import write_usage_override
 
-        config, snapshot = self._over()
+        config, _ = self._over()
+        snapshot = UsageSnapshot(
+            five_hour=UsageWindow(90.0, int(_NOW + 3 * 3600), _NOW), seven_day=None
+        )
         write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
         assert _decide(tmp_path, _stop([]), _env(snapshot=snapshot, config=config)) is None
+
+    def test_the_backstop_enters_the_pause_through_an_owner_override(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.utils.usage_pause import write_usage_override
+
+        config, snapshot = self._over()
+        write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
+        decision = _decide(tmp_path, _stop([]), _env(snapshot=snapshot, config=config))
+        assert decision is not None
+        assert decision.decision == "deny"
 
 
 class TestReadsTheRecordOncePerStop:

@@ -209,7 +209,11 @@ feedback loop.
   never denies), and the chip (red over the ceiling, yellow under it, `override (end unknown)` for an unreadable
   marker). Release note 012. The pause-chip test in `test_usage_indicator.py` now fails
   the read for the pause record alone and asserts `is None` (Phase 9 branch).
-- [ ] ⬜ **Task 6.2** (reopened: the owner's later answer in the hooks-daemon team's question 1 chose option 1, a hard
+- [x] ✅ **Task 6.2** (`882656a6a`, `2cfbfce74`; release note 180;
+  [report](subagent-reports/261205-python-developer-t62.md); done as below: `usage_backstop` block, default 95%,
+  pauses through the override; a `/compact` prompt is never held; the resume lift under an override carries the
+  Task 6.1 notice; an unreadable marker keeps its no-end behaviour, recorded here, and cannot suppress the backstop)
+  (reopened: the owner's later answer in the hooks-daemon team's question 1 chose option 1, a hard
   backstop at 95% of either window that pauses even under an override, "but I think we need to allow compact
   through". It replaces their earlier option B relayed through lts-ops): A backstop the override cannot suppress.
   The backstop pause must let the compaction before the limit (Phase 9) and a supervisor compact through, so a
@@ -391,8 +395,11 @@ owner override above.
 
 4. **Resolved (coordinator call)**: folding `persistent_crons` host selection into the `hosts:` block at the next major, with the old form working until then.
 
-5. **Open (owner)**: should anything pause a session through the owner's override? The override is the owner's
-   decision, and a backstop changes what it means, so the coordinator does not choose. Options:
+5. **Resolved (owner)**: option (b), via the hooks-daemon team's question 1: a hard backstop at 95% of either
+   window that pauses even under an override, "but I think we need to allow compact through". Built in Task 6.2.
+   The unreadable-marker no-end behaviour (an override that never expires while the file stays unreadable) is left
+   as it is: it fails toward not pausing below the backstop, and the backstop now bounds the harm. Question as asked:
+   should anything pause a session through the owner's override? Options:
 
    - (a) No change. The override holds to the window's reset. Task 6.1's warnings are the only feedback.
    - (b) A hard backstop, for example 95%, that pauses even under an override. Recommended: it keeps the head-room

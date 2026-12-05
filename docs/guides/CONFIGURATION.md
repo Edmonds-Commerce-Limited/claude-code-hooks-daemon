@@ -236,7 +236,9 @@ it does not end. Three handlers (`usage_pause_gate`, `usage_pause_tool_gate`,
   in a terminal (whether a `!`-prefixed command passes through the hooks is
   unverified), removes the pause and records an override until the latest reset
   among the windows over the ceiling (at most 8 days): no pause is started for
-  that session meanwhile, even with usage still over. While it is in force and
+  that session meanwhile, even with usage still over, but never past the
+  backstop (below): a window at 95% pauses the session whatever the override
+  says. While it is in force and
   a window is over its ceiling, every prompt carries a line naming the window,
   its percentage, the ceiling and the override's end time (UTC), so the session
   knows the ceiling is suppressed. An override marker that cannot be read still
@@ -245,7 +247,12 @@ it does not end. Three handlers (`usage_pause_gate`, `usage_pause_tool_gate`,
   8 days.
 - The resume cron's prompt starts `[tick:usage-resume]`. When it fires, usage is
   re-read: under the ceiling the pause lifts and the declared crons are
-  re-created; still over it, the next resume cron is scheduled.
+  re-created; still over it, the next resume cron is scheduled. Under an
+  override the lift also carries the suppression notice and does not claim
+  usage is under the ceiling.
+- A `/compact` prompt is never held, so a paused session can still compact
+  (the compaction before the limit and the supervisor's compact at a pause);
+  nothing else about the pause changes.
 - The status line's usage segment (`usage_indicator`) shows the ceiling a host
   runs under as `⛔ 80%` (`⛔ 5h 80% 7d 95%` when the windows differ), and
   `⏸ usage HH:MM` (local resume time) while paused, and `override until HH:MM`
@@ -258,6 +265,25 @@ never pauses a session; a debug log line says which.
 The pause record is `<session>.usage-paused` in the context sidecar directory,
 which the ccy supervisor also reads
 ([CcySupervisor.md](../../CLAUDE/development/CcySupervisor.md)).
+
+### Above the override: the backstop
+
+The owner's `usage-pause clear` override suppresses the pause, but not past the
+usage backstop (Plan 00479 Task 6.2): once either window reaches it, 95% by
+default, the session is paused even while the override is in force, on every
+host with or without a ceiling. Below it the override works as before; with no
+override the host's own ceiling decides. An override marker that cannot be read
+counts as an override and does not suppress the backstop either. The backstop applies only
+above a host's ceiling (per window, the higher of the two): a ceiling of 98
+with a backstop of 95 runs to 98 with or without an override, and config load
+warns that the backstop is inert there.
+
+```yaml
+usage_backstop:                 # top level; on by default
+  enabled: true
+  five_hour: 95                 # 1 to 99; threshold_percent sets both
+  seven_day: 95
+```
 
 ### Below the pause: the spawn cutoff
 

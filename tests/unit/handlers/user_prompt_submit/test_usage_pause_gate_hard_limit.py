@@ -117,7 +117,7 @@ class TestHeldPromptAtTheResumeTime:
         # deny would hold every prompt on a resume time already past, for up to an hour.
         _hard_limit_record(tmp_path, resume_at=_NOW - 1)
         write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
-        result = _run(_handler(tmp_path, snapshot=_snapshot(five=95.0)), tmp_path, _input())
+        result = _run(_handler(tmp_path, snapshot=_snapshot(five=90.0)), tmp_path, _input())
         assert result.decision == Decision.ALLOW
         text = "\n".join(result.context)
         assert "NOT confirmed" in text
