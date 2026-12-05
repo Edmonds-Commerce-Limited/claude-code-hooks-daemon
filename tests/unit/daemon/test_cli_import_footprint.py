@@ -81,3 +81,8 @@ class TestRunningDaemonImportFootprint:
     def test_discovery_leaves_module_unloaded(self, module: str) -> None:
         loaded = _loaded_after_import(f"{_IMPORT_ENTRY_MODULES}; {_DISCOVER_HANDLERS}")
         assert module not in loaded
+
+    def test_discovery_loads_a_module_only_a_handler_imports(self) -> None:
+        """Without this, a discovery that imported nothing would pass every absence check."""
+        loaded = _loaded_after_import(f"{_IMPORT_ENTRY_MODULES}; {_DISCOVER_HANDLERS}")
+        assert "claude_code_hooks_daemon.issue_report.upstream" in loaded
