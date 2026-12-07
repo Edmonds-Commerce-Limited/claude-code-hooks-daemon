@@ -78,7 +78,7 @@ def _filed_under_rule(result: _ResultT, rule: Rule, blocked: str | None) -> _Res
 class AdvisoryResult(HookResult[Literal[Decision.ALLOW, Decision.CONTINUE]]):
     """For an event that can neither deny nor ask — it can only add context.
 
-    ``SessionStart``, ``SessionEnd``, ``Notification``, both worktree events,
+    ``SessionStart``, ``SessionEnd``, ``Notification``, ``WorktreeRemove``,
     ``Status`` and the other events with no documented decision control route
     through formatters that have no way to express a refusal.
     """
@@ -90,7 +90,8 @@ class BlockingResult(HookResult[Literal[Decision.ALLOW, Decision.CONTINUE, Decis
     ``PostToolUse``, ``Stop``, ``SubagentStop``, ``UserPromptSubmit``,
     ``PreCompact``, ``PermissionRequest`` (``decision.behavior``), the
     wired-extra top-level-block events and the ``continue: false`` pair
-    (``TeammateIdle``/``TaskCompleted``). There is no wire representation for
+    (``TeammateIdle``/``TaskCompleted``), and ``WorktreeCreate`` (no path plus
+    an exit 1 refuses the creation). There is no wire representation for
     ASK on any of them.
     """
 

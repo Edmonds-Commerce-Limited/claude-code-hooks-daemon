@@ -30,7 +30,7 @@ from claude_code_hooks_daemon.constants.handlers import HandlerID
 from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core import AdvisoryResult
+from claude_code_hooks_daemon.core import BlockingResult
 from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
     creation_verdict,
@@ -42,6 +42,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     write_creator,
 )
 from claude_code_hooks_daemon.core.handler_bases import WorktreeCreateHandlerBase
+from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.core.worktree_naming import worktree_dir_name, worktree_path
 from claude_code_hooks_daemon.core.worktree_seed import (
     SEED_MODE_COPY,
@@ -114,17 +115,9 @@ def _cleanup_budget() -> float:
 class WorktreeRefusal(RuntimeError):
     """A refusal this handler chose, as opposed to a failure it did not expect.
 
-    WorktreeCreate's answer is a path and nothing else, so a refusal can only
-    leave as a raise. The chain reads ``is_refusal`` and quotes ``deny_detail``
-    as the whole reason, instead of reporting a crash that hides it (#462).
+    Raised from deep inside the creation and turned into a deny result by
+    ``handle`` (#462), so it never reaches the chain as an exception.
     """
-
-    is_refusal = True
-
-    @property
-    def deny_detail(self) -> str:
-        """The refusal in its own words, for the chain to put in the deny."""
-        return str(self)
 
 
 class SeedRefusal(WorktreeRefusal, WorktreeSeedError):
@@ -184,6 +177,19 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         self._seed: Any = None
         self._resolved_seed: list[SeedEntry] | None = None
         self._branches: BranchesConfig = BranchesConfig()
+        self._rule = Rule(
+            rule_id=RuleID.WORKTREE_CREATE_REFUSED,
+            blocked="a worktree creation refused for an unplaceable seed entry or the branch cap",
+            why="A worktree missing its seeded files, or one that starts new work past the "
+            "branch cap, would hand the agent a setup it cannot know is wrong",
+            fix="Act on the reason below (commit the seed config change, fix the entry, or "
+            "finish a branch), then create the worktree again",
+            verbose=(
+                "WHY:\n"
+                "  WorktreeCreate answers with a path or nothing: a refusal prints its\n"
+                "  reason and exits 1, so no worktree is created and nothing is placed."
+            ),
+        )
         # Options ``add_base_seconds`` / ``add_ceiling_seconds``: the idle-host
         # base and the ceiling of the load-scaled ``git worktree add`` budget.
         self._add_base_seconds: float = Timeout.GIT_WORKTREE
@@ -201,8 +207,23 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         """Handle every WorktreeCreate event (no matcher filtering)."""
         return True
 
-    def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
-        """Create (or reuse) the worktree and return its absolute path."""
+    def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
+        """Create (or reuse) the worktree and return its absolute path.
+
+        A refusal the handler chose comes back as a deny carrying its own words,
+        which the wire carries as no path plus an exit 1; it is not a crash.
+        """
+        try:
+            return self._create(hook_input)
+        except WorktreeRefusal as refusal:
+            return BlockingResult.deny(str(refusal)).under_rule(self._rule)
+
+    def get_rules(self) -> list[Rule]:
+        """Return the rule every refusal of this handler is filed under."""
+        return [self._rule]
+
+    def _create(self, hook_input: dict[str, Any]) -> BlockingResult:
+        """Create (or reuse) the worktree; raise ``WorktreeRefusal`` to refuse."""
         cwd = str(hook_input.get(HookInputField.CWD) or Path.cwd())
         name = hook_input.get(_KEY_NAME)
         prompt_id = hook_input.get(_KEY_PROMPT_ID)
@@ -286,7 +307,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 )
                 raise SeedRefusal(f"{exc}; {outcome}") from exc
 
-        return AdvisoryResult(worktree_path=str(path))
+        return BlockingResult(worktree_path=str(path))
 
     @staticmethod
     def _mark_origin(path: Path, root: Path) -> None:

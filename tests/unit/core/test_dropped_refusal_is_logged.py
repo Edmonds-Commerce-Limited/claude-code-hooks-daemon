@@ -131,6 +131,13 @@ class TestTheCapabilityTableMatchesTheSchemas:
                     or "block" in response
                     # TeammateIdle/TaskCompleted block via continue: false.
                     or "'continue': False" in response
+                    # WorktreeCreate refuses by printing the reason and exiting 1:
+                    # a systemMessage and no worktreePath (#462).
+                    or (
+                        event_name == "WorktreeCreate"
+                        and "'systemMessage': 'x'" in response
+                        and "worktreePath" not in response
+                    )
                 )
                 if not carried:
                     wrong.append(f"{decision.value} on {event_name}")

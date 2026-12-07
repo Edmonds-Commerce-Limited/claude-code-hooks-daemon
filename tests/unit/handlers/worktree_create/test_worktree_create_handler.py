@@ -24,7 +24,7 @@ import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.event import EventType
-from claude_code_hooks_daemon.core.hook_result import HookResult
+from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.worktree_seed import (
     SEED_MODE_COPY,
@@ -39,7 +39,15 @@ from claude_code_hooks_daemon.core.worktree_side import (
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
     WorktreeCreateHandler,
 )
-from claude_code_hooks_daemon.utils.worktree_seeding import WorktreeSeedError, seed_link_audit_path
+from claude_code_hooks_daemon.utils.worktree_seeding import seed_link_audit_path
+
+
+def _refused(result: HookResult) -> str:
+    """The reason of a refusal: a deny result that carries no worktree path."""
+    assert result.decision == Decision.DENY
+    assert result.worktree_path is None
+    assert result.reason
+    return result.reason
 
 
 def _init_repo(root: Path) -> None:
@@ -130,9 +138,9 @@ class TestBranchCap:
 
     def test_at_cap_refuses_and_creates_nothing(self, repo: Path) -> None:
         self._open(repo, "one", "two")
-        with pytest.raises(RuntimeError, match="R-BRANCH-WIP-CAP") as raised:
-            self._handler(cap=2).handle(self._input(repo))
-        assert "one" in str(raised.value) and "two" in str(raised.value)
+        reason = _refused(self._handler(cap=2).handle(self._input(repo)))
+        assert "R-BRANCH-WIP-CAP" in reason
+        assert "one" in reason and "two" in reason
         assert not (repo / ".claude" / "worktrees").exists() or not any(
             (repo / ".claude" / "worktrees").iterdir()
         )
@@ -148,10 +156,9 @@ class TestBranchCap:
             return CreationVerdict("deny", ("old-work is dormant",), RuleID.BRANCH_DORMANT)
 
         monkeypatch.setattr(worktree_create_handler, "creation_verdict", dormant_verdict)
-        with pytest.raises(RuntimeError) as raised:
-            self._handler(cap=5).handle(self._input(repo))
-        assert f"BLOCKED [{RuleID.BRANCH_DORMANT}]" in str(raised.value)
-        assert RuleID.BRANCH_WIP_CAP not in str(raised.value)
+        reason = _refused(self._handler(cap=5).handle(self._input(repo)))
+        assert f"BLOCKED [{RuleID.BRANCH_DORMANT}]" in reason
+        assert RuleID.BRANCH_WIP_CAP not in reason
 
     def test_under_cap_creates(self, repo: Path) -> None:
         self._open(repo, "one")
@@ -469,8 +476,9 @@ class TestNestedWorktreeCreation:
 
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [{"path": "escape", "mode": SEED_MODE_SYMLINK}]}
-        with pytest.raises(WorktreeSeedError, match="outside the repository root"):
+        assert "outside the repository root" in _refused(
             handler.handle(self._input(outer, "inner"))
+        )
 
         assert not any(
             p.name.startswith("inner") for p in (seeded_repo / ".claude" / "worktrees").iterdir()
@@ -630,8 +638,7 @@ class TestSeedingOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [".env.missing"]}
 
-        with pytest.raises(WorktreeSeedError, match=r"\.env\.missing"):
-            handler.handle(self._input(repo))
+        assert ".env.missing" in _refused(handler.handle(self._input(repo)))
 
         worktrees = repo / ".claude" / "worktrees"
         assert not worktrees.exists() or not any(worktrees.iterdir())
@@ -688,8 +695,7 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [{"path": self._VAULT, "mode": SEED_MODE_COPY}]}
 
-        with pytest.raises(WorktreeSeedError, match="secret_file_guard"):
-            handler.handle(self._input(repo))
+        assert "secret_file_guard" in _refused(handler.handle(self._input(repo)))
 
         self._assert_nothing_created(repo)
 
@@ -701,11 +707,9 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [{"path": ".env.local", "mode": SEED_MODE_COPY}]}
 
-        with (
-            patch.object(ProjectContext, "is_initialized", return_value=False),
-            pytest.raises(WorktreeSeedError, match="could not be read"),
-        ):
-            handler.handle(self._input(repo))
+        with patch.object(ProjectContext, "is_initialized", return_value=False):
+            reason = _refused(handler.handle(self._input(repo)))
+        assert "could not be read" in reason
 
         self._assert_nothing_created(repo)
 
@@ -746,8 +750,7 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [self._VAULT]}
 
-        with pytest.raises(WorktreeSeedError, match="committed"):
-            handler.handle(self._input(repo))
+        assert "committed" in _refused(handler.handle(self._input(repo)))
 
         self._assert_nothing_created(repo)
 
@@ -759,11 +762,9 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [self._VAULT]}
 
-        with (
-            patch.object(ProjectContext, "is_initialized", return_value=False),
-            pytest.raises(WorktreeSeedError, match="committed"),
-        ):
-            handler.handle(self._input(repo))
+        with patch.object(ProjectContext, "is_initialized", return_value=False):
+            reason = _refused(handler.handle(self._input(repo)))
+        assert "committed" in reason
 
         self._assert_nothing_created(repo)
 
@@ -776,8 +777,7 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [".env.local"]}
 
-        with pytest.raises(WorktreeSeedError, match="could not be"):
-            handler.handle(self._input(repo))
+        assert "could not be" in _refused(handler.handle(self._input(repo)))
 
         self._assert_nothing_created(repo)
 
@@ -791,8 +791,7 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [self._VAULT]}
 
-        with pytest.raises(WorktreeSeedError, match="detached"):
-            handler.handle(self._input(repo))
+        assert "detached" in _refused(handler.handle(self._input(repo)))
 
         self._assert_nothing_created(repo)
 
@@ -830,9 +829,8 @@ class TestProtectedCopyOnCreate:
         with (
             patch.object(ProjectContext, "is_initialized", return_value=True),
             patch.object(ProjectContext, "config_path", return_value=daemon_config),
-            pytest.raises(WorktreeSeedError) as by_hook,
         ):
-            handler.handle(self._input(repo))
+            by_hook = _refused(handler.handle(self._input(repo)))
 
         hand_made = tmp_path / "hand-made"
         subprocess.run(
@@ -842,8 +840,8 @@ class TestProtectedCopyOnCreate:
         with pytest.raises(SeedApplyRefused) as by_verb:
             seed_existing_worktree(hand_made, project_root=repo)
 
-        assert str(by_hook.value) == str(by_verb.value)
-        assert "committed" in str(by_hook.value)
+        assert str(by_verb.value) in by_hook
+        assert "committed" in by_hook
         assert not (hand_made / "conf").exists()
 
     def test_both_routes_refuse_the_same_uncommitted_protected_entry(
@@ -865,8 +863,7 @@ class TestProtectedCopyOnCreate:
         )
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [self._VAULT]}
-        with pytest.raises(WorktreeSeedError) as by_hook:
-            handler.handle(self._input(repo))
+        by_hook = _refused(handler.handle(self._input(repo)))
 
         hand_made = tmp_path / "hand-made"
         subprocess.run(
@@ -876,7 +873,7 @@ class TestProtectedCopyOnCreate:
         with pytest.raises(SeedApplyRefused) as by_verb:
             seed_existing_worktree(hand_made, project_root=repo)
 
-        assert str(by_hook.value) == str(by_verb.value)
+        assert str(by_verb.value) in by_hook
         assert not (hand_made / self._VAULT).exists()
 
     def test_a_protected_link_is_audited_in_the_main_checkout(

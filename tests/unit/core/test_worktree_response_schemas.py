@@ -92,6 +92,24 @@ class TestWorktreeEventsHaveARealContract:
         assert "DROPPED REFUSAL" not in caplog.text
         assert "NOT enforced" not in str(response)
 
+    def test_a_deny_never_emits_a_worktree_path(self) -> None:
+        """A path on stdout means exit 0, so a deny must not carry one (#462)."""
+        response = HookResult(
+            decision=Decision.DENY, reason="refused", worktree_path=_WORKTREE_PATH
+        ).to_json("WorktreeCreate")
+
+        assert response == {"systemMessage": "refused"}
+
+    def test_a_path_carried_onto_a_deny_winner_is_not_emitted(self) -> None:
+        """A non-terminal denier ahead of the creator: the chain copies the path over."""
+        from claude_code_hooks_daemon.core.chain import carry_accumulated_fields
+
+        deny = HookResult(decision=Decision.DENY, reason="refused")
+        created = HookResult(decision=Decision.ALLOW, worktree_path=_WORKTREE_PATH)
+        carry_accumulated_fields(deny, [deny, created])
+
+        assert deny.to_json("WorktreeCreate") == {"systemMessage": "refused"}
+
     def test_a_worktree_remove_deny_is_still_a_contract_violation(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
