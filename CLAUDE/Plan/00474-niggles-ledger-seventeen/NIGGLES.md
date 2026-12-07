@@ -10305,3 +10305,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. Repeated stop blocks, and a proposed command that would delete the shared checkout if git allowed it.
 
 **Status**: ✅ Fixed. `_in_main_worktree` now reports unknown separately; an unknown main worktree leaves the branch unjudged and marks the judgement incomplete, so a removal is never offered on a guess.
+
+### N887 — status line: "COMPACT NOW" fires at 240K tokens on a 1M model
+
+**Source**: GitHub issue #459 part (a).
+
+**Evidence**: since Claude Code v2.1.336 `context_window.used_percentage` is `total_input_tokens` as a percentage of the auto-compact window (400K by default on a 1M model), not of `context_window_size`. `model_context` and `context_sidecar` judged it against the 1M tier (critical 60), so "COMPACT NOW" and the supervisor's `compact_urgent` fired at 60% of the compact trigger, about 240K tokens.
+
+**Severity**: MEDIUM. A premature compact signal and a supervisor that compacts far too early on 1M models.
+
+**Status**: ✅ Fixed. `context_tiers.tier_window_size` recovers the denominator from `total_input_tokens` and `used_percentage` and judges a compact-relative percentage by the 200k tier; the status line shows both figures (`284K/1M 71% to compact`); the sidecar and `status_context_tokens` follow. Payloads without `total_input_tokens` behave as before.

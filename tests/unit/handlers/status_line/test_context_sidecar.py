@@ -140,6 +140,52 @@ class TestContextSidecarHandler:
         assert data["red"] is True
         assert data["tier"] == "red"
 
+    # ---- handle: percentage is progress to the auto-compact trigger -------
+
+    @staticmethod
+    def _compact_input(used: float, total: int) -> dict[str, Any]:
+        payload = _hook_input(used_pct=used, window_size=1_000_000, session_id="s")
+        payload["context_window"]["total_input_tokens"] = total
+        return payload
+
+    def test_one_million_model_not_urgent_at_240k_tokens(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        handler.handle(self._compact_input(60.0, 240_000))
+        data = self._read_sidecar("s")
+        assert data["critical"] is False
+        assert data["compact_urgent"] is False
+        assert data["red"] is False
+        assert data["tier"] == "orange"
+        assert data["total_input_tokens"] == 240_000
+
+    def test_one_million_model_urgent_shortly_before_the_trigger(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        handler.handle(self._compact_input(85.0, 340_000))
+        data = self._read_sidecar("s")
+        assert data["red"] is True
+        assert data["compact_urgent"] is True
+        assert data["critical"] is False
+
+    def test_one_million_model_critical_near_the_trigger(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        handler.handle(self._compact_input(92.0, 368_000))
+        assert self._read_sidecar("s")["critical"] is True
+
+    def test_full_window_percentage_keeps_one_million_tiers(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        handler.handle(self._compact_input(45.0, 450_000))
+        data = self._read_sidecar("s")
+        assert data["red"] is True
+        assert data["total_input_tokens"] == 450_000
+
+    def test_total_input_tokens_null_when_absent(self, handler: ContextSidecarHandler) -> None:
+        handler.handle(_hook_input(session_id="s"))
+        assert self._read_sidecar("s")["total_input_tokens"] is None
+
     # ---- handle: the `critical` escalation signal (Plan 00151) ----------
 
     def test_critical_pct_is_critical_at_200k(self, handler: ContextSidecarHandler) -> None:

@@ -62,6 +62,7 @@ from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     is_compact_urgent,
     is_critical,
     is_red,
+    tier_window_size,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
@@ -149,6 +150,12 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         ctx_data = hook_input.get("context_window", {})
         used_pct = float(ctx_data.get("used_percentage") or 0)
         window_size = int(ctx_data.get("context_window_size") or 0)
+        raw_tokens = ctx_data.get("total_input_tokens")
+        total_tokens = float(raw_tokens) if isinstance(raw_tokens, int | float) else None
+        # Same re-basing as the status line: used_percentage is progress to the
+        # auto-compact trigger, so red/critical/compact_urgent are judged by the
+        # 200k tier and fire shortly before Claude Code compacts, not at 60% of it.
+        tier_size = tier_window_size(used_pct, window_size, total_tokens)
 
         model_data = hook_input.get("model", {})
         model_id = str(model_data.get("id", ""))
@@ -156,17 +163,18 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         session_id = str(hook_input.get(HookInputField.SESSION_ID, "") or "")
 
         cfg = self._build_tier_config()
-        tier = classify_context(used_pct, window_size, cfg)
+        tier = classify_context(used_pct, tier_size, cfg)
 
         self._seq += 1
         payload: dict[str, Any] = {
             "schema_version": _SCHEMA_VERSION,
-            "red": is_red(used_pct, window_size, cfg),
-            "critical": is_critical(used_pct, window_size, cfg),
-            "compact_urgent": is_compact_urgent(used_pct, window_size, cfg),
+            "red": is_red(used_pct, tier_size, cfg),
+            "critical": is_critical(used_pct, tier_size, cfg),
+            "compact_urgent": is_compact_urgent(used_pct, tier_size, cfg),
             "tier": tier.value,
             "pct": used_pct,
             "window_size": window_size,
+            "total_input_tokens": total_tokens,
             "cost_usd": self._read_cost(hook_input),
             "effort": self._read_effort(hook_input),
             "session_id": session_id,

@@ -51,6 +51,16 @@ _CONTEXT_TIER_1000K_ORANGE_PCT = 30
 _CONTEXT_TIER_1000K_RED_PCT = 40
 _CONTEXT_TIER_1000K_CRITICAL_PCT = 60
 
+_FULL_PERCENT = 100
+_TOKENS_PER_THOUSAND = 1_000
+_TOKENS_PER_MILLION = 1_000_000
+
+# A percentage whose implied denominator is under this share of the full window
+# is progress to the auto-compact trigger, not a share of the window (see
+# ``tier_window_size``). 0.9 leaves room for rounding and for a 200k window whose
+# compact trigger sits just below it, yet is far from a 1M model's 0.4 ratio.
+_COMPACT_WINDOW_RATIO = 0.9
+
 # Yellow band starts at half of orange (e.g. orange=51 -> yellow=25).
 _YELLOW_DIVISOR = 2
 
@@ -140,6 +150,56 @@ def resolve_tier_thresholds(window_size: int, cfg: TierConfig) -> TierThresholds
         return cfg.t1000k
 
     return cfg.t200k
+
+
+def tier_window_size(used_pct: float, window_size: int, total_input_tokens: float | None) -> int:
+    """Return the window size whose tier thresholds judge ``used_pct``.
+
+    Since Claude Code v2.1.336 the status line payload's ``used_percentage`` is
+    ``total_input_tokens`` as a percentage of the AUTO-COMPACT window (400K by
+    default on a 1M model), or of ``context_window_size`` when auto-compact is
+    off. So on a 1M model the percentage is usually progress to the compact
+    trigger (100% = Claude Code compacts itself), not a share of 1M, and the 1M
+    tier (orange 30, red 40, critical 60) would shout "COMPACT NOW" at 240K
+    tokens, 60% of the way there.
+
+    The payload does not say which denominator applies, but both figures let us
+    recover it: ``total_input_tokens * 100 / used_pct``. When that is clearly
+    smaller than ``window_size`` the percentage is relative to a compact trigger
+    and is judged against the 200k tier (orange 51, red 76, critical 90,
+    compact-urgent from 83), the thresholds meant for "approaching a limit". The
+    ccy supervisor then gets ``compact_urgent`` at 83% of the way to Claude
+    Code's own trigger and ``critical`` at 90%, not at 60% of it. Otherwise
+    (auto-compact off, the figures absent or unusable) ``window_size`` is
+    returned unchanged, which is the behaviour before this existed.
+
+    ``used_percentage`` is whole-number rounded, so the recovered denominator is
+    only approximate at very low percentages; those are green in every tier, so
+    the misreading is harmless.
+
+    Args:
+        used_pct: The payload's ``used_percentage`` (0-100)
+        window_size: ``context_window_size`` in tokens (0 when unknown)
+        total_input_tokens: The payload's ``total_input_tokens``, or None
+
+    Returns:
+        The window size to pass to ``classify_context`` and friends.
+    """
+    if total_input_tokens is None or used_pct <= 0 or window_size <= 0:
+        return window_size
+    implied_denominator = total_input_tokens * _FULL_PERCENT / used_pct
+    if implied_denominator < window_size * _COMPACT_WINDOW_RATIO:
+        return _CONTEXT_TIER_200K_SIZE
+    return window_size
+
+
+def format_tokens(tokens: float) -> str:
+    """Render a token count compactly: ``850``, ``284K``, ``1M``, ``1.5M``."""
+    if tokens >= _TOKENS_PER_MILLION:
+        return f"{tokens / _TOKENS_PER_MILLION:.1f}".removesuffix(".0") + "M"
+    if tokens >= _TOKENS_PER_THOUSAND:
+        return f"{round(tokens / _TOKENS_PER_THOUSAND)}K"
+    return str(round(tokens))
 
 
 def classify_context(used_pct: float, window_size: int, cfg: TierConfig) -> ContextTier:

@@ -97,8 +97,8 @@ All status line handlers are **non-terminal** (`terminal=False`). They all retur
 
 - **Purpose**: Shows model display name, effort-level signal bars, and colour-coded context window usage
 - **Data source**: `hook_input["model"]["display_name"]` and `hook_input["context_window"]["used_percentage"]`
-- **Output format**: `{model} {effort_bars} | Ctx: {colored_percentage}`
-- **Colour coding** (ANSI escape codes, traffic light system):
+- **Output format**: `{model} {effort_bars} | {icon} 284K/1M 71% to compact`. Two figures: tokens held against the model's FULL window (`hook_input["context_window"]["total_input_tokens"]` over `context_window_size`), and the percentage of the way to Claude Code's auto-compact trigger. Since Claude Code v2.1.336 `used_percentage` is `total_input_tokens` as a percentage of the auto-compact window (400K by default on a 1M model), or of `context_window_size` when auto-compact is off. The daemon recovers the denominator as `total_input_tokens * 100 / used_percentage`; when it is under 0.9 of the window the percentage is progress to compaction and is judged by the 200k tier (orange 51, red 76, critical 90, `compact_urgent` from 83), so `COMPACT NOW` and the ccy supervisor's `compact_urgent` fire just before Claude Code's own trigger, not at 60% of it. With auto-compact off, or when `total_input_tokens` is absent (older Claude Code), the plain `NN.N%` of the window shows, judged by the window-size tier as before. The sidecar applies the same rule and also records `total_input_tokens`; `status_context_tokens` prefers it to `used_percentage * window`. Implementation: `context_tiers.tier_window_size`.
+- **Colour coding** (ANSI escape codes, traffic light system; the bands below are the older approximation, the real per-tier thresholds are in `context_tiers.py`):
   - 0-40%: Green background, black text
   - 41-60%: Yellow background, black text
   - 61-80%: Orange background, black text

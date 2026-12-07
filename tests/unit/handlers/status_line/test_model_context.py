@@ -125,6 +125,61 @@ class TestModelContextHandler:
         assert "🛑" in result.context[0]
         assert "\033[101m" in result.context[0]
 
+    @staticmethod
+    def _payload(used: float, total: int | None, size: int = 1_000_000) -> dict[str, object]:
+        ctx: dict[str, object] = {"used_percentage": used, "context_window_size": size}
+        if total is not None:
+            ctx["total_input_tokens"] = total
+        return {"model": {"id": "", "display_name": "Claude"}, "context_window": ctx}
+
+    def test_both_figures_shown_on_one_million_model(self, handler: ModelContextHandler) -> None:
+        """Tokens of the full window AND percent of the way to the compact trigger."""
+        with patch.object(handler, "_get_settings_path", return_value=Path("/nonexistent")):
+            result = handler.handle(self._payload(71.0, 284_000))
+
+        assert "284K/1M" in result.context[0]
+        assert "71% to compact" in result.context[0]
+
+    def test_not_compact_now_at_240k_tokens_on_one_million_model(
+        self, handler: ModelContextHandler
+    ) -> None:
+        with patch.object(handler, "_get_settings_path", return_value=Path("/nonexistent")):
+            result = handler.handle(self._payload(60.0, 240_000))
+
+        assert "COMPACT NOW" not in result.context[0]
+        assert "\033[48;5;208m" in result.context[0]  # orange
+
+    def test_compact_now_near_the_auto_compact_trigger(self, handler: ModelContextHandler) -> None:
+        with patch.object(handler, "_get_settings_path", return_value=Path("/nonexistent")):
+            result = handler.handle(self._payload(92.0, 368_000))
+
+        assert "COMPACT NOW" in result.context[0]
+        assert "368K/1M" in result.context[0]
+        assert "92% to compact" in result.context[0]
+
+    def test_full_window_percentage_keeps_plain_percentage(
+        self, handler: ModelContextHandler
+    ) -> None:
+        """Auto-compact off: the percentage is of the full window, not of a compact trigger."""
+        with patch.object(handler, "_get_settings_path", return_value=Path("/nonexistent")):
+            result = handler.handle(self._payload(28.0, 284_000))
+
+        assert "284K/1M" in result.context[0]
+        assert "to compact" not in result.context[0]
+        assert "28.0%" in result.context[0]
+
+    def test_without_total_input_tokens_behaviour_is_unchanged(
+        self, handler: ModelContextHandler
+    ) -> None:
+        with patch.object(handler, "_get_settings_path", return_value=Path("/nonexistent")):
+            result = handler.handle(self._payload(45.0, None))
+
+        assert "to compact" not in result.context[0]
+        assert "/1M" not in result.context[0]
+        assert "45.0%" in result.context[0]
+        # Old behaviour: 45% of a 1M window is the red band.
+        assert "\033[41m" in result.context[0]
+
     def test_color_reset_included(self, handler: ModelContextHandler) -> None:
         """Test that ANSI reset code is included."""
         hook_input = {

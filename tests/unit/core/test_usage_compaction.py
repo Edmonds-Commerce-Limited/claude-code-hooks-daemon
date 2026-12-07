@@ -618,6 +618,19 @@ class TestContextTokens:
         payload = {"context_window": {"used_percentage": 50, "context_window_size": 200_000}}
         assert status_context_tokens(payload) == 100_000
 
+    def test_prefers_the_payloads_token_count(self) -> None:
+        """``used_percentage`` is progress to the compact trigger, so it cannot size the context."""
+        from claude_code_hooks_daemon.core.usage_compaction import status_context_tokens
+
+        payload = {
+            "context_window": {
+                "used_percentage": 71,
+                "context_window_size": 1_000_000,
+                "total_input_tokens": 284_000,
+            }
+        }
+        assert status_context_tokens(payload) == 284_000
+
     def test_missing_figures_are_zero(self) -> None:
         from claude_code_hooks_daemon.core.usage_compaction import status_context_tokens
 

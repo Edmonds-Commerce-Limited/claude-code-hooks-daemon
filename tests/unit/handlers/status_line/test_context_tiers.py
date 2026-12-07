@@ -348,3 +348,73 @@ class TestIsCritical:
         )
         assert is_critical(79.0, _CONTEXT_TIER_200K_SIZE, cfg) is False
         assert is_critical(80.0, _CONTEXT_TIER_200K_SIZE, cfg) is True
+
+
+class TestTierWindowSize:
+    """``tier_window_size`` re-bases the tier when ``used_percentage`` is progress to compaction."""
+
+    def test_no_token_figure_keeps_window_size(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
+
+        assert tier_window_size(60.0, 1_000_000, None) == 1_000_000
+
+    def test_zero_percentage_keeps_window_size(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
+
+        assert tier_window_size(0.0, 1_000_000, 0) == 1_000_000
+
+    def test_unknown_window_keeps_window_size(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
+
+        assert tier_window_size(50.0, 0, 100_000) == 0
+
+    def test_percentage_of_auto_compact_window_rebases_to_200k_tier(self) -> None:
+        """284K tokens reported as 71% implies a 400K auto-compact window on a 1M model."""
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
+
+        assert tier_window_size(71.0, 1_000_000, 284_000) == _CONTEXT_TIER_200K_SIZE
+
+    def test_percentage_of_full_window_keeps_window_size(self) -> None:
+        """Auto-compact off: 284K of 1M reads 28%, so the full-window tier still applies."""
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
+
+        assert tier_window_size(28.0, 1_000_000, 284_000) == 1_000_000
+
+    def test_one_million_model_not_urgent_at_240k_tokens(self) -> None:
+        """240K tokens = 60% of a 400K window: must be orange/yellow, not CRITICAL."""
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
+
+        cfg = TierConfig.default()
+        size = tier_window_size(60.0, 1_000_000, 240_000)
+        assert classify_context(60.0, size, cfg) is ContextTier.ORANGE
+        assert is_compact_urgent(60.0, size, cfg) is False
+
+    def test_one_million_model_urgent_just_before_the_trigger(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
+
+        cfg = TierConfig.default()
+        size = tier_window_size(85.0, 1_000_000, 340_000)
+        assert is_compact_urgent(85.0, size, cfg) is True
+        assert is_critical(85.0, size, cfg) is False
+        size = tier_window_size(92.0, 1_000_000, 368_000)
+        assert is_critical(92.0, size, cfg) is True
+
+
+class TestFormatTokens:
+    def test_thousands(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import format_tokens
+
+        assert format_tokens(284_000) == "284K"
+        assert format_tokens(284_400) == "284K"
+
+    def test_millions(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import format_tokens
+
+        assert format_tokens(1_000_000) == "1M"
+        assert format_tokens(1_500_000) == "1.5M"
+
+    def test_small_values_are_plain(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import format_tokens
+
+        assert format_tokens(850) == "850"
+        assert format_tokens(0) == "0"

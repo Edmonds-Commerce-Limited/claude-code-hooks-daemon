@@ -41,6 +41,15 @@ Note: `ultracode` (xhigh effort plus standing dynamic-workflow orchestration)
 is a separate boolean toggle, not a 6th rung on this ladder — and it is not
 currently present in the status-line hook_input, so it cannot be surfaced here.
 
+Context usage shows two figures when the payload carries ``total_input_tokens``:
+tokens held against the model's full window (``284K/1M``) and the percentage of
+the way to Claude Code's auto-compact trigger (``71% to compact``). Since Claude
+Code v2.1.336 ``used_percentage`` is that progress figure (of the auto-compact
+window, or of ``context_window_size`` with auto-compact off), so on a 1M model it
+is judged against the 200k tier, not the 1M one — see
+``context_tiers.tier_window_size`` for the detection and the thresholds' reason.
+Without ``total_input_tokens`` only the plain percentage shows, judged as below.
+
 Context usage (quarter circle icons with color-coded percentages):
 
 Thresholds are keyed by context window size (in thousands of tokens). Larger
@@ -91,6 +100,8 @@ from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     TierConfig,
     TierThresholds,
     classify_context,
+    format_tokens,
+    tier_window_size,
 )
 from claude_code_hooks_daemon.handlers.status_line.settings_reader import (
     get_settings_path,
@@ -198,12 +209,26 @@ class ModelContextHandler(StatusLineHandlerBase):
 
         # Get quarter circle icon and colors based on usage threshold
         window_size = ctx_data.get("context_window_size") or 0
+        total_tokens = ctx_data.get("total_input_tokens")
+        if not isinstance(total_tokens, int | float):
+            total_tokens = None
+        tier_size = tier_window_size(used_pct, window_size, total_tokens)
         ctx_icon, icon_color, pct_color = self._get_context_icon_and_color(
-            used_pct, window_size=window_size
+            used_pct, window_size=tier_size
         )
 
-        # Format: "🤖 Model ▌▌▌ | ◔ XX%" with colored icon and percentage
-        status = f"{model_part} | {icon_color}{ctx_icon}{reset} {pct_color}{used_pct:.1f}%{reset}"
+        # used_percentage is progress to the auto-compact trigger when the tier
+        # was re-based (see tier_window_size); otherwise a share of the window.
+        compact_relative = tier_size != window_size
+        pct_text = f"{used_pct:.0f}% to compact" if compact_relative else f"{used_pct:.1f}%"
+        tokens_text = ""
+        if total_tokens is not None and window_size > 0:
+            tokens_text = f" {format_tokens(total_tokens)}/{format_tokens(window_size)} "
+        # Format: "🤖 Model ▌▌▌ | ◔ 284K/1M 71% to compact" with colored icon and percentage
+        status = (
+            f"{model_part} | {icon_color}{ctx_icon}{reset}"
+            f"{tokens_text or ' '}{pct_color}{pct_text}{reset}"
+        )
 
         return AdvisoryResult(context=[status])
 
@@ -404,13 +429,19 @@ class ModelContextHandler(StatusLineHandlerBase):
             name="Model & Context",
             what_it_is=(
                 "The model name (colour-coded), an effort-level signal bar, and the "
-                "colour-coded context-window usage percentage."
+                "colour-coded context usage: tokens held against the model's full window "
+                "(e.g. 284K/1M) and the percentage of the way to Claude Code's auto-compact "
+                "trigger (e.g. 71% to compact)."
             ),
             how_to_read=(
                 "Model: blue=Haiku, green=Sonnet, orange=Opus. Effort bar: 1-5 lit "
                 "segments for low/medium/high/xhigh/max. Context icon: ◔ green (low) "
-                "→ ◑ yellow → ◕ orange → ● red (high) → 🛑 COMPACT NOW (critical); "
-                "thresholds tighten for 1M-token windows."
+                "→ ◑ yellow → ◕ orange → ● red (high) → 🛑 COMPACT NOW (critical). "
+                "The colour follows the 'to compact' percentage (100% = Claude Code "
+                "compacts itself), so COMPACT NOW means close to that point, not a fixed "
+                "token count; the first figure is the absolute size. Without a token "
+                "figure only a plain percentage of the window shows, with tighter "
+                "thresholds for 1M-token windows."
             ),
             current_value=(
                 "Not shown fully here — model name and context % require the live "
