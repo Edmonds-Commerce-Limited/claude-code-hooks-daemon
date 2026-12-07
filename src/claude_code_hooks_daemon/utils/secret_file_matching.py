@@ -3622,9 +3622,13 @@ def iter_protected_mentions(
             if pattern is not None and word not in yielded_tokens:
                 yielded_tokens.add(word)
                 yield (pattern, word)
+    # GitHub #464: the operand of a file test (`[ -f x ]`) is a metadata check, not a read.
+    metadata_only = file_test_only_words(command)
     for token in tokens:
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
+        if token in metadata_only:
+            continue
         if token in mention_cache:
             pattern = mention_cache[token]
         else:
@@ -6247,6 +6251,9 @@ class CwdSet(tuple[str, ...]):
     #: (GitHub #406): neither is a path the shell reads, so an unfinished scan
     #: does not make them a finding.
     not_read: frozenset[str]
+    #: Words every occurrence of which is the operand of a ``cd`` (GitHub #464): the `..` of
+    #: a walk-up loop is a move, so it is no read even past the directory cap.
+    moved_only: frozenset[str]
     _by_name: dict[str, list[str]]
     _existing: tuple[str, ...]
     _listings: dict[str, dict[str, tuple[bool, bool]] | None]
@@ -6260,9 +6267,11 @@ class CwdSet(tuple[str, ...]):
         scanned: Sequence[str] = (),
         named: LinkNames | None = None,
         not_read: frozenset[str] = frozenset(),
+        moved_only: frozenset[str] = frozenset(),
     ) -> "CwdSet":
         instance = super().__new__(cls, tuple(dict.fromkeys(lexical)))
         instance.not_read = not_read
+        instance.moved_only = moved_only
         instance.link_dirs = tuple(existing[:LINK_DIRECTORY_CAP])
         # Past the scan cap the holding directories are judged by name, never one by
         # one, so the set is past LINK_DIRECTORY_CAP whatever ``existing`` holds.
@@ -6463,6 +6472,7 @@ class _DirectoryWalk:
         # Words seen as a bare command name or a cd operand, and words seen anywhere
         # else (a read position): only the first kind that is never the second is kept.
         self.named_only: set[str] = set()
+        self.moved_only: set[str] = set()
         self.read: set[str] = set()
         if cwd is not None and Path(cwd).is_absolute():
             self._add(cwd)
@@ -6626,6 +6636,9 @@ class _DirectoryWalk:
             scanned=tuple(self.scanned),
             named=self.named,
             not_read=frozenset(exempt - self.read),
+            moved_only=frozenset(
+                set() if _HEREDOC_OPENER.search(self.command) else self.moved_only - self.read
+            ),
         )
 
 
@@ -6920,6 +6933,7 @@ def _note_word_role(
         bare = bare[assignment.end() :]
     if not loose and bare in operands:
         operands.remove(bare)
+        walk.moved_only.add(bare)
         # A computed operand (`fx/$R`) reaches the scan as the pieces it splits
         # into at the expansion (`fx/`, `R`); they are the move's own spelling.
         walk.named_only.update(piece for piece in _OPERAND_PIECES.split(bare) if piece)
@@ -6954,6 +6968,95 @@ def _mark_read(walk: _DirectoryWalk, word: str) -> None:
     """
     walk.read.add(word)
     walk.read.update(piece for piece in _OPERAND_PIECES.split(word) if piece)
+
+
+#: The unary file-test operators of ``[``, ``[[`` and ``test``: each reads the file's metadata
+#: (existence, type, mode, size, owner), never its content. ``-t`` (a descriptor), ``-v`` (a
+#: variable), ``-n`` and ``-z`` (strings) are not file tests; ``-a`` is a conjunction here.
+_FILE_TEST_OPERATORS: Final[frozenset[str]] = frozenset(
+    "-" + letter for letter in "efdsrwxLhpSbcOGkugN"
+)
+#: Words that may precede a test command in its own segment (``until [ -f x ]``, ``! test -d d``).
+_TEST_LEADERS: Final[frozenset[str]] = frozenset(
+    {"if", "elif", "while", "until", "then", "do", "else", "!", "time"}
+)
+#: The closing word of each test command; ``test`` has none.
+_TEST_CLOSERS: Final[dict[str, str | None]] = {"[": "]", "[[": "]]", "test": None}
+#: Words that join the primaries of a test expression (the next word starts a primary).
+_TEST_JOINERS: Final[frozenset[str]] = frozenset({"!", "(", "-a", "-o"})
+#: A file-test operand the shell passes through unchanged: a plain path, optionally quoted, with
+#: at most a simple ``$NAME`` / ``${NAME}`` in it. No substitution, glob or redirect character.
+_FILE_TEST_OPERAND: Final[re.Pattern[str]] = re.compile(r"""(["']?)[\w./+@%,:=${}-]+\1""")
+
+
+def _test_operand_indexes(words: list[str]) -> list[int]:
+    """The indexes of ``words`` that are the operand of a real unary file test.
+
+    GitHub #464. ``[ -f conf/marker.cfg ]`` asks whether the file exists; it opens no
+    content, so its operand is not a read even when a link on it leads to a protected
+    file. Only a test command in command position counts (``[``/``[[`` that is closed,
+    or ``test``), only an operator in :data:`_FILE_TEST_OPERATORS` at the start of a
+    primary, and only an operand that is one plain word.
+    """
+    start = 0
+    while start < len(words) and words[start] in _TEST_LEADERS:
+        start += 1
+    if start >= len(words) or words[start] not in _TEST_CLOSERS:
+        return []
+    closer = _TEST_CLOSERS[words[start]]
+    if closer is not None and closer not in words[start + 1 :]:
+        return []  # bash refuses an unclosed `[`: nothing ran as a test
+    operands: list[int] = []
+    primary_starts = True
+    index = start + 1
+    while index < len(words) and words[index] != closer:
+        word = words[index]
+        if (
+            primary_starts
+            and word in _FILE_TEST_OPERATORS
+            and index + 1 < len(words)
+            and words[index + 1] != closer
+            and _FILE_TEST_OPERAND.fullmatch(words[index + 1])
+        ):
+            operands.append(index + 1)
+            index += 2
+            primary_starts = False
+            continue
+        primary_starts = word in _TEST_JOINERS
+        index += 1
+    return operands
+
+
+def _word_spellings(word: str) -> set[str]:
+    """Every text the mention scan may judge ``word`` as: bare, unquoted, and its clean pieces."""
+    bare = _bare_word(word)
+    forms = {word, bare, bare.strip("\"'")}
+    for form in tuple(forms):
+        forms.update(piece for piece in _OPERAND_PIECES.split(form) if piece)
+    return forms
+
+
+def file_test_only_words(command: str) -> frozenset[str]:
+    """The words of ``command`` that occur only as the operand of a unary file test (GitHub #464).
+
+    A word that is also spelled anywhere else (an argument, a redirect, a piece of a
+    substitution inside the test) is a read and is not returned.
+    """
+    if "[" not in command and "test" not in command:
+        return frozenset()
+    if _HEREDOC_OPENER.search(command):
+        return frozenset()  # a here-doc body is read word by word: no word is exempt
+    tested: set[str] = set()
+    elsewhere: set[str] = set()
+    for segment in _COMMAND_SEGMENT_SEPARATORS.split(command):
+        words = segment.split()
+        operands = set(_test_operand_indexes(words))
+        for index, word in enumerate(words):
+            if index in operands:
+                tested.update(_word_spellings(word))
+            else:
+                elsewhere.update(_word_spellings(word))
+    return frozenset(tested - elsewhere)
 
 
 #: Subcommands whose NAME is all the guard needs to see: none is a path, a link or a wrapper.
@@ -7304,6 +7407,10 @@ def _overflow_mention(
             token, "a computed directory change's link scan stopped before it finished"
         )
     if not cwds.overflowed or not cwds.could_be_link(token):
+        return None
+    if token in cwds.moved_only:
+        # GitHub #464: the `..` of `cd ..` in a walk-up loop is a move, not a read; judged
+        # here it would fail every such script, whatever its other words are.
         return None
     bases = cwds.link_bases(token)
     if bases is None:
