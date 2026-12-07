@@ -39,7 +39,10 @@ from claude_code_hooks_daemon.core.worktree_side import (
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
     WorktreeCreateHandler,
 )
-from claude_code_hooks_daemon.utils.worktree_seeding import seed_link_audit_path
+from claude_code_hooks_daemon.utils.worktree_seeding import (
+    WorktreeSeedError,
+    seed_link_audit_path,
+)
 
 
 def _refused(result: HookResult) -> str:
@@ -674,6 +677,31 @@ class TestSeedingOnCreate:
 
         worktrees = repo / ".claude" / "worktrees"
         assert not worktrees.exists() or not any(worktrees.iterdir())
+
+    def test_a_failed_seed_leaves_no_creator_record_or_origin_marker(self, repo: Path) -> None:
+        """A branch that no longer exists must not keep a creator record or origin marker."""
+        handler = WorktreeCreateHandler()
+        with (
+            patch(
+                "claude_code_hooks_daemon.handlers.worktree_create."
+                "worktree_create_handler.seed_worktree",
+                side_effect=WorktreeSeedError("seed exploded"),
+            ),
+            # Keep the branch (and its git-config section) alive, so the records
+            # themselves are what the test judges, not git's branch-delete cleanup.
+            patch.object(WorktreeCreateHandler, "_delete_created_branch"),
+        ):
+            assert "seed exploded" in _refused(handler.handle(self._input(repo)))
+
+        records = subprocess.run(
+            ["git", "-C", str(repo), "config", "--get-regexp", r"^branch\..*hooksdaemon"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert records.stdout == ""
+        markers = list((repo / ".git" / "worktrees").glob("*/*origin*"))
+        assert markers == []
 
     def test_refire_does_not_reseed_over_the_agents_own_edits(
         self, repo: Path, guard_config: Path

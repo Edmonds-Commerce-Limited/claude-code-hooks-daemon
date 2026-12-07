@@ -286,16 +286,6 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 base=self._add_base_seconds,
                 ceiling=self._add_ceiling_seconds,
             )
-            self._mark_origin(path, Path(root))
-            # `worktree add -b` refuses an existing branch, so this call made it.
-            # The agent is bound later by its first touch (branch_touch_recorder);
-            # a failed write is logged and the worktree still answers.
-            write_creator(
-                Path(root),
-                branch,
-                identity(str(session_id or ""), None),
-                WORKTREE_CREATE_ROUTE,
-            )
 
             # Each link to a protected source is audited in the MAIN checkout's
             # daemon untracked dir before it is made (Plan 00613 Task 2.2).
@@ -320,6 +310,19 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                     else "the worktree and its branch were removed"
                 )
                 raise SeedRefusal(f"{exc}; {outcome}") from exc
+
+            # Records are written only once the seed has succeeded, so a refused
+            # creation never leaves a record for a worktree or branch it removed.
+            self._mark_origin(path, Path(root))
+            # `worktree add -b` refuses an existing branch, so this call made it.
+            # The agent is bound later by its first touch (branch_touch_recorder);
+            # a failed write is logged and the worktree still answers.
+            write_creator(
+                Path(root),
+                branch,
+                identity(str(session_id or ""), None),
+                WORKTREE_CREATE_ROUTE,
+            )
 
         return BlockingResult(worktree_path=str(path))
 
