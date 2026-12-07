@@ -146,6 +146,29 @@ class TestBlocking:
         assert decision.reason is None
         assert any("feat-a" in line for line in decision.context)
 
+    def test_advisory_finding_note_reaches_the_context_and_never_blocks(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        finding = StopFinding(
+            "feat-a",
+            StopCheck.MERGED,
+            "abc123abc123",
+            ("git branch -d feat-a",),
+            advisory=True,
+            note="the main worktree could not be read",
+        )
+        monkeypatch.setattr(
+            branch_stop_gate,
+            "judge_stop",
+            lambda *args, **kwargs: StopJudgement((finding,), {"feat-a": "abc123abc123"}),
+        )
+        decision = _decide(repo, untracked)
+        assert decision.reason is None
+        assert any(
+            "feat-a" in line and "the main worktree could not be read" in line
+            for line in decision.context
+        )
+
     def test_off_mode_allows_silently(self, repo: Path, untracked: Path) -> None:
         _unpushed_branch(repo, "feat-a")
         config = BranchesConfig.model_validate({"stop_guard": {"mode": "off"}})

@@ -53,6 +53,12 @@ logger = logging.getLogger(__name__)
 
 _SECONDS_PER_DAY: Final[float] = 86400.0
 
+#: Printed with a merged finding made while the main worktree is unknown.
+_MAIN_UNREADABLE_NOTE: Final[str] = (
+    "the main worktree could not be read, so this may be the main checkout's own branch; "
+    "no worktree removal is offered"
+)
+
 _DONE_STATES = frozenset(
     {BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE, BranchState.PATCH_EQUIVALENT}
 )
@@ -86,6 +92,8 @@ class StopFinding:
     on_remote: bool = False
     #: The worktree a ``DIRTY`` finding is about, so its remedies can be rewritten.
     worktree: Path | None = None
+    #: Why the finding is weaker than usual, printed beside it (empty when nothing to add).
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -158,11 +166,13 @@ def _judgeable(record: BranchRecord | None, config: BranchesConfig) -> bool:
     return config.stop_guard.include_default or record.state not in _LINES
 
 
-def _merged_commands(record: BranchRecord, remote: str) -> tuple[str, ...]:
+def _merged_commands(
+    record: BranchRecord, remote: str, *, remove_worktree: bool = True
+) -> tuple[str, ...]:
     """Pasteable commands: every path and name is shell-quoted."""
     name = shlex.quote(record.name)
     commands: list[str] = []
-    if record.worktree is not None:
+    if remove_worktree and record.worktree is not None:
         commands.append(f"git worktree remove {shlex.quote(str(record.worktree))}")
     commands.append(f"git branch -d {name}")
     if record.remote_tip is not None:
@@ -187,17 +197,18 @@ def _is_kept(record: BranchRecord, config: BranchesConfig) -> bool:
     return age_days < max_age
 
 
-def _in_main_worktree(record: BranchRecord, budget: _Budget) -> bool:
+def _in_main_worktree(record: BranchRecord, budget: _Budget) -> bool | None:
     """Whether the branch is checked out in the repository's MAIN worktree.
 
     That checkout cannot be removed and its checked-out branch cannot be deleted, so a
     merged branch held there has no remedy a stopping session could run (issue 379).
-    An unreadable listing or an exhausted budget answers False: the finding stands.
+    An unreadable listing or an exhausted budget answers None: the main worktree is
+    unknown, and a removal command must never be offered on a guess (N883).
     """
     if record.worktree is None:
         return False
     main = budget.main_worktree()
-    return main is not None and record.worktree.resolve() == main
+    return None if main is None else record.worktree.resolve() == main
 
 
 def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
@@ -428,12 +439,25 @@ def _judge_branch(
                 )
             )
     if merged:
-        if (
-            not handoff
-            and not _is_kept(record, config)
-            and not _in_main_worktree(record, budget)
-            and not _never_worked(repo, record.name, budget)
-        ):
+        if handoff or _is_kept(record, config):
+            return findings, finished
+        in_main = _in_main_worktree(record, budget)
+        if in_main is None:
+            # Unknown main worktree (N883): the branch may be the main checkout's own, so
+            # it is reported but never held, and no worktree removal is offered.
+            findings.append(
+                StopFinding(
+                    record.name,
+                    StopCheck.MERGED,
+                    tip,
+                    _merged_commands(record, config.remote, remove_worktree=False),
+                    advisory=True,
+                    on_remote=record.remote_tip is not None,
+                    note=_MAIN_UNREADABLE_NOTE,
+                )
+            )
+            return findings, False
+        if not in_main and not _never_worked(repo, record.name, budget):
             findings.append(
                 StopFinding(
                     record.name,
