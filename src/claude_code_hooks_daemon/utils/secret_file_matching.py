@@ -2876,7 +2876,11 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     an option this reading cannot place leaves the word judged as a path.
     """
     segment_start, _ = _scan_shell_prefix(command[:start])
-    if segment_start > 0 and command[segment_start - 1] in "(`":
+    if (
+        segment_start > 0
+        and command[segment_start - 1] in "(`"
+        and not command[:segment_start].endswith(_COMMAND_SUBSTITUTION_OPENER)
+    ):
         return False
     segment = command[segment_start : end + len(_segment_tail(command, end))]
     spans = shell_word_spans(segment)
@@ -2905,7 +2909,10 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     )
     if host is None or host >= target:
         return False
-    if not all(_ASSIGNMENT_WORD.match(word) for word in words[:host]):
+    if not all(
+        _ASSIGNMENT_WORD.match(word) or word in _JQ_COMPOUND_COMMAND_KEYWORDS
+        for word in words[:host]
+    ):
         return False
     args = words[host + 1 :]
     position = target - host - 1
@@ -2920,6 +2927,14 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
 
 
 _JQ_PROGRAM_HOSTS: Final = frozenset({_JQ_COMMAND, _GH_COMMAND})
+#: ``$(`` opens a command substitution whose first word is a command like any other.
+_COMMAND_SUBSTITUTION_OPENER: Final = "$("
+#: Words that may stand before a command inside a compound command (``do jq ...``)
+#: without changing what that command's operands mean. ``eval`` is deliberately
+#: absent: it re-parses its words, so a program after it is shell text again.
+_JQ_COMPOUND_COMMAND_KEYWORDS: Final = frozenset(
+    {"!", "if", "then", "else", "elif", "do", "while", "until", "time"}
+)
 
 
 def _is_jq_program_word(word: str, command: str) -> bool:

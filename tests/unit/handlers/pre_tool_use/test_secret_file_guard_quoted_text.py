@@ -479,3 +479,62 @@ class TestDirectoryCapDenyReportsTheRealRule:
         assert "`go`" in reason
         assert "Matched protected-path class" not in reason
         assert "Matched protected glob" not in reason
+
+
+class TestRegexInsideAQuotedProgramIsNotAGlob:
+    """N882: a regex such as ``.*q`` in a quoted program argument names no file.
+
+    As a shell glob, ``.*questions`` could expand to a name holding the protected
+    suffix, so the glob-overlap test denied a read-only jq filter whenever the
+    jq program-position exemption could not place the command: inside a ``$(...)``
+    substitution or after a compound-command keyword (``do jq ...``). Both are
+    placed now; a wrapper (``timeout 5 jq``) or ``eval`` stays fail-closed.
+    """
+
+    _FILTER = "'.[] | select(.title|test(\".*questions\"))'"
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "jq -r {f} notes/a.txt",
+            "x=$(jq -r {f} notes/a.txt)",
+            "x=$(jq -r {f})",
+            "for n in a b; do jq -r {f} notes/a.txt; done",
+            "if jq -e {f} notes/a.txt; then echo y; fi",
+            "while read l; do echo $l | jq -r {f}; done < notes/a.txt",
+            "grep -E '.*questions' notes/a.txt",
+            "rg '.*q' notes",
+        ],
+    )
+    def test_regex_in_a_jq_program_or_search_pattern_is_allowed(
+        self, project: Project, template: str
+    ) -> None:
+        command = template.format(f=self._FILTER)
+        assert _bash(command, project.root).decision == Decision.ALLOW
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "cat vault/*" + _SUFFIX,
+            "cat vault/app.sec*",
+            "cat vault/*.sec*",
+            "cat '.*questions'",
+            "cat .*questions",
+            "grep x vault/app.sec*",
+            "jq . vault/app.sec*",
+            "jq . '.*questions'",
+            "x=$(cat '.*questions')",
+            "x=$(jq -r . '.*questions')",
+            "x=$(jq -r {f} vault/app.sec*)",
+            "x=$(cat vault/" + _PROTECTED_NAME + " | jq -r {f})",
+            "for n in a; do cat '.*questions'; done",
+            "for n in a; do jq -r {f} vault/" + _PROTECTED_NAME + "; done",
+            "eval jq -r {f} notes/a.txt",
+            "timeout 5 jq -r {f} notes/a.txt",
+        ],
+    )
+    def test_a_real_mention_or_unplaced_program_still_denies(
+        self, project: Project, template: str
+    ) -> None:
+        command = template.format(f=self._FILTER)
+        assert _bash(command, project.root).decision == Decision.DENY
