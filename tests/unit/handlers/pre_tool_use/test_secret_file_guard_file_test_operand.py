@@ -290,6 +290,9 @@ _QUOTE_DIVERGENCE = (
     f"echo a\\;#x{_Q}\n{_TEST}\n{_Q} | xargs cat",
     f"echo a\\(#x{_Q}\n{_TEST}\n{_Q} | xargs cat",
     f"echo `${_Q}`${_Q}`:\n{_TEST}\n{_Q} | xargs cat",
+    # A line continuation outside quotes joins the next token: bash sees `${` and `(#`.
+    f"grep -e zz $\\\n{{x:-\n{_TEST}\n}}",
+    f'a=(\\\n#)\n{_TEST}\n)\ncat "${{a[@]}}"',
 )
 
 

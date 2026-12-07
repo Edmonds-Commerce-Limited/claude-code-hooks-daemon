@@ -7124,7 +7124,11 @@ def _command_position_segments(command: str) -> list[tuple[int, int]]:
                 dirty = True
                 refuse_rest = True
         elif char == "\\":
-            dirty = dirty or command.startswith("\n", index + 1)
+            if command.startswith("\n", index + 1):
+                # A continuation joins the next line into the token: bash may read `${` or a
+                # `(#` here that this scan does not, so refuse the exemption from here on.
+                dirty = True
+                refuse_rest = True
             index += 1
             escaped_at = index
         elif (
