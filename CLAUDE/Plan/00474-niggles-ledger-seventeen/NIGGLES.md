@@ -10375,3 +10375,23 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. It blocked the release; the budget was not raised.
 
 **Status**: Fixed. The `isinstance(attr, type)` and `attr.__module__ == defined_in` tests now run before `issubclass`, with the result unchanged. Profiled afterwards: `is_discoverable_handler` 0.105 s, `discover` 1.40 s. Back-to-back medians: release branch 1.88 s, v3.76.0 1.80 s.
+
+### N889 — scratch sweep: a detached worktree's HEAD-reflog-only commits are lost on release
+
+**Source**: the v3.77.0 Step 10 code review (finding B1).
+
+**Evidence**: `worktree_hold` checked only the current detached HEAD. A commit held only by the worktree's own HEAD reflog (commit, then `git switch --detach main`) went with the record when the sweep pruned it.
+
+**Severity**: HIGH. Silent loss of committed work.
+
+**Status**: Fixed. `worktree_hold` also holds when any HEAD-reflog commit is not reachable from a shared ref, and when the reflog cannot be read.
+
+### N890 — scratch sweep: a `git worktree lock`ed detached worktree is archived and deleted
+
+**Source**: the v3.77.0 Step 10 code review (finding S1).
+
+**Evidence**: `worktree_hold` ignored git's `locked` marker; the sweep deleted the tree and the prune then skipped the locked record, leaving it pointing at a missing directory.
+
+**Severity**: MEDIUM.
+
+**Status**: Fixed. A locked worktree is held, with the `git worktree unlock` advice.

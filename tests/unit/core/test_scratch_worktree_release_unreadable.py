@@ -20,7 +20,10 @@ _GIT_FAILED = 128
 _HEALTHY: dict[str, tuple[int, str]] = {
     "symbolic-ref": (1, ""),
     "rev-parse": (0, f"{_SHA}\n"),
+    "rev-parse-git-dir": (0, "/nonexistent-admin-dir\n"),
     "for-each-ref": (0, "refs/heads/main\n"),
+    "log": (0, f"{_SHA}\n"),
+    "rev-list": (0, ""),
     "status": (0, ""),
     "ls-files": (0, ""),
 }
@@ -28,8 +31,9 @@ _HEALTHY: dict[str, tuple[int, str]] = {
 
 def _runner(failing: str | None) -> WorktreeGit:
     def run(*args: str) -> GitResult:
-        code, out = _HEALTHY[args[0]]
-        if args[0] == failing:
+        key = "rev-parse-git-dir" if "--absolute-git-dir" in args else args[0]
+        code, out = _HEALTHY[key]
+        if key == failing:
             code, out = _GIT_FAILED, ""
         return subprocess.CompletedProcess(args, code, stdout=out, stderr="")
 
@@ -45,7 +49,10 @@ def test_the_healthy_stub_is_releasable() -> None:
     [
         ("symbolic-ref", "symbolic-ref HEAD"),
         ("rev-parse", "rev-parse HEAD"),
+        ("rev-parse-git-dir", "rev-parse --absolute-git-dir"),
         ("for-each-ref", "for-each-ref --contains"),
+        ("log", "log -g HEAD"),
+        ("rev-list", "rev-list of the HEAD reflog"),
         ("status", "status"),
         ("ls-files", "ls-files --stage"),
     ],

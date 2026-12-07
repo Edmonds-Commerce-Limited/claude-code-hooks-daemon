@@ -119,6 +119,43 @@ class TestOtherWorktreesStayProtected:
         git(target, "branch", "keep")
         assert _classify(gp, "wt").releasable_worktrees == ("wt",)
 
+    def test_a_commit_only_the_head_reflog_holds_protects_it(self, gp: GitProject) -> None:
+        # Commit, then move HEAD to a held commit: the reflog in the record is the only root.
+        target = _detached(gp, "wt")
+        sha = commit_file(target, "work.txt", "lost\n", "lost-work")
+        git(target, "switch", "-q", "--detach", "main")
+        findings = _classify(gp, "wt")
+        text = " ".join(findings.protected)
+        assert "reflog" in text
+        assert sha[:12] in text
+        assert "git branch" in text
+        assert findings.releasable_worktrees == ()
+
+    def test_a_reflog_commit_a_shared_ref_holds_does_not_protect_it(self, gp: GitProject) -> None:
+        target = _detached(gp, "wt")
+        commit_file(target, "work.txt", "kept\n", "kept-work")
+        git(target, "branch", "keep")
+        git(target, "switch", "-q", "--detach", "main")
+        assert _classify(gp, "wt").releasable_worktrees == ("wt",)
+
+    def test_a_reflog_commit_only_a_private_ref_holds_protects_it(self, gp: GitProject) -> None:
+        target = _detached(gp, "wt")
+        sha = commit_file(target, "work.txt", "private\n", "private-work")
+        git(target, "update-ref", "refs/worktree/keep", "HEAD")
+        git(target, "switch", "-q", "--detach", "main")
+        findings = _classify(gp, "wt")
+        assert sha[:12] in " ".join(findings.protected)
+        assert findings.releasable_worktrees == ()
+
+    def test_a_locked_worktree_protects_it(self, gp: GitProject) -> None:
+        target = _detached(gp, "wt")
+        git(gp.project, "worktree", "lock", "--reason", "slow mount", str(target))
+        findings = _classify(gp, "wt")
+        text = " ".join(findings.protected)
+        assert "locked" in text
+        assert "git worktree unlock" in text
+        assert findings.releasable_worktrees == ()
+
     def test_a_committed_gitlink_protects_it(self, gp: GitProject) -> None:
         target = _detached(gp, "wt")
         head = git(target, "rev-parse", "HEAD")
