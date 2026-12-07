@@ -10365,3 +10365,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. Refreshing early is harmless; the bound is only stale.
 
 **Status**: Open. Make the expiry horizon version-aware.
+
+### N891 — start-up budget: `is_discoverable_handler` ran `issubclass` before the cheap module check
+
+**Source**: the v3.77.0 release, Step 8b start-up budget gate (median 2.18 to 2.26 s against a 2 s budget; v3.76.0 measured 1.82 to 1.88 s).
+
+**Evidence**: commit `ea69dd5ad` added the `defined_in` clause LAST in `handlers/registry.py::is_discoverable_handler`. `HandlerRegistry.discover` calls it about 44,000 times per start-up, almost always on an attribute imported from another module, so every call paid for an ABC `__subclasscheck__` first. Profiled: `is_discoverable_handler` 0.42 s cumulative (0.21 s at v3.76.0), `discover` 2.05 s (1.23 s at v3.76.0).
+
+**Severity**: MEDIUM. It blocked the release; the budget was not raised.
+
+**Status**: Fixed. The `isinstance(attr, type)` and `attr.__module__ == defined_in` tests now run before `issubclass`, with the result unchanged. Profiled afterwards: `is_discoverable_handler` 0.105 s, `discover` 1.40 s. Back-to-back medians: release branch 1.88 s, v3.76.0 1.80 s.

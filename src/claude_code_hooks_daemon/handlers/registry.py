@@ -145,13 +145,16 @@ def is_discoverable_handler(
     Returns:
         True if this is a concrete, public ``Handler`` subclass.
     """
+    # The module-membership test is a plain string compare, so it runs before
+    # ``issubclass`` (an ABC ``__subclasscheck__``, by far the costliest clause):
+    # a scan reads tens of thousands of attributes and nearly all are imported.
     return (
         isinstance(attr, type)
+        and (defined_in is None or attr.__module__ == defined_in)
         and issubclass(attr, Handler)
         and attr is not Handler
         and not attr.__name__.startswith(_PRIVATE_PREFIX)
         and not inspect.isabstract(attr)
-        and (defined_in is None or attr.__module__ == defined_in)
     )
 
 
