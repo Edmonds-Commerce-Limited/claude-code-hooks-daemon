@@ -432,24 +432,63 @@ class TestNoAgentDenierRunsAfterTheGate:
                 Path(__file__).resolve().parents[4] / ".claude" / "hooks-daemon.yaml"
             )
 
+    @classmethod
+    def deniers_after(cls, gate: Any, handlers: list[Any]) -> list[str]:
+        """Names of Agent-denying handlers the chain runs after ``gate``.
+
+        "After" is the chain's own order (``handler_sort_key``): slow sweeps last,
+        then priority, then name.
+        """
+        from claude_code_hooks_daemon.core.chain import handler_sort_key
+
+        gate_key = handler_sort_key(gate)
+        return [
+            handler.name
+            for handler in handlers
+            if handler is not gate
+            and handler_sort_key(handler) > gate_key
+            and cls.DENYING_TAGS & set(handler.tags)
+            and any(handler.matches(probe) for probe in cls.DISPATCH_PROBES)
+        ]
+
+    @staticmethod
+    def _stub(name: str, priority: int, tags: list[str]) -> Any:
+        class Stub:
+            def __init__(self) -> None:
+                self.name = name
+                self.priority = priority
+                self.tags = tags
+
+            def matches(self, hook_input: dict[str, Any]) -> bool:
+                return True
+
+        return Stub()
+
+    def test_an_equal_priority_denier_named_later_runs_after_the_gate(self) -> None:
+        gate = self._stub("branch-reject-dispatch-gate", 59, [HandlerTag.BLOCKING])
+        later = self._stub("zz-denier", 59, [HandlerTag.BLOCKING])
+        earlier = self._stub("aa-denier", 59, [HandlerTag.BLOCKING])
+        assert self.deniers_after(gate, [gate, later, earlier]) == ["zz-denier"]
+
+    def test_a_slow_sweep_denier_runs_after_the_gate_whatever_its_priority(self) -> None:
+        gate = self._stub("branch-reject-dispatch-gate", 59, [HandlerTag.BLOCKING])
+        slow = self._stub("slow", 5, [HandlerTag.SAFETY, HandlerTag.SLOW_SWEEP])
+        assert self.deniers_after(gate, [gate, slow]) == ["slow"]
+
     def test_no_handler_after_the_gate_can_deny_a_dispatch(self) -> None:
         from claude_code_hooks_daemon.handlers.registry import iter_builtin_handler_classes
 
-        gate_priority = Priority.BRANCH_REJECT_DISPATCH_GATE
-        offenders: list[str] = []
-        examined = 0
-        for ref in iter_builtin_handler_classes():
-            if ref.event_dir != "pre_tool_use":
-                continue
-            instance = ref.handler_cls()
-            if instance.priority <= gate_priority:
-                continue
-            examined += 1
-            can_deny = bool(self.DENYING_TAGS & set(instance.tags))
-            if can_deny and any(instance.matches(probe) for probe in self.DISPATCH_PROBES):
-                offenders.append(f"{ref.handler_cls.__name__} ({instance.priority})")
-        assert examined > 0, "the registry walk found no handler after the gate"
+        handlers = [
+            ref.handler_cls()
+            for ref in iter_builtin_handler_classes()
+            if ref.event_dir == "pre_tool_use"
+        ]
+        gates = [h for h in handlers if isinstance(h, BranchRejectDispatchGateHandler)]
+        assert len(gates) == 1
+        after = [h for h in handlers if h.priority > gates[0].priority]
+        assert after, "the registry walk found no handler after the gate"
+        offenders = self.deniers_after(gates[0], handlers)
         assert offenders == [], (
-            f"handlers after the branch-reject gate (priority {gate_priority}) can deny an "
-            f"Agent/Task call, which would burn the nonce it recorded: {offenders}"
+            "handlers the chain runs after the branch-reject gate can deny an Agent/Task "
+            f"call, which would burn the nonce it recorded: {offenders}"
         )

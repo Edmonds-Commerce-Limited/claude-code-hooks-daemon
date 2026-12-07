@@ -406,6 +406,37 @@ class TestMergeFromLinkedWorktree:
         _main, linked = main_and_linked
         assert ActClass.MERGE_MAIN in classify_acts("cd - && git merge feature", linked)
 
+    def test_switch_in_one_directory_does_not_cover_a_merge_in_another(
+        self, main_and_linked: tuple[Path, Path]
+    ) -> None:
+        main, linked = main_and_linked
+        for command in (
+            f"git switch other && git -C {main} merge feature",
+            f"git switch other && cd {main} && git merge feature",
+            f"git -C {linked} switch other && git -C {main} merge feature",
+        ):
+            assert ActClass.MERGE_MAIN in classify_acts(command, linked), command
+
+    def test_switch_and_merge_in_the_same_directory_still_follow_the_switch(
+        self, main_and_linked: tuple[Path, Path]
+    ) -> None:
+        main, linked = main_and_linked
+        assert ActClass.MERGE_MAIN not in classify_acts(
+            "git switch other && git merge feature", linked
+        )
+        assert ActClass.MERGE_MAIN not in classify_acts(
+            f"cd {linked} && git switch other && git merge feature", main
+        )
+        assert ActClass.MERGE_MAIN in classify_acts("git switch main && git merge feature", linked)
+
+    def test_switch_in_an_unplaceable_directory_fails_closed(
+        self, main_and_linked: tuple[Path, Path]
+    ) -> None:
+        _main, linked = main_and_linked
+        assert ActClass.MERGE_MAIN in classify_acts(
+            "git -C $X switch other && git merge feature", linked
+        )
+
     def test_unexpandable_directory_fails_closed(self, main_and_linked: tuple[Path, Path]) -> None:
         _main, linked = main_and_linked
         assert ActClass.MERGE_MAIN in classify_acts("git -C $MAIN merge feature", linked)

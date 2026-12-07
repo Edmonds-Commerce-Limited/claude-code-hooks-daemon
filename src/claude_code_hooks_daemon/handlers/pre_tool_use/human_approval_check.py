@@ -260,27 +260,35 @@ def moves_main(command: str, cwd: Path) -> bool:
     """
     read = default_branch(cwd)
     defaults = frozenset({read}) if read else _FALLBACK_DEFAULTS
-    branch: str | None = _START
+    # The branch each directory has been switched to, so a switch in one checkout
+    # never covers a merge in another. A switch run in a directory that cannot be
+    # placed may have hit any checkout: fail closed for every later mover.
+    switched_in: dict[Path, str | None] = {}
+    unplaced_switch = False
     for run in git_invocations(command):
+        placed = placement_problem(run, cwd) is None
+        directory = invocation_directory(run, cwd).resolve() if placed else None
         if run.subcommand in _SWITCHERS:
             switched = _switched_to(run.subcommand, run.arguments)
-            if switched != _START:
-                branch = switched
+            if directory is None:
+                unplaced_switch = True
+            elif switched != _START:
+                switched_in[directory] = switched
             continue
         if _moves_named_main_ref(run.subcommand, run.arguments, defaults):
             return True
         if not _moves_checked_out_branch(run.subcommand, run.arguments):
             continue
+        # A directory that cannot be placed counts as main (fail closed).
+        if directory is None or unplaced_switch:
+            return True
+        branch = switched_in.get(directory, _START)
         if branch is None or branch in defaults:
             return True
         if branch == _START:
             target = next(iter(_positionals(run.arguments)), "")
             if target in defaults:
                 continue
-            # The run's own directory (`cd`, `git -C`), not the hook cwd; one that
-            # cannot be placed counts as main (fail closed).
-            if placement_problem(run, cwd) is not None:
-                return True
             if merge_lands_on_main(invocation_directory(run, cwd), target) is not False:
                 return True
     return False

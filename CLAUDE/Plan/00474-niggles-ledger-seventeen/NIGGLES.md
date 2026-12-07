@@ -10404,7 +10404,7 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM. A fail-open in a guard (advise by default).
 
-**Status**: Fixed. The run's own directory (`invocation_directory`) is read, and a run whose directory cannot be placed (`cd -`, `$VAR`) counts as MERGE_MAIN. Real-repo tests cover the `-C`, `cd`, `cd -` and `$VAR` forms.
+**Status**: Fixed. The run's own directory (`invocation_directory`) is read, and a run whose directory cannot be placed (`cd -`, `$VAR`) counts as MERGE_MAIN. Real-repo tests cover the `-C`, `cd`, `cd -` and `$VAR` forms. Independent review of 8453d240b: a switch in one directory was applied to a merge in another (`git switch other && git -C <main> merge x`, the `cd` form, and `git -C <wt> switch other && git -C <main> merge x`). The switched branch is now recorded per resolved invocation directory and applied only to runs in that directory; a switch in an unplaceable directory fails every later mover closed. Real-repo tests for all three commands failed before the fix.
 
 ### N893 — branch_reject_dispatch_gate: the "no Agent-denier after priority 59" invariant was pinned by number only
 
@@ -10414,7 +10414,7 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM.
 
-**Status**: Fixed. A registry-level test walks every built-in PreToolUse handler past the gate and fails if one tagged BLOCKING or SAFETY accepts an Agent/Task dispatch.
+**Status**: Fixed. A registry-level test walks every built-in PreToolUse handler past the gate and fails if one tagged BLOCKING or SAFETY accepts an Agent/Task dispatch. Independent review of 8453d240b: the first version skipped handlers with priority at or below 59, missing an equal-priority handler named later and SLOW_SWEEP handlers (which run last whatever their priority). The test now orders by `core.chain.handler_sort_key`, the same key the chain sorts with, and has synthetic cases for both.
 
 ### N894 — scratch: the inventory path and scratch root were spelled in three places
 
