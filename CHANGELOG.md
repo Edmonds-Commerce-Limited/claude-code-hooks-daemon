@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.77.1] - 2026-12-07
+
+_A human can start a release from teamchat (Plan 00643), the secret guard no longer refuses a script whose bootstrap only file-tests a protected path (#464), and a refused worktree-create seed is delivered as a readable denial (#462). New config key: `release_authorise.teams` (empty by default, so the route is off). No breaking changes, no removed handlers, no renamed config keys._
+
+### Added
+
+- `bin/hooks-daemon release-authorise --teamchat <event-id> --team <team>`: a human's `/release [bump] [accept-wip|hotfix]` message in teamchat can start a release. The message is verified through `teamchat verify` and accepted only from a human in a team listed under the new `release_authorise.teams` option; a message older than 24 hours or already accepted is refused, and an agent's or a peer's message never counts. The command prints the exact `invoke.sh` line to run (Plan 00643).
+- Config-changes manifest for `release_authorise` (Plan 00643).
+
+### Changed
+
+- `release-authorise` accepts ASCII-only versions, refuses a major or minor hotfix, and measures a message's age from its send time; hardened after a security review (Plan 00643).
+- Plan 00650 researches and plans moving this repository onto Claude Code's Code Mode (research and plan only; nothing is switched on).
+
+### Fixed
+
+- Secret guard (#464): a script whose bootstrap only file-tests a protected path (`[ -f ... ]`, `test -e ...`) or walks up with `cd` is no longer refused as a protected-path read. The exemption holds only where the file-test is in command position and the guard's own streams never read the operand; a decoded read of a file-tested name, a line continuation outside quotes, a quote spanning a newline, an escaped prefix character, a `NAME=` word before the command word, and a command that may rebind `[` or `test` (function, alias, `enable -n`, disguised rebind) all still refuse it. An unresolvable variable or name in script content is no longer a protected-path read.
+- `worktree_create` (#462): a seed refusal is returned as a valid, enforced deny result in its own words instead of "Handler worktree-create crashed"; a deny no longer emits a path; one headline per cap refusal.
+- `release-authorise` finds the main checkout through the bounded git runner, so it takes no optional index lock and always has a timeout (Plan 00643).
+
 ## [3.77.0] - 2026-12-07
 
 _Scratch management with per-session directories, TTLs and an archive-before-remove sweep (Plan 00627); worktree hygiene and cross-project introspection (Plan 00646); an agent no-value branch removal verdict (Plan 00620); standing approval for automatic daemon upgrades with an upgrade lock (Plan 00625); a coordinator conduct and board layer with a human-approval check and a host seat lane guard (Plans 00631, 00634, 00635, 00636, 00643); a subscription usage monitor with compaction and spawn cut-offs and a supervisor that answers the rate-limit dialog (Plans 00479, 00523); a daemon memory trim with a self-recycling ceiling (Plan 00648); a tiered, size-budgeted CLAUDE.md block (Plan 00644); and a much wider secret guard. New config keys: `usage_compaction`, `usage_spawn_cutoff`, `branches.reject`, `branches.evacuation_quiet_minutes`, `branches.unstarted_grace_hours`, `branches.wip.stack_max_depth`, `claude_md.*`, `team_seat`, `release_call` and the `scratch` block. Several behaviour changes (stricter secret-guard and worktree-prune denials, a refused `mode: copy` seed of a protected file); no removed handlers or renamed config keys._
