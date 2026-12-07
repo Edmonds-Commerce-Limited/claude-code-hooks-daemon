@@ -216,3 +216,24 @@ class TestADecodedReadOfAFileTestedNameIsStillARead:
     def test_as_written_content(self, project: Path, read: str) -> None:
         content = f"#!/bin/bash\nif [ -f {self._tested(read)} ]; then\n  {read}\nfi\n"
         assert _write(project, content) is Decision.DENY
+
+
+class TestAnExpandedReadOfAFileTestedNameIsStillARead:
+    """Brace, ``$VAR/`` and line-continuation spellings of the tested name are reads."""
+
+    _READS = (
+        "cat $PWD/secretlink",
+        "cat {secret,}link",
+        "cat secret{l,}ink",
+        "cat secret{,}link",
+        "cat secret\\\nlink",
+    )
+
+    @pytest.mark.parametrize("read", _READS)
+    def test_as_a_bash_command(self, project: Path, read: str) -> None:
+        assert _bash(project, f"[ -f secretlink ] && {read}") is Decision.DENY
+
+    @pytest.mark.parametrize("read", _READS)
+    def test_as_written_content(self, project: Path, read: str) -> None:
+        content = f"#!/bin/bash\nif [ -f secretlink ]; then\n  {read}\nfi\n"
+        assert _write(project, content) is Decision.DENY

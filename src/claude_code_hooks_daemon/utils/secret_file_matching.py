@@ -3623,11 +3623,24 @@ def iter_protected_mentions(
                 yielded_tokens.add(word)
                 yield (pattern, word)
     # GitHub #464: the operand of a file test (`[ -f x ]`) is a metadata check, not a read.
-    metadata_only = file_test_only_words(command)
+    # A name is exempt only when the guard's own token streams, run over the command with
+    # every such operand blanked, never produce it: any other spelling of it is a read.
+    without_operands = without_file_test_operands(command)
+    read_elsewhere: set[str] | None = None
+    if without_operands is not None:
+        read_elsewhere = set(
+            _mention_token_stream(
+                without_operands,
+                deadline=deadline,
+                bash_tool_command=bash_tool_command,
+                source_code=context == "content",
+                normalised_words=None,
+            )
+        )
     for token in tokens:
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
-        if token in metadata_only:
+        if read_elsewhere is not None and token not in read_elsewhere:
             continue
         if token in mention_cache:
             pattern = mention_cache[token]
@@ -6987,6 +7000,7 @@ _TEST_CLOSERS: Final[dict[str, str | None]] = {"[": "]", "[[": "]]", "test": Non
 _TEST_JOINERS: Final[frozenset[str]] = frozenset({"!", "(", "-a", "-o"})
 #: A file-test operand the shell passes through unchanged: a plain path, optionally quoted, with
 #: at most a simple ``$NAME`` / ``${NAME}`` in it. No substitution, glob or redirect character.
+_WHITESPACE_WORD: Final[re.Pattern[str]] = re.compile(r"\S+")
 _FILE_TEST_OPERAND: Final[re.Pattern[str]] = re.compile(r"""(["']?)[\w./+@%,:=${}-]+\1""")
 
 
@@ -7028,40 +7042,34 @@ def _test_operand_indexes(words: list[str]) -> list[int]:
     return operands
 
 
-def _word_spellings(word: str) -> set[str]:
-    """Every text the mention scan may judge ``word`` as: bare, unquoted, and its clean pieces."""
-    bare = _bare_word(word)
-    forms = {word, bare, bare.strip("\"'")}
-    # The shell-decoded spelling (`secret""link`, `secret\link`, `$'secret\x6cink'`) is the
-    # name the shell opens, and the mention scan judges it: a read spelled that way cancels
-    # a file test's exemption of the plain name.
-    forms.add(shell_expansion.normalise_word(word))
-    for form in tuple(forms):
-        forms.update(piece for piece in _OPERAND_PIECES.split(form) if piece)
-    return forms
+def without_file_test_operands(command: str) -> str | None:
+    """``command`` with each file-test operand word blanked out, or None when it has none.
 
-
-def file_test_only_words(command: str) -> frozenset[str]:
-    """The words of ``command`` that occur only as the operand of a unary file test (GitHub #464).
-
-    A word that is also spelled anywhere else (an argument, a redirect, a piece of a
-    substitution inside the test) is a read and is not returned.
+    GitHub #464. The operand of ``[ -f x ]`` reads a file's metadata, not its content, so a
+    name is no read when that is its only occurrence. Rather than rebuild the spellings a
+    word may be judged as, the caller runs the guard's own token streams over this text:
+    a token those streams still produce is read somewhere else, in any spelling.
     """
     if "[" not in command and "test" not in command:
-        return frozenset()
+        return None
     if _HEREDOC_OPENER.search(command):
-        return frozenset()  # a here-doc body is read word by word: no word is exempt
-    tested: set[str] = set()
-    elsewhere: set[str] = set()
-    for segment in _COMMAND_SEGMENT_SEPARATORS.split(command):
-        words = segment.split()
-        operands = set(_test_operand_indexes(words))
-        for index, word in enumerate(words):
-            if index in operands:
-                tested.update(_word_spellings(word))
-            else:
-                elsewhere.update(_word_spellings(word))
-    return frozenset(tested - elsewhere)
+        return None  # a here-doc body is read word by word: no word is exempt
+    pieces: list[str] = []
+    position = 0
+    blanked = False
+    spans = [(0, 0)]
+    spans.extend(match.span() for match in _COMMAND_SEGMENT_SEPARATORS.finditer(command))
+    spans.append((len(command), len(command)))
+    for (_, start), (end, _) in itertools.pairwise(spans):
+        words = list(_WHITESPACE_WORD.finditer(command, start, end))
+        for index in _test_operand_indexes([word.group() for word in words]):
+            pieces.append(command[position : words[index].start()])
+            position = words[index].end()
+            blanked = True
+    if not blanked:
+        return None
+    pieces.append(command[position:])
+    return "".join(pieces)
 
 
 #: Subcommands whose NAME is all the guard needs to see: none is a path, a link or a wrapper.
