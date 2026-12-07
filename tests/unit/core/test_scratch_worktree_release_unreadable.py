@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from claude_code_hooks_daemon.core.scratch_worktree_release import (
+    LOCKED_HOLD,
     UNREADABLE_HOLD,
     WorktreeGit,
+    _lock_present,
     worktree_hold,
 )
 from claude_code_hooks_daemon.utils.git_repo import GitResult
@@ -26,6 +30,7 @@ _HEALTHY: dict[str, tuple[int, str]] = {
     "rev-list": (0, ""),
     "status": (0, ""),
     "ls-files": (0, ""),
+    "cat-file": (0, ""),
 }
 
 
@@ -59,3 +64,52 @@ def test_the_healthy_stub_is_releasable() -> None:
 )
 def test_a_failing_git_call_holds_the_worktree(failing: str, what: str) -> None:
     assert worktree_hold(_runner(failing)) == UNREADABLE_HOLD.format(what=what)
+
+
+def test_a_lock_state_that_cannot_be_read_holds_the_worktree() -> None:
+    def unreadable(admin: Path) -> bool:
+        raise PermissionError(admin)
+
+    assert worktree_hold(_runner(None), unreadable) == UNREADABLE_HOLD.format(
+        what="the worktree lock state"
+    )
+
+
+def test_a_locked_record_holds_the_worktree_through_the_seam() -> None:
+    assert worktree_hold(_runner(None), lambda admin: True) == LOCKED_HOLD
+
+
+def test_the_default_lock_reader_raises_on_a_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied(self: Path) -> os.stat_result:
+        raise PermissionError(self)
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    with pytest.raises(PermissionError):
+        _lock_present(tmp_path)
+
+
+def test_the_default_lock_reader_reads_presence_and_absence(tmp_path: Path) -> None:
+    assert _lock_present(tmp_path) is False
+    (tmp_path / "locked").write_text("")
+    assert _lock_present(tmp_path) is True
+
+
+def test_a_long_reflog_is_checked_in_bounded_command_lines() -> None:
+    shas = [f"{n:040x}" for n in range(1, 3001)]
+    calls: list[tuple[str, ...]] = []
+
+    def run(*args: str) -> GitResult:
+        calls.append(args)
+        if args[0] == "log":
+            return subprocess.CompletedProcess(args, 0, stdout="\n".join(shas) + "\n", stderr="")
+        key = "rev-parse-git-dir" if "--absolute-git-dir" in args else args[0]
+        code, out = _HEALTHY[key]
+        return subprocess.CompletedProcess(args, code, stdout=out, stderr="")
+
+    assert worktree_hold(run) == ""
+    listed = [c for c in calls if c[0] == "rev-list"]
+    assert len(listed) > 1
+    assert max(len(c) for c in listed) < 600
+    assert {s for c in listed for s in c if len(s) == 40} == set(shas)

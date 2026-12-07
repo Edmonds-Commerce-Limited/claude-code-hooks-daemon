@@ -138,6 +138,31 @@ class TestOtherWorktreesStayProtected:
         git(target, "switch", "-q", "--detach", "main")
         assert _classify(gp, "wt").releasable_worktrees == ("wt",)
 
+    def test_a_worktree_with_no_reflog_is_released(self, gp: GitProject) -> None:
+        target = _detached(gp, "wt")
+        admin = Path(git(target, "rev-parse", "--absolute-git-dir"))
+        (admin / "logs" / "HEAD").unlink()
+        assert _classify(gp, "wt").releasable_worktrees == ("wt",)
+
+    def test_a_reflog_entry_whose_object_is_gone_is_skipped_and_an_older_one_still_holds(
+        self, gp: GitProject
+    ) -> None:
+        target = _detached(gp, "wt")
+        older = commit_file(target, "a.txt", "a\n", "older")
+        newer = commit_file(target, "b.txt", "b\n", "newer")
+        git(target, "switch", "-q", "--detach", "main")
+        (gp.project / ".git" / "objects" / newer[:2] / newer[2:]).unlink()
+        findings = _classify(gp, "wt")
+        assert older[:12] in " ".join(findings.protected)
+        assert findings.releasable_worktrees == ()
+
+    def test_a_reflog_whose_only_extra_object_is_gone_is_released(self, gp: GitProject) -> None:
+        target = _detached(gp, "wt")
+        gone = commit_file(target, "a.txt", "a\n", "gone")
+        git(target, "switch", "-q", "--detach", "main")
+        (gp.project / ".git" / "objects" / gone[:2] / gone[2:]).unlink()
+        assert _classify(gp, "wt").releasable_worktrees == ("wt",)
+
     def test_a_reflog_commit_only_a_private_ref_holds_protects_it(self, gp: GitProject) -> None:
         target = _detached(gp, "wt")
         sha = commit_file(target, "work.txt", "private\n", "private-work")
