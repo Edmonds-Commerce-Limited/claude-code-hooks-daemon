@@ -1,9 +1,9 @@
 {
   "docs_url": "https://code.claude.com/docs/en/memory",
-  "fetch_date": "2026-11-20",
-  "docs_bytes": 55799,
-  "docs_sha256": "4186f2be3c7c25188e957096d3e33421afb09467bc0192aa5685a7cc4d8de88f",
+  "fetch_date": "2026-12-07",
+  "docs_bytes": 55614,
+  "docs_sha256": "eca68686e3fa7509fd561db7c2c119355f8be94671a40dc57cbb8d5e84c6c4ad",
   "vendored_path": "remote-docs/code.claude.com/docs/en/memory.md",
-  "last_audited_claude_code_version": "2.1.329",
+  "last_audited_claude_code_version": "2.1.337",
   "refresh_procedure": "docs/guides/HOOK-CONTRACT-REFRESH.md"
 }

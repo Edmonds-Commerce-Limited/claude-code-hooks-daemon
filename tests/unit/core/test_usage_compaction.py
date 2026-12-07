@@ -612,10 +612,49 @@ class TestSeedFromHistory:
 
 
 class TestContextTokens:
-    def test_is_the_percentage_of_the_window(self) -> None:
+    def test_is_the_percentage_of_the_window_for_an_older_payload(self) -> None:
         from claude_code_hooks_daemon.core.usage_compaction import status_context_tokens
 
-        payload = {"context_window": {"used_percentage": 50, "context_window_size": 200_000}}
+        payload = {
+            "version": "2.1.90",
+            "context_window": {"used_percentage": 50, "context_window_size": 200_000},
+        }
+        assert status_context_tokens(payload) == 100_000
+
+    def test_a_current_payload_without_tokens_is_unknown(self) -> None:
+        """Its percentage is a share of the compact window, so it cannot size the context."""
+        from claude_code_hooks_daemon.core.usage_compaction import status_context_tokens
+
+        payload = {
+            "version": "2.1.400",
+            "context_window": {"used_percentage": 50, "context_window_size": 200_000},
+        }
+        assert status_context_tokens(payload) == 0.0
+
+    def test_prefers_the_payloads_token_count(self) -> None:
+        """``used_percentage`` is progress to the compact trigger, so it cannot size the context."""
+        from claude_code_hooks_daemon.core.usage_compaction import status_context_tokens
+
+        payload = {
+            "context_window": {
+                "used_percentage": 71,
+                "context_window_size": 1_000_000,
+                "total_input_tokens": 284_000,
+            }
+        }
+        assert status_context_tokens(payload) == 284_000
+
+    def test_boolean_token_count_is_ignored(self) -> None:
+        from claude_code_hooks_daemon.core.usage_compaction import status_context_tokens
+
+        payload = {
+            "version": "2.1.90",
+            "context_window": {
+                "used_percentage": 50,
+                "context_window_size": 200_000,
+                "total_input_tokens": True,
+            },
+        }
         assert status_context_tokens(payload) == 100_000
 
     def test_missing_figures_are_zero(self) -> None:

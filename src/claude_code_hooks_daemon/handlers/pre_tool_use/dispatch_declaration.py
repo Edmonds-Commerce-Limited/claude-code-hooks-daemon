@@ -43,7 +43,7 @@ from claude_code_hooks_daemon.constants import (
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision, GatingResult
-from claude_code_hooks_daemon.core.branch_reject import is_reviewer_dispatch
+from claude_code_hooks_daemon.core.branch_reject_markers import is_reviewer_dispatch
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.utils.option_coercion import coerce_bool_option

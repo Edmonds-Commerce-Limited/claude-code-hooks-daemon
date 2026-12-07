@@ -79,7 +79,11 @@ def _handler(context: SeatContext | Exception | None = None) -> AutoContinueStop
 
 
 def _stop(tasks: Any = _RUNNING, **extra: Any) -> dict[str, Any]:
-    payload: dict[str, Any] = {"hook_event_name": "Stop", "stop_hook_active": False}
+    payload: dict[str, Any] = {
+        "hook_event_name": "Stop",
+        "stop_hook_active": False,
+        "teamchat_runtime": "/run/team",
+    }
     if tasks is not None:
         payload["background_tasks"] = tasks
     payload.update(extra)
@@ -123,6 +127,15 @@ class TestCoordinatorStopAroundRunningAgents:
 
 
 class TestUntouched:
+    def test_no_team_runtime_gets_the_unchanged_refusal_even_if_the_probe_would_fault(self) -> None:
+        handler = _handler(RuntimeError("probe broke"))
+        result = handler.handle(_stop(teamchat_runtime=""))
+        assert result.decision == Decision.DENY
+        assert result.reason is not None
+        assert WIND_DOWN_HEADING not in result.reason
+        assert isinstance(handler._resolver, _Resolver)
+        assert handler._resolver.calls == 0
+
     def test_absent_team_gets_the_unchanged_refusal(self) -> None:
         absent = SeatContext.absent(ProbeReason.NO_RUNTIME_SIGNAL)
         result = _handler(absent).handle(_stop())

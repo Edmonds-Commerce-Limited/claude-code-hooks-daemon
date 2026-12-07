@@ -5,6 +5,59 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.77.0] - 2026-12-07
+
+_Scratch management with per-session directories, TTLs and an archive-before-remove sweep (Plan 00627); worktree hygiene and cross-project introspection (Plan 00646); an agent no-value branch removal verdict (Plan 00620); standing approval for automatic daemon upgrades with an upgrade lock (Plan 00625); a coordinator conduct and board layer with a human-approval check and a host seat lane guard (Plans 00631, 00634, 00635, 00636, 00643); a subscription usage monitor with compaction and spawn cut-offs and a supervisor that answers the rate-limit dialog (Plans 00479, 00523); a daemon memory trim with a self-recycling ceiling (Plan 00648); a tiered, size-budgeted CLAUDE.md block (Plan 00644); and a much wider secret guard. New config keys: `usage_compaction`, `usage_spawn_cutoff`, `branches.reject`, `branches.evacuation_quiet_minutes`, `branches.unstarted_grace_hours`, `branches.wip.stack_max_depth`, `claude_md.*`, `team_seat`, `release_call` and the `scratch` block. Several behaviour changes (stricter secret-guard and worktree-prune denials, a refused `mode: copy` seed of a protected file); no removed handlers or renamed config keys._
+
+### Added
+
+- Scratch management (Plan 00627): a session directory per session under `untracked/scratch/`, a TTL per untracked directory, size caps, `.scratch-keep` markers only a human may touch, and `scratch-sweep` that archives before it removes; `worktree-reap` keeps a worktree whose removal would lose ignored content and `--reap` can archive its scratch; a tracked doc that cites scratch as evidence is flagged.
+- Worktree hygiene (Plan 00646): one worktree verdict shared by the reaper and the sweep, worktree records classified by which side of a shared checkout made them, `hooks-daemon worktree-prune`, `hooks-daemon project-census` (worktree sides and branch pools across every daemon install), `branch-keep --lift`, and worktree counts at session start and stop.
+- `hooks-daemon seed-worktree` applies the configured seed list to a worktree made by hand; each seeded link to a protected source is logged (Plan 00613).
+- No-value branch removal (Plan 00620): `delete-branch` can remove a branch whose work has no value through a reviewed verdict, with a removal ledger and recovery bundles; handlers `branch_reject_dispatch_gate` and related reviewer routes; config `branches.reject`.
+- Branch lifecycle (Plan 00594): a stack of dependent branches counts once against the open-work cap (`branches.wip.stack_max_depth`), and an unmerged remote branch that holds nothing unique may be deleted.
+- Standing approval for automatic daemon upgrades and an upgrade lock so only one agent upgrades at a time (Plan 00625); `config-never-ahead-of-expected-version` groundwork (Plan 00645).
+- Teamchat seats (Plans 00631, 00634, 00635, 00636, 00643): `hooks-daemon team-seat`, `human_approval_check` verifying cited approvals and judging a coordinator's sub-agents, `host_seat_lane_guard`, `owner_wait_stop_guard`, coordinator conduct advisories and board guidance, owner-directive replay, `mkplan --journal` by folder name, `find-plan` text search, and a release-call gate config that ships disabled in its own protected file.
+- Subscription usage monitor (Plan 00479): a bounded history of usage readings, `usage_compaction` (compact before the account usage limit, with a projected-time trigger), `usage_spawn_cutoff` and its handler (no new sub-agents or background jobs near the limit), and a status-line compaction-due display.
+- ccy supervisor answers Claude Code's rate-limit dialog and resumes after the reset, with a held-Enter take-back, a retried resume and a readable armed state; a usage pause records whether a ceiling or the hard limit caused it (Plan 00523).
+- Daemon memory (Plan 00648): `hooks-daemon status` shows the daemon's memory, an opt-in memory profile, and a recycle when the daemon passes its memory ceiling.
+- CLAUDE.md block (Plan 00644): tiered rules with a hot-rules section, a size budget (`claude_md.max_block_tokens`), `claude_md.rules_format`, `claude_md.promotion.min_agents`, and block-report advice on hot rules.
+- GitHub workflow files are linted on edit by the optional actions-qa linter, and a CI advisory points at it (Plan 00621).
+- Secret guard (Plans 00614, 00615, 00623, 00474): a structural, fail-closed walk with a link index, denial of `find -exec` and `xargs` readers over a protected file, a glob expanded in any part of a path, and brackets, case, extglob and dot-name reads read at least as widely as bash.
+- Release candidate branch lifecycle: the release retires its RC branch and a keep fetched by the sweep lifts the creation guard's block (Plan 00641).
+- Niggles-ledger fixes N8xx (Plan 00474): many small defects fixed, each listed in the plan's ledger.
+
+### Changed
+
+- **Behaviour change:** a `worktree_create` seed entry in `mode: copy` whose source is, holds or links to a path `secret_file_guard` protects now aborts worktree creation; change it to `mode: symlink` or remove it (Plan 00613; see the pre-upgrade task).
+- **Behaviour change:** a bare `git worktree prune` and the daemon's own prune no longer drop a worktree that may be live on the other side of a shared checkout; the worktree guidance no longer suggests `rm -rf` (Plan 00646).
+- **Behaviour change:** a pool exactly at its parked or merged cap warns on branch creation, and only a pool over it refuses (Plan 00474).
+- **Behaviour change:** `usage_compaction` and `usage_spawn_cutoff` are on by default at 97 percent; set `enabled: false` to switch either off (Plan 00479).
+- A coordinator team seat's push, delete, chmod or merge into main asks for a human's cited approval (Plan 00634).
+- Team guards arm only on evidence of a seat, and team-only guidance is opt-in (Plan 00474).
+- Branch stop guards no longer blame a session for the main checkout or a kept branch, and never offer to remove the main checkout; a dirty worktree a live sub-agent works in is "in flight" at stop (Plans 00640, 00474).
+- `branch-sweep --clean --apply` archives a merged worktree's scratch and removes the worktree, and clears more kinds of merged worktree (Plans 00646, 00474).
+- The daemon no longer loads command-only code at start, streams transcript reads, bounds its path and pattern caches, and runs the scratch inventory refresh in a short-lived child (Plan 00648).
+- A start never kills a healthy daemon, and a foreign path override is ignored (Plan 00647).
+- An older daemon can be stopped on a config a newer release wrote, so provision can switch to it (Plan 00625).
+- Dependencies: the grouped Dependabot update of the Python dependencies (seven packages), including dev-only `coverage` 7.13.5 → 7.18.0 (#305).
+
+### Fixed
+
+- **SECURITY:** a link to a protected file read through a glob in a later part of a path, a bracket, case-blind or extglob word the guard read more narrowly than bash, and a written script globbing a protected file through no link were allowed; each is now denied (Plans 00474, 00623).
+- Secret guard: a link loop no longer makes it deny every word; a quoted message that only names a protected glob, a `cd` operand, a jq filter (`//`, `gh api --jq`), a plain glob and a harmless project link in a project with many link folders are no longer denied; a word is resolved through a link instead of being denied by name.
+- Secret guard: a teamchat message sent on stdin (quoted heredoc, single-quoted here-string or one literal `printf`/`echo` pipe) is no longer judged as a path mention, while a quoted multi-word argument that names an existing file is now always one (Plan 00474, N744/N760).
+- Secret guard: a jq filter regex inside `$(...)` or after a compound-command keyword is read as a program, not a path (Plan 00474, N882).
+- `git restore` of a tracked file left at zero bytes, `git checkout <commit> -- <path>` when nothing local can be lost, and removing a worktree whose detached HEAD is held by patch are no longer refused.
+- A remote branch held by another surviving branch, a held commit plus empty commits, and a closed unmerged pull request's branch can be deleted; a `github.com-<suffix>` ssh host alias is read as GitHub.
+- An empty `daemon.languages: []` is read as unset everywhere; `check-config-migrations` no longer recommends handlers that have gone; the optimise step finds its manifests in a self-install.
+- Go files under `testdata` are no longer linted, a missing Ansible vault key no longer blocks a play edit, and a Go toolchain mismatch no longer denies an edit as a lint failure.
+- A branch just created at the default tip is open work, not merged; no branch delete removes a branch any worktree holds.
+- A stand-in that declines again with nothing changed no longer floods the journal (Plan 00639); a branch park follows later commits (Plan 00640).
+- A slow `git status` no longer blocks removing a clean worktree; a scratch sweep is no longer blocked by a running ssh-agent; a stale project link index no longer sits beside its rebuild.
+- A file removed while the docs index rebuilds no longer crashes the post-merge report.
+- A rule with a `|` keeps its whole row in the CLAUDE.md rule table (Plan 00644).
+
 ## [3.76.0] - 2026-11-20
 
 _Branch-pool warning ladder (Plan 00619), remote-delete proofs judged against the remote default only (Plans 00622, 00626), a long project path no longer breaks the daemon socket (Plan 00628), supervisor idle compaction keyed on the orange tier (Plan 00603), and a much harder secret guard: links judged from the hook's directory, a link index and fail-closed bounded walks (Plans 00614, 00623). New config keys: `branches.wip.ladder`, `branches.parked.ladder`, `branches.merged.ladder`; new supervisor setting `CCY_IDLE_COMPACT_TIER`. Several behaviour changes (stricter secret-guard denials, a new socket fallback directory, remote deletes need a tracking default); no removed commands or renamed config keys._

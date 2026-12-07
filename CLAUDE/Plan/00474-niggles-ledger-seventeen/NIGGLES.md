@@ -10304,4 +10304,222 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM. Repeated stop blocks, and a proposed command that would delete the shared checkout if git allowed it.
 
-**Status**: ✅ Fixed. `_in_main_worktree` now reports unknown separately; an unknown main worktree leaves the branch unjudged and marks the judgement incomplete, so a removal is never offered on a guess.
+**Status**: ✅ Fixed. `_in_main_worktree` now reports unknown separately. An unknown main worktree turns the merged finding into an advisory one: it carries a note saying the main worktree could not be read, and its commands offer no worktree removal, so a removal is never offered on a guess and the stop is not blocked.
+
+### N882 — secret guard: a jq filter regex in `$(...)` or after a keyword is read as a path
+
+**Source**: a coordinator's `jq` call whose filter held a regex (`test("...")`) inside a command substitution was denied by R-SECRET-BASH-MENTION.
+
+**Evidence**: `utils/secret_file_matching.py` exempts the jq program position only for a `jq` at the head of a plain command. A `jq` inside `$(...)`, or after a shell keyword (`! if then else elif do while until time`), had its program judged as a path, and a regex token there matched a protected-path glob.
+
+**Severity**: LOW. A false deny on a read-only command; rewording the command avoids it.
+
+**Status**: ✅ Fixed (PR #453). The program-position exemption also covers a `jq` inside `$(...)` and after those keywords. Backticks, `(`, `<(`, arrays, `eval`, wrappers and double-quoted substitutions stay fail-closed.
+
+### N884 — secret guard: the PlanScriptStandards R1 script header is read as a protected path
+
+**Source**: a consuming project's coordinator, from a sub-agent writing a plan script; reproduced in this repository on 2026-12-07 while writing a scratch helper script.
+
+**Evidence**: a `Write` of a bash script containing the standard header line that builds the script directory from `cd`, `dirname` and `BASH_SOURCE[0]` was denied by R-SECRET-SCRIPT-AUTHOR, naming "an SSH private key (entry 5 of 6)" and a `*` token on that line. The reporter also saw `git -C "${VAR}"` denied, and R-SECRET-BASH-MENTION denying a Bash command holding the same text. Neither names a protected path.
+
+**Severity**: MEDIUM. An agent cannot write a standards-compliant plan script through `Write`/`Edit`; the reporter's agent assembled it with `awk` and `cp` instead, a route the content guards do not see.
+
+**Status**: Open. Wanted: the header line and a variable `git -C` are not judged as protected paths. Fixture: the R1 header from the consuming project's `CLAUDE/PlanScriptStandards.md` must pass.
+
+### N885 — events: register the Claude Code 2.1.335 `Interrupt` hook event
+
+**Source**: the v3.77.0 Claude Code changelog review (`subagent-reports/261207-claude-code-review-v3.77.0.md`, adopt row).
+
+**Evidence**: 2.1.335 added an `Interrupt` hook event that fires when a turn is interrupted and says who stopped it. `constants/events.py` does not list it.
+
+**Severity**: LOW. A missed capability; it could feed the usage-pause, cron and stop-gate logic.
+
+**Status**: Open.
+
+### N886 — events: register the 2.1.332 `PreSkillShellCommand` event and guard skill-inline shell commands
+
+**Source**: the v3.77.0 Claude Code changelog review (adopt row).
+
+**Evidence**: 2.1.332 added `PreSkillShellCommand`, which can refuse a skill's or command's inline shell commands as it loads. The daemon's shell-command guards fire on Bash only, so those commands pass unguarded. Naming the event in settings makes Claude Code 2.1.331 and older open a dialog at start, so registration must be gated on version.
+
+**Severity**: MEDIUM. Skill-inline shell commands bypass `destructive_git`, `sed_blocker` and the other Bash guards.
+
+**Status**: Open.
+
+### N887 — session state: `used_percentage` now counts against the auto-compact window
+
+**Source**: the v3.77.0 Claude Code changelog review (conflict row).
+
+**Evidence**: 2.1.336 changed the status line's `used_percentage` and `remaining_percentage` to count against the auto-compact window. `core/session_state.py` stores `used_percentage` as `context_used_percentage`, documented as full-window usage.
+
+**Severity**: LOW. Any consumer that assumes full-window semantics now reads a higher figure; full-window usage is `total_input_tokens / context_window_size`.
+
+**Status**: Status line fixed (GitHub issue #459 part a, owner's design): `model_context` and the context sidecar no longer show or judge a percentage. The segment shows `total_input_tokens` in K, coloured at thresholds of the tier percentage times the model's full window (1M: 400K red, 600K critical), so auto-compact on or off renders the same and the pie glyph is gone; `core/context_tokens.read_context_tokens` derives tokens from the percentage only for payloads older than 2.1.336, and below 2.1.132 too, where `total_input_tokens` was a session total. Still open: `core/session_state.py`'s documented meaning of `context_used_percentage` and its other consumers.
+
+### N888 — cron refresh: recurring tasks now live 30 days, not 7
+
+**Source**: the v3.77.0 Claude Code changelog review (conflict row).
+
+**Evidence**: 2.1.330 made recurring scheduled tasks and `/loop` run up to 30 days while their session keeps running; tasks made before it still end at 7. `utils/cron_refresh.py` assumes a 7-day expiry and rejects `refresh_after_days` at or above 7.
+
+**Severity**: LOW. Refreshing early is harmless; the bound is only stale.
+
+**Status**: Open. Make the expiry horizon version-aware.
+
+### N891 — start-up budget: `is_discoverable_handler` ran `issubclass` before the cheap module check
+
+**Source**: the v3.77.0 release, Step 8b start-up budget gate (median 2.18 to 2.26 s against a 2 s budget; v3.76.0 measured 1.82 to 1.88 s).
+
+**Evidence**: commit `ea69dd5ad` added the `defined_in` clause LAST in `handlers/registry.py::is_discoverable_handler`. `HandlerRegistry.discover` calls it about 44,000 times per start-up, almost always on an attribute imported from another module, so every call paid for an ABC `__subclasscheck__` first. Profiled: `is_discoverable_handler` 0.42 s cumulative (0.21 s at v3.76.0), `discover` 2.05 s (1.23 s at v3.76.0).
+
+**Severity**: MEDIUM. It blocked the release; the budget was not raised.
+
+**Status**: Fixed. The `isinstance(attr, type)` and `attr.__module__ == defined_in` tests now run before `issubclass`, with the result unchanged. Profiled afterwards: `is_discoverable_handler` 0.105 s, `discover` 1.40 s. Back-to-back medians: release branch 1.88 s, v3.76.0 1.80 s.
+
+### N889 — scratch sweep: a detached worktree's HEAD-reflog-only commits are lost on release
+
+**Source**: the v3.77.0 Step 10 code review (finding B1).
+
+**Evidence**: `worktree_hold` checked only the current detached HEAD. A commit held only by the worktree's own HEAD reflog (commit, then `git switch --detach main`) went with the record when the sweep pruned it.
+
+**Severity**: HIGH. Silent loss of committed work.
+
+**Status**: Fixed. `worktree_hold` also holds when any HEAD-reflog commit is not reachable from a shared ref, and when the reflog cannot be read. Review follow-up: reflog commits are checked in batches of 500 so no command line overflows the argument limit (the git runner takes arguments only, no `--stdin`); a reflog entry whose object is gone is skipped while an older reflog-only commit still holds; the release reason names the lock and reflog checks.
+
+### N890 — scratch sweep: a `git worktree lock`ed detached worktree is archived and deleted
+
+**Source**: the v3.77.0 Step 10 code review (finding S1).
+
+**Evidence**: `worktree_hold` ignored git's `locked` marker; the sweep deleted the tree and the prune then skipped the locked record, leaving it pointing at a missing directory.
+
+**Severity**: MEDIUM.
+
+**Status**: Fixed. A locked worktree is held, with the `git worktree unlock` advice. Review follow-up: the lock is read through an injectable reader, and a lock state that cannot be read (for example a permission error) holds the worktree.
+
+### N892 — human_approval_check: a merge into main from a linked worktree via `git -C <main>` or `cd <main>` is not classified
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 1).
+
+**Evidence**: `moves_main` read the checked-out branch from the hook cwd and ignored the run's `-C` and `cd` directory, so `git -C <main> merge x` from a linked worktree classified as no act.
+
+**Severity**: MEDIUM. A fail-open in a guard (advise by default).
+
+**Status**: Fixed. The run's own directory (`invocation_directory`) is read, and a run whose directory cannot be placed (`cd -`, `$VAR`) counts as MERGE_MAIN. Real-repo tests cover the `-C`, `cd`, `cd -` and `$VAR` forms. Independent review of 8453d240b: a switch in one directory was applied to a merge in another (`git switch other && git -C <main> merge x`, the `cd` form, and `git -C <wt> switch other && git -C <main> merge x`). The switched branch is now recorded per resolved invocation directory and applied only to runs in that directory; a switch in an unplaceable directory fails every later mover closed. Second review (CRITICAL, 391ffd15c): keying on the exact directory let `git switch main && git -C src merge other` (and the `-C src switch`, `cd src` forms) from a checkout on another branch return no merge into main. The key is now the worktree top level (`GitRepo.resolve_for(dir).root`), so a switch anywhere in a checkout covers the whole checkout; a directory in no repository keys as itself and is judged by `merge_lands_on_main`, whose unreadable answer counts as main. Five real-repo tests failed on 391ffd15c. Real-repo tests for all three commands failed before the fix.
+
+### N893 — branch_reject_dispatch_gate: the "no Agent-denier after priority 59" invariant was pinned by number only
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 2).
+
+**Evidence**: the test asserted `== 59`; nothing failed if a later handler could deny an Agent call, which would burn a recorded nonce.
+
+**Severity**: MEDIUM.
+
+**Status**: Fixed. A registry-level test walks every built-in PreToolUse handler past the gate and fails if one tagged BLOCKING or SAFETY accepts an Agent/Task dispatch. Independent review of 8453d240b: the first version skipped handlers with priority at or below 59, missing an equal-priority handler named later and SLOW_SWEEP handlers (which run last whatever their priority). The test now orders by `core.chain.handler_sort_key`, the same key the chain sorts with, and has synthetic cases for both.
+
+### N894 — scratch: the inventory path and scratch root were spelled in three places
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 3).
+
+**Status**: Fixed. `core.scratch_inventory.inventory_path()` is the one spelling, used by the cap guard and the sweep; `scratch_unowned_entry` derives its root from `ProjectPath.SCRATCH_DIR`.
+
+### N895 — stale "discovery would register it twice" docstrings
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 4).
+
+**Status**: Fixed. The `human_approval_check` module docstring and the `sets_world_writable` docstring no longer claim double registration (`is_discoverable_handler` filters by module). The `names_a_deletion` docstring was already clean.
+
+### N896 — ci_state_reading and auto_continue_stop arm coordinator text in a session with no team runtime
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 5).
+
+**Status**: Fixed. Both return not-armed when the session carries no team runtime, before resolving the seat, so a probe fault in a seatless project adds nothing.
+
+### N897 — scratch_cap_guard.handle re-ran matches()
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 6).
+
+**Status**: Fixed. The redundant re-check is removed; the chain has already matched.
+
+### N898 — no handler-level test of the widened dangerous_permissions deny
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 7).
+
+**Status**: Fixed. `test_dangerous_permissions.py` pins deny and near-miss cases for install, setfacl, umask, symbolic and leading-zero modes. Found while writing them: `install -m0666` (no space before the mode) is not matched, because `\b` has no boundary between `m` and `0`. Left open, filed here for a follow-up.
+
+### N899 — branch_cleanup.push_leased_deletes was an alias of \_push_deletes
+
+**Source**: the v3.77.0 Step 10 code review, core slice (N1).
+
+**Status**: Fixed. `_push_deletes` is renamed `push_leased_deletes`; the wrapper is gone and the callers and tests use the one name.
+
+### N900 — server shutdown: socket and PID-file removal could raise and leave the daemon hung
+
+**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (S1).
+
+**Evidence**: `HooksDaemon._release_runtime_paths` did exists-then-unlink with no error handling, and Plan 00648 made it the first step of `shutdown()` (also run by the RSS recycle). A concurrent removal raised `FileNotFoundError`, skipping the drain and `shutdown_event.set()`; the process then waited for ever.
+
+**Severity**: MEDIUM.
+
+**Status**: Fixed. Removal is `unlink(missing_ok=True)` inside a narrow `OSError` catch that logs and continues, so shutdown always completes.
+
+### N901 — server shutdown removed paths a successor daemon owned
+
+**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (S2).
+
+**Evidence**: the in-process shutdown deleted the socket, PID file and events dir whatever they then named; a successor bound on the same paths lost them.
+
+**Severity**: MEDIUM.
+
+**Status**: Fixed. The daemon records the socket's (device, inode) at bind and removes the socket only while it matches; the PID file and events dir go only while the PID file names this process. Unconfirmed ownership leaves the path. A start whose just-bound socket cannot be `lstat`-ed now FAILS (the `OSError` is logged and re-raised from `_record_bound_socket_identity`; it used to log and skip, leaving shutdown unable to tell the socket from a successor's). Pinned by `test_start_fails_when_bound_socket_cannot_be_inspected` (and `test_start_records_bound_socket_identity` for the normal path) in `tests/unit/daemon/test_server_liveness_reuse.py`; reverting to log-and-skip makes `start()` serve instead of raising, so the test fails.
+
+### N902 — new config lookups ignored `hooks-daemon.yml`
+
+**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (S3).
+
+**Evidence**: worktree evacuation, the scratch inventory, branch commands, the project census, scratch-dir creation and the usage environment loaded only `.claude/hooks-daemon.yaml`, running on defaults in a `.yml` project.
+
+**Severity**: MEDIUM.
+
+**Status**: Fixed. `Config.project_config_path(root)` (names in `PROJECT_CONFIG_FILE_NAMES`) is the one resolver and `Config.find_and_load` and `cli._project_config` use the same names. Every call site goes through it: `daemon/`, `core/project_census.py`, `utils/` and the handlers `scratch_cap_guard`, `scratch_sweep` and `owner_wait_stop_guard`.
+
+### N903 — teamchat seat probe waited unbounded when the group kill was refused
+
+**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (N1).
+
+**Status**: Fixed. A refused group kill now kills the leader directly, and the reap waits at most `REAP_TIMEOUT_SECONDS`.
+
+### N904 — delete-branch built the remote reject route twice per branch
+
+**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (N2).
+
+**Status**: Fixed. The route is built once in the command and passed to `_has_remote_verdict` and `_delete_rejected_remotes`.
+
+### N905 — destructive_git denies `git checkout --ours/--theirs -- <path>` during a merge
+
+**Source**: the v3.77.0 release, merging the token-meter branch into the release branch.
+
+**Evidence**: with three files in conflict, `git checkout --theirs -- <path>` and `git checkout --ours -- <path>` were denied by R-GIT-CHECKOUT-DISCARD. Picking a side of an unmerged path discards nothing that is not already recorded in the two parents, so the deny is a false positive; the workarounds are hand edits, which the remote-docs provenance guard rightly refuses for a vendored file, and `remote-docs refresh`, which reports a conflicted file as unreadable.
+
+**Severity**: LOW. A merge with a conflict in a vendored doc cannot be resolved by the obvious command.
+
+**Status**: Open. Wanted: `--ours`/`--theirs` on paths that are unmerged in the index is allowed.
+
+### N906 — subagent worktree binding follows the dispatcher's cwd, not the brief
+
+**Source**: the v3.77.0 release, dispatching the #464 secret-guard fix.
+
+**Evidence**: the coordinator's Bash cwd was a different worktree (459a) when it dispatched an agent briefed to work in `untracked/worktrees/v3771-secret-guard`. R-SUBAGENT-CROSS-WORKTREE-WRITE treated the 459a worktree as the agent's own and denied its first Write into the briefed worktree; re-dispatching after `cd` into the briefed worktree worked.
+
+**Severity**: LOW. A wasted dispatch; the agent correctly refused to route around the guard.
+
+**Status**: Open. Wanted: the binding is taken from the agent's first working directory or the brief, or the deny names the cwd-at-dispatch rule so the coordinator knows the fix.
+
+### N907 — long_running_command_guard blocks `timeout N git push` and then advises "no timeout on git"
+
+**Source**: the v3.77.0 release, pushing branches from the coordinator.
+
+**Evidence**: `timeout 120 git push` and `timeout 60 git push` were denied by R-LONG-RUNNING-TIMEOUT (foreground timeout above the threshold); the bare `git push` then drew the R-LONG-RUNNING-NO-TIMEOUT advisory. The two rules give contradictory advice for a quick network command.
+
+**Severity**: LOW. Noise and two wasted calls per push.
+
+**Status**: Open. Wanted: one consistent answer for a bounded git network command.

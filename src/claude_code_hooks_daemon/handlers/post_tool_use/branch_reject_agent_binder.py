@@ -30,12 +30,6 @@ from claude_code_hooks_daemon.constants import (
     Priority,
 )
 from claude_code_hooks_daemon.core import BlockingResult, Decision, ProjectContext
-from claude_code_hooks_daemon.core.branch_reject import (
-    RejectStore,
-    bind_agent,
-    main_checkout,
-    prompt_nonce,
-)
 from claude_code_hooks_daemon.core.handler_bases import PostToolUseHandlerBase
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
@@ -54,6 +48,10 @@ def _nonce(hook_input: dict[str, Any]) -> str | None:
     tool_input = hook_input.get(HookInputField.TOOL_INPUT)
     if not isinstance(tool_input, dict):
         return None
+    # Imported here: ``branch_reject`` is a large module, and handler discovery on the
+    # daemon's start path imports this one.
+    from claude_code_hooks_daemon.core.branch_reject_markers import prompt_nonce
+
     return prompt_nonce(_text(tool_input, _PROMPT_FIELD))
 
 
@@ -87,6 +85,12 @@ class BranchRejectAgentBinderHandler(PostToolUseHandlerBase):
 
     def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
         """Bind the agent id when the record is unbound and the call matches; always allow."""
+        from claude_code_hooks_daemon.core.branch_reject import (
+            RejectStore,
+            bind_agent,
+            main_checkout,
+        )
+
         nonce = _nonce(hook_input)
         raw = hook_input.get(HookInputField.TOOL_RESPONSE)
         agent_id = _text(raw, _AGENT_ID_FIELD) if isinstance(raw, dict) else ""

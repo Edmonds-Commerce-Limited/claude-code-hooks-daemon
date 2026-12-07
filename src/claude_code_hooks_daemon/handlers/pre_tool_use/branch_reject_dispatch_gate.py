@@ -28,7 +28,7 @@ runs after every handler that can deny an ``Agent`` call; only advisories follow
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import (
@@ -40,15 +40,10 @@ from claude_code_hooks_daemon.constants import (
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision, GatingResult, ProjectContext
-from claude_code_hooks_daemon.core.branch_reject import (
+from claude_code_hooks_daemon.core.branch_reject_markers import (
     PROMPT_MARKER,
     REVIEWER_AGENT_TYPE,
-    DispatchCall,
-    RejectRefusedError,
-    RejectStore,
-    admit_dispatch,
     is_reviewer_dispatch,
-    main_checkout,
 )
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
@@ -60,6 +55,11 @@ from claude_code_hooks_daemon.install.agent_assets import (
 )
 from claude_code_hooks_daemon.utils.dispatch_tier import classify, dispatch_facts, spawner_model
 from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
+
+if TYPE_CHECKING:
+    # Annotation only: ``branch_reject`` is large, and discovery imports this module on
+    # the daemon's start path, so the runtime names are imported where they are used.
+    from claude_code_hooks_daemon.core.branch_reject import DispatchCall, RejectStore
 
 _SUBAGENT_TYPE_FIELD: Final[str] = "subagent_type"
 _PROMPT_FIELD: Final[str] = "prompt"
@@ -154,6 +154,8 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Admit and record the dispatch, or deny naming every problem."""
+        from claude_code_hooks_daemon.core.branch_reject import RejectRefusedError, admit_dispatch
+
         try:
             call, store = self._judge_inputs(hook_input)
             admit_dispatch(call, store)
@@ -165,6 +167,8 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
 
     def _judge_inputs(self, hook_input: dict[str, Any]) -> tuple[DispatchCall, RejectStore]:
         """Every read the gate needs, made before anything is written."""
+        from claude_code_hooks_daemon.core import branch_reject
+
         tool_input = hook_input[HookInputField.TOOL_INPUT]
         root = self._project_root()
         main_model = spawner_model(hook_input, self._untracked_dir())
@@ -176,8 +180,10 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         )
         spec = spec_by_name(BRANCH_REJECT_REVIEWER_AGENT_NAME)
         definition_current = classify_agent(spec, root) is AgentAssetState.CURRENT
-        store = RejectStore(main_checkout(root) / self._branches.reject.state_dir)
-        call = DispatchCall(
+        store = branch_reject.RejectStore(
+            branch_reject.main_checkout(root) / self._branches.reject.state_dir
+        )
+        call = branch_reject.DispatchCall(
             session_id=_hook_text(hook_input, HookInputField.SESSION_ID),
             tool_use_id=_hook_text(hook_input, HookInputField.TOOL_USE_ID),
             subagent_type=_text(tool_input, _SUBAGENT_TYPE_FIELD),

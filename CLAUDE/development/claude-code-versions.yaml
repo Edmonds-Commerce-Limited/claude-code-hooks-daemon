@@ -215,3 +215,19 @@ releases:
       prompt) is filed as niggle N682. No redundant or conflict row. No
       instruction-loading refresh; that contract's META is re-audited at
       2.1.329 against the re-captured memory page.
+  v3.77.0:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-07"
+    reviewed_through: "2.1.337"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261207-claude-code-review-v3.77.0.md
+    note: >-
+      The release host ran Claude Code 2.1.337, but the hook contract
+      (contracts/claude-code-hooks/META.json) is still audited at 2.1.296, so
+      2.1.337 is not recorded as the tested version. The review ran FROM
+      2.1.329 to 2.1.337; every version in the range has a changelog entry.
+      Two adopt rows (the 2.1.335 Interrupt event and the 2.1.332
+      PreSkillShellCommand event) and two conflict rows (2.1.336 status-line
+      used_percentage now counts against the auto-compact window; 2.1.330
+      recurring tasks live 30 days, not 7), each filed in the niggles ledger.
+      Seven instruction-loading entries, none contradicting a pinned fact.

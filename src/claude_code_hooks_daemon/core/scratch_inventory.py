@@ -17,15 +17,25 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from claude_code_hooks_daemon.config.models import ScratchCapsConfig
+from claude_code_hooks_daemon.constants.paths import DaemonPath
 from claude_code_hooks_daemon.core.scratch_caps import CapCounts, CapLevel, CapReport, evaluate_caps
 from claude_code_hooks_daemon.core.scratch_store_view import StoreStatus
-from claude_code_hooks_daemon.core.scratch_sweep import SweepReport
+
+if TYPE_CHECKING:
+    # Annotation only: the sweep walk is a heavy import that a hook reading the
+    # cached inventory never needs (it is on the daemon's start path).
+    from claude_code_hooks_daemon.core.scratch_sweep import SweepReport
 
 INVENTORY_FILE = "scratch-inventory.json"
 SCHEMA = 1
+
+
+def inventory_path(project_root: Path) -> Path:
+    """Where the cached inventory of ``project_root`` lives: the one spelling of it."""
+    return project_root / DaemonPath.UNTRACKED_DIR / INVENTORY_FILE
 
 
 @dataclass(frozen=True)

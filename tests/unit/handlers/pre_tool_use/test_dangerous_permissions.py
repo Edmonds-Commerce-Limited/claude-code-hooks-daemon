@@ -370,3 +370,54 @@ class TestDangerousPermissionsGetRules:
     def test_rule_has_non_empty_verbose(self, handler):
         rules = handler.get_rules()
         assert rules[0].verbose
+
+
+class TestWiderWorldWritableShapes:
+    """The widened deny (install -m, setfacl, umask, a=/ugo+ modes, leading zeros)."""
+
+    @staticmethod
+    def _input(command: str) -> dict:
+        return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "install -m 777 src dst",
+            "install --mode=a+w src dst",
+            "setfacl -m o::rwx dir",
+            "setfacl -m d:o::rw- dir",
+            "umask 0",
+            "umask 000",
+            "umask 001",
+            "umask 0000",
+            "umask o+w",
+            "chmod a=rwx file",
+            "chmod ugo+w file",
+            "chmod 00777 file",
+            "chmod 0666 file",
+        ],
+    )
+    def test_denies_world_writable_shape(self, command: str) -> None:
+        handler = DangerousPermissionsHandler()
+        hook_input = self._input(command)
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).decision == "deny"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "install -m 0644 src dst",
+            "install -m 755 src dst",
+            "install --mode=u+rwx src dst",
+            "setfacl -m u:alice:rwx dir",
+            "setfacl -m o::r-x dir",
+            "umask 022",
+            "umask 002",
+            "umask 077",
+            "chmod go-w file",
+            "chmod 0644 file",
+            "chmod u=rwx file",
+        ],
+    )
+    def test_allows_near_miss(self, command: str) -> None:
+        assert DangerousPermissionsHandler().matches(self._input(command)) is False
