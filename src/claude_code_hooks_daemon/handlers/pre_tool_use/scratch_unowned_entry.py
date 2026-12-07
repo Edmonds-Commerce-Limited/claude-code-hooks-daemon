@@ -28,6 +28,7 @@ from typing import Any, Final
 from claude_code_hooks_daemon.config.models import ScratchConfig
 from claude_code_hooks_daemon.constants import HandlerTag, HookInputField
 from claude_code_hooks_daemon.constants.handlers import HandlerID
+from claude_code_hooks_daemon.constants.paths import ProjectPath
 from claude_code_hooks_daemon.constants.priority import Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.tools import ToolName
@@ -42,7 +43,7 @@ from claude_code_hooks_daemon.utils.scratch_dir_creation import directory_creati
 
 _MODE_OFF: Final[str] = "off"
 _MODE_BLOCK: Final[str] = "block"
-_ROOT_PARTS: Final[tuple[str, str]] = ("untracked", "scratch")
+_ROOT_PARTS: Final[tuple[str, ...]] = PurePosixPath(ProjectPath.SCRATCH_DIR).parts
 _EXEMPT_NAMES: Final[frozenset[str]] = frozenset({".gitignore"})
 
 _RULE = Rule(
@@ -78,13 +79,14 @@ def _new_entry(path: object, cwd: object) -> str | None:
             return None
         pure = PurePosixPath(cwd) / pure
     parts = PurePosixPath(posixpath.normpath(str(pure))).parts
-    for index in range(len(parts) - 2):
-        if parts[index : index + 2] != _ROOT_PARTS:
+    depth = len(_ROOT_PARTS)
+    for index in range(len(parts) - depth):
+        if parts[index : index + depth] != _ROOT_PARTS:
             continue
-        name = parts[index + 2]
+        name = parts[index + depth]
         if name in _EXEMPT_NAMES or is_session_dir_name(name) or name in (".", ".."):
             return None
-        entry = PurePosixPath(*parts[: index + 3])
+        entry = PurePosixPath(*parts[: index + depth + 1])
         return None if os.path.lexists(entry) else str(entry)
     return None
 

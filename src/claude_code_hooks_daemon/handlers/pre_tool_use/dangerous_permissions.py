@@ -76,8 +76,7 @@ def sets_world_writable(command: str) -> bool:
     otherwise read a mode-shaped number from a LATER command
     (`chmod 755 f; echo 1246`), and text an `echo`/`grep` merely prints is not
     a chmod at all (ledger 00466 N58). Public so another handler can reuse the
-    detection without importing this handler class (discovery would register it
-    twice).
+    detection without importing this handler class.
     """
     return any(
         pattern.search(segment)

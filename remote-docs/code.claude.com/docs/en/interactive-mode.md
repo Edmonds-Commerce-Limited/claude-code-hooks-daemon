@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/interactive-mode.md
-fetched_at: '2026-11-20T09:13:41.380092+00:00'
+fetched_at: '2026-12-07T11:29:06.518030+00:00'
 fidelity: converted
-source_sha256: 7b5afca9ec3484326860990d84aa08bc1feabd53c165c5331b0678c54bb21024
+source_sha256: 6d5a9e3e59263279872de85da8e149b91f5ec50fadf0e2b3365ff8e411a2062a
 licence: unreviewed
-stale_after: '2027-02-18'
+stale_after: '2027-03-07'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -14,7 +14,7 @@ fetch_method: agent-browser-lite-headless (accept-markdown)
 
 # Interactive mode
 
-> Complete reference for keyboard shortcuts, input modes, and interactive features in Claude Code sessions.
+> Reference for keyboard shortcuts, input modes, and interactive features in Claude Code sessions.
 
 ## Keyboard shortcuts
 
@@ -405,7 +405,7 @@ Claude Code runs some commands as soon as you send them instead of queueing them
 
 * [`/model`](https://code.claude.com/docs/en/model-config#setting-your-model): once you confirm the [cache warning](https://code.claude.com/docs/en/prompt-caching.md#switching-models), if Claude Code shows one, Claude Code uses the new model from the next request it makes in that turn
 * `/effort`: the next message you send runs at the new level. To [start it in the turn Claude is already working on](https://code.claude.com/docs/en/model-config.md#when-a-new-effort-level-starts), queue a message while Claude is running tool calls
-* [`/fast`](https://code.claude.com/docs/en/fast-mode#toggle-fast-mode): Claude Code keeps the fast mode setting that was active when the turn started, so your speed change applies from your next turn. If your current model doesn't support fast mode, turning it on also [switches your model](https://code.claude.com/docs/en/prompt-caching.md#turning-on-fast-mode), and Claude Code uses the new model from its next request in that turn
+* [`/fast`](https://code.claude.com/docs/en/fast-mode#toggle-fast-mode): Claude Code keeps the fast mode setting that was active when the turn started, so your speed change applies from your next turn. If turning fast mode on also [switches your model](https://code.claude.com/docs/en/prompt-caching.md#turning-on-fast-mode), Claude Code uses the new model from its next request in that turn
 
 ### Background a session with messages queued
 
@@ -470,7 +470,7 @@ To turn prompt suggestions off across an organization, set `promptSuggestionEnab
 "You should know" looks for one thing you should know but might have missed, such as a tradeoff Claude chose without calling it out or a result that may be off. When it finds one, it shows a short note above the prompt input:
 
 ```text theme={null}
-✦ Heads up · There was a change to how folder sharing starts in June, which may have bumped usage metrics artificially.
+  Heads up · There was a change to how folder sharing starts in June, which may have bumped usage metrics artificially.
   1: Learn more   2: Knew this already   0: Dismiss
 ```
 
@@ -510,7 +510,7 @@ Type the choice's digit on its own into an empty prompt input. A note offers the
 
 The main agent doesn't see a note unless you send it with **Chat in main session**.
 
-Claude Code keeps your recent notes and the topics you marked as known in a file whose name starts with `cc-plugin-you-should-know` under `~/.claude/plugins/store/`. Each check, in this session and later ones, lists them to the side agent as ones not to repeat. Claude Code deletes the file once it has gone [`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays) without a session reading or writing it. To clear them sooner, delete that file while no session is running.
+Claude Code keeps your recent notes and the topics you marked as known in a file whose name starts with `cc-plugin-you-should-know` under `~/.claude/plugins/store/`. Claude Code deletes the file once no session has read or written it for the number of days in the [`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays) setting. To clear the notes and topics sooner, delete that file while no session is running.
 
 ### Turn off You should know
 
@@ -534,7 +534,7 @@ To turn the feature off, set [`emojiCompletionEnabled`](https://code.claude.com/
 
 Claude Code can underline misspelled words in the prompt input while you type. It checks only the text in the input box, never Claude's replies or your files. It also checks nothing while the input box is in [shell mode](#shell-mode-with-prefix), `Ctrl+R` history search, or [voice dictation](https://code.claude.com/docs/en/voice-dictation.md).
 
-Spell checking is off by default, and Claude Code checks nothing in [screen reader mode](https://code.claude.com/docs/en/accessibility.md). Requires Claude Code v2.1.235 or later.
+Spell checking is off by default, and Claude Code checks nothing in [screen reader mode](https://code.claude.com/docs/en/accessibility.md).
 
 ### Prerequisites
 
@@ -663,7 +663,7 @@ The panel also opens on its own once Claude starts editing files, if your termin
 While the panel is open, you can:
 
 * **Jump to a file**: click its row in the list. Scroll the panel with the mouse wheel. When the file list itself is too long to fit, scroll it with `Alt+Up` and `Alt+Down`, or `Ctrl+Up` and `Ctrl+Down`.
-* **Ask Claude about a file's changes**: click `ask`, at the right of the file's name above its diff. Claude Code attaches that file's diff to your next prompt, and the button reads `asked ✓` until you send that prompt. Asking on a second file replaces the first.
+* **Ask Claude about a file's changes**: in the [`Current` view](#diff-dialog), click the `ask` button at the right of the file's name above its diff. Your next prompt includes that file's diff, and the button reads `asked ✓` until you send that prompt. If you ask about another file, that file's diff replaces the first.
 * **Show one turn's edits**: click the `source` picker in the panel's header, then choose a turn with `Up` and `Down` and press `Enter`. Turns are labeled `T1`, `T2`, and so on. The picker appears once Claude has edited files, and `Current` returns you to the working tree.
 * **Show the files the panel leaves out**: the list skips test files and generated files, and collapses changes from before this session into one line at the bottom. Click either count line to expand it.
 * **Change what the panel compares against**: press `Ctrl+X B` to cycle from this session's changes, to your uncommitted changes as one list, to everything since your branch split from the default branch. Claude Code remembers the choice for each repository.
@@ -683,7 +683,7 @@ Use these keys in the dialog:
 * **Up and Down**: select a file.
 * **Enter**: open the selected file's diff. Scroll it with Up and Down, or PageUp and PageDown.
 * **Esc**: return from a file's diff to the list, or close the dialog from the list.
-* **Tab**: move to the `source` picker, then choose `Current` or a turn view with Up and Down and press Enter. In a file's diff, Tab moves to the `ask` button. Press Enter to attach that file's diff to your next prompt.
+* **Tab**: move to the `source` picker, then choose the `Current` view or a turn view with Up and Down and press Enter. In a file's diff in the `Current` view, press Tab until the `ask` button is highlighted. Press Enter to attach that file's diff to your next prompt.
 
 ## Side questions with /btw
 
@@ -697,7 +697,7 @@ Claude answers a side question from what's already in the conversation: your mes
 
 In the [VS Code extension](https://code.claude.com/docs/en/vs-code.md#use-the-prompt-box)'s chat panel, `/btw` opens a panel rather than the overlay this section describes, and you ask follow-up questions right in the panel. The panel's thread survives window reloads, on the retention schedule that page describes. You need the extension at v2.1.227 or later. Earlier extension versions don't offer `/btw`.
 
-* **Available while Claude is working**: you can run `/btw` even while Claude is processing a response. The side question runs independently and doesn't interrupt the main turn. It sees everything in the conversation so far, except the reply Claude is still writing.
+* **Available while Claude is working**: you can run `/btw` while Claude is processing a response. The side question runs independently and doesn't interrupt the main turn. It sees everything in the conversation so far, except the reply Claude is still writing.
 * **No tool access**: side questions answer only from what is already in context. Claude can't read files, run commands, or search when answering a side question. If Claude writes out tool calls as text anyway, the answer ends with a note that nothing was executed.
 * **Single response**: there are no follow-up turns in the overlay. To continue the thread, ask another `/btw` question. To continue with full tool access in a local session, press `f` to fork this question and answer into a [background subagent](https://code.claude.com/docs/en/sub-agents.md#fork-the-current-conversation).
 * **Low cost**: while the conversation's [prompt cache](https://code.claude.com/docs/en/prompt-caching.md) is warm, a side question costs little beyond the answer itself.
@@ -747,6 +747,18 @@ Run `/recap` to generate a summary on demand. It runs only when you ask for it y
 
 Session recap is on by default for every plan and provider. To turn automatic recaps off, open `/config` and turn off **Session recap**. The automatic recap never appears in non-interactive mode. Claude Code caps both automatic recaps and `/recap` output at 400 characters.
 
+## Keep working briefly past a usage limit
+
+If you reach your claude.ai plan's 5-hour [usage limit](https://code.claude.com/docs/en/errors.md#youve-hit-your-session-limit) partway through a task, Claude can keep working briefly to reach a stopping point. That work runs on a wrap-up allowance and counts toward your weekly limit.
+
+While Claude uses the allowance, a line under the prompt starts like this:
+
+```text theme={null}
+Usage limit reached · wrapping up · limit resets 3:45pm · clau.de/wrap-up
+```
+
+To keep working after the allowance ends, run [`/usage-credits`](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription) at the Claude Code prompt, or [wait for the reset](#wait-for-a-usage-limit-to-reset). For who is eligible and how often the allowance applies, see [Claude Code Wrap-Up Allowance](https://support.claude.com/en/articles/17040437-claude-code-wrap-up-allowance) in the Help Center.
+
 ## Wait for a usage limit to reset
 
 When a claude.ai [usage limit](https://code.claude.com/docs/en/errors.md#youve-hit-your-session-limit) stops Claude mid-task, Claude Code waits in the open session and continues the task on its own after the limit resets. Automatic continue is on by default in interactive sessions signed in with a claude.ai subscription. Requires Claude Code v2.1.234 or later.
@@ -758,7 +770,7 @@ Usage limit reached · limit resets 3:45pm
 Continuing automatically at 3:45pm · Esc to cancel
 ```
 
-Either line can carry more after these words, such as a help link on the first or `/usage-credits to continue now` on the second. When the wait starts on its own, the conversation also records it with a line that reads `Usage limit reached · continuing automatically at 3:45pm · esc to cancel`.
+Either line can carry more after these words, such as a help link on the first or `/usage-credits to continue now` on the second.
 
 Keep the session open. What happens next depends on how the wait ends:
 

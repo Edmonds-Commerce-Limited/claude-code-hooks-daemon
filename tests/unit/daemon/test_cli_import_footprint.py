@@ -41,6 +41,14 @@ ABSENT_AFTER_DISCOVERY = (
     "claude_code_hooks_daemon.install.repair_install",
     "claude_code_hooks_daemon.utils.report_scrubbing",
     "mdformat",
+    # Step 8b (startup budget): loaded when a handler acts, not when it is registered.
+    "claude_code_hooks_daemon.core.scratch_verdict",
+    "claude_code_hooks_daemon.core.scratch_inventory",
+    "claude_code_hooks_daemon.core.scratch_caps",
+    "claude_code_hooks_daemon.core.scratch_store_view",
+    "claude_code_hooks_daemon.core.scratch_liveness",
+    "claude_code_hooks_daemon.install.auto_upgrade",
+    "claude_code_hooks_daemon.core.worktree_judging",
 )
 
 _IMPORT_ENTRY_MODULES = (

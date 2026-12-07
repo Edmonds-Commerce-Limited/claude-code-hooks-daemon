@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugin-marketplaces.md
-fetched_at: '2026-11-20T09:13:43.224005+00:00'
+fetched_at: '2026-12-07T11:29:08.788738+00:00'
 fidelity: converted
-source_sha256: b7f322230ff0e37149df27b9d4f0bea17b7c80eb1fb2b4a1c23ebc78d224e2b7
+source_sha256: 8ff75a21144eb153f1ee0f157c3679c177fcb846c74b54bd70793a23b2239885
 licence: unreviewed
-stale_after: '2027-02-18'
+stale_after: '2027-03-07'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -207,7 +207,7 @@ As you add plugins, run `claude plugin validate ./my-marketplace` in your shell 
 * Unknown fields at the top level or in a plugin entry, as warnings
 * Problems in the `plugin.json` of each relative-path plugin, as `plugins[N] plugin.json → <field>: <message>`
 
-For every message `validate` can print, see [Validation messages](https://code.claude.com/docs/en/plugins/marketplace-reference.md#validation-messages). For its flags and exit codes, see [`plugin validate`](https://code.claude.com/docs/en/plugins/cli-reference#plugin-validate).
+To look up a message, see [Validation messages](https://code.claude.com/docs/en/plugins/marketplace-reference.md#validation-messages). For flags and exit codes, see [`plugin validate`](https://code.claude.com/docs/en/plugins/cli-reference#plugin-validate).
 
 ### Problems that surface when you add or install
 

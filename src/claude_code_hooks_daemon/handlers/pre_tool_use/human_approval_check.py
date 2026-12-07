@@ -18,10 +18,8 @@ coordinator; nothing is assumed for a sub-agent. Anything that fails BEFORE armi
 session must see no change. Anything that fails AFTER arming is the mode's
 refusal: ``block`` denies, ``advise`` allows with the refusal as context.
 
-The detectors are the sibling handlers' public module functions. The handler
-classes themselves are deliberately not imported: discovery registers every
-handler class found in a module's namespace, so importing one would register
-it twice.
+The detectors are the sibling handlers' public module functions, which are the
+seam this module uses; the sibling handler classes are not needed here.
 
 The verifier (``DEFAULT_VERIFIER``) runs ``teamchat verify <id> --room
 questions`` per the fedora-desktop issue 369 contract as its peer relayed it,
@@ -63,6 +61,11 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.merge_to_main_approval impor
 from claude_code_hooks_daemon.utils.command_position import command_position_segments
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, git_invocations
+from claude_code_hooks_daemon.utils.git_invocation_directory import (
+    invocation_directory,
+    placement_problem,
+)
+from claude_code_hooks_daemon.utils.git_repo import GitRepo
 from claude_code_hooks_daemon.utils.git_sync import default_branch
 from claude_code_hooks_daemon.utils.human_approval import (
     DEFAULT_VERIFIER,
@@ -244,6 +247,22 @@ def _moves_checked_out_branch(subcommand: str, arguments: tuple[str, ...]) -> bo
     return not any(word in _NON_MOVING_FLAGS for word in arguments)
 
 
+def _checkout_of(run: GitInvocation, cwd: Path) -> Path | None:
+    """The worktree top level ``run`` acts in, or None when it cannot be placed.
+
+    A switch anywhere in a checkout (a subdirectory, ``-C src``, ``cd src``)
+    moves that checkout's branch, so the checkout, not the directory, is the key.
+    A directory in no repository keys as itself: git fails there, and a merge
+    there is judged by :func:`merge_lands_on_main`, whose unreadable answer
+    counts as main.
+    """
+    if placement_problem(run, cwd) is not None:
+        return None
+    directory = invocation_directory(run, cwd)
+    repo = GitRepo.resolve_for(directory)
+    return (repo.root if repo is not None else directory).resolve()
+
+
 def moves_main(command: str, cwd: Path) -> bool:
     """Whether ``command`` moves the default branch onto other history.
 
@@ -258,22 +277,36 @@ def moves_main(command: str, cwd: Path) -> bool:
     """
     read = default_branch(cwd)
     defaults = frozenset({read}) if read else _FALLBACK_DEFAULTS
-    branch: str | None = _START
+    # The branch each CHECKOUT has been switched to, so a switch in one checkout
+    # never covers a merge in another, while one anywhere inside a checkout covers
+    # it all. A switch whose checkout cannot be placed may have hit any checkout:
+    # fail closed for every later mover.
+    switched_in: dict[Path, str | None] = {}
+    unplaced_switch = False
     for run in git_invocations(command):
+        directory = _checkout_of(run, cwd)
         if run.subcommand in _SWITCHERS:
             switched = _switched_to(run.subcommand, run.arguments)
-            if switched != _START:
-                branch = switched
+            if directory is None:
+                unplaced_switch = True
+            elif switched != _START:
+                switched_in[directory] = switched
             continue
         if _moves_named_main_ref(run.subcommand, run.arguments, defaults):
             return True
         if not _moves_checked_out_branch(run.subcommand, run.arguments):
             continue
+        # A directory that cannot be placed counts as main (fail closed).
+        if directory is None or unplaced_switch:
+            return True
+        branch = switched_in.get(directory, _START)
         if branch is None or branch in defaults:
             return True
         if branch == _START:
             target = next(iter(_positionals(run.arguments)), "")
-            if target not in defaults and merge_lands_on_main(cwd, target) is not False:
+            if target in defaults:
+                continue
+            if merge_lands_on_main(invocation_directory(run, cwd), target) is not False:
                 return True
     return False
 

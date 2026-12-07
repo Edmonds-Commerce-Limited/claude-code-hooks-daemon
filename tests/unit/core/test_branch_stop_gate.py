@@ -15,7 +15,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core import branch_stop_gate
+from claude_code_hooks_daemon.core import branch_stop_gate, worktree_judging
 from claude_code_hooks_daemon.core.agent_ownership import RunningHolds, ownership_refusal
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command
 from claude_code_hooks_daemon.core.branch_inventory import DormancyStage
@@ -917,7 +917,7 @@ class TestWorktreeVerdictLines:
             reads.append(1)
             return ["Worktrees: 0 kept, 1 removable, 0 human, 0 foreign-side."]
 
-        monkeypatch.setattr(branch_stop_gate, "worktree_summary_lines", counted)
+        monkeypatch.setattr(worktree_judging, "worktree_summary_lines", counted)
         first = _decide(repo, untracked, now=1_000_000.0)
         second = _decide(repo, untracked, now=1_000_060.0)
         assert len(reads) == 1
@@ -935,7 +935,7 @@ class TestWorktreeVerdictLines:
             budgets.append(budget_seconds)
             return []
 
-        monkeypatch.setattr(branch_stop_gate, "worktree_summary_lines", counted)
+        monkeypatch.setattr(worktree_judging, "worktree_summary_lines", counted)
         _decide(repo, untracked)
         assert budgets
         assert budgets[0] <= Timeout.STOP_WORKTREE_LINE_BUDGET
@@ -949,7 +949,7 @@ class TestWorktreeVerdictLines:
             reads.append(1)
             return []
 
-        monkeypatch.setattr(branch_stop_gate, "worktree_summary_lines", counted)
+        monkeypatch.setattr(worktree_judging, "worktree_summary_lines", counted)
         _unpushed_branch(repo, "feat-a")
         assert _decide(repo, untracked).reason is not None
         assert reads == []

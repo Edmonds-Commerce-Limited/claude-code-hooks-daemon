@@ -90,6 +90,8 @@ SUPPORTED_VERSIONS: Final[frozenset[int]] = frozenset({1})
 DEFAULT_TTL_SECONDS: Final[float] = 60.0
 #: Most sessions :class:`SeatContextResolver` remembers at once (review F8).
 MAX_CACHE_ENTRIES: Final[int] = 256
+#: Longest the probe waits to reap a killed leader (release code review N1).
+REAP_TIMEOUT_SECONDS: Final[float] = 5.0
 #: ``whoami`` exit code: no session here (outside one, or before the seat link).
 EXIT_NO_SESSION: Final[int] = 69
 #: ``whoami`` exit code: the seat could not be read or failed strict decode.
@@ -569,10 +571,19 @@ def _kill_group(process: subprocess.Popen[bytes]) -> None:
         log_and_continue(
             _LOGGER,
             exc,
-            reason="teamchat seat probe: group kill refused, the caller still answers TIMEOUT",
+            reason="teamchat seat probe: group kill refused, the leader alone is killed and the caller still answers TIMEOUT",
             level=logging.DEBUG,
         )
-    process.wait()
+        process.kill()
+    try:
+        process.wait(timeout=REAP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        log_and_continue(
+            _LOGGER,
+            exc,
+            reason="teamchat seat probe: the killed leader was not reaped in time, the caller still answers TIMEOUT and never waits unbounded",
+            level=logging.DEBUG,
+        )
 
 
 def _read_capped(process: subprocess.Popen[bytes], deadline: float) -> bytes | CommandStatus:

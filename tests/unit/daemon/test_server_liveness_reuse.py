@@ -396,6 +396,48 @@ async def test_start_unlinks_and_binds_stale_socket(tmp_path: Path) -> None:
         await asyncio.wait_for(start_task, timeout=Timeout.SOCKET_CONNECT)
 
 
+@pytest.mark.anyio
+async def test_start_records_bound_socket_identity(tmp_path: Path) -> None:
+    """The normal path records the bound socket's (device, inode) and serves."""
+    sock_path = tmp_path / "identity.sock"
+    daemon = _make_daemon(sock_path)
+    start_task = asyncio.create_task(daemon.start())
+    try:
+        for _ in range(50):
+            await asyncio.sleep(0.05)
+            if daemon.server is not None and await _probe_socket_live(sock_path):
+                break
+        stat = sock_path.lstat()
+        assert daemon._bound_socket_identity == (stat.st_dev, stat.st_ino)
+    finally:
+        await daemon.shutdown()
+        await asyncio.wait_for(start_task, timeout=Timeout.SOCKET_CONNECT)
+
+
+@pytest.mark.anyio
+async def test_start_fails_when_bound_socket_cannot_be_inspected(tmp_path: Path) -> None:
+    """An lstat OSError on the just-bound socket fails the start (not log-and-skip)."""
+    sock_path = tmp_path / "uninspectable.sock"
+    real_lstat = Path.lstat
+
+    def _lstat(self: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        if self == sock_path:
+            raise PermissionError(13, "lstat refused")
+        return real_lstat(self, *args, **kwargs)
+
+    daemon = _make_daemon(sock_path)
+    with (
+        patch.object(Path, "lstat", _lstat),
+        pytest.raises(PermissionError, match="lstat refused"),
+    ):
+        await asyncio.wait_for(daemon.start(), timeout=Timeout.SOCKET_CONNECT)
+
+    assert daemon._bound_socket_identity is None
+    if daemon.server is not None:
+        daemon.server.close()
+        await daemon.server.wait_closed()
+
+
 # --------------------------------------------------------------------------- #
 # _write_pid_file — live vs stale incumbent
 # --------------------------------------------------------------------------- #

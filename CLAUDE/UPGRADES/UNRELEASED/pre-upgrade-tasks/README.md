@@ -42,9 +42,7 @@ A task that cannot stop anything belongs in `post-upgrade-tasks/`.
 
 <!-- BEGIN TASK INDEX — regenerate when adding/removing tasks -->
 
-| File                                              | Type             | Severity    | Applies to                              | One-line summary                                                                    |
-| ------------------------------------------------- | ---------------- | ----------- | --------------------------------------- | ----------------------------------------------------------------------------------- |
-| `01-remove-copy-mode-seeds-of-protected-files.md` | config-migration | recommended | projects seeding worktrees in copy mode | A copy-mode seed of a protected file now aborts worktree creation: remove the entry |
+_No tasks are queued for the next release._
 
 <!-- END TASK INDEX -->
 

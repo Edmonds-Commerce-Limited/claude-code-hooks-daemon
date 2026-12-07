@@ -138,6 +138,9 @@ def make_user_prompt_submit_input(prompt: str = "Hello") -> dict[str, Any]:
     }
 
 
+_STATUS_LINE_WINDOW_SIZE = 200_000
+
+
 def make_status_line_input(
     model_display_name: str = "Claude Sonnet 4.5",
     model_id: str = "claude-sonnet-4-5-20250929",
@@ -153,6 +156,8 @@ def make_status_line_input(
         },
         "context_window": {
             "used_percentage": used_percentage,
+            "context_window_size": _STATUS_LINE_WINDOW_SIZE,
+            "total_input_tokens": int(used_percentage * _STATUS_LINE_WINDOW_SIZE / 100),
         },
         "workspace": {
             "current_dir": cwd,

@@ -770,7 +770,11 @@ class TestSpawnCutoffMarker:
         payload = load_status_payload("main_thread_integer.json")
         payload["rate_limits"]["seven_day"]["used_percentage"] = 98
         payload["session_id"] = self._SESSION
-        payload["context_window"] = {"used_percentage": 50.0, "context_window_size": 1_000_000}
+        payload["context_window"] = {
+            "used_percentage": 50.0,
+            "context_window_size": 1_000_000,
+            "total_input_tokens": 500_000,
+        }
         get_data_layer().usage.update_from_status_event(payload, now=NOW)
         handler = UsageIndicatorHandler()
         handler._config_loader = Config
@@ -803,6 +807,7 @@ class TestCompactionDueMarker:
         payload["context_window"] = {
             "used_percentage": tokens_pct,
             "context_window_size": 1_000_000,
+            "total_input_tokens": int(tokens_pct * 10_000),
         }
         return payload
 

@@ -379,7 +379,7 @@ class OwnerWaitStopGuardHandler(TeamOnlyGuidance, StopHandlerBase):
         root = getattr(self, "_workspace_root", None)
         try:
             project_root = Path(root) if root is not None else ProjectContext.project_root()
-            return load_config_cached(project_root / ".claude" / "hooks-daemon.yaml")
+            return load_config_cached(Config.project_config_path(project_root))
         except (ValidationError, OSError, ValueError, RuntimeError) as exc:
             log_and_continue(
                 logger,

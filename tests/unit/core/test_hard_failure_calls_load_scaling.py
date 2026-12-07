@@ -124,7 +124,7 @@ class TestRemoteBranchDelete:
             patch.object(branch_cleanup, "run_git", _recorder(seen)),
             patch(_LOAD_PATH, return_value=_SATURATED),
         ):
-            branch_cleanup._push_deletes(tmp_path, "origin", {"b": "a" * 40})
+            branch_cleanup.push_leased_deletes(tmp_path, "origin", {"b": "a" * 40})
         assert seen == {"push": Timeout.GIT_FETCH_SESSION_MAX}
 
 

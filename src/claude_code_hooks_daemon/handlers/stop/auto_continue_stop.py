@@ -1024,8 +1024,10 @@ class AutoContinueStopHandler(StopHandlerBase):
 
     def _coordinator_armed(self, hook_input: dict[str, Any]) -> bool:
         try:
-            context = self._seat_resolver().resolve(SessionSignals.from_hook_input(hook_input))
-            return coordinator_advisory_armed(hook_input, context)
+            signals = SessionSignals.from_hook_input(hook_input)
+            if not signals.runtime:
+                return False  # no team runtime: a seatless session must see no change
+            return coordinator_advisory_armed(hook_input, self._seat_resolver().resolve(signals))
         except Exception as exc:  # the seat probe is a boundary; the note only adds text
             log_and_continue(
                 logger,

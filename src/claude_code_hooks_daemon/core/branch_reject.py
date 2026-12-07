@@ -41,6 +41,14 @@ from typing import Any
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_records import branch_identities, identity
+from claude_code_hooks_daemon.core.branch_reject_markers import (
+    PROMPT_MARKER,
+    REVIEWER_AGENT_TYPE,
+    prompt_nonce,
+)
+from claude_code_hooks_daemon.core.branch_reject_markers import (
+    is_reviewer_dispatch as is_reviewer_dispatch,  # re-export: callers name it here
+)
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.model_fallback_records import parse_fallback_payload
@@ -1239,27 +1247,18 @@ def admit_request(
 
 # --- the review request and its prompt (DESIGN.md section 9) ---------------------------
 
-#: The shipped reviewer agent a review prompt must be dispatched to.
-REVIEWER_AGENT_TYPE = "hooks-daemon-branch-reject-reviewer"
-
-#: The first line of every review prompt is this marker followed by the nonce.
-PROMPT_MARKER = "[branch-reject review] nonce "
+#: ``REVIEWER_AGENT_TYPE`` (the shipped reviewer agent a review prompt must be dispatched
+#: to) and ``PROMPT_MARKER`` (the first line of every review prompt, followed by the
+#: nonce) are defined in ``branch_reject_markers`` and imported above.
 
 VERDICT_BLOCK_START = "BRANCH-REJECT-VERDICT"
 VERDICT_BLOCK_END = "END-BRANCH-REJECT-VERDICT"
 
-_PROMPT_FIRST_LINE = re.compile(re.escape(PROMPT_MARKER) + r"([0-9a-f]{32})")
 #: Unicode categories refused in any text the prompt quotes: every control, format,
 #: surrogate, private-use and unassigned character, and the line and paragraph
 #: separators. A newline in a file name would otherwise put caller-chosen lines
 #: into a prompt the daemon claims to have composed alone.
 _REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
-
-
-def prompt_nonce(prompt: str) -> str | None:
-    """The nonce of a well-formed review prompt's first line, else None."""
-    match = _PROMPT_FIRST_LINE.fullmatch(prompt.split("\n", 1)[0])
-    return match.group(1) if match else None
 
 
 def prompt_digest(prompt: str) -> str:
@@ -1284,14 +1283,6 @@ class DispatchCall:
     resume: bool
     #: True when the deployed reviewer definition is the shipped, CURRENT one.
     definition_current: bool
-
-
-def is_reviewer_dispatch(subagent_type: str, prompt: str) -> bool:
-    """Whether a dispatch is the gate's business: the reviewer type, or a review prompt.
-
-    Cheap and store-free, so a damaged store never blocks an unrelated dispatch.
-    """
-    return subagent_type == REVIEWER_AGENT_TYPE or prompt.startswith(PROMPT_MARKER)
 
 
 def _call_problems(call: DispatchCall) -> list[str]:

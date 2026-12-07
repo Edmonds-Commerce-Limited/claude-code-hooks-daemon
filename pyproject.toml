@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claude-code-hooks-daemon"
-version = "3.76.0"
+version = "3.77.0"
 description = "High-performance daemon for Claude Code hooks using front controller architecture"
 readme = "README.md"
 authors = [
@@ -50,10 +50,10 @@ dependencies = [
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
-    # Held at 7.13.5: under 7.17.3 the forwarder socket tests run ~3x slower with
-    # coverage on (28.4s vs 9.5s for tests/integration/test_forwarder_socket_stdin.py),
-    # enough to push the py3.13 coverage CI shard past the forwarder's socket timing so
-    # two tests failed. Lift the hold once a newer release is measured no slower.
+    # Pinned exactly: 7.17.3 ran the forwarder socket tests ~3x slower with coverage
+    # on (28.4s vs 9.5s for tests/integration/test_forwarder_socket_stdin.py), enough
+    # to fail two of them on the py3.13 coverage CI shard. 7.18.0 passes that shard;
+    # measure tests/integration/test_forwarder_socket_stdin.py before any bump.
     "coverage==7.18.0",
     "pytest-mock>=3.11",
     # The `anyio` pytest plugin runs every `@pytest.mark.anyio` test. It was only

@@ -1,6 +1,6 @@
 """An unresolvable path or variable in script content is not a protected mention (v3.77.1).
 
-Reports (GitHub #460, client issues 563 and 571, N884): scripts naming no
+Reports (GitHub #460, client issues 563 and 571, N908): scripts naming no
 protected path were denied because a `</dev/null` redirect, a `${output}`
 expansion, a `cd "$dir"` or the standard `SCRIPT_DIR` header could not be
 placed. Content that really names a protected path must still be denied.

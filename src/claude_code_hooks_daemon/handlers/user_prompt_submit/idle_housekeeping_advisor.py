@@ -26,7 +26,6 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputF
 from claude_code_hooks_daemon.constants.paths import DaemonPath
 from claude_code_hooks_daemon.core import BlockingResult, Decision, ProjectContext
 from claude_code_hooks_daemon.core.handler_bases import UserPromptSubmitHandlerBase
-from claude_code_hooks_daemon.core.scratch_inventory import INVENTORY_FILE, read_inventory
 from claude_code_hooks_daemon.core.transcript_reader import TranscriptMessage, TranscriptReader
 from claude_code_hooks_daemon.daemon.housekeeping import report_only_steps
 from claude_code_hooks_daemon.handlers.utils.bounded_fifo_map import BoundedFifoMap
@@ -118,6 +117,10 @@ def scratch_sweep_report(project_root: Path) -> str | None:
     quiet when the inventory is unusable while a scratch root exists, or
     incomplete.
     """
+    # Imported where the report is built: only an idle prompt asks for it, and the
+    # inventory reader stays out of daemon start-up.
+    from claude_code_hooks_daemon.core.scratch_inventory import INVENTORY_FILE, read_inventory
+
     untracked = project_root / DaemonPath.UNTRACKED_DIR
     reading = read_inventory(untracked / INVENTORY_FILE)
     sweep = daemon_cli_command_for_docs("scratch-sweep")

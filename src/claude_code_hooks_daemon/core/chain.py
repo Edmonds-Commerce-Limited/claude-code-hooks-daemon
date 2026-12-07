@@ -67,6 +67,14 @@ _RESTRICTIVE_DECISIONS: frozenset[Decision] = frozenset(
 )
 
 
+def handler_sort_key(handler: "Handler") -> tuple[bool, int, str]:
+    """The order a chain runs handlers in: slow sweeps last, then priority, then name.
+
+    The one definition, so a test of "what runs after what" cannot drift from the chain.
+    """
+    return (HandlerTag.SLOW_SWEEP in handler.tags, handler.priority, handler.name)
+
+
 def autonomy_allowed(hook_input: dict[str, Any]) -> bool:
     """Whether autonomy runs for this event's session (Plan 00498).
 
@@ -620,7 +628,7 @@ class HandlerChain:
                     )
 
             # Slow sweeps last, then priority, then alphabetically by name for determinism
-            self._handlers.sort(key=lambda h: (HandlerTag.SLOW_SWEEP in h.tags, h.priority, h.name))
+            self._handlers.sort(key=handler_sort_key)
             self._sorted = True
         return self._handlers
 
