@@ -77,6 +77,49 @@ class TestWorktreeEventsHaveARealContract:
             response
         ), f"the refusal reason was discarded on {event_name} instead of surfaced"
 
+    def test_a_worktree_create_refusal_is_a_valid_enforced_outcome(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """No path plus exit 1 refuses the creation, so the deny IS enforced (#462)."""
+        with caplog.at_level("DEBUG"):
+            response = HookResult(decision=Decision.DENY, reason="uniquereason456").to_json(
+                "WorktreeCreate"
+            )
+
+        assert response == {"systemMessage": "uniquereason456"}
+        assert not validate_response("WorktreeCreate", response)
+        assert "RESPONSE CONTRACT VIOLATION" not in caplog.text
+        assert "DROPPED REFUSAL" not in caplog.text
+        assert "NOT enforced" not in str(response)
+
+    def test_a_deny_never_emits_a_worktree_path(self) -> None:
+        """A path on stdout means exit 0, so a deny must not carry one (#462)."""
+        response = HookResult(
+            decision=Decision.DENY, reason="refused", worktree_path=_WORKTREE_PATH
+        ).to_json("WorktreeCreate")
+
+        assert response == {"systemMessage": "refused"}
+
+    def test_a_path_carried_onto_a_deny_winner_is_not_emitted(self) -> None:
+        """A non-terminal denier ahead of the creator: the chain copies the path over."""
+        from claude_code_hooks_daemon.core.chain import carry_accumulated_fields
+
+        deny = HookResult(decision=Decision.DENY, reason="refused")
+        created = HookResult(decision=Decision.ALLOW, worktree_path=_WORKTREE_PATH)
+        carry_accumulated_fields(deny, [deny, created])
+
+        assert deny.to_json("WorktreeCreate") == {"systemMessage": "refused"}
+
+    def test_a_worktree_remove_deny_is_still_a_contract_violation(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Only WorktreeCreate has a refusal form; Remove's deny stays loud."""
+        with caplog.at_level("DEBUG"):
+            response = HookResult(decision=Decision.DENY, reason="r").to_json("WorktreeRemove")
+
+        assert "RESPONSE CONTRACT VIOLATION" in caplog.text
+        assert "NOT enforced" in str(response)
+
     @pytest.mark.parametrize("event_name", _WORKTREE_EVENTS)
     def test_a_silent_allow_is_still_valid(self, event_name: str) -> None:
         """Tightening must not break the overwhelmingly common response."""

@@ -11,12 +11,15 @@ import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.chain import HandlerChain
+from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
+    BranchCapError,
     WorktreeCreateHandler,
     _WorktreeAddError,
 )
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 from claude_code_hooks_daemon.utils.git_repo import run_git as real_run_git
+from claude_code_hooks_daemon.utils.worktree_seeding import SeedPlacementError, WorktreeSeedError
 
 _HANDLER_MODULE = "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler"
 _LOADAVG = "claude_code_hooks_daemon.utils.load_scaling.os.getloadavg"
@@ -337,6 +340,130 @@ class TestUnregisteredPartialDirectory:
     def test_a_missing_directory_is_not_an_error(self, repo: Path) -> None:
         path = repo / ".claude" / "worktrees" / "never-made"
         assert WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False) == ""
+
+
+_REFUSAL_TEXT = (
+    "seed entry #1: it links a protected path, and the config committed on the default "
+    "branch does not list it; nothing was placed"
+)
+
+
+def _worktrees(repo: Path) -> list[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+
+
+class TestDeliberateRefusalIsNotACrash:
+    """A refusal the handler chose reaches the agent in its own words (issue 462)."""
+
+    @pytest.fixture(params=[False, True], ids=["non-strict", "strict"])
+    def strict(self, request: pytest.FixtureRequest) -> bool:
+        return bool(request.param)
+
+    @staticmethod
+    def _execute(repo: Path, strict: bool) -> tuple[Decision, str]:
+        chain = HandlerChain()
+        chain.add(WorktreeCreateHandler())
+        result = chain.execute({"cwd": str(repo), "name": "w"}, strict_mode=strict)
+        return result.result.decision, str(result.result.reason)
+
+    def test_an_uncommitted_protected_link_refusal_is_quoted_without_crash_wording(
+        self, repo: Path, strict: bool
+    ) -> None:
+        with patch(
+            f"{_HANDLER_MODULE}.refuse_uncommitted_protected_links",
+            side_effect=WorktreeSeedError(_REFUSAL_TEXT),
+        ):
+            decision, reason = self._execute(repo, strict)
+        assert decision == Decision.DENY
+        assert "BLOCKED [R-WORKTREE-CREATE-REFUSED]" in reason
+        assert _REFUSAL_TEXT in reason
+        assert "crashed" not in reason
+
+    def test_a_refusal_logs_no_exception(
+        self, repo: Path, strict: bool, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with (
+            patch(
+                f"{_HANDLER_MODULE}.validate_seed_sources",
+                side_effect=WorktreeSeedError("seed entry #1: absent"),
+            ),
+            caplog.at_level("ERROR"),
+        ):
+            self._execute(repo, strict)
+        assert "raised exception" not in caplog.text
+
+    def test_an_unusable_source_refusal_is_quoted_and_creates_nothing(
+        self, repo: Path, strict: bool
+    ) -> None:
+        with patch(
+            f"{_HANDLER_MODULE}.validate_seed_sources",
+            side_effect=WorktreeSeedError("seed entry #1: absent"),
+        ):
+            decision, reason = self._execute(repo, strict)
+        assert decision == Decision.DENY
+        assert "seed entry #1: absent" in reason
+        records = [line for line in _worktrees(repo) if line.startswith("worktree ")]
+        assert len(records) == 1  # the main checkout only
+        assert not (repo / ".claude" / "worktrees").exists()
+
+    def test_a_placement_failure_removes_the_worktree_and_says_so(
+        self, repo: Path, strict: bool
+    ) -> None:
+        with patch(
+            f"{_HANDLER_MODULE}.seed_worktree",
+            side_effect=SeedPlacementError("seed entry #1 could not be placed", []),
+        ):
+            decision, reason = self._execute(repo, strict)
+        assert decision == Decision.DENY
+        assert "seed entry #1 could not be placed" in reason
+        assert "removed" in reason
+        assert not any(p.is_dir() for p in (repo / ".claude" / "worktrees").glob("*"))
+        branches = subprocess.run(
+            ["git", "-C", str(repo), "branch", "--format=%(refname:short)"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.split()
+        assert len(branches) == 1
+
+    def test_the_branch_cap_refusal_is_not_a_crash_either(self, repo: Path, strict: bool) -> None:
+        with patch.object(
+            WorktreeCreateHandler,
+            "_judge_branch_cap",
+            side_effect=BranchCapError("cap reached"),
+        ):
+            decision, reason = self._execute(repo, strict)
+        assert decision == Decision.DENY
+        assert "BLOCKED [R-WORKTREE-CREATE-REFUSED]" in reason
+        assert "cap reached" in reason
+        assert "crashed" not in reason
+
+    def test_a_real_crash_still_reads_as_a_crash(self, repo: Path) -> None:
+        with patch.object(WorktreeCreateHandler, "_seed_entries", side_effect=ValueError("boom")):
+            decision, reason = self._execute(repo, True)
+        assert decision == Decision.DENY
+        assert "crashed" in reason
+
+    def test_a_real_crash_in_non_strict_mode_gives_no_path_and_is_no_refusal(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        chain = HandlerChain()
+        chain.add(WorktreeCreateHandler())
+        with (
+            patch.object(WorktreeCreateHandler, "_seed_entries", side_effect=ValueError("boom")),
+            caplog.at_level("ERROR"),
+        ):
+            outcome = chain.execute({"cwd": str(repo), "name": "w"}, strict_mode=False)
+        assert outcome.result.worktree_path is None
+        assert outcome.result.rule != "R-WORKTREE-CREATE-REFUSED"
+        assert "R-WORKTREE-CREATE-REFUSED" not in str(outcome.result.reason)
+        assert "raised exception" in caplog.text  # logged as a crash, not chosen
+        assert not (repo / ".claude" / "worktrees").exists()
 
 
 class TestChainDenyNamesTheCause:
