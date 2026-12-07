@@ -114,7 +114,8 @@ class TestParseReleaseArgs:
             "/release patch urgent -",
             "/release 3.78",
             "/release accept-wip patch",
-            "/release ١.٢.٣",
+            "/release \N{ARABIC-INDIC DIGIT ONE}.\N{ARABIC-INDIC DIGIT TWO}"
+            ".\N{ARABIC-INDIC DIGIT THREE}",
         ],
     )
     def test_unrecognised_first_line_word_refuses(self, text: str) -> None:
