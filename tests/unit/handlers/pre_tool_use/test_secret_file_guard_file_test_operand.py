@@ -189,3 +189,30 @@ class TestOnlyARealFileTestIsExempt:
     def test_a_name_that_only_looks_like_a_test_is_no_test(self, project: Path) -> None:
         command = 'cd "$(dirname "$0")"; until mytest -f secretlink; do cd ..; done'
         assert _bash(project, command) is Decision.DENY
+
+
+class TestADecodedReadOfAFileTestedNameIsStillARead:
+    """A read spelled with quotes or escapes names the file-tested name, so it is denied."""
+
+    _READS = (
+        'cat secret""link',
+        "cat secret\\link",
+        "cat $'secret\\x6cink'",
+        'cat secretlin"k"',
+        "cat 'secret'link",
+        f'cat {_PROTECTED[:3]}""{_PROTECTED[3:]}',
+        f"cat {_PROTECTED[:3]}\\{_PROTECTED[3:]}",
+    )
+
+    @staticmethod
+    def _tested(read: str) -> str:
+        return _PROTECTED if _PROTECTED[:3] in read else "secretlink"
+
+    @pytest.mark.parametrize("read", _READS)
+    def test_as_a_bash_command(self, project: Path, read: str) -> None:
+        assert _bash(project, f"[ -f {self._tested(read)} ] && {read}") is Decision.DENY
+
+    @pytest.mark.parametrize("read", _READS)
+    def test_as_written_content(self, project: Path, read: str) -> None:
+        content = f"#!/bin/bash\nif [ -f {self._tested(read)} ]; then\n  {read}\nfi\n"
+        assert _write(project, content) is Decision.DENY

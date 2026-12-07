@@ -6251,8 +6251,9 @@ class CwdSet(tuple[str, ...]):
     #: (GitHub #406): neither is a path the shell reads, so an unfinished scan
     #: does not make them a finding.
     not_read: frozenset[str]
-    #: Words every occurrence of which is the operand of a ``cd`` (GitHub #464): the `..` of
-    #: a walk-up loop is a move, so it is no read even past the directory cap.
+    #: Words every occurrence of which is the operand of a ``cd`` (GitHub #464): a ``cd``
+    #: operand (the `..` of a walk-up loop, or any other directory) is a move, so it is no
+    #: read even past the directory cap.
     moved_only: frozenset[str]
     _by_name: dict[str, list[str]]
     _existing: tuple[str, ...]
@@ -7031,6 +7032,10 @@ def _word_spellings(word: str) -> set[str]:
     """Every text the mention scan may judge ``word`` as: bare, unquoted, and its clean pieces."""
     bare = _bare_word(word)
     forms = {word, bare, bare.strip("\"'")}
+    # The shell-decoded spelling (`secret""link`, `secret\link`, `$'secret\x6cink'`) is the
+    # name the shell opens, and the mention scan judges it: a read spelled that way cancels
+    # a file test's exemption of the plain name.
+    forms.add(shell_expansion.normalise_word(word))
     for form in tuple(forms):
         forms.update(piece for piece in _OPERAND_PIECES.split(form) if piece)
     return forms
@@ -7409,8 +7414,8 @@ def _overflow_mention(
     if not cwds.overflowed or not cwds.could_be_link(token):
         return None
     if token in cwds.moved_only:
-        # GitHub #464: the `..` of `cd ..` in a walk-up loop is a move, not a read; judged
-        # here it would fail every such script, whatever its other words are.
+        # GitHub #464: the operand of a `cd` (such as the `..` of a walk-up loop) is a move,
+        # not a read; judged here it would fail every such script, whatever its other words are.
         return None
     bases = cwds.link_bases(token)
     if bases is None:
