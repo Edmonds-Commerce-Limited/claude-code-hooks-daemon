@@ -7042,6 +7042,108 @@ def _test_operand_indexes(words: list[str]) -> list[int]:
     return operands
 
 
+_CASE_WORD: Final[re.Pattern[str]] = re.compile(r"(?<![\w.-])case(?![\w.-])")
+_COMMENT_PREFIXES: Final[str] = " \t;&|("
+#: A word ending in one of these takes the next word as its operand (a redirect, a here-string).
+_REDIRECT_ENDINGS: Final[tuple[str, ...]] = ("<", ">")
+
+
+def _command_position_segments(command: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of each segment of ``command`` that provably starts a command.
+
+    GitHub #464. A single quote-aware pass splits at the unquoted ``;``, ``&&``, ``||``,
+    ``|``, ``&`` and newline. It fails closed: a segment is returned only when the text
+    before it left no quote, ``(``, ``$(``, ``${`` or backtick open, the segment itself
+    holds no line continuation, newline or nesting, and the segment before it did not end
+    in ``in`` (a ``for`` list), a redirect or here-string operator, or a ``for`` header
+    cut at a newline. Anything else may be data, not a command, so it is left out.
+    """
+    segments: list[tuple[int, int]] = []
+    stack: list[str] = []
+    start = 0
+    dirty = False  # the segment being scanned must not be exempted
+    pending = False  # the segment before this one expects this text as its operand
+    index = 0
+    length = len(command)
+    ansi = False
+
+    def close(end: int, terminator: str) -> bool:
+        text = command[start:end]
+        if not dirty and not pending and text.strip():
+            segments.append((start, end))
+        words = text.split()
+        head = words[0] if words else ""
+        return bool(words) and (
+            words[-1] == "in"
+            or words[-1].endswith(_REDIRECT_ENDINGS)
+            or (head in {"for", "select"} and terminator == "\n")
+        )
+
+    while index < length:
+        char = command[index]
+        top = stack[-1] if stack else ""
+        if top == "sq":
+            if char == "\\" and ansi:
+                index += 1
+            elif char == "'":
+                stack.pop()
+        elif top in {"dq", "bt"}:
+            if char == "\\":
+                index += 1
+            elif char == ("`" if top == "bt" else '"'):
+                stack.pop()
+            elif top == "dq" and command.startswith(("$(", "${"), index):
+                stack.append("paren" if command[index + 1] == "(" else "brace")
+                dirty = dirty or command[index + 1] == "("
+                index += 1
+            elif char == "`":
+                stack.append("bt")
+                dirty = True
+            elif char in "'\"" and top == "bt":
+                stack.append("sq" if char == "'" else "dq")
+                ansi = False
+        elif char == "\\":
+            dirty = dirty or command.startswith("\n", index + 1)
+            index += 1
+        elif char == "#" and (index == 0 or command[index - 1] in _COMMENT_PREFIXES):
+            newline = command.find("\n", index)
+            index = length if newline == -1 else newline - 1
+        elif char == "'":
+            stack.append("sq")
+            ansi = index > 0 and command[index - 1] == "$"
+        elif char == '"':
+            stack.append("dq")
+        elif char == "`":
+            stack.append("bt")
+            dirty = True
+        elif command.startswith("${", index):
+            stack.append("brace")
+            index += 1
+        elif char == "(" or command.startswith("$(", index):
+            stack.append("paren")
+            dirty = True
+            index += 1 if char == "$" else 0
+        elif (char == ")" and top == "paren") or (char == "}" and top == "brace"):
+            stack.pop()
+        elif not stack and char in ";|&\n":
+            if char == "&" and (
+                command[index - 1 : index] in {"<", ">"} or command[index + 1 : index + 2] == ">"
+            ):
+                index += 1
+                continue
+            width = 2 if command.startswith(("&&", "||"), index) else 1
+            pending = close(index, char)
+            dirty = False
+            index += width
+            start = index
+            continue
+        index += 1
+    if stack:
+        dirty = True
+    close(length, "")
+    return segments
+
+
 def without_file_test_operands(command: str) -> str | None:
     """``command`` with each file-test operand word blanked out, or None when it has none.
 
@@ -7054,13 +7156,12 @@ def without_file_test_operands(command: str) -> str | None:
         return None
     if _HEREDOC_OPENER.search(command):
         return None  # a here-doc body is read word by word: no word is exempt
+    if _CASE_WORD.search(command):
+        return None  # a `case` pattern's `)` unbalances the nesting scan
     pieces: list[str] = []
     position = 0
     blanked = False
-    spans = [(0, 0)]
-    spans.extend(match.span() for match in _COMMAND_SEGMENT_SEPARATORS.finditer(command))
-    spans.append((len(command), len(command)))
-    for (_, start), (end, _) in itertools.pairwise(spans):
+    for start, end in _command_position_segments(command):
         words = list(_WHITESPACE_WORD.finditer(command, start, end))
         for index in _test_operand_indexes([word.group() for word in words]):
             pieces.append(command[position : words[index].start()])

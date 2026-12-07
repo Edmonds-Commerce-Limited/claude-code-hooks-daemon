@@ -218,6 +218,43 @@ class TestADecodedReadOfAFileTestedNameIsStillARead:
         assert _write(project, content) is Decision.DENY
 
 
+_N = "secretlink"
+#: A `[ -f N ]` line that is data (an array element, quoted text, a for list, a continued
+#: argument), never a test in command position.
+_DATA_POSITIONS = (
+    f'a=(\n[ -f {_N} ]\n); cat "${{a[@]}}"',
+    f'cat $(echo "\n[ -f {_N} ]\n")',
+    f"for f in\n[ -f {_N} ]\n; do cat $f; done",
+    f"grep -e x \\\n[ -f {_N} ] y",
+    f'xargs cat <<< "x\n[ -f {_N} ]\n"',
+    f"printf '%s' \"x\n[ -f {_N} ]\n\" | xargs cat",
+)
+
+
+class TestAFileTestInDataPositionIsNoMetadataCheck:
+    """The operand is blanked only when its test sits in real command position."""
+
+    @pytest.mark.parametrize("command", _DATA_POSITIONS)
+    def test_as_a_bash_command(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _DATA_POSITIONS)
+    def test_as_written_content(self, project: Path, command: str) -> None:
+        assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "[ -f lnk ] && echo ok",
+            "test -f lnk -a -r lnk",
+            "echo 'it' ; [ -f lnk ]",
+            "# it's a note\n[ -f lnk ] && echo ok",
+        ],
+    )
+    def test_a_real_test_stays_allowed(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.ALLOW
+
+
 class TestAnExpandedReadOfAFileTestedNameIsStillARead:
     """Brace, ``$VAR/`` and line-continuation spellings of the tested name are reads."""
 
