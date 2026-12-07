@@ -3622,9 +3622,26 @@ def iter_protected_mentions(
             if pattern is not None and word not in yielded_tokens:
                 yielded_tokens.add(word)
                 yield (pattern, word)
+    # GitHub #464: the operand of a file test (`[ -f x ]`) is a metadata check, not a read.
+    # A name is exempt only when the guard's own token streams, run over the command with
+    # every such operand blanked, never produce it: any other spelling of it is a read.
+    without_operands = without_file_test_operands(command)
+    read_elsewhere: set[str] | None = None
+    if without_operands is not None:
+        read_elsewhere = set(
+            _mention_token_stream(
+                without_operands,
+                deadline=deadline,
+                bash_tool_command=bash_tool_command,
+                source_code=context == "content",
+                normalised_words=None,
+            )
+        )
     for token in tokens:
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("secret_file_guard mention scan exceeded its deadline")
+        if read_elsewhere is not None and token not in read_elsewhere:
+            continue
         if token in mention_cache:
             pattern = mention_cache[token]
         else:
@@ -6247,6 +6264,10 @@ class CwdSet(tuple[str, ...]):
     #: (GitHub #406): neither is a path the shell reads, so an unfinished scan
     #: does not make them a finding.
     not_read: frozenset[str]
+    #: Words every occurrence of which is the operand of a ``cd`` (GitHub #464): a ``cd``
+    #: operand (the `..` of a walk-up loop, or any other directory) is a move, so it is no
+    #: read even past the directory cap.
+    moved_only: frozenset[str]
     _by_name: dict[str, list[str]]
     _existing: tuple[str, ...]
     _listings: dict[str, dict[str, tuple[bool, bool]] | None]
@@ -6260,9 +6281,11 @@ class CwdSet(tuple[str, ...]):
         scanned: Sequence[str] = (),
         named: LinkNames | None = None,
         not_read: frozenset[str] = frozenset(),
+        moved_only: frozenset[str] = frozenset(),
     ) -> "CwdSet":
         instance = super().__new__(cls, tuple(dict.fromkeys(lexical)))
         instance.not_read = not_read
+        instance.moved_only = moved_only
         instance.link_dirs = tuple(existing[:LINK_DIRECTORY_CAP])
         # Past the scan cap the holding directories are judged by name, never one by
         # one, so the set is past LINK_DIRECTORY_CAP whatever ``existing`` holds.
@@ -6463,6 +6486,7 @@ class _DirectoryWalk:
         # Words seen as a bare command name or a cd operand, and words seen anywhere
         # else (a read position): only the first kind that is never the second is kept.
         self.named_only: set[str] = set()
+        self.moved_only: set[str] = set()
         self.read: set[str] = set()
         if cwd is not None and Path(cwd).is_absolute():
             self._add(cwd)
@@ -6626,6 +6650,9 @@ class _DirectoryWalk:
             scanned=tuple(self.scanned),
             named=self.named,
             not_read=frozenset(exempt - self.read),
+            moved_only=frozenset(
+                set() if _HEREDOC_OPENER.search(self.command) else self.moved_only - self.read
+            ),
         )
 
 
@@ -6702,6 +6729,21 @@ def chdir_wrapper_targets(name: str, words: list[str], start: int) -> list[str]:
     return targets
 
 
+def _set_option_values(words: list[str]) -> frozenset[int]:
+    """Indexes of the option names of a ``set -o NAME`` / ``set +o NAME`` command (``pipefail``).
+
+    An option name is no path the shell opens. Only the word after an option
+    cluster ending in ``o`` of a command whose first word is ``set`` counts.
+    """
+    if not words or words[0] != "set":
+        return frozenset()
+    return frozenset(
+        index + 1
+        for index, word in enumerate(words[:-1])
+        if index > 0 and word[:1] in "-+" and word.endswith("o") and len(word) > 1
+    )
+
+
 def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
     """Record the words of a segment that moves nowhere: its first is a command name, the rest are read.
 
@@ -6713,12 +6755,42 @@ def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
     # that is not one clean name (quotes, a glued redirect) is marked read by every clean piece
     # the scan judges it as, and only a clean first word is a command name.
     words = segment.split()
+    if words and (closed := _CLOSED_SUBSTITUTION_TAIL.sub("", words[0])) != words[0]:
+        # `pwd)"`: the end of a quoted `$( ... )` the split cut at `&&` -- the command is `pwd`.
+        words[0] = closed
     if len(words) > 2 and words[0] == "for" and words[2] == "in":
         # `for NAME in LIST`: the variable name and `in` are syntax. The LIST words stay
         # read positions: they are what `$NAME` later names, so they are judged as paths.
         walk.named_only.update((words[1], "in"))
         words = [words[0], *words[3:]]
+    if words and words[0].startswith("#!"):
+        # A shebang line is a comment to the shell: its interpreter and argument are names.
+        walk.named_only.update(_bare_word(word) for word in words)
+        return
+    subcommand_at = _git_subcommand_index(words, 1) if words and words[0] == "git" else -1
+    option_values = _set_option_values(words)
+    # Only words in front of the command word may be assignments; tracked as a running flag
+    # so the cost stays linear in the segment's length.
+    only_assignments_before = True
     for index, word in enumerate(words):
+        if index in option_values:
+            walk.named_only.add(_bare_word(word))
+            continue
+        if words[0] == "set" and _SHORT_OPTION_CLUSTER.fullmatch(word):
+            # `set -euo`: the scan judges a run of letters of the cluster as a word of its
+            # own, but a shell option opens no path. Only `set` is read this way: for `tar -h`
+            # or `ls -a` the flags change what is read, so they stay read positions.
+            letters = word[1:]
+            walk.named_only.update(
+                letters[start:stop]
+                for start in range(len(letters))
+                for stop in range(start + 1, len(letters) + 1)
+            )
+            walk.named_only.add(word)
+            continue
+        if index == subcommand_at:
+            walk.named_only.add(_bare_word(word))
+            continue
         _note_word_role(
             walk,
             word,
@@ -6726,7 +6798,9 @@ def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
             is_head=index == 0 and not _is_redirection(words, index),
             loose=False,
             operands=[],
+            may_assign=only_assignments_before and not _is_redirection(words, index),
         )
+        only_assignments_before = only_assignments_before and bool(_ASSIGNMENT_WORD.match(word))
 
 
 def _walk_directory_changes(text: str, walk: _DirectoryWalk, depth: int) -> None:
@@ -6785,7 +6859,38 @@ def _quote_opened_words(segment: str) -> frozenset[str]:
 
 _WORD_EDGE_CHARACTERS: Final[str] = "();&|`"
 _OPERAND_PIECES: Final[re.Pattern[str]] = re.compile(r"[^\w./-]+")
-_WHOLE_VARIABLE_REFERENCE: Final[re.Pattern[str]] = re.compile(r"\$\{?(\w+)\}?")
+#: A variable expansion alone in a word, with the quotes and the redirect operator around it:
+#: `$f`, `"${out}"`, `>"${out}"`, `<"$in"`. The scan reads the NAME inside as a word.
+_WHOLE_VARIABLE_REFERENCE: Final[re.Pattern[str]] = re.compile(
+    r"""[<>&\d]*["']*\$(?P<brace>\{)?(?P<name>\w+)(?:\[(?P<index>[\w@*]*)\])?\}?["']*"""
+)
+#: A cluster of single-letter flags: `-e`, `-euo`, `-la`.
+_SHORT_OPTION_CLUSTER: Final[re.Pattern[str]] = re.compile(r"[-+][A-Za-z]{1,8}")
+#: The `)"` that closes a quoted command substitution after its last word.
+_CLOSED_SUBSTITUTION_TAIL: Final[re.Pattern[str]] = re.compile(r"""\)+["']*$""")
+#: The `NAME=` that opens an assignment word.
+_ASSIGNMENT_NAME: Final[re.Pattern[str]] = re.compile(r"([A-Za-z_]\w*)=")
+#: One clean command name (`cd`, `dirname`): no path character, no quote.
+_CLEAN_COMMAND_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][\w-]*")
+
+
+def _note_variable_reference(walk: _DirectoryWalk, word: str) -> bool:
+    """Record ``word`` as a variable expansion alone (``$f``, ``${out}``) and say whether it is one.
+
+    The scan judges the name inside (``f``, ``{out}``), which is no path: what
+    the variable holds is not placed by it either way. Recorded as a name only,
+    so the same text read as a plain word elsewhere in the command is still a read.
+    """
+    reference = _WHOLE_VARIABLE_REFERENCE.fullmatch(word)
+    if reference is None:
+        return False
+    name = reference.group("name")
+    walk.named_only.add(name)
+    if reference.group("index"):
+        walk.named_only.add(reference.group("index"))
+    if reference.group("brace"):
+        walk.named_only.add("{" + name + "}")
+    return True
 
 
 def _bare_word(word: str) -> str:
@@ -6801,6 +6906,8 @@ def _note_word_role(
     is_head: bool,
     loose: bool,
     operands: list[str],
+    after_operator: bool = False,
+    may_assign: bool | None = None,
 ) -> None:
     """Record whether ``word`` is only a command's name or a ``cd`` operand, else a read position.
 
@@ -6810,15 +6917,37 @@ def _note_word_role(
     (an argument, a redirect file, a path-like or assigned head, any word of an
     unbalanced segment) is a read position and stays judged. A word is exempt
     only when ALL its occurrences in the command are of the first kind.
+
+    A ``NAME=`` word is an assignment only in a command's leading assignment
+    position (``may_assign``, by default ``is_head``), as in bash: after the
+    command word it is an argument, and ``cat lnk=`` opens a link named ``lnk=``.
     """
     bare = _bare_word(word)
-    reference = _WHOLE_VARIABLE_REFERENCE.fullmatch(bare)
-    if reference is not None:
-        # `$LIST` alone: the scan sees the name `LIST`, which is no path (the computed
-        # value is not placed by it either way, and `$`-words are judged as such elsewhere).
-        walk.named_only.add(reference.group(1))
-    elif not loose and bare in operands:
+    if _note_variable_reference(walk, bare):
+        return
+    assignment = (
+        _ASSIGNMENT_NAME.match(bare) if (is_head if may_assign is None else may_assign) else None
+    )
+    if assignment is not None and not loose:
+        # `NAME=value`: the name is assigned, never opened; the value is judged as a word.
+        walk.named_only.update((assignment.group(1), assignment.group(0)))
+        value = bare[assignment.end() :]
+        if value:
+            _note_word_role(
+                walk,
+                value,
+                value if head == word else head,
+                is_head=False,
+                loose=loose,
+                operands=operands,
+            )
+        return
+    if loose and assignment is not None:
+        walk.named_only.update((assignment.group(1), assignment.group(0)))
+        bare = bare[assignment.end() :]
+    if not loose and bare in operands:
         operands.remove(bare)
+        walk.moved_only.add(bare)
         # A computed operand (`fx/$R`) reaches the scan as the pieces it splits
         # into at the expansion (`fx/`, `R`); they are the move's own spelling.
         walk.named_only.update(piece for piece in _OPERAND_PIECES.split(bare) if piece)
@@ -6832,6 +6961,14 @@ def _note_word_role(
     ):
         # Only a head that is already one clean word: `"key"` or `key>f` is a read.
         walk.named_only.add(_bare_word(head))
+    elif loose and (
+        (head != word and _CLEAN_COMMAND_NAME.fullmatch(_bare_word(head)))
+        or (after_operator and _CLEAN_COMMAND_NAME.fullmatch(bare))
+    ):
+        # The command right after an explicit `$(` or `(` is a command name even in a
+        # segment that lost its quotes (`SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"`): a
+        # name is no path the shell opens. Any other occurrence of the word stays a read.
+        walk.named_only.add(_bare_word(head) if head != word else bare)
     else:
         _mark_read(walk, bare)
 
@@ -6847,6 +6984,276 @@ def _mark_read(walk: _DirectoryWalk, word: str) -> None:
     walk.read.update(piece for piece in _OPERAND_PIECES.split(word) if piece)
 
 
+#: The unary file-test operators of ``[``, ``[[`` and ``test``: each reads the file's metadata
+#: (existence, type, mode, size, owner), never its content. ``-t`` (a descriptor), ``-v`` (a
+#: variable), ``-n`` and ``-z`` (strings) are not file tests; ``-a`` is a conjunction here.
+_FILE_TEST_OPERATORS: Final[frozenset[str]] = frozenset(
+    "-" + letter for letter in "efdsrwxLhpSbcOGkugN"
+)
+#: Words that may precede a test command in its own segment (``until [ -f x ]``, ``! test -d d``).
+_TEST_LEADERS: Final[frozenset[str]] = frozenset(
+    {"if", "elif", "while", "until", "then", "do", "else", "!", "time"}
+)
+#: The closing word of each test command; ``test`` has none.
+_TEST_CLOSERS: Final[dict[str, str | None]] = {"[": "]", "[[": "]]", "test": None}
+#: Words that join the primaries of a test expression (the next word starts a primary).
+_TEST_JOINERS: Final[frozenset[str]] = frozenset({"!", "(", "-a", "-o"})
+#: A file-test operand the shell passes through unchanged: a plain path, optionally quoted, with
+#: at most a simple ``$NAME`` / ``${NAME}`` in it. No substitution, glob or redirect character.
+_WHITESPACE_WORD: Final[re.Pattern[str]] = re.compile(r"\S+")
+_FILE_TEST_OPERAND: Final[re.Pattern[str]] = re.compile(r"""(["']?)[\w./+@%,:=${}-]+\1""")
+
+
+def _test_operand_indexes(words: list[str]) -> list[int]:
+    """The indexes of ``words`` that are the operand of a real unary file test.
+
+    GitHub #464. ``[ -f conf/marker.cfg ]`` asks whether the file exists; it opens no
+    content, so its operand is not a read even when a link on it leads to a protected
+    file. Only a test command in command position counts (``[``/``[[`` that is closed,
+    or ``test``), only an operator in :data:`_FILE_TEST_OPERATORS` at the start of a
+    primary, and only an operand that is one plain word.
+    """
+    start = 0
+    while start < len(words) and words[start] in _TEST_LEADERS:
+        start += 1
+    if start >= len(words) or words[start] not in _TEST_CLOSERS:
+        return []
+    closer = _TEST_CLOSERS[words[start]]
+    if closer is not None and closer not in words[start + 1 :]:
+        return []  # bash refuses an unclosed `[`: nothing ran as a test
+    operands: list[int] = []
+    primary_starts = True
+    index = start + 1
+    while index < len(words) and words[index] != closer:
+        word = words[index]
+        if (
+            primary_starts
+            and word in _FILE_TEST_OPERATORS
+            and index + 1 < len(words)
+            and words[index + 1] != closer
+            and _FILE_TEST_OPERAND.fullmatch(words[index + 1])
+        ):
+            operands.append(index + 1)
+            index += 2
+            primary_starts = False
+            continue
+        primary_starts = word in _TEST_JOINERS
+        index += 1
+    return operands
+
+
+_CASE_WORD: Final[re.Pattern[str]] = re.compile(r"(?<![\w.-])case(?![\w.-])")
+#: A word that may give ``[`` or ``test`` a new meaning: a function body, an alias, a
+#: disabled builtin, an ``eval`` or a DEBUG trap can turn the "test" into a read of its
+#: operand. Matched by :func:`_may_rebind_test` with quotes and backslashes removed, so a
+#: split spelling (``en''able``, ``al\ias``) still matches. Best effort against a careless
+#: author, not a complete one: a sourced file may define ``[`` too, and ``source`` is left
+#: out because the reported bootstrap sources an env file after its walk-up.
+_TEST_REBINDER: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w.-])(?:alias|enable|function|eval|trap|expand_aliases|BASH_ALIASES)(?![\w.-])"
+    r"|(?:\[|\btest)\s*\(\s*\)"
+)
+_QUOTE_OR_ESCAPE: Final[re.Pattern[str]] = re.compile(r"[\\'\"]")
+
+
+def _may_rebind_test(command: str) -> bool:
+    """True when ``command`` may give ``[`` or ``test`` a meaning other than the builtin."""
+    return _TEST_REBINDER.search(_QUOTE_OR_ESCAPE.sub("", command)) is not None
+
+
+_COMMENT_PREFIXES: Final[str] = " \t;&|(\n"
+#: A word ending in one of these takes the next word as its operand (a redirect, a here-string).
+_REDIRECT_ENDINGS: Final[tuple[str, ...]] = ("<", ">")
+
+
+def _command_position_segments(command: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of each segment of ``command`` that provably starts a command.
+
+    GitHub #464. A single quote-aware pass splits at the unquoted ``;``, ``&&``, ``||``,
+    ``|``, ``&`` and newline. It fails closed: a segment is returned only when the text
+    before it left no quote, ``(``, ``$(``, ``${`` or backtick open, the segment itself
+    holds no line continuation, newline or nesting, and the segment before it did not end
+    in ``in`` (a ``for`` list), a redirect or here-string operator, or a ``for`` header
+    cut at a newline. Anything else may be data, not a command, so it is left out.
+    """
+    segments: list[tuple[int, int]] = []
+    stack: list[str] = []
+    start = 0
+    dirty = False  # the segment being scanned must not be exempted
+    pending = False  # the segment before this one expects this text as its operand
+    index = 0
+    length = len(command)
+    ansi = False
+    escaped_at = -2  # index of the character the last unquoted backslash escaped
+    refuse_rest = False  # a quote spanned a newline: the scanner may disagree with bash from here
+
+    def ansi_quote_at(quote: int) -> bool:
+        """True when the ``'`` at ``quote`` opens ``$'...'`` (an unescaped, unpaired ``$``)."""
+        run = 0
+        while quote - run > 0 and command[quote - run - 1] == "$":
+            run += 1
+        slashes = 0
+        while quote - run - slashes > 0 and command[quote - run - slashes - 1] == "\\":
+            slashes += 1
+        if slashes % 2 == 1 and run:
+            run -= 1  # the first `$` of the run is escaped
+        return run % 2 == 1
+
+    def close(end: int, terminator: str) -> bool:
+        text = command[start:end]
+        if not dirty and not pending and not refuse_rest and text.strip():
+            segments.append((start, end))
+        words = text.split()
+        head = words[0] if words else ""
+        return bool(words) and (
+            words[-1] == "in"
+            or words[-1].endswith(_REDIRECT_ENDINGS)
+            or (head in {"for", "select"} and terminator == "\n")
+        )
+
+    while index < length:
+        char = command[index]
+        top = stack[-1] if stack else ""
+        if top in {"sq", "dq", "bt"} and (
+            char == "\n" or (char == "\\" and command.startswith("\n", index + 1))
+        ):
+            dirty = True
+            refuse_rest = True
+        if top == "sq":
+            if char == "\\" and ansi:
+                index += 1
+            elif char == "'":
+                stack.pop()
+        elif top in {"dq", "bt"}:
+            if char == "\\":
+                index += 1
+            elif char == ("`" if top == "bt" else '"'):
+                stack.pop()
+            elif top == "dq" and command.startswith(("$(", "${"), index):
+                stack.append("paren" if command[index + 1] == "(" else "brace")
+                dirty = dirty or command[index + 1] == "("
+                index += 1
+            elif char == "`":
+                stack.append("bt")
+                dirty = True
+            elif char in "'\"" and top == "bt":
+                # bash ends a backtick body at the first unescaped backtick, quotes or no, so
+                # a quote in there may not shield one: refuse the exemption from here on.
+                dirty = True
+                refuse_rest = True
+        elif char == "\\":
+            if command.startswith("\n", index + 1):
+                # A continuation joins the next line into the token: bash may read `${` or a
+                # `(#` here that this scan does not, so refuse the exemption from here on.
+                dirty = True
+                refuse_rest = True
+            index += 1
+            escaped_at = index
+        elif (
+            char == "#"
+            and (index == 0 or command[index - 1] in _COMMENT_PREFIXES)
+            and escaped_at != index - 1  # `\ #` is mid-word, not a comment
+        ):
+            newline = command.find("\n", index)
+            index = length if newline == -1 else newline - 1
+        elif char == "'":
+            stack.append("sq")
+            ansi = ansi_quote_at(index)
+        elif char == '"':
+            stack.append("dq")
+        elif char == "`":
+            stack.append("bt")
+            dirty = True
+        elif command.startswith("${", index):
+            stack.append("brace")
+            index += 1
+        elif char == "(" or command.startswith("$(", index):
+            stack.append("paren")
+            dirty = True
+            index += 1 if char == "$" else 0
+        elif (char == ")" and top == "paren") or (char == "}" and top == "brace"):
+            stack.pop()
+        elif not stack and char in ";|&\n":
+            if char == "&" and (
+                command[index - 1 : index] in {"<", ">"} or command[index + 1 : index + 2] == ">"
+            ):
+                index += 1
+                continue
+            width = 2 if command.startswith(("&&", "||"), index) else 1
+            pending = close(index, char)
+            dirty = False
+            index += width
+            start = index
+            continue
+        index += 1
+    if stack:
+        dirty = True
+    close(length, "")
+    return segments
+
+
+def without_file_test_operands(command: str) -> str | None:
+    """``command`` with each file-test operand word blanked out, or None when it has none.
+
+    GitHub #464. The operand of ``[ -f x ]`` reads a file's metadata, not its content, so a
+    name is no read when that is its only occurrence. Rather than rebuild the spellings a
+    word may be judged as, the caller runs the guard's own token streams over this text:
+    a token those streams still produce is read somewhere else, in any spelling.
+    """
+    if "[" not in command and "test" not in command:
+        return None
+    if _HEREDOC_OPENER.search(command):
+        return None  # a here-doc body is read word by word: no word is exempt
+    if _CASE_WORD.search(command):
+        return None  # a `case` pattern's `)` unbalances the nesting scan
+    if _may_rebind_test(command):
+        return None  # `[`/`test` may not be the test builtin here
+    pieces: list[str] = []
+    position = 0
+    blanked = False
+    for start, end in _command_position_segments(command):
+        words = list(_WHITESPACE_WORD.finditer(command, start, end))
+        for index in _test_operand_indexes([word.group() for word in words]):
+            pieces.append(command[position : words[index].start()])
+            position = words[index].end()
+            blanked = True
+    if not blanked:
+        return None
+    pieces.append(command[position:])
+    return "".join(pieces)
+
+
+#: Subcommands whose NAME is all the guard needs to see: none is a path, a link or a wrapper.
+_GIT_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
+    {
+        "add", "bisect", "blame", "branch", "checkout", "cherry-pick", "clean", "clone",
+        "commit", "describe", "diff", "fetch", "grep", "init", "log", "ls-files", "ls-tree",
+        "merge", "mv", "pull", "push", "rebase", "remote", "reset", "restore", "revert",
+        "rev-parse", "rm", "show", "stash", "status", "switch", "tag", "worktree",
+    }
+)  # fmt: skip
+
+
+def _git_subcommand_index(words: list[str], start: int) -> int:
+    """Index of the subcommand word of a ``git`` command whose arguments begin at ``start``, else -1.
+
+    Global options are skipped (``-C dir`` takes its value); only a name from
+    :data:`_GIT_SUBCOMMANDS` counts, so an alias or an unknown word stays a read.
+    """
+    index = start
+    while index < len(words):
+        word = words[index]
+        if word == "-c" or word.startswith("--config-env"):
+            return -1  # a configuration option may define an alias: the subcommand is unknown
+        if word in _GIT_GLOBAL_OPTIONS_WITH_VALUE:
+            index += 2
+        elif word.startswith("-"):
+            index += 1
+        else:
+            return index if word in _GIT_SUBCOMMANDS else -1
+    return -1
+
+
 def _walk_words(
     words: list[str],
     walk: _DirectoryWalk,
@@ -6860,6 +7267,8 @@ def _walk_words(
     redirect_file = False
     prefix_value = False
     wrapped_at = -1
+    subcommand_at = -1
+    after_operator = False
     operands: list[str] = []
     for index, word in enumerate(words):
         if " " in word and _may_change_directory(word):
@@ -6874,7 +7283,8 @@ def _walk_words(
         # as it was: `>/dev/null cd x` still runs cd (review 614b R3).
         if redirect_file:
             redirect_file = False
-            _mark_read(walk, _bare_word(word))
+            if not _note_variable_reference(walk, _bare_word(word)):
+                _mark_read(walk, _bare_word(word))
             continue
         if _is_redirection(words, index):
             redirect_file = word in _REDIRECTION_OPERATORS
@@ -6882,6 +7292,7 @@ def _walk_words(
             continue
         if word and all(char in _SHELL_OPERATOR_CHARS for char in word):
             at_start, prefixed = True, False
+            after_operator = word.endswith("(")
             operands.clear()
             continue
         if word in restarts:
@@ -6903,9 +7314,21 @@ def _walk_words(
                 head, opened = head.rsplit(opener, 1)[1], True
         if index == wrapped_at:
             at_start = True
+        if index == subcommand_at:
+            # `git -C "$dir" status`: the subcommand names what git does, it opens no path.
+            walk.named_only.add(_bare_word(word))
+            at_start = False
+            continue
         _note_word_role(
-            walk, word, head, is_head=at_start or opened, loose=loose, operands=operands
+            walk,
+            word,
+            head,
+            is_head=at_start or opened,
+            loose=loose,
+            operands=operands,
+            after_operator=after_operator,
         )
+        after_operator = False
         if at_start or opened:
             moves: list[str | None] = []
             # `/usr/bin/env -C d` is env: the command is named by its last component.
@@ -6920,6 +7343,8 @@ def _walk_words(
                     moves.extend(_change_targets(words, index + 1))
             elif name in _CHDIR_OPTIONS:
                 moves.extend(chdir_wrapper_targets(name, words, index + 1))
+            if name == "git":
+                subcommand_at = _git_subcommand_index(words, index + 1)
             for move in moves:
                 walk.change(move)
                 if loose:
@@ -7136,11 +7561,20 @@ def _overflow_mention(
     """
     if not patterns or not isinstance(cwds, CwdSet):
         return None
-    if cwds.unscanned and token not in cwds.not_read and _may_be_relative_path(token):
+    if (
+        cwds.unscanned
+        and token not in cwds.not_read
+        and not token.startswith("#!")  # a shebang line is a comment: no shell opens it
+        and _may_be_relative_path(token)
+    ):
         raise UnscannedWordError(
             token, "a computed directory change's link scan stopped before it finished"
         )
     if not cwds.overflowed or not cwds.could_be_link(token):
+        return None
+    if token in cwds.moved_only:
+        # GitHub #464: the operand of a `cd` (such as the `..` of a walk-up loop) is a move,
+        # not a read; judged here it would fail every such script, whatever its other words are.
         return None
     bases = cwds.link_bases(token)
     if bases is None:
@@ -8105,6 +8539,10 @@ def is_grep_pattern_only_mention(
         return False
     statements = _split_statements(normalised)
     if statements is None:
+        return False
+    if _may_rebind_test(normalised):
+        # GitHub #464: each statement below is judged alone, so one statement's file test
+        # would be exempted without the alias or function that rebinds `test` in another.
         return False
 
     mentions = list(iter_protected_mentions(normalised, patterns, deadline=deadline, cwd=cwd))

@@ -10523,3 +10523,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. Noise and two wasted calls per push.
 
 **Status**: Open. Wanted: one consistent answer for a bounded git network command.
+
+### N908 — secret_file_guard: the standard `SCRIPT_DIR` header followed by `cd` denies a script
+
+**Source**: a consuming project; a script with `SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"` followed by `cd "$SCRIPT_DIR"` was denied as R-SECRET-SCRIPT-AUTHOR. Also GitHub #460 (a `</dev/null` redirect with a `${output}` expansion) and client issues 563 and 571 (`cd "$dir"` and `git -C "$dir" ...` in `scripts/test-*.bash`; id-map files under the proc filesystem's self directory).
+
+**Evidence**: when the link scan after a computed `cd` is unfinished, every word the walk records as a path read is denied as unplaceable. The walk recorded as reads words that open no path: the NAME of an assignment (`SCRIPT_DIR=`), a variable expansion's name inside quotes or a redirect (`"$f"`, `>"${out}"`, `${BASH_SOURCE[0]}`), the command right after `$(` in a segment that lost its quotes, a git subcommand (`status`), a flag cluster (`-euo`), the shebang line and a `set -o` option name. Separately, `refuse_process_view` refused the id-map files, though they are plain files.
+
+**Severity**: MEDIUM. Ordinary scripts could not be written once the project was large enough for the link scan to stop early.
+
+**Status**: ✅ Fixed. Those words are recorded as names, not reads (a plain read of the same text still wins, and a word naming a protected path is still judged by its pattern); the three id-map files join the plain process files. A relative argument read after a computed `cd` under an unfinished scan stays denied (`cat key` where `key` may be a link), as before.

@@ -1,0 +1,342 @@
+"""A file-test operand is a metadata check, never a protected-path read (GitHub #464).
+
+A script bootstrap changes into the directory of ``BASH_SOURCE[0]`` and walks up
+with ``cd ..`` until ``[ -f conf/marker.cfg ]`` holds. The walk puts the command
+in more directories than the guard resolves a relative word from, so the marker
+path was denied as a word that may pass through a link. ``-f`` and its siblings
+read the metadata of the file, never its content, so the operand is no read;
+every other word of the command is judged as before.
+
+Every fixture is synthetic: a throwaway project holding an untracked dummy
+file named like a protected one, and a link to it.
+"""
+
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from tests.indexed_project import index_project
+
+from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
+from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
+    SecretFileGuardHandler,
+)
+from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
+from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+
+# Assembled so this file never spells a protected name itself.
+_PROTECTED = "id_" + "rsa"
+_DUMMY = b"DUMMY\n"
+_BOOTSTRAP = 'cd "$(dirname "${BASH_SOURCE[0]}")"; until [ -f conf/marker.cfg ]; do cd ..; done'
+_SCRIPT = (
+    "#!/usr/bin/env bash\n"
+    'cd "$(dirname "${BASH_SOURCE[0]}")"\n'
+    "until [ -f conf/marker.cfg ]; do\n"
+    "    cd ..\n"
+    "done\n"
+)
+
+
+@pytest.fixture()
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    root = tmp_path.resolve() / "proj"
+    deep = root / "a" / "b" / "c" / "d" / "e"
+    deep.mkdir(parents=True)
+    (root / "conf").mkdir()
+    (root / "conf" / "marker.cfg").write_bytes(_DUMMY)
+    (root / _PROTECTED).write_bytes(_DUMMY)
+    (root / "secretlink").symlink_to(_PROTECTED)
+    (root / "a" / "b" / "c" / "d" / "lnk").symlink_to(
+        os.path.relpath(root / _PROTECTED, deep.parent)
+    )
+    monkeypatch.setattr(sfm, "LINK_DIRECTORY_CAP", 2)
+    monkeypatch.chdir("/")
+    protected_file_index.reset_index_cache()
+    link_index.reset_link_indexes()
+    with (
+        patch.object(guard_module, "resolve_project_root", return_value=str(root)),
+        patch.object(sfm, "resolve_project_root", return_value=str(root)),
+        patch.object(path_exclusion, "resolve_project_root", return_value=str(root)),
+    ):
+        index_project(root, SecretFileGuardHandler()._patterns())
+        link_index.prewarm(str(root))
+        link_index.wait_for_link_index(60.0)
+        yield root
+    link_index.reset_link_indexes()
+    protected_file_index.reset_index_cache()
+
+
+def _decide(root: Path, tool_name: str, tool_input: dict[str, Any]) -> Decision:
+    hook_input: dict[str, Any] = {
+        "tool_name": tool_name,
+        "tool_input": tool_input,
+        "cwd": str(root),
+    }
+    handler = SecretFileGuardHandler()
+    if not handler.matches(hook_input):
+        return Decision.ALLOW
+    result = handler.handle(hook_input)
+    # Shown by pytest when an assertion on the decision fails.
+    print(f"reason: {(result.reason or '')[-900:]}")
+    return result.decision
+
+
+def _bash(root: Path, command: str) -> Decision:
+    return _decide(root, "Bash", {"command": command})
+
+
+def _write(root: Path, content: str) -> Decision:
+    return _decide(root, "Write", {"file_path": str(root / "boot.sh"), "content": content})
+
+
+class TestAFileTestOperandReadsNoContent:
+    """The reported bootstrap, and every file-test spelling of it, is allowed."""
+
+    def test_the_reported_bootstrap_is_allowed(self, project: Path) -> None:
+        assert _bash(project, _BOOTSTRAP) is Decision.ALLOW
+
+    def test_the_reported_script_is_allowed_as_written_content(self, project: Path) -> None:
+        assert _write(project, _SCRIPT) is Decision.ALLOW
+
+    @pytest.mark.parametrize("operator", list("efdsrwxLhpSbcOGkugN"))
+    def test_every_unary_file_test_operator_is_a_metadata_check(
+        self, project: Path, operator: str
+    ) -> None:
+        command = f'cd "$(dirname "$0")"; until [ -{operator} conf/marker.cfg ]; do cd ..; done'
+        assert _bash(project, command) is Decision.ALLOW
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            'cd "$(dirname "$0")"; until [[ -f conf/marker.cfg ]]; do cd ..; done',
+            'cd "$(dirname "$0")"; until test -f conf/marker.cfg; do cd ..; done',
+            'cd "$(dirname "$0")"; while [ ! -f conf/marker.cfg ]; do cd ..; done',
+            'cd "$(dirname "$0")"; until [ -f "conf/marker.cfg" ]; do cd ..; done',
+            'cd "$(dirname "$0")"; until [ -d a -a -f conf/marker.cfg ]; do cd ..; done',
+            'cd "$(dirname "$0")"; until [ -f lnk ]; do cd ..; done',
+        ],
+    )
+    def test_the_spellings_of_a_file_test_are_allowed(self, project: Path, template: str) -> None:
+        assert _bash(project, template) is Decision.ALLOW
+
+    def test_a_file_test_alone_names_no_read_without_any_move(self, project: Path) -> None:
+        assert _bash(project, "[ -f lnk ] && echo yes") is Decision.ALLOW
+
+
+class TestOnlyARealFileTestIsExempt:
+    """Anything else in or around the walk is judged as before."""
+
+    def test_a_real_read_after_the_walk_is_denied(self, project: Path) -> None:
+        assert _bash(project, _BOOTSTRAP + "; cat secretlink") is Decision.DENY
+
+    def test_a_real_read_in_the_loop_body_is_denied(self, project: Path) -> None:
+        command = (
+            'cd "$(dirname "$0")"; until [ -f conf/marker.cfg ]; do cat secretlink; cd ..; done'
+        )
+        assert _bash(project, command) is Decision.DENY
+
+    def test_the_tested_word_read_elsewhere_is_still_a_read(self, project: Path) -> None:
+        command = 'cd "$(dirname "$0")"; until [ -f lnk ]; do cd ..; done; cat lnk'
+        assert _bash(project, command) is Decision.DENY
+
+    def test_the_read_script_content_is_denied(self, project: Path) -> None:
+        assert _write(project, _SCRIPT + "cat secretlink\n") is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "test",
+        [
+            '[ "$x" = secretlink ]',
+            "[ secretlink = secretlink ]",
+            "[ -n secretlink ]",
+            "[ -z secretlink ]",
+            "[ -t secretlink ]",
+            "[ -v secretlink ]",
+            "[ secretlink -nt other ]",
+            "echo -f secretlink",
+            "ls -f secretlink",
+        ],
+    )
+    def test_a_comparison_or_another_command_is_judged_as_before(
+        self, project: Path, test: str
+    ) -> None:
+        command = f'cd "$(dirname "$0")"; until {test}; do cd ..; done'
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "test",
+        [
+            "[ -f $(cat secretlink) ]",
+            '[ -f "$(cat secretlink)" ]',
+            '[ -f "$(< secretlink)" ]',
+            "[[ -f `cat secretlink` ]]",
+            "[ -f secretlink -a -n $(cat secretlink) ]",
+            "[ -f secretlink* ]",
+            "[ -f secretlin? ]",
+        ],
+    )
+    def test_a_read_inside_the_test_is_still_a_read(self, project: Path, test: str) -> None:
+        command = f'cd "$(dirname "$0")"; until {test}; do cd ..; done'
+        assert _bash(project, command) is Decision.DENY
+
+    def test_an_unclosed_bracket_is_no_test(self, project: Path) -> None:
+        command = 'cd "$(dirname "$0")"; until [ -f secretlink; do cd ..; done'
+        assert _bash(project, command) is Decision.DENY
+
+    def test_a_name_that_only_looks_like_a_test_is_no_test(self, project: Path) -> None:
+        command = 'cd "$(dirname "$0")"; until mytest -f secretlink; do cd ..; done'
+        assert _bash(project, command) is Decision.DENY
+
+
+class TestADecodedReadOfAFileTestedNameIsStillARead:
+    """A read spelled with quotes or escapes names the file-tested name, so it is denied."""
+
+    _READS = (
+        'cat secret""link',
+        "cat secret\\link",
+        "cat $'secret\\x6cink'",
+        'cat secretlin"k"',
+        "cat 'secret'link",
+        f'cat {_PROTECTED[:3]}""{_PROTECTED[3:]}',
+        f"cat {_PROTECTED[:3]}\\{_PROTECTED[3:]}",
+    )
+
+    @staticmethod
+    def _tested(read: str) -> str:
+        return _PROTECTED if _PROTECTED[:3] in read else "secretlink"
+
+    @pytest.mark.parametrize("read", _READS)
+    def test_as_a_bash_command(self, project: Path, read: str) -> None:
+        assert _bash(project, f"[ -f {self._tested(read)} ] && {read}") is Decision.DENY
+
+    @pytest.mark.parametrize("read", _READS)
+    def test_as_written_content(self, project: Path, read: str) -> None:
+        content = f"#!/bin/bash\nif [ -f {self._tested(read)} ]; then\n  {read}\nfi\n"
+        assert _write(project, content) is Decision.DENY
+
+
+_N = "secretlink"
+#: A `[ -f N ]` line that is data (an array element, quoted text, a for list, a continued
+#: argument), never a test in command position.
+_DATA_POSITIONS = (
+    f'a=(\n[ -f {_N} ]\n); cat "${{a[@]}}"',
+    f'cat $(echo "\n[ -f {_N} ]\n")',
+    f"for f in\n[ -f {_N} ]\n; do cat $f; done",
+    f"grep -e x \\\n[ -f {_N} ] y",
+    f'xargs cat <<< "x\n[ -f {_N} ]\n"',
+    f"printf '%s' \"x\n[ -f {_N} ]\n\" | xargs cat",
+)
+
+
+class TestAFileTestInDataPositionIsNoMetadataCheck:
+    """The operand is blanked only when its test sits in real command position."""
+
+    @pytest.mark.parametrize("command", _DATA_POSITIONS)
+    def test_as_a_bash_command(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _DATA_POSITIONS)
+    def test_as_written_content(self, project: Path, command: str) -> None:
+        assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "[ -f lnk ] && echo ok",
+            "test -f lnk -a -r lnk",
+            "echo 'it' ; [ -f lnk ]",
+            "# it's a note\n[ -f lnk ] && echo ok",
+        ],
+    )
+    def test_a_real_test_stays_allowed(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.ALLOW
+
+
+class TestAnExpandedReadOfAFileTestedNameIsStillARead:
+    """Brace, ``$VAR/`` and line-continuation spellings of the tested name are reads."""
+
+    _READS = (
+        "cat $PWD/secretlink",
+        "cat {secret,}link",
+        "cat secret{l,}ink",
+        "cat secret{,}link",
+        "cat secret\\\nlink",
+    )
+
+    @pytest.mark.parametrize("read", _READS)
+    def test_as_a_bash_command(self, project: Path, read: str) -> None:
+        assert _bash(project, f"[ -f secretlink ] && {read}") is Decision.DENY
+
+    @pytest.mark.parametrize("read", _READS)
+    def test_as_written_content(self, project: Path, read: str) -> None:
+        content = f"#!/bin/bash\nif [ -f secretlink ]; then\n  {read}\nfi\n"
+        assert _write(project, content) is Decision.DENY
+
+
+_Q = "'"
+_TEST = f"[ -f {_N} ]"
+#: Scripts where the scanner's quote state could diverge from bash's: each hides a read.
+_QUOTE_DIVERGENCE = (
+    f"# don{_Q}t\necho {_Q}x\n{_TEST}\n{_Q} | xargs cat",
+    f"true\n# it{_Q}s fine\nprintf {_Q}%s\\n{_Q} {_Q}a\n{_TEST}\n{_Q} | xargs cat",
+    f"echo $${_Q}\\{_Q}X{_Q}\n{_TEST}\n{_Q} | xargs cat",
+    f"echo \\${_Q}\\{_Q}X{_Q}\n{_TEST}\n{_Q} | xargs cat",
+    f'echo "a\nb"\n{_TEST} && cat {_N}',
+    f"echo {_Q}a\nb{_Q}\n{_TEST} && cat {_N}",
+    f"echo a\\ #x{_Q}\n{_TEST}\n{_Q} | xargs cat",
+    f"echo a\\;#x{_Q}\n{_TEST}\n{_Q} | xargs cat",
+    f"echo a\\(#x{_Q}\n{_TEST}\n{_Q} | xargs cat",
+    f"echo `${_Q}`${_Q}`:\n{_TEST}\n{_Q} | xargs cat",
+    # A line continuation outside quotes joins the next token: bash sees `${` and `(#`.
+    f"grep -e zz $\\\n{{x:-\n{_TEST}\n}}",
+    f'a=(\\\n#)\n{_TEST}\n)\ncat "${{a[@]}}"',
+)
+
+
+class TestAScannerThatDisagreesWithBashFailsClosed:
+    """A comment apostrophe, ``$$'`` and a multi-line quote never earn the exemption."""
+
+    @pytest.mark.parametrize("command", _QUOTE_DIVERGENCE)
+    def test_as_a_bash_command(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _QUOTE_DIVERGENCE)
+    def test_as_written_content(self, project: Path, command: str) -> None:
+        assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
+
+    def test_a_test_before_the_first_multi_line_quote_stays_exempt(self, project: Path) -> None:
+        assert _bash(project, "[ -f lnk ] && echo ok\necho 'a\nb'") is Decision.ALLOW
+
+    def test_a_comment_apostrophe_before_a_real_test_stays_allowed(self, project: Path) -> None:
+        assert _write(project, "#!/bin/bash\n# don't\n[ -f lnk ] && echo ok\n") is Decision.ALLOW
+
+
+#: Scripts that may give ``[`` or ``test`` a new meaning: the "test" may be a read.
+_REDEFINED_TEST = (
+    f'[(){{ cat "$2"; }}; {_TEST}',
+    f'[ () {{ cat "$2"; }}; {_TEST}',
+    f'test(){{ cat "$2"; }}; test -f {_N}',
+    f'function test {{ cat "$2"; }}; test -f {_N}',
+    f"alias test=cat\ntest -f {_N}",
+    f"enable -n test\ntest -f {_N}",
+    f"en''able -n test; test -f {_N}",
+    f"al\\ias test='cat --'\ntest -f {_N}",
+    f"eval 'te''st(){{ cat \"$2\"; }}'; test -f {_N}",
+    f"trap 'set -- $BASH_COMMAND; cat \"$3\"' DEBUG; {_TEST}",
+    f"shopt -s expand_aliases; BASH_ALIASES[test]='cat --'\ntest -f {_N}",
+)
+
+
+class TestARedefinedTestCommandEarnsNoExemption:
+    """A function, alias or ``enable`` that may rebind ``[``/``test`` refuses the exemption."""
+
+    @pytest.mark.parametrize("command", _REDEFINED_TEST)
+    def test_as_a_bash_command(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _REDEFINED_TEST)
+    def test_as_written_content(self, project: Path, command: str) -> None:
+        assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
