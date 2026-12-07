@@ -742,6 +742,7 @@ config_changes:
         Nothing to do. Do not create the file: the route ships disabled and is
         enabled only by a human, after the tag ruleset is live on GitHub.
       example_yaml: |
+        # The release_call block lives in its own file,
         # .claude/release-call/release-call.yaml (not hooks-daemon.yaml)
         enabled: false
         teams: []
