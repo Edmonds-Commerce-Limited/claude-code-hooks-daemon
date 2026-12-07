@@ -9,9 +9,10 @@ model reading an envelope. An agent's or a peer's message never qualifies.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import re
-import subprocess
+import subprocess  # nosec B404 - argv only, never a shell
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -112,8 +113,39 @@ def parse_release_args(text: str) -> list[str]:
     if rest and (rest[0] in _BUMPS or _VERSION.match(rest[0])):
         args.append(rest.pop(0))
     if rest and rest[0] in _MODES:
-        args.append(rest[0])
+        args.append(rest.pop(0))
+    for token in rest:
+        if any(char.isalnum() for char in token):
+            raise ReleaseAuthoriseError(
+                f"refused: unrecognised word {token!r} after /release on the first line "
+                "(commentary belongs from line 2)"
+            )
     return args
+
+
+def main_checkout_root(start: Path) -> Path:
+    """The main checkout's root, whichever worktree ``start`` is inside.
+
+    The replay ledger and the team list are shared by every worktree of a
+    repository, so one event cannot be accepted once per worktree.
+
+    Raises:
+        ReleaseAuthoriseError: When ``start`` is not inside a git repository.
+    """
+    try:
+        done = subprocess.run(  # nosec B603 B607 - fixed argv, git from PATH, no shell
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=start,
+            capture_output=True,
+            text=True,
+            timeout=VERIFY_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ReleaseAuthoriseError(f"git could not be run: {exc}") from exc
+    if done.returncode != 0 or not done.stdout.strip():
+        raise ReleaseAuthoriseError(f"refused: {start} is not inside a git repository")
+    return Path(done.stdout.strip()).resolve().parent
 
 
 def invoke_line(args: list[str]) -> str:
@@ -147,6 +179,8 @@ def _judge(record: dict[str, Any], event_id: str, team: str, now_ms: int) -> tup
     )
     if not isinstance(sender, str) or not isinstance(digest, str) or not isinstance(text, str):
         raise ReleaseAuthoriseError("refused: the verified record is malformed")
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
+        raise ReleaseAuthoriseError("refused: the body hash does not match the message text")
     if not isinstance(sent, int) or isinstance(sent, bool):
         raise ReleaseAuthoriseError("refused: the verified record has no send time")
     if sent - now_ms > FUTURE_SKEW_MS:

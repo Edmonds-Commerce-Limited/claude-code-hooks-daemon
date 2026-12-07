@@ -70,6 +70,7 @@ from claude_code_hooks_daemon.core.release_authorise import (
     ReleaseAuthoriseError,
     authorise,
     invoke_line,
+    main_checkout_root,
 )
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.daemon import paths as daemon_paths
@@ -10754,16 +10755,19 @@ def cmd_release_authorise(args: argparse.Namespace) -> int:
 
     Args:
         args: Parsed CLI arguments with ``teamchat`` (event id), ``team``,
-            ``json`` and optional ``project_root``.
+            ``json``. There is no project-root override: the replay ledger and
+            the team list live at the main checkout, shared by every worktree.
 
     Returns:
-        0 when accepted, 1 when refused, 2 on an unresolvable project root.
+        0 when accepted, 1 when refused (including outside a git repository).
     """
     from claude_code_hooks_daemon.config.models import Config
 
-    project_root = resolve_tree_root(args)
-    if project_root is None:
-        return 2
+    try:
+        project_root = main_checkout_root(Path.cwd())
+    except ReleaseAuthoriseError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     config = Config.load_or_default(Config.project_config_path(project_root))
     try:
         accepted = authorise(
@@ -16135,13 +16139,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_release_authorise.add_argument(
         "--json", action="store_true", help="Print the accepted record as JSON"
-    )
-    parser_release_authorise.add_argument(
-        "--project-root",
-        dest="project_root",
-        metavar="PATH",
-        default=None,
-        help="Project root override (default: auto-detected)",
     )
     parser_release_authorise.set_defaults(func=cmd_release_authorise)
 

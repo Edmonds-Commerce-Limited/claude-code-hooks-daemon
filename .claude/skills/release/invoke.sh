@@ -33,6 +33,44 @@ if [[ "${RELEASE_MODE}" == "hotfix" ]]; then
 fi
 VERSION="${VERSION:-auto}"
 
+# Teamchat route (Plan 00643): `bin/hooks-daemon release-authorise` leaves
+# untracked/release-authorisation.json at the MAIN checkout. It authorises this
+# invocation only when it is under 24 hours old and its args equal the args
+# given here. It is moved aside once consumed so it can never authorise a
+# second release.
+AUTHORISED_BY="terminal"
+AUTH_COMMON_DIR=""
+if ! AUTH_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+    AUTH_COMMON_DIR=""
+fi
+if [[ -n "${AUTH_COMMON_DIR}" ]]; then
+    AUTH_FILE="$(dirname "${AUTH_COMMON_DIR}")/untracked/release-authorisation.json"
+    if [[ -f "${AUTH_FILE}" ]]; then
+        AUTH_EVENT=""
+        # An unreadable or malformed file simply does not authorise: the
+        # script prints nothing and the invocation stays `terminal`.
+        if ! AUTH_EVENT="$(python3 -I -c '
+import json, sys
+from datetime import datetime, timedelta, timezone
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        state = json.load(handle)
+    accepted = datetime.fromisoformat(state["accepted_at"])
+    fresh = datetime.now(timezone.utc) - accepted < timedelta(hours=24)
+    if fresh and state["args"] == sys.argv[2:]:
+        print(state["event_id"])
+except (OSError, ValueError, KeyError, TypeError) as exc:
+    print("authorisation file ignored: %s" % exc, file=sys.stderr)
+' "${AUTH_FILE}" "$@")"; then
+            AUTH_EVENT=""
+        fi
+        if [[ -n "${AUTH_EVENT}" ]]; then
+            AUTHORISED_BY="teamchat:${AUTH_EVENT}"
+            mv -- "${AUTH_FILE}" "${AUTH_FILE%.json}.used.json"
+        fi
+    fi
+fi
+
 SLATE_ACCEPT_FLAG=""
 if [[ "${WIP_MODE}" == "accept-wip" || "${RELEASE_MODE}" == "hotfix" ]]; then
     SLATE_ACCEPT_FLAG="--accept"
@@ -45,6 +83,10 @@ cat <<PROMPT
 Overview", "The release state file" and "The Release Pull Request and the
 Merge Freeze" now, then follow its numbered steps in order.** This prompt adds
 only what depends on this invocation.
+
+authorised_by: ${AUTHORISED_BY}
+
+Record that exact value as the \`authorised_by\` field of the state file.
 
 ## Resuming?
 

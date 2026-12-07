@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from collections.abc import Callable
@@ -17,6 +18,7 @@ from claude_code_hooks_daemon.core.release_authorise import (
     ReleaseAuthoriseError,
     authorise,
     invoke_line,
+    main_checkout_root,
     parse_release_args,
     run_teamchat_verify,
 )
@@ -25,6 +27,10 @@ NOW_MS = 1_796_700_000_000
 EVENT_ID = "$Inqq-example"
 TEAM = "hooks-daemon"
 REAL_TEXT = "/release patch - \n\npatch level releases ..."
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _record(**overrides: Any) -> dict[str, Any]:
@@ -37,13 +43,15 @@ def _record(**overrides: Any) -> dict[str, Any]:
         "from": "@joseph:hooks-daemon.teamchat.internal",
         "room": "questions",
         "text": REAL_TEXT,
-        "body_sha256": "abc123",
+        "body_sha256": None,
         "sent_ms": NOW_MS - 60_000,
         "human": True,
         "question": "none",
         "headline": None,
     }
     record.update(overrides)
+    if "body_sha256" not in overrides:
+        record["body_sha256"] = _sha(record["text"]) if isinstance(record["text"], str) else "x"
     return record
 
 
@@ -85,14 +93,32 @@ class TestParseReleaseArgs:
             ("/release patch hotfix", ["patch", "hotfix"]),
             ("/release minor accept-wip", ["minor", "accept-wip"]),
             ("/release hotfix", ["hotfix"]),
-            ("/release   major   accept-wip  trailing words", ["major", "accept-wip"]),
+            ("/release   major   accept-wip  ", ["major", "accept-wip"]),
             ("/release patch\nminor", ["patch"]),
-            ("/release please", []),
-            ("/release patch hotfix accept-wip", ["patch", "hotfix"]),
+            ("/release patch -", ["patch"]),
+            ("/release patch — :", ["patch"]),
+            ("/release - \n\nis blocked on X", []),
         ],
     )
     def test_accepted_shapes(self, text: str, expected: list[str]) -> None:
         assert parse_release_args(text) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "/release is blocked on X",
+            "/release majro",
+            "/release please",
+            "/release patch hotfix accept-wip",
+            "/release major accept-wip trailing words",
+            "/release patch urgent -",
+            "/release 3.78",
+            "/release accept-wip patch",
+        ],
+    )
+    def test_unrecognised_first_line_word_refuses(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="unrecognised"):
+            parse_release_args(text)
 
     @pytest.mark.parametrize(
         "text",
@@ -139,6 +165,10 @@ class TestRefusals:
     def test_record_fields(self, tmp_path: Path, override: dict[str, Any]) -> None:
         with pytest.raises(ReleaseAuthoriseError):
             _authorise(tmp_path, _record(**override))
+
+    def test_body_hash_mismatch(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="hash"):
+            _authorise(tmp_path, _record(body_sha256=_sha("something else")))
 
     def test_stale_message(self, tmp_path: Path) -> None:
         old = _record(sent_ms=NOW_MS - 24 * 3600 * 1000 - 1)
@@ -192,7 +222,7 @@ class TestAcceptance:
         assert state["event_id"] == EVENT_ID
         assert state["team"] == TEAM
         assert state["from"] == "@joseph:hooks-daemon.teamchat.internal"
-        assert state["body_sha256"] == "abc123"
+        assert state["body_sha256"] == _sha(REAL_TEXT)
         assert state["args"] == ["patch"]
         assert state["authorised_by"] == f"teamchat:{EVENT_ID}"
         assert state["accepted_at"]
@@ -225,6 +255,61 @@ class TestAcceptance:
             invoke_line(["patch", "hotfix"]) == "bash .claude/skills/release/invoke.sh patch hotfix"
         )
         assert invoke_line([]) == "bash .claude/skills/release/invoke.sh"
+
+
+def _git(cwd: Path, *argv: str) -> None:
+    subprocess.run(["git", *argv], cwd=cwd, check=True, capture_output=True)
+
+
+class TestMainCheckoutRoot:
+    """The ledger lives at the main checkout, whichever worktree runs the verb."""
+
+    def test_worktree_resolves_to_main_checkout(self, tmp_path: Path) -> None:
+        main = tmp_path / "main"
+        main.mkdir()
+        _git(main, "init", "-q")
+        _git(
+            main,
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=n",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        )
+        tree = tmp_path / "tree"
+        _git(main, "worktree", "add", "-q", str(tree), "-b", "wt")
+        assert main_checkout_root(tree) == main.resolve()
+        assert main_checkout_root(main) == main.resolve()
+
+    def test_same_event_refused_from_another_worktree(self, tmp_path: Path) -> None:
+        main = tmp_path / "main"
+        main.mkdir()
+        _git(main, "init", "-q")
+        _git(
+            main,
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=n",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        )
+        tree = tmp_path / "tree"
+        _git(main, "worktree", "add", "-q", str(tree), "-b", "wt")
+        _authorise(main_checkout_root(main))
+        with pytest.raises(ReleaseAuthoriseError, match="already"):
+            _authorise(main_checkout_root(tree))
+
+    def test_not_a_repository_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="git"):
+            main_checkout_root(tmp_path)
 
 
 class TestRunTeamchatVerify:

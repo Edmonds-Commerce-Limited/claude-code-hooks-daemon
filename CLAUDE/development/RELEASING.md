@@ -23,7 +23,12 @@ refusal means no release. Coordinator-started releases are a separate, later
 route (Plan 00643).
 
 The state file records which route started the release as `authorised_by`:
-`terminal` or `teamchat:<event-id>`.
+`terminal` or `teamchat:<event-id>`. `invoke.sh` decides it and prints
+`authorised_by: <value>` at the top of its prompt: `teamchat:<event-id>` only
+when `untracked/release-authorisation.json` (at the main checkout) is under 24
+hours old and its args equal the args `invoke.sh` was given, otherwise
+`terminal`. A consumed file is renamed `release-authorisation.used.json`, so it
+never authorises a second release.
 
 ### Why — this is not ceremony
 
@@ -76,7 +81,8 @@ recorded WHERE A COMPACTION CANNOT REACH — on disk, not in context.
 ### The release state file
 
 `/release` MUST write `untracked/release-state.json` as its first action, and
-update it as each numbered step completes:
+update it as each numbered step completes. Record the value `invoke.sh` printed
+after `authorised_by:` as the file's `authorised_by` field:
 
 ```json
 {
