@@ -30,10 +30,10 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.scratch_caps import CapCounts, CapLevel, evaluate_caps
 from claude_code_hooks_daemon.core.scratch_inventory import (
-    INVENTORY_FILE,
     Inventory,
     InventoryEntry,
     inventory_caps,
+    inventory_path,
     listed_entries,
     read_inventory,
 )
@@ -150,10 +150,8 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny at block; advise in advise mode or when the deny would strand."""
-        if not self.matches(hook_input):
-            return GatingResult(decision=Decision.ALLOW)
         root = self._project_root()
-        inventory = read_inventory(root / "untracked" / INVENTORY_FILE).inventory
+        inventory = read_inventory(inventory_path(root)).inventory
         if inventory is None:
             return GatingResult(decision=Decision.ALLOW)
         caps = self._caps(root)

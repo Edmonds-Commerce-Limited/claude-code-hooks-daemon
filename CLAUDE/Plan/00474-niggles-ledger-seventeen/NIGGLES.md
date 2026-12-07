@@ -10384,7 +10384,7 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: HIGH. Silent loss of committed work.
 
-**Status**: Fixed. `worktree_hold` also holds when any HEAD-reflog commit is not reachable from a shared ref, and when the reflog cannot be read.
+**Status**: Fixed. `worktree_hold` also holds when any HEAD-reflog commit is not reachable from a shared ref, and when the reflog cannot be read. Review follow-up: reflog commits are checked in batches of 500 so no command line overflows the argument limit (the git runner takes arguments only, no `--stdin`); a reflog entry whose object is gone is skipped while an older reflog-only commit still holds; the release reason names the lock and reflog checks.
 
 ### N890 — scratch sweep: a `git worktree lock`ed detached worktree is archived and deleted
 
@@ -10394,4 +10394,102 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM.
 
-**Status**: Fixed. A locked worktree is held, with the `git worktree unlock` advice.
+**Status**: Fixed. A locked worktree is held, with the `git worktree unlock` advice. Review follow-up: the lock is read through an injectable reader, and a lock state that cannot be read (for example a permission error) holds the worktree.
+
+### N892 — human_approval_check: a merge into main from a linked worktree via `git -C <main>` or `cd <main>` is not classified
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 1).
+
+**Evidence**: `moves_main` read the checked-out branch from the hook cwd and ignored the run's `-C` and `cd` directory, so `git -C <main> merge x` from a linked worktree classified as no act.
+
+**Severity**: MEDIUM. A fail-open in a guard (advise by default).
+
+**Status**: Fixed. The run's own directory (`invocation_directory`) is read, and a run whose directory cannot be placed (`cd -`, `$VAR`) counts as MERGE_MAIN. Real-repo tests cover the `-C`, `cd`, `cd -` and `$VAR` forms.
+
+### N893 — branch_reject_dispatch_gate: the "no Agent-denier after priority 59" invariant was pinned by number only
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 2).
+
+**Evidence**: the test asserted `== 59`; nothing failed if a later handler could deny an Agent call, which would burn a recorded nonce.
+
+**Severity**: MEDIUM.
+
+**Status**: Fixed. A registry-level test walks every built-in PreToolUse handler past the gate and fails if one tagged BLOCKING or SAFETY accepts an Agent/Task dispatch.
+
+### N894 — scratch: the inventory path and scratch root were spelled in three places
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 3).
+
+**Status**: Fixed. `core.scratch_inventory.inventory_path()` is the one spelling, used by the cap guard and the sweep; `scratch_unowned_entry` derives its root from `ProjectPath.SCRATCH_DIR`.
+
+### N895 — stale "discovery would register it twice" docstrings
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 4).
+
+**Status**: Fixed. The `human_approval_check` module docstring and the `sets_world_writable` docstring no longer claim double registration (`is_discoverable_handler` filters by module). The `names_a_deletion` docstring was already clean.
+
+### N896 — ci_state_reading and auto_continue_stop arm coordinator text in a session with no team runtime
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 5).
+
+**Status**: Fixed. Both return not-armed when the session carries no team runtime, before resolving the seat, so a probe fault in a seatless project adds nothing.
+
+### N897 — scratch_cap_guard.handle re-ran matches()
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 6).
+
+**Status**: Fixed. The redundant re-check is removed; the chain has already matched.
+
+### N898 — no handler-level test of the widened dangerous_permissions deny
+
+**Source**: the v3.77.0 Step 10 code review, handlers slice (finding 7).
+
+**Status**: Fixed. `test_dangerous_permissions.py` pins deny and near-miss cases for install, setfacl, umask, symbolic and leading-zero modes. Found while writing them: `install -m0666` (no space before the mode) is not matched, because `\b` has no boundary between `m` and `0`. Left open, filed here for a follow-up.
+
+### N899 — branch_cleanup.push_leased_deletes was an alias of \_push_deletes
+
+**Source**: the v3.77.0 Step 10 code review, core slice (N1).
+
+**Status**: Fixed. `_push_deletes` is renamed `push_leased_deletes`; the wrapper is gone and the callers and tests use the one name.
+
+### N900 — server shutdown: socket and PID-file removal could raise and leave the daemon hung
+
+**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (S1).
+
+**Evidence**: `HooksDaemon._release_runtime_paths` did exists-then-unlink with no error handling, and Plan 00648 made it the first step of `shutdown()` (also run by the RSS recycle). A concurrent removal raised `FileNotFoundError`, skipping the drain and `shutdown_event.set()`; the process then waited for ever.
+
+**Severity**: MEDIUM.
+
+**Status**: Fixed. Removal is `unlink(missing_ok=True)` inside a narrow `OSError` catch that logs and continues, so shutdown always completes.
+
+### N901 — server shutdown removed paths a successor daemon owned
+
+**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (S2).
+
+**Evidence**: the in-process shutdown deleted the socket, PID file and events dir whatever they then named; a successor bound on the same paths lost them.
+
+**Severity**: MEDIUM.
+
+**Status**: Fixed. The daemon records the socket's (device, inode) at bind and removes the socket only while it matches; the PID file and events dir go only while the PID file names this process. Unconfirmed ownership leaves the path.
+
+### N902 — new config lookups ignored `hooks-daemon.yml`
+
+**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (S3).
+
+**Evidence**: worktree evacuation, the scratch inventory, branch commands, the project census, scratch-dir creation and the usage environment loaded only `.claude/hooks-daemon.yaml`, running on defaults in a `.yml` project.
+
+**Severity**: MEDIUM.
+
+**Status**: Fixed for `daemon/`, `core/project_census.py` and `utils/`. `Config.project_config_path(root)` (names in `PROJECT_CONFIG_FILE_NAMES`) is the one resolver and `Config.find_and_load` and `cli._project_config` use the same names. Three handler call sites (`scratch_cap_guard`, `scratch_sweep`, `owner_wait_stop_guard`) are still `.yaml`-only and are left to the handler slice.
+
+### N903 — teamchat seat probe waited unbounded when the group kill was refused
+
+**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (N1).
+
+**Status**: Fixed. A refused group kill now kills the leader directly, and the reap waits at most `REAP_TIMEOUT_SECONDS`.
+
+### N904 — delete-branch built the remote reject route twice per branch
+
+**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (N2).
+
+**Status**: Fixed. The route is built once in the command and passed to `_has_remote_verdict` and `_delete_rejected_remotes`.

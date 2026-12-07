@@ -1503,7 +1503,7 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
     outcome.deleted += deleted
     outcome.remaining += [name for name in local if name not in deleted]
     if tips:
-        gone, push_refusals = _push_deletes(repo, config.remote, tips)
+        gone, push_refusals = push_leased_deletes(repo, config.remote, tips)
         outcome.skipped += push_refusals
         outcome.deleted_remote += [f"{config.remote}/{name}" for name in gone]
         outcome.remaining += [name for name in tips if name not in gone]
@@ -1664,7 +1664,7 @@ def delete_remote_branches(
     Every name is judged by the remote-delete guard's own proof
     (:func:`prove_remote_merged`, including the surviving-content tier), with the whole
     batch as ``also_deleting`` so no branch vouches for another. An accepted branch is
-    deleted under a lease on its proven tip (:func:`_push_deletes`) and reported with
+    deleted under a lease on its proven tip (:func:`push_leased_deletes`) and reported with
     the ``git push <remote> <sha>:refs/heads/<name>`` line that restores it. A refused
     name is reported in ``skipped`` with the reason and nothing is pushed for it.
     """
@@ -1690,7 +1690,7 @@ def delete_remote_branches(
         ]
     gone: list[str] = []
     if tips:
-        gone, push_refusals = _push_deletes(repo, config.remote, tips)
+        gone, push_refusals = push_leased_deletes(repo, config.remote, tips)
         refused += push_refusals
     return CleanupReport(
         skipped=tuple(refused),
@@ -1704,11 +1704,6 @@ def delete_remote_branches(
 def push_leased_deletes(
     repo: Path, remote: str, tips: Mapping[str, str]
 ) -> tuple[list[str], list[str]]:
-    """The public name of :func:`_push_deletes`, for the no-value remote route (N763)."""
-    return _push_deletes(repo, remote, tips)
-
-
-def _push_deletes(repo: Path, remote: str, tips: Mapping[str, str]) -> tuple[list[str], list[str]]:
     """Delete each remote branch under a lease on its proven tip: ``(deleted, refusals)``.
 
     The lease makes git reject a ref whose remote tip moved after the proof, so a

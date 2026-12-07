@@ -80,6 +80,7 @@ def _input(command: str = COMMAND, stdout: str = QUEUED_RECENT, **extra: Any) ->
         "tool_name": "Bash",
         "tool_input": {"command": command},
         "tool_response": {"stdout": stdout, "stderr": "", "interrupted": False},
+        "teamchat_runtime": "/run/team",
         **extra,
     }
 
@@ -153,6 +154,14 @@ class TestGate:
     def test_a_raising_resolver_counts_as_armed(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING):
             assert "QUEUED" in _text(_handler(RuntimeError("probe")), _input())
+
+    def test_a_session_with_no_team_runtime_is_untouched_even_if_the_probe_would_fault(
+        self,
+    ) -> None:
+        handler = _handler(RuntimeError("probe"))
+        assert _text(handler, _input(teamchat_runtime="")) == ""
+        assert isinstance(handler._resolver, _Resolver)
+        assert handler._resolver.calls == 0
 
     def test_nothing_to_say_never_probes(self) -> None:
         handler = _handler()

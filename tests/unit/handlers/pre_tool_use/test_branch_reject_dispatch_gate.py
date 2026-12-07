@@ -398,3 +398,58 @@ class TestGuidance:
         hook_input = {"tool_name": payload.tool_name, "tool_input": payload.tool_input}
         assert strict.matches(hook_input) is True
         assert strict.handle(hook_input).decision != Decision.DENY
+
+
+class TestNoAgentDenierRunsAfterTheGate:
+    """The gate's ALLOW records the dispatch, so a later deny would burn the nonce.
+
+    Pinned against the real registry (not the number 59): every built-in PreToolUse
+    handler that accepts a dispatch call and runs after the gate must be unable to deny.
+    """
+
+    DISPATCH_PROBES = tuple(
+        {
+            "tool_name": tool_name,
+            "tool_input": {
+                "subagent_type": subagent_type,
+                "description": "work",
+                "prompt": "do the thing",
+                "run_in_background": run_in_background,
+            },
+        }
+        for tool_name in ("Agent", "Task")
+        for subagent_type in ("general-purpose", REVIEWER_AGENT_TYPE)
+        for run_in_background in (False, True)
+    )
+    DENYING_TAGS = frozenset({HandlerTag.BLOCKING, HandlerTag.SAFETY})
+
+    @pytest.fixture(autouse=True)
+    def _project_context(self) -> None:
+        from claude_code_hooks_daemon.core.project_context import ProjectContext
+
+        if not ProjectContext.is_initialized():
+            ProjectContext.initialize(
+                Path(__file__).resolve().parents[4] / ".claude" / "hooks-daemon.yaml"
+            )
+
+    def test_no_handler_after_the_gate_can_deny_a_dispatch(self) -> None:
+        from claude_code_hooks_daemon.handlers.registry import iter_builtin_handler_classes
+
+        gate_priority = Priority.BRANCH_REJECT_DISPATCH_GATE
+        offenders: list[str] = []
+        examined = 0
+        for ref in iter_builtin_handler_classes():
+            if ref.event_dir != "pre_tool_use":
+                continue
+            instance = ref.handler_cls()
+            if instance.priority <= gate_priority:
+                continue
+            examined += 1
+            can_deny = bool(self.DENYING_TAGS & set(instance.tags))
+            if can_deny and any(instance.matches(probe) for probe in self.DISPATCH_PROBES):
+                offenders.append(f"{ref.handler_cls.__name__} ({instance.priority})")
+        assert examined > 0, "the registry walk found no handler after the gate"
+        assert offenders == [], (
+            f"handlers after the branch-reject gate (priority {gate_priority}) can deny an "
+            f"Agent/Task call, which would burn the nonce it recorded: {offenders}"
+        )

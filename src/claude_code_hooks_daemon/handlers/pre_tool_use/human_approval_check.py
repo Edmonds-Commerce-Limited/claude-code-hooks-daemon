@@ -18,10 +18,8 @@ coordinator; nothing is assumed for a sub-agent. Anything that fails BEFORE armi
 session must see no change. Anything that fails AFTER arming is the mode's
 refusal: ``block`` denies, ``advise`` allows with the refusal as context.
 
-The detectors are the sibling handlers' public module functions. The handler
-classes themselves are deliberately not imported: discovery registers every
-handler class found in a module's namespace, so importing one would register
-it twice.
+The detectors are the sibling handlers' public module functions, which are the
+seam this module uses; the sibling handler classes are not needed here.
 
 The verifier (``DEFAULT_VERIFIER``) runs ``teamchat verify <id> --room
 questions`` per the fedora-desktop issue 369 contract as its peer relayed it,
@@ -63,6 +61,10 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.merge_to_main_approval impor
 from claude_code_hooks_daemon.utils.command_position import command_position_segments
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, git_invocations
+from claude_code_hooks_daemon.utils.git_invocation_directory import (
+    invocation_directory,
+    placement_problem,
+)
 from claude_code_hooks_daemon.utils.git_sync import default_branch
 from claude_code_hooks_daemon.utils.human_approval import (
     DEFAULT_VERIFIER,
@@ -273,7 +275,13 @@ def moves_main(command: str, cwd: Path) -> bool:
             return True
         if branch == _START:
             target = next(iter(_positionals(run.arguments)), "")
-            if target not in defaults and merge_lands_on_main(cwd, target) is not False:
+            if target in defaults:
+                continue
+            # The run's own directory (`cd`, `git -C`), not the hook cwd; one that
+            # cannot be placed counts as main (fail closed).
+            if placement_problem(run, cwd) is not None:
+                return True
+            if merge_lands_on_main(invocation_directory(run, cwd), target) is not False:
                 return True
     return False
 

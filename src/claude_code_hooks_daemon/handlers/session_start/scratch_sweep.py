@@ -31,9 +31,9 @@ from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.scratch_caps import CapLevel
 from claude_code_hooks_daemon.core.scratch_inventory import (
-    INVENTORY_FILE,
     InventoryReading,
     inventory_caps,
+    inventory_path,
     read_inventory,
 )
 from claude_code_hooks_daemon.core.scratch_session import (
@@ -217,7 +217,7 @@ class ScratchSweepHandler(SessionStartVerifiable, SessionStartHandlerBase):
     def verify_still_needed(self) -> bool:
         """True while an entry is due or a cap is at warn; reads the cached inventory only."""
         project_root = self._get_project_root()
-        reading = read_inventory(project_root / DaemonPath.UNTRACKED_DIR / INVENTORY_FILE)
+        reading = read_inventory(inventory_path(project_root))
         return sweep_action_required(reading, _caps_config(project_root))
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
@@ -255,7 +255,7 @@ class ScratchSweepHandler(SessionStartVerifiable, SessionStartHandlerBase):
             )
         command = daemon_cli_command_for_docs("scratch", "new")
         project_root = self._get_project_root()
-        reading = read_inventory(project_root / DaemonPath.UNTRACKED_DIR / INVENTORY_FILE)
+        reading = read_inventory(inventory_path(project_root))
         report = render_inventory_report(reading, _caps_config(project_root), now=time.time())
         _start_refresh(project_root)
         return AdvisoryResult(

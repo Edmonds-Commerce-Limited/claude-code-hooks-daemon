@@ -342,6 +342,75 @@ class TestClassifyActs:
         assert ActClass.MERGE_MAIN in classify_acts("gh pr merge 12", Path(CWD))
 
 
+# --- a merge into main made from a linked worktree ------------------------------------
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.fixture
+def main_and_linked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A real repo on ``main`` and a linked worktree on ``feature``; real branch reading."""
+    from claude_code_hooks_daemon.handlers.pre_tool_use import merge_to_main_approval as real
+
+    monkeypatch.setattr(module, "merge_lands_on_main", real.merge_lands_on_main)
+    main = tmp_path / "m"
+    main.mkdir()
+    _git(main, "init", "-b", "main")
+    (main / "f").write_text("x")
+    _git(main, "add", "f")
+    _git(main, "commit", "-m", "init")
+    linked = tmp_path / "wt"
+    _git(main, "worktree", "add", "-b", "feature", str(linked))
+    return main, linked
+
+
+class TestMergeFromLinkedWorktree:
+    def test_plain_merge_in_the_linked_worktree_is_not_merge_main(
+        self, main_and_linked: tuple[Path, Path]
+    ) -> None:
+        _main, linked = main_and_linked
+        assert ActClass.MERGE_MAIN not in classify_acts("git merge feature", linked)
+
+    def test_plain_merge_in_main_is_merge_main(self, main_and_linked: tuple[Path, Path]) -> None:
+        main, _linked = main_and_linked
+        assert ActClass.MERGE_MAIN in classify_acts("git merge feature", main)
+
+    def test_dash_c_to_the_main_checkout_is_merge_main(
+        self, main_and_linked: tuple[Path, Path]
+    ) -> None:
+        main, linked = main_and_linked
+        assert ActClass.MERGE_MAIN in classify_acts(f"git -C {main} merge feature", linked)
+
+    def test_cd_to_the_main_checkout_is_merge_main(
+        self, main_and_linked: tuple[Path, Path]
+    ) -> None:
+        main, linked = main_and_linked
+        assert ActClass.MERGE_MAIN in classify_acts(f"cd {main} && git merge feature", linked)
+
+    def test_dash_c_to_the_linked_worktree_from_main_is_not_merge_main(
+        self, main_and_linked: tuple[Path, Path]
+    ) -> None:
+        main, linked = main_and_linked
+        assert ActClass.MERGE_MAIN not in classify_acts(f"git -C {linked} merge feature", main)
+
+    def test_cd_dash_before_the_merge_fails_closed(
+        self, main_and_linked: tuple[Path, Path]
+    ) -> None:
+        _main, linked = main_and_linked
+        assert ActClass.MERGE_MAIN in classify_acts("cd - && git merge feature", linked)
+
+    def test_unexpandable_directory_fails_closed(self, main_and_linked: tuple[Path, Path]) -> None:
+        _main, linked = main_and_linked
+        assert ActClass.MERGE_MAIN in classify_acts("git -C $MAIN merge feature", linked)
+
+
 # --- the cite -----------------------------------------------------------------------
 
 

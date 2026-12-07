@@ -347,7 +347,7 @@ class TestForeignContentPreservedRemoteDelete:
         remote_url = _git(seed, "remote", "get-url", "origin")
         other = tmp_path / "other-clone"
         _git(tmp_path, "clone", "-q", "-b", _RC, remote_url, str(other))
-        real = branch_cleanup._push_deletes
+        real = branch_cleanup.push_leased_deletes
         planned = _git(other, "rev-parse", "HEAD")
         called: list[bool] = []
 
@@ -357,7 +357,7 @@ class TestForeignContentPreservedRemoteDelete:
             _git(other, "push", "-q", "origin", _RC)
             return real(repo, remote, tips)
 
-        monkeypatch.setattr(branch_cleanup, "_push_deletes", moved_first)
+        monkeypatch.setattr(branch_cleanup, "push_leased_deletes", moved_first)
         report = branch_cleanup.clean_sweep(seed, _CONFIG, dry_run=False, remote=True)
         assert called, "the remote delete was never attempted, so the lease went unexercised"
         assert f"origin/{_RC}" not in report.deleted_remote

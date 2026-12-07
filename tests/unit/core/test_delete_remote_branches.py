@@ -1,7 +1,7 @@
 """`delete_remote_branches`: the leased agent route for a remote branch the proof accepts.
 
 It is built on `prove_remote_merged` (so the surviving-content tier applies) and
-`_push_deletes` (so the delete holds a lease on the proven tip). A branch the proof
+`push_leased_deletes` (so the delete holds a lease on the proven tip). A branch the proof
 does not accept is refused and nothing is pushed.
 """
 
