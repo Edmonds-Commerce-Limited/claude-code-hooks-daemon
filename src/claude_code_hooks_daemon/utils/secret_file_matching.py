@@ -7043,7 +7043,7 @@ def _test_operand_indexes(words: list[str]) -> list[int]:
 
 
 _CASE_WORD: Final[re.Pattern[str]] = re.compile(r"(?<![\w.-])case(?![\w.-])")
-_COMMENT_PREFIXES: Final[str] = " \t;&|("
+_COMMENT_PREFIXES: Final[str] = " \t;&|(\n"
 #: A word ending in one of these takes the next word as its operand (a redirect, a here-string).
 _REDIRECT_ENDINGS: Final[tuple[str, ...]] = ("<", ">")
 
@@ -7066,10 +7066,23 @@ def _command_position_segments(command: str) -> list[tuple[int, int]]:
     index = 0
     length = len(command)
     ansi = False
+    refuse_rest = False  # a quote spanned a newline: the scanner may disagree with bash from here
+
+    def ansi_quote_at(quote: int) -> bool:
+        """True when the ``'`` at ``quote`` opens ``$'...'`` (an unescaped, unpaired ``$``)."""
+        run = 0
+        while quote - run > 0 and command[quote - run - 1] == "$":
+            run += 1
+        slashes = 0
+        while quote - run - slashes > 0 and command[quote - run - slashes - 1] == "\\":
+            slashes += 1
+        if slashes % 2 == 1 and run:
+            run -= 1  # the first `$` of the run is escaped
+        return run % 2 == 1
 
     def close(end: int, terminator: str) -> bool:
         text = command[start:end]
-        if not dirty and not pending and text.strip():
+        if not dirty and not pending and not refuse_rest and text.strip():
             segments.append((start, end))
         words = text.split()
         head = words[0] if words else ""
@@ -7082,6 +7095,11 @@ def _command_position_segments(command: str) -> list[tuple[int, int]]:
     while index < length:
         char = command[index]
         top = stack[-1] if stack else ""
+        if top in {"sq", "dq", "bt"} and (
+            char == "\n" or (char == "\\" and command.startswith("\n", index + 1))
+        ):
+            dirty = True
+            refuse_rest = True
         if top == "sq":
             if char == "\\" and ansi:
                 index += 1
@@ -7110,7 +7128,7 @@ def _command_position_segments(command: str) -> list[tuple[int, int]]:
             index = length if newline == -1 else newline - 1
         elif char == "'":
             stack.append("sq")
-            ansi = index > 0 and command[index - 1] == "$"
+            ansi = ansi_quote_at(index)
         elif char == '"':
             stack.append("dq")
         elif char == "`":

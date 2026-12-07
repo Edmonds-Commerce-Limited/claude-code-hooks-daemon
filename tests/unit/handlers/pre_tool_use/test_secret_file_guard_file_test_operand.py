@@ -274,3 +274,34 @@ class TestAnExpandedReadOfAFileTestedNameIsStillARead:
     def test_as_written_content(self, project: Path, read: str) -> None:
         content = f"#!/bin/bash\nif [ -f secretlink ]; then\n  {read}\nfi\n"
         assert _write(project, content) is Decision.DENY
+
+
+_Q = "'"
+_TEST = f"[ -f {_N} ]"
+#: Scripts where the scanner's quote state could diverge from bash's: each hides a read.
+_QUOTE_DIVERGENCE = (
+    f"# don{_Q}t\necho {_Q}x\n{_TEST}\n{_Q} | xargs cat",
+    f"true\n# it{_Q}s fine\nprintf {_Q}%s\\n{_Q} {_Q}a\n{_TEST}\n{_Q} | xargs cat",
+    f"echo $${_Q}\\{_Q}X{_Q}\n{_TEST}\n{_Q} | xargs cat",
+    f"echo \\${_Q}\\{_Q}X{_Q}\n{_TEST}\n{_Q} | xargs cat",
+    f'echo "a\nb"\n{_TEST} && cat {_N}',
+    f"echo {_Q}a\nb{_Q}\n{_TEST} && cat {_N}",
+)
+
+
+class TestAScannerThatDisagreesWithBashFailsClosed:
+    """A comment apostrophe, ``$$'`` and a multi-line quote never earn the exemption."""
+
+    @pytest.mark.parametrize("command", _QUOTE_DIVERGENCE)
+    def test_as_a_bash_command(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _QUOTE_DIVERGENCE)
+    def test_as_written_content(self, project: Path, command: str) -> None:
+        assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
+
+    def test_a_test_before_the_first_multi_line_quote_stays_exempt(self, project: Path) -> None:
+        assert _bash(project, "[ -f lnk ] && echo ok\necho 'a\nb'") is Decision.ALLOW
+
+    def test_a_comment_apostrophe_before_a_real_test_stays_allowed(self, project: Path) -> None:
+        assert _write(project, "#!/bin/bash\n# don't\n[ -f lnk ] && echo ok\n") is Decision.ALLOW
