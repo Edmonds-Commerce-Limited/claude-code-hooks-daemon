@@ -349,7 +349,7 @@ def status_context_tokens(hook_input: Mapping[str, object]) -> float:
     if not isinstance(context, Mapping):
         return 0.0
     total = context.get("total_input_tokens")
-    if isinstance(total, int | float) and total > 0:
+    if isinstance(total, int | float) and not isinstance(total, bool) and total > 0:
         # used_percentage is progress to the auto-compact trigger, not a share of the window.
         return float(total)
     used = float(context.get("used_percentage") or 0)

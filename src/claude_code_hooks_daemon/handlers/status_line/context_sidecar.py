@@ -62,6 +62,7 @@ from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     is_compact_urgent,
     is_critical,
     is_red,
+    read_total_input_tokens,
     tier_window_size,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -150,8 +151,7 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         ctx_data = hook_input.get("context_window", {})
         used_pct = float(ctx_data.get("used_percentage") or 0)
         window_size = int(ctx_data.get("context_window_size") or 0)
-        raw_tokens = ctx_data.get("total_input_tokens")
-        total_tokens = float(raw_tokens) if isinstance(raw_tokens, int | float) else None
+        total_tokens = read_total_input_tokens(ctx_data)
         # Same re-basing as the status line: used_percentage is progress to the
         # auto-compact trigger, so red/critical/compact_urgent are judged by the
         # 200k tier and fire shortly before Claude Code compacts, not at 60% of it.

@@ -43,12 +43,13 @@ currently present in the status-line hook_input, so it cannot be surfaced here.
 
 Context usage shows two figures when the payload carries ``total_input_tokens``:
 tokens held against the model's full window (``284K/1M``) and the percentage of
-the way to Claude Code's auto-compact trigger (``71% to compact``). Since Claude
-Code v2.1.336 ``used_percentage`` is that progress figure (of the auto-compact
-window, or of ``context_window_size`` with auto-compact off), so on a 1M model it
-is judged against the 200k tier, not the 1M one — see
-``context_tiers.tier_window_size`` for the detection and the thresholds' reason.
-Without ``total_input_tokens`` only the plain percentage shows, judged as below.
+the way to the auto-compact window (``71% to compact``). Since Claude Code v2.1.336
+``used_percentage`` is a share of the auto-compact window (of ``context_window_size``
+with auto-compact off), so when that window is smaller than the model's it is judged
+against the 200k tier, not the 1M one — see ``context_tiers.is_compact_relative``
+for the detection and ``tier_window_size`` for the thresholds' reason. When the
+window cannot be shown to be smaller (auto-compact off, ``total_input_tokens`` absent
+or ambiguous at low usage) the label stays the plain percentage, judged as below.
 
 Context usage (quarter circle icons with color-coded percentages):
 
@@ -101,6 +102,8 @@ from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     TierThresholds,
     classify_context,
     format_tokens,
+    is_compact_relative,
+    read_total_input_tokens,
     tier_window_size,
 )
 from claude_code_hooks_daemon.handlers.status_line.settings_reader import (
@@ -209,17 +212,15 @@ class ModelContextHandler(StatusLineHandlerBase):
 
         # Get quarter circle icon and colors based on usage threshold
         window_size = ctx_data.get("context_window_size") or 0
-        total_tokens = ctx_data.get("total_input_tokens")
-        if not isinstance(total_tokens, int | float):
-            total_tokens = None
+        total_tokens = read_total_input_tokens(ctx_data)
         tier_size = tier_window_size(used_pct, window_size, total_tokens)
         ctx_icon, icon_color, pct_color = self._get_context_icon_and_color(
             used_pct, window_size=tier_size
         )
 
-        # used_percentage is progress to the auto-compact trigger when the tier
-        # was re-based (see tier_window_size); otherwise a share of the window.
-        compact_relative = tier_size != window_size
+        # used_percentage is progress to a smaller auto-compact window when
+        # is_compact_relative says so; otherwise a share of the window.
+        compact_relative = is_compact_relative(used_pct, window_size, total_tokens)
         pct_text = f"{used_pct:.0f}% to compact" if compact_relative else f"{used_pct:.1f}%"
         tokens_text = ""
         if total_tokens is not None and window_size > 0:

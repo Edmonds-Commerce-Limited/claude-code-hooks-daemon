@@ -2770,6 +2770,10 @@ class SidecarReading:
     # Plan 00603: the context window in tokens, for the idle-compaction token
     # floor. 0 when the sidecar predates the field, which fails that gate closed.
     window_size: int = 0
+    # Tokens the context holds (the payload's ``total_input_tokens``). 0 when the
+    # sidecar predates the field. ``pct`` is progress to the auto-compact trigger,
+    # so ``pct * window_size`` overstates the context; this is the real figure.
+    total_input_tokens: int = 0
     # Plan 00479 Task 9.3: None when absent (an older daemon) or malformed.
     compact_before_limit: CompactBeforeLimit | None = None
 
@@ -3761,6 +3765,7 @@ def _build_sidecar_reading(
         stale=(now - ts) > freshness_seconds,
         model_id=str(data.get("model_id", "")),
         window_size=_coerce_int(data.get("window_size")),
+        total_input_tokens=_coerce_int(data.get("total_input_tokens")),
         compact_before_limit=_parse_compact_before_limit(data.get("compact_before_limit"), now=now),
     )
 
@@ -7178,7 +7183,9 @@ class CompactStateMachine:
             if not _tier_at_or_above(reading.tier, policy.idle_compact_tier):
                 return None
             gate = f"tier {reading.tier}"
-        tokens = int(reading.pct / 100.0 * reading.window_size)
+        # The real token count when the daemon sends it; ``pct`` is relative to
+        # the auto-compact trigger, so pct * window only estimates for older daemons.
+        tokens = reading.total_input_tokens or int(reading.pct / 100.0 * reading.window_size)
         if reading.window_size <= 0 or tokens < policy.idle_compact_min_tokens:
             return None
         last = max(

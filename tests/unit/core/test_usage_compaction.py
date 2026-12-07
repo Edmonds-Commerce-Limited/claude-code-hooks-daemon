@@ -631,6 +631,18 @@ class TestContextTokens:
         }
         assert status_context_tokens(payload) == 284_000
 
+    def test_boolean_token_count_is_ignored(self) -> None:
+        from claude_code_hooks_daemon.core.usage_compaction import status_context_tokens
+
+        payload = {
+            "context_window": {
+                "used_percentage": 50,
+                "context_window_size": 200_000,
+                "total_input_tokens": True,
+            }
+        }
+        assert status_context_tokens(payload) == 100_000
+
     def test_missing_figures_are_zero(self) -> None:
         from claude_code_hooks_daemon.core.usage_compaction import status_context_tokens
 

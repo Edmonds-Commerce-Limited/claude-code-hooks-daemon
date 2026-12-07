@@ -10310,7 +10310,7 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Source**: GitHub issue #459 part (a).
 
-**Evidence**: since Claude Code v2.1.336 `context_window.used_percentage` is `total_input_tokens` as a percentage of the auto-compact window (400K by default on a 1M model), not of `context_window_size`. `model_context` and `context_sidecar` judged it against the 1M tier (critical 60), so "COMPACT NOW" and the supervisor's `compact_urgent` fired at 60% of the compact trigger, about 240K tokens.
+**Evidence**: since Claude Code v2.1.336 `context_window.used_percentage` is `total_input_tokens` as a percentage of the auto-compact window, not of `context_window_size`. On current native-1M models the `auto` window is 400K (`model-config.md`, "Compaction near 400K on a 1M model"); `/autocompact`, `--autocompact`, `autoCompactWindow` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set others. `model_context` and `context_sidecar` judged it against the 1M tier (critical 60), so "COMPACT NOW" and the supervisor's `compact_urgent` fired at 60% of the compact trigger, about 240K tokens.
 
 **Severity**: MEDIUM. A premature compact signal and a supervisor that compacts far too early on 1M models.
 

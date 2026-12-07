@@ -36,6 +36,7 @@ climbed past the critical threshold.
 """
 
 import enum
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 # Context threshold tier sizes, in tokens. The tier whose size threshold is
@@ -55,11 +56,9 @@ _FULL_PERCENT = 100
 _TOKENS_PER_THOUSAND = 1_000
 _TOKENS_PER_MILLION = 1_000_000
 
-# A percentage whose implied denominator is under this share of the full window
-# is progress to the auto-compact trigger, not a share of the window (see
-# ``tier_window_size``). 0.9 leaves room for rounding and for a 200k window whose
-# compact trigger sits just below it, yet is far from a 1M model's 0.4 ratio.
-_COMPACT_WINDOW_RATIO = 0.9
+# ``used_percentage`` is whole-number rounded; the true value is taken to lie
+# within this many points of it (see ``is_compact_relative``).
+_PCT_ROUNDING_TOLERANCE = 1.0
 
 # Yellow band starts at half of orange (e.g. orange=51 -> yellow=25).
 _YELLOW_DIVISOR = 2
@@ -152,30 +151,72 @@ def resolve_tier_thresholds(window_size: int, cfg: TierConfig) -> TierThresholds
     return cfg.t200k
 
 
+def read_total_input_tokens(ctx_data: Mapping[str, object]) -> float | None:
+    """The payload's ``total_input_tokens`` as a float, or None when absent or unusable.
+
+    Booleans, strings and negative numbers are rejected (fail closed to the
+    pre-existing behaviour, which does not use the figure).
+    """
+    value = ctx_data.get("total_input_tokens")
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        return None
+    return float(value)
+
+
+def is_compact_relative(
+    used_pct: float, window_size: int, total_input_tokens: float | None
+) -> bool:
+    """Whether ``used_pct`` is a share of an auto-compact window smaller than ``window_size``.
+
+    Since Claude Code v2.1.336 the status line payload's ``used_percentage`` is
+    ``total_input_tokens`` as a percentage of the auto-compact window, or of
+    ``context_window_size`` when auto-compact is off (vendored
+    ``remote-docs/code.claude.com/docs/en/statusline.md``, "used_percentage").
+    That window is whatever Claude Code is using: the per-model ``auto`` setting
+    (400K on current native-1M models, ``model-config.md`` "Compaction near 400K
+    on a 1M model"), or a size the user set (``/autocompact``, ``--autocompact``,
+    ``autoCompactWindow``, ``CLAUDE_CODE_AUTO_COMPACT_WINDOW``). The payload does
+    not name it, but it can be recovered: it is ``total_input_tokens * 100 /
+    used_pct``.
+
+    ``used_percentage`` is whole-number rounded, so the true percentage is taken
+    to lie within one point of the reported one. The window is judged smaller
+    than ``context_window_size`` only when the LARGEST denominator that range
+    allows is still below it. A reading that could just as well be a share of the
+    full window (auto-compact off, a window equal to the model's, or low usage
+    where one point of rounding is a large share) is NOT compact-relative. So the
+    decision cannot flicker with rounding, and a user-set 900K window on a 1M
+    model reads as compact-relative on every tick rather than flipping at a ratio
+    cut-off.
+
+    Args:
+        used_pct: The payload's ``used_percentage`` (0-100)
+        window_size: ``context_window_size`` in tokens (0 when unknown)
+        total_input_tokens: The payload's ``total_input_tokens``, or None
+
+    Returns:
+        True when the percentage is progress to a smaller auto-compact window.
+    """
+    if total_input_tokens is None or total_input_tokens <= 0 or window_size <= 0:
+        return False
+    lowest_true_pct = used_pct - _PCT_ROUNDING_TOLERANCE
+    if lowest_true_pct <= 0:
+        return False
+    return total_input_tokens * _FULL_PERCENT / lowest_true_pct < window_size
+
+
 def tier_window_size(used_pct: float, window_size: int, total_input_tokens: float | None) -> int:
     """Return the window size whose tier thresholds judge ``used_pct``.
 
-    Since Claude Code v2.1.336 the status line payload's ``used_percentage`` is
-    ``total_input_tokens`` as a percentage of the AUTO-COMPACT window (400K by
-    default on a 1M model), or of ``context_window_size`` when auto-compact is
-    off. So on a 1M model the percentage is usually progress to the compact
-    trigger (100% = Claude Code compacts itself), not a share of 1M, and the 1M
-    tier (orange 30, red 40, critical 60) would shout "COMPACT NOW" at 240K
-    tokens, 60% of the way there.
-
-    The payload does not say which denominator applies, but both figures let us
-    recover it: ``total_input_tokens * 100 / used_pct``. When that is clearly
-    smaller than ``window_size`` the percentage is relative to a compact trigger
-    and is judged against the 200k tier (orange 51, red 76, critical 90,
-    compact-urgent from 83), the thresholds meant for "approaching a limit". The
-    ccy supervisor then gets ``compact_urgent`` at 83% of the way to Claude
-    Code's own trigger and ``critical`` at 90%, not at 60% of it. Otherwise
-    (auto-compact off, the figures absent or unusable) ``window_size`` is
-    returned unchanged, which is the behaviour before this existed.
-
-    ``used_percentage`` is whole-number rounded, so the recovered denominator is
-    only approximate at very low percentages; those are green in every tier, so
-    the misreading is harmless.
+    A compact-relative percentage (see ``is_compact_relative``) is judged by the
+    200k tier (orange 51, red 76, critical 90, compact-urgent from 83): the
+    thresholds meant for "approaching a limit". Judged by the 1M tier it would
+    shout "COMPACT NOW" at 60% of a 400K window, 240K tokens. Claude Code
+    compacts about 33K tokens before the window's end (about 367K of a 400K
+    window, ``model-config.md``), i.e. at about 92%, so the ccy supervisor still
+    gets ``compact_urgent`` from 83% and ``critical`` from 90%, shortly before
+    Claude Code's own trigger. Every other reading (auto-compact off, figures
+    absent or unusable) keeps ``window_size``, the behaviour before this existed.
 
     Args:
         used_pct: The payload's ``used_percentage`` (0-100)
@@ -185,10 +226,7 @@ def tier_window_size(used_pct: float, window_size: int, total_input_tokens: floa
     Returns:
         The window size to pass to ``classify_context`` and friends.
     """
-    if total_input_tokens is None or used_pct <= 0 or window_size <= 0:
-        return window_size
-    implied_denominator = total_input_tokens * _FULL_PERCENT / used_pct
-    if implied_denominator < window_size * _COMPACT_WINDOW_RATIO:
+    if is_compact_relative(used_pct, window_size, total_input_tokens):
         return _CONTEXT_TIER_200K_SIZE
     return window_size
 

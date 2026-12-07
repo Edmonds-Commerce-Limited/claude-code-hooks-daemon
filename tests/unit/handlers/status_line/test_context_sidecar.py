@@ -182,6 +182,24 @@ class TestContextSidecarHandler:
         assert data["red"] is True
         assert data["total_input_tokens"] == 450_000
 
+    def test_two_hundred_k_window_on_a_million_model_urgent_before_it_compacts(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        """CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000: 85% of 200K is 170K tokens, near its trigger."""
+        handler.handle(self._compact_input(85.0, 170_000))
+        data = self._read_sidecar("s")
+        assert data["compact_urgent"] is True
+        assert data["critical"] is False
+
+    @pytest.mark.parametrize("total", [449_600, 450_400])
+    def test_nine_hundred_k_window_tier_is_stable_across_ticks(
+        self, handler: ContextSidecarHandler, total: int
+    ) -> None:
+        handler.handle(self._compact_input(50.0, total))
+        data = self._read_sidecar("s")
+        assert data["tier"] == "yellow"
+        assert data["red"] is False
+
     def test_total_input_tokens_null_when_absent(self, handler: ContextSidecarHandler) -> None:
         handler.handle(_hook_input(session_id="s"))
         assert self._read_sidecar("s")["total_input_tokens"] is None

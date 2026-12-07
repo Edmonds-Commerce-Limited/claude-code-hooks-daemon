@@ -180,6 +180,57 @@ class TestModelContextHandler:
         # Old behaviour: 45% of a 1M window is the red band.
         assert "\033[41m" in result.context[0]
 
+    def _render(self, handler: ModelContextHandler, payload: dict[str, object]) -> str:
+        with patch.object(handler, "_get_settings_path", return_value=Path("/nonexistent")):
+            return handler.handle(payload).context[0]
+
+    def test_two_hundred_k_window_on_a_million_model(self, handler: ModelContextHandler) -> None:
+        """CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000: 150K tokens is 75% of the 200K window."""
+        text = self._render(handler, self._payload(75.0, 150_000))
+        assert "150K/1M" in text
+        assert "75% to compact" in text
+        assert "\033[41m" not in text  # 200k tier: 75% is orange, red starts at 76
+
+    def test_smaller_window_on_a_two_hundred_k_model_shows_the_label(
+        self, handler: ModelContextHandler
+    ) -> None:
+        text = self._render(handler, self._payload(60.0, 60_000, size=200_000))
+        assert "60K/200K" in text
+        assert "60% to compact" in text
+
+    def test_two_hundred_k_model_plain_share_of_its_window(
+        self, handler: ModelContextHandler
+    ) -> None:
+        text = self._render(handler, self._payload(30.0, 60_000, size=200_000))
+        assert "60K/200K" in text
+        assert "to compact" not in text
+
+    @pytest.mark.parametrize("used", [3.0, 4.0])
+    def test_low_usage_with_auto_compact_off_never_shows_the_label(
+        self, handler: ModelContextHandler, used: float
+    ) -> None:
+        """35K of 1M reads 3% or 4% by rounding: the label must not flicker."""
+        assert "to compact" not in self._render(handler, self._payload(used, 35_000))
+
+    @pytest.mark.parametrize("total", [449_600, 450_400])
+    def test_nine_hundred_k_window_renders_the_same_tier_each_tick(
+        self, handler: ModelContextHandler, total: int
+    ) -> None:
+        text = self._render(handler, self._payload(50.0, total))
+        assert "50% to compact" in text
+        assert "\033[43m" in text  # 200k tier: yellow, on every tick
+
+    def test_boolean_total_input_tokens_is_ignored(self, handler: ModelContextHandler) -> None:
+        payload = {
+            "model": {"id": "", "display_name": "Claude"},
+            "context_window": {
+                "used_percentage": 60.0,
+                "context_window_size": 1_000_000,
+                "total_input_tokens": True,
+            },
+        }
+        assert "to compact" not in self._render(handler, payload)
+
     def test_color_reset_included(self, handler: ModelContextHandler) -> None:
         """Test that ANSI reset code is included."""
         hook_input = {

@@ -400,6 +400,79 @@ class TestTierWindowSize:
         assert is_critical(92.0, size, cfg) is True
 
 
+class TestIsCompactRelative:
+    """The decision tolerates whole-number rounding of ``used_percentage`` (+/- 1 point)."""
+
+    @staticmethod
+    def _decide(used: float, window: int, total: float | None) -> bool:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            is_compact_relative,
+        )
+
+        return is_compact_relative(used, window, total)
+
+    def test_default_auto_window_on_a_million_model(self) -> None:
+        assert self._decide(71.0, 1_000_000, 284_000) is True
+
+    def test_auto_compact_off_ratio_about_one(self) -> None:
+        assert self._decide(28.0, 1_000_000, 284_000) is False
+        assert self._decide(28.0, 1_000_000, 280_000) is False
+        assert self._decide(28.0, 1_000_000, 289_999) is False
+
+    def test_two_hundred_k_window_set_on_a_million_model(self) -> None:
+        """CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000: percentage is of 200K, ratio about 0.2."""
+        assert self._decide(75.0, 1_000_000, 150_000) is True
+        assert self._decide(100.0, 1_000_000, 200_000) is True
+
+    def test_smaller_window_set_on_a_two_hundred_k_model(self) -> None:
+        """/autocompact 100k on a 200K model: 60K tokens read as 60%."""
+        assert self._decide(60.0, 200_000, 60_000) is True
+
+    def test_two_hundred_k_model_percentage_of_its_window(self) -> None:
+        assert self._decide(30.0, 200_000, 60_000) is False
+
+    @pytest.mark.parametrize("total", [449_600, 449_900, 450_000, 450_400, 450_900])
+    def test_nine_hundred_k_window_is_stable_across_ticks(self, total: int) -> None:
+        """/autocompact 900k on 1M sits on a 0.9 ratio; no tick may flip the decision."""
+        assert self._decide(50.0, 1_000_000, total) is True
+
+    @pytest.mark.parametrize("used", [1.0, 2.0, 3.0, 4.0])
+    def test_rounding_at_low_usage_never_flickers(self, used: float) -> None:
+        """35K of 1M with auto-compact off reads 3% or 4%: ambiguous, so never compact-relative."""
+        assert self._decide(used, 1_000_000, 35_000) is False
+
+    def test_missing_or_unusable_figures_are_not_compact_relative(self) -> None:
+        assert self._decide(60.0, 1_000_000, None) is False
+        assert self._decide(60.0, 1_000_000, 0) is False
+        assert self._decide(0.0, 1_000_000, 100) is False
+        assert self._decide(60.0, 0, 240_000) is False
+
+
+class TestReadTotalInputTokens:
+    def test_reads_numbers(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            read_total_input_tokens,
+        )
+
+        assert read_total_input_tokens({"total_input_tokens": 5}) == 5.0
+        assert read_total_input_tokens({"total_input_tokens": 5.5}) == 5.5
+
+    @pytest.mark.parametrize("value", [None, True, "5", -1, [1]])
+    def test_rejects_everything_else(self, value: object) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            read_total_input_tokens,
+        )
+
+        assert read_total_input_tokens({"total_input_tokens": value}) is None
+
+    def test_missing_key(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            read_total_input_tokens,
+        )
+
+        assert read_total_input_tokens({}) is None
+
+
 class TestFormatTokens:
     def test_thousands(self) -> None:
         from claude_code_hooks_daemon.handlers.status_line.context_tiers import format_tokens
