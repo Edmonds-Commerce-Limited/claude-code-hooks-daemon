@@ -82,8 +82,13 @@ Mode on for this repo's own sessions and proves the guards hold there.
 
 ### Phase 3: Enable for this repo
 
-- [ ] ⬜ **Task 3.1**: Owner decision on where the env var lives (user settings,
-  or a `--settings` file / launcher for this repo)
+- [ ] ⬜ **Task 3.1**: Add `export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE="${CLAUDE_CODE_EXPERIMENTAL_CODE_MODE:-1}"`
+  to the tracked `.claude/ccy/ccy.env` (decided 2026-12-07; ccy layering from
+  the fedora-desktop seat in the journal: that file reaches every ccy session of
+  this repo and no other, a host value still overrides it, and it takes effect
+  at the next launch). Not `~/.claude/settings.json`: in ccy that is this
+  checkout's untracked `.claude/ccy/settings.json`, so it is neither reviewed
+  nor shared
 - [ ] ⬜ **Task 3.2**: Add `REPL` to the `tools:` lists in `.claude/agents/*.md`
   (decided: the goal is to dogfood Code Mode, and an agent without `REPL` runs
   outside it), except read-only reviewers whose tool lists are deliberately
