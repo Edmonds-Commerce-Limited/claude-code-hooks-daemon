@@ -41,6 +41,21 @@ class TestReadContextTokens:
         off = _payload(total=400_000, pct=40, size=_SIZE_1M, version="2.1.400")
         assert read_context_tokens(on) == read_context_tokens(off) == 400_000.0
 
+    @pytest.mark.parametrize("version", ["2.1.131", "2.1.6", "2.0.9"])
+    def test_cumulative_total_before_2_1_132_is_not_the_context(self, version: str) -> None:
+        """Before 2.1.132 total_input_tokens held cumulative session totals."""
+        payload = _payload(total=9_000_000, pct=40, size=_SIZE_1M, version=version)
+        assert read_context_tokens(payload) == pytest.approx(400_000.0)
+
+    @pytest.mark.parametrize("version", ["2.1.132", "2.1.200", "2.1.336"])
+    def test_total_is_trusted_from_2_1_132(self, version: str) -> None:
+        payload = _payload(total=123_000, pct=40, size=_SIZE_1M, version=version)
+        assert read_context_tokens(payload) == 123_000.0
+
+    def test_cumulative_total_without_a_usable_percentage_shows_nothing(self) -> None:
+        payload = _payload(total=9_000_000, size=_SIZE_1M, version="2.1.100")
+        assert read_context_tokens(payload) is None
+
     def test_zero_is_a_real_reading(self) -> None:
         assert read_context_tokens(_payload(total=0, pct=0, size=_SIZE_1M)) == 0.0
 

@@ -101,6 +101,8 @@ All status line handlers are **non-terminal** (`terminal=False`). They all retur
 
 - **Output format**: `{model} {effort_bars} | 400K`. The context figure is the tokens the context holds, in K (`format_tokens`), on its tier's background colour. It shows no percentage and no pie glyph. The count is `total_input_tokens`, which does not depend on the auto-compact setting, whereas `used_percentage` is, since Claude Code v2.1.336, a share of the auto-compact window (400K by default on a 1M model, or the size set with `/autocompact`, `autoCompactWindow` or `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), or of `context_window_size` when auto-compact is off. Auto-compact on or off therefore renders identically. In the CRITICAL tier a bold `🛑 COMPACT NOW` precedes the figure.
 
+- **Before 2.1.132** `total_input_tokens` held a cumulative session total, so a payload with a `version` older than 2.1.132 is treated as if the field were absent (the next rule applies).
+
 - **When `total_input_tokens` is absent**: tokens are derived as `used_percentage * context_window_size / 100` only when the payload's `version` is older than 2.1.336, where `used_percentage` is still a share of the full window. From 2.1.336 on, or with no parseable `version`, the percentage's denominator is unknown and a product would be wrong, so the context figure is omitted (the segment is the model and effort bars alone) and the sidecar records unknown tokens with no trigger flag set. Booleans, strings and negative numbers are not a count.
 
 - **Colour coding** (ANSI escape codes): the tier follows `classify_context` in `context_tiers.py`, keyed by `context_window_size` (below 1M uses the 200k tier). The thresholds are absolute token counts: each tier's percentage option times that tier's window (200k or 1M). Green below half the orange threshold, yellow below orange, orange below red, red below critical, then critical.
@@ -628,9 +630,9 @@ The `psutil` package is not installed. It is an optional dependency.
 - `~/.claude/.last-launch.conf` does not exist
 - File does not contain `LAST_TOKEN="..."` pattern
 
-### Context percentage always 0%
+### Context token figure missing
 
-The `hook_input.context_window.total_input_tokens` field is not being provided by Claude Code (and the payload's `version` is not older than 2.1.336, the only case where the count is derived from `used_percentage`). The handler then omits the context figure.
+The handler omits the context figure when the token count is unknown: `hook_input.context_window.total_input_tokens` is not provided by Claude Code, and the payload's `version` is not older than 2.1.336 (the only case where the count is derived from `used_percentage`). A payload older than 2.1.132 is also derived from `used_percentage`, because the field was a cumulative session total then.
 
 ### Changing what appears in the status line
 

@@ -45,9 +45,11 @@ Context usage is the token count the context holds (``total_input_tokens``),
 rendered in K (``400K``) and coloured by tier. No percentage is shown: the
 payload's ``used_percentage`` is a share of the auto-compact window, so it means
 something different with auto-compact on or off, whereas the token count does
-not. When ``total_input_tokens`` is absent the count is derived from
-``used_percentage`` only for a payload older than Claude Code v2.1.336 (see
-``context_tiers.read_context_tokens``); otherwise the context figure is omitted.
+not. The count is derived from ``used_percentage`` only for a payload older than
+Claude Code v2.1.336 that lacks ``total_input_tokens`` or predates v2.1.132 (when
+the field was a cumulative session total; see
+``core.context_tokens.read_context_tokens``); otherwise the context figure is
+omitted.
 
 Colour thresholds are absolute token counts keyed by context window size: each
 tier's percentage option times the tier's window (200k or 1M). Larger windows
@@ -73,11 +75,14 @@ Thresholds are configurable per tier via handler options, as percentages of the
 tier's window (so an existing config keeps its meaning at the full window):
   200k_orange_pct: 51   (default)
   200k_red_pct: 76      (default)
+  200k_critical_pct: 90 (default)
   1000k_orange_pct: 30  (default)
   1000k_red_pct: 40     (default)
+  1000k_critical_pct: 60 (default)
 
-Adding a new tier (e.g. 2000k) is just adding two new options. Models whose
-context_window_size exceeds all configured tiers use the largest tier.
+Models whose context_window_size is below 1M use the 200k tier and all others
+the 1000k tier; a further tier needs a new window size in ``context_tiers`` and
+three options (orange, red, critical), not just config.
 """
 
 import logging
@@ -151,7 +156,7 @@ _MODEL_VERSION_PATTERN = re.compile(r"claude-(?:opus|sonnet|haiku)-(\d+)-")
 
 
 class ModelContextHandler(StatusLineHandlerBase):
-    """Format model name with effort level and colour-coded context percentage."""
+    """Format model name with effort level and colour-coded context tokens."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -175,7 +180,7 @@ class ModelContextHandler(StatusLineHandlerBase):
         return True
 
     def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
-        """Generate model, effort level, and context percentage status text.
+        """Generate model, effort level, and context token status text.
 
         Args:
             hook_input: Status event input with model and context_window data
