@@ -1,6 +1,6 @@
 # Plan 00649: plans on a meta branch design
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-04
 **Owner**: dev
 **Priority**: Medium
@@ -47,10 +47,10 @@ The owner then asked to dogfood it directly in this repository: create the meta 
 
 ### Phase 1: Design
 
-- [ ] ⬜ **Task 1.1**: Inventory everything in the daemon that assumes plans sit in the code tree: handlers, CLI verbs, QA checks, tests, release tooling, documentation.
-- [ ] ⬜ **Task 1.2**: Try each link mechanism in a scratch repository, through merge, rebase, cherry-pick, squash, push and fetch, and record what survives.
-- [ ] ⬜ **Task 1.3**: Try the `CLAUDE/Plan` symlink-to-meta-worktree mount in a scratch repository: fresh clone, linked worktrees, sub-agent worktrees, `git status`, and the daemon's path guards.
-- [ ] ⬜ **Task 1.4**: Write `DESIGN.md`: layout, mount, read and write path, concurrency, link mechanism, tooling changes, migration, rollback.
+- [x] ✅ **Task 1.1**: Inventory everything in the daemon that assumes plans sit in the code tree: handlers, CLI verbs, QA checks, tests, release tooling, documentation. See [INVENTORY.md](INVENTORY.md).
+- [x] ✅ **Task 1.2**: Try each link mechanism in a scratch repository, through merge, rebase, cherry-pick, squash, push and fetch, and record what survives. See [TRIALS.md](TRIALS.md).
+- [x] ✅ **Task 1.3**: Try the `CLAUDE/Plan` symlink-to-meta-worktree mount in a scratch repository: fresh clone, linked worktrees, sub-agent worktrees, `git status`, and the daemon's path guards. See [TRIALS.md](TRIALS.md).
+- [x] ✅ **Task 1.4**: Write `DESIGN.md`: layout, mount, read and write path, concurrency, link mechanism, tooling changes, migration, rollback. See [DESIGN.md](DESIGN.md).
 - [ ] ⬜ **Task 1.5**: An independent review of the design, then the owner's review in the hooks-daemon team's question 3 thread.
 
 ### Phase 2: Dogfood in this repository
