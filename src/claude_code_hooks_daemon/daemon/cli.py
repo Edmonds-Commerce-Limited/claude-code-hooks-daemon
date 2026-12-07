@@ -5095,7 +5095,7 @@ def _collect_release_slate() -> "SlateReport":
     from claude_code_hooks_daemon.utils.git_repo import run_git
 
     project_root = Path.cwd()
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     plan_cfg = config.plan_workflow
     # cancelled_dir is None when cancelled plans share completed_dir; the set
     # collapses that case rather than growing a "None" folder name.
@@ -9728,7 +9728,7 @@ def cmd_format_markdown(args: argparse.Namespace) -> int:
     # names directly, handled in the branch above.
     from claude_code_hooks_daemon.config.models import Config
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     exclude_paths = config.daemon.exclude_paths
 
     any_changed = False
@@ -10669,7 +10669,7 @@ def cmd_reference_repos(args: argparse.Namespace) -> int:
         return 2
     project_root = resolved_root
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     settings = config.reference_repos
     if not settings.enabled:
         print("Reference repos: disabled in config (reference_repos.enabled) — nothing to check.")
@@ -10764,7 +10764,7 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     plan_dir_rel = config.plan_workflow.directory
 
     query = " ".join(args.query) if args.query else ""
@@ -10852,7 +10852,7 @@ def cmd_plan_qa(args: argparse.Namespace) -> int:
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     plan_cfg = config.plan_workflow
     if not plan_cfg.enabled:
         print("Plan QA: plan workflow is disabled in config — nothing to check.")
@@ -11059,7 +11059,7 @@ def cmd_docs_qa(args: argparse.Namespace) -> int:
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     if getattr(args, "footprint", False):
         return _docs_qa_footprint(args, project_root, config)
     layout = ProjectLayout.from_config(config)
@@ -11202,7 +11202,7 @@ def _sensitive_content_guard(project_root: Path) -> Any:
         )
         from claude_code_hooks_daemon.handlers.registry import apply_handler_options
 
-        config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+        config = Config.load_or_default(Config.project_config_path(project_root))
         options = handler_options(
             config.handlers.pre_tool_use.get(HandlerID.SENSITIVE_CONTENT.config_key)
         )
@@ -11256,7 +11256,7 @@ def _capture_value_swapper(project_root: Path) -> Any:
     if not registry.kinds:
         return None
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     options = handler_options(
         config.handlers.pre_tool_use.get(HandlerID.SENSITIVE_CONTENT.config_key)
     )
@@ -11292,7 +11292,7 @@ def _remote_docs_tree(project_root: Path) -> Path:
     """Resolve the configured remote-docs tree root for ``project_root``."""
     from claude_code_hooks_daemon.config.models import Config
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     return project_root / config.documentation.trees.remote
 
 
@@ -11356,7 +11356,7 @@ def _remote_docs_policy(project_root: Path) -> Any:
     """The project's ``documentation.remote`` block, or its defaults."""
     from claude_code_hooks_daemon.config.models import Config
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     return config.documentation.remote
 
 
@@ -12155,7 +12155,7 @@ def cmd_skill_scan(args: argparse.Namespace) -> int:
         return 2
     project_root = resolved_root
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     options = SkillScanOptions.from_dict(
         handler_options(
             config.handlers.session_start.get(HandlerID.SKILL_OPPORTUNITY_DETECTOR.config_key)
@@ -12364,7 +12364,7 @@ def cmd_tool_report(args: argparse.Namespace) -> int:
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
 
     transcripts_root = _report_transcripts_root(args, project_root)
 
@@ -12435,7 +12435,7 @@ def cmd_block_report(args: argparse.Namespace) -> int:
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     promotion = config.claude_md.promotion
 
     # Plan 00430: without this, handler discovery cannot construct the five

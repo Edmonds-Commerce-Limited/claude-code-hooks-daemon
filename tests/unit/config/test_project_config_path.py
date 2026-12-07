@@ -143,3 +143,28 @@ class TestHandlerCallSitesHonourYml:
         handler._workspace_root = tmp_path
         handler._default_config_loader()
         assert seen == [tmp_path / ".claude" / "hooks-daemon.yml"]
+
+
+class TestNoHardCodedNameInReadOnlyLoads:
+    """A ``Config.load_or_default`` in cli.py finds the project's config through the resolver."""
+
+    def test_cli_loads_do_not_spell_the_file_name(self) -> None:
+        import re
+
+        import claude_code_hooks_daemon.daemon.cli as cli_module
+
+        source = Path(cli_module.__file__).read_text(encoding="utf-8")
+        spelled = re.findall(r"Config\.load_or_default\([^)\n]*hooks-daemon\.yaml", source)
+        assert spelled == []
+
+    def test_loader_find_config_uses_the_shared_names(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.config.loader import ConfigLoader
+
+        yml_path = _write(tmp_path, "hooks-daemon.yml")
+        assert ConfigLoader.find_config(str(tmp_path)) == yml_path
+
+    def test_loader_source_does_not_respell_the_names(self) -> None:
+        import claude_code_hooks_daemon.config.loader as loader_module
+
+        source = Path(loader_module.__file__).read_text(encoding="utf-8")
+        assert '"hooks-daemon.yml"' not in source
