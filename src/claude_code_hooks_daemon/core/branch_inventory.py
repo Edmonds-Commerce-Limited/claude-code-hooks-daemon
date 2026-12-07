@@ -49,7 +49,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from claude_code_hooks_daemon.config.models import DEFAULT_STACK_MAX_DEPTH, BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -71,11 +71,6 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     reflogs_args,
 )
 from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
-from claude_code_hooks_daemon.core.worktree_side import (
-    ClassifiedWorktree,
-    classify_listing,
-    read_common_git_dir,
-)
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -88,6 +83,9 @@ from claude_code_hooks_daemon.utils.remote_refs import (
     made_listing,
     resolve_source,
 )
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree
 
 logger = logging.getLogger(__name__)
 
@@ -532,6 +530,9 @@ def _worktree_listing(repo: Path) -> tuple[dict[str, Path], dict[str, str]] | No
     common git dir. The listing is classified ONCE here (Plan 00646): a path
     recorded by the other side of a shared checkout looks missing from this one.
     """
+    # Loaded when an inventory is read, not when a handler is registered (startup budget).
+    from claude_code_hooks_daemon.core.worktree_side import classify_listing, read_common_git_dir
+
     result = run_git(repo, "worktree", "list", "--porcelain", timeout=branch_metadata_timeout())
     if result.returncode != 0:
         logger.info("branch_inventory: worktree list failed: %s", result.stderr.strip())

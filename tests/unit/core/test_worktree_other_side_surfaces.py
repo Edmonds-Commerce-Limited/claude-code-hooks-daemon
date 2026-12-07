@@ -157,7 +157,7 @@ class TestBranchSweepLabelsTheSide:
     def test_unreadable_worktree_file_reads_as_worktree_unknown(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import claude_code_hooks_daemon.core.branch_inventory as module
+        import claude_code_hooks_daemon.core.worktree_side as module
 
         def boom(*_args: object) -> object:
             raise PermissionError("unreadable gitdir")

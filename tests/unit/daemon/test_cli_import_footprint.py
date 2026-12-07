@@ -48,6 +48,7 @@ ABSENT_AFTER_DISCOVERY = (
     "claude_code_hooks_daemon.core.scratch_store_view",
     "claude_code_hooks_daemon.core.scratch_liveness",
     "claude_code_hooks_daemon.install.auto_upgrade",
+    "claude_code_hooks_daemon.core.worktree_judging",
 )
 
 _IMPORT_ENTRY_MODULES = (

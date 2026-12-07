@@ -51,7 +51,6 @@ from claude_code_hooks_daemon.core.branch_sweep import (
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.ownership import OwnershipHint
 from claude_code_hooks_daemon.core.project_context import ProjectContext
-from claude_code_hooks_daemon.core.worktree_judging import worktree_summary_lines
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
@@ -145,6 +144,9 @@ class BranchSweepHandler(SessionStartHandlerBase):
         """
         if is_resume_session(hook_input):
             return []
+        # Imported here: discovery loads this handler on the daemon's start path.
+        from claude_code_hooks_daemon.core.worktree_judging import worktree_summary_lines
+
         return worktree_summary_lines(
             self._get_project_root(),
             self._branches,

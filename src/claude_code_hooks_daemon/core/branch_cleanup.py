@@ -26,7 +26,7 @@ import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -49,20 +49,6 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     prove_remote_merged,
 )
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
-from claude_code_hooks_daemon.core.worktree_side import (
-    ClassifiedWorktree,
-    classify_listing,
-    other_side_note,
-    read_common_git_dir,
-)
-from claude_code_hooks_daemon.core.worktree_verdict import (
-    WorktreeFacts,
-    WorktreeProof,
-    WorktreeVerdict,
-    judge_worktree,
-    proof_change,
-    read_proof,
-)
 from claude_code_hooks_daemon.daemon.branch_safety import (
     TIER_MERGED,
     TIER_MERGED_NOT_IN_HEAD,
@@ -105,6 +91,10 @@ from claude_code_hooks_daemon.utils.regenerable_paths import (
     under_any,
 )
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree
+    from claude_code_hooks_daemon.core.worktree_verdict import WorktreeProof, WorktreeVerdict
 
 logger = logging.getLogger(__name__)
 
@@ -298,6 +288,9 @@ def linked_worktree_classified(repo: Path) -> dict[str, ClassifiedWorktree]:
     Raises:
         RuntimeError: If git cannot list worktrees or name the common git dir.
     """
+    # Loaded when a sweep acts, not when a handler is registered (startup budget).
+    from claude_code_hooks_daemon.core.worktree_side import classify_listing, read_common_git_dir
+
     listing = run_git(repo, "worktree", "list", "--porcelain")
     if listing.returncode != 0:
         raise RuntimeError(f"git worktree list failed: {listing.stderr.strip()}")
@@ -319,6 +312,8 @@ def other_side_skips(classified: Mapping[str, ClassifiedWorktree]) -> dict[str, 
     A ``foreign-side`` (or ``unverifiable``) worktree is skipped by ``--clean``
     rather than handed to git's own removal, which would refuse it.
     """
+    from claude_code_hooks_daemon.core.worktree_side import other_side_note
+
     skips: dict[str, str] = {}
     for name, item in classified.items():
         note = other_side_note(item.side, item.record.path)
@@ -510,6 +505,8 @@ def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdi
     scratch alone can be archived (restorably) and then lose nothing (Plan 00646
     Task 2.1, 2.3).
     """
+    from claude_code_hooks_daemon.core.worktree_verdict import WorktreeFacts, judge_worktree
+
     return judge_worktree(
         WorktreeFacts(
             name=path.name,
@@ -1206,6 +1203,8 @@ def clean_sweep(
     proven: list[str] = []
     skipped: list[str] = []
     commands: list[str] = []
+    from claude_code_hooks_daemon.core.worktree_verdict import read_proof
+
     proofs: dict[str, WorktreeProof] = {}
     for name in candidates:
         if name in spared:
@@ -1407,6 +1406,8 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
     is refused, or whose remote push is refused, adds what is left to ``remaining``
     so the report can name it; a later run retries exactly those.
     """
+    from claude_code_hooks_daemon.core.worktree_verdict import proof_change, read_proof
+
     repo, config = plan.repo, plan.config
     local: list[str] = []
     # The plan's worktree map is as old as its proofs: re-read it once per batch, so
