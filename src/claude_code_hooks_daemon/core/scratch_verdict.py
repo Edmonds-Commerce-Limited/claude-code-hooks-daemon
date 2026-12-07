@@ -46,18 +46,23 @@ regular file or an empty directory.
 from __future__ import annotations
 
 import dataclasses
-import enum
 import fnmatch
 import logging
 import os
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 
 from claude_code_hooks_daemon.core.scratch_clock import EntryAge
 from claude_code_hooks_daemon.core.scratch_references import References
 from claude_code_hooks_daemon.core.scratch_repos import RepoFindings
+from claude_code_hooks_daemon.core.scratch_verdict_types import (
+    KEEP_MARKER,
+    Judgement,
+    Proof,
+    RepositoryMarker,
+    Verdict,
+)
 from claude_code_hooks_daemon.core.scratch_walk import EntryStats, Node, NodeKind, kind_of
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -102,65 +107,8 @@ VENV_MARKER = "pyvenv.cfg"
 #: The rungs of the order not evaluated yet, in order.
 NOT_EVALUATED: tuple[str, ...] = ()
 
-#: A node of this name, of any kind, at the top of an entry or session directory
-#: pins it for ever (R15; :func:`marker_keeps`).
-KEEP_MARKER = ".scratch-keep"
-
 #: How many uncovered paths a judgement keeps, so a huge entry stays small in memory.
 MAX_UNCOVERED = 5
-
-
-class Verdict(enum.Enum):
-    """The fate an entry is judged to have."""
-
-    LIVE = "LIVE"
-    STUCK = "STUCK"
-    KEPT = "KEPT"
-    PROTECTED = "PROTECTED"
-    REFERENCED = "REFERENCED"
-    DISPOSABLE = "DISPOSABLE"
-    UNCERTAIN = "UNCERTAIN"
-
-
-class Proof(enum.Enum):
-    """A proof of no value that needs no git."""
-
-    P1 = "P1"
-    P2 = "P2"
-    P3 = "P3"
-    P4 = "P4"
-    P5 = "P5"
-    P7 = "P7"
-
-
-class RepositoryMarker(enum.Enum):
-    """Whether the walk found a ``.git`` marker; UNKNOWN when it stopped without one."""
-
-    FOUND = "found"
-    NONE = "none"
-    UNKNOWN = "unknown"
-
-
-@dataclass(frozen=True)
-class Judgement:
-    """An entry's verdict and why."""
-
-    verdict: Verdict
-    reasons: tuple[str, ...]
-    #: For DISPOSABLE, the proofs that covered the entry, in :class:`Proof` order.
-    proofs: tuple[Proof, ...]
-    repository: RepositoryMarker
-    git_markers: tuple[str, ...]
-    #: For UNCERTAIN, the first uncovered paths (at most :data:`MAX_UNCOVERED`).
-    uncovered: tuple[str, ...] = ()
-    uncovered_count: int = 0
-    #: For LIVE "within its TTL" only: the verdict the full ladder gives the entry
-    #: as if it were due. None for every other judgement, so an entry LIVE for a
-    #: liveness reason (process, cwd, background command) never carries one.
-    #: Pressure mode (DESIGN.md section 5.5) acts on this, never on LIVE itself.
-    ttl_hold: Verdict | None = None
-    ttl_hold_proofs: tuple[Proof, ...] = ()
-
 
 #: Top-level files a venv tool writes beside ``pyvenv.cfg`` (``python -m venv``, uv).
 VENV_FILES: tuple[str, ...] = (VENV_MARKER, ".gitignore", "CACHEDIR.TAG")
