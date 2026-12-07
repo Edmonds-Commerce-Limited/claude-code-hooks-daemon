@@ -300,9 +300,13 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                         session_id=str(session_id) if session_id else None,
                     ),
                 )
-            except WorktreeSeedError as exc:
-                # The worktree exists but the agent would get no path to it, so
-                # it is undone like a failed add rather than left half-seeded.
+            except Exception as exc:
+                # Any seeding failure (a WorktreeSeedError, or an OSError from the audit
+                # log) leaves a worktree the agent would get no path to and no records
+                # for, so it is undone like a failed add rather than left half-made.
+                # Never silent: the error is logged and carried in the deny reason.
+                if not isinstance(exc, WorktreeSeedError):
+                    logger.exception("worktree seeding failed unexpectedly for %s", path)
                 left = self._undo_failed_add(cwd, path, branch, branch_preexisted=False)
                 outcome = (
                     f"the worktree was removed [{left}]"

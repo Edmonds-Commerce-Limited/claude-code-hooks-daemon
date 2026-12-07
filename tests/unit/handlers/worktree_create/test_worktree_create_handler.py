@@ -681,18 +681,21 @@ class TestSeedingOnCreate:
     def test_a_failed_seed_leaves_no_creator_record_or_origin_marker(self, repo: Path) -> None:
         """A branch that no longer exists must not keep a creator record or origin marker."""
         handler = WorktreeCreateHandler()
+        module = "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler"
         with (
-            patch(
-                "claude_code_hooks_daemon.handlers.worktree_create."
-                "worktree_create_handler.seed_worktree",
-                side_effect=WorktreeSeedError("seed exploded"),
-            ),
+            patch(f"{module}.seed_worktree", side_effect=WorktreeSeedError("seed exploded")),
             # Keep the branch (and its git-config section) alive, so the records
             # themselves are what the test judges, not git's branch-delete cleanup.
             patch.object(WorktreeCreateHandler, "_delete_created_branch"),
+            # Spies: the origin marker lives under .git/worktrees/<name>/, which the
+            # worktree removal deletes, so only a spy proves it was never written.
+            patch(f"{module}.mark_origin") as mark_origin_spy,
+            patch(f"{module}.write_creator") as write_creator_spy,
         ):
             assert "seed exploded" in _refused(handler.handle(self._input(repo)))
 
+        mark_origin_spy.assert_not_called()
+        write_creator_spy.assert_not_called()
         records = subprocess.run(
             ["git", "-C", str(repo), "config", "--get-regexp", r"^branch\..*hooksdaemon"],
             capture_output=True,
@@ -700,8 +703,23 @@ class TestSeedingOnCreate:
             check=False,
         )
         assert records.stdout == ""
-        markers = list((repo / ".git" / "worktrees").glob("*/*origin*"))
-        assert markers == []
+
+    def test_a_non_seed_error_during_seeding_is_a_failed_seed(self, repo: Path) -> None:
+        """Any seeding exception undoes the add and denies, so no record-less worktree stays."""
+        handler = WorktreeCreateHandler()
+        module = "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler"
+        with (
+            patch(f"{module}.seed_worktree", side_effect=OSError("audit log unwritable")),
+            patch(f"{module}.mark_origin") as mark_origin_spy,
+            patch(f"{module}.write_creator") as write_creator_spy,
+        ):
+            reason = _refused(handler.handle(self._input(repo)))
+
+        assert "audit log unwritable" in reason
+        mark_origin_spy.assert_not_called()
+        write_creator_spy.assert_not_called()
+        worktrees = repo / ".claude" / "worktrees"
+        assert not worktrees.exists() or not any(worktrees.iterdir())
 
     def test_refire_does_not_reseed_over_the_agents_own_edits(
         self, repo: Path, guard_config: Path
