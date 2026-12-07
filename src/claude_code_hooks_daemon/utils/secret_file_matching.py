@@ -7043,6 +7043,11 @@ def _test_operand_indexes(words: list[str]) -> list[int]:
 
 
 _CASE_WORD: Final[re.Pattern[str]] = re.compile(r"(?<![\w.-])case(?![\w.-])")
+#: A word that may give ``[`` or ``test`` a new meaning: a function body, an alias or a
+#: disabled builtin can turn the "test" into a read of its operand.
+_TEST_REBINDER: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w.-])(?:alias|enable|function)(?![\w.-])|(?:\[|\btest)\s*\(\s*\)"
+)
 _COMMENT_PREFIXES: Final[str] = " \t;&|(\n"
 #: A word ending in one of these takes the next word as its operand (a redirect, a here-string).
 _REDIRECT_ENDINGS: Final[tuple[str, ...]] = ("<", ">")
@@ -7188,6 +7193,8 @@ def without_file_test_operands(command: str) -> str | None:
         return None  # a here-doc body is read word by word: no word is exempt
     if _CASE_WORD.search(command):
         return None  # a `case` pattern's `)` unbalances the nesting scan
+    if _TEST_REBINDER.search(command):
+        return None  # `[`/`test` may not be the test builtin here
     pieces: list[str] = []
     position = 0
     blanked = False
@@ -8519,6 +8526,10 @@ def is_grep_pattern_only_mention(
         return False
     statements = _split_statements(normalised)
     if statements is None:
+        return False
+    if _TEST_REBINDER.search(normalised):
+        # GitHub #464: each statement below is judged alone, so one statement's file test
+        # would be exempted without the alias or function that rebinds `test` in another.
         return False
 
     mentions = list(iter_protected_mentions(normalised, patterns, deadline=deadline, cwd=cwd))

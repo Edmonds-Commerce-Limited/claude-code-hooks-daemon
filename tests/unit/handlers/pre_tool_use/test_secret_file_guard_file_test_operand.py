@@ -312,3 +312,26 @@ class TestAScannerThatDisagreesWithBashFailsClosed:
 
     def test_a_comment_apostrophe_before_a_real_test_stays_allowed(self, project: Path) -> None:
         assert _write(project, "#!/bin/bash\n# don't\n[ -f lnk ] && echo ok\n") is Decision.ALLOW
+
+
+#: Scripts that may give ``[`` or ``test`` a new meaning: the "test" may be a read.
+_REDEFINED_TEST = (
+    f'[(){{ cat "$2"; }}; {_TEST}',
+    f'[ () {{ cat "$2"; }}; {_TEST}',
+    f'test(){{ cat "$2"; }}; test -f {_N}',
+    f'function test {{ cat "$2"; }}; test -f {_N}',
+    f"alias test=cat\ntest -f {_N}",
+    f"enable -n test\ntest -f {_N}",
+)
+
+
+class TestARedefinedTestCommandEarnsNoExemption:
+    """A function, alias or ``enable`` that may rebind ``[``/``test`` refuses the exemption."""
+
+    @pytest.mark.parametrize("command", _REDEFINED_TEST)
+    def test_as_a_bash_command(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _REDEFINED_TEST)
+    def test_as_written_content(self, project: Path, command: str) -> None:
+        assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
