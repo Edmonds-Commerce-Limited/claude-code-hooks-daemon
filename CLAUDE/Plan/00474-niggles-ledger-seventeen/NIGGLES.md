@@ -10354,7 +10354,7 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: LOW. Any consumer that assumes full-window semantics now reads a higher figure; full-window usage is `total_input_tokens / context_window_size`.
 
-**Status**: Open. Check every consumer of `context_used_percentage` and fix the documented meaning.
+**Status**: Status line fixed (GitHub issue #459 part a, owner's design): `model_context` and the context sidecar no longer show or judge a percentage. The segment shows `total_input_tokens` in K, coloured at thresholds of the tier percentage times the model's full window (1M: 400K red, 600K critical), so auto-compact on or off renders the same and the pie glyph is gone; `core/context_tokens.read_context_tokens` derives tokens from the percentage only for payloads older than 2.1.336, and below 2.1.132 too, where `total_input_tokens` was a session total. Still open: `core/session_state.py`'s documented meaning of `context_used_percentage` and its other consumers.
 
 ### N888 — cron refresh: recurring tasks now live 30 days, not 7
 
@@ -10493,3 +10493,33 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Source**: the v3.77.0 Step 10 code review, utils/daemon slice (N2).
 
 **Status**: Fixed. The route is built once in the command and passed to `_has_remote_verdict` and `_delete_rejected_remotes`.
+
+### N905 — destructive_git denies `git checkout --ours/--theirs -- <path>` during a merge
+
+**Source**: the v3.77.0 release, merging the token-meter branch into the release branch.
+
+**Evidence**: with three files in conflict, `git checkout --theirs -- <path>` and `git checkout --ours -- <path>` were denied by R-GIT-CHECKOUT-DISCARD. Picking a side of an unmerged path discards nothing that is not already recorded in the two parents, so the deny is a false positive; the workarounds are hand edits, which the remote-docs provenance guard rightly refuses for a vendored file, and `remote-docs refresh`, which reports a conflicted file as unreadable.
+
+**Severity**: LOW. A merge with a conflict in a vendored doc cannot be resolved by the obvious command.
+
+**Status**: Open. Wanted: `--ours`/`--theirs` on paths that are unmerged in the index is allowed.
+
+### N906 — subagent worktree binding follows the dispatcher's cwd, not the brief
+
+**Source**: the v3.77.0 release, dispatching the #464 secret-guard fix.
+
+**Evidence**: the coordinator's Bash cwd was a different worktree (459a) when it dispatched an agent briefed to work in `untracked/worktrees/v3771-secret-guard`. R-SUBAGENT-CROSS-WORKTREE-WRITE treated the 459a worktree as the agent's own and denied its first Write into the briefed worktree; re-dispatching after `cd` into the briefed worktree worked.
+
+**Severity**: LOW. A wasted dispatch; the agent correctly refused to route around the guard.
+
+**Status**: Open. Wanted: the binding is taken from the agent's first working directory or the brief, or the deny names the cwd-at-dispatch rule so the coordinator knows the fix.
+
+### N907 — long_running_command_guard blocks `timeout N git push` and then advises "no timeout on git"
+
+**Source**: the v3.77.0 release, pushing branches from the coordinator.
+
+**Evidence**: `timeout 120 git push` and `timeout 60 git push` were denied by R-LONG-RUNNING-TIMEOUT (foreground timeout above the threshold); the bare `git push` then drew the R-LONG-RUNNING-NO-TIMEOUT advisory. The two rules give contradictory advice for a quick network command.
+
+**Severity**: LOW. Noise and two wasted calls per push.
+
+**Status**: Open. Wanted: one consistent answer for a bounded git network command.
