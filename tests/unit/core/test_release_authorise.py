@@ -114,10 +114,16 @@ class TestParseReleaseArgs:
             "/release patch urgent -",
             "/release 3.78",
             "/release accept-wip patch",
+            "/release ١.٢.٣",
         ],
     )
     def test_unrecognised_first_line_word_refuses(self, text: str) -> None:
         with pytest.raises(ReleaseAuthoriseError, match="unrecognised"):
+            parse_release_args(text)
+
+    @pytest.mark.parametrize("text", ["/release major hotfix", "/release minor hotfix"])
+    def test_hotfix_with_major_or_minor_refuses(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="hotfix"):
             parse_release_args(text)
 
     @pytest.mark.parametrize(
@@ -226,7 +232,8 @@ class TestAcceptance:
         assert state["args"] == ["patch"]
         assert state["authorised_by"] == f"teamchat:{EVENT_ID}"
         assert state["accepted_at"]
-        lines = (tmp_path / LEDGER_FILE).read_text().splitlines()
+        assert state["sent_ms"] == _record()["sent_ms"]
+        lines =(tmp_path / LEDGER_FILE).read_text().splitlines()
         assert len(lines) == 1
         assert json.loads(lines[0])["event_id"] == EVENT_ID
 

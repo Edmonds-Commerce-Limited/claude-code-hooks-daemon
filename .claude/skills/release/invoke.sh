@@ -35,7 +35,7 @@ VERSION="${VERSION:-auto}"
 
 # Teamchat route (Plan 00643): `bin/hooks-daemon release-authorise` leaves
 # untracked/release-authorisation.json at the MAIN checkout. It authorises this
-# invocation only when it is under 24 hours old and its args equal the args
+# invocation only when its message was SENT under 24 hours ago and its args equal the args
 # given here. It is moved aside once consumed so it can never authorise a
 # second release.
 AUTHORISED_BY="terminal"
@@ -55,8 +55,11 @@ from datetime import datetime, timedelta, timezone
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
         state = json.load(handle)
-    accepted = datetime.fromisoformat(state["accepted_at"])
-    fresh = datetime.now(timezone.utc) - accepted < timedelta(hours=24)
+    sent = state["sent_ms"]
+    if not isinstance(sent, int) or isinstance(sent, bool):
+        raise TypeError("sent_ms is not an integer")
+    sent_at = datetime.fromtimestamp(sent / 1000, tz=timezone.utc)
+    fresh = datetime.now(timezone.utc) - sent_at < timedelta(hours=24)
     if fresh and state["args"] == sys.argv[2:]:
         print(state["event_id"])
 except (OSError, ValueError, KeyError, TypeError) as exc:

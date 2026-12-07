@@ -36,9 +36,17 @@ def _invoke(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def _write_state(root: Path, args: list[str], age: timedelta = timedelta(minutes=5)) -> None:
     path = root / _STATE
     path.parent.mkdir(exist_ok=True)
-    accepted = datetime.now(UTC) - age
+    now = datetime.now(UTC)
+    sent_ms = int((now - age).timestamp() * 1000)
     path.write_text(
-        json.dumps({"event_id": "$evt1", "args": args, "accepted_at": accepted.isoformat()}),
+        json.dumps(
+            {
+                "event_id": "$evt1",
+                "args": args,
+                "accepted_at": now.isoformat(),
+                "sent_ms": sent_ms,
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -83,6 +91,15 @@ class TestAuthorisedBy:
 
     def test_stale_file_is_terminal(self, repo: Path) -> None:
         _write_state(repo, ["patch"], age=timedelta(hours=25))
+        assert "authorised_by: terminal" in _invoke(repo, "patch").stdout
+
+    def test_age_counts_from_the_message_not_its_acceptance(self, repo: Path) -> None:
+        # Accepted just now, but the message itself was sent 25 hours ago.
+        _write_state(repo, ["patch"], age=timedelta(hours=25))
+        state = json.loads((repo / _STATE).read_text(encoding="utf-8"))
+        assert datetime.fromisoformat(state["accepted_at"]) > datetime.now(UTC) - timedelta(
+            minutes=1
+        )
         assert "authorised_by: terminal" in _invoke(repo, "patch").stdout
 
     def test_malformed_file_is_terminal(self, repo: Path) -> None:

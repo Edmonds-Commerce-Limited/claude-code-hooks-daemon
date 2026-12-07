@@ -32,7 +32,9 @@ FUTURE_SKEW_MS: Final = 5 * 60 * 1000
 _RELEASE_WORD: Final = "/release"
 _BUMPS: Final = frozenset({"major", "minor", "patch"})
 _MODES: Final = frozenset({"accept-wip", "hotfix"})
-_VERSION: Final = re.compile(r"^\d+\.\d+\.\d+$")
+_VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+#: Bumps a hotfix may not take: invoke.sh refuses them, so the parser does too.
+_NOT_HOTFIX_BUMPS: Final = frozenset({"major", "minor"})
 _INVOKE_PREFIX: Final = "bash .claude/skills/release/invoke.sh"
 
 
@@ -50,6 +52,7 @@ class Authorisation:
     body_sha256: str
     args: list[str]
     accepted_at: str
+    sent_ms: int
 
     def as_record(self) -> dict[str, Any]:
         """The ledger and state-file shape."""
@@ -60,6 +63,7 @@ class Authorisation:
             "body_sha256": self.body_sha256,
             "args": self.args,
             "accepted_at": self.accepted_at,
+            "sent_ms": self.sent_ms,
         }
 
 
@@ -114,6 +118,8 @@ def parse_release_args(text: str) -> list[str]:
         args.append(rest.pop(0))
     if rest and rest[0] in _MODES:
         args.append(rest.pop(0))
+    if "hotfix" in args and _NOT_HOTFIX_BUMPS.intersection(args):
+        raise ReleaseAuthoriseError("refused: a hotfix is a patch release, not major or minor")
     for token in rest:
         if any(char.isalnum() for char in token):
             raise ReleaseAuthoriseError(
@@ -163,8 +169,10 @@ def _parse_record(raw: str) -> dict[str, Any]:
     return document
 
 
-def _judge(record: dict[str, Any], event_id: str, team: str, now_ms: int) -> tuple[str, str, str]:
-    """Check the verified record; return ``(sender, body_sha256, text)``."""
+def _judge(
+    record: dict[str, Any], event_id: str, team: str, now_ms: int
+) -> tuple[str, str, str, int]:
+    """Check the verified record; return ``(sender, body_sha256, text, sent_ms)``."""
     if record.get("kind") != "verified":
         raise ReleaseAuthoriseError("refused: the message is not verified")
     if record.get("item") != "human" or record.get("human") is not True:
@@ -187,7 +195,7 @@ def _judge(record: dict[str, Any], event_id: str, team: str, now_ms: int) -> tup
         raise ReleaseAuthoriseError("refused: the message is stamped in the future")
     if now_ms - sent > MAX_AGE_MS:
         raise ReleaseAuthoriseError("refused: the message is older than 24 hours")
-    return sender, digest, text
+    return sender, digest, text, sent
 
 
 def _ledger_has(ledger: Path, event_id: str) -> bool:
@@ -223,7 +231,9 @@ def authorise(
         raise ReleaseAuthoriseError(
             f"refused: team {team!r} is not allowed to start a release " "(release_authorise.teams)"
         )
-    sender, digest, text = _judge(_parse_record(verify(event_id, team)), event_id, team, now_ms)
+    sender, digest, text, sent = _judge(
+        _parse_record(verify(event_id, team)), event_id, team, now_ms
+    )
     args = parse_release_args(text)
     accepted = Authorisation(
         event_id=event_id,
@@ -232,6 +242,7 @@ def authorise(
         body_sha256=digest,
         args=args,
         accepted_at=datetime.now(UTC).isoformat(),
+        sent_ms=sent,
     )
     ledger = root / LEDGER_FILE
     ledger.parent.mkdir(parents=True, exist_ok=True)
