@@ -11,6 +11,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess  # nosec B404 - argv only, never a shell
@@ -272,9 +273,22 @@ def authorise(
 
 
 def _append_ledger(handle: TextIO, record: dict[str, Any]) -> None:
-    """Append one replay-ledger line and flush it to the file."""
-    handle.write(json.dumps(record) + "\n")
-    handle.flush()
+    """Append one whole replay-ledger line, or leave the ledger as it was.
+
+    Written with ``os.write`` on the descriptor, not through the text buffer, so a
+    failed write cannot be flushed again on close; a partial line is truncated away,
+    because one corrupt line makes every later authorisation refuse.
+    """
+    descriptor = handle.fileno()
+    data = (json.dumps(record) + "\n").encode("utf-8")
+    start = os.fstat(descriptor).st_size
+    try:
+        written = 0
+        while written < len(data):
+            written += os.write(descriptor, data[written:])
+    except BaseException:
+        os.ftruncate(descriptor, start)
+        raise
 
 
 def _write_atomically(target: Path, content: str) -> None:

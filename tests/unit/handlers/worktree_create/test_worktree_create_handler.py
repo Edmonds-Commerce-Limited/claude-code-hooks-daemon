@@ -12,6 +12,7 @@ Tests run against a real temporary git repo — faithful to the production path.
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import subprocess
 import time
@@ -51,6 +52,17 @@ def _refused(result: HookResult) -> str:
     assert result.worktree_path is None
     assert result.reason
     return result.reason
+
+
+def _branch_names(repo: Path) -> list[str]:
+    """Every local branch of ``repo``, sorted."""
+    listing = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--format=%(refname:short)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return sorted(listing.stdout.split())
 
 
 def _init_repo(root: Path) -> None:
@@ -704,11 +716,15 @@ class TestSeedingOnCreate:
         )
         assert records.stdout == ""
 
-    def test_a_non_seed_error_during_seeding_is_a_failed_seed(self, repo: Path) -> None:
+    def test_a_non_seed_error_during_seeding_is_a_failed_seed(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """Any seeding exception undoes the add and denies, so no record-less worktree stays."""
+        branches_before = _branch_names(repo)
         handler = WorktreeCreateHandler()
         module = "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler"
         with (
+            caplog.at_level(logging.ERROR),
             patch(f"{module}.seed_worktree", side_effect=OSError("audit log unwritable")),
             patch(f"{module}.mark_origin") as mark_origin_spy,
             patch(f"{module}.write_creator") as write_creator_spy,
@@ -720,6 +736,9 @@ class TestSeedingOnCreate:
         write_creator_spy.assert_not_called()
         worktrees = repo / ".claude" / "worktrees"
         assert not worktrees.exists() or not any(worktrees.iterdir())
+        assert _branch_names(repo) == branches_before
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert any(r.exc_info and "audit log unwritable" in str(r.exc_info[1]) for r in errors)
 
     def test_refire_does_not_reseed_over_the_agents_own_edits(
         self, repo: Path, guard_config: Path

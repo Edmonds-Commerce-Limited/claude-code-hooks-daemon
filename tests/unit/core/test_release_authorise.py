@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -298,6 +299,27 @@ class TestAcceptance:
         _authorise(tmp_path)
         assert (tmp_path / AUTHORISATION_FILE).exists()
         assert len((tmp_path / LEDGER_FILE).read_text().splitlines()) == 1
+
+    def test_a_write_that_fails_part_way_leaves_no_partial_ledger_line(
+        self, tmp_path: Path
+    ) -> None:
+        real_write = os.write
+        calls = {"n": 0}
+
+        def half_then_fail(fd: int, data: bytes) -> int:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return real_write(fd, data[: len(data) // 2])
+            raise OSError("disk full mid-line")
+
+        with patch("claude_code_hooks_daemon.core.release_authorise.os.write", half_then_fail):
+            with pytest.raises(OSError, match="disk full mid-line"):
+                _authorise(tmp_path)
+        ledger = tmp_path / LEDGER_FILE
+        assert not ledger.exists() or ledger.read_text() == ""
+        assert not (tmp_path / AUTHORISATION_FILE).exists()
+        _authorise(tmp_path)
+        assert len(ledger.read_text().splitlines()) == 1
 
     def test_no_temp_file_left_behind(self, tmp_path: Path) -> None:
         _authorise(tmp_path)

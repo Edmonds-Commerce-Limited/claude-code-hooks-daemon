@@ -67,11 +67,16 @@ def _write_state(
 
 def _assert_refused(result: subprocess.CompletedProcess[str], reason: str) -> None:
     """A given token that fails its check prints one stderr line and no prompt."""
-    assert result.returncode != 0
+    assert result.returncode == _EXIT_REFUSED, result.stderr
     assert result.stdout == ""
     lines = result.stderr.strip().splitlines()
     assert len(lines) == 1, result.stderr
+    assert lines[0].startswith("release refused: teamchat:"), lines[0]
     assert reason in lines[0], lines[0]
+
+
+#: invoke.sh's documented exit status for a refused teamchat token (RELEASING.md).
+_EXIT_REFUSED = 3
 
 
 @pytest.fixture
