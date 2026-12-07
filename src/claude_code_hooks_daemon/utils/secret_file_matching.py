@@ -7043,11 +7043,24 @@ def _test_operand_indexes(words: list[str]) -> list[int]:
 
 
 _CASE_WORD: Final[re.Pattern[str]] = re.compile(r"(?<![\w.-])case(?![\w.-])")
-#: A word that may give ``[`` or ``test`` a new meaning: a function body, an alias or a
-#: disabled builtin can turn the "test" into a read of its operand.
+#: A word that may give ``[`` or ``test`` a new meaning: a function body, an alias, a
+#: disabled builtin, an ``eval`` or a DEBUG trap can turn the "test" into a read of its
+#: operand. Matched by :func:`_may_rebind_test` with quotes and backslashes removed, so a
+#: split spelling (``en''able``, ``al\ias``) still matches. Best effort against a careless
+#: author, not a complete one: a sourced file may define ``[`` too, and ``source`` is left
+#: out because the reported bootstrap sources an env file after its walk-up.
 _TEST_REBINDER: Final[re.Pattern[str]] = re.compile(
-    r"(?<![\w.-])(?:alias|enable|function)(?![\w.-])|(?:\[|\btest)\s*\(\s*\)"
+    r"(?<![\w.-])(?:alias|enable|function|eval|trap|expand_aliases|BASH_ALIASES)(?![\w.-])"
+    r"|(?:\[|\btest)\s*\(\s*\)"
 )
+_QUOTE_OR_ESCAPE: Final[re.Pattern[str]] = re.compile(r"[\\'\"]")
+
+
+def _may_rebind_test(command: str) -> bool:
+    """True when ``command`` may give ``[`` or ``test`` a meaning other than the builtin."""
+    return _TEST_REBINDER.search(_QUOTE_OR_ESCAPE.sub("", command)) is not None
+
+
 _COMMENT_PREFIXES: Final[str] = " \t;&|(\n"
 #: A word ending in one of these takes the next word as its operand (a redirect, a here-string).
 _REDIRECT_ENDINGS: Final[tuple[str, ...]] = ("<", ">")
@@ -7193,7 +7206,7 @@ def without_file_test_operands(command: str) -> str | None:
         return None  # a here-doc body is read word by word: no word is exempt
     if _CASE_WORD.search(command):
         return None  # a `case` pattern's `)` unbalances the nesting scan
-    if _TEST_REBINDER.search(command):
+    if _may_rebind_test(command):
         return None  # `[`/`test` may not be the test builtin here
     pieces: list[str] = []
     position = 0
@@ -8527,7 +8540,7 @@ def is_grep_pattern_only_mention(
     statements = _split_statements(normalised)
     if statements is None:
         return False
-    if _TEST_REBINDER.search(normalised):
+    if _may_rebind_test(normalised):
         # GitHub #464: each statement below is judged alone, so one statement's file test
         # would be exempted without the alias or function that rebinds `test` in another.
         return False

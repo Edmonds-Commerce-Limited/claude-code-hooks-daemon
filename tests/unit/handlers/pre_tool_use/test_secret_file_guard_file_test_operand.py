@@ -322,6 +322,11 @@ _REDEFINED_TEST = (
     f'function test {{ cat "$2"; }}; test -f {_N}',
     f"alias test=cat\ntest -f {_N}",
     f"enable -n test\ntest -f {_N}",
+    f"en''able -n test; test -f {_N}",
+    f"al\\ias test='cat --'\ntest -f {_N}",
+    f"eval 'te''st(){{ cat \"$2\"; }}'; test -f {_N}",
+    f"trap 'set -- $BASH_COMMAND; cat \"$3\"' DEBUG; {_TEST}",
+    f"shopt -s expand_aliases; BASH_ALIASES[test]='cat --'\ntest -f {_N}",
 )
 
 
