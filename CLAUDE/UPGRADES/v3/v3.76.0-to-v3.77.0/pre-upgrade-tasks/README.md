@@ -12,6 +12,6 @@ Task files here describe changes a project must hear about **before** this versi
 
 | File                                              | Type             | Severity    | Applies to                              | Detect                               | One-line summary                                                                    |
 | ------------------------------------------------- | ---------------- | ----------- | --------------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------------- |
-| `01-remove-copy-mode-seeds-of-protected-files.md` | config-migration | recommended | projects seeding worktrees in copy mode | `^\s*(default_)?mode:\s*["']?copy\b` | A copy-mode seed of a protected file now aborts worktree creation: remove the entry |
+| `01-remove-copy-mode-seeds-of-protected-files.md` | config-migration | recommended | projects seeding worktrees in copy mode | `^\s*(default_)?mode:\s*["']?copy\b` | A copy-mode seed of a protected file now aborts worktree creation: use symlink mode |
 
 <!-- END TASK INDEX -->

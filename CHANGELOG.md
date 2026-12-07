@@ -43,6 +43,7 @@ _Scratch management with per-session directories, TTLs and an archive-before-rem
 
 ### Fixed
 
+- **SECURITY:** a link to a protected file read through a glob in a later part of a path, a bracket, case-blind or extglob word the guard read more narrowly than bash, and a written script globbing a protected file through no link were allowed; each is now denied (Plans 00474, 00623).
 - Secret guard: a link loop no longer makes it deny every word; a quoted message that only names a protected glob, a `cd` operand, a jq filter (`//`, `gh api --jq`), a plain glob and a harmless project link in a project with many link folders are no longer denied; a word is resolved through a link instead of being denied by name.
 - Secret guard: a teamchat message sent on stdin (quoted heredoc, single-quoted here-string or one literal `printf`/`echo` pipe) is no longer judged as a path mention, while a quoted multi-word argument that names an existing file is now always one (Plan 00474, N744/N760).
 - Secret guard: a jq filter regex inside `$(...)` or after a compound-command keyword is read as a program, not a path (Plan 00474, N882).
