@@ -29,6 +29,7 @@ _Scratch management with per-session directories, TTLs and an archive-before-rem
 
 ### Changed
 
+- **Behaviour change:** the status line shows context as tokens in K (for example `420K`), coloured at the tier percentage times the model's full window, instead of a percentage and a pie glyph; auto-compact on or off no longer changes it (#459).
 - **Behaviour change:** a `worktree_create` seed entry in `mode: copy` whose source is, holds or links to a path `secret_file_guard` protects now aborts worktree creation; change it to `mode: symlink` or remove it (Plan 00613; see the pre-upgrade task).
 - **Behaviour change:** a bare `git worktree prune` and the daemon's own prune no longer drop a worktree that may be live on the other side of a shared checkout; the worktree guidance no longer suggests `rm -rf` (Plan 00646).
 - **Behaviour change:** a pool exactly at its parked or merged cap warns on branch creation, and only a pool over it refuses (Plan 00474).

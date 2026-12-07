@@ -10354,7 +10354,7 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: LOW. Any consumer that assumes full-window semantics now reads a higher figure; full-window usage is `total_input_tokens / context_window_size`.
 
-**Status**: Status line fixed (GitHub issue #459 part a, owner's design): `model_context` and the context sidecar no longer show or judge a percentage. The segment shows `total_input_tokens` in K, coloured at thresholds of the tier percentage times the model's full window (1M: 400K red, 600K critical), so auto-compact on or off renders the same and the pie glyph is gone; `core/context_tokens.read_context_tokens` derives tokens from the percentage only for payloads older than 2.1.336, and below 2.1.132 too, where `total_input_tokens` was a session total. Still open: `core/session_state.py`'s documented meaning of `context_used_percentage` and its other consumers.
+**Status**: Status line fixed (GitHub issue #459 part a, owner's design): `model_context` no longer shows a percentage, and neither it nor the context sidecar judges one; the sidecar still records the derived full-window share as `pct`. The segment shows `total_input_tokens` in K, coloured at thresholds of the tier percentage times the model's full window (1M: 400K red, 600K critical), so auto-compact on or off renders the same and the pie glyph is gone; `core/context_tokens.read_context_tokens` derives tokens from the percentage only for payloads older than 2.1.336, and below 2.1.132 too, where `total_input_tokens` was a session total. Still open: `core/session_state.py`'s documented meaning of `context_used_percentage` and its other consumers.
 
 ### N888 — cron refresh: recurring tasks now live 30 days, not 7
 
