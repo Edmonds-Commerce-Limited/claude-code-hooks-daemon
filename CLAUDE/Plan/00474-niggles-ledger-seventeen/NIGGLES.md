@@ -10470,7 +10470,7 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM.
 
-**Status**: Fixed. The daemon records the socket's (device, inode) at bind and removes the socket only while it matches; the PID file and events dir go only while the PID file names this process. Unconfirmed ownership leaves the path.
+**Status**: Fixed. The daemon records the socket's (device, inode) at bind and removes the socket only while it matches; the PID file and events dir go only while the PID file names this process. Unconfirmed ownership leaves the path. A start whose just-bound socket cannot be `lstat`-ed now FAILS (the `OSError` is logged and re-raised from `_record_bound_socket_identity`; it used to log and skip, leaving shutdown unable to tell the socket from a successor's). Pinned by `test_start_fails_when_bound_socket_cannot_be_inspected` (and `test_start_records_bound_socket_identity` for the normal path) in `tests/unit/daemon/test_server_liveness_reuse.py`; reverting to log-and-skip makes `start()` serve instead of raising, so the test fails.
 
 ### N902 — new config lookups ignored `hooks-daemon.yml`
 
