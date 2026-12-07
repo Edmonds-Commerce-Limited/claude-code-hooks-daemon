@@ -371,6 +371,42 @@ def main_and_linked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pa
     return main, linked
 
 
+@pytest.fixture
+def main_on_feature(main_and_linked: tuple[Path, Path]) -> Path:
+    """The main checkout, on ``feature-x``, with a ``src`` subdirectory."""
+    main, _linked = main_and_linked
+    (main / "src").mkdir()
+    (main / "src" / "f").write_text("y")
+    _git(main, "checkout", "-b", "feature-x")
+    return main
+
+
+class TestSwitchCoversTheWholeCheckout:
+    """A switch in a subdirectory of a checkout is a switch of that checkout."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git switch main && git -C src merge other",
+            "git -C src switch main && git merge other",
+            "git switch main && cd src && git merge other",
+            "cd src && git switch main && cd .. && git merge other",
+            "git -C src switch main && git -C ./src/.. merge other",
+        ],
+    )
+    def test_switch_to_main_then_merge_in_the_same_checkout(
+        self, main_on_feature: Path, command: str
+    ) -> None:
+        assert ActClass.MERGE_MAIN in classify_acts(command, main_on_feature)
+
+    def test_switch_to_another_branch_in_the_checkout_is_not_main(
+        self, main_on_feature: Path
+    ) -> None:
+        assert ActClass.MERGE_MAIN not in classify_acts(
+            "git -C src switch other && git merge feature", main_on_feature
+        )
+
+
 class TestMergeFromLinkedWorktree:
     def test_plain_merge_in_the_linked_worktree_is_not_merge_main(
         self, main_and_linked: tuple[Path, Path]

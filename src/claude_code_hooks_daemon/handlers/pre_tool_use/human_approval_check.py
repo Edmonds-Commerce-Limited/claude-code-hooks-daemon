@@ -65,6 +65,7 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
 )
+from claude_code_hooks_daemon.utils.git_repo import GitRepo
 from claude_code_hooks_daemon.utils.git_sync import default_branch
 from claude_code_hooks_daemon.utils.human_approval import (
     DEFAULT_VERIFIER,
@@ -246,6 +247,22 @@ def _moves_checked_out_branch(subcommand: str, arguments: tuple[str, ...]) -> bo
     return not any(word in _NON_MOVING_FLAGS for word in arguments)
 
 
+def _checkout_of(run: GitInvocation, cwd: Path) -> Path | None:
+    """The worktree top level ``run`` acts in, or None when it cannot be placed.
+
+    A switch anywhere in a checkout (a subdirectory, ``-C src``, ``cd src``)
+    moves that checkout's branch, so the checkout, not the directory, is the key.
+    A directory in no repository keys as itself: git fails there, and a merge
+    there is judged by :func:`merge_lands_on_main`, whose unreadable answer
+    counts as main.
+    """
+    if placement_problem(run, cwd) is not None:
+        return None
+    directory = invocation_directory(run, cwd)
+    repo = GitRepo.resolve_for(directory)
+    return (repo.root if repo is not None else directory).resolve()
+
+
 def moves_main(command: str, cwd: Path) -> bool:
     """Whether ``command`` moves the default branch onto other history.
 
@@ -260,14 +277,14 @@ def moves_main(command: str, cwd: Path) -> bool:
     """
     read = default_branch(cwd)
     defaults = frozenset({read}) if read else _FALLBACK_DEFAULTS
-    # The branch each directory has been switched to, so a switch in one checkout
-    # never covers a merge in another. A switch run in a directory that cannot be
-    # placed may have hit any checkout: fail closed for every later mover.
+    # The branch each CHECKOUT has been switched to, so a switch in one checkout
+    # never covers a merge in another, while one anywhere inside a checkout covers
+    # it all. A switch whose checkout cannot be placed may have hit any checkout:
+    # fail closed for every later mover.
     switched_in: dict[Path, str | None] = {}
     unplaced_switch = False
     for run in git_invocations(command):
-        placed = placement_problem(run, cwd) is None
-        directory = invocation_directory(run, cwd).resolve() if placed else None
+        directory = _checkout_of(run, cwd)
         if run.subcommand in _SWITCHERS:
             switched = _switched_to(run.subcommand, run.arguments)
             if directory is None:
