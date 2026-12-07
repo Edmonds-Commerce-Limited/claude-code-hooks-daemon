@@ -187,17 +187,18 @@ def _is_kept(record: BranchRecord, config: BranchesConfig) -> bool:
     return age_days < max_age
 
 
-def _in_main_worktree(record: BranchRecord, budget: _Budget) -> bool:
+def _in_main_worktree(record: BranchRecord, budget: _Budget) -> bool | None:
     """Whether the branch is checked out in the repository's MAIN worktree.
 
     That checkout cannot be removed and its checked-out branch cannot be deleted, so a
     merged branch held there has no remedy a stopping session could run (issue 379).
-    An unreadable listing or an exhausted budget answers False: the finding stands.
+    An unreadable listing or an exhausted budget answers None: the main worktree is
+    unknown, and a removal command must never be offered on a guess (N883).
     """
     if record.worktree is None:
         return False
     main = budget.main_worktree()
-    return main is not None and record.worktree.resolve() == main
+    return None if main is None else record.worktree.resolve() == main
 
 
 def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
@@ -428,12 +429,13 @@ def _judge_branch(
                 )
             )
     if merged:
-        if (
-            not handoff
-            and not _is_kept(record, config)
-            and not _in_main_worktree(record, budget)
-            and not _never_worked(repo, record.name, budget)
-        ):
+        if handoff or _is_kept(record, config):
+            return findings, finished
+        in_main = _in_main_worktree(record, budget)
+        if in_main is None:
+            # Unknown main worktree: not judged, never a removal command (N883).
+            return findings, False
+        if not in_main and not _never_worked(repo, record.name, budget):
             findings.append(
                 StopFinding(
                     record.name,

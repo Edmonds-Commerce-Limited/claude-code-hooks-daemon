@@ -306,6 +306,59 @@ class TestMerged:
         assert ("work", StopCheck.MERGED) not in _checks(judgement)
         assert all(str(repo) not in " ".join(f.commands) for f in judgement.findings)
 
+    def test_subagent_stop_with_main_checkout_on_a_merged_branch_is_not_held(
+        self, repo: Path
+    ) -> None:
+        _branch(repo, "work", push=True)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "switch", "-q", "work")
+        _touch(repo, "work", AGENT)
+        assert _judge(repo, agent=AGENT).findings == ()
+
+    def test_main_checkout_branch_is_not_held_when_the_guard_runs_from_a_linked_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _branch(repo, "work", push=True)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "switch", "-q", "work")
+        wt = tmp_path / "wt"
+        _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+        _touch(repo, "work", AGENT)
+        assert _judge(wt, agent=AGENT).findings == ()
+
+    def test_unknown_main_worktree_never_names_a_removal_of_the_checkout(self, repo: Path) -> None:
+        # With the git budget spent the main worktree cannot be read; a merged branch
+        # checked out in a worktree is then unjudged and incomplete, never a removal
+        # command that could name the main checkout.
+        _branch(repo, "work", push=True)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "switch", "-q", "work")
+        _touch(repo, "work", AGENT)
+        cfg = BranchesConfig()
+        inventory = build_inventory(repo, cfg)
+        judgement = judge_stop(repo, inventory, cfg, session_id=SESSION, agent_id=AGENT, budget=0.0)
+        assert all(str(repo) not in " ".join(f.commands) for f in judgement.findings)
+        assert judgement.incomplete
+
+    def test_kept_main_checkout_branch_is_not_held(self, repo: Path) -> None:
+        _branch(repo, "work", push=True)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "switch", "-q", "work")
+        _touch(repo, "work", AGENT)
+        keep_branch(
+            repo,
+            [_git(repo, "rev-parse", "work").strip()],
+            reason="host shared checkout is on it",
+            remote="origin",
+            user="t",
+            now=time.time(),
+        )
+        assert _judge(repo, agent=AGENT).findings == ()
+
     def test_merged_branch_in_a_linked_worktree_still_names_the_removal(
         self, repo: Path, tmp_path: Path
     ) -> None:
