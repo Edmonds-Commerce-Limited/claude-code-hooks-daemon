@@ -14,12 +14,18 @@ EXIT_USAGE=2
 VERSION=""
 WIP_MODE=""
 RELEASE_MODE="standard"
+# Plan 00643: `teamchat:<event-id>` is not a release argument. It names the
+# teamchat route, and `release-authorise` prints it as the last token.
+TEAMCHAT_EVENT=""
+RELEASE_ARGS=()
 for arg in "$@"; do
     case "${arg}" in
+        teamchat:*) TEAMCHAT_EVENT="${arg#teamchat:}" ; continue ;;
         accept-wip) WIP_MODE="accept-wip" ;;
         hotfix) RELEASE_MODE="hotfix" ;;
         *) VERSION="${arg}" ;;
     esac
+    RELEASE_ARGS+=("${arg}")
 done
 
 if [[ "${RELEASE_MODE}" == "hotfix" ]]; then
@@ -34,37 +40,46 @@ fi
 VERSION="${VERSION:-auto}"
 
 # Teamchat route (Plan 00643): `bin/hooks-daemon release-authorise` leaves
-# untracked/release-authorisation.json at the MAIN checkout. It authorises this
-# invocation only when its message was SENT under 24 hours ago and its args equal the args
-# given here. It is moved aside once consumed so it can never authorise a
-# second release.
+# untracked/release-authorisation.json at the MAIN checkout and prints an
+# invocation ending in `teamchat:<event-id>`. Only that explicit token makes
+# this script read the file: a plain terminal `/release` never touches it, and
+# neither does a resumed release (untracked/release-state.json exists). The
+# file authorises only when its event id is the token's, its args equal the
+# args given here, and now lies within [sent_ms, valid_until_ms) -- the
+# window is written by release-authorise, not restated here. It is moved aside
+# once consumed so it can never authorise a second release.
 AUTHORISED_BY="terminal"
 AUTH_COMMON_DIR=""
 if ! AUTH_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
     AUTH_COMMON_DIR=""
 fi
-if [[ -n "${AUTH_COMMON_DIR}" ]]; then
-    AUTH_FILE="$(dirname "${AUTH_COMMON_DIR}")/untracked/release-authorisation.json"
-    if [[ -f "${AUTH_FILE}" ]]; then
+if [[ -n "${TEAMCHAT_EVENT}" && -n "${AUTH_COMMON_DIR}" ]]; then
+    MAIN_ROOT="$(dirname "${AUTH_COMMON_DIR}")"
+    AUTH_FILE="${MAIN_ROOT}/untracked/release-authorisation.json"
+    if [[ -f "${AUTH_FILE}" && ! -e "${MAIN_ROOT}/untracked/release-state.json" ]]; then
         AUTH_EVENT=""
         # An unreadable or malformed file simply does not authorise: the
         # script prints nothing and the invocation stays `terminal`.
         if ! AUTH_EVENT="$(python3 -I -c '
-import json, sys
-from datetime import datetime, timedelta, timezone
+import json, sys, time
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
         state = json.load(handle)
     sent = state["sent_ms"]
-    if not isinstance(sent, int) or isinstance(sent, bool):
-        raise TypeError("sent_ms is not an integer")
-    sent_at = datetime.fromtimestamp(sent / 1000, tz=timezone.utc)
-    fresh = datetime.now(timezone.utc) - sent_at < timedelta(hours=24)
-    if fresh and state["args"] == sys.argv[2:]:
+    until = state["valid_until_ms"]
+    for value in (sent, until):
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise TypeError("a timestamp is not an integer")
+    now = int(time.time() * 1000)
+    if (
+        sent <= now < until
+        and state["event_id"] == sys.argv[2]
+        and state["args"] == sys.argv[3:]
+    ):
         print(state["event_id"])
 except (OSError, ValueError, KeyError, TypeError) as exc:
     print("authorisation file ignored: %s" % exc, file=sys.stderr)
-' "${AUTH_FILE}" "$@")"; then
+' "${AUTH_FILE}" "${TEAMCHAT_EVENT}" ${RELEASE_ARGS[@]+"${RELEASE_ARGS[@]}"})"; then
             AUTH_EVENT=""
         fi
         if [[ -n "${AUTH_EVENT}" ]]; then

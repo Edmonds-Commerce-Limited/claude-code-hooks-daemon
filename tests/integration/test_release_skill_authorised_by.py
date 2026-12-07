@@ -33,7 +33,16 @@ def _invoke(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _write_state(root: Path, args: list[str], age: timedelta = timedelta(minutes=5)) -> None:
+_TOKEN: Final[str] = "teamchat:$evt1"
+_MAX_AGE: Final[timedelta] = timedelta(hours=24)
+
+
+def _write_state(
+    root: Path,
+    args: list[str],
+    age: timedelta = timedelta(minutes=5),
+    valid_until_ms: int | None = None,
+) -> None:
     path = root / _STATE
     path.parent.mkdir(exist_ok=True)
     now = datetime.now(UTC)
@@ -45,6 +54,11 @@ def _write_state(root: Path, args: list[str], age: timedelta = timedelta(minutes
                 "args": args,
                 "accepted_at": now.isoformat(),
                 "sent_ms": sent_ms,
+                "valid_until_ms": (
+                    sent_ms + int(_MAX_AGE.total_seconds() * 1000)
+                    if valid_until_ms is None
+                    else valid_until_ms
+                ),
             }
         ),
         encoding="utf-8",
@@ -68,30 +82,72 @@ class TestAuthorisedBy:
         assert result.returncode == 0, result.stderr
         assert "authorised_by: terminal" in result.stdout
 
-    def test_teamchat_when_fresh_and_args_match(self, repo: Path) -> None:
+    def test_teamchat_when_token_fresh_and_args_match(self, repo: Path) -> None:
         _write_state(repo, ["patch"])
-        result = _invoke(repo, "patch")
+        result = _invoke(repo, "patch", _TOKEN)
         assert "authorised_by: teamchat:$evt1" in result.stdout
+        assert "Version: patch" in result.stdout
 
     def test_teamchat_with_no_args(self, repo: Path) -> None:
         _write_state(repo, [])
-        assert "authorised_by: teamchat:$evt1" in _invoke(repo).stdout
+        assert "authorised_by: teamchat:$evt1" in _invoke(repo, _TOKEN).stdout
+
+    def test_plain_terminal_release_does_not_use_the_file(self, repo: Path) -> None:
+        _write_state(repo, ["patch"])
+        assert "authorised_by: terminal" in _invoke(repo, "patch").stdout
+        assert (repo / _STATE).exists()
+        assert not (repo / _USED).exists()
+
+    def test_plain_terminal_release_with_no_args_does_not_use_the_file(self, repo: Path) -> None:
+        _write_state(repo, [])
+        assert "authorised_by: terminal" in _invoke(repo).stdout
+        assert (repo / _STATE).exists()
+
+    def test_token_for_another_event_is_terminal(self, repo: Path) -> None:
+        _write_state(repo, ["patch"])
+        assert "authorised_by: terminal" in _invoke(repo, "patch", "teamchat:$other").stdout
+        assert (repo / _STATE).exists()
 
     def test_file_is_consumed_and_cannot_authorise_twice(self, repo: Path) -> None:
         _write_state(repo, ["patch"])
-        _invoke(repo, "patch")
+        _invoke(repo, "patch", _TOKEN)
         assert not (repo / _STATE).exists()
         assert (repo / _USED).exists()
-        assert "authorised_by: terminal" in _invoke(repo, "patch").stdout
+        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
 
     def test_args_mismatch_is_terminal_and_keeps_the_file(self, repo: Path) -> None:
         _write_state(repo, ["patch"])
-        assert "authorised_by: terminal" in _invoke(repo, "minor").stdout
+        assert "authorised_by: terminal" in _invoke(repo, "minor", _TOKEN).stdout
         assert (repo / _STATE).exists()
 
-    def test_stale_file_is_terminal(self, repo: Path) -> None:
+    def test_token_is_not_taken_as_the_version(self, repo: Path) -> None:
+        _write_state(repo, ["patch", "hotfix"])
+        out = _invoke(repo, "patch", "hotfix", _TOKEN).stdout
+        assert "Version: patch" in out
+        assert "authorised_by: teamchat:$evt1" in out
+
+    def test_resumed_release_does_not_consume_the_file(self, repo: Path) -> None:
+        _write_state(repo, ["patch"])
+        (repo / "untracked" / "release-state.json").write_text("{}", encoding="utf-8")
+        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
+        assert (repo / _STATE).exists()
+        assert not (repo / _USED).exists()
+
+    def test_expired_valid_until_is_terminal(self, repo: Path) -> None:
         _write_state(repo, ["patch"], age=timedelta(hours=25))
-        assert "authorised_by: terminal" in _invoke(repo, "patch").stdout
+        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
+
+    def test_future_stamped_file_never_authorises(self, repo: Path) -> None:
+        _write_state(repo, ["patch"], age=timedelta(hours=-2))
+        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
+        assert (repo / _STATE).exists()
+
+    def test_file_without_valid_until_is_terminal(self, repo: Path) -> None:
+        _write_state(repo, ["patch"])
+        state = json.loads((repo / _STATE).read_text(encoding="utf-8"))
+        del state["valid_until_ms"]
+        (repo / _STATE).write_text(json.dumps(state), encoding="utf-8")
+        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
 
     def test_age_counts_from_the_message_not_its_acceptance(self, repo: Path) -> None:
         # Accepted just now, but the message itself was sent 25 hours ago.
@@ -100,12 +156,12 @@ class TestAuthorisedBy:
         assert datetime.fromisoformat(state["accepted_at"]) > datetime.now(UTC) - timedelta(
             minutes=1
         )
-        assert "authorised_by: terminal" in _invoke(repo, "patch").stdout
+        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
 
     def test_malformed_file_is_terminal(self, repo: Path) -> None:
         (repo / "untracked").mkdir()
         (repo / _STATE).write_text("not json", encoding="utf-8")
-        result = _invoke(repo, "patch")
+        result = _invoke(repo, "patch", _TOKEN)
         assert result.returncode == 0, result.stderr
         assert "authorised_by: terminal" in result.stdout
 

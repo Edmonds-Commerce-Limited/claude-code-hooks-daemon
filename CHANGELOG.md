@@ -13,7 +13,7 @@ _A human can start a release from teamchat (Plan 00643), the secret guard no lon
 
 - `bin/hooks-daemon release-authorise --teamchat <event-id> --team <team>`: a human's `/release [bump] [accept-wip|hotfix]` message in teamchat can start a release. The message is verified through `teamchat verify` and accepted only from a human in a team listed under the new `release_authorise.teams` option; a message older than 24 hours or already accepted is refused, and an agent's or a peer's message never counts. The command prints the exact `invoke.sh` line to run (Plan 00643).
 - Config-changes manifest for `release_authorise` (Plan 00643).
-- The release skill's `invoke.sh` prints `authorised_by` (`terminal`, or `teamchat:<event-id>` when a fresh, matching teamchat authorisation exists, which it then uses up), and the release state file records it (Plan 00643).
+- The release skill's `invoke.sh` prints `authorised_by` (`terminal`, or `teamchat:<event-id>` when the invocation carries that explicit token and a fresh, matching teamchat authorisation exists, which it then uses up; a plain terminal `/release` or a resumed release never touches it), and the release state file records it (Plan 00643).
 
 ### Changed
 

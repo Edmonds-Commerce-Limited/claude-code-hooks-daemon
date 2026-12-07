@@ -6,6 +6,7 @@ import hashlib
 import json
 import subprocess
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -15,6 +16,7 @@ import pytest
 from claude_code_hooks_daemon.core.release_authorise import (
     AUTHORISATION_FILE,
     LEDGER_FILE,
+    MAX_AGE_MS,
     ReleaseAuthoriseError,
     authorise,
     invoke_line,
@@ -258,11 +260,37 @@ class TestAcceptance:
         with pytest.raises(ReleaseAuthoriseError, match="ledger"):
             _authorise(tmp_path)
 
-    def test_invoke_line(self) -> None:
-        assert (
-            invoke_line(["patch", "hotfix"]) == "bash .claude/skills/release/invoke.sh patch hotfix"
+    def test_invoke_line_names_the_teamchat_route(self) -> None:
+        assert invoke_line(["patch", "hotfix"], "$evt") == (
+            "bash .claude/skills/release/invoke.sh patch hotfix 'teamchat:$evt'"
         )
-        assert invoke_line([]) == "bash .claude/skills/release/invoke.sh"
+        assert invoke_line([], "$evt") == "bash .claude/skills/release/invoke.sh 'teamchat:$evt'"
+
+    def test_state_file_carries_valid_until(self, tmp_path: Path) -> None:
+        result = _authorise(tmp_path)
+        expected = _record()["sent_ms"] + MAX_AGE_MS
+        assert result.valid_until_ms == expected
+        state = json.loads((tmp_path / AUTHORISATION_FILE).read_text())
+        assert state["valid_until_ms"] == expected
+        assert json.loads((tmp_path / LEDGER_FILE).read_text())["valid_until_ms"] == expected
+
+    def test_accepted_at_derives_from_injected_clock(self, tmp_path: Path) -> None:
+        result = _authorise(tmp_path)
+        assert result.accepted_at == datetime.fromtimestamp(NOW_MS / 1000, tz=UTC).isoformat()
+
+    def test_failed_authorisation_write_does_not_burn_the_event(self, tmp_path: Path) -> None:
+        with patch("pathlib.Path.replace", side_effect=OSError("disk full")):
+            with pytest.raises(OSError, match="disk full"):
+                _authorise(tmp_path)
+        assert not (tmp_path / LEDGER_FILE).exists() or not (tmp_path / LEDGER_FILE).read_text()
+        assert not (tmp_path / AUTHORISATION_FILE).exists()
+        _authorise(tmp_path)
+        assert (tmp_path / AUTHORISATION_FILE).exists()
+
+    def test_no_temp_file_left_behind(self, tmp_path: Path) -> None:
+        _authorise(tmp_path)
+        names = sorted(p.name for p in (tmp_path / "untracked").iterdir())
+        assert names == ["release-authorisation.json", "release-authorisations.jsonl"]
 
 
 def _git(cwd: Path, *argv: str) -> None:

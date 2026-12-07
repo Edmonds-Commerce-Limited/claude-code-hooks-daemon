@@ -44,6 +44,7 @@ def _accepted() -> Authorisation:
         args=["patch"],
         accepted_at="2026-12-07T00:00:00+00:00",
         sent_ms=1796665996858,
+        valid_until_ms=1796665996858 + 24 * 3600 * 1000,
     )
 
 
@@ -71,7 +72,7 @@ class TestCmd:
             assert cmd_release_authorise(_namespace()) == 0
         assert mocked.call_args.kwargs["allowed_teams"] == ("hooks-daemon",)
         out = capsys.readouterr().out
-        assert "bash .claude/skills/release/invoke.sh patch" in out
+        assert "bash .claude/skills/release/invoke.sh patch 'teamchat:$evt'" in out
 
     def test_success_json(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         _config(tmp_path, "version: '2.0'\nrelease_authorise:\n  teams: [hooks-daemon]\n")
@@ -79,7 +80,7 @@ class TestCmd:
             assert cmd_release_authorise(_namespace(as_json=True)) == 0
         payload = json.loads(capsys.readouterr().out)
         assert payload["args"] == ["patch"]
-        assert payload["invoke"] == "bash .claude/skills/release/invoke.sh patch"
+        assert payload["invoke"] == "bash .claude/skills/release/invoke.sh patch 'teamchat:$evt'"
 
     def test_refusal_exit_one(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         _config(tmp_path, "version: '2.0'\nrelease_authorise:\n  teams: [hooks-daemon]\n")
