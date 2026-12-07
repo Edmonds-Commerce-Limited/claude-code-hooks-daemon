@@ -109,17 +109,19 @@ class TestModelContextHandler:
         assert expected_fragment in result.context[0]
 
     @pytest.mark.parametrize(
-        "used_percentage",
-        [10.0, 50.0, 75.0, 95.0],
+        ("used_percentage", "expected_tokens"),
+        [(10.0, "20K"), (50.0, "100K"), (75.0, "150K"), (95.0, "190K")],
         ids=["low", "moderate", "high", "critical"],
     )
-    def test_formats_context_percentage(self, handler: Any, used_percentage: float) -> None:
+    def test_formats_context_tokens(
+        self, handler: Any, used_percentage: float, expected_tokens: str
+    ) -> None:
         hook_input = make_status_line_input(used_percentage=used_percentage)
         result = handler.handle(hook_input)
         assert result.context is not None
         assert len(result.context) > 0
-        # Should contain percentage value
-        assert f"{used_percentage:.1f}%" in result.context[0]
+        assert expected_tokens in result.context[0]
+        assert "%" not in result.context[0]
 
     def test_handler_is_non_terminal(self, handler: Any) -> None:
         assert handler.terminal is False

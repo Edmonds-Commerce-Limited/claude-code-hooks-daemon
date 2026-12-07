@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.config.models import UsageCompactionConfig
+from claude_code_hooks_daemon.core.context_tokens import read_context_tokens
 from claude_code_hooks_daemon.core.usage_snapshot import (
     FIVE_HOUR_KEY,
     SEVEN_DAY_KEY,
@@ -344,14 +345,5 @@ def projected_minutes(
 
 
 def status_context_tokens(hook_input: Mapping[str, object]) -> float:
-    """Tokens the session's context holds, from the Status payload; 0 when it carries none."""
-    context = hook_input.get("context_window")
-    if not isinstance(context, Mapping):
-        return 0.0
-    total = context.get("total_input_tokens")
-    if isinstance(total, int | float) and not isinstance(total, bool) and total > 0:
-        # used_percentage is progress to the auto-compact trigger, not a share of the window.
-        return float(total)
-    used = float(context.get("used_percentage") or 0)
-    size = int(context.get("context_window_size") or 0)
-    return used * size / _FULL_PERCENT
+    """Tokens the session's context holds, from the Status payload; 0 when they are unknown."""
+    return read_context_tokens(hook_input) or 0.0

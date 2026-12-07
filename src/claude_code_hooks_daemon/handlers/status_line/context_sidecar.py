@@ -18,7 +18,8 @@ via the SAME ``context_tiers`` classifier the status line uses, so
 "supervisor should compact" and "status line shows red" can never drift —
 change a tier/model/config threshold once and both follow. The supervisor
 reads ``red`` straight from the sidecar and never re-thresholds a raw
-percentage.
+number. The flags are judged on absolute tokens, so the auto-compact setting
+makes no difference; ``pct`` records the tokens' share of the full window.
 
 Opt-in (``get_default_enabled() -> False``): it ships dormant and is only
 useful when a supervisor is watching. It shares its threshold options with
@@ -39,6 +40,7 @@ from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, Priority
 from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.core import AdvisoryResult
+from claude_code_hooks_daemon.core.context_tokens import read_context_tokens
 from claude_code_hooks_daemon.core.handler_bases import StatusLineHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
@@ -56,15 +58,12 @@ from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     _CONTEXT_TIER_1000K_CRITICAL_PCT,
     _CONTEXT_TIER_1000K_ORANGE_PCT,
     _CONTEXT_TIER_1000K_RED_PCT,
-    CompactWindowTracker,
     TierConfig,
     TierThresholds,
     classify_context,
     is_compact_urgent,
     is_critical,
     is_red,
-    read_total_input_tokens,
-    tier_window_size,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
@@ -81,6 +80,8 @@ _SIDECAR_SUBDIR = "context-sidecar"
 
 # Bumped when the on-disk schema changes in a way a reader must notice.
 _SCHEMA_VERSION = 1
+
+_FULL_PERCENT = 100
 
 # Sidecar field carrying the pre-limit compaction due record, or null (Plan 00479 Phase 9).
 # An extra field: the supervisor reader ignores keys it does not know, so the schema
@@ -135,9 +136,6 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         # Recent usage readings for the projected-time compaction trigger; lock-guarded
         # inside the meter because status-line renders are concurrent.
         self._rise_meter = UsageRiseMeter()
-        # Remembers each session's auto-compact window so red/critical/compact_urgent
-        # do not toggle with rounding of used_percentage.
-        self._window_tracker = CompactWindowTracker()
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Run on every status event (writing is cheap and idempotent)."""
@@ -153,32 +151,28 @@ class ContextSidecarHandler(StatusLineHandlerBase):
             AdvisoryResult with an empty context (this handler is display-silent)
         """
         ctx_data = hook_input.get("context_window", {})
-        used_pct = float(ctx_data.get("used_percentage") or 0)
         window_size = int(ctx_data.get("context_window_size") or 0)
-        total_tokens = read_total_input_tokens(ctx_data)
-        # Same re-basing as the status line: used_percentage is progress to the
-        # auto-compact trigger, so red/critical/compact_urgent are judged by the
-        # 200k tier and fire shortly before Claude Code compacts, not at 60% of it.
+        # Absolute tokens, so the flags do not depend on the auto-compact setting.
+        # Unknown tokens fail closed: no trigger flag fires on a count we lack.
+        total_tokens = read_context_tokens(hook_input)
+        tokens = total_tokens or 0.0
+        window_share_pct = tokens * _FULL_PERCENT / window_size if window_size > 0 else 0.0
         session_id = str(hook_input.get(HookInputField.SESSION_ID, "") or "")
-        compact_relative = self._window_tracker.is_compact_relative(
-            session_id, used_pct, window_size, total_tokens
-        )
-        tier_size = tier_window_size(window_size, compact_relative=compact_relative)
 
         model_data = hook_input.get("model", {})
         model_id = str(model_data.get("id", ""))
 
         cfg = self._build_tier_config()
-        tier = classify_context(used_pct, tier_size, cfg)
+        tier = classify_context(tokens, window_size, cfg)
 
         self._seq += 1
         payload: dict[str, Any] = {
             "schema_version": _SCHEMA_VERSION,
-            "red": is_red(used_pct, tier_size, cfg),
-            "critical": is_critical(used_pct, tier_size, cfg),
-            "compact_urgent": is_compact_urgent(used_pct, tier_size, cfg),
+            "red": is_red(tokens, window_size, cfg),
+            "critical": is_critical(tokens, window_size, cfg),
+            "compact_urgent": is_compact_urgent(tokens, window_size, cfg),
             "tier": tier.value,
-            "pct": used_pct,
+            "pct": window_share_pct,
             "window_size": window_size,
             "total_input_tokens": total_tokens,
             "cost_usd": self._read_cost(hook_input),
@@ -219,8 +213,8 @@ class ContextSidecarHandler(StatusLineHandlerBase):
 
         Usage is read from this payload's own ``rate_limits`` through a throwaway
         tracker (the shared parser, nothing persisted); a payload without usable
-        usage is never due. The context size is the payload's ``used_percentage``
-        of ``context_window_size``.
+        usage is never due. The context size is the payload's token count
+        (``status_context_tokens``); 0 when it is unknown.
         """
         now = self._now()
         tracker = UsageTracker()
