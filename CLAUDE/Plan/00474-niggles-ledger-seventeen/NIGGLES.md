@@ -10273,3 +10273,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. A spurious block on one tool call; the next sweep rebuilds the corpus.
 
 **Status**: ✅ Fixed. The build now handles an `OSError` as `revalidate_corpus` does: a file gone or unreachable at its `stat` is logged at INFO and left out; one unreadable at its `read_text` keeps a record with no links.
+
+### N883 — branch stop guard: an unreadable main worktree offers to remove the main checkout
+
+**Source**: a consuming project's coordinator reported that the stop guard blocked every sub-agent stop, read-only ones included, because the main checkout sat on a merged non-default branch. The deny proposed `git worktree remove` of the main checkout itself, and ignored the branch's recorded keep.
+
+**Evidence**: two of the three reported symptoms were already fixed on the default branch but not yet released: the main-worktree exemption and the keep exemption, both from earlier Plan 00474 work. One hole remained. In `core/branch_stop_guard.py`, `_in_main_worktree` returned False when the main worktree could not be read (the git budget was spent or `worktree list` failed). The merged finding then stood and offered to remove the main checkout.
+
+**Severity**: MEDIUM. Repeated stop blocks, and a proposed command that would delete the shared checkout if git allowed it.
+
+**Status**: ✅ Fixed. `_in_main_worktree` now reports unknown separately; an unknown main worktree leaves the branch unjudged and marks the judgement incomplete, so a removal is never offered on a guess.
