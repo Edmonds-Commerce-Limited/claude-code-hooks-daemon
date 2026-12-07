@@ -1327,6 +1327,7 @@ class HooksDaemon:
 
     __slots__ = (
         "_active_requests",
+        "_bound_socket_identity",
         "_deferred_startup",
         "_event_servers",
         "_event_socket_skips",
@@ -1397,6 +1398,9 @@ class HooksDaemon:
         self._start_lock_waiting = start_lock_waiting
         self._serving = serving
         self._runtime_paths_released = runtime_paths_released
+        # (st_dev, st_ino) of the legacy socket this daemon bound; shutdown
+        # removes the socket only while it still has this identity.
+        self._bound_socket_identity: tuple[int, int] | None = None
         self._deferred_startup = deferred_startup
         self.server: asyncio.Server | None = None
         self._event_servers: dict[str, asyncio.Server] = {}
@@ -1915,6 +1919,23 @@ class HooksDaemon:
                 e,
             )
             raise
+        self._record_bound_socket_identity(socket_path)
+
+    def _record_bound_socket_identity(self, socket_path: Path | None) -> None:
+        """Remember which filesystem entry this daemon's bind created."""
+        if socket_path is None:
+            return
+        try:
+            stat = socket_path.lstat()
+        except OSError as e:
+            log_and_continue(
+                logger,
+                e,
+                reason=f"a socket {socket_path} whose identity cannot be read is left in place at shutdown (fail safe), and the next start replaces a stale socket",
+                level=logging.WARNING,
+            )
+            return
+        self._bound_socket_identity = (stat.st_dev, stat.st_ino)
 
     async def _bind_event_sockets(self, legacy_socket_path: Path | None) -> None:
         """Bind one per-event Unix listener alongside the legacy socket (Plan 00290).
@@ -2418,7 +2439,10 @@ class HooksDaemon:
             self._runtime_paths_released()
 
         socket_path = self.config.socket_path_obj
-        if socket_path is not None:
+        # The PID file is the ownership record: a successor on the same paths
+        # has overwritten it with its own pid. Unconfirmed means leave it.
+        owns_pid_file = pid_file_path is not None and self._pid_file_is_ours(pid_file_path)
+        if socket_path is not None and owns_pid_file:
             from claude_code_hooks_daemon.daemon.paths import get_event_socket_dir_from_untracked
 
             events_dir = get_event_socket_dir_from_untracked(socket_path.parent)
@@ -2434,13 +2458,43 @@ class HooksDaemon:
                         level=logging.ERROR,
                     )
 
-        if socket_path and socket_path.exists():
-            socket_path.unlink()
-            logger.debug("Removed socket: %s", socket_path)
+        if socket_path is not None and self._socket_is_ours(socket_path):
+            self._unlink_tolerantly(socket_path, "socket")
 
-        if pid_file_path and pid_file_path.exists():
-            pid_file_path.unlink()
-            logger.debug("Removed PID file: %s", pid_file_path)
+        if pid_file_path is not None and owns_pid_file:
+            self._unlink_tolerantly(pid_file_path, "PID file")
+
+    @staticmethod
+    def _pid_file_is_ours(pid_file_path: Path) -> bool:
+        """True only when the PID file names this process; unreadable or corrupt is not ours."""
+        try:
+            return parse_pid_text(pid_file_path.read_text(encoding="utf-8")) == os.getpid()
+        except (OSError, UnicodeDecodeError):
+            return False
+
+    def _socket_is_ours(self, socket_path: Path) -> bool:
+        """True only when the socket is the entry this daemon bound (device and inode)."""
+        if self._bound_socket_identity is None:
+            return False
+        try:
+            stat = socket_path.lstat()
+        except OSError:
+            return False
+        return (stat.st_dev, stat.st_ino) == self._bound_socket_identity
+
+    @staticmethod
+    def _unlink_tolerantly(path: Path, what: str) -> None:
+        """Remove ``path``; a path already gone or one that cannot be removed never aborts shutdown."""
+        try:
+            path.unlink(missing_ok=True)
+            logger.debug("Removed %s: %s", what, path)
+        except OSError as e:
+            log_and_continue(
+                logger,
+                e,
+                reason=f"a {what} {path} that cannot be removed is replaced by the next daemon start, and shutdown must finish",
+                level=logging.ERROR,
+            )
 
     async def shutdown(self) -> None:
         """Gracefully shutdown the daemon.

@@ -6839,7 +6839,7 @@ _UNPROVEN_PATH_PREVIEW = 10
 
 def _branches_config(repo: Path) -> BranchesConfig:
     """The project's ``branches:`` block, at the model defaults when absent (Plan 00558)."""
-    return Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml").branches
+    return Config.load_or_default(Config.project_config_path(repo)).branches
 
 
 def cmd_branch_sweep(args: argparse.Namespace) -> int:
@@ -6862,7 +6862,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 
     repo = get_project_path(getattr(args, "project_root", None))
-    config = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(repo))
     branches = config.branches
     budget_ms = getattr(args, "budget_ms", None)
     if budget_ms is not None:
@@ -6964,7 +6964,7 @@ def cmd_scratch_sweep(
     )
 
     repo = get_project_path(getattr(args, "project_root", None))
-    config = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(repo))
     action: str | None = getattr(args, "scratch_action", None)
     applying = bool(getattr(args, "apply", False))
     root = Path(args.root) if args.root is not None else repo / "untracked" / "scratch"
@@ -7115,10 +7115,6 @@ def run_scratch_sweep_apply_step(
     return 0
 
 
-#: The names the daemon looks for under ``.claude/``, in its order (``Config.find_and_load``).
-_PROJECT_CONFIG_NAMES: Final[tuple[str, ...]] = ("hooks-daemon.yaml", "hooks-daemon.yml")
-
-
 def _project_config(repo: Path) -> Config:
     """``repo``'s own config, found by the daemon's file names and order; defaults when none.
 
@@ -7130,9 +7126,10 @@ def _project_config(repo: Path) -> Config:
         OSError: The config file could not be read.
         ValueError: The config file is not valid.
     """
+    from claude_code_hooks_daemon.config.models import PROJECT_CONFIG_FILE_NAMES
     from claude_code_hooks_daemon.utils.path_predicates import path_exists
 
-    for name in _PROJECT_CONFIG_NAMES:
+    for name in PROJECT_CONFIG_FILE_NAMES:
         path = repo / ".claude" / name
         # An unreadable path counts as present, so the load below fails and the caller refuses.
         if path_exists(path, unreadable_means=True):
@@ -7382,7 +7379,7 @@ def _refresh_scratch_inventory(repo: Path) -> None:
     from claude_code_hooks_daemon.core import scratch_inventory
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
 
-    config = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(repo))
     sweep_root = resolve_sweep_root(
         repo / "untracked" / "scratch",
         project_root=repo,
@@ -7455,7 +7452,7 @@ def cmd_scratch_new(
     env = os.environ if environ is None else environ
     session_id = env.get("CLAUDE_CODE_SESSION_ID", "").strip()
     repo = get_project_path(getattr(args, "project_root", None))
-    config = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(repo))
     moment = (now or (lambda: datetime.datetime.now(datetime.UTC)))()
     try:
         check_session_id(session_id)
@@ -8117,7 +8114,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         print("ERROR: --clear takes no --reason", file=sys.stderr)
         return 2
     repo = get_project_path(getattr(args, "project_root", None))
-    branches = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml").branches
+    branches = Config.load_or_default(Config.project_config_path(repo)).branches
     cleared_record = read_park_record(repo, args.name) if args.clear else None
     try:
         commit = branches.park.commit if args.commit is None else args.commit
@@ -8191,7 +8188,7 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
     )
 
     repo = get_project_path(getattr(args, "project_root", None))
-    branches = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml").branches
+    branches = Config.load_or_default(Config.project_config_path(repo)).branches
     try:
         inventory = branch_inventory.build_inventory(repo, branches)
     except branch_inventory.BranchInventoryError as e:
@@ -8803,13 +8800,14 @@ def _delete_remote_branches(
 
     report = branch_cleanup.delete_remote_branches(repo, branches, default, args.branches)
     deleted = set(report.deleted_remote)
+    reject_route = _delete_reject_route(repo, branches, default)
     rejected = [
         name
         for name in dict.fromkeys(branch_name(n) for n in args.branches)
         if f"{branches.remote}/{name}" not in deleted
-        and _has_remote_verdict(repo, branches, default, name)
+        and _has_remote_verdict(reject_route[0], branches, name)
     ]
-    removed, refused = _delete_rejected_remotes(repo, branches, default, rejected)
+    removed, refused = _delete_rejected_remotes(repo, branches, default, rejected, reject_route)
     prefixes = tuple(f"{branches.remote}/{name}: " for name in removed)
     report = replace(report, skipped=tuple(s for s in report.skipped if not s.startswith(prefixes)))
     for line in branch_cleanup.render(report):
@@ -8837,7 +8835,7 @@ def _delete_remote_branches(
     return 0
 
 
-def _has_remote_verdict(repo: Path, branches: BranchesConfig, default: str, name: str) -> bool:
+def _has_remote_verdict(route: "RejectRoute | None", branches: BranchesConfig, name: str) -> bool:
     """Whether any remote-scope verdict names ``name``: only then is the route consulted.
 
     A damaged store reads as True, so the route runs and refuses with the reason
@@ -8845,7 +8843,6 @@ def _has_remote_verdict(repo: Path, branches: BranchesConfig, default: str, name
     """
     from claude_code_hooks_daemon.core import branch_reject
 
-    route, _unavailable = _delete_reject_route(repo, branches, default)
     if route is None:
         return False
     try:
@@ -8855,15 +8852,19 @@ def _has_remote_verdict(repo: Path, branches: BranchesConfig, default: str, name
 
 
 def _delete_rejected_remotes(
-    repo: Path, branches: BranchesConfig, default: str, names: Sequence[str]
+    repo: Path,
+    branches: BranchesConfig,
+    default: str,
+    names: Sequence[str],
+    reject_route: "tuple[RejectRoute | None, str]",
 ) -> "tuple[dict[str, RemoteRemoval], list[str]]":
     """Offer each name to the remote no-value route: ``(removed, refusal lines)``."""
     from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
 
     removed: dict[str, RemoteRemoval] = {}
     refused: list[str] = []
+    route, unavailable = reject_route
     for name in names:
-        route, unavailable = _delete_reject_route(repo, branches, default)
         label = f"{branches.remote}/{name}"
         if route is None:
             refused.append(f"{label}: the no-value route is unavailable here: {unavailable}")

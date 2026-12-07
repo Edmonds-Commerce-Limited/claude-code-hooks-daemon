@@ -1,0 +1,91 @@
+"""One resolver finds ``hooks-daemon.yaml`` or ``hooks-daemon.yml`` under a project root.
+
+v3.77.0 Step 10 review finding S3: new call sites looked only for ``.yaml`` and
+silently ran on defaults in a project that uses ``.yml``.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import Config
+
+_BRANCHES = "version: '2.0'\nbranches:\n  default: trunk\n"
+
+
+def _write(root: Path, name: str, text: str = _BRANCHES) -> Path:
+    claude = root / ".claude"
+    claude.mkdir(exist_ok=True)
+    path = claude / name
+    path.write_text(text)
+    return path
+
+
+class TestProjectConfigPath:
+    def test_prefers_yaml(self, tmp_path: Path) -> None:
+        yaml_path = _write(tmp_path, "hooks-daemon.yaml")
+        _write(tmp_path, "hooks-daemon.yml")
+        assert Config.project_config_path(tmp_path) == yaml_path
+
+    def test_falls_back_to_yml(self, tmp_path: Path) -> None:
+        yml_path = _write(tmp_path, "hooks-daemon.yml")
+        assert Config.project_config_path(tmp_path) == yml_path
+
+    def test_missing_names_the_yaml_path(self, tmp_path: Path) -> None:
+        assert Config.project_config_path(tmp_path) == tmp_path / ".claude" / "hooks-daemon.yaml"
+
+
+class TestCallSitesHonourYml:
+    def test_branches_config(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.daemon.cli import _branches_config
+
+        _write(tmp_path, "hooks-daemon.yml")
+        assert _branches_config(tmp_path).default == "trunk"
+
+    def test_census_project_with_yml_self_install(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import project_census
+
+        (tmp_path / ".git").mkdir()
+        _write(tmp_path, "hooks-daemon.yml")
+        monkeypatch.setattr(project_census, "is_self_install_mode", lambda _path: True)
+        monkeypatch.setattr(project_census, "is_linked_worktree", lambda _path: False)
+        assert project_census.is_census_project(tmp_path) is True
+
+    def test_scratch_roots_read_yml_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.config import models
+        from claude_code_hooks_daemon.utils import scratch_dir_creation
+
+        _write(tmp_path, "hooks-daemon.yml")
+        seen: list[Path] = []
+        real = models.Config.load_or_default
+
+        def spy(path: str | Path | None = None) -> Config:
+            if path is not None:
+                seen.append(Path(path))
+            return real(path)
+
+        monkeypatch.setattr(models.Config, "load_or_default", staticmethod(spy))
+        scratch_dir_creation.scratch_roots(tmp_path)
+        assert seen == [tmp_path / ".claude" / "hooks-daemon.yml"]
+
+    def test_usage_environment_reads_yml_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core.project_context import ProjectContext
+        from claude_code_hooks_daemon.utils import usage_environment
+
+        _write(tmp_path, "hooks-daemon.yml")
+        seen: list[Path] = []
+
+        def spy(path: str | Path) -> Config:
+            seen.append(Path(path))
+            return Config()
+
+        monkeypatch.setattr(ProjectContext, "project_root", classmethod(lambda _cls: tmp_path))
+        monkeypatch.setattr(usage_environment, "load_config_cached", spy)
+        usage_environment.load_project_config()
+        assert seen == [tmp_path / ".claude" / "hooks-daemon.yml"]

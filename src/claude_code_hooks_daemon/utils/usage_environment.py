@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 def load_project_config() -> Config:
     """The project's daemon config; defaults (so no ceiling) when it cannot be loaded."""
     try:
-        return load_config_cached(ProjectContext.project_root() / ".claude" / "hooks-daemon.yaml")
+        return load_config_cached(Config.project_config_path(ProjectContext.project_root()))
     except (RuntimeError, ValidationError, OSError, ValueError) as exc:
         logger.debug("usage_environment: cannot load config, so no ceiling: %s", exc)
         return default_config()

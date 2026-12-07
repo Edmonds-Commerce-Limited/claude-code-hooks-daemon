@@ -149,7 +149,7 @@ def evacuate_scratch(
         return _keep(name, refusal)
     from claude_code_hooks_daemon.config.models import Config
 
-    config = Config.load_or_default(main / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(main))
     loose = _loose_names(state.path, config)
     problem = _scratch_root_problem(state.path)
     if problem and not (loose and not os.path.lexists(state.path / "untracked" / "scratch")):
