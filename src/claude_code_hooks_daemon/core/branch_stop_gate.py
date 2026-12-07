@@ -528,7 +528,9 @@ def decide_stop(
         if not (f.check == StopCheck.DIRTY and f.branch in flying)
     ]
     context: list[str] = [
-        f"Branch left behind (advisory): {f.branch}: {f.check.value}" for f in advisory
+        f"Branch left behind (advisory): {f.branch}: {f.check.value}"
+        + (f" ({f.note})" if f.note else "")
+        for f in advisory
     ]
     over = sorted({f.branch for f in judgement.findings if f.branch in handed})
     if over:
