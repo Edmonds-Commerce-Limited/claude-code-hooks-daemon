@@ -61,9 +61,11 @@ Mode on for this repo's own sessions and proves the guards hold there.
 
 ### Phase 2: Guard-gap fixes (TDD, before enabling)
 
-- [ ] ⬜ **Task 2.1**: Owner decision on `onFailure: "block"` scope (PreToolUse
-  only, or PermissionRequest too) and the recovery path when the forwarder
-  itself cannot start
+- [x] ✅ **Task 2.1**: Decided (coordinator, engineering call): `onFailure: "block"` on both PreToolUse and PermissionRequest, because both are decision
+  hooks and a guard daemon fails closed. Recovery when the forwarder itself
+  cannot start: a human runs `! bin/hooks-daemon repair` in the prompt; Task 1.2
+  must confirm that a `!` command bypasses tool hooks in Code Mode, and the
+  recovery line goes into the forwarder's failure message
 - [ ] ⬜ **Task 2.2**: Emit the chosen `onFailure` from `canonical_hook_entry()`
   and reconcile existing installs through the settings merge and
   `validate_settings_hooks`
@@ -82,8 +84,10 @@ Mode on for this repo's own sessions and proves the guards hold there.
 
 - [ ] ⬜ **Task 3.1**: Owner decision on where the env var lives (user settings,
   or a `--settings` file / launcher for this repo)
-- [ ] ⬜ **Task 3.2**: Decide whether `.claude/agents/*.md` with `tools:` lists
-  get `REPL`
+- [ ] ⬜ **Task 3.2**: Add `REPL` to the `tools:` lists in `.claude/agents/*.md`
+  (decided: the goal is to dogfood Code Mode, and an agent without `REPL` runs
+  outside it), except read-only reviewers whose tool lists are deliberately
+  narrow; list each agent and its verdict in the PR
 - [ ] ⬜ **Task 3.3**: Document turning Code Mode on and off for this repo in
   `CLAUDE/SELF_INSTALL.md`
 
