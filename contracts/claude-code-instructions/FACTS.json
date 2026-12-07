@@ -256,7 +256,7 @@
       "statement": "A CLAUDE.md file that loads at launch is loaded whole up to 4 MiB; one over 4 MiB is skipped and none of it loads. Files that load on demand follow G4-05 instead.",
       "anchor": {
         "heading": "how-it-works",
-        "quote": "Claude gets the whole of each CLAUDE.md file that loads at launch, as long as the file is 4 MiB or smaller. Claude Code skips a file over 4 MiB and loads none of it."
+        "quote": "This limit applies only to `MEMORY.md`. Claude Code skips a CLAUDE.md file over 4 MiB."
       },
       "min_claude_code_version": null
     },
@@ -273,10 +273,10 @@
     {
       "id": "G4-04",
       "group": "G4",
-      "statement": "Only the first 200 lines or 25KB of MEMORY.md (auto memory, written by Claude, not proposable) load at session start.",
+      "statement": "While auto memory is on, only the first 200 lines or 25KB of MEMORY.md (auto memory, written by Claude, not proposable) load at session start.",
       "anchor": {
         "heading": "how-it-works",
-        "quote": "The first 200 lines of `MEMORY.md`, or the first 25KB, whichever comes first, are loaded at the start of every conversation."
+        "quote": "While auto memory is on, the first 200 lines or 25KB of `MEMORY.md`, whichever comes first, load at session start."
       },
       "min_claude_code_version": null
     },
