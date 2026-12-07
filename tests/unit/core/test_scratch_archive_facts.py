@@ -12,7 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.core.scratch_archive_facts import LazyReferences, entry_in_use
+from claude_code_hooks_daemon.core.scratch_archive_facts import (
+    LazyReferences,
+    SharedReading,
+    container_in_use,
+    entry_in_use,
+)
 from claude_code_hooks_daemon.core.scratch_liveness import BackgroundRecords, ProcessCwdReading
 from claude_code_hooks_daemon.core.scratch_references import ReferenceSet
 
@@ -80,6 +85,28 @@ class TestEntryInUse:
     def test_a_background_command_naming_either_path_is_live(self, command: str) -> None:
         assert live(background=BackgroundRecords((command,))) is True
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "tail -f /p/untracked/scratch/ee/log",
+            "make -C untracked/scratch/e2",
+            "cat untracked/scratch/e.bak",
+        ],
+    )
+    def test_a_background_command_naming_a_sibling_sharing_the_prefix_is_not_live(
+        self, command: str
+    ) -> None:
+        """Plan 00646: a whole path component is matched, so ``e`` is not ``ee`` or ``e2``."""
+        assert live(background=BackgroundRecords((command,))) is False
+
+    @pytest.mark.parametrize(
+        "text", ["make -C /p/untracked/scratch/e", "OUT=untracked/scratch/.sweeping-e/log"]
+    )
+    def test_a_live_process_naming_either_path_is_live(self, text: str) -> None:
+        """Plan 00646: a job without a tracked record is still held while it runs."""
+        reading = ProcessCwdReading({7: Path("/elsewhere")}, (), {}, {7: text})
+        assert live(reading=reading) is True
+
     def test_takes_no_age_signal(self) -> None:
         # The signature itself is the pin: no ctime, birth or min-age input exists.
         import inspect
@@ -135,3 +162,91 @@ class TestRootNamed:
             raise OSError("boom")
 
         assert LazyReferences(build).root_named() is True
+
+
+class TestContainerInUse:
+    """Plan 00646 Task 2.5: a session holds every child only by the sweep's own rule."""
+
+    def held(
+        self, reading: ProcessCwdReading, background: BackgroundRecords = NO_BACKGROUND
+    ) -> bool:
+        return container_in_use(
+            "s-1",
+            root=ROOT,
+            relative_root="untracked/scratch",
+            reading=reading,
+            background=background,
+        )
+
+    def test_work_inside_one_child_holds_no_sibling(self) -> None:
+        assert self.held(ProcessCwdReading({7: ROOT / "s-1" / "work"}, ())) is False
+
+    def test_a_cwd_at_the_session_holds(self) -> None:
+        assert self.held(ProcessCwdReading({7: ROOT / "s-1"}, ())) is True
+
+    def test_text_naming_a_child_holds_no_sibling(self) -> None:
+        reading = ProcessCwdReading({1: Path("/e")}, (), {}, {9: f"job {ROOT}/s-1/work/o"})
+        assert self.held(reading) is False
+
+    def test_unknown_liveness_holds(self) -> None:
+        assert self.held(ProcessCwdReading({}, ())) is True
+        assert self.held(ProcessCwdReading({1: Path("/e")}, (4,))) is True
+        assert self.held(QUIET, BackgroundRecords((), error="torn")) is True
+
+
+class TestSharedReading:
+    def test_entries_checked_in_one_instant_share_one_read(self) -> None:
+        reads: list[int] = []
+
+        def read() -> ProcessCwdReading:
+            reads.append(1)
+            return QUIET
+
+        shared = SharedReading(read, lambda: 100.0)
+        for _ in range(50):
+            assert shared() is QUIET
+        assert len(reads) == 1
+
+    def test_a_reading_older_than_its_bound_is_read_again(self) -> None:
+        now = [0.0]
+        reads: list[int] = []
+
+        def read() -> ProcessCwdReading:
+            reads.append(1)
+            return QUIET
+
+        shared = SharedReading(read, lambda: now[0], max_age_seconds=2.0)
+        shared()
+        now[0] = 1.9
+        shared()
+        now[0] = 2.0
+        shared()
+        assert len(reads) == 2
+
+    def test_a_clock_that_goes_backwards_reads_again(self) -> None:
+        now = [10.0]
+        reads: list[int] = []
+
+        def read() -> ProcessCwdReading:
+            reads.append(1)
+            return QUIET
+
+        shared = SharedReading(read, lambda: now[0])
+        shared()
+        now[0] = 5.0
+        shared()
+        assert len(reads) == 2
+
+    def test_a_discarded_reading_is_read_again_at_once(self) -> None:
+        reads: list[int] = []
+
+        def read() -> ProcessCwdReading:
+            reads.append(1)
+            return QUIET
+
+        shared = SharedReading(read, lambda: 100.0)
+        shared()
+        shared()
+        shared.discard()
+        shared()
+        assert len(reads) == 2

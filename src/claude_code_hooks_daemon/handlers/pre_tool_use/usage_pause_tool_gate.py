@@ -50,9 +50,9 @@ from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.handler_scope import in_subagent
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause_gate import (
     PAUSE_ALLOWED_TOOLS,
-    PauseEnvironment,
     active_usage_pause,
     render_pause_directive,
     tool_allowed_while_paused,
@@ -88,7 +88,8 @@ def _rule() -> Rule:
             "  4. Stop. The session resumes by itself after the window reset.\n\n"
             f"A human can type `! {daemon_cli_command_for_docs('usage-pause', 'clear')}` in the session: it removes\n"
             "the pause and no pause is started for this session again until the latest reset\n"
-            "among the windows over the ceiling (at most 8 days)."
+            "among the windows over the ceiling (at most 8 days), unless a window reaches the\n"
+            "usage backstop (95% by default), which the override never suppresses."
         ),
     )
 
@@ -104,7 +105,7 @@ class UsagePauseToolGateHandler(PreToolUseHandlerBase):
             tags=[HandlerTag.SAFETY, HandlerTag.BLOCKING, HandlerTag.WORKFLOW],
         )
         # The seams entry reads the world through; tests substitute fakes.
-        self._env = PauseEnvironment()
+        self._env = UsageEnvironment()
         # Sessions whose pause THIS call just started (set by ``matches``, read by ``handle``).
         self._entered: set[str] = set()
 

@@ -2,10 +2,10 @@
 
 A gate that runs on every tool call cannot scan a 50 MB transcript: measured on
 the 48.9 MB ``plan464-impl`` file a full scan costs 58 ms, against 59 µs for a
-tail read. So this module seeks to EOF minus a window, scans the lines it holds
-backwards for the last real assistant ``usage``, and doubles the window only on
-a miss. The largest line measured is 264 KB, so the worst case is a few
-doublings, and the number of reads does not grow with the file.
+tail read. So this module walks back from EOF in bounded chunks, scanning each
+line newest first for the last real assistant ``usage``, and stops at the
+first. The largest line measured is 264 KB, so the worst case is a few
+chunks, and the number of reads does not grow with the file.
 
 **Current context** is ``input + cache_read + cache_creation`` of the last real
 request. ``<synthetic>`` records carry zero usage and are skipped: the very last
@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import IO, Any, Final
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.transcript_stream import ReverseLines
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +185,7 @@ class _ScanState:
 
     stopped: bool | None = None
     saw_assistant: bool = False
+    saw_user: bool = False
 
 
 def _scan_backwards(lines: Iterable[bytes], state: _ScanState) -> TailReading | None:
@@ -209,6 +211,9 @@ def _scan_backwards(lines: Iterable[bytes], state: _ScanState) -> TailReading | 
         if _is_conversational(record):
             is_assistant = record.get("type") == "assistant"
             state.saw_assistant = state.saw_assistant or is_assistant
+            state.saw_user = state.saw_user or (
+                not is_assistant and isinstance(record.get("message"), dict)
+            )
             if state.stopped is None:
                 message = record.get("message")
                 state.stopped = (
@@ -238,19 +243,23 @@ def read_tail(
     initial_window: int = INITIAL_WINDOW_BYTES,
     max_window: int = MAX_WINDOW_BYTES,
     opener: Callable[[Path], IO[bytes]] = _open_binary,
+    fresh_needs_prompt: bool = False,
 ) -> TailReading | None:
     """The last real request's context, model and stopped state of ``path``.
 
-    The window doubles from ``initial_window`` up to ``max_window`` bytes back
-    from EOF. Each byte is read and each line parsed once: a grown window reads
-    only the part in front of what it already holds, plus the line the
-    previous window cut.
+    Reads back from EOF in ``initial_window`` chunks, up to ``max_window``
+    bytes. Each byte is read and each line parsed once, and the walk stops at
+    the first usage, so memory is one chunk plus the unfinished line.
 
     Returns None for a fresh agent: the whole file was read and it holds no
     real assistant record. Its size says nothing (N517): the prompt,
     attachments and ``api-request*`` records of a first call run to about
     400 KB, and the first assistant record, the only carrier of usage, is
     flushed after the first tool call's hook has run.
+
+    With ``fresh_needs_prompt`` a file is a fresh agent only when it holds a
+    parsed user record carrying a message (its prompt); an empty, binary or
+    unparseable file then raises NoUsageInTail instead of reading as fresh.
 
     Raises NoUsageInTail when an assistant record without usage was read (a
     format change) or the file's start lies beyond ``max_window`` bytes, and
@@ -261,26 +270,18 @@ def read_tail(
     with opener(path) as handle:
         size = handle.seek(0, 2)
         limit = min(size, max(1, max_window))
-        window = min(max(1, initial_window), limit)
-        start = size
-        cut = b""
-        while True:
-            new_start = size - window
-            handle.seek(new_start)
-            lines = (handle.read(start - new_start) + cut).split(b"\n")
-            start = new_start
-            # Unless the window reached the file's start, its first piece may
-            # be the tail of a line it cut: keep it for the next, wider read.
-            cut = lines.pop(0) if start > 0 else b""
-            reading = _scan_backwards(reversed(lines), state)
-            if reading is not None:
-                return reading
-            if window >= limit:
-                break
-            window = min(window * 2, limit)
-    if start == 0 and not state.saw_assistant:
+        # Streamed backwards in ``initial_window`` chunks, stopping at the first
+        # usage: the walk holds one chunk and the unfinished line, whatever
+        # ``max_window`` is. A window cut by ``max_window`` loses its first line.
+        newest_first = ReverseLines(handle, size, size - limit, chunk_bytes=max(1, initial_window))
+        reading = _scan_backwards(newest_first, state)
+        if reading is not None:
+            return reading
+    if newest_first.reached_start and not state.saw_assistant:
+        if fresh_needs_prompt and not state.saw_user:
+            raise NoUsageInTail(f"no prompt record in the {size:,} bytes of {path}")
         return None
-    raise NoUsageInTail(f"no usage in the last {window:,} of {size:,} bytes of {path}")
+    raise NoUsageInTail(f"no usage in the last {limit:,} of {size:,} bytes of {path}")
 
 
 def subagents_dir(transcript_path: str, session_id: str) -> Path | None:

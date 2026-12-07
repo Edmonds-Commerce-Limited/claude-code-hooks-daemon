@@ -10,17 +10,11 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00627: scratch management ttl and filing](00627-scratch-management-ttl-and-filing/PLAN.md) - In Progress (owner request: a 24-hour TTL per scratch entry, then filed, archived or kept only on machine proof; `scratch-sweep`, caps, per-session directories; Phases 1-5, 6.1, 6.2 and 7 on main at `e769e01f8`; open: Tasks 0.2, 0.3, 3.9, 6.3 (blocked on Plan 00623), Phase 8, owner call on the keep-marker guard and unparseable commands; takes over Plan 00560's sweep)
 
-- [00625: automatic upgrade standing approval and upgrade lock](00625-automatic-upgrade-standing-approval-and-upgrade-lock/PLAN.md) - Not Started on main (owner request: a default-on `daemon-auto-upgrade` standing authorisation, `upgrade.sh --unattended`, and one cross-namespace-safe upgrade lock shared by upgrade and provision; the in-progress work is parked unmerged on `origin/agent-a5947fd1e83f03452-ba288018`)
+- [00625: automatic upgrade standing approval and upgrade lock](00625-automatic-upgrade-standing-approval-and-upgrade-lock/PLAN.md) - In Progress (owner request: a `daemon-auto-upgrade` standing authorisation, off by default and rolled out one project at a time, `upgrade.sh --unattended` that only adds refusals and rolls back on a failed health check, and one cross-namespace-safe upgrade lock shared by upgrade and provision)
 
-- [00623: secret guard structural fail closed walks and link index](00623-secret-guard-structural-fail-closed-walks-and-link-index/PLAN.md) - In Progress (one shared finished-or-not result and fail-closed handler for every bounded walk in the secret and flaggable guards, plus an off-hot-path link index so the 512 directory cap stops over-denying; then merge Plan 00614's branch; no loosening)
-
-- [00614: secret guard resolves links against hook cwd](00614-secret-guard-resolves-links-against-hook-cwd/PLAN.md) - In Progress (found by the 00613 probe: a relative Bash token such as `cat link` is resolved against the daemon's cwd `/`, so a link to a protected file passes; also a directory-link grep and a glob under a directory link; fix test-first and fail closed)
-
-- [00604: claude code internal state research](00604-claude-code-internal-state-research/PLAN.md) - In Progress (research only, RESEARCH.md written: how Claude Code tracks background tasks, monitors, sub-agents and turn state, and what the daemon can hook into)
+- [00623: secret guard structural fail closed walks and link index](00623-secret-guard-structural-fail-closed-walks-and-link-index/PLAN.md) - In Progress (one shared finished-or-not result and fail-closed handler for every bounded walk in the secret and flaggable guards, plus an off-hot-path link index so the 512 directory cap stops over-denying; Plan 00614's branch is merged and shipped in v3.76.0; open: re-measure usability here and ledger the final review's escapes; no loosening)
 
 - [00603: supervisor idle compact at 30 percent](00603-supervisor-idle-compact-at-30-percent/PLAN.md) - In Progress (built, dry-run first: verify Claude Code's idleCompaction, and add a supervisor compaction at true idle once context reaches 30%)
-
-- [00602: long running command guard](00602-long-running-command-guard/PLAN.md) - In Progress (main-thread Bash that may exceed 30 seconds must run in the background or carry a timeout)
 
 - [00600: user prompt quality scan](00600-user-prompt-quality-scan/PLAN.md) - Not Started (research done; narrow GO in RESEARCH.md: one advisory handler for three deterministic facts, a gated bare approval, a pasted credential with an opt-in block, and a command a guard will refuse; no model-backed quality judge; Phase 1 measures on recorded transcripts before anything ships)
 
@@ -29,6 +23,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 ### Next (ordered; work top to bottom)
 
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
+
+- [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - In Progress, High (Task 1.1 config surface walker done; 00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
 
 - [00630: coordinator-level skills, ccy-teams aware (umbrella)](00630-coordinator-level-skills-ccy-teams-aware/PLAN.md) - In Progress (owner order via the lts-infra coordinator: teamchat v2 only, per-team roles; coordinator skills, advisories and guards switch on only where a team seat says so; absent teams change nothing; roadmap over children 00631-00636; fedora-desktop vet dispositioned; open questions Q2-Q17 in DESIGN.md)
 
@@ -90,7 +86,9 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00519: minimum tool versions and relative worktrees](00519-minimum-tool-versions-and-relative-worktrees/PLAN.md) - Blocked on owner input (#110: relative worktrees need git 2.48, and this container runs 2.39.5; Phase 1, the declared minimum-version check, is not blocked) **Blocked on: the owner must decide on the git 2.48 requirement for relative worktrees (this container runs 2.39.5).**
 
-- [00516: journal in place redaction](00516-journal-in-place-redaction/PLAN.md) - Not Started, Medium (#108; awaiting owner decisions: a bounded `mkplan.bash --journal-redact` to remove a leaked value from a past journal entry with an appended correction entry, since `journal-dayfile-is-today` blocks any past-day edit; ledger 00474 N389) **Blocked on: the owner must decide the bounded `--journal-redact` design.**
+- [00642: auto redactor and history scrub](00642-auto-redactor-and-history-scrub/PLAN.md) - Blocked on the owner, High (owner request after a private name reached a public repo: `hooks-daemon redact` tip sweep, a human-run `history-scrub`, auto-redact on deny, and closing the route the leak took; takes over 00516's journal redaction and #108) **Blocked on: the owner must answer Q1-Q7, including how item (1) squares with Plan 00514's no-recoverable-redaction ruling.**
+
+- [00643: release seat starts /release without a human typing it](00643-coordinator-relayed-human-release-approval/PLAN.md) - In Progress, High (the release seat starts minor and patch releases through the unchanged `/release` flow, major stays human-only; ships disabled, local hooks are the whole boundary; design revision 6, Task 1.1 built, Task 1.1d next; open O-H, O-W, O-R, O-S)
 
 - [00515: per host handler overrides](00515-per-host-handler-overrides/PLAN.md) - Not Started, Medium (#93; awaiting owner decisions: per-host or per-role `handlers:` overlays in Plan 00479's top-level `hosts:` block, including whether an overlay may disable a guard) **Blocked on: the owner must decide whether a per-host overlay may disable a guard.**
 
@@ -100,7 +98,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00484: DBF adoption and toolchain conformance](00484-dbf-adoption-and-toolchain-conformance/PLAN.md) - Blocked on the owner ([owner questions](00474-niggles-ledger-seventeen/OWNER-QUESTIONS-261011.md)) (owner ruling: fully adopt Defence Before Fix and link it, #65 and #67; assess the daemon as a DBF toolchain against TOOLING-SPEC and let DBF tools enumerate its defences) **Blocked on: the owner questions in Plan 00474's OWNER-QUESTIONS file.**
 
-- [00479: subscription usage monitor and ceiling](00479-subscription-usage-monitor-and-ceiling/PLAN.md) - Blocked on the owner ([owner questions](00474-niggles-ledger-seventeen/OWNER-QUESTIONS-261011.md)) (owner request: a status-line 5-hour/weekly usage segment, plus a per-host usage ceiling in a host-first `hosts:` block so unattended sessions stop before exhausting the subscription) **Blocked on: the owner questions in Plan 00474's OWNER-QUESTIONS file.**
+- [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - Not Started, Medium (the owner's ask to design keeping plans and journals on a meta branch apart from the code, with tooling that links each code commit to its plan commit; dogfooded here first, then every plan migrated and CLAUDE/Plan mounted from it)
 
 - [00474: niggles ledger seventeen](00474-niggles-ledger-seventeen/PLAN.md) - Blocked on the owner ([owner questions](00474-niggles-ledger-seventeen/OWNER-QUESTIONS-261011.md)), the OPEN ledger for new niggles (00466 reached its PLAN.md size limit with N261; numbering continues, opening with N262: the release procedure has no check that the notes fit a GitHub release body) **Blocked on: the owner questions in its OWNER-QUESTIONS file.**
 
@@ -216,6 +214,14 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00648: daemon memory trim](Completed/00648-daemon-memory-trim/PLAN.md) - Complete at merges of PR 427-429, 431, 433-435, 438, 440-442 and 445 + the archiving commit (GitHub #401: measured, then trimmed transcript reads, caches, the git scan and three whole-tree jobs, plus a recycling RSS ceiling; live daemon 371 MiB at 14 minutes before, 139 MiB after)
+
+- [00647: start never kills a healthy daemon](Completed/00647-start-never-kills-a-healthy-daemon/PLAN.md) - Complete at merge `b0ed9c487` (PR 390) + the archiving commit (GitHub #382, closed: `start` reuses a live daemon of this project found through the discovery file instead of enforcing over it, and an env override that cannot be the current uid's is ignored with a loud warning; reproduction checked live after merge; release note 165)
+
+- [00646: worktree hygiene and cross project introspection](Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) - Complete at `23645e8c2` (PR 371) + the archiving commit (N805: worktrees judged from the side their path resolves on, so no wrong-side prune; one keep/remove/human verdict, removal by a re-read proof; a read-only `project-census`; follow-up N838)
+
+- [00644: claude md compact rule list](Completed/00644-claude-md-compact-rule-list/PLAN.md) - Complete at merges of PR 319, 322 and 333 (`16bd56b4d`) + the archiving commit (the injected CLAUDE.md block is tiered, with a token budget and per-rule block-report; release notes 135, 136, 139; owner questions Q4 and Q5 left as journalled follow-ups)
+
 - [00641: release candidate branch lifecycle after release](Completed/00641-release-candidate-branch-lifecycle-after-release/PLAN.md) - Complete at merge `1d6acd844` (PR 261) + the archiving commit (a keep fetched by `branch-sweep` now lifts the stale mark that `branch-preflight` and the creation guard read, so the two agree; RELEASING.md Step 15.2 retires the released RC; release note 109)
 
 - [00640: branch stop guard unpushable branch exit](Completed/00640-branch-stop-guard-unpushable-branch-exit/PLAN.md) - Complete at merge `cf2fdb17a` (PR 255) + the archiving commit (a park follows its branch while the parked commit is an ancestor of the tip, bounded by `max_age_days`; an unpushed-only branch is no longer called abandoned; release note 107)
@@ -244,6 +250,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00615: secret guard find exec and xargs reads](Completed/00615-secret-guard-find-exec-and-xargs-reads/PLAN.md) - Complete at the archiving commit (found by the 00614 review: `find -exec <reader>` and `find | xargs <reader>` over a directory holding a protected file are denied; fixed and shipped in v3.75.0 under Plan 00618 (`6301485f7` red tests, `d22224dc0` fix and corpus rows), closed here after re-running the 162 tests; release note 111)
 
+- [00614: secret guard resolves links against hook cwd](Completed/00614-secret-guard-resolves-links-against-hook-cwd/PLAN.md) - Complete at the archiving commit (a relative Bash token, a directory-link grep and a glob under a directory link are judged against the hook cwd and denied; merged through Plan 00623's branch and shipped in v3.76.0; release note 007; residuals N661 and N662 open in the Plan 00474 ledger)
+
 - [00612: secret guard dir glob false allows](Completed/00612-secret-guard-dir-glob-false-allows/PLAN.md) - Complete at merge `245b6d98f` + `fbbf9ca5f` (main CI 43862059384 green) + the archiving commit (POSIX bracket classes, symlinked directories and bare globs no longer let a recursive reader past `secret_file_guard`; release note 088)
 
 - [00609: tracked hook wrappers machine independent](Completed/00609-tracked-hook-wrappers-machine-independent/PLAN.md) - Complete at merge `8ea7c03c6` (CI run 43822592185 green) + the archiving commit (generated wrappers resolve the checkout root at run time and carry no machine-specific path; the daemon publishes an overflowing socket location in a file the wrapper trusts only for its own checkout; an older `init.sh` PID-path boundary defect fixed in the same merge; release note 085)
@@ -258,33 +266,26 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00605: branch sweep classifies no merge base branches](Completed/00605-branch-sweep-classifies-no-merge-base-branches/PLAN.md) - Complete at merge `3b39560f9` (main CI run 43620790845 green on attempt 2) + the archiving commit (GitHub #203, closed: a no-merge-base branch is measured as unmerged work, never patch-equivalent; reasons name the real cause; `branch-sweep --budget-ms`; release note 073)
 
+- [00604: claude code internal state research](Completed/00604-claude-code-internal-state-research/PLAN.md) - Complete at the archiving commit (research only, `RESEARCH.md` merged in `2fb13a279`; Plan 00603 consumed its composite true-idle reader; the payload half of Task 1.2 cancelled as no longer needed; no shipped code, so no release note)
+
+- [00602: long running command guard](Completed/00602-long-running-command-guard/PLAN.md) - Complete at merge `eaa1f829e` + the archiving commit (main-thread Bash that may exceed 30 seconds must run in the background or carry a timeout; shipped in v3.75.0, default-off for clients; Task 1.1 (transcript mining) cancelled as out of scope for v1; release notes 057 and 060)
+
 - [00599: claude md ownership statement and hint drops](Completed/00599-claude-md-ownership-statement-and-hint-drops/PLAN.md) - Complete at merges `b0bff26d8` + `7e534918e` (review fixes) + the archiving commit (a `claude_md.ownership` toggle, on by default, leads the injected CLAUDE.md block with the ownership sentence and drives once-per-session hint drops; `off` silences all; release note 055 and config-changes manifest v3.75.0.yaml)
 
 - [00601: session state contract and schemas](Completed/00601-session-state-contract-and-schemas/PLAN.md) - Complete at `896c8806b` + the archiving commit (niggle N616: `session-state --json` and `--watch`, versioned JSON Schemas shipped in the package, `schema_version` on `mode-history --json`, contract guide; release note 056; unreleased)
-
-- [00598: resolve venv prefers own slug over sibling view](Completed/00598-resolve-venv-prefers-own-slug-over-sibling-view/PLAN.md) - Complete at merge `81ebd9bf9` + CI fix `0be1b9d19` (main CI run 42967283894 green) + the archiving commit (GitHub #199, closed: an own-slug venv is probed first among equal ranks; a failing venv of another path's slug is skipped without the drift warning; release note 054)
-
-- [00597: plan number helper echo glob inside substitution](Completed/00597-plan-number-helper-echo-glob-inside-substitution/PLAN.md) - Complete at `fe34001a3` (main CI run 42948971640 green) + the archiving commit (GitHub #198, closed: the echo glob rule steps over a substitution; a five-digit plan glob names one plan; release note 053)
-
-- [00596: destructive git printed text captured or formatted](Completed/00596-destructive-git-printed-text-captured-or-formatted/PLAN.md) - Complete at `5638615ac` (main CI run 42936949523 green) + the archiving commit (GitHub #197, closed: a print-only capture or a formatter pipe is data only when the whole command just prints; release note 052)
-
-- [00595: secret guard search string option value bold colon](Completed/00595-secret-guard-search-string-option-value-bold-colon/PLAN.md) - Complete at `eae5878e9` (main CI run 42912436475 green) + the archiving commit (GitHub #200, closed: a git search string, a grep/rg filter value and a colon-split bold are no longer judged as protected paths; release note 045)
-
-- [00594: branch lifecycle and branch tip channel](Completed/00594-branch-lifecycle-and-branch-tip-channel/PLAN.md) - Complete at merge `662750cf4` (gate-261121, full gate green) + the archiving commit (owner request via a client team: the branch lifecycle redesigned from nine failure classes seen in multi-agent client use, each with red-then-green evidence, plus a branch tip channel proven in the client-mode fixture; release notes 031 to 075 shipped, 020 unreleased; niggles N686, N687 open)
-
-- [00593: dependabot security lock bumps](Completed/00593-dependabot-security-lock-bumps/PLAN.md) - Complete at `d1d248e1d` + `cc6ace282` (main CI run 42769393325 green) + the archiving commit (open Dependabot alerts 77 to 18: nltk, anyio, virtualenv, urllib3, cryptography, idna bumped; filelock, mcp, opentelemetry-api held by the latest `safety`/`semgrep` pins; anyio's new `--anyio-mode` added to the full-QA blocker's option table; PR #193 closed)
-
-- [00592: worktree create undo releases initializing lock](Completed/00592-worktree-create-undo-releases-initializing-lock/PLAN.md) - Complete at `fd7e894fa` (merge `c5c9deb82`) + `37d8d31e0` (main CI run 42739985119 success) + the archiving commit (GitHub #173, closed: the failed-add undo releases git's own `initializing` lock and removes the worktree and new branch; another lock is never overridden; leftovers are named in the error; release note 026)
 
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
 ## Blocked / On Hold Plans
 
+- [00479: subscription usage monitor and ceiling](00479-subscription-usage-monitor-and-ceiling/PLAN.md) - Blocked on an external event (every task done; the cron swap and the lift at the resume time are observable only when the always-on datacentre session, host alias `github-softwaredev-lifecycle-unattended`, reaches 80% of a usage window)
 - [00616: secret guard regex token in interpreter code](00616-secret-guard-regex-token-in-interpreter-code/PLAN.md) - Blocked on the owner (#205, N626: should a glob-shaped token in interpreter code, such as the regex `.*?\n`, be judged against the protected-file index? Options A/B/C in PLAN.md)
 
 (00032, 00034 and 00035 were held on an upstream delegate-mode fix; the mode no longer exists, so they are cancelled below.)
 
 ## Cancelled Plans
+
+- [00516: journal in place redaction](Cancelled/00516-journal-in-place-redaction/PLAN.md) - Superseded by [00642](00642-auto-redactor-and-history-scrub/PLAN.md), which folds it in as Phase 3 and carries its owner questions as Q5-Q7; never started, so no work is lost
 
 - [00135: Event-Driven `send-keys` Injection](Cancelled/00135-event-driven-send-keys-injection/PLAN.md) - Superseded by the ccy supervisor workstream (Plans 00147 to 00339): Decision G's ARCH-B PTY supervisor shipped under its own plan numbers, so this folder is the design record and the ARCH-A revival note
 
@@ -329,28 +330,28 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Plan Statistics
 
-- **Total Plans Created**: 641 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 649 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 531 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 538 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
 - **Active**: 86 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
-- **Cancelled/Abandoned**: 13 on disk (count = `Cancelled/` folders: 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
+- **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 87 + 530 + 13 = **630 folders**, spanning
-  **627 distinct plan numbers** — three numbers carry two folders each, the
+- **Folder-to-number reconciliation**: 86 + 538 + 14 = **638 folders**, spanning
+  **635 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names
   (`001-`, `002-`, `003-`), so they count as present. That leaves **14** of the
-  641 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
+  649 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
   00145, 00191, 00195, 00210, 00258, 00300, 00303, 00325, 00611 — abandoned drafts, numbers
   burned by transient probes (00195 during the v3.51.0 acceptance run, 00258
   during the v3.54.0 one), one withdrawn duplicate (00210, scaffolded by a
   sub-agent that then found Plan 00208 already covered the work), and 00611,
   filed only on an unmerged work branch (commit `833dcf072`).
-  627 + 14 = 641. ✅
+  635 + 14 = 649. ✅
 
   Note on **00191**: it stays folderless deliberately. The number was claimed
   by a branch that renumbered itself and was never merged; Plan 00267

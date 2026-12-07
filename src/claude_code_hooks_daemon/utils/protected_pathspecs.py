@@ -19,9 +19,11 @@ and answers ``None`` (list everything) wherever they might not:
   first segment can match a directory above the project root selects files the
   relative form never would.
 
-One known gap, which this narrowing does not close: a symlink that is ignored
-and untracked, whose own name matches no glob but whose target does, is not
-listed. Tracked symlinks are, because the tracked listing is not narrowed.
+A pathspec matches a symlink by its own name, while a protected-file verdict
+follows the link to its target, so an ignored untracked link named innocently
+and pointing at a protected file would be missed. The scan that uses these
+pathspecs therefore also streams every ignored untracked symlink
+(``git_file_states._ignored_untracked_symlinks``).
 """
 
 import fnmatch

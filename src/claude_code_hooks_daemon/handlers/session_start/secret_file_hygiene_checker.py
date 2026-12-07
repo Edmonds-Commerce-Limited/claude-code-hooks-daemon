@@ -202,7 +202,7 @@ class SecretFileHygieneCheckerHandler(SessionStartHandlerBase):
     def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
         project_root = ProjectContext.project_root()
         patterns = sfm.resolve_configured_patterns()
-        scan = scan_git_file_states_for_event(project_root, hook_input)
+        scan = scan_git_file_states_for_event(project_root, hook_input, patterns)
         absence = self._absent_to_report(project_root)
 
         if scan is not None:

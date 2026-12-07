@@ -22,6 +22,7 @@ from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWin
 from claude_code_hooks_daemon.utils import usage_pause_gate as gate
 from claude_code_hooks_daemon.utils.cron_tick import TickKind, classify_tick
 from claude_code_hooks_daemon.utils.host_usage_ceiling import HostUsageCeiling
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause import (
     WINDOW_FIVE_HOUR,
     WINDOW_SEVEN_DAY,
@@ -147,7 +148,7 @@ class TestResumeCron:
     def test_zone_dependent_schedule_maths_is_gone(self) -> None:
         for name in ("resume_schedule", "schedule_fires_in_window", "ResumeSchedule"):
             assert not hasattr(gate, name), name
-        assert not hasattr(gate.PauseEnvironment(), "tz")
+        assert not hasattr(UsageEnvironment(), "tz")
 
     def test_resume_time_text_is_utc_whatever_the_host_zone(self) -> None:
         resume = datetime(2026, 10, 2, 23, 30, 0, tzinfo=UTC).timestamp()
@@ -503,8 +504,8 @@ class TestStartPause:
             hosts={"runner": HostConfig(usage_ceiling=UsageCeilingConfig(max_used_percent=80))}
         )
 
-    def _env(self, snapshot: UsageSnapshot | None, now: float = _NOW) -> gate.PauseEnvironment:
-        return gate.PauseEnvironment(
+    def _env(self, snapshot: UsageSnapshot | None, now: float = _NOW) -> UsageEnvironment:
+        return UsageEnvironment(
             clock=lambda: now,
             config_loader=self._config,
             usage_loader=lambda _now: snapshot,
@@ -592,8 +593,15 @@ class TestStartPause:
     def test_an_owner_override_stops_any_pause_starting(self, tmp_path: Path) -> None:
         with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
             write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
-            assert gate.try_start_pause(self._input(), self._env(_snapshot(five=95.0))) is None
+            assert gate.try_start_pause(self._input(), self._env(_snapshot(five=90.0))) is None
             assert list(tmp_path.rglob("*.usage-paused")) == []
+
+    def test_an_owner_override_does_not_stop_a_backstop_pause(self, tmp_path: Path) -> None:
+        with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
+            write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
+            pause = gate.try_start_pause(self._input(), self._env(_snapshot(five=95.0)))
+            assert pause is not None
+            assert "backstop" in pause.reason
 
     def test_an_expired_override_no_longer_applies(self, tmp_path: Path) -> None:
         with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
@@ -616,9 +624,7 @@ class TestStartPause:
         def boom(_now: float) -> UsageSnapshot | None:
             raise OSError("disk")
 
-        env = gate.PauseEnvironment(
-            clock=lambda: _NOW, config_loader=self._config, usage_loader=boom
-        )
+        env = UsageEnvironment(clock=lambda: _NOW, config_loader=self._config, usage_loader=boom)
         with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
             assert gate.try_start_pause(self._input(), env) is None
 
@@ -657,8 +663,8 @@ class TestOverrideNotice:
             hosts={"runner": HostConfig(usage_ceiling=UsageCeilingConfig(max_used_percent=80))}
         )
 
-    def _env(self, snapshot: UsageSnapshot | None, now: float = _NOW) -> gate.PauseEnvironment:
-        return gate.PauseEnvironment(
+    def _env(self, snapshot: UsageSnapshot | None, now: float = _NOW) -> UsageEnvironment:
+        return UsageEnvironment(
             clock=lambda: now,
             config_loader=self._config,
             usage_loader=lambda _now: snapshot,
@@ -748,9 +754,7 @@ class TestOverrideNotice:
         def boom(_now: float) -> UsageSnapshot | None:
             raise RuntimeError("snapshot parse bug")
 
-        env = gate.PauseEnvironment(
-            clock=lambda: _NOW, config_loader=self._config, usage_loader=boom
-        )
+        env = UsageEnvironment(clock=lambda: _NOW, config_loader=self._config, usage_loader=boom)
         with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
             assert gate.override_notices(self._input(), env) == []
 

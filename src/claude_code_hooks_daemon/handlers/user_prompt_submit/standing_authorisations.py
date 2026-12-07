@@ -43,6 +43,12 @@ removes one, and shipping that active would have the daemon fabricate the very
 consent the injected text claims. ``config-changes/`` with ``recommended:
 true`` is what carries the option to existing installs.
 
+**An entry is on only when it says exactly** ``enabled: true``, and every
+entry naming the same id must say so: a quoted ``"true"``, ``1``, a missing
+key or a second entry saying otherwise leaves it off. ``daemon-auto-upgrade``
+(Plan 00625) is read the same way by the installed upgrade pre-check through
+``auto_upgrade_authorised``, so the advisory and the pre-check never disagree.
+
 **The text is a recorded request, never a countermand** (Decision 2). Each
 entry states that the PROJECT has authorised the behaviour and names the
 config key holding it, so it can be audited and revoked. No entry tells the
@@ -54,7 +60,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -74,6 +80,8 @@ logger = logging.getLogger(__name__)
 # ── Config keys (mirrors command_hints' `_KEY_*` style) ────────────────────
 _KEY_ID: Final[str] = "id"
 _KEY_ENABLED: Final[str] = "enabled"
+_KEY_OPTIONS: Final[str] = "options"
+_KEY_AUTHORISATIONS: Final[str] = "authorisations"
 
 # ── Built-in authorisation ids ─────────────────────────────────────────────
 # One id per distinct restriction: Phase 1 found the system prompt carries
@@ -88,6 +96,15 @@ AUTHORISATION_COMMIT_PUSH_CADENCE: Final[str] = "commit-push-cadence"
 # without asking first. Bounded to that one step: the step is the route that
 # archives every removal and never acts on a kept, in-use or in-TTL entry.
 AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: Final[str] = "scratch-expired-cleanup"
+# Plan 00625: upgrading the daemon to the latest published release unattended.
+AUTHORISATION_DAEMON_AUTO_UPGRADE: Final[str] = "daemon-auto-upgrade"
+
+# Plan 00625 Phase 9: True only once the unattended route calls
+# `scripts/lib/release_tag_verify.sh` and requires the project's signers file.
+# Until then `daemon-auto-upgrade` is inert whatever the config says: no text is
+# injected and the upgrade pre-check (`install/auto_upgrade.py`) refuses, because
+# one config line must never buy an unsigned unattended install.
+UNATTENDED_SIGNATURE_GATE_WIRED: Final[bool] = False
 
 # The one invocation the scratch entry authorises (see daemon/housekeeping.py).
 _SCRATCH_STEP_COMMAND: Final[str] = "hooks-daemon housekeeping --run scratch-sweep-apply"
@@ -156,6 +173,23 @@ _SCRATCH_EXPIRED_CLEANUP_TEXT: Final[str] = (
     "and withdrawn."
 )
 
+# What daemon-auto-upgrade covers and, as much, what it does not. The scripts
+# enforce every exclusion; the text exists so the agent does not try.
+_AUTO_UPGRADE_TEXT: Final[str] = (
+    "STANDING AUTHORISATION (on file for this project). Automatic hooks-daemon "
+    "upgrades are pre-requested here: when the session-start notice says a "
+    "newer PUBLISHED release exists, this project asks that you upgrade without "
+    "waiting to be asked, by running the hooks-daemon skill's upgrade with "
+    "--unattended (Skill tool: skill=hooks-daemon, args=upgrade --unattended) "
+    "and finishing the skill's steps (truth changes, post-upgrade tasks, "
+    "commit). It does not cover a MAJOR version bump, anything the pre-deploy "
+    "gate lists under READ THIS FIRST, a release in progress, uncommitted "
+    "changes to the daemon's own paths, or a version whose unattended attempt "
+    "already failed: those need a human. "
+    f"This request is recorded in {_CONFIG_LOCATION}, where it can be read "
+    "and withdrawn."
+)
+
 # ── Short forms, used for every reinforcement after the first delivery ──────
 # The short form still names where the request is recorded, because an
 # authorisation that cannot be audited is not a request.
@@ -187,6 +221,13 @@ _SCRATCH_EXPIRED_CLEANUP_SHORT: Final[str] = (
     ".claude/hooks-daemon.yaml."
 )
 
+_AUTO_UPGRADE_SHORT: Final[str] = (
+    "STANDING AUTHORISATION (on file): automatic hooks-daemon upgrades to the "
+    "latest published release, via the hooks-daemon skill's upgrade with "
+    "--unattended; a human decides a MAJOR bump or anything under READ THIS "
+    "FIRST. Recorded in .claude/hooks-daemon.yaml."
+)
+
 # The built-in set. Every entry ships DISABLED (Decision 3) — the set exists so
 # the options are discoverable and adopting one is a single flag, not so that
 # anything is authorised on a fresh install.
@@ -195,6 +236,7 @@ _BUILTIN_TEXTS: Final[dict[str, str]] = {
     AUTHORISATION_WORKFLOWS: _WORKFLOWS_TEXT,
     AUTHORISATION_COMMIT_PUSH_CADENCE: _COMMIT_PUSH_CADENCE_TEXT,
     AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: _SCRATCH_EXPIRED_CLEANUP_TEXT,
+    AUTHORISATION_DAEMON_AUTO_UPGRADE: _AUTO_UPGRADE_TEXT,
 }
 
 _BUILTIN_SHORT_TEXTS: Final[dict[str, str]] = {
@@ -202,6 +244,7 @@ _BUILTIN_SHORT_TEXTS: Final[dict[str, str]] = {
     AUTHORISATION_WORKFLOWS: _WORKFLOWS_SHORT,
     AUTHORISATION_COMMIT_PUSH_CADENCE: _COMMIT_PUSH_CADENCE_SHORT,
     AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: _SCRATCH_EXPIRED_CLEANUP_SHORT,
+    AUTHORISATION_DAEMON_AUTO_UPGRADE: _AUTO_UPGRADE_SHORT,
 }
 
 # ── Cadence defaults (Plan 00283) ──────────────────────────────────────────
@@ -282,10 +325,49 @@ _SUPERVISOR_CHANNEL_NAMES: Final[dict[str, str]] = {
     AUTHORISATION_WORKFLOWS: "multi-agent workflow orchestration",
     AUTHORISATION_COMMIT_PUSH_CADENCE: "frequent commit-and-push",
     AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: "expired-scratch cleanup via the housekeeping step",
+    AUTHORISATION_DAEMON_AUTO_UPGRADE: "automatic daemon upgrades",
 }
 _SUPERVISOR_CHANNEL_BODY: Final[str] = (
     "On file and still in effect: {names}. Audit or revoke in .claude/hooks-daemon.yaml."
 )
+
+
+def _entry_enabled(authorisations: Sequence[Any] | None, entry_id: str) -> bool:
+    """Whether a project's ``authorisations`` list turns ``entry_id`` on.
+
+    On only when at least one entry names the id and EVERY entry naming it says
+    exactly ``enabled: true``. Anything else (``"true"``, ``1``, a missing key,
+    a second entry saying ``false``) is off: the daemon must never read consent
+    into a value nobody wrote as consent.
+    """
+    values = [
+        entry.get(_KEY_ENABLED)
+        for entry in (authorisations or [])
+        if isinstance(entry, dict) and str(entry.get(_KEY_ID)) == entry_id
+    ]
+    return bool(values) and all(value is True for value in values)
+
+
+def auto_upgrade_authorised(handler_config: Mapping[str, Any] | None) -> bool:
+    """Whether a project's config authorises automatic daemon upgrades.
+
+    ``handler_config`` is the ``handlers.user_prompt_submit.standing_authorisations``
+    block (None when absent). Off unless the project opted in: an absent block,
+    a handler ``enabled`` that is present and not exactly ``true``, an
+    ``options`` or ``authorisations`` value of the wrong shape, or no entry
+    reading exactly ``enabled: true`` all mean NOT authorised.
+    """
+    if handler_config is None:
+        return False
+    if _KEY_ENABLED in handler_config and handler_config.get(_KEY_ENABLED) is not True:
+        return False
+    options = handler_config.get(_KEY_OPTIONS)
+    if not isinstance(options, Mapping):
+        return False
+    authorisations = options.get(_KEY_AUTHORISATIONS)
+    if not isinstance(authorisations, list):
+        return False
+    return _entry_enabled(authorisations, AUTHORISATION_DAEMON_AUTO_UPGRADE)
 
 
 def write_standing_auth_signal(
@@ -386,17 +468,17 @@ class StandingAuthorisationsHandler(UserPromptSubmitHandlerBase):
         self._clock: Callable[[], float] = time.time
 
     def _enabled_ids(self) -> set[str]:
-        """Return the ids a project has explicitly enabled.
+        """Return the built-in ids a project has explicitly enabled.
 
         An entry naming an id with no built-in text is ignored rather than
         raising: a config typo must not take the daemon down, and a silently
         absent advisory is the correct failure for an advisory handler.
         """
-        configured = self._authorisations or []
         return {
-            str(entry.get(_KEY_ID))
-            for entry in configured
-            if isinstance(entry, dict) and entry.get(_KEY_ENABLED) is True
+            entry_id
+            for entry_id in _BUILTIN_TEXTS
+            if _entry_enabled(self._authorisations, entry_id)
+            and (entry_id != AUTHORISATION_DAEMON_AUTO_UPGRADE or UNATTENDED_SIGNATURE_GATE_WIRED)
         }
 
     def _resolve_entries(self, *, short: bool = False) -> list[str]:
@@ -539,12 +621,17 @@ class StandingAuthorisationsHandler(UserPromptSubmitHandlerBase):
             "as a list of `{id, enabled}` entries. Built-in ids: "
             f"`{AUTHORISATION_SUBAGENT_DELEGATION}`, `{AUTHORISATION_WORKFLOWS}`, "
             f"`{AUTHORISATION_COMMIT_PUSH_CADENCE}`, "
-            f"`{AUTHORISATION_SCRATCH_EXPIRED_CLEANUP}`.\n\n"
+            f"`{AUTHORISATION_SCRATCH_EXPIRED_CLEANUP}`, "
+            f"`{AUTHORISATION_DAEMON_AUTO_UPGRADE}`.\n\n"
             "**Every entry ships disabled.** The handler is enabled so the "
             "options are discoverable, but nothing is authorised until the "
             "project turns it on — the daemon must never assert consent that "
             "was not given. Enabling one is a deliberate act by whoever owns "
             "the repository, and removing it withdraws the authorisation.\n\n"
+            f"**`{AUTHORISATION_DAEMON_AUTO_UPGRADE}` is inert for now**: until Plan "
+            "00625 Phase 9 wires release tag signature verification into the "
+            "unattended route, enabling it injects nothing and the session-start "
+            "version check never invites an unattended upgrade.\n\n"
             "**Tuning the cadence**: `prompt_interval` (default 5) and "
             "`interval_minutes` (default 15) set when a reinforcement is due. "
             "**Supervisor channel** (`supervisor_channel_enabled`, default "

@@ -7954,6 +7954,8 @@ smaller than the add's, but at a load average near 70 they time out too.
 
 **Status**: ⬜ Open; recorded for the Plan 00623 merge. The >512 bullet is addressed on the branch (pending independent review); the 200,000-directory overflow needs an owner decision (scratch size or the cap), and the flaggable escape and the F2 cost are open.
 
+**Update 2026-12-02**: the 200,000-directory overflow bullet is moot unless Plan 00623's re-measurement shows it again: the scratch fixtures behind it were swept on 2026-11-27. The flaggable `TooManyToEnumerateError` escape (M, test-first) and the F2 cost remain open here and are no longer carried by Plan 00623.
+
 ### N671 — `issue-report`'s version-currency check reads only the locally installed release notes, so it calls an old install the newest release
 
 **Source**: coordinator peer note, dogfood fault from another seat (not urgent).
@@ -8127,7 +8129,7 @@ smaller than the add's, but at a load average near 70 they time out too.
 
 **Evidence**: `core/scratch_archive_restore.py` sends a record whose parent is `untracked/scratch/s-<...>` through `_open_session`, which opens the session directory `O_RDONLY|O_DIRECTORY|O_NOFOLLOW` and never creates it. A record packed from a linked worktree restores into the main checkout's scratch root, where that session directory exists only by coincidence of name. `tests/unit/daemon/test_cli_scratch_restore_after_worktree_gone.py` pins it: a root entry archived by a linked-worktree `scratch-sweep --apply` restores from main byte for byte after the worktree is removed; a session child is refused ("the session directory 's-...' is not a directory here"). Contained for evacuation: `worktree-reap --reap` evacuates root-level entries only and keeps any worktree whose scratch holds an `s-*` directory, naming the by-hand step. **Existing exposure:** a linked-worktree `scratch-sweep --apply` (Task 6.1) already archives session children that become unrestorable once that worktree is removed, so the advice for such a worktree must stay "file or delete by hand", never "run `--apply` in the worktree".
 
-**Status**: ⬜ Open. Have restore create the session directory (with a fresh manifest, under the `new_entry` lock) when the record's session is absent, or restore such a child flat into the root; then flip the pinned refusal test and let evacuation take session children.
+**Status**: ✅ Fixed for evacuation (Plan 00646 Task 2.7): evacuation makes the session directory in the main checkout before archiving, so a session child restores after the worktree is gone, and the worktree is cleared without a human step. Restore itself is unchanged; a plain `scratch-sweep --apply` run in a linked worktree still archives session children that cannot be restored once that worktree is removed.
 
 ### N692 — the worktree-evacuation re-check treats an unreadable work queue as "no holds"
 
@@ -8807,7 +8809,7 @@ Follow-up from the seat: the fixtures were `src-go/qa/rules/testdata/tempexclusi
 
 **Severity**: LOW to MEDIUM: a false positive with a clumsy workaround; same family as the empty-file restore allowed in Plan 00586 (PR 276).
 
-**Status**: 🔄 PR open on `niggle-n753-checkout-commit-path-absent`, unmerged. ONE plain `git checkout <commit> -- <paths>` is allowed when every literal in-repo path is absent from the worktree and the index or is a tracked regular file, and `git diff --quiet` and `git diff --cached --quiet` are clean for them; the proof runs under one `git_deadline` and every git error denies. Pinned denials in `test_destructive_git_checkout_absent_path.py`: chains, wrappers, redirects, options, no commit, globs and pathspec magic, variables and substitutions, present directories, symlinks, untracked files, staged and unstaged changes and deletions, outside paths. Found, not fixed: `git checkout <commit> <path>` with no `--` matches no pattern and is allowed today, as is an `xargs` run that appends the paths after a trailing `--`.
+**Status**: ✅ Merged (PR 293, `24e42a8fa`). ONE plain `git checkout <commit> -- <paths>` is allowed when every literal in-repo path is absent from the worktree and the index or is a tracked regular file, and `git diff --quiet` and `git diff --cached --quiet` are clean for them; the proof runs under one `git_deadline` and every git error denies. Pinned denials in `test_destructive_git_checkout_absent_path.py`: chains, wrappers, redirects, options, no commit, globs and pathspec magic, variables and substitutions, present directories, symlinks, untracked files, staged and unstaged changes and deletions, outside paths. Found there and fixed afterwards (N764, N765, PR 298): `git checkout <commit> <path>` with no `--` matched no pattern, and an `xargs` run that appends the paths after a trailing `--` was not judged.
 
 ### N744 reopened — the secret-file guard's message-body half is a usability defect
 
@@ -8865,7 +8867,7 @@ Follow-up from the seat: the fixtures were `src-go/qa/rules/testdata/tempexclusi
 
 **Severity**: MEDIUM: a false abandoned record, and advice that would mix another agent's unfinished work into a commit.
 
-**Status**: ⬜ Open. Fix, test first: when a live background agent of the session holds the dirty paths, name that agent and record "in flight", never "abandoned", and never suggest staging everything while another agent of the session is live.
+**Status**: 🔄 Fixed on branch `guard-n758-stop-guard-live-agent` (not merged; release note 128). The first independent review requested changes (3 blockers, 5 minors), and all are addressed, pending re-review. (1) Only the DIRTY finding goes in flight: the lead's unpushed, merged, dormant and cap findings on that branch are held exactly as before. (2) A transcript dated more than `Timeout.TRANSCRIPT_CLOCK_SKEW` ahead is not live. (3) A record-less transcript (empty, binary, invalid JSON) is not live: `read_tail(fresh_needs_prompt=True)` counts a fresh agent only once its prompt record is on disk. Also: a symlinked transcript is not live; the `in_flight` record is tested to clear; the dead `DIRTY` check is removed, and the main-thread empty-id exclusion is tested. Reads are filtered to the dirty branches' authors before any read, bounded by `limit` and `Timeout.STOP_GUARD_LIVE_AGENT_READ_BUDGET`, and an unread agent is not live. Signal, from daemon state only: the branch's touch record for this session names a sub-agent id (the same id as its `agent-<id>.jsonl` transcript, checked against this session's own records), and `live_agents(strict=True)` finds that transcript moved within `Timeout.STOP_GUARD_AGENT_SILENCE` (`BASH_MAX` plus `REQUEST_LONG`, 11 minutes), its turn open, readable, and not reported finished by the recorded or the current payload's `background_tasks`. Such a branch's dirty-worktree finding is reported "in flight (not abandoned)" naming the agent, recorded under `in_flight`, and draws no block; its other findings still hold the stop. While any other sub-agent of the session is live, a dirty finding's remedies drop `add -A` (stage your own paths by name, or wait for, stop, or have that agent commit). Every other case (no transcript path, ended, silent, unreadable, finished, another session's agent, a sub-agent's own transcript) is judged as before (`test_branch_stop_gate_live_agent.py`). Limit: the touch record says the agent touched the branch, not which dirty paths are its own; no daemon state maps paths to agents.
 
 ### N759 — a Bash denial names a token as matching a secret glob when the real cause was too many directories entered
 
@@ -8925,7 +8927,21 @@ Follow-up from the seat: the fixtures were `src-go/qa/rules/testdata/tempexclusi
 
 **Severity**: LOW to MEDIUM: the budget keeps the proof well under the chain deadline, but the fail-open question applies to every slow guard.
 
-**Status**: ⬜ Open. Confirm the relay's timeout behaviour by a probe test (a handler that sleeps past the limit) and record the answer; add a test that fails without `git_deadline` (assert no git spawn after the deadline).
+**Status**: 🔄 Both tests are done on branch `guard-n762-relay-timeout-probe` (not merged). The independent review APPROVED it with 4 minors, and all four are fixed on the branch. One owner decision is open. Report: `subagent-reports/261128-n762-dev-report.md`.
+
+- **Answer: PreToolUse fails CLOSED; every other event fails OPEN.** The probe is `tests/integration/test_hook_transport_slow_daemon_probe.py`. It runs a stand-in daemon socket in a temporary directory, which reads the request, sleeps past the client's limit, and then answers.
+  - **Relay, PreToolUse:** the timed-out request is handed to the forwarder, and `init.sh` denies it (`relay_exchange_failed`, asserted). The late allow is never used.
+  - **python3, PreToolUse:** `socket_timeout` denies.
+  - **Relay, any other socket:** gets `{}`. This is pinned for user-prompt-submit and post-tool-use. The relay reads the event from the socket name, not the payload.
+  - **Daemon chain deadline:** it is 20 s, under the 30 s client wait, and ends every chain still running when it passes. A chain that has any SAFETY+BLOCKING handler, finished or not, is denied (a stop is blocked). A chain with none is answered with what its finished handlers decided, and the unfinished handlers' output is dropped. So the client timeout decides only when the daemon cannot answer at all.
+- **Owner decision (not changed): stop guards and prompt blockers fail open when a wedged daemon times out.**
+  - **Stop and SubagentStop** never use the relay. A wedged daemon has two outcomes:
+    1. While connects still succeed, the error is `socket_timeout`. The python3 transport allows the stop (Plan 00177, so that a slow daemon does not cause a 30 s stall loop). A stop that the branch stop guard, the QA-failure stop or the goal ledger would block therefore goes through.
+    2. Once the daemon's accept backlog is full, the error is `connect_backlog_full`. `init.sh` blocks the stop, bounded by `_stop_bound` (Plan 00555).
+  - **UserPromptSubmit blockers** (the usage pause) fail open on every transport. The relay gives `{}`, and the python3 transport gives context only.
+  - **Pinned:** the probe's Stop/SubagentStop and relay cases pin the current behaviour. Whether a reached-but-silent daemon should block a stop or a prompt is for the owner.
+- **Deadline test:** `test_no_git_is_spawned_once_the_budget_is_spent_midway_through_a_proof` (`test_destructive_git_force_removal.py`) runs the budget out after a passing patch-id step and asserts no git spawns. Mutation check: with `git_deadline` replaced by a null context it goes red (`merge-base` and `diff` spawned late); restored, all 54 pass.
+- **Also fixed:** `test_relay_mid_exchange_timeout_fails_open.py` is removed. It claimed a PreToolUse timeout fails open "until N24 lands", but it kept passing only because its socket was not named `pre-tool-use.sock`; the probe's socket-name case replaces it. The `force_removal.py` comments that said the relay "may let the command through" now name the chain deadline.
 
 ### N763 — no agent route removes the remote copy of an unmerged branch whose work was judged to have no value
 
@@ -8935,7 +8951,7 @@ Follow-up from the seat: the fixtures were `src-go/qa/rules/testdata/tempexclusi
 
 **Severity**: MEDIUM: it is exactly the pile-up the owner ruled against.
 
-**Status**: ⬜ Open. Fix, test first: let `branch-reject request` accept a remote-only or remote-held branch whose PR is closed unmerged, with the same independent reviewer gate and prompt, and let a no-value verdict unlock `delete-branch --remote-only` with the lease on the proven tip and the restore line. Until then the branch stays on the remote and is listed here.
+**Status**: ✅ Fixed and merged (PR 299, `f8cc75807`; the narrow second security review APPROVED it, 17 of 17 mutations killed). `branch-reject request <name> --remote-only` reviews the remote copy of a remote-only or remote-held branch whose same-repository PR is CLOSED unmerged with its head at the remote tip (an unreadable PR state refuses), with the same reviewer gate and daemon-composed prompt. A no-value verdict of the REMOTE scope for exactly that tip lets `delete-branch --remote-only` delete it after every check is re-read, with a verified bundle under `<bundle_dir>/remotes/<remote>/`, the ledger line and single-use claim written before git, a lease on the judged tip, and both restore lines printed. Refused: a merged branch (the proven route applies), a branch checked out in a worktree, a missing branch, an open or merged PR, a tip moved after the verdict, a stale tracking ref or push URL, and a verdict that is local-scope, for another branch, expired or used. The first independent review (REQUEST CHANGES) found that a branch an OPEN pull request uses as its BASE was still deleted, which closes that PR; fixed test first: an open base PR (or an unreadable answer) refuses at request and at delete time. Also from that review: every gh call now names the remote's configured repository with `-R` (refused when the URL names none), a dash-led name is refused, and new tests pin the protected/exempt/default/tag refusals and the lease race. All 30 mutations (the reviewer's 21 plus 9 for the fixes) are killed by the N763 tests. Code: `core/branch_reject_remote.py`, the `remote` scope in `core/branch_reject.py`; tests `tests/unit/core/test_branch_reject_remote.py`, `test_branch_reject_scope.py`, `tests/unit/daemon/test_cli_branch_reject_remote.py`; release note 126. First real run: the route could not read the PR state on an ssh host alias remote (N772, fixed in PR 300). After that fix the daemon composed the review of `niggle-n755-time-estimate-behaviour-parameter` and the independent reviewer's verdict for tip `7a7ae005f` was KEEP: N755 is still open on main, main's ledger names that tip as the reference attempt, and its adversarial fixture corpus (table row, heading, "requires", day-scale, a mixed clause, a dated target, a linear-time case) exists nowhere on main. The branch is therefore kept on purpose, with value, until N755 is resolved; nothing was deleted.
 
 ### N764 — `git checkout <commit> <path>` without the double dash matches no rule
 
@@ -8945,7 +8961,24 @@ Follow-up from the seat: the fixtures were `src-go/qa/rules/testdata/tempexclusi
 
 **Severity**: MEDIUM: a discard route the guard never saw; predates PR 293.
 
-**Status**: ⬜ Open. Fix, test first: when the second operand is not a known ref, treat the undashed form as the path form and apply the same proof as the dashed form (PR 293); keep a real branch switch allowed.
+**Status**: ✅ Fixed and merged (PR 298, `9a270942a`), after six independent reviews; what remains open is listed in N771. The guard reads the undashed form as git does: `git checkout <rev> <paths>` gets the dashed form's proof when `<rev>` is one literal revision that resolves to a tree and names no path in the working tree or the index (also a path: git refuses it as ambiguous; unresolved: git restores every operand from the index; both denied). One operand is a switch, and allowed, when it is a commit or names no path; when it names a path it is a restore from the index and is denied, as `git checkout -- <path>` is. An option a switch does not use, a repository that cannot be placed, or any git failure denies. Quoted and inlined spellings (`git check""out`, `env -S "..."`, `bash -c`) are read too. Also fixed alongside: `git checkout-index -f` matched no rule and is now denied under R-GIT-CHECKOUT-FORCE. Pinned in `tests/unit/handlers/pre_tool_use/test_destructive_git_checkout_undashed.py`; release note 125.
+
+The independent review of the branch (REQUEST CHANGES) found two blockers and two regressions in this fix, all now fixed test first:
+
+- **Backticks**: a checkout inside backticks was never judged (`` : `git checkout f.txt` ``). Each backtick is now read as the command boundary it is, so the run inside is judged as one inside `$( )` is.
+- **Directory-moving wrappers**: `env -C sub` and `env --chdir`/`sudo -D` ran git in a directory the reading never saw. `env` and `sudo` now count as plain wrappers only with no option.
+- **Harmless switches denied**: switches that main allowed are allowed again. That covers output-only settings (`-c advice.*`/`color.*`, `--no-pager`, `-P`), an assignment that is not a `GIT_*` variable outside a short safe list (and not `HOME`), stdin into a plain switch, and `--conflict=<style>`. Any setting that can move the repository, index or worktree, or change pathspec matching, still denies.
+- **Performance**: the reading is made once per hook call and shared by `matches()` and `handle()`. Each distinct run is read once. Past four distinct one-operand checkouts the command is judged whole, and the scan target is cached. The quadratic segment loop is gone.
+
+A second independent review (REQUEST CHANGES) found one blocker, in N771 (5): a one-operand switch was checked against the commit `rev-parse` names rather than the one checkout switches to. Fixed test first, see N771.
+
+A third independent review (REQUEST CHANGES) found three blockers. Two were switch operand shapes still unjudged (a name outside the plain spelling; the shortcut through a non-standard refspec). The third was a new regression: an undashed `git checkout HEAD {f,g}.txt` or `HEAD ~+/f.txt` was allowed over a local edit. All three are fixed test first by shrinking the allow-set to plain spellings and denying shell expansion; see N771 for exactly what is allowed and what is deliberately denied.
+
+A fourth independent review (REQUEST CHANGES) confirmed the round-3 fixes and found one blocker, which main shares. The switch was read against the repository before the command ran, so an earlier statement in the same command could create the target or move HEAD or config: `git fetch && git checkout newb`, `git branch topic feat && git checkout topic`, `git checkout B && git checkout HEAD~1`, `git config submodule.recurse true && ...`, `export GIT_CONFIG_*`. Fixed test first by denying a switch after (or beside) any statement not known to leave refs, HEAD, config and the environment alone; see the earlier-statement condition in N771.
+
+A fifth independent review (REQUEST CHANGES) confirmed every earlier chain and export case denies. It found the same blocker by another route, which main shares: a statement inside a quoted command substitution, a process substitution or a here-string (`echo "$(git branch topic feat)"; git checkout topic`, `cat <(git branch topic feat); ...`, `cat <<< "$(...)"`) stays one word of the step around it, or is lost by the parse, so it was never classified. Fixed test first by denying a switch in any command that holds one. Two minors are fixed in the same way. A backgrounded or piped compound now makes any other state-changing statement count. `--output`/`-O` on a read-only git command now counts as a change. The config-file alias item stays open.
+
+The review's harmless main gaps are recorded as N771.
 
 ### N765 — an `xargs` run that adds paths after a trailing `--` reaches the checkout restore unjudged
 
@@ -8955,7 +8988,85 @@ Follow-up from the seat: the fixtures were `src-go/qa/rules/testdata/tempexclusi
 
 **Severity**: LOW to MEDIUM: needs a pipe into xargs; predates PR 293.
 
-**Status**: ⬜ Open. Fix, test first: deny a checkout or restore with a trailing `--` and no path when its input comes from xargs or any pipe.
+**Status**: ✅ Fixed and merged (PR 298, `9a270942a`), after six independent reviews; what remains open is listed in N771. A `git checkout` or `git restore` run by `xargs`, `parallel`, `find`/`fd`, or any prefix that is not a plain wrapper (`sudo`, `env`, `command`, `nice`, `nohup`, `time`, `timeout`, `stdbuf`, `exec`, `builtin`), is denied whatever its form: no git call can see the paths it will be given, so no proof is attempted. That includes a plain switch such as `echo main | xargs git checkout` (fail closed). A pipe or input redirect into git checkout itself is not a feed: git reads stdin only for `--pathspec-from-file=-` and `-p`, and both are options a switch never carries, so they are judged anyway. After review, a fed `git restore --staged` that touches only the index is allowed, as the unfed one is. Pinned in the same test file as N764.
+
+### N771 — destructive-git gaps on main that the N764/N765 work and its review found
+
+**Source**: the N764/N765 developer agent and the independent review of branch `guard-n761-n764-n765-gaps`, 2026-11-27. (First filed on that branch as N769; renumbered, as N769 and N770 are taken on `guard-n744-n760-teamchat-message-sink`.)
+
+**Evidence**: each of these predates the branch and loses local work, or over-denies, on main.
+
+- (1) Aliases. A git alias names a subcommand no rule pattern knows: `git -c alias.co=checkout co f.txt`, `git -c 'alias.co=!git checkout' co f.txt`, `GIT_CONFIG_KEY_n=alias.*`, or an alias in the repository or global config (`git co f.txt`). So every destructive-git rule is reached under another name.
+- (2) ANSI-C quoting. `git $'checkout' -- f.txt` passed every rule, because quote removal left `$checkout`.
+- (3) Abbreviations. git takes any unique prefix of a long option, and each of these is the destructive option under a shorter name: `git reset --ha`, `git clean --forc`, `git checkout --fo`, `git switch --di`, `git restore --staged --wor`, `git checkout-index --f`. Not yet checked for the same gap: `git branch --del --forc`, and the `git push` spellings.
+- (4) `git read-tree -u --reset <tree>` and `git read-tree -m -u` rewrite the working tree, and match no rule.
+- (5) A branch switch overwrites an ignored file that the target branch tracks. Examples: `git checkout feat` with a local ignored `ign.txt` that `feat` tracks; `nohup git checkout -qm HEAD~1`.
+- (6) Over-deny only: the `git checkout -f` pattern reads an `f` anywhere in a short cluster, so `git checkout -bfeature side` (attached branch name) is denied as a force.
+- (7) `git reset --merge` and `git reset --keep` (and every prefix, `--mer`, `--kee`) rewrite the working tree and match no rule: the second review's fuzz lost an ignored file to `--mer HEAD~1` and a staged edit to `--kee HEAD~1`.
+- (8) Shell expansion read as a literal name (third review): `git checkout HEAD -- {f,g}.txt` and `HEAD -- ~+/f.txt` were allowed on main over a local edit, because the brace or tilde word names no file as written.
+- (9) Submodule recursion (third review): `git checkout --recurse-submodules smA`, or a plain switch with `submodule.recurse=true`, writes over an ignored file inside the submodule.
+
+**Severity**:
+
+- MEDIUM: (1), (3), (4), (5), (7), (8) and (9), which are discard routes the guard never sees.
+- LOW: (6).
+
+**Status**: 🔄 Partly fixed by PR 298 (`9a270942a`). Closed there: (2) `$'checkout'` quoting, (1) the command-line forms (`git -c alias.*=...`), (3) the abbreviations of the options the guard names (`--ha`, `--forc`, `--fo`, `--di`, `--wor`, `--f`), (5) a one-operand switch is allowed only for a plain ASCII name and denied when it would overwrite an ignored file or staged edit, or after any earlier or concurrent statement that could change refs, HEAD, config or the environment, (7) `git reset --merge` (and prefixes) is denied while `--keep` stays allowed under owner ruling A6 (Plan 00483), (8) brace and tilde expansion words and (9) submodule recursion are denied. Still open, all present on main: aliases in a repository or global config file, `git switch`, `git read-tree -u`, `git restore -s X -S path`, CRLF bytes that git normalises on a switch, the `branch` and `push` abbreviations, and the `-bfeature` over-deny (6). Accepted over-denies: `git fetch && git checkout x`, a switch after a switch, and any command containing a command or process substitution beside a switch.
+
+- Fixed, test first:
+  - (2): `$'...'` is decoded as bash decodes it before every pattern runs.
+
+  - (3): for the six options listed. Every prefix is matched, and a prefix git finds ambiguous is refused by git anyway.
+
+  - The command-line half of (1): `-c alias.*`, `--config-env=alias.*` and `GIT_CONFIG_PARAMETERS`/`GIT_CONFIG_KEY_n=alias.*` deny under R-GIT-DESTRUCTIVE-UNREADABLE.
+
+  - (5), for a one-operand `git checkout` switch, `-` included. The paths the switch touches come from one `git diff --raw HEAD <target>` (added, modified, retyped, deleted; the modes show a moved submodule). The switch is denied when any of these holds:
+
+    - something not tracked (an untracked or ignored file, or a symlink in place of a tracked directory) sits where it writes; one batched `git ls-files --others` answers this;
+    - a touched path has a staged or unstaged change against `HEAD`;
+    - a touched path carries an index flag that hides a change.
+
+    The fuzz found two more ways a switch loses work, both closed by the same check: a tracked parent replaced by an untracked symlink, and a staged edit on a path the target removes.
+
+    The second review found that the target was the one `rev-parse` picks, which is not always the one checkout switches to (a branch over a same-named tag, the merge base for `A...B`, the remote-branch shortcut). The third review found three more operand shapes the check missed (names outside the plain spelling, refspecs that map anywhere, shell expansion). So the allow-set was SHRUNK rather than the check extended. A one-operand switch is allowed only when all of these hold:
+
+    - the operand is a plain ASCII revision spelling (`[A-Za-z0-9_@][A-Za-z0-9._/@~^{}+-]*`) with no shell expansion (`{a,b}`, `{1..3}`, a leading `~`);
+    - no two of git's readings of it exist at once (`refs/<n>`, `refs/tags/<n>`, `refs/heads/<n>`, `refs/remotes/<n>`);
+    - it resolves to a local branch (checked as the branch) or to a commit not reached through a ref outside `refs/heads`, `refs/tags` and `refs/remotes`. `A...B` resolves to its single merge base (none or several denies). Failing those, it names no path and goes through the remote-branch shortcut: every fetch refspec of every remote is `[+]refs/heads/*:refs/remotes/<remote>/*`, and exactly one ref outside `refs/heads`/`refs/tags` ends in `/<n>`, namely `refs/remotes/<remote>/<n>` of a configured remote. If no ref ends in `/<n>` in the repository as it is when the command starts, the command is allowed: git refuses the checkout, given the earlier-statement condition below (no earlier statement can create that ref);
+    - the switch check above passes against that target;
+    - the earlier-statement condition (fourth and fifth reviews): every statement that runs before it in the same command is known not to change refs, HEAD, config or the environment git reads. When the command runs anything at the same time (`&` or a pipe anywhere), so must EVERY other statement of the command be: the flattened parse does not say which statements share a backgrounded or piped compound. And the command text holds no command substitution (`$(...)` or a backtick, quoted or not), no process substitution (`<(...)`, `>(...)`) and no here-string (`<<<`). A statement inside one stays a single word of the step around it, or is lost by the parse, so it cannot be classified. Known: a read-only git command (`status`, `log`, `show`, `diff`, `rev-parse`, `ls-files`, `ls-tree`, `describe`, `cat-file`, `for-each-ref`, `show-ref`, `blame`, `grep`, `shortlog`, `merge-base`, `name-rev`, `rev-list`, `whatchanged`, `help`, `version`) carrying no `--output` (log, show, diff) and no `-O`/`--open-files-in-pager` (grep), in any abbreviation; `git branch` with listing options only; `cd`, `pushd`, `popd`, `echo`, `printf`, `true`, `:`, `pwd`, `ls`, `cat`, `test`, `[`, `grep`, `head`, `tail`, `wc` and `set` (added after the CI corpus row `a8-checkout-then-log-pathspec`, `set -euo pipefail; git checkout main && git log -- src/x.py`, was denied by the first version of this condition), with no file-writing redirect except to `/dev/null`; and an assignment or `export`/`declare` that names no `GIT_*`, `HOME` or `XDG_CONFIG_HOME` and carries no option. The guard reads the repository as it is BEFORE the command runs, so any other statement makes that reading stale;
+    - when the switch moves a gitlink, `submodule.recurse` is unset or false (git then leaves the submodule's working tree alone). `--recurse-submodules` is no longer a switch option, so it denies.
+
+    **Deliberately denied now (over-denies):**
+
+    - a branch or tag whose name falls outside the plain spelling (`fé`, `a,b`, `a=b`, `a%b`, `a#b`), even with nothing in the way;
+    - a name that is both a branch and a tag (`git checkout amb`), even with nothing in the way;
+    - a commit reached through `refs/<n>` outside the three namespaces (`refs/rem5`);
+    - any remote-branch shortcut while a remote has a non-standard fetch refspec, or for a ref under an unconfigured remote (`refs/remotes/stale/<n>`);
+    - any shell-expanded word in a checkout or restore operand, quoted or not: the guard sees words after quote removal, so a quoted `'{a,b}'` file name is refused too;
+    - a switch moving a submodule while `submodule.recurse` is on or unreadable;
+    - (fourth review) a switch after any statement not in the known list of the earlier-statement condition. That includes the common `git fetch && git checkout x`, `git pull && git checkout x`, `git checkout B && git checkout C` (and even `git checkout x && git checkout x`), `make && git checkout x`, a script, and `git log > out.log && git checkout x`. Run the switch as its own command, after the fetch;
+    - (fifth review) a switch in any command whose text holds `$(`, a backtick, `<(`, `>(` or `<<<`, even when the substitution is harmless or single-quoted text (`echo "$(date)"; git checkout x`, `git commit -m '$(x)' ...`). Also a switch in a command that backgrounds or pipes anything, when any other statement in it may change state (`git checkout x & git fetch`, `( ...; git checkout x ) & git branch x f`).
+
+    The brace and tilde rule also closes the dashed forms main allowed (`git checkout HEAD -- {f,g}.txt`, `HEAD -- ~+/f.txt`).
+
+  - Performance (third review, minor 2): the checkout path proof lists the index and hashes files in chunks, not once per path. A chunk holds up to 4,096 paths and 64 KiB of path text (it was 256 paths until the fourth review). The 2,000-path undashed restore went from about 1,860 git calls (about 5 s, where the proof budget ran out and the command was denied) to a handful of calls (well under 1 s; main 4 s). The fourth review's minor 1 was a switch across a 2,000-path difference, at 345 ms on 256-path chunks against 4.9 ms on main. Git matches every pathspec against every index entry, so past 64 touched paths the switch check now lists unstaged changes, staged changes and index flags once for the whole tree and matches them itself. The same switch now takes 57 ms in the reviewer's `perf2.py`. The switch check still runs under the five-second proof budget, so a difference large enough to exceed it is DENIED (a deliberate over-deny past the budget), never allowed unread. A plain switch costs three git calls (about 9 ms, main 5 ms). An unresolved name costs up to five: refs, commit, index, refspecs, and the diff when a shortcut resolves.
+
+  - (7), the `--merge` half: `git reset --merge` and every prefix (`--mer`) now deny under R-GIT-RESET-HARD with `--hard`, with no proof attempted (fail closed). A reset that touches nothing is rare enough that the over-deny is accepted. `--keep` is NOT denied: owner ruling A6 (Plan 00483, `OWNER-RULINGS-261005.md`) allows it, and only the owner can change that (see the open item below).
+
+  - Over-deny: `-c core.quotepath=<value>` only changes how paths are printed, and a switch carrying it is allowed again. `-c core.autocrlf=...` still denies (it changes what a checkout writes), as does `env -i` (the reading cannot see what the cleared environment does).
+- Open, fix test first:
+  - Config-file aliases: resolve an unknown subcommand through `git config --get alias.<name>`, or deny an unknown subcommand that names an alias.
+  - (3) for `branch` and `push`.
+  - A `read-tree -u` rule.
+  - (5) for `git switch`, which is not read at all: `git switch feat` and `git switch remote-only` lose an ignored file the target tracks, on main and on this branch (confirmed by the second review). `git checkout -b <new> <start>` is not open: it is read as a switch to `<start>` and gets the switch check (`git checkout -b nb feat` in a clean repository is allowed).
+  - Raw bytes a filter hides: a CRLF file that `core.autocrlf` normalises reads as clean to git, and a switch rewrites it. The restore proof hashes raw bytes; the switch check does not. Confirmed by the second review on main and this branch.
+  - (6): read `-b`/`-B` as taking the rest of the cluster.
+  - (7), the `--keep` half: OWNER DECISION NEEDED, not an agent fix. Ruling A6 allows `git reset --keep` on the understanding that git refuses a reset over local changes. That holds for unstaged edits on paths the reset changes, but the review's fuzz shows `--keep HEAD~1` dropping a staged edit (a version that exists only in the index; its blob survives only as a dangling object). Options for the owner: keep the ruling (accept that case), or let the guard deny `--keep` when the index differs from `HEAD` on a path the reset rewrites.
+  - Performance, backtick chains: `` : `git checkout main` `` repeated N times grows by about 3x per doubling of N (the second review measured 251 / 724 / 2321 / 7590 ms at N = 250 / 500 / 1000 / 2000, main 765 / 1669 / 3891 / 9982 ms; the third review 7602 ms at 2000). Faster than main at every size measured, but it scales worse. Fix: parse the backtick variant once rather than once per segment, or deny past a backtick count.
+  - `git restore --source=<commit> --staged <path>` (`-s HEAD~1 -S ign.txt`, `-S .`) replaces index entries and drops a version that exists only in the index (a staged edit, then edited again). It is allowed on main and on this branch, because R-GIT-RESTORE deliberately allows `--staged`; found by fuzz seed 6262 in the third round. A policy question (does `--staged` stay allowed when it discards an index-only version?) rather than a gap in this fix.
+  - (9), the rest: recursion through `git -c submodule.recurse=true` is already denied (an unknown `-c`), and a nested submodule moved by a recursing parent is covered by the same deny. Not checked: a switch that ADDS a submodule over an existing local directory.
+- Out of scope, recorded so nobody assumes it is covered: a quoted command word (`g''it checkout -- f.txt`, `xargs g''it checkout HEAD --`) escapes every destructive-git rule, on main as well. Quote removal on the command word is not done, and an agent is not expected to write it; the threat model is an agent's ordinary mistakes, not evasion.
 
 ### N766 — a subcommand's own `--project-root` can stand in front of the wrapper's global root
 
@@ -8975,7 +9086,7 @@ Follow-up from the seat: the fixtures were `src-go/qa/rules/testdata/tempexclusi
 
 **Severity**: LOW: predates PR 296; an agent cannot create the marker (R-SCRATCH-KEEP-MARKER), so only a human's symlinked marker is affected.
 
-**Status**: ⬜ Open, not fixed in PR 296. Fix, test first: one predicate for the marker, used by both checks, with the symlink case decided once (Plan 00627).
+**Status**: 🔄 Fixed on branch `guard-n767-scratch-keep-marker-predicate` (`5fb9cc78f`), test first; not merged yet. Confirmed worse than reported: on main, `scratch-sweep --apply` archived an entry whose top-level marker was a symlink, a dangling or looping symlink, or a directory, and the classification's session check (`os.path.lexists`) read an unreadable session marker as absent, so every child of that session was judged as if unpinned. `scratch_verdict.marker_keeps` is now the one rule: any node named `.scratch-keep` keeps, whatever its kind, and a name `lstat` cannot read (anything but `FileNotFoundError`) keeps too. `keep_marker_present` reads a directory by `lstat`, never following a link, through that rule; the classification's session check and the apply-time re-check (`_session_kept`) both call it, and `has_keep_marker` reads the walked entry node through the same rule. `scratch_walk.kind_of` is public, so both sides map a mode to a kind the same way. A symlinked marker's target is not read for the reason ("(no reason given)"). Tests: `TestOneKeepMarkerRule` in `tests/unit/core/test_scratch_verdict.py` and `tests/unit/core/test_scratch_sweep.py` (each shape, both checks, their agreement, a nested marker that does not keep, an unreadable session marker), and an end-to-end `--apply` test in `tests/unit/daemon/test_cli_scratch_apply.py`, RED on main for every non-regular shape. Release note 129; DESIGN.md's `.scratch-keep` bullet updated. The independent Opus review APPROVED it with five minors, all fixed on the same branch. (1, important) Because every kind now keeps, the agent guard's gap mattered: it allowed `mkdir .../.scratch-keep`, `mkdir -p .../.scratch-keep/a`, `mkfifo` and `mknod`, and a `Write` below a marker directory (Write makes missing parents), each of which now pinned an entry for ever. That made the LOW-severity reasoning above ("an agent cannot create the marker") untrue for those shapes until `c1b0f0164`. In that commit `scratch_keep_marker_guard` judges a path naming the marker in any component and denies `mkdir`/`mkfifo`/`mknod` naming it, test first: 24 RED cases covering quoting, clustered and long options, wrappers and a `sh -c` body, with new allow cases kept allowed. (2) Release note 129 and DESIGN.md now say a marker of any kind, a stray empty directory included, keeps the entry until a human removes it and is reported KEPT "(no reason given)". (3) The `NodeKind.UNREAD` docstring now covers an unreadable marker. (4) The equivalent-mutant DIRECTORY guard in `has_keep_marker` is dropped. (5) `keep_marker_present`'s docstring says why `os.lstat`, not `path_predicates`. Developer report: `subagent-reports/261128-n767-dev-report.md`.
 
 ### N768 — a reviewer's parse test archived 54 real scratch entries through a dropped project root
 
@@ -8986,3 +9097,1201 @@ Follow-up from the seat: the fixtures were `src-go/qa/rules/testdata/tempexclusi
 **Severity**: HIGH as an incident, though nothing was lost: the hold window and `scratch-sweep restore` are what made it recoverable.
 
 **Status**: ✅ Fixed in PR 296: `housekeeping --run` refuses unless a project root was named explicitly, and never acts on a project found from the working directory; the step also no longer uses pressure mode, so it never removes an entry inside its TTL.
+
+### N772 — the N763 remote route turns an ssh host alias remote into a host gh cannot reach
+
+**Source**: this seat, 2026-11-28, first real run of the merged N763 route (PR 299).
+
+**Evidence**: `bin/hooks-daemon branch-reject request niggle-n755-time-estimate-behaviour-parameter --remote-only` -> REFUSED: pull request state could not be read (gh exited 1: error connecting to github.com-lts). This repository's origin is scp-style with an ssh config HOST ALIAS (`git@github.com-<suffix>:Owner/repo.git`, the common multi-key idiom), and `repository_slug` in `core/branch_reject_remote.py` kept the alias as the host, so `gh -R` named `github.com-lts/Owner/repo`. The route failed closed, but never works for anyone using such an alias. The same defect sat in `issue_filing_gate`: a cwd remote spelled with the alias normalised to `github.com-lts:owner/name`, which never equals the upstream slug, so a bare `gh issue create` from such a clone of this repository was not gated (the fail-open direction).
+
+**Severity**: MEDIUM: the route is unusable on a common setup, and the gate failed open on the same setup.
+
+**Status**: ✅ Fixed and merged (PR 300, `2f4ced34c`), test first. One helper, `utils/github_ssh_alias.resolve_ssh_host_alias`, maps `github.com-<suffix>` (suffix of letters, digits, `.`, `-`, `_`, non-empty) to `github.com`; any other host is returned unchanged. `repository_slug` applies it to the scp and `ssh://` forms only (an `https://github.com-x/...` host is not an ssh alias and passes through, so gh fails closed on it); `_HOST` now admits `_` so an alias such as `github.com-my_key` parses. Port refusal, owner/repo validation and the never-echoed credentials are unchanged and pinned by new alias tests. `issue_filing_gate._repo_slug` applies the same helper to its `git@` and `ssh://git@` spellings, for `--repo`, `GH_REPO` and the cwd remotes alike. `core/project_context.py` derives only the repository NAME from the URL, never a host for gh, so it needs no change. Tests: `tests/unit/utils/test_github_ssh_alias.py`, alias cases in `tests/unit/core/test_branch_reject_remote.py` (including the real `git@github.com-lts:Owner/repo.git` regression) and `tests/unit/handlers/pre_tool_use/test_issue_filing_gate.py`; release note 127. The independent review APPROVED it with four minors, all fixed on the same branch, test first. (1) The gate now drops any `[user@]` in ssh, scp and https spellings, not only `git@`. (2) Hosts are matched lowercased, in the helper and the gate, and the slug's host is lowercased. (3) The limit is stated in the helper's docstring and release note 127: other ssh config aliases (`github-work`, `work`) stay unresolved, and nothing reads ssh config. (4) `ssh.github.com` names `github.com`. The gate drops any port, as gh does. `repository_slug` accepts port 443 only for `ssh://ssh.github.com`, GitHub's documented ssh-over-443 pair, and still refuses every other non-default port. Every gate change only gates more.
+
+### N773 — a remote-only unmerged branch with no pull request has no agent deletion route
+
+**Source**: this seat, 2026-12-01, parked branch `agent-a1feef6afbe418af7-5a658292`.
+
+**Evidence**: `delete-branch --remote-only` refused it (not merged; 6 files on no surviving ref), `delete-branch` without the flag refused it (no local branch), `branch-reject request --remote-only` needs a pull request closed unmerged at the tip, and a plain `git push --delete` of an unmerged branch is denied (R-GIT-PUSH-DELETE-REMOTE). The branch had no pull request, so no agent route existed and the work was held for a human, which the owner ruled is not acceptable: a branch either has value and is merged, or has none and is removed. The workaround, opening and closing a throwaway pull request so the N763 route applies, is a ceremony the daemon should not need.
+
+**Severity**: MEDIUM: it is the pile-up the owner ruled against, and it costs an owner turn per branch.
+
+**Status**: ⬜ Open. Fix, test first: `branch-reject request <name> --remote-only` should also accept a remote branch with NO pull request at all (no PR ever opened for that head), with the same reviewer gate, daemon-composed prompt, recovery bundle, leased delete and re-read at delete time; an open PR or a PR merged at the tip still refuses. Until then: open a draft PR for the branch and close it unmerged, then run the route.
+
+### N774 — `worktree-reap` needs a typed confirmation at a terminal, so an agent can never reap a worktree that holds scratch
+
+**Source**: this seat, 2026-12-01, `fix-ccy-dockerfile-arm64-dart` and `plan-00635-host-seat-lane-guard`.
+
+**Evidence**: `worktree-reap --reap --only agent-a51a42205f81671e6-b4d05bf1` -> "evacuation refused: no typed confirmation at a terminal (stdin and stdout both a TTY)". The other worktree (`agent-ae03fdea2d995acb1-74f150fe`) refuses because two of its scratch files are reported REFERENCED, "named by 45 tracked line(s)" (the first at `.claude/project-handlers/pre_tool_use/test_enforce_llm_qa.py:478`). The check matches on the full scratch path, not the bare name (`core/scratch_references.py`), so those lines name the path as a string; whether a test fixture string should keep a throwaway log alive is the open question. Both branches are merged into main; only their worktree scratch holds them, for days.
+
+**Severity**: MEDIUM: merged branches stay in the pool for ever and the stop guard names them on every stop.
+
+**Status**: ✅ Fixed by [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). `branch-sweep --clean --apply` now archives a proven-merged worktree's scratch into the main checkout's store (restorable with `scratch-sweep restore <id>`) and then removes the worktree, with no typed confirmation; anything else a removal would lose, or a live process in the worktree, still keeps it. Decision on (2): a tracked line naming a scratch path still marks it referenced, so that entry still keeps its worktree. Original proposal: (1) let the reap archive scratch through the same archive-and-restore route `scratch-sweep-apply` uses, which is already standing-authorised and restorable, instead of demanding a typed confirmation, if the owner allows it (the standing authorisation covers the `scratch-sweep-apply` housekeeping step only); (2) decide whether a tracked line that names a scratch path inside a test fixture should keep that file referenced.
+
+### N775 — a perf-sweep timing assertion fails a ledger-only pull request by 4 percent
+
+**Source**: this seat, 2026-12-01, PR 308 (a one-file ledger change).
+
+**Evidence**: the `Performance sweeps` job failed on `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py:4253`: `assert (106.209558526 - 104.645953606) < 1.5` (1.56 s against a 1.5 s budget, `scaled_cpu_seconds(1.5)`), and the `QA gate` failed with it. A rerun of the failed jobs passed with no code change. A change that touches no source cannot move that number, so the margin is below the runner's noise.
+
+**Severity**: LOW to MEDIUM: a red gate on a green change costs a rerun and trains people to rerun red.
+
+**Status**: ⬜ Open. Fix, test first: measure the test's spread on the CI runner, then give it a budget with real headroom, or assert the work done (calls made, no quadratic growth) instead of a wall-clock bound.
+
+### N776 — `worktree-reap` and `branch-sweep` keep a merged branch's worktree because it holds the daemon's own runtime files
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a merged branch's worktree is kept because it holds files the daemon itself wrote: `untracked/.protected-paths.snapshot`, `untracked/bin/`, `untracked/cleanup_status.json`, `untracked/daemon.launch.lock`, `untracked/relay-build/`, `untracked/relay-repair/`. Another worktree is kept for `untracked/config-changes/`, `untracked/scratch/` and `untracked/truth-changes/`. Every worktree where the daemon ran hits this.
+
+**Severity**: MEDIUM: merged branches pile up in the pool and the stop guard names them on every stop. Related to N774.
+
+**Status**: ✅ Fixed by [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.3 (release note 142). `untracked/config-changes/` and `untracked/truth-changes/` are in the default `branches.cleanup_after_merge.regenerable` list; the runtime files named above count as regenerable only in a self-install checkout, because a client's daemon keeps them under `.claude/hooks-daemon/untracked/`; `untracked/scratch/` is archived by the sweep (N774). Agent notes written directly under `untracked/` (outside `scratch/`) still keep the worktree.
+
+### N777 — `housekeeping --run scratch-sweep-apply` removes nothing while the scratch caps stay at BLOCK
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: `hooks-daemon housekeeping --run scratch-sweep-apply` removed 0 entries while the scratch caps stayed at BLOCK (37k directories, 5.8 GB). Its output lists many archives as `absent: no archive file`.
+
+**Severity**: MEDIUM: the caps cannot clear, so new scratch trees stay denied.
+
+**Status**: ⬜ Open. Find why entries are not archived (the `absent: no archive file` lines are the lead), fix test first, then confirm the caps clear.
+
+### N778 — delegated sub-agents manage scratch outside the housekeeping route
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a delegated security-reviewer sub-agent created and deleted a scratch folder by itself, outside the housekeeping route. Another sub-agent left its own scratch files behind.
+
+**Severity**: LOW to MEDIUM: scratch is owned and swept by the daemon, and entries made or removed outside it add to N777.
+
+**Status**: ⬜ Open. Decide whether sub-agent scratch creation and deletion should be guarded or routed through `hooks-daemon scratch new`.
+
+### N779 — a failed required CI shard cannot be read until the whole run ends, and the matrix summary hides the failing test
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: `gh run view --log-failed` and `gh api .../logs` return no log until the whole run ends, including the non-blocking arm64 job, so a failed required shard cannot be read for 10+ minutes. The matrix summary does not show the failing test name; it appears only in the downloaded artifact `qa/tests-py3.11-rest-integration.log`.
+
+**Severity**: MEDIUM: every red shard waits on the slowest job, and the failure cause needs an artifact download.
+
+**Status**: ⬜ Open. Print the failing test names in the job summary, and consider not holding the run open on the non-blocking arm64 job.
+
+### N780 — release-note ordinals collide between two open pull requests and only CI on the second to merge reports it
+
+**Source**: this seat, 2026-12-02, PRs 311 and 309.
+
+**Evidence**: both PRs took ordinal 130. Only the second to merge learns of the collision, from CI.
+
+**Severity**: LOW to MEDIUM: a late red gate and a renumber after review.
+
+**Status**: ⬜ Open. Fix: detect an ordinal already taken by another open PR at creation time, or assign ordinals at merge.
+
+### N781 — a glob whose first part is only a wildcard and then goes deeper skips the `..` and outside-cwd tests in the secret-file guard
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `*/../../outside/*`, `./*/../../outside/*`, `cd .. && cat */s*/*` and `cat */*` with the cwd outside the project are allowed, because `_names_no_place` (`secret_file_matching.py:4104`, called at `:4147`) skips a glob that starts with a bare wildcard before the `..` or outside-cwd test at `:4158-4161` runs.
+
+**Severity**: MEDIUM: a protected file can be read through a glob the guard never judges.
+
+**Status**: ⬜ Open. Run the `..` and outside-cwd tests before the early skip.
+
+### N782 — a folder held in a variable or substitution is not judged by the secret-file guard
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `d=/out; cat $d/*` and `cat $(echo /out)/*` are allowed; the folder is unknown when the glob is read.
+
+**Severity**: MEDIUM: any glob is hidden by putting its folder in a variable.
+
+**Status**: ⬜ Open. Treat a glob under an unresolved expansion as unreadable and deny it, or resolve simple assignments.
+
+### N783 — zsh spellings of dot-name matching: fixed for dot names by PR 314, the remaining route is `default_glob_semantics`
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: after PR 314, `_NAMES_GLOB_OPTION` (`shell_snapshot.py:74-77`) matches `setopt`, `unsetopt`, `globdots`/`glob_dots` and `(D)`, so `dot_names_hidden` returns False for `zsh -o globdots`, `setopt globdots` and `*(D)` (`:119`), and snapshot text with `setopt` or `globdots` reads as dots on (`:171`). What is left is `default_glob_semantics` (`shell_snapshot.py:104`): it tests only `_SWITCHES_OPTIONS`, so a lowercase `-o` option or `setopt` in the command is missed there; the `**` and case answers can be wrong for zsh. Folded into N786.
+
+**Severity**: LOW: no dot-name gap remains.
+
+**Status**: ✅ Fixed for dot names (PR 314). The `default_glob_semantics` route is tracked in N786.
+
+### N784 — a `GLOBIGNORE=` line in a shell snapshot is ignored although in bash it turns dotglob on
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: the snapshot reader does not treat a `GLOBIGNORE=` assignment as enabling dot-name matching, so dot names are still judged hidden.
+
+**Severity**: LOW to MEDIUM: a snapshot that sets it makes the guard under-deny.
+
+**Status**: ⬜ Open. Read `GLOBIGNORE` in the snapshot as dotglob on.
+
+### N785 — an empty shell-snapshots directory counts as dots hidden, and no test pins it
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `all([])` is True (`shell_snapshot.py` ~145), so with no snapshot files the answer is that dot names are hidden. No test pins either answer.
+
+**Severity**: LOW: the answer for a missing snapshot is accidental.
+
+**Status**: ⬜ Open. Decide the intended answer for no snapshots, make it explicit and add a test.
+
+### N786 — `globstar` set through a variable may still read `**` as `*`
+
+**Source**: this seat, 2026-12-02, independent reviews of PRs 311, 312 and 314. Present before those PRs.
+
+**Evidence**: `default_glob_semantics` does not use the glob-option-name detector, so a `globstar` named through a variable is not seen.
+
+**Severity**: LOW to MEDIUM: `**` is read as one level, so a deeper match goes unjudged.
+
+**Status**: ⬜ Open. Use the same glob-option-name detector in `default_glob_semantics`.
+
+### N787 — PR 314 filter-value tests do not pin the fix
+
+**Source**: this seat, 2026-12-02, review of PR 314.
+
+**Evidence**: in `tests/unit/handlers/pre_tool_use/test_secret_file_guard_option_values.py` (the file holding the filter-value cases; `test_secret_file_guard_glob_operands.py` has none), the `rg -g P` and `find -name P` cases pass without the fix. `--exclude=` and a wildcard filter value have no test.
+
+**Severity**: LOW: a regression in the filter-value path would not turn a test red.
+
+**Status**: ⬜ Open. Make those cases fail without the fix, and add `--exclude=` and wildcard-value cases.
+
+### N788 — `*/*`, `**/*` and `ROOT/*/*` are allowed by the documented exemption while `OUT/*/*` is denied
+
+**Source**: this seat, 2026-12-02, review of PR 314.
+
+**Evidence**: the exemption at `protected_file_index.py` ~308-314 allows the first three, while `OUT/*/*` is denied, so the two routes disagree.
+
+**Severity**: LOW to MEDIUM: the same shape gets a different verdict by route.
+
+**Status**: ⬜ Open. Decide one rule for both routes and pin it with a test.
+
+### N789 — process: a security-reviewer sub-agent needs one check id per brief, so one PR needs several dispatches
+
+**Source**: this seat, 2026-12-02, PRs 311, 312 and 314.
+
+**Evidence**: the sub-agent refuses a brief that names no check id, and each dispatch takes one check only. Five review rounds were needed because each round found a narrower edge of the same bash-expansion problem.
+
+**Severity**: LOW: process cost, no code defect.
+
+**Status**: ⬜ Open. Process note only, no fix.
+
+### N790 — this repository's promoted-handler prose puts its CLAUDE.md block over the token budget, so the size notice fires at every SessionStart here
+
+**Source**: this seat, 2026-12-03, Plan 00644 (owner question Q4).
+
+**Evidence**: this repository's promoted handlers carry about 8,500 estimated tokens of prose, against the `claude_md.max_block_tokens` default of 5,000 (PR 333). The block-size notice therefore fires on every SessionStart in this repository.
+
+**Severity**: LOW: a standing notice and a larger block than the budget intends.
+
+**Status**: ⬜ Open. Owner choice: prune the promoted handlers (the design data says 6 of the 11 cost about 4,000 tokens for no denies), or raise `max_block_tokens` in `.claude/hooks-daemon.yaml` and record why. Design: `CLAUDE/Plan/Completed/00644-claude-md-compact-rule-list/DESIGN-PROGRESSIVE-DISCLOSURE.md`.
+
+### N791 — which client seats export block-report telemetry is unknown, so the shipped hot-rule list rests on this repository's numbers only
+
+**Source**: this seat, 2026-12-03, Plan 00644 (owner question Q5).
+
+**Evidence**: `block-report --export` writes library rule IDs with counts only, but nothing records which client seats run it or whether sharing the file is acceptable. `HOT_RULE_IDS` in `constants/claude_md_hot_rules.py` was derived from this repository's data.
+
+**Severity**: LOW: the hot list may rank rules that clients rarely hit.
+
+**Status**: ⬜ Open. Owner decision: which seats export, and whether sharing is acceptable. Until then two things wait: the `hooks-daemon` skill step that collects the exports, and regenerating `HOT_RULE_IDS` from merged data.
+
+### N792 — a pull request in merge conflict with main gets no pull_request CI at all, silently
+
+**Source**: this seat, 2026-12-03, PR 334.
+
+**Evidence**: GitHub does not create the `pull_request` run for a PR whose merge with main conflicts. No check appears, and `gh pr checks --watch` exits at once with "no checks reported", which reads as a failure of CI rather than as a conflict.
+
+**Severity**: LOW: a wasted diagnosis, no lost work.
+
+**Status**: ⬜ Open. Process note: when a PR reports no checks, check `mergeable` first; a conflicted PR needs main merged into it. A check that says so in the `gh pr checks` guidance would remove the guess.
+
+### N793 — `branch-sweep` removed a freshly created empty agent branch while its agent was live
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a branch created for an agent, with no commit yet, was swept as merged (its tip is an ancestor of main) and deleted while the agent was still working on it.
+
+**Severity**: MEDIUM: the agent's next commit lands on a branch that no longer exists.
+
+**Status**: ⬜ Open. Fix, test first: the sweep must not treat a branch with no commit of its own as merged work when a live agent or worktree holds it (compare the branch-touch record, N581 shape).
+
+### N794 — the plan-only CodeQL-pending exception to the merge rule let an over-long README index row onto main
+
+**Source**: this seat, 2026-12-02, PR 316, fixed by PR 327.
+
+**Evidence**: PR 316 merged under the exception that lets a plan-only change merge while CodeQL is pending. The over-long plan README index row it carried is checked only by the plan-index test, which runs in the full suite and not in the checks the PR waited for. PR 327 fixed it on main.
+
+**Severity**: LOW to MEDIUM: a red full suite on main from a change that merged green.
+
+**Status**: ⬜ Open. Fix: run the plan-index test (or plan QA at commit time) in the required checks, or narrow the exception so it covers no README row change.
+
+### N795 — two timing tests flake on loaded runners
+
+**Source**: this seat, 2026-12-02 and 2026-12-03.
+
+**Evidence**: `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py::test_a_big_alias_chain_is_judged_quickly` has a 1.5 s limit and failed at 1.93 s on main and 1.58 s on PR 309; both passed on rerun (same shape as N775). `test_provision_sh ... test_a_pulled_upgrade_is_synced_after_the_hook_has_answered` flaked on the 3.11 slow leg (see N596).
+
+**Severity**: LOW to MEDIUM: a red gate on a green change.
+
+**Status**: ⬜ Open. Fix, test first: measure the spread on CI and give each a budget with real headroom, or assert the work done instead of wall-clock time.
+
+### N796 — merged branches kept with a reason still count against the merged pool cap, so every new branch is refused while the reap needs a human terminal
+
+**Source**: this seat, 2026-12-03.
+
+**Evidence**: the merged pool holds 11 of 10, so creating any branch is refused. Branches kept with `branch-keep <name> --reason ...` still count, and `worktree-reap` needs a typed confirmation at a terminal (N774) and keeps worktrees holding the daemon's own runtime files (N776), so an agent cannot clear the pool.
+
+**Severity**: MEDIUM: all new branch work stops until a human acts.
+
+**Status**: ⬜ Open. Decide one rule: either a kept branch leaves the cap count (it has a recorded reason), or the sweep gets an agent-usable route; pin it with a test.
+
+### N797 — a catch-up sub-agent stalled for six hours with no commit
+
+**Source**: this seat, 2026-12-02.
+
+**Evidence**: a sub-agent given a catch-up task made no commit for six hours. It was stopped, and its worktree was committed by hand to keep the work.
+
+**Severity**: LOW: process cost; the work survived only because the worktree was committed manually.
+
+**Status**: ⬜ Open. Process: a stalled-agent check (no commit or tool progress past a limit) that notifies the coordinator; no fix designed.
+
+### N798 — a committed config can carry a field only a newer release knows while `daemon.expected_version` pins an older one, so the pinned daemon refuses its own config and the seat goes silent
+
+**Source**: dogfood/field report, 2026-12-03.
+
+**Evidence**: a client project pinned to an older release committed `branches.home` and `branches.home_commit`, two keys added in a later release, with the pin unchanged. The installed pinned daemon then rejected both on restart (exit 1, "Unknown field ... at: <key>"). The daemon was down, Bash was denied (fail-closed) and the seat went silent. Likely cause: the config change was written while a newer daemon than the pin was running, and nothing validated the change against the pinned version. Related work covers other moments: PR 318 judges provision-path config validity against the TARGET version, and release note 134 makes stop/status tolerate a newer config. Neither covers commit time.
+
+**Severity**: HIGH: a serious daemon bug; the owner's ruling is that config must never get ahead of the expected version.
+
+**Status**: ⬜ Open, planned in [Plan 00645](../00645-config-never-ahead-of-expected-version/PLAN.md). Fix direction: validate every config change, whether written by the daemon, an upgrade, or hand-edited and committed, against `expected_version` rather than the running daemon; refuse or warn loudly at commit time (an existing commit gate fits) when the config uses a field the pinned version does not know. Test first.
+
+### N799 — a seed entry cannot be scoped to one checkout kind, so one absent entry fails every worktree where it legitimately does not exist
+
+**Source**: dogfood/field report, 2026-12-03.
+
+**Evidence**: a client project's shared config lists seven seed entries (protected secret files, a local settings file, a vendored directory and its hash file) that exist on a desktop checkout and not in a container checkout. In the container every isolated-worktree creation failed with `WorktreeSeedError`: "Cannot seed worktree - 7 configured entries are unusable". The full message names each absent entry by path (`worktree_seeding.py:105`, raised at `:296-300`), but a log or relay that carries only the headline reads as an anonymous count, so the report called it "by position". There is no way to scope an entry to one checkout kind (for example a vault entry that must stay required on a desktop but may be absent in a container), short of a per-checkout config. Marking an entry `optional: true` exists today (an absent optional entry is skipped with a log line), but in a shared config it also hides the entry going missing where it must exist.
+
+**Severity**: MEDIUM: a hard failure, and a choice between a weaker check and a per-checkout config.
+
+**Status**: ⬜ Open. Fix direction: add a per-entry scope or a required-where condition so one shared config can say "required here, optional there"; consider putting the first few absent paths in the headline so a truncated log still names them. Test first. Correction recorded after independent review: the first draft of this entry wrongly said the error names entries by position only; only the two protected-link refusals do (`worktree_seeding.py` copy-mode check, `worktree_seed_apply.py:242-252, 289`), and neither concerns absence.
+
+### N800 — a seat stuck behind a down daemon cannot ask for help, and a daemon that dies right after start leaves no startup output
+
+**Source**: dogfood/field report, 2026-12-03.
+
+**Evidence**: when the daemon cannot start, the PreToolUse recovery carve-out in `.claude/init.sh` (`_RECOVERY_SUBCOMMANDS`: restart, status, logs, stop, start, repair, diagnose via the install's own launcher, plus Read of regular files and a few read-only Bash shapes) does not include the team-messaging command. The daemon's stdout and stderr go to /dev/null at start (`cli.py`, about lines 1020-1028), so a daemon that dies right after start leaves no evidence.
+
+**Severity**: MEDIUM: a stuck seat has no route to report it, and the cause of a start failure is lost.
+
+**Status**: ⬜ Open, needs an owner decision (the carve-out is deliberately closed). Fix direction: add ONE fixed, exact team-messaging command shape, not a configurable hole; persist the daemon's startup stdout/stderr so an early death leaves evidence.
+
+### N801 — a config precondition checked only at load time can change before the gate that relies on it acts
+
+**Source**: independent review of a protected-config PR, 2026-12-03.
+
+**Evidence**: the release-call block's enable check (preconditions present, write protection in force) runs when the config is loaded. A daemon that has been running for hours keeps the result it computed at start, so a precondition removed afterwards is not seen until the next load.
+
+**Severity**: LOW today: nothing reads the block yet, and the route ships disabled.
+
+**Status**: ⬜ Open, tracked as Plan 00643 Task 1.1a. Fix direction: each gate that consumes the block calls the loader again at the moment it acts, with a test that removes a precondition after load.
+
+### N802 — the write-protected-paths guard allows an interpreter one-liner that opens a protected file for writing
+
+**Source**: independent review of a protected-config PR, 2026-12-03.
+
+**Evidence**: a Bash command running an interpreter with an inline program string that opens a listed path in write mode is allowed by the `write_protected_paths` guard; redirects, `tee`, `cp`, `touch` and the other shell routes to the same path are denied.
+
+**Severity**: MEDIUM: the guard is a backstop against agent mistakes, but this is an ordinary way to write a file.
+
+**Status**: ⬜ Open, tracked as Plan 00643 Task 1.1b. Fix direction: treat an interpreter `-c` program that names a listed path as a write unless it is known to only read, matching how the guard already fails closed on unknown verbs; test first.
+
+### N803 — a config file that is a named pipe hangs the config read at daemon startup
+
+**Source**: independent re-review of a protected-config PR, 2026-12-03.
+
+**Evidence**: a config reader that opens its file with a plain whole-file read, after checking only that the path exists, blocks forever when the path is a FIFO (named pipe) with no writer. At daemon startup that read runs in the daemon child, so the daemon never comes up and no degraded-mode reason is reported.
+
+**Severity**: LOW: the file is write-protected, so only a deliberate act creates a pipe there; but a hang is the one failure the fail-closed reader cannot report.
+
+**Status**: ⬜ Open, tracked as Plan 00643 Task 1.1c. Fix direction: refuse anything but a regular file (no FIFO, socket or device) before reading, reported like every other unreadable block; test first.
+
+### N804 — no audited route to delete an unpushed branch a human has cleared on the record
+
+**Source**: field report from a client seat, 2026-12-03. The first report claimed the guard wrongly refused a delete because origin held the tip under a backup ref; the reporter withdrew it after checking: the backup ref existed only in the seat's own checkout, so the commits were on no remote and the refusal was correct.
+
+**Evidence**: deleting a local branch whose commits are on no remote is refused (R-GIT-BRANCH-FORCE-DELETE), correctly. Today only a human typing the delete in each seat clears it. The team's direction is that branch hygiene must not need a human typing in every seat, an agent must not be able to clear its own branches, and a devops agent should be able to, fully audited. A local `refs/backup/*` ref an agent made must keep NOT counting as keeping work, and must not become a way round the guard (no change needed there).
+
+**Severity**: MEDIUM: a design gap that leaves clearing unpushed branches as manual human work.
+
+**Status**: ⬜ Open, a design need that needs an owner decision on the trust model. Idea to weigh: an approval token bound to repo, branch and tip sha, produced by a human's verified answer (`teamchat verify`) or a signed note, with the delete naming the token in its audit line; a changed tip invalidates it. Risks to design for: the token must not be producible or replayable by the agent being cleared, and the guard must verify it rather than trust text. Related: Plan 00643 (coordinator-relayed human approval) solves the same shape for releases and may be reusable.
+
+### N805 — worktrees sprawl with no value judgement, and a checkout shared by a container and its host sees live worktrees as prunable
+
+**Source**: owner directive relayed by the coordinator (verified human), 2026-12-03: "like branch hygiene we need worktree hygiene. We cannot tolerate uncontrolled sprawl"; "once we finally get branch hygiene working cleanly then worktree hygiene can follow and we should start introspecting projects across all teams now".
+
+**Evidence**: a project checkout used both in a container and on its host records worktree links under the container path, so from the host git marks LIVE worktrees `prunable`; a `git worktree prune` run on the host would have dropped 15 on one machine. The daemon's own `WorktreeRemove` handler runs a bare `git worktree prune` after a removal, and no guard matches `worktree prune`. Merged worktrees also stay because of N774 and N776. Nothing reports branch and worktree state across projects.
+
+**Severity**: HIGH: the owner rules sprawl intolerable, and a wrong-side prune breaks live work.
+
+**Status**: ✅ Fixed by [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md). The work shipped in these PRs and release notes:
+
+- Each worktree record is classified `live`, `foreign-side`, `unverifiable` or `truly-gone` (release note 144).
+- The daemon's own prune spares the other side's records (PR 362, release note 151).
+- `R-GIT-WORKTREE-PRUNE-OTHER-SIDE` denies a bare prune or remove over them (PR 365, release note 152).
+- Every reap, sweep and stale-checkout surface reads the side (PR 366, release note 154).
+- One keep/remove/human verdict per worktree, with a proof re-read before removal and worktree counts at session start and stop (PR 371, release note 158).
+- N774 and N776 are fixed (Task 2.3).
+- A read-only `project-census` (PR 369, release note 157).
+- The core worktree guidance no longer offers a bare prune or `rm -rf` (release note 162).
+
+Related: Plan 00519 (relative worktree links, Blocked) would remove the cause.
+
+### N806 — a scratch archive that fails part-way reports only the error, with no restore lines for the entries it already archived
+
+**Source**: found while building the merged-worktree scratch evacuation (PR 353), 2026-12-03.
+
+**Evidence**: the archive packer stops at the first failing entry and reports the error alone; entries archived before it are in the archive store but the output names no `scratch-sweep restore <id>` line for them, so an operator has to search the store to find them.
+
+**Severity**: LOW: nothing is lost, but recovery needs digging.
+
+**Status**: ⬜ Open. Fix direction: on a partial failure, report every archive id already written alongside the error. Test first.
+
+### N807 — a pull request was merged with QA red because the merge command chained after a grep that only printed the failures
+
+**Source**: self-observed in this repository, 2026-12-03 (PR 351).
+
+**Evidence**: the agent's merge command ran a check listing that printed the failing checks and exited 0, then chained `gh pr merge` with `&&`; the merge went through with the QA gate red and was fixed forward in the next PR. A merge helper that refuses unless every non-optional check completed green has prevented a repeat since.
+
+**Severity**: HIGH: red code reached the main branch.
+
+**Status**: ⬜ Open. Fix direction: a daemon guard on `gh pr merge` that reads the PR's check rollup and denies while any required check is not green, naming the failing checks. Test first.
+
+### N808 — a semgrep finding passed one PR's CI and only failed on the next PR
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a new module using a banned path-containment call (`pathlib-quadratic-containment`) merged green, and the same finding then failed the QA job of an unrelated later PR. The changed-tier QA apparently did not run semgrep over the new file on the PR that added it.
+
+**Severity**: MEDIUM: a QA rule silently does not gate the change that breaks it, and blames a later one.
+
+**Status**: ⬜ Open. Fix direction: find why the changed-tier selection skipped semgrep for that change and make a new source file always reach it. Test first.
+
+### N809 — a PreToolUse chain timed out on a plain `mkdir && mv` command, and the deny names no slow handler
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a `mkdir <dir> && mv <26 files> <dir>` command in a worktree was denied as "not judged in time (exceeded its 20.00s dispatch budget)". The deny is fail-closed, which is right, but it names no handler, so the slow one cannot be found from the message.
+
+**Severity**: MEDIUM: an ordinary command is refused, and the cause is invisible.
+
+**Status**: ⬜ Open. Fix direction: name the handler (or handlers) still running when the budget ran out in the deny and the log; then profile the slow one on many-argument `mv`. Test first.
+
+### N810 — agents write throwaway files loose under a worktree's untracked tree, so the worktree can never be removed losslessly
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: one worktree held 26 loose files (PR bodies, commit messages, QA captures, journal drafts) directly under `untracked/` rather than in a scratch entry. Scratch evacuation moves scratch, not loose files, so the worktree stays unremovable.
+
+**Severity**: MEDIUM: a direct cause of worktree sprawl (N805).
+
+**Status**: ⬜ Open. Fix direction: an advisory (later a guard) on a write to a loose path under a worktree's `untracked/` that points at `hooks-daemon scratch new`. Related: [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md). Test first.
+
+### N811 — a local branch appeared with no record of who created it
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a local branch named after a PR number appeared, most likely from an agent's `gh pr checkout`. The branch guard only records branches made through the commands it judges, so this one has no creator, session or reason on record.
+
+**Severity**: LOW: an unexplained branch costs a pool slot and an investigation.
+
+**Status**: ⬜ Open. Fix direction: judge `gh pr checkout` (and any other branch-creating command the guard misses) like `git checkout -b`, recording who made the branch. Test first.
+
+### N812 — a branch created at the default tip reads as merged, so the sweep deleted it, and its worktree, before its first commit
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: `branch-sweep --clean --remote --apply` deleted a branch and removed its worktree two minutes after `git worktree add -b <name> <path> origin/main` created them. A branch at the default tip is an ancestor of it, so the inventory classified it as merged. It counted in the merged pool, which pushed the pool over its cap and made the creation guard refuse the next branch, and the clean sweep took it as a deletion candidate. The stop guard already knew this shape from the reflog.
+
+**Severity**: HIGH: the sweep removed a branch and worktree that were about to be used.
+
+**Status**: ✅ Fixed by [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.6 (release note 145). A local branch whose reflog shows no work of its own and was created inside `branches.unstarted_grace_hours` (default 24) is open work: outside the merged pool and the clean sweep, reported as just created. Older, it is merged as before. Only a commit, cherry-pick, revert or `Merge made by` reflog entry counts as work, so a rebase does not end it; with no reflog (or an unreadable one) the age is the worktree's creation, else the loose ref file's time, else the tip commit's date. Integration-line tips are covered too. Known limit: no reflog, no worktree and a packed ref. The reflog rule is shared with the stop guard in `core/branch_reflog.py`.
+
+### N813 — a branch keep cannot be lifted once its reason no longer holds
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: ten keeps placed between 2026-11-23 and 2026-12-02 read "reap pending a human" or "kept until the unreadable-process fix". The fixes have since merged, so the sweep could now prove those branches lossless, but `branch-keep` has no lift: each keep holds its branch, and its slot in the merged pool, until the dormancy limit expires it.
+
+**Severity**: MEDIUM: stale keeps hold pool slots the creation guard counts.
+
+**Status**: ✅ Fixed by [Plan 00646](../Completed/00646-worktree-hygiene-and-cross-project-introspection/PLAN.md) Task 2.8, PR 358 (release note 147): `branch-keep <name> --lift --reason ...`. A lift is a newer event in the keep note, so a remote copy cannot bring the keep back; it only makes a branch eligible for the proof-based sweep, so an agent may lift.
+
+### N814 — write_protected_paths denied a read-only `git notes show` loop
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: `for c in ...; do git notes --ref <ref> show $c; done` was denied as touching a protected path. The unresolved `$c` argument fails closed even though `git notes show` only reads.
+
+**Severity**: LOW: a read is refused; `git log --notes` works around it.
+
+**Status**: ⬜ Open. Fix direction: treat read-only git verbs (`notes show`, `notes list`, `log`, `show`) as reads, so an unresolved argument to one cannot imply a write. Test first.
+
+### N815 — archive records whose archive file is missing
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: the scratch archive index lists records (14 at the last count, for example `20261128T114023Z-6ddee7d281e2`) reported as "absent: no archive file". Restoring one fails, and nothing says how the file went missing.
+
+**Severity**: MEDIUM: an archive promised as restorable is not.
+
+**Status**: ⬜ Open. Fix direction: find which path deletes or never writes the archive file for an indexed record; make the record and the file one atomic step, and have the sweep report an orphaned record once with its cause. Test first.
+
+### N816 — flaggable_content_channel_guard ignores a `cd` before a relative `grep -r`
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: `cd <scratch dir> && grep -r <pattern> .` was denied as reading a flaggable fixture tree under `tests/fixtures/`. The guard resolved `.` against the project root, not the `cd` target.
+
+**Severity**: LOW: a search of an unrelated directory is refused; an absolute path works around it.
+
+**Status**: ⬜ Open. Fix direction: resolve relative search targets against a leading `cd` in the same command, as other guards already do. Test first.
+
+### N817 — a text-matching fence test is missing from the targeted test map
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: a comment in `core/branch_cleanup.py` named the evacuation module and failed `tests/unit/core/test_scratch_archive_unreachable.py`, a text-match fence. The targeted run before the push did not include that fence, so only CI's full unit suite caught it.
+
+**Severity**: LOW: a CI round trip lost, no wrong merge.
+
+**Status**: ⬜ Open. Fix direction: map changes under `core/` that the fence scans to the fence tests in the change-to-tests map. Test first.
+
+### N818 — a keep stamped by a fast clock never lapses while its stamp is in the future
+
+**Source**: self-observed in this repository (review of Plan 00646 Task 2.8), 2026-12-03.
+
+**Evidence**: a keep's age is `now - Kept-At`, clamped at zero. A clone whose clock runs far ahead writes a `Kept-At` in the future, and nothing records when this clone first saw the keep, so its age stays at zero until real time passes the stamp. Later events stamp after the newest one, so they carry the future time forward.
+
+**Severity**: LOW: needs a badly skewed clock; it delays dormancy lapse, it does not lose work.
+
+**Status**: ⬜ Open. Fix direction: cap how far ahead of `now` an event stamp may be when read, or record a first-seen time per keep. Test first.
+
+### N819 — a perf_sweep timing test fails CI on runner noise
+
+**Source**: self-observed in this repository (CI on a pull request that does not touch the handler), 2026-12-03.
+
+**Evidence**: `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py::test_many_appends_each_run_are_judged_quickly` measured 1.59 s and then 1.71 s against a `scaled_cpu_seconds(1.5)` limit, while it takes 0.46 s locally on the same commit. It failed the Performance sweeps job, and the QA gate with it, on a change that never runs the code under test.
+
+**Severity**: MEDIUM: a red gate on unrelated work costs a CI round trip and teaches agents to re-run failures.
+
+**Status**: ✅ Fixed in PR 356. The file's 11 perf_sweep tests now assert a cold best-of-three growth ratio between n/10 and n (below 30; linear is about 10), keep a generous hang guard, and are sized so that both runs are fully judged. Converting them showed that three old inputs were only scanned (over the byte cap) and seven ran out the parse meter. Proof tests cover an injected quadratic cost and meter exhaustion. Other files' absolute perf bounds were not audited.
+
+### N820 — the sweep evacuator has two process seams, and a test that sets one reads the real `/proc` through the other
+
+**Source**: self-observed in this repository (CI failure on a Plan 00646 pull request), 2026-12-03.
+
+**Evidence**: `sweep_evacuator(main, seams=EvacuateSeams(...), process_cwds=...)` takes one process seam for its live-worktree probe and another (`EvacuateSeams.process_cwds`) for the scratch classification. A new test set only the first. It passed locally, where `/proc` is readable, and failed on CI, where the classification read the runner's unreadable processes and refused as incomplete.
+
+**Severity**: LOW: no production effect (both default to the real `/proc`), but a test passes locally and fails on CI.
+
+**Status**: ⬜ Open. Fix direction: one seam carrying both readers, or a default that makes the probe read `seams.process_cwds` unless a test deliberately gives it a different map; a guard test that the classification never reads the real `/proc` when a seam is given. Test first.
+
+### N821 — a release note's wrong heading is caught only by CI's integration suite
+
+**Source**: self-observed in this repository (CI failure on a Plan 00646 pull request), 2026-12-03.
+
+**Evidence**: a new pending release note began `# New:` instead of `# Callout:`. Nothing at write or commit time checked the shape. `tests/integration/test_pending_release_notes_holding_area.py` caught it on CI, a full round trip after the push. Same family as N817: a shape test that the targeted run before a push does not include.
+
+**Severity**: LOW: a CI round trip lost, no wrong merge.
+
+**Status**: ⬜ Open. Fix direction: check the holding-area shape when a file under `CLAUDE/UPGRADES/UNRELEASED/release-notes/` is written (the docs QA edit check), and map that folder to the holding-area test in the change-to-tests map. Test first.
+
+### N822 — the acceptance harness fails CI when the Kotlin linter's cold start exceeds 15 s
+
+**Source**: self-observed in this repository (CI on a Plan 00646 pull request that touches no linter code), 2026-12-03.
+
+**Evidence**: `tests/acceptance/test_playbook_harness.py::TestTheDeclaredProbesBehaveAsDeclared::test_every_executable_probe_matches_its_expected_decision_and_reason` failed with "INCONCLUSIVE, not passed: #247 LintOnEditHandler: the Kotlin linter timed out after 15s, so the handler's verdict was never reached". The probe's verdict depends on a JVM tool's start-up time on a shared runner.
+
+**Severity**: MEDIUM: a blocking release gate goes red on runner speed, unrelated to the change.
+
+**Status**: ✅ Fixed: it recurred on 2026-12-04 (a Plan 00646 Task 1.2 pull request). Both jobs that run the harness against a live daemon (`qa.yml` targeted, `test-shards.yml` tests) now warm the Kotlin compiler with one throwaway compile before the tests, as they already warmed Swift and Go; the 15 s budget is not raised. `tests/integration/test_ci_warms_slow_linters.py` fails if either job stops warming `kotlinc`, `swiftc` or `go vet` before its test step. A linter timeout still reads INCONCLUSIVE, which the blocking gate rightly refuses.
+
+### N823 — secret_file_guard denies a git pathspec that excludes secret-named files
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: `git grep ... -- 'src/.../core/*.py' ':!src/.../core/*secret*'` was denied under R-SECRET-BASH-MENTION on the exclusion token itself. The command reads no protected file; its `:!` pathspec exists to keep them out. A plain `scratch_*.py` glob in a `grep` was also denied because a source file under it has "secret" in its name.
+
+**Severity**: LOW: a search is refused; naming individual files works around it.
+
+**Status**: ⬜ Open. Fix direction: treat a git `:!`/`:(exclude)` pathspec (and `grep --exclude`) as an exclusion, not a mention; and judge a source-tree glob by whether it reaches a protected file under the configured globs, not by a name substring. Test first.
+
+### N824 — a merged worktree is held for a day by its own fresh scratch, so every merge refills the merged pool
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: after three merges in one evening, `branch-sweep --clean --remote --apply` removed no local branch. Every merged worktree was refused because its scratch entries were LIVE (inside their 24-hour TTL) or REFERENCED and not yet due, with no process using them. The merged pool reached 10 of 10 and the creation guard refused new branches. Evacuation already archives into the main checkout restorably, so an entry's age alone protects nothing once its branch has merged; only real use (a process working in it, a file held open, a recorded background command) should hold a worktree.
+
+**Severity**: HIGH: the pool fills with every merge and blocks new work for a day.
+
+**Status**: ✅ Fixed by Plan 00646 Task 2.9 (release note 148): a merged worktree's evacuation archives an entry held by its age alone (TTL) once nothing in it has changed for `branches.evacuation_quiet_minutes` (default 60); a REFERENCED entry, old or young, is archived as REFERENCED in a never-expiring archive; an entry in use, and a KEPT, PROTECTED or STUCK one, still holds the worktree, and the check is repeated before packing. Plain `scratch-sweep --apply` keeps the TTL.
+
+### N825 — a worktree whose session id the main checkout already holds under another timestamp is refused for ever
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: `worktree-reap` refused with "evacuation refused: s-20261203T193331Z-897a829a: the main checkout already holds s-20261125T122917Z-897a829a for this session, so a restore could not find the directory the records name". The same session started in two checkouts has two timestamp prefixes; a second same-id twin would be unrestorable, so evacuation refused and the worktree was held for ever.
+
+**Severity**: MEDIUM: the refusal is safe but nothing a human does short of moving files by hand releases the worktree.
+
+**Status**: ✅ Fixed by Plan 00646 Task 2.10 (release note 149): the worktree session's children are archived into the main checkout's existing directory for that session id (the records name it, restore finds it, its manifest is untouched); a child name already there refuses the worktree naming both paths.
+
+### N826 — the creation guard counts a just-created branch as merged, though the inventory reads it as open
+
+**Source**: self-observed in this repository, 2026-12-03.
+
+**Evidence**: after `git worktree add -b plan-00646-session-dir-same-id <path> origin/main`, the inventory said "just created: no work of its own yet, inside the unstarted grace window", but `branch-preflight` listed the branch in the merged pool and the creation guard refused the next branch (R-BRANCH-MERGED-POOL) because that pool hit its cap. This is the N812 symptom Plan 00646 Task 2.6 (release note 145) claimed to fix; its tests exercised only the inventory, while the guard reads pools through `branch_creation.read_pools`, which had no unstarted exception.
+
+**Severity**: HIGH: a branch made for new work fills the merged pool and blocks the next creation.
+
+**Status**: ✅ Fixed by Plan 00646 Task 2.11 (release note 150): the guard's merged set applies the inventory's rule through one shared judgement (`branch_reflog.judge_branch`/`unstarted_names`) over one batched reflog read, and a cross-check test pins the inventory's and the guard's pool membership together.
+
+### N827 — secret_file_guard denies a throwaway script whose `cd` target is a variable
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a probe of `git worktree lock` was refused twice. A `bash -c` command starting `cd $d` (a scratch entry path from `scratch new`) was denied under R-SECRET-BASH-MENTION, and a `Write` of the same steps as a script taking the directory as `$1` was denied under R-SECRET-SCRIPT-AUTHOR. Both said "where this command's paths lead could not be worked out". Neither named a protected path; the script wrote only into a fresh temporary repository. A third instance followed: `f=<ledger path> && awk ... $f > $f.new && mv $f.new $f`, resolving a merge conflict in this ledger, was denied under R-SECRET-READ ("a secret-named file"), although the only file named was this ledger; the same change through the Edit tool was allowed.
+
+**Severity**: LOW: the probe moved into a pytest test, which was the better home anyway; but any script that changes into a directory given as a variable is refused, which pushes work towards less checkable shapes.
+
+**Status**: ⬜ Open. Fix direction: when a `cd` target cannot be resolved, judge the later relative paths against the configured protected globs by their basenames and relative shapes, and deny only when one of them could match; for an authored script, a positional-parameter `cd` should not on its own make every path unresolvable; a shell variable assigned a literal path earlier in the same command should be substituted before the paths are judged. Test first.
+
+### N828 — write_protected_paths denies a redirect to a loop-variable path inside the session's scratch directory
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a `for j in ...; do gh run view --job $j --log-failed > <session scratch dir>/r-$j.log; done` command was denied under R-WRITE-PROTECTED-PATH, naming a protected source file the command never mentions. The literal prefix of the target already placed it under `untracked/scratch/`, which holds no protected path; only the loop variable in the file name was unknown.
+
+**Severity**: LOW: spelling each job id out worked; but the deny names an unrelated file, which reads as a wrong diagnosis.
+
+**Status**: ⬜ Open. Fix direction: when a write target is partly unknown, match the protected list against the known directory prefix, and deny only when a protected path could lie under it; never name a protected path the target cannot reach. Test first.
+
+### N829 — secret_file_guard reads an unexpanded file-list variable as a recursive search
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `F=$(git diff --name-only origin/main...HEAD -- '*.py'); black --check $F; ruff check $F` was denied under R-SECRET-READ as "a recursive search would read a protected file under its roots". The variable held only changed Python files; neither tool was given a directory. The same command with the files written out was allowed.
+
+**Severity**: LOW: writing the list out works, but a whole class of "lint what changed" commands is refused. Same family as N827 (an unresolved variable makes the guard assume the worst shape).
+
+**Status**: ⬜ Open. Fix direction: an unexpanded word in argument position of a formatter or linter is an unknown file list, not a recursion root; judge it like N827's unresolved paths rather than as the working directory. Test first.
+
+### N830 — legacy undated background-process records hold merged worktrees' scratch for a day
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: after merges, `branch-sweep --clean --remote --apply` kept two merged worktrees because older records in the background-process ledger, written before records carried a start time, still named their scratch. Those records are dated to the ledger's first dated record, so they count as recent for up to a day, though no process from them is alive.
+
+**Severity**: LOW: self-limiting (the hold lapses within a day), but each merge during that window leaves a branch in the merged pool.
+
+**Status**: ⬜ Open. Fix direction: an undated record whose process is not alive (no matching pid, or a pid reused by another command) is ignored by the use check; keep the conservative date only when liveness cannot be decided. Test first.
+
+### N831 — a long-lived session's own scratch directory holds the scratch cap, because the sweep judges it as one entry
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `scratch-sweep --json` gave the session directory of a nine-day session one verdict, LIVE ("process holds a file inside the entry open", "a tracked background command names the entry"). Beneath it, five review copies and measurement trees of about 25,000 directories, quiet for days, kept the directory cap at BLOCK. `housekeeping --run scratch-sweep-apply` removed nothing, and the session may not `rm` scratch.
+
+**Severity**: MEDIUM: a long session fills the cap with its own finished work and cannot clear it; R-SCRATCH-CAP then blocks new scratch trees for every session.
+
+**Status**: ⬜ Open. Fix direction: judge a live session directory's children one by one (TTL, in-use, referenced), so a quiet child is archived while the session runs; keep the session directory itself. Test first.
+
+### N832 — `worktree-reap --reap` refuses a merged agent worktree whose only blocker is scratch
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `worktree-reap --reap --only <name>` on a merged agent worktree under `.claude/worktrees/` whose only blocker was `untracked/scratch/` printed `KEEP <name>: evacuation refused: no typed confirmation at a terminal (stdin and stdout both a TTY); nothing was changed; a human runs ...` and exited 1. `branch-sweep --clean` skips every such worktree and names exactly that command as the route, so the two never met.
+
+**Severity**: HIGH: merged agent worktrees fill the merged pool and need a human to clear them.
+
+**Status**: ✅ Fixed by Plan 00646 Task 2.3 follow-up (release note 155): under `--reap` a worktree that passes every keep check gets the sweep's machine consent once the branch is also judged started and merged by the sweep's reflog judgement (a never-committed worktree inside `branches.unstarted_grace_hours`, or a detached one, is still kept); the archive, restore lines, re-checks and live-process refusal are unchanged.
+
+### N833 — a restart's auto-commit on the main checkout leaves local main diverged for good
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a daemon restart in the main checkout committed the regenerated CLAUDE.md block straight onto local `main` ("Auto: hooks daemon regenerated CLAUDE.md handler guidance"). Agents never push `main`, so the commit stayed local; the same regeneration later reached `origin/main` through another route. From then on every post-merge `git fetch && git merge --no-edit origin/main` made a merge commit instead of fast-forwarding: local `main` reported 13 commits ahead of `origin/main` while `git diff origin/main main` was empty. The only ways back to a fast-forward are destructive (a hard reset or a forced ref move), which agents must not run or request.
+
+**Severity**: MEDIUM: nothing is lost, but the main checkout's history grows a merge commit per merge, `git status` reports unpushed work that is not work, and the tidy route needs a human.
+
+**Status**: ⬜ Open. Fix direction: in the main checkout on the default branch, the restart should not commit the regenerated block; leave the file changed and let the next `merge origin/main` (which carries the same regeneration once a branch lands it) settle it, or regenerate on a branch. Separately, the post-merge step could detect "ahead only by merges, trees equal" and say so, naming the human-run fix rather than reporting unpushed commits. Test first.
+
+### N834 — `run_semgrep_check.sh` completes its scan in a worktree, then fails formatting the result
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: in a worktree under `untracked/worktrees/` (no venv of its own), `bash scripts/qa/run_semgrep_check.sh` ran the pinned semgrep and wrote a complete `untracked/qa/semgrep-raw.json`, then failed at the normalisation step with `line 164: : command not found` and exit 127: `resolve_venv_python` returned an empty string, so the script ran an empty command instead of the interpreter. The result was a failed check with no verdict, so a semgrep rule broken by a branch was found only in CI (two `pathlib-quadratic-containment` hits).
+
+**Severity**: MEDIUM: semgrep is the QA layer for project-specific defect shapes; when it cannot report locally, those shapes reach CI before anyone sees them.
+
+**Status**: ⬜ Open. Fix direction: fail closed with a clear message when `resolve_venv_python` returns nothing (name the paths tried), and let a worktree resolve the main checkout's venv as the other QA scripts do. Test: run the script with a repo root that has no venv and assert a named error, not exit 127. Test first.
+
+### N835 — a scratch entry's relative-path needle matches an absolute path into another checkout
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: `scratch-sweep --json` run inside a merged worktree judged that worktree's `untracked/scratch/s-<session>` LIVE: "process N names the entry in its command line or environment" and "a tracked background command names the entry". The commands named only the main checkout's same-named session directory (`/workspace/untracked/scratch/s-<session>/...`). `entry_liveness` (`core/scratch_liveness.py`) searches process texts and background commands for the entry's absolute path and for its project-relative path; `command_names_path` accepts the relative needle wherever it sits on a component boundary, so it also matches inside an absolute path that leads into a different checkout. One long-lived session therefore pins its same-named session directory in every worktree it ever wrote scratch in, and with it each merged worktree and its branch.
+
+**Severity**: MEDIUM: merged worktrees and their branches stay held for as long as the session lives (the merged pool fills), and the stated rule ("an old, quiet session directory can go while its owner still runs elsewhere") does not hold across checkouts.
+
+**Status**: ✅ Fixed by Plan 00646 follow-up (release note 159, PR 370): a relative needle is dropped only when the shell word before it is a literal absolute path (no `$`, backtick, `(`, `{`, `~`, quote, glob character or backslash) whose real path is not this checkout; relative tokens, run-time paths, globs, `~` and symlink aliases still pin. Original fix direction: match the relative needle only as a relative token, or resolve each token against the process's cwd; keep the absolute needle as is.
+
+### N836 — a recorded background command that `cd`s into one checkout pins same-named scratch in every other checkout for a day
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: after the N835 fix merged, `branch-sweep --clean --apply` still kept a merged worktree with `evacuation refused: t.txt: LIVE`. The evacuation classification gave the reason `a tracked background command names the entry`. The only record naming it was a finished background command from the main session, `cd /workspace/untracked/worktrees/<other> && ... > untracked/scratch/t.txt 2>&1; tail -n 12 untracked/scratch/t.txt`: its relative tokens can only resolve inside `<other>`, a different checkout. Records are kept for `scratch.background_record_max_age_hours` (24), so one such command holds a same-named entry in every merged worktree for a day. The refusal line itself names no reason (`t.txt: LIVE`), so finding the record needed code.
+
+**Severity**: MEDIUM: merged worktrees and their branches stay in the merged pool for a day per stray record, and the refusal does not say what holds them.
+
+**Status**: ✅ Fixed by Plan 00646 follow-up (release note 160): `command_names_path` resolves a bare relative needle against a leading `cd <literal absolute path> &&` (not `;`, no `..` in the target) that nothing later undoes. Any of these holds: a later directory change or re-rooting flag, a lone `&`, a run-time built path (`$`, backtick, `~`), a `..` anywhere in the rest, or any absolute path in this checkout. The release also needs `realpath(cd_dir/needle)` to differ from `realpath(root/needle)`. The evacuation refusal line now appends the row's first reason. Three review rounds each found false releases (a `;` after a failed cd, a lone `&`, tools that re-root, `..` words and glued `-d..`, symlinked scratch), all fixed test-first.
+
+### N837 — a jq alternative group in a quoted argument is denied as an unreadable glob
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a `gh pr view --json ... --jq` filter ending in a parenthesised `//` alternative (a plus sign, an open paren, a field, two slashes, an empty string, a close paren) and an `echo` of the same text were denied R-SECRET-BASH-MENTION with "where this command's paths lead could not be worked out", while a group with no plus sign in front, or with no `//`, was allowed. The guard rescans a quoted body for extglob words because `bash -c` may run it, and `+(...)` reads as an extglob. The `/` splits the word into path components, so the first component holds a group that never closes. `_component_regex` returned None for it, the word expansion stopped with `IncompleteScanError`, and `fails_closed` turned that into a deny of a read-only command. A first fix read the unclosed half as any name; review showed it let `bash -O extglob -c 'cat kit/lib/@(/|*)'` through (bash keeps a group holding `/` as one component, so the `*` option still matches every name).
+
+**Severity**: LOW: a harmless command was refused (the jq `//` operator is common in `gh --jq` filters), and the message named no word and no fix.
+
+**Status**: ✅ Fixed. A word is split at `/` only outside an extglob group (`_glob_components`, used by every glob walk), as bash does. A name holds no `/`, so each option of a group that contains one is dropped and the rest compiled; a group left with no option matches nothing (`@`, `+`), the empty name (`?`, `*`) or any name (`!`). The jq shape matches nothing and is allowed; `@(/|*)`, `@(/|.*)` and `@(*|/)` still match and are denied. A group that never closes in a glob word stays unreadable and is denied (a bash syntax error). A group is read by ONE tokeniser pass over its raw text (`_canonical_group`), which models unquoted text, backslash escapes, `'...'`, `$'...'` and `"..."` (only `\$`, `` \` ``, `\"`, `\\` and backslash-newline are escapes inside), and writes every literal syntax character with a backslash; group depth, the close, the `|` option split and the `/` component split then skip `\c` and nothing else. An option holding a `/` is dropped; the others compile with a literal character escaped. An expansion, an unbalanced quote or a bracket expression widens the component to any name; a group that never closes is denied. A `bash -c` body built from adjacent quoted pieces (`'a'"'"'b'`) is rescanned as the one word it is. Review rounds 2 and 3 found the same class (the close found wrongly: an escaped paren, then a backslash in double quotes); `test_secret_file_guard_extglob_differential.py` now checks the guard against real bash over a generated corpus, so a further desync is a test failure, not a review finding. Round 2: `@(x\)/|*)` and `@(x\)/|.*)` were allowed by the first rule because the escaped paren was counted as the close. Whether main also allowed them was not run end to end; reading main shows the same split at `/` with the first `)` taken as the close, so it very likely did too (a pre-existing gap, not a regression). Quoted bodies are still rescanned and real resolution failures still fail closed. Tests: `tests/unit/handlers/pre_tool_use/test_secret_file_guard_quoted_extglob_slash.py`.
+
+### N838 — a merged worktree is held for a day by a finished background command that wrote its scratch
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: after each of six merges in one day, `branch-sweep --clean --remote --apply` deleted the remote branch but kept the local worktree with `evacuation refused: <file>: LIVE (a tracked background command names the entry)`. Each record was a finished command that had run inside that worktree and written a scratch file by a relative path. `read_background_records` holds a record whose pid has exited until it is `scratch.background_record_max_age_hours` (24) old, on the grounds that an exited wrapper's child may still run. A running child is also seen by the `/proc` scans (its cwd, its command line and environment, its open files and maps). The merged pool rose to 6 of 10 with branches whose work was on `main`.
+
+**Severity**: MEDIUM: every merge in a busy day leaves a branch in the merged pool for up to a day, and a session that merges often reaches the creation cap on held branches alone.
+
+**Status**: ✅ Fixed. Measured first: a running child is missed by the `/proc` scans when its argv does not name the entry (a subshell forked from a long-lived shell fed on stdin, or a script file whose own text writes the entry) and it holds no descriptor on it at the instant of the scan; an inline `bash -c '... &'` carries the whole command in its argv and is seen. So the release is gated on quiet, not unconditional. For the evacuation of a merged worktree only, `read_background_records` now sets apart (`BackgroundRecords.finished`) a record whose pid is known and has exited or whose start time no longer matches, and such a record stops holding an entry once the entry has been unchanged for `branches.evacuation_quiet_minutes`. A record with no pid, a pid that is running or cannot be read, any `/proc` scan naming the entry, and an entry changed inside the window all still hold. The window is judged on the newest mtime and ctime across the whole entry and is never under 1 minute (`evacuation_quiet_minutes: 0` does not release at once); the dry run and `--apply` agree. Residual limit: a detached process that only reads the entry, or writes to it less often than the window, is not seen (its data is archived and restorable). The evacuation prints a `RELEASED` line naming the reason, the archive is the existing restorable one, and plain `scratch-sweep --apply` is unchanged.
+
+### N839 — a sub-agent may write only to the checkout the main thread happened to be in when it was dispatched
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a sub-agent dispatched to fix a defect in worktree A was denied R-SUBAGENT-CROSS-WORKTREE-WRITE on every edit inside A, because the main thread's shell had last changed directory into worktree B before the dispatch, so the guard bound the agent to B. An earlier agent given the same worktree A from a main thread sitting in the main checkout wrote to A without trouble. The agent's binding follows where the coordinator's shell last was, not the worktree the dispatch names, so the same brief succeeds or fails depending on an unrelated earlier `cd`.
+
+**Severity**: MEDIUM: a dispatched agent spends its whole run blocked and returns nothing, and the coordinator cannot see the cause until the agent reports it.
+
+**Status**: ⬜ Open. Fix direction: bind the agent to the worktree its dispatch prompt names (a single absolute worktree path, or `isolation: worktree`), falling back to the main thread's checkout only when the prompt names none; or warn at dispatch time when the prompt names a worktree other than the one the agent will be bound to. Test first.
+
+### N840 — a stand-in re-rules and re-journals the same unchanged question on every awaiting-human stop
+
+**Source**: observed in another checkout of this repository, reported by a teammate seat, 2026-12-04.
+
+**Evidence**: a checkout whose seat was blocked on one owner question for several days accumulated 42 plan-journal commits, each a stand-in ruling of "declined" on the same question with the same options. Each `[awaiting-human]` stop must schedule a one-off `[tick:stand-in]` cron (R-STOP-STAND-IN-MISSING). A seat that stops awaiting the human on each tick therefore runs a stand-in every few hours, and each run journals a ruling identical to the last.
+
+**Severity**: LOW: journal noise and a model turn per stand-in, with nothing new decided. In that checkout the noise also kept commits local that nobody wanted to publish.
+
+**Status**: ⬜ Open. Fix direction: read the stand-in scheduler first. Then either skip scheduling a stand-in when the question and options are unchanged since the last stand-in ruling on them, or let it rule without writing a new journal entry. Test first.
+
+### N841 — the cron stop gate reports a declared job "missing" when a re-flowed copy of it is listed
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: after a session restore, both declared persistent crons were created with their prompt text re-flowed into single paragraphs. `CronList` showed both, each led by its `[tick:failsafe]` / `[tick:watchdog]` sentinel. The Stop was still denied R-CRON-STOP-DECLARED with "DECLARED PERSISTENT CRONS MISSING (2 jobs)", and the session had to delete and re-create both with the exact text.
+
+**Severity**: LOW: a misleading message; the fix it gives (re-create) works, but "missing" sent the session looking for a lost record instead of a text mismatch.
+
+**Status**: ⬜ Open. Fix direction: when a listed cron carries the declared job's sentinel but its prompt differs, name the job as "present with a different prompt", not "missing", and keep the same fix.
+
+### N842 — `restart` reports success before the socket is listening, so an immediate `status` says the socket is missing
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: a `restart && status` chain after a merge. The old daemon needed SIGKILL after 8 seconds. Then `restart` printed "Daemon started successfully" with the socket path. The `status` that ran next printed "Daemon running but socket not found", "Socket: … (MISSING)" and "27 event socket(s) failed to bind", and exited 1. A second `status` a few seconds later showed the socket present. The new daemon's log says it bound all 31 event sockets.
+
+**Severity**: LOW: a false alarm right after every slow restart. It sent the session into a daemon-outage investigation, and a script that gates on `status` would fail.
+
+**Status**: ⬜ Open. Fix direction: make `restart` (and `start`) wait until the socket accepts a connection before printing success, within a bounded time. Also check where the "27 event sockets failed to bind" figure comes from, since it does not match the new daemon's log. It may be the dead daemon's record. Test first.
+
+### N843 — a sub-agent's Bash write crosses the worktree fence that denies its Write/Edit
+
+**Source**: self-observed in this repository, 2026-12-04. A second occurrence of N839's mis-bound fence, which this entry does not repeat.
+
+**Evidence**: a developer agent bound (as N839 describes) to worktree A, briefed to work only in worktree B, edited a test file in B through a Bash `python3` heredoc before its first Write/Edit into B was denied R-SUBAGENT-CROSS-WORKTREE-WRITE. That Bash edit went through unexamined and was left half-applied and uncommitted. The agent then stopped and reported it.
+
+**Severity**: MEDIUM: the Bash route defeats the fence the guard exists to keep, and leaves a corrupted uncommitted file for the next agent.
+
+**Status**: ⬜ Open. Fix direction: judge a sub-agent's Bash command that writes a file (the same `get_written_file_paths` accessor `lint_on_edit` uses) against the same fence. Test first.
+
+### N844 — the acceptance playbook harness errors in CI QA with "no live socket", though the CI log says the daemon started
+
+**Source**: self-observed in this repository, 2026-12-04.
+
+**Evidence**: on one pull request's CI run, the "QA (docs or code tier)" job reported 5 setup ERRORs in `tests/acceptance/test_playbook_harness.py`: "a BLOCKING release gate and it skipped: Daemon not running — no live socket found under untracked/". The same job's log showed "Daemon started successfully". The same test passed on an earlier pull request touching the same files, skipped locally, and passed when the failed job was re-run unchanged.
+
+**Severity**: LOW: a flaky blocking check. It costs a re-run and a diagnosis each time, and a flake that teaches people to re-run will hide a real daemon death.
+
+**Status**: ⬜ Open. Fix direction: find out why the CI daemon's socket is gone by the time the harness runs (it exited, the socket path differs, or another test cleaned `untracked/`). Have the fixture print the daemon log tail and the sockets it looked for when none is found. Test first.
+
+### N845 — a merged branch whose worktree holds only throwaway untracked notes cannot be swept, and the fix offered is a keep
+
+**Source**: self-observed in this repository, 2026-12-04. The owner, asked to approve the cleanup: "OF COURSE branches shoudl bve abel to to be cleaned up. THE RULE IS SIMPLE: HAS VALUE: MERGE, NO VALUE: REMOVE".
+
+**Evidence**: two branches merged to main by pull request, tips on `origin/main`, `git status` clean. `branch-sweep --clean --apply` skipped both: "the worktree … holds 4 path(s) a removal would lose: untracked/brief-…md, untracked/scratch-….txt, untracked/scratch/". `branch-preflight` offered only `branch-keep`. The scratch rule forbids removing those files by hand, so the merged pool reached 10 of 10 and refused every new branch, including the next task's. It took an owner approval and a hand `rm` of the listed paths. The sweep then removed both worktrees and branches at once ("0 changed, 0 untracked").
+
+**Severity**: MEDIUM: merged, valueless branches pile up until branch creation is refused, and the only routes offered are a keep (the wrong verdict) or a hand delete the rules forbid.
+
+**Status**: ⬜ Open. Fix direction: when a merged branch's tip is on the default branch, evacuate its worktree's untracked agent notes (briefs, scratch, QA caches under `untracked/`) into the session's scratch archive, where the TTL sweep owns them, then remove the worktree. Have `branch-preflight` name that route instead of `branch-keep`. Test first.
+
+### N846 — a merged branch's worktree evacuation is refused for scratch notes that a long-finished background command once named
+
+**Source**: self-observed in this repository, 2026-12-04, after the authorised `scratch-sweep-apply` (it removed 1 entry; 187 archives held, 66 absent).
+
+**Evidence**: `branch-sweep --clean --remote --apply` skipped all 8 merged branches. For each one: "evacuation refused: <file>: LIVE (a tracked background command names the entry)", or "LIVE (not yet due)" / "STUCK (not yet due)". The files are short test and QA captures (`t7.txt`, `eh.txt`, `n838-mypy2.txt`). The commands that wrote them finished hours or days ago. A single stale background-command record keeps a merged, valueless branch in the pool, and the pool stays at 8 of 10.
+
+**Root cause**: none of the 200 records in `untracked/background-processes.jsonl` carries a pid; the tracker writes only command, time, session, task id and `run_in_background`. `read_background_records` holds every pid-less record as "may still be running" for 24 hours. It does this even for FOREGROUND commands, which finished before their tool call returned. N838's release covers only records with a pid, so it never applies.
+
+**Severity**: HIGH (raised on the owner's word: "its seriously problematic … costing a huge amount across the teams and seats"): every merged branch whose worktree scratch any recent command named stays in the pool, until creating a branch is refused, in every repository the daemon runs in. Related: \[[N845]\] and N838.
+
+**Status**: 🔄 In progress. Two parallel fixes, both to be dogfooded on this repository's 8 held branches and then released:
+
+- branch `fix-n846-pidless-record-release`: release foreground and pid-less records by the quiet window; the live-process scan already proves a running command.
+- branch `fix-n846-merged-worktree-evacuation`: a merged worktree evacuates not-yet-due, STUCK and non-scratch `untracked/` notes into the archive, and `branch-preflight` names that route instead of a keep.
+
+### N847 — the secret guard does not follow a working directory reached through `$PWD`, `~+`, `$(pwd)` or a captured `cd` subshell
+
+**Source**: the independent security review of the GitHub #394 fix, 2026-12-04. These gaps are on main too; the #394 change neither added nor fixed them.
+
+**Evidence**: after a computed `cd` into a directory holding a link to a protected file, all of these are allowed:
+
+- `cat $PWD/<name>`;
+- `cat ~+/<name>`;
+- `cat "$(pwd)/<name>"`;
+- `s="$(cd "$D" && pwd)"; cat "$s/<name>"`.
+
+A `${X:-default}` word is never substituted with its default anywhere in the scan.
+
+**Severity**: HIGH: a script can reach a protected file through a link by naming the working directory in a form the scan does not resolve.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Treat `$PWD`, `~+` and `$(pwd)` as the computed working directory; when that can't be known, the word is unresolved and gets the honest unresolved deny.
+- Substitute a `${X:-default}` word's default as one of its possible values.
+
+Test first, with an adversarial probe for each form.
+
+### N848 — a daemon start from inside a git worktree would make a second daemon rooted at the worktree
+
+**Source**: a read-only investigation, 2026-12-04, prompted by an estate memory audit. The audit's "2 and 4 daemons in one session" figures were withdrawn: it had counted any process whose command line held the project name. Here, counted by the server entrypoint, a session runs exactly one daemon.
+
+**Evidence** (from reading the source; not observed in practice):
+
+- `.claude/init.sh:1893-1902` and `:1954-1957` root a daemon at the checkout holding `init.sh`; a worktree has no gitignored `hooks-daemon.env`.
+- `bin/hooks-daemon:483-488` does the same for the checkout holding the wrapper.
+- `paths.py:1926-1933` gives each root its own socket path, so the reuse check at `cli.py:918-930` never sees the first daemon.
+
+An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It is not established whether hooks in a sub-agent's worktree see the worktree as `$CLAUDE_PROJECT_DIR`.
+
+**Measured** (2026-12-04, self-install checkout): a session ran 4 sub-agents in hand-made worktrees plus 1 sub-agent under Claude Code's worktree isolation (`.claude/worktrees/agent-*`). The session still had exactly one daemon server, rooted at the main checkout. The isolated worktree held no daemon, socket or PID file, and `$CLAUDE_PROJECT_DIR` was empty in the sub-agent's shell. A client install's worktree would not have the gitignored `.claude/hooks-daemon/` either, so it has nothing to start a daemon from. That was not measured on a client install.
+
+**Severity**: LOW: not reproduced. The source path exists, but nothing in the observed set-up takes it.
+
+**Status**: ⬜ Open. Fix direction: confirm with a sub-agent in a worktree whether any hook starts a daemon there. If one does, resolve a worktree to its main checkout's root (git common dir) before choosing the socket. Related: GitHub #401 (memory ceiling).
+
+### N849 — branch-sweep removes a merged, clean worktree outside `.claude/worktrees/` once its grace window passes, even while an agent is working in it
+
+**Source**: the GitHub #404 investigation (a branch-sweep hardening fix).
+
+**Evidence** (from the developer's report; not reproduced by the coordinator): past `branches.unstarted_grace_hours` (24 h), the sweep removes a merged, clean, unlocked worktree outside `.claude/worktrees/` with no running work-queue record, by design (Plan 00646 Task 2.3, N774). A sub-agent working in a hand-made worktree that was dispatched without a work-queue record, and has not yet committed, would have its working directory removed under it. Nothing committed is lost, because the worktree is clean and merged. The agent's current directory goes, and any file it writes next is lost.
+
+**Severity**: LOW: no loss of committed work, and no field case seen.
+
+**Status**: ⬜ Open. Fix direction: before removing a worktree, also treat it as live when a process has its directory as its working directory (the same `/proc` cwd check scratch liveness uses), not only when a work-queue record names it.
+
+### N850 — a timing-based growth test in the full-QA blocker's suite fails under CI load on a branch that does not touch it
+
+**Source**: PR #393's CI (Plan 00479 Task 7.1), the `unit-handlers-pre-tool-use` shard.
+
+**Evidence**: `tests/unit/handlers/pre_tool_use/test_subagent_full_qa_blocker.py::TestGrowthCheckProof::test_a_quadratic_cost_in_the_handlers_parse_walk_is_caught` failed with "DID NOT RAISE AssertionError" (1 failed, 16,840 passed). The branch changes neither the handler nor the test. The same class passed locally on the same branch (4 passed). The test proves that a growth check catches a deliberately quadratic parse. Under load, the timing noise apparently hides the quadratic signal.
+
+**Severity**: MEDIUM: a red CI shard on unrelated work costs a re-run and a diagnosis each time.
+
+**Status**: ⬜ Open. Fix direction: make the growth proof count operations (or use input sizes far enough apart that load cannot hide the curve) instead of measuring wall-clock time.
+
+### N851 — branch-sweep keeps a merged worktree forever when it holds ignored notes outside `untracked/scratch/`
+
+**Source**: the branch-hygiene dogfood sweep (`branch-sweep --clean --remote --apply`) on this repository.
+
+**Evidence**: two merged worktrees were skipped with "holds N path(s) a removal would lose". The paths were coordinator briefs and test captures written at the worktree's `untracked/` top level, such as `untracked/brief-x.md` and `untracked/qa.txt`. The evacuation archived only `untracked/scratch/`.
+
+**Severity**: MEDIUM: every seat that writes a brief or capture into a worktree's `untracked/` left a merged branch the sweep could never clear.
+
+**Status**: ✅ Fixed. A merged worktree's plain ignored files and ignored directories directly in `untracked/` are archived into the same store with a restore line each (`scratch-sweep --root untracked restore <id>`) and expire under the `UNCERTAIN` retention through `scratch-sweep --apply`; symlinks, directories over the inode cap, nested files and content outside `untracked/` still refuse. Release note 174.
+
+### N852 — after a computed `cd`, an unbraced variable-led word that needs decoding is allowed past the secret guard's directory cap
+
+**Source**: the fifth security review of GitHub #394 (PR #410). The same gap exists on main before #410.
+
+**Evidence**: in a project over the link-directory cap, after `cd "$D" &&`, the words `$A/\zork`, `$A/zo{r..r}k`, `"$A"/zork`, `$A/z$(echo o)rk` and `$A/$B/\zork` are allowed on both main and the branch, where `zork` stands for a protected name. The braced `${A}/` forms of the same words are denied. #410's allow-list keeps these words on main's path by design, so it does not change them.
+
+**Severity**: MEDIUM: these are obfuscated spellings, but the guard exists to deny any word that could reach a protected file.
+
+**Status**: ⬜ Open. Fix direction: on main's path, treat an unbraced `$NAME` lead the same as the braced one, so that a rest needing decoding fails closed after a computed move.
+
+### N853 — the secret guard denies common backslash and glob-plus-brace words past the directory cap after a computed `cd`
+
+**Source**: the fifth security review of GitHub #394 (PR #410).
+
+**Evidence**: in a project over the link-directory cap, after a computed `cd`, these commands are denied as unresolvable: `grep 'a\.b' f`, `cat play\.yml`, `printf '%s\n' x`, `find . -name '*.{py,md}'` and `ls dir/*.{yml,yaml}`. Main denies most of them too. The resolver gives up on a backslash, and on a glob combined with a brace.
+
+**Severity**: LOW: these are false positives in large projects only; the workaround is to drop the backslash or split the glob.
+
+**Status**: ⬜ Open. Fix direction: decode `\X` to `X` before resolving a word by name, and brace-expand before expanding each glob, so that the word is resolved instead of failing closed.
+
+### N854 — a worktree scratch entry whose name is taken in the main checkout's session directory blocked evacuation and asked a human
+
+**Source**: the dogfood sweep, worktree `fix-secret-guard-extglob-quoted-jq`.
+
+**Evidence**: "evacuation refused: ...: the main checkout's session directory for this session already holds .../mv.txt; a worktree entry never replaces or is renamed over it: a human moves one of them aside ...".
+
+**Severity**: MEDIUM: a human step on a merged branch, repeated for every collision.
+
+**Status**: ✅ Fixed. The colliding entry is archived under its own archive id; the existing entry is never touched; the restore line says a restore never overwrites, so the existing one is moved aside first. Release note 174.
+
+### N855 — a worktree scratch directory named like the running session was held by a command run in the main checkout
+
+**Source**: the dogfood sweep, worktree `claude-md-progressive-disclosure-design`.
+
+**Evidence**: "session directory not removed: held: something still names a path inside it". The holders were the coordinator's `gh pr checks 410 --watch > untracked/scratch/<session>/ci/410-watch.txt` and its shell wrapper, both running in the main checkout. Their relative path matched the worktree's same-named directory because the liveness check did not use the process's working directory.
+
+**Severity**: MEDIUM: a false hold that kept a merged branch for as long as the command ran.
+
+**Status**: ✅ Fixed. A process's bare relative path is resolved against its own working directory; ambiguous texts (`..`, a `cd` elsewhere, a path named before the `cd`, quoted words) and background records still hold. Release note 174.
+
+### N856 — the reaper's hidden-holder test does not exercise the admin-dir check, and its git fake reads the real disk
+
+**Source**: the independent review of PR #409 (GitHub #404), commit 419d46c02.
+
+**Evidence**:
+
+- In `tests/unit/daemon/test_cli_worktree_reap.py`, the test whose holder is named `/elsewhere/hidden` puts that holder in the git listing. The admin-dir `HEAD` path of `checked_out_refusal` is never reached, so the test also passes on the old code.
+- The fake's common dir is `/repo/.git`, so the check reads the real disk.
+- In `daemon/branch_safety.py`, `GitOutcome` duplicates the `GitResult` protocol in `core/worktree_reaping.py`.
+
+**Severity**: LOW. The behaviour is covered by `test_branch_sweep_checked_out_survives.py` on real repositories, but this test's name claims coverage it does not give.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Give the fake a `tmp_path` common dir.
+- Add a test whose only holder is an admin-dir `HEAD`, and rename the listed-holder test.
+- Move one shared git-result protocol into `utils/git_repo` and import it in both places.
+
+### N857 — a keep marker added after classify but before the pack is missed for loose entries and non-session scratch-root entries
+
+**Source**: the independent review of PR #411, commit e99f3e1ec.
+
+**Evidence**: `classify` re-reads `.scratch-keep` under the archive store lock (`daemon/worktree_evacuate.py:318-327`), but `apply_sweep` packs each row later in `_apply_row` (`core/scratch_archive_apply.py`) without reading the marker again. Non-session scratch-root entries have the same window. Session children do not: `session_facts` re-reads the marker through `_session_kept` in its `entry_live` check, after the claim and before the pack (`scratch_archive_apply.py:478-493`).
+
+**Severity**: LOW. The window is short and the store lock is held, but a marker dropped in it is still archived and expires after retention.
+
+**Status**: ⬜ Open. Fix direction: re-check the keep marker per row inside `_apply_row`, just before packing, and hold the row as KEPT.
+
+### N858 — destructive_git's worktree-removal judgement can still overrun the 20 s chain deadline, and two of its tests are loose
+
+**Source**: the third independent review of PR #412 (GitHub #405), commit c41c3050a. It approved: none of these fail open.
+
+**Evidence**:
+
+- `destructive_git.py` runs `worktree_side_denial` under its own 10 s deadline (`worktree_side_guard.py:214`) before the judge's 15 s (`Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET`). The worst case is 25 s, over `CHAIN_DEADLINE_DEFAULT` (20 s). The chain deadline then denies, which fails closed, but the timed-out message is lost. The `timeout.py` comment and release note 175 also leave out time that other handlers in the chain spend.
+- The judgement's filesystem work (`_empty_tree`, `_links_only_tree`, `seed_copy_is_identical`, `branch_cleanup.py:386-430`) is not bounded by the deadline. This code is older than #412.
+- `test_every_removal_of_a_command_shares_one_judge_wide_deadline` spies only `branch_cleanup.run_git`, so it would miss a containment proof or `_commit_of` that runs outside the deadline.
+- An assertion on "timed out after 15 s" passes only because `round()` rounds up the remaining time.
+
+**Severity**: LOW. Every path fails closed; the cost is a less helpful message on a very slow repository.
+
+**Status**: ⬜ Open. Fix direction:
+
+- One handler-wide deadline that spans both the side check and the judge.
+- A depth or entry cap on the tree walks.
+- Spy on `git_repo.subprocess.run` in the shared-deadline test.
+- Match the time in the message with a pattern, not an exact number.
+
+### N859 — a merged worktree whose scratch holds test fixtures with deliberately broken git pointers is kept forever
+
+**Source**: the dogfood sweep after PR #411, worktree `fix-n846-merged-worktree-evacuation`.
+
+**Evidence**: "evacuation refused: classification incomplete: 6 git pointer(s) unknown (first: n846fix2/bt-red/test_an_unreadable_pointer_mak0/project/untracked/scratch/b/.git), so which entries other entries depend on is unknown". The directory is a pytest base-temp copy whose fixtures are built to hold unreadable `.git` pointers. Nothing changes them, so every later sweep refused the same way.
+
+**Severity**: MEDIUM: one test capture in a worktree's scratch kept a merged branch in the pool for good, with no route out but a human.
+
+**Status**: ✅ Fixed. An unreadable pointer can name only the files beside it plus refs in a git directory that archiving never touches, and an evacuation deletes nothing without a restorable archive. So an evacuation no longer fails the whole classification on it: every actionable row stays STUCK (archived never-expiring) while PROTECTED, KEPT and LIVE rows still hold. A plain sweep keeps the incomplete report, and its message now names the way out. Release note 176.
+
+### N860 — a merged worktree's loose `untracked/` file is held as live by a reference nothing running makes
+
+**Source**: the dogfood sweep after PR #411, worktree `fix-n846-pidless-record-release`.
+
+**Evidence**: "evacuation refused: untracked/green.txt: renamed-back (entry is live)", and the same for `untracked/qa.txt`. Established: no running process and no pid record names either file (`untracked/background-processes.jsonl` holds no pid at all, and the loose-entry check ignores finished records). Tracked files of that branch cite them: `tests/integration/test_background_tracker_harvester_roundtrip.py` names `untracked/qa.txt` and a Plan 00254 journal names `untracked/green.txt`. The claim's reference re-check refused a loose entry a tracked file names, and the claim reports every refusal as "entry is live".
+
+**Severity**: MEDIUM: a merged branch stayed in the pool for as long as any tracked file cited a capture's name.
+
+**Status**: ✅ Fixed. A loose entry a tracked file cites (or whose references are unknown) is judged REFERENCED and archived never-expiring, exactly as the scratch path does. A real live process or running record still holds. Release note 176.
+
+### N861 — project_containment resolves a relative redirect target against the project root, ignoring a leading `cd`
+
+**Source**: coordinator session, syncing a PR branch inside its worktree.
+
+**Evidence**: `cd /workspace/untracked/worktrees/<branch> && git merge ... > ../../scratch/<session>/ci/x.txt` was denied R-WRITE-OUTSIDE-PROJECT-ROOT naming `/workspace/../../scratch/...`. After the `cd`, the target is `/workspace/untracked/scratch/...`, inside the repository. The guard resolved the relative path against the project root, not the directory the command had changed into. The same command with an absolute target was allowed.
+
+**Severity**: LOW: a false deny with a clear workaround (an absolute path). The opposite direction matters more: a `cd` out of the repository followed by a relative write may be judged against the wrong base and wrongly allowed. Not yet checked.
+
+**Status**: ✅ Not a defect (fact-check `subagent-reports/261204-plan-fact-checker-n861` reply, and a re-read of the command). The denied command was `cd X && git status --short | head -5; git merge ... > ../../...`: the `;` puts the merge in its own statement, which runs from the start directory if the `cd` fails. The guard reads a statement after `;` or `||` from the start directory on purpose (`tests/unit/handlers/pre_tool_use/test_project_containment.py:1630-1634`), and joins targets to the `cd` directory only along a `&&` chain (`project_containment.py:583-626`). The outward case is denied (`:1637`). The deny was correct.
+
+### N862 — branch stop guard: three loose ends from the PR #415 review
+
+**Source**: the independent re-review of PR #415 (issue #379).
+
+**Evidence**:
+
+- No test covers the path where the worktree listing fails or the budget runs out after the merged check, and the merged finding must stand (`core/branch_stop_guard.py:127-136`). `TestBudget` covers only a zero budget, which stops earlier.
+- The keep-lapse arithmetic in `_is_kept` (`branch_stop_guard.py:173-187`) is copied from `core/branch_inventory.py:1627`. It belongs in one helper.
+- `kept_at is None` returning lapsed (`branch_stop_guard.py:182`) cannot happen, because the inventory sets `kept_reason` and `kept_at` together.
+
+**Severity**: LOW: test coverage and duplication. The behaviour is correct.
+
+**Status**: ⬜ Open. Fix direction: add the failing-listing test, extract a `keep_lapsed(kept_at, max_age, now)` helper used by both modules, and remove or document the dead branch.
+
+### N863 — branch ladder: stale wording and a silent cap of 1 after PR #414
+
+**Source**: the independent re-review of PR #414 (issue #387).
+
+**Evidence**:
+
+- The docstring at `core/branch_ladder.py:9-10` still says the parked and merged block point "is their cap". It is now cap + 1.
+- The ladder description at `config/models.py:2359` says "Warning percentages of this pool's cap". The base is now the block point, cap + 1.
+- With a cap of 1, the base is 2 and the warn threshold rounds up to 2, so a pool sitting at its cap of 1 gets no ladder warning (`branch_ladder.py:99`). Only the guard's own "at the cap" line still shows.
+
+**Severity**: LOW: wording, plus a missing early warning for the smallest cap.
+
+**Status**: ⬜ Open. Fix direction: correct both texts. Make the ladder show at least WARN once the count reaches the cap, with a test.
+
+### N864 — worktree-reap cannot clear a dangling, detached worktree a probe made inside a removed worktree's scratch
+
+**Source**: `worktree-reap --reap` on main after the PR #414 merge.
+
+**Evidence**:
+
+- `git worktree list --porcelain` lists `untracked/worktrees/fix-n846-merged-worktree-evacuation/untracked/scratch/n846fix2/red-tree`. It is detached, and git marks it `prunable gitdir file points to non-existent location`. An agent's RED probe made it inside its own worktree's scratch. The parent worktree was later removed by the sweep, which left the registration dangling.
+- `worktree-reap` keeps it: "could not verify which side made it". It prints a `git worktree remove` command, which is the manual step the tooling exists to avoid.
+- Nothing can be lost here. There is no branch, the HEAD commit is reachable, and the directory is gone. Yet the registration stays and is reported at every stop.
+
+**Severity**: LOW: noise at every stop, and a manual step for a case that has nothing to lose.
+
+**Status**: ⬜ Open. Fix direction: when a removal or evacuation takes away a worktree's directory, prune any registration nested under that path made from this side. Or let reap clear a detached, prunable registration whose path lies under a path this side removed. Either way, add a test. Agents' probes should make test worktrees outside the real repository's worktree list, which means using a temporary clone.
+
+### N865 — secret_file_guard: a dereferencing archiver fed file names on stdin reads link targets the guard never sees
+
+**Source**: the adversarial re-review of PR #417 (issue #406). Probe: `untracked/scratch/s-20261125T122917Z-897a829a/ci/probe-417c/test_probe_417c_cpio.py`.
+
+**Evidence**:
+
+- `cd fx/repo-a && ls | cpio -o -L` is allowed on origin/main. The file names come from `ls` output at run time, and `-L` makes cpio copy what each link points to. That includes a link to a protected file outside the project.
+- The same applies to `cpio -o --dereference`, `cpio -p -L` and `pax -w -L`.
+- PR #417 also allows the computed form, `cd fx/$R && ls | cpio -o -L`. That form adds no new route, because the literal form was already allowed.
+
+**Severity**: MEDIUM: a pre-existing class gap. The guard judges words it can see, but this reader takes its paths from another command's output.
+
+**Status**: ⬜ Open. Fix direction: treat a dereferencing archiver that reads names on stdin (`cpio -L`/`--dereference`, `pax -L`, `tar -h -T -`) as reading every path under the current directory, so its links are checked. Otherwise record the shape as an accepted uncovered row in the corpus. Add tests for the literal and computed `cd` forms.
+
+### N866 — secret_file_guard: running a written script is never judged on its content, so the Write check is the only stop
+
+**Source**: the adversarial review of PR #422 (issue #421), which was rejected.
+
+**Evidence** (origin/main 1015e1291, both verdicts reproduced):
+
+- The Bash route judges only the command line. `bash x.sh`, `./x.sh`, `source x.sh`, `. x.sh`, `sh -c "$(cat x.sh)"`, `make` and `python3 x.py` are allowed whatever the script contains. No code in `secret_file_guard.py` or `secret_file_matching.py` reads a script named on a command line; their only file reads are git-config lookups. The script-content check's docstring (`secret_file_guard.py` around 1907) notes the script runs later and nothing checks it then.
+- So the Write check (R-SECRET-SCRIPT-AUTHOR) is the only stop on a script that reads a protected file, and any gap in it is a gap in the guard.
+- Gaps on main with a FINISHED link scan, so not caused by PR #422: a written script holding `tar -C "$R" -hcf - .` is allowed, and so is `cat ../dl`, where `dl` is a folder holding a link to a protected file. A `plan/ci.yml` that runs such commands is also allowed.
+
+**Severity**: HIGH: a two-step route, write and then run, around a secrets guard. Each gap in the Write check becomes a read.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Judge a script's content when it is run, at least for `bash`/`sh`/`source`/`.`/`./x` naming a file in the project, by running the same content scan the Write route uses.
+- Close the finished-scan gaps above, with tests.
+- Treat YAML CI files that run shell (`run:` blocks) as scripts.
+
+### N867 — secret_file_guard: a very large script or command outruns the hook timeout and goes through unjudged
+
+**Source**: the D-RULE review of PR #422. Probes are under the coordinator session's `ci/probe-422b/`, and the timings below are copied from them.
+
+**Evidence** (the same on origin/main 1015e1291 and on the PR head):
+
+- Judging a script of 50,000 `cd "$R" && cat x` lines, or a `tar` with 100,000 `-C x` operands, takes over 150s. All eight runs were killed at the probe's 150s cap: main and the PR head, scanned and unscanned.
+- That passes the 60s hook timeout set in `.claude/settings.json`. For a timed-out PreToolUse command hook, Claude Code continues the call through the normal permission flow (vendored `hooks.md`, around line 933). So it fails open.
+- In practice, the guard's own 5s deadline (`SCAN_DEADLINE_SECONDS`) does not bound it. Smaller runs show the cost growing faster than the input: 5,000 lines take 5-10s, and 10,000 take 15s. The probe did not isolate which stage it is.
+
+**Severity**: MEDIUM. An agent cannot trip it by accident with an ordinary script, but a crafted or generated input passes the guard unjudged.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Find the stage that grows without bound, and put it under the guard's deadline.
+- On overrun, return a verdict well inside the hook timeout. For a Write or a Bash command too large to judge, that verdict is deny or an explicit advisory, following the owner's rulings on what cannot be judged. It is never a silent pass.
+- Add a timing test with a generous ceiling.
+- Also consider Claude Code's own `onFailure: "block"` on the PreToolUse hook entry (the same `hooks.md` line), so that any timeout blocks rather than passes. That is an owner decision, because it applies to every handler.
+
+### N868 — shell_expansion: an unclosed parameter expansion writes raw command text to the DEBUG log, unredacted
+
+**Source**: the D-SEC re-review of PR #422 at c3712dcee. The probe is under the coordinator session's `ci/probe-422d/` (`test_probe_422d.py`, output `out-head.txt`).
+
+**Evidence**:
+
+- `shell_expansion.py:392` raises `UnresolvableBraceQuotingError` with up to 80 characters of the text it was given when it meets an unclosed `${`. `shell_expansion.py:942` logs that error at DEBUG. Neither line passes the text through the secret-word redactor first.
+- On origin/main, a malformed `${` in a command or script can reach that sink (it is logged when `_may_hold_a_group` is false, and re-raised otherwise). A secret-list term inside those 80 characters then lands in the daemon log. The rule for the secret word list is that a term never appears in any log.
+- PR #422's second unplaced-word scan in `secret_file_guard.py` strips option words (`_OPTION_WORD_RE`) before re-reading. That turns a valid `"${OPTS:- -v}"` into an unclosed `${`, so the sink can now be reached from valid input too. The probe showed the fixture term in the log and not in the deny reason. In two of the three probe cases the deny message also loses its word ("No word after it could be singled out").
+
+**Severity**: LOW. It is DEBUG level only, and the log is local and gitignored, but it breaks a stated never-logged rule.
+
+**Status**: ⬜ Open. Fix direction:
+
+- Pass every excerpt of caller text that the parsing utilities log through the shared redactor (`redact_structure_active`), or log only a length and an offset.
+- Have the secret_file_guard second scan blank out option words rather than delete them, so a valid expansion stays closed.
+- Add a test that a fixture term inside a malformed expansion never reaches a captured log record.
+
+### N869 — branch-sweep: a relative path in another checkout's process holds this checkout's entry LIVE
+
+**Source**: `branch-sweep --clean --remote --apply` (sweep 34) kept a merged worktree: `evacuation refused: qa2.txt: LIVE (process N names the entry in its command line or environment)`.
+
+**Evidence**:
+
+- The process had its working directory in a different worktree, and its command line named `untracked/scratch/qa2.txt` (relative). Resolved against that process's directory the text names the other worktree's file, not the entry being judged.
+- `_cwd_elsewhere` in `scratch_liveness.py` already resolves a bare relative path against the process's cwd, but it refused to do so when the process text held a base-changing word (`cd`, `-C`, `--directory`) or `..` anywhere. The text it tested was the command line AND the environment joined together, so a `CDPATH`, a `LESS=..` or similar environment value held the entry.
+
+**Severity**: MEDIUM. It keeps a merged branch's worktree, and the owner's top priority is that tooling cleans merged branches.
+
+**Status**: ✅ Fixed on branch fix-sweep-false-keeps. The command line and the environment are now joined with `ENVIRON_SEPARATOR` (it holds a NUL, which the text never otherwise has), and only the command-line part is tested for base-changing words and `..`, and only when the relative path occurs in the command line. A path named only in the environment (a command line of `eval "$CMD"`) is judged on the whole text as before, so an environment that could move the base keeps the entry LIVE. The command line is released only when everything it runs is visible text; anything that could run hidden code keeps the entry LIVE (`_runs_unseen_code`, deny by default, replacing four rounds of statement-start lists that each missed a start). The Claude Code wrapper is recognised by structure, not text (it starts with `bash -c source <*/.claude/shell-snapshots/snapshot-*.sh>` and ends with `eval '<literal>'`, optionally followed by `< /dev/null`, then `&& pwd -P >| /tmp/claude-<hex>-cwd`; an embedded quote is `'\''` or `'"'"'`): the prelude between is Claude Code's own and is not judged by the word rule (a `cd`/`pushd`/`-C` in it still holds), and only the decoded literal is judged; a line that is not a recognised wrapper is judged whole. An exact-text match of the prelude broke on a live Claude Code release (a probe of a real parent shell held). The entry is kept LIVE if the judged text holds a backtick, the word `eval`, `source` or `.` in any quoting, or a `$` outside the value of a `NAME=value` word, or if the environment holds a `BASH_FUNC_` exported function or a non-empty `BASH_ENV`/`ENV` (the shell sources that file, which can `cd`); the `$` test ends a word at whitespace, `;`, `&` and `|`. A false hold only delays cleanup by the life of the process. The real wrapper with the N869 user command is released. When the path is named only in the environment, the wrapper's literal does not hold it, so the whole line is judged and the entry holds (safe). An unknown cwd, a missing or differing `PWD`, a `cd` or `..` in the command line, and a process in the same checkout all still hold. Tests in `test_scratch_liveness_process_cwd.py`, and a fake `/proc` read in `test_scratch_liveness.py`.
+
+### N870 — branch-sweep: a sparse file in a scratch entry refuses evacuation for ever
+
+**Source**: the same sweep: `evacuation refused: m2: '<path>' is sparse; a restore would write it dense`.
+
+**Evidence**: `refuse_unrestorable` in `scratch_archive_pack.py` refused any entry holding a sparse file, on the belief that GNU tar restores a hole as written zeros. Experiment (GNU tar 1.35): a 50 MiB file with one 5-byte write packs to 12 KiB with `--create --sparse`, extracts as a 4 KiB-on-disk file with identical bytes; without `--sparse` the archive is 50 MiB and the restored file is dense. So the refusal was avoidable.
+
+**Severity**: MEDIUM. A built binary or a sparse image in an entry kept it, and its worktree, for ever.
+
+**Status**: ✅ Fixed on branch fix-sweep-false-keeps. `tar_create_args()` now passes `--sparse` (and the single-entry pack uses it instead of its own copy of the argv); the sparse refusal is gone; the header checks accept the GNU sparse member type. The xattr refusal stays (tar keeps no xattrs). Tests in the pack, batch and restore test files, including a round trip that restores the same bytes, still sparse.
+
+### N871 — secret_file_guard: the `\0` argument of `tr` is read as a path that cannot be resolved
+
+**Source**: a Bash command of the shape `readlink /proc/<pid>/cwd; tr '\0' ' ' < /proc/<pid>/cmdline | grep -o -E "..."`.
+
+**Evidence**: it was denied R-SECRET-BASH-MENTION ("a path in this command could not be resolved through a link"), naming the word `\0` at line 1, column 33. The same `tr '\0' ' ' < /proc/<pid>/cmdline | grep ...` without the `readlink` statement was allowed one call earlier. The `\0` argument of `tr` is a character escape, not a path.
+
+**Severity**: LOW. It fails closed and costs one retry.
+
+**Status**: ⬜ Open. Fix direction: do not treat a quoted `tr` operand (or a word with no `/`, in command-argument position of a known text filter) as a path to resolve; add a test with the two command shapes above.
+
+### N872 — branch-sweep: scratch evacuation refuses any hard-linked file, which keeps merged worktrees for ever
+
+**Source**: `branch-sweep --clean --remote --apply` kept a merged worktree: `evacuation refused: m2: '.git/objects/00/...' has 2 hard links`.
+
+**Evidence**: the scratch entry was a local `git clone` of the repository, whose object files are hard links to the source repository (git's default for a local clone). `members_of` in `scratch_archive_pack.py` and `_loose_node` in `scratch_archive_batch.py` refused any non-directory with more than one link, on the reasoning that its other name may be outside the entry. Removing one name deletes nothing (the other name keeps the bytes), so the refusal protected no data.
+
+**Severity**: MEDIUM. Any scratch clone, or any entry holding a hard link, kept its worktree for ever.
+
+**Status**: ✅ Fixed on branch fix-sweep-hardlinks. A hard-linked file is archived by content as a regular file: `tar_create_args()` passes `--hard-dereference`, so no link member is written and the member-type check stays strict (directory, regular file, symlink). `tar --compare` stays clean, and a restore gives a regular file with identical bytes (the shared inode becomes separate inodes, nothing else is lost). A change through the other name after the last check costs nothing (that name holds the newer bytes); one before it is caught by the unchanged compare and by removal's re-walk of link count, ctime, mtime and size. The scope includes loose directories directly under `untracked/`: the verdict rule that made a hard-linked entry STUCK ("another name outside the entry", `scratch_verdict.judge`, the `scratch_sweep` classify gate and the walk's `multi_linked` field) guarded only the pack refusal that no longer happens, so it is removed, and a loose directory holding a hard-linked file is archived. A loose directory holding a git repository was also held as "not classified" whatever its links, so the worktree-evacuate path now classifies its repositories with `classify_entry`: a clean related clone is archived, one with work no remote holds is held, and a repository unrelated to the project stays held (the scratch pass's standalone ruling is not extended to loose directories). There is no protected-inode claim: content is archived exactly as a plain copy would be, the secret guard judges by path and is unchanged, and creating such a link needs the protected path in a command, which R-SECRET-BASH-MENTION denies. Adopt's refusals (the ARCHIVE file having links) are unchanged. Tests in the pack, batch, walk, verdict and loose-untracked test files, including a real `git clone` in a loose directory that is evacuated, restores and passes `git fsck`.
+
+### N873 — CI: the full-suite job log shows only shard totals, never the failing test ids
+
+**Source**: diagnosing a red pull request.
+
+**Evidence**: the full-suite job log prints only totals per shard (for example "2 failed"). The failing test ids exist only in the run's uploaded artifacts (`first-error-lines-*.jsonl`), so finding the failure needs an artifact download.
+
+**Severity**: LOW. It costs a download per red run.
+
+**Status**: ⬜ Open. Recorded only. Fix direction: print the failing test ids (or the first error lines) into the job log or its summary.
+
+### N874 — safe_signal: `_kill_led_group` may skip its group kill on macOS for a zombie
+
+**Source**: a security review (unverified hypothesis).
+
+**Evidence**: `utils/safe_signal.py` `_kill_led_group` calls `os.getpgid(pid)` before `killpg`. On macOS `getpgid` on a zombie may raise ESRCH, so the group kill in `run_git_records` would be silently skipped and a helper holding stdout would block the timeout. To settle it, run `run_git_records(d, "-c", "alias.x=!sleep 20 & exit 0", "x", on_record=print, timeout=1)` on macOS.
+
+**Severity**: LOW until verified.
+
+**Status**: ⬜ Open. Recorded only; needs a macOS run.
+
+### N875 — subagent_worktree_write_guard: a sub-agent's "own" worktree is the main thread's directory at dispatch
+
+**Source**: a sub-agent dispatched with a brief naming its own worktree.
+
+**Evidence**: for `subagent_worktree_write_guard`, the sub-agent's own worktree is the main thread's current directory at dispatch, not the worktree its brief names. A correctly briefed agent dispatched while the main thread's shell sat in another worktree was denied every write.
+
+**Severity**: MEDIUM. It blocks a correctly briefed agent entirely until the dispatcher changes directory.
+
+**Status**: ⬜ Open. Recorded only. Fix direction: take the agent's worktree from where it first works, or from the dispatch declaration, not from the dispatcher's directory.
+
+### N876 — branch-sweep: a hard-linked file's change through its other name kept a scratch entry LIVE
+
+**Source**: dogfooding a `branch-sweep --clean --remote --apply` run.
+
+**Evidence**: a merged worktree held a local `git clone` of an active repository. Every object file of the clone was hard-linked to the source repository, and git freshening an existing loose object in the source moved the shared inode's times. The entry's newest change time kept moving, so a finished-background-command record never released and the entry was held LIVE ("changed inside the quiet window") although nothing in the entry had been written.
+
+**Severity**: MEDIUM. A worktree holding a clone of a busy repository could never be evacuated.
+
+**Status**: ✅ Fixed by PR #432. The walk no longer counts the times of a hard-linked regular file unless every name of its inode is inside the entry; other LIVE signals are unchanged.
+
+### N877 — tests: the secret_file_guard scandir spy counted scans outside its fixture
+
+**Source**: a full-suite CI run that failed one shard and passed on re-run.
+
+**Evidence**: the fail-closed test's `os.scandir` spy counted every call in the process, so a scan by unrelated code in the same window pushed the count past the asserted bound.
+
+**Severity**: LOW. A flaky test only; no runtime effect.
+
+**Status**: ✅ Fixed by PR #436. The spy now counts only paths under the test's own root.
+
+### N878 — branch-sweep: two init.sh runtime markers held merged worktrees for ever
+
+**Source**: dogfooding a `branch-sweep --clean --remote --apply` run.
+
+**Evidence**: `untracked/.exec-bit-checked` (the hourly exec-bit repair throttle) and the `untracked/.daemon-down-stops.*` counters and log were neither known regenerable stores nor scratch, so a merged worktree holding them was judged to carry loose work and kept.
+
+**Severity**: MEDIUM. Every merged worktree whose hooks had run was kept.
+
+**Status**: ✅ Fixed by PR #437. Both are listed in the self-install runtime stores.
+
+### N879 — branch-sweep: a clean pushed clone in scratch was held PROTECTED on a tip miscount
+
+**Source**: dogfooding a `branch-sweep --clean --remote --apply` run.
+
+**Evidence**: a merged worktree's scratch held a related clone with a long history. The tip query capped git's history walk with `--max-count`, so ancestors came back as tips, and an annotated tag was counted both as its tag object and as its commit: 354 tips reported against 156 real ones, past the 200 cap, so the clone was PROTECTED and the worktree kept.
+
+**Severity**: MEDIUM. Any merged worktree holding a long-history clone was kept for ever.
+
+**Status**: ✅ Fixed by PR #439. The count is of distinct peeled tip commits; the cap and every protection for unpushed work are unchanged.
+
+### N880 — scratch: a detached worktree a sub-agent leaves in scratch is held for ever
+
+**Source**: a measurement sub-agent that ran `git worktree add --detach` under its session's scratch directory.
+
+**Evidence**: the scratch sweep classifies a registered worktree of the project as PROTECTED and never archives it, and `branch-sweep` only removes worktrees that hold a merged branch. A plain `git worktree remove` is denied by `destructive_git`, because the worktree holds daemon runtime files its own hooks wrote (`untracked/cache-sidecar/`, `untracked/stop-events.jsonl`, `untracked/thread-registry/`), which are not in `branches.cleanup_after_merge.regenerable` nor in `utils/regenerable_paths.py`, plus the agent's own output. No tool removes it.
+
+**Severity**: MEDIUM. Each such worktree, and everything under it, stays in scratch for good and counts against the scratch cap.
+
+**Status**: ✅ Fixed. The three runtime stores are in the self-install regenerable list, and the scratch sweep now archives a detached worktree in scratch (HEAD held by a ref, no tracked change) whole once it is due and then prunes its record; a worktree on an unheld commit, with tracked changes or with a branch stays PROTECTED, its reason naming the fix.
+
+### N881 — docs QA: a file removed mid-build crashes the post-merge report
+
+**Source**: a backgrounded `git merge --ff-only` that moved a plan folder into `Completed/`. A backgrounded Bash call fires PostToolUse when it launches, so `merge_qa_report` ran while the merge was still rewriting the tree.
+
+**Evidence**: `docs_qa/corpus.py` `build_and_save_corpus` lists candidates with `rglob`, then calls `stat()` and `read_text()` unguarded. A file removed in between raised `FileNotFoundError: .../CLAUDE/Plan/<plan>/PLAN.md`, and the handler crash was reported as "blocking for safety". `revalidate_corpus` in the same module already drops a vanished file.
+
+**Severity**: LOW. A spurious block on one tool call; the next sweep rebuilds the corpus.
+
+**Status**: ✅ Fixed. The build now handles an `OSError` as `revalidate_corpus` does: a file gone or unreachable at its `stat` is logged at INFO and left out; one unreadable at its `read_text` keeps a record with no links.

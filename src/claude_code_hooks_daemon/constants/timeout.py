@@ -41,6 +41,10 @@ class Timeout:
     # finish before it closes its socket (server.py's shutdown drain).
     DAEMON_ACTIVE_REQUEST_DRAIN = 5  # seconds
     DAEMON_ACTIVE_REQUEST_DRAIN_POLL = 0.1  # seconds between drain checks
+    # After a stopping daemon unlinks its socket, the pause that lets
+    # connections already queued on the listener be accepted before the drain
+    # counts active requests (server.py's shutdown).
+    DAEMON_BACKLOG_SETTLE = 0.1  # seconds
     # The SIGTERM grace `stop` gives a daemon before SIGKILL. Derived from the
     # drain (Plan 00533, issue #124): when the two were both 5s, a daemon
     # stopped under load was still draining when the grace ran out, so every
@@ -48,15 +52,45 @@ class Timeout:
     # after the drain (closing the server, removing the socket and PID files).
     DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN = 3  # seconds
     DAEMON_SIGTERM_GRACE = DAEMON_ACTIVE_REQUEST_DRAIN + DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN
+    # The waits server.py's shutdown makes AFTER the active-request drain, one
+    # term each. Their sum is DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN (a test proves
+    # it), so the stop's SIGTERM grace covers them.
+    # The debouncer's scheduler thread is joined this long at most.
+    DAEMON_DEBOUNCER_STOP = 0.5  # seconds
+    # Ending the relay repairs the daemon owns: one grace per phase (SIGTERM,
+    # then SIGKILL), shared by ALL repairs, so the stop takes at most the
+    # deadline however many there are.
+    DAEMON_REPAIR_STOP_GRACE = 0.5  # seconds per phase
+    DAEMON_REPAIR_STOP_DEADLINE = 2 * DAEMON_REPAIR_STOP_GRACE
+    # After the listeners close, the most a stopping daemon waits for the
+    # connections still open on them before it aborts those. Without it
+    # `wait_closed()` waits on every client for as long as the client likes.
+    DAEMON_CONNECTION_CLOSE_GRACE = 1  # seconds
+    # After those connections are aborted, the most the listeners take to finish closing.
+    DAEMON_ABORT_WAIT = 0.5  # seconds
+    # The longest a shutdown drain can run, one term per step of server
+    # shutdown: the backlog settle, the active-request drain with the one poll
+    # it can overshoot by, then the debouncer stop, the repair stop, the
+    # connection grace and the abort wait.
+    DAEMON_DRAIN_BOUND = (
+        DAEMON_BACKLOG_SETTLE
+        + DAEMON_ACTIVE_REQUEST_DRAIN
+        + DAEMON_ACTIVE_REQUEST_DRAIN_POLL
+        + DAEMON_DEBOUNCER_STOP
+        + DAEMON_REPAIR_STOP_DEADLINE
+        + DAEMON_CONNECTION_CLOSE_GRACE
+        + DAEMON_ABORT_WAIT
+    )
+    # Past this age a draining marker stops sparing its daemon. It must
+    # outlast the drain, or enforcement would stop a daemon still answering
+    # calls; the slack covers a marker's mtime preceding the drain's first step.
+    DAEMON_DRAINING_MARKER_SLACK = 2  # seconds
+    DAEMON_DRAINING_MARKER_MAX_AGE = DAEMON_DRAIN_BOUND + DAEMON_DRAINING_MARKER_SLACK
     # A process that ignores SIGTERM for the whole `DAEMON_SIGTERM_GRACE`
     # period (Plan 00466 N40 review 2 MA2) is escalated to SIGKILL, which a
     # process cannot catch, block or ignore -- this second, shorter budget is
     # only for the OS to actually reap it afterward.
     DAEMON_SIGKILL_GRACE = 2  # 2 seconds (wait after SIGKILL for the OS to reap)
-    # A stopping daemon ends the relay repair it started: this long after
-    # SIGTERM, then this long after SIGKILL. Twice this stays inside
-    # DAEMON_SHUTDOWN_AFTER_DRAIN_MARGIN, so the stop's own grace still holds.
-    DAEMON_REPAIR_STOP_GRACE = 1  # seconds per phase
     # A restart is a shutdown FOLLOWED BY a startup, so its budget is the sum.
     # Giving it DAEMON_SHUTDOWN alone asserts that stop-and-start fits inside
     # the stop budget -- structurally impossible whenever startup is the slower
@@ -182,6 +216,10 @@ class Timeout:
     GIT_FETCH_SESSION = 30  # 30 seconds (full fetch --all --prune on session start)
     GIT_PULL_SESSION = 30  # 30 seconds (git pull --ff-only in auto-pull mode)
     GIT_WORKTREE = 30  # 30 seconds (git worktree add/remove for WorktreeCreate/Remove)
+    # Plan 00646 Task 1.3: the whole side classification a `git worktree prune|remove`
+    # guard makes (two git calls per repository). It runs on the guard path (20 s chain
+    # deadline), so it takes half of it; past it the command is denied as unverified.
+    GIT_WORKTREE_SIDE_GUARD = 10
     # Plan 00512: one short git call around a `worktree add` -- the branch
     # pre-check before it, and on failure the three that undo it (remove the
     # worktree, prune its registration, delete its branch).
@@ -196,10 +234,12 @@ class Timeout:
     GIT_WORKTREE_CLEANUP_MAX = 10
     # The calls made at the cleanup budget. One branch pre-check, then per
     # failed add the undo: lock read, unlock, remove, prune, the second prune
-    # after a partial directory is deleted, branch delete, and the leftover
-    # probe's lock read and branch read.
+    # after a partial directory is deleted, the branch-held check's worktree
+    # list and git-dir read (branch_safety.checked_out_refusal, run at the
+    # cleanup budget), branch delete, and the leftover probe's lock read and
+    # branch read.
     GIT_WORKTREE_PRECHECK_CALLS = 1
-    GIT_WORKTREE_UNDO_CALLS = 8
+    GIT_WORKTREE_UNDO_CALLS = 10
     # A timed-out add is undone and then retried ONCE, so the event can make
     # two adds and two undos. The event budget below is sized for both.
     GIT_WORKTREE_ADD_ATTEMPTS = 2
@@ -253,11 +293,42 @@ class Timeout:
     # the stop is allowed. Held under CHAIN_DEADLINE_DEFAULT, which also has to
     # cover the inventory pass and every other Stop handler.
     GIT_STOP_GUARD_BUDGET = 8.0
+    # Plan 00474 N758: the stop guard keeps a branch "in flight" for a live
+    # sub-agent only while that agent's transcript moved within this many
+    # seconds. A tool call writes nothing to the transcript until it returns, so
+    # the bound is the longest foreground Bash call plus a turn around it; an
+    # agent silent for longer has died or been killed, and its branch is judged.
+    STOP_GUARD_AGENT_SILENCE = BASH_MAX // MILLISECONDS_PER_SECOND + REQUEST_LONG
+    # N758: the wall-clock seconds the stop guard spends reading sub-agent
+    # transcripts; an agent left unread is not live, so the stop is judged.
+    STOP_GUARD_LIVE_AGENT_READ_BUDGET = 2.0
+    # Plan 00646 Task 3.1: the most the main-thread stop spends (once an hour) on
+    # its informational worktree line. Small, because the whole Stop chain shares
+    # one dispatch deadline; past it the line says "partial".
+    STOP_WORKTREE_LINE_BUDGET = 1.0
+    # N758: a transcript written up to this many seconds "in the future" is
+    # clock skew; further ahead, a strict liveness reading does not trust it.
+    TRANSCRIPT_CLOCK_SKEW = 5
 
     # Plan 00474 N753: one wall-clock bound on every git call of the proof that a
     # `git checkout <commit> -- <paths>` has nothing local to lose. Past it the
     # checkout is denied (fails closed), so a wedged git cannot stall the guard.
     GIT_CHECKOUT_RESTORE_PROOF = GIT_CONTEXT
+
+    # GitHub #405: the `git status --porcelain` that decides whether a worktree
+    # removal loses work. A large repository can need longer than GIT_CONTEXT, and
+    # a timeout is not a dirty path; the status is retried once with this limit
+    # before the removal is refused as "could not be checked".
+    GIT_WORKTREE_STATUS_RETRY = 60
+
+    # A PreToolUse chain is cut at CHAIN_DEADLINE_DEFAULT (20 s). The destructive_git
+    # force-removal judge opens ONE git deadline of this length over the whole command:
+    # every removal, status (and its retry), ignored-file listing and containment proof
+    # shares it, and git is killed when it ends. That leaves the rest of the chain
+    # CHAIN_DEADLINE_DEFAULT - this. The status retry gets only what remains; the CLI
+    # paths (`branch-sweep --clean --apply`, `worktree-reap`) run under no hook
+    # deadline and keep the full GIT_WORKTREE_STATUS_RETRY.
+    GIT_FORCE_REMOVAL_JUDGE_BUDGET = 15
 
     # Plan 00512 (issue #82): WorktreeCreate and WorktreeRemove are not guards.
     # They run git and report a path, and their git call (GIT_WORKTREE) is longer

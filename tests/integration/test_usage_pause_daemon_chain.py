@@ -39,11 +39,11 @@ from claude_code_hooks_daemon.handlers.stop.usage_pause_stop_gate import (
 from claude_code_hooks_daemon.handlers.user_prompt_submit.usage_pause_gate import (
     UsagePauseGateHandler,
 )
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause import pause_path
 from claude_code_hooks_daemon.utils.usage_pause_gate import (
     RESUME_CRON_SCHEDULE,
     USAGE_RESUME_PROMPT,
-    PauseEnvironment,
 )
 
 HOST = "p479-chain-host"
@@ -159,7 +159,7 @@ def chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Chain]:
     controller = _build_initialised_controller(Config.load(config_path), project)
 
     clock = Clock()
-    env = PauseEnvironment(clock=clock)
+    env = UsageEnvironment(clock=clock)
     seen = 0
     for handlers in controller.get_router().get_all_handlers().values():
         for handler in handlers:

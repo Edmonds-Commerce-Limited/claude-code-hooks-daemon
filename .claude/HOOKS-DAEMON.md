@@ -1,15 +1,16 @@
 # Hooks Daemon - Active Configuration
 
-> Generated on 2026-11-24 (v3.76.0) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
+> Generated on 2026-12-04 (v3.76.0) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
 
 ## Active Handlers
 
-### PreToolUse (90 handlers)
+### PreToolUse (91 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
 | 9 | usage_pause_tool_gate | BLOCKING | Deny and halt the main thread's tools outside the pause allow-list while paused |
 | 10 | destructive_git | BLOCKING | Block destructive git commands that permanently destroy data |
+| 10 | usage_spawn_cutoff | BLOCKING | Deny new sub-agent, workflow and background spawns near the usage limit |
 | 11 | daemon_location_guard | BLOCKING | Prevent agents from cd-ing into .claude/hooks-daemon and running commands |
 | 11 | sed_blocker | BLOCKING | Block sed used for file modification - Claude gets sed wrong and causes file destruction |
 | 12 | absolute_path | BLOCKING | Require absolute paths for Read/Write/Edit tool file_path parameters |

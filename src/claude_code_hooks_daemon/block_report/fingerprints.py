@@ -219,6 +219,28 @@ def _rule_id_to_config_key() -> dict[str, str]:
     return _build_rule_index()
 
 
+def attribute_rule(text: str) -> str | None:
+    """Return the rule ID of a deny text's ``BLOCKED [R-...]`` header.
+
+    Only an ID the library rule index knows is returned; an unknown ID (a
+    project handler's rule, or a retired one) and a text with no header both
+    give ``None``, so a rule ID that leaves a scan always names a library rule.
+
+    Args:
+        text: The deny-reason text recorded in a transcript's tool_result.
+
+    Returns:
+        The upper-cased rule ID, or ``None``.
+    """
+    header_match = _RULE_ID_HEADER_PATTERN.search(text)
+    if header_match is None:
+        return None
+    rule_id = header_match.group(1).upper()
+    if rule_id not in _rule_id_to_config_key():
+        return None
+    return rule_id
+
+
 def attribute_deny(text: str) -> str | None:
     """Attribute one deny-reason text to a handler's config key.
 

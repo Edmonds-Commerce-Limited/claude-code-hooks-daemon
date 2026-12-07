@@ -609,8 +609,17 @@ def test_status_line_transport_failure_emits_stderr_diagnostic(
     line is the loading baseline rather than "NO STATUS DATA".
     """
     missing_sock = tmp_path / "no-such-daemon.sock"  # never created -> connect fails
+    # A pinned socket with no file is followed to the project's discovery file
+    # when that names a live socket (Plan 00647), and a CI runner may hold one
+    # for this very repo. The discovery file is keyed by hostname, so a
+    # hostname nothing published under leaves the premise (no daemon) true.
     result = _run_wrapper(
-        "status-line", b'{"model":{}}', missing_sock, live_pid_file, strip_jq=strip_jq
+        "status-line",
+        b'{"model":{}}',
+        missing_sock,
+        live_pid_file,
+        strip_jq=strip_jq,
+        extra_env={"HOSTNAME": "forwarder-test-no-discovery"},
     )
 
     assert result.returncode == 0, result.stderr.decode()

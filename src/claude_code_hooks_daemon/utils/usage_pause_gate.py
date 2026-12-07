@@ -46,23 +46,19 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from pydantic import ValidationError
-
 from claude_code_hooks_daemon.config.models import Config, PersistentCronConfig
 from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.constants.tools import ToolName
-from claude_code_hooks_daemon.core.data_layer import latest_usage
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWindow
 from claude_code_hooks_daemon.daemon.synthetic_traffic import is_synthetic_event
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
-from claude_code_hooks_daemon.utils.config_cache import default_config, load_config_cached
 from claude_code_hooks_daemon.utils.cron_enforcement import (
     FAILSAFE_CRON_SCHEDULE_HINT,
     declared_tick_prompt,
@@ -74,6 +70,7 @@ from claude_code_hooks_daemon.utils.host_usage_ceiling import (
     HostUsageCeiling,
     resolve_host_usage_ceiling,
 )
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause import (
     CAUSE_HARD_LIMIT,
     WINDOW_FIVE_HOUR,
@@ -135,16 +132,23 @@ USAGE_RESUME_PROMPT: Final[str] = (
 
 @dataclass(frozen=True)
 class UsageBreach:
-    """One usage window at or above its ceiling."""
+    """One usage window at or above its ceiling, or at or above the override backstop.
+
+    ``backstop`` marks a window over the backstop (:class:`UsageBackstopConfig`) rather than
+    over the host's ceiling; ``ceiling`` then holds the backstop threshold.
+    """
 
     window: str
     used_percentage: float
     ceiling: float
     resets_at: int
+    backstop: bool = False
 
 
-def find_breaches(snapshot: UsageSnapshot | None, ceiling: HostUsageCeiling) -> list[UsageBreach]:
-    """The live windows at or above their ceiling.
+def find_breaches(
+    snapshot: UsageSnapshot | None, ceiling: HostUsageCeiling, *, backstop: bool = False
+) -> list[UsageBreach]:
+    """The live windows at or above their ceiling (or, with ``backstop``, their backstop).
 
     A window with no ceiling, an absent window or no snapshot never breaches
     (Task 4.7: missing data never pauses a session).
@@ -156,7 +160,7 @@ def find_breaches(snapshot: UsageSnapshot | None, ceiling: HostUsageCeiling) -> 
         (WINDOW_SEVEN_DAY, snapshot.seven_day, ceiling.seven_day),
     )
     return [
-        UsageBreach(name, window.used_percentage, limit, window.resets_at)
+        UsageBreach(name, window.used_percentage, limit, window.resets_at, backstop)
         for name, window, limit in candidates
         if window is not None and limit is not None and window.used_percentage >= limit
     ]
@@ -198,7 +202,8 @@ def build_pause(session_id: str, breaches: Sequence[UsageBreach], *, now: float)
     """
     deciding = _latest_breach(breaches)
     reason = "; ".join(
-        f"{b.window} window at {_percent(b.used_percentage)} (ceiling {_percent(b.ceiling)})"
+        f"{b.window} window at {_percent(b.used_percentage)} "
+        f"({'backstop' if b.backstop else 'ceiling'} {_percent(b.ceiling)})"
         for b in breaches
     )
     return UsagePause(
@@ -474,32 +479,10 @@ def render_lift_not_recorded_note(*, expires_at: float) -> str:
 
 
 # --- Entry: shared by the prompt, tool and stop gates ---------------------------------
+# The gates read the world through ``utils.usage_environment.UsageEnvironment``.
 
 
-def load_project_config() -> Config:
-    """The project's daemon config; defaults (so no ceiling) when it cannot be loaded."""
-    try:
-        return load_config_cached(ProjectContext.project_root() / ".claude" / "hooks-daemon.yaml")
-    except (RuntimeError, ValidationError, OSError, ValueError) as exc:
-        logger.debug("usage_pause_gate: cannot load config, so no ceiling: %s", exc)
-        return default_config()
-
-
-def default_usage_loader(now: float) -> UsageSnapshot | None:
-    """The daemon's latest usage snapshot (in memory; the file only before any Status event)."""
-    return latest_usage(now=now)
-
-
-@dataclass
-class PauseEnvironment:
-    """The seams a gate reads the world through; tests substitute fakes."""
-
-    clock: Callable[[], float] = time.time
-    config_loader: Callable[[], Config] = load_project_config
-    usage_loader: Callable[[float], UsageSnapshot | None] = default_usage_loader
-
-
-def current_breaches(hook_input: Mapping[str, Any], env: PauseEnvironment) -> list[UsageBreach]:
+def current_breaches(hook_input: Mapping[str, Any], env: UsageEnvironment) -> list[UsageBreach]:
     """The windows over this session's host ceiling right now, logging why when none.
 
     Every "no" is a debug line naming the reason (Task 4.7): no ceiling for the host,
@@ -524,7 +507,7 @@ def _has_ceiling(ceiling: HostUsageCeiling) -> bool:
     return ceiling.five_hour is not None or ceiling.seven_day is not None
 
 
-def _read_snapshot(env: PauseEnvironment, now: float) -> UsageSnapshot | None:
+def _read_snapshot(env: UsageEnvironment, now: float) -> UsageSnapshot | None:
     """The latest snapshot; None (logged) when there is none or it cannot be read."""
     snapshot: UsageSnapshot | None = None
     try:
@@ -553,7 +536,7 @@ def _reading_is_fresh(snapshot: UsageSnapshot, now: float) -> bool:
 
 
 def fresh_breaches(
-    hook_input: Mapping[str, Any], env: PauseEnvironment
+    hook_input: Mapping[str, Any], env: UsageEnvironment
 ) -> list[UsageBreach] | None:
     """:func:`current_breaches`, but None when the reading is too old to act on early.
 
@@ -573,8 +556,91 @@ def fresh_breaches(
     return find_breaches(snapshot, ceiling)
 
 
+def _override_in_force(hook_input: Mapping[str, Any], now: float) -> bool:
+    """Whether the owner's override covers this session; an unreadable marker counts."""
+    session_id = str(hook_input.get(HookInputField.SESSION_ID) or "")
+    directory = untracked_dir()
+    return (
+        bool(session_id)
+        and directory is not None
+        and usage_override_active(directory, session_id, now=now)
+    )
+
+
+def _above_ceiling(backstop: float, ceiling: float | None) -> float:
+    """The backstop for one window, never below the host's ceiling for it.
+
+    An override must not pause EARLIER than no override would: with a ceiling of 98 and a
+    backstop of 95 the session runs to 98 either way, and the backstop only applies above it.
+    """
+    return backstop if ceiling is None else max(backstop, ceiling)
+
+
+def _backstop_breaches(
+    hook_input: Mapping[str, Any], env: UsageEnvironment, *, require_fresh: bool
+) -> list[UsageBreach] | None:
+    """The windows at or above the backstop; None when ``require_fresh`` and the reading is old."""
+    config = env.config_loader()
+    backstop = config.usage_backstop
+    if not backstop.enabled:
+        return []
+    now = env.clock()
+    snapshot = _read_snapshot(env, now)
+    if snapshot is None:
+        return None if require_fresh else []
+    if require_fresh and not _reading_is_fresh(snapshot, now):
+        return None
+    ceiling = session_ceiling(config, hook_input)
+    limits = HostUsageCeiling(
+        _above_ceiling(backstop.effective_five_hour, ceiling.five_hour),
+        _above_ceiling(backstop.effective_seven_day, ceiling.seven_day),
+        (),
+    )
+    return find_breaches(snapshot, limits, backstop=True)
+
+
+def pause_breaches(hook_input: Mapping[str, Any], env: UsageEnvironment) -> list[UsageBreach]:
+    """The windows that must pause this session right now (Plan 00479 Task 6.2).
+
+    The host's ceiling breaches (:func:`current_breaches`), except while the owner's
+    override is in force: the override suppresses the ceiling, but never the backstop, so
+    then only the windows at or above the backstop count, ceiling or no ceiling.
+    """
+    if _override_in_force(hook_input, env.clock()):
+        return _backstop_breaches(hook_input, env, require_fresh=False) or []
+    return current_breaches(hook_input, env)
+
+
+def fresh_pause_breaches(
+    hook_input: Mapping[str, Any], env: UsageEnvironment
+) -> list[UsageBreach] | None:
+    """:func:`pause_breaches`, but None when the reading is too old for an early tick to act on."""
+    if _override_in_force(hook_input, env.clock()):
+        return _backstop_breaches(hook_input, env, require_fresh=True)
+    return fresh_breaches(hook_input, env)
+
+
+#: The command Claude Code and the supervisor use to compact a session.
+COMPACT_COMMAND: Final[str] = "/compact"
+
+
+def is_compaction_prompt(hook_input: Mapping[str, Any]) -> bool:
+    """Whether the prompt is the ``/compact`` command, with or without arguments.
+
+    A held session must still compact (the compaction before the limit, Phase 9, and the
+    supervisor's compact at a pause), so the gates let this one prompt through. A
+    different word that merely starts with it (``/compactor``) is not the command.
+    """
+    prompt = hook_input.get(HookInputField.PROMPT)
+    if not isinstance(prompt, str):
+        return False
+    return prompt == COMPACT_COMMAND or prompt.startswith(
+        (f"{COMPACT_COMMAND} ", f"{COMPACT_COMMAND}\n")
+    )
+
+
 def rebase_pause(
-    record: UsagePause, breaches: Sequence[UsageBreach], env: PauseEnvironment
+    record: UsagePause, breaches: Sequence[UsageBreach], env: UsageEnvironment
 ) -> bool:
     """Move ``record``'s resume time to the one ``breaches`` imply, when it differs materially.
 
@@ -613,7 +679,7 @@ def rebase_pause(
 
 
 def start_pause(
-    session_id: str, breaches: Sequence[UsageBreach], env: PauseEnvironment
+    session_id: str, breaches: Sequence[UsageBreach], env: UsageEnvironment
 ) -> UsagePause | None:
     """Record a pause for ``breaches``; None (no pause) when it must not or cannot be.
 
@@ -629,7 +695,9 @@ def start_pause(
     directory = untracked_dir()
     if directory is None:
         return None
-    if usage_override_active(directory, session_id, now=now):
+    if usage_override_active(directory, session_id, now=now) and not all(
+        breach.backstop for breach in breaches
+    ):
         logger.info("usage_pause_gate: the owner's override is active, not pausing")
         return None
     pause = build_pause(session_id, breaches, now=now)
@@ -659,7 +727,7 @@ def start_pause(
     return pause
 
 
-def try_start_pause(hook_input: Mapping[str, Any], env: PauseEnvironment) -> UsagePause | None:
+def try_start_pause(hook_input: Mapping[str, Any], env: UsageEnvironment) -> UsagePause | None:
     """Enter the pause if this session's host ceiling is reached; total, fails open.
 
     Synthetic traffic (a probe, a harness, a test) is never paused: it is not a
@@ -673,7 +741,7 @@ def try_start_pause(hook_input: Mapping[str, Any], env: PauseEnvironment) -> Usa
         logger.debug("usage_pause_gate: synthetic traffic is never paused (%s)", session_id)
         return None
     try:
-        return start_pause(session_id, current_breaches(hook_input, env), env)
+        return start_pause(session_id, pause_breaches(hook_input, env), env)
     except Exception as exc:
         # Deliberately broad: this runs inside a SAFETY handler on every tool call, and
         # the chain turns any exception from one into a DENY of the call.
@@ -693,7 +761,7 @@ def override_end_text(until: float, *, now: float) -> str:
     return f"{end:%Y-%m-%d %H:%M} UTC"
 
 
-def override_notices(hook_input: Mapping[str, Any], env: PauseEnvironment) -> list[str]:
+def override_notices(hook_input: Mapping[str, Any], env: UsageEnvironment) -> list[str]:
     """The line telling a session the owner's override suppresses its ceiling; ``[]`` for none.
 
     With a readable marker: only while a window is over its ceiling, so it never nags.
@@ -714,7 +782,7 @@ def override_notices(hook_input: Mapping[str, Any], env: PauseEnvironment) -> li
         return []
 
 
-def _override_notices(hook_input: Mapping[str, Any], env: PauseEnvironment) -> list[str]:
+def _override_notices(hook_input: Mapping[str, Any], env: UsageEnvironment) -> list[str]:
     session_id = str(hook_input.get(HookInputField.SESSION_ID) or "")
     if not session_id or is_synthetic_event(hook_input):
         return []
@@ -725,12 +793,12 @@ def _override_notices(hook_input: Mapping[str, Any], env: PauseEnvironment) -> l
     override = read_usage_override(directory, session_id, now=now)
     if override is None:
         return []
+    limit = _backstop_text(env.config_loader())
     if override.until is None:
         return [
             "USAGE CEILING SUPPRESSED: the owner's override (`usage-pause clear`) suppresses "
             f"the pause, and its marker cannot be read ({override.path}), so its end is "
-            "unknown and it holds until the marker is fixed or deleted. This session is NOT "
-            "paused even if usage is over the ceiling."
+            "unknown and it holds until the marker is fixed or deleted. " + limit
         ]
     breaches = current_breaches(hook_input, env)
     if not breaches:
@@ -741,10 +809,25 @@ def _override_notices(hook_input: Mapping[str, Any], env: PauseEnvironment) -> l
     )
     return [
         f"USAGE CEILING SUPPRESSED: {over}. The owner's override (`usage-pause clear`) "
-        f"suppresses the pause until {override_end_text(override.until, now=now)}, so this "
-        "session is NOT paused although usage is over the ceiling. Usage can reach the "
-        "account's hard limit, and then requests fail with HTTP 429, while the override lasts."
+        f"suppresses the pause until {override_end_text(override.until, now=now)}. " + limit
     ]
+
+
+def _backstop_text(config: Config) -> str:
+    """What the override can no longer suppress: the backstop's percentages, or the old risk."""
+    backstop = config.usage_backstop
+    if not backstop.enabled:
+        return (
+            "The usage backstop is off, so this session is NOT paused even if usage is over "
+            "the ceiling, up to the account's hard limit, where requests fail with HTTP 429."
+        )
+    return (
+        "This session is NOT paused below the usage backstop (usage_backstop: "
+        f"{_percent(backstop.effective_five_hour)} of the 5-hour window, "
+        f"{_percent(backstop.effective_seven_day)} of the 7-day window, or the host's "
+        "ceiling if that is higher); at or above it the session is paused whatever the "
+        "override says."
+    )
 
 
 def clear_pause(session_id: str) -> bool:

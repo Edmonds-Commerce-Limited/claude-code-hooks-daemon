@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.core.usage_snapshot import UsageSnapshot, UsageWin
 from claude_code_hooks_daemon.handlers.stop.usage_pause_stop_gate import (
     UsagePauseStopGateHandler,
 )
+from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
 from claude_code_hooks_daemon.utils.usage_pause import (
     WINDOW_FIVE_HOUR,
     UsagePause,
@@ -30,7 +31,6 @@ from claude_code_hooks_daemon.utils.usage_pause import (
 from claude_code_hooks_daemon.utils.usage_pause_gate import (
     RESUME_CRON_SCHEDULE,
     USAGE_RESUME_PROMPT,
-    PauseEnvironment,
 )
 
 _SESSION = "sess-1"
@@ -39,8 +39,8 @@ _NOW = 1_790_000_000.0  # fixed clock; every record is relative to it
 
 def _env(
     *, snapshot: UsageSnapshot | None = None, config: Config | None = None
-) -> PauseEnvironment:
-    return PauseEnvironment(
+) -> UsageEnvironment:
+    return UsageEnvironment(
         clock=lambda: _NOW,
         config_loader=lambda: config if config is not None else Config(),
         usage_loader=lambda _now: snapshot,
@@ -88,7 +88,7 @@ def _stop(
     return payload
 
 
-def _decide(tmp_path: Path, hook_input: dict[str, Any], env: PauseEnvironment | None = None) -> Any:
+def _decide(tmp_path: Path, hook_input: dict[str, Any], env: UsageEnvironment | None = None) -> Any:
     handler = UsagePauseStopGateHandler()
     handler._env = env or _env()
     with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
@@ -282,9 +282,21 @@ class TestAFaultNeverTrapsTheSession:
     def test_an_owner_override_stops_the_entry_from_a_stop(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.utils.usage_pause import write_usage_override
 
-        config, snapshot = self._over()
+        config, _ = self._over()
+        snapshot = UsageSnapshot(
+            five_hour=UsageWindow(90.0, int(_NOW + 3 * 3600), _NOW), seven_day=None
+        )
         write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
         assert _decide(tmp_path, _stop([]), _env(snapshot=snapshot, config=config)) is None
+
+    def test_the_backstop_enters_the_pause_through_an_owner_override(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.utils.usage_pause import write_usage_override
+
+        config, snapshot = self._over()
+        write_usage_override(tmp_path, _SESSION, until=_NOW + 3600, now=_NOW)
+        decision = _decide(tmp_path, _stop([]), _env(snapshot=snapshot, config=config))
+        assert decision is not None
+        assert decision.decision == "deny"
 
 
 class TestReadsTheRecordOncePerStop:

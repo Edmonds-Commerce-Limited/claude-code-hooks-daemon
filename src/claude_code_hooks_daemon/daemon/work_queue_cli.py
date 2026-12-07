@@ -15,15 +15,8 @@ import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from claude_code_hooks_daemon.core.branch_inventory import issue_number_in_name
-from claude_code_hooks_daemon.utils.github_issue_validity import (
-    AuthorWhitelistCheck,
-    GhError,
-    IssueValidityService,
-    make_gh_runner,
-)
 from claude_code_hooks_daemon.utils.work_queue import (
     STATUS_ABANDONED,
     STATUS_DONE,
@@ -36,11 +29,13 @@ from claude_code_hooks_daemon.utils.work_queue import (
     read_queue,
     update_record,
 )
-from claude_code_hooks_daemon.utils.workable_issues import (
-    WORKABLE_ISSUES_FILENAME,
-    refresh_workable_cache,
-    remove_workable,
-)
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.utils.github_issue_validity import IssueValidityService
+
+# The ``done`` command's GitHub and branch-name helpers are imported inside the
+# functions that use them: ``daemon.cli`` imports this module to build its parser,
+# so a module-level import would load them into every running daemon.
 
 
 def untracked_dir_for(project_root: Path | None) -> Path:
@@ -120,6 +115,10 @@ def _issue_service(project_root: Path) -> tuple[IssueValidityService, tuple[str,
         ValueError: The project's ``approved_issue_authors`` option is malformed.
     """
     from claude_code_hooks_daemon.daemon.issue_validity_cli import load_approved_authors
+    from claude_code_hooks_daemon.utils.github_issue_validity import (
+        IssueValidityService,
+        make_gh_runner,
+    )
 
     approved = load_approved_authors(project_root)
     return IssueValidityService(make_gh_runner(cwd=project_root)), approved
@@ -127,6 +126,8 @@ def _issue_service(project_root: Path) -> tuple[IssueValidityService, tuple[str,
 
 def _finished_issue(record: WorkRecord) -> int | None:
     """The issue the closed entry worked on, read from its branch then its name."""
+    from claude_code_hooks_daemon.core.branch_inventory import issue_number_in_name
+
     for label in (record.branch, record.name):
         number = issue_number_in_name(label or "")
         if number is not None:
@@ -144,6 +145,16 @@ def _next_issue_line(args: argparse.Namespace, finished: int | None) -> str:
     A lookup that fails for any reason is reported as unknown, because the
     queue entry is already closed and that must not be undone by a GitHub error.
     """
+    from claude_code_hooks_daemon.utils.github_issue_validity import (
+        AuthorWhitelistCheck,
+        GhError,
+    )
+    from claude_code_hooks_daemon.utils.workable_issues import (
+        WORKABLE_ISSUES_FILENAME,
+        refresh_workable_cache,
+        remove_workable,
+    )
+
     try:
         project_root = _project_root_of(args)
         cache = untracked_dir_for(args.project_root) / WORKABLE_ISSUES_FILENAME

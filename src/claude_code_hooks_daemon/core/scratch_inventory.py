@@ -6,17 +6,14 @@ incomplete, when it was generated, the last cap level (which feeds
 ``previous`` so an incomplete inventory can only raise a cap verdict) and the
 archives that carry an expiry. It is built from a ``scratch_sweep`` report,
 never from a second walk, and written atomically. A hook only ever reads it;
-the refresh runs in a background thread.
+the refresh runs in a short-lived child process (``scratch-inventory-refresh``).
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import os
 import tempfile
-import threading
-import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -26,14 +23,9 @@ from claude_code_hooks_daemon.config.models import ScratchCapsConfig
 from claude_code_hooks_daemon.core.scratch_caps import CapCounts, CapLevel, CapReport, evaluate_caps
 from claude_code_hooks_daemon.core.scratch_store_view import StoreStatus
 from claude_code_hooks_daemon.core.scratch_sweep import SweepReport
-from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-
-logger = logging.getLogger(__name__)
 
 INVENTORY_FILE = "scratch-inventory.json"
 SCHEMA = 1
-
-_REFRESH_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -96,11 +88,42 @@ def _entries(report: SweepReport, now: float, prefix: str = "") -> list[Inventor
     ]
 
 
+def _containers(entries: tuple[InventoryEntry, ...]) -> set[str]:
+    return {entry.name.split("/", 1)[0] for entry in entries if "/" in entry.name}
+
+
+def listed_entries(entries: tuple[InventoryEntry, ...]) -> tuple[InventoryEntry, ...]:
+    """The entries an agent can act on: a session directory listed with its children is not.
+
+    The sweep never acts on the directory whole, only on its children.
+    """
+    containers = _containers(entries)
+    return tuple(entry for entry in entries if entry.name not in containers)
+
+
+def counted_entries(entries: tuple[InventoryEntry, ...]) -> tuple[InventoryEntry, ...]:
+    """The entries the caps count: a session directory OR its children, never both.
+
+    Its children are its contents, so counting both counts every byte and
+    directory twice (Plan 00646). The inventory carries the directory's own
+    row only when its children's report failed (they may be incomplete), or
+    when the file was written before the fix; either way the whole directory
+    is counted, never fewer than its real contents.
+    """
+    present = {entry.name for entry in entries if "/" not in entry.name}
+    return tuple(
+        entry
+        for entry in entries
+        if "/" not in entry.name or entry.name.split("/", 1)[0] not in present
+    )
+
+
 def _counts(entries: tuple[InventoryEntry, ...]) -> CapCounts:
+    counted = counted_entries(entries)
     return CapCounts(
-        directories=sum(entry.directories for entry in entries),
-        bytes=sum(entry.bytes for entry in entries),
-        entries=len(entries),
+        directories=sum(entry.directories for entry in counted),
+        bytes=sum(entry.bytes for entry in counted),
+        entries=len(counted),
     )
 
 
@@ -113,7 +136,10 @@ def inventory_from_report(
     store: StoreStatus | None = None,
 ) -> Inventory:
     """Build the inventory from one sweep report (and the store's status, when read)."""
-    entries = _entries(report, now)
+    # A session whose own report failed may list none or only some of its
+    # children, so its directory keeps its whole row: over-counted, never under.
+    split = {Path(session.root).name for session in report.sessions if session.complete}
+    entries = [entry for entry in _entries(report, now) if entry.name not in split]
     reasons = list(report.incomplete_reasons)
     incomplete = not report.complete
     for session in report.sessions:
@@ -225,38 +251,3 @@ def refresh_inventory(
     )
     write_inventory(path, inventory)
     return inventory
-
-
-def refresh_in_background(
-    path: Path,
-    classify: Callable[[], SweepReport],
-    *,
-    caps: ScratchCapsConfig,
-    store: Callable[[], StoreStatus] | None = None,
-    clock: Callable[[], float] = time.time,
-) -> threading.Thread | None:
-    """Start one refresh in a daemon thread; ``None`` when a refresh is already running."""
-    if not _REFRESH_LOCK.acquire(blocking=False):
-        return None
-
-    def run() -> None:
-        try:
-            refresh_inventory(path, classify, now=clock(), caps=caps, store=store)
-        except Exception as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason="scratch inventory refresh failed in its background thread; "
-                "the cached file is unchanged",
-                level=logging.ERROR,
-            )
-        finally:
-            _REFRESH_LOCK.release()
-
-    thread = threading.Thread(target=run, name="scratch-inventory-refresh", daemon=True)
-    try:
-        thread.start()
-    except RuntimeError:
-        _REFRESH_LOCK.release()
-        raise
-    return thread

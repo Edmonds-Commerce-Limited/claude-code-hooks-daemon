@@ -16,8 +16,11 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
-from claude_code_hooks_daemon.core import Decision, force_removal
+from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import Decision, branch_cleanup, force_removal
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
+from claude_code_hooks_daemon.utils import git_repo
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 
 _GIT_IDENTITY = (
     "-c",
@@ -149,6 +152,98 @@ class TestBranchDeleteHeldElsewhere:
         handler._branches = BranchesConfig.model_validate({"force_removal": {"mode": "off"}})
         _rule, reason = _deny(handler, "git branch -D inner", repo)
         assert "inner" in reason
+
+
+def _status_times_out(monkeypatch: pytest.MonkeyPatch, *, retry_answers: bool) -> None:
+    """The worktree's status times out on the short limit (and on the long one unless it answers)."""
+    real = branch_cleanup.run_git
+
+    def fake(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args and args[0] == "status":
+            if retry_answers and kwargs["timeout"] >= Timeout.GIT_WORKTREE_STATUS_RETRY:
+                return real(cwd, *args, **kwargs)
+            return subprocess.CompletedProcess(["git", *args], GIT_TIMED_OUT, "", "timed out")
+        return real(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(branch_cleanup, "run_git", fake)
+
+
+class TestWorktreeStatusTimeout:
+    """GitHub #405: a timed-out status is retried, and never counted as a lost path."""
+
+    def test_a_clean_worktree_whose_status_answers_on_the_retry_is_allowed(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        wt: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _status_times_out(monkeypatch, retry_answers=True)
+        assert _allowed(handler, f"git worktree remove --force {wt}", repo)
+
+    def test_a_status_that_keeps_timing_out_is_refused_as_a_timeout(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        wt: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _status_times_out(monkeypatch, retry_answers=False)
+        _rule, reason = _deny(handler, f"git worktree remove --force {wt}", repo)
+        # Inside a hook the check is bound by the judge's budget, not the 60 s retry.
+        assert f"timed out after {Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET:g} s" in reason
+        assert f"git -C {wt} status --porcelain" in reason
+        assert "branch-sweep --clean --apply" in reason
+        assert "path(s) the removal would lose" not in reason
+
+    def test_a_listing_that_times_out_is_refused_as_a_timeout_not_a_lost_path(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        wt: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        real = branch_cleanup.run_git
+
+        def fake(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if args and args[0] == "ls-files":
+                return subprocess.CompletedProcess(["git", *args], GIT_TIMED_OUT, "", "timed out")
+            return real(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(branch_cleanup, "run_git", fake)
+        _rule, reason = _deny(handler, f"git worktree remove --force {wt}", repo)
+        assert "git ls-files timed out" in reason
+        assert "path(s) the removal would lose" not in reason
+
+    def test_every_removal_of_a_command_shares_one_judge_wide_deadline(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        wt: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        second = tmp_path / "second"
+        _git(repo, "worktree", "add", "-b", "second-branch", str(second), "main")
+        seen: list[tuple[float, float] | None] = []
+        real = branch_cleanup.run_git
+
+        def spy(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            active = git_repo._DEADLINE.get()
+            seen.append(None if active is None else (active[0], active[1]()))
+            return real(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(branch_cleanup, "run_git", spy)
+        command = f"git worktree remove {wt} && git worktree remove {second}"
+        handler.handle(_input(command, repo))
+        assert len(seen) > 2
+        assert all(entry is not None for entry in seen)
+        deadlines = {entry[0] for entry in seen if entry is not None}
+        assert len(deadlines) == 1
+        (until,) = deadlines
+        now = seen[0][1] if seen[0] is not None else 0.0
+        assert until - now <= Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET
+        assert Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET < Timeout.CHAIN_DEADLINE_DEFAULT
 
 
 class TestWorktreeRemoveForce:
@@ -358,6 +453,48 @@ class TestPatchHeldProofIsBounded:
         monkeypatch.setattr(remote_branch_proof, "holds_net_change", slow)
         held = force_removal.patch_held_tips(repo, [picked], set(), clock=lambda: now[0])
         assert held == frozenset()
+
+    def test_no_git_is_spawned_once_the_budget_is_spent_midway_through_a_proof(
+        self, repo: Path, wt: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """N762: the shared deadline, not the post-proof clock check, stops the git calls.
+
+        The budget runs out right after a passing patch-id step, so every git call of the
+        net-change and gitlink steps that follow must be refused without a spawn. The
+        test above is satisfied by the clock check after the proof alone; this one
+        fails when ``git_deadline`` does not wrap the loop.
+        """
+        from claude_code_hooks_daemon.daemon import branch_safety
+
+        picked = self._picked(repo, wt)
+        now = [0.0]
+        real_patch_equivalent = branch_safety.patch_equivalent
+
+        def patch_step_runs_long(*args: Any, **kwargs: Any) -> tuple[bool, int | None]:
+            answer = real_patch_equivalent(*args, **kwargs)
+            if answer == (True, 0):
+                # Only the ref that goes on to the net-change step: a ref that fails
+                # here never reaches another git call of this proof.
+                now[0] = force_removal.PATCH_PROOF_BUDGET_SECONDS + 1.0
+            return answer
+
+        real_run = subprocess.run
+        spawned_late: list[list[str]] = []
+        spawned_in_time: list[list[str]] = []
+
+        def recording_run(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+            late = now[0] >= force_removal.PATCH_PROOF_BUDGET_SECONDS
+            (spawned_late if late else spawned_in_time).append(list(argv))
+            return real_run(argv, *args, **kwargs)
+
+        monkeypatch.setattr(branch_safety, "patch_equivalent", patch_step_runs_long)
+        monkeypatch.setattr(subprocess, "run", recording_run)
+        held = force_removal.patch_held_tips(repo, [picked], set(), clock=lambda: now[0])
+        monkeypatch.undo()
+
+        assert held == frozenset()
+        assert spawned_in_time, "the proof never reached git, so the probe proves nothing"
+        assert spawned_late == [], f"git spawned after the deadline: {spawned_late}"
 
     def test_the_proof_runs_from_the_top_level_when_given_a_subdirectory(
         self, repo: Path, wt: Path

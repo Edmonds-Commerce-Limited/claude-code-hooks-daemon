@@ -12,11 +12,13 @@ need exactly this.
 import json
 import logging
 import os
+from itertools import islice
 from typing import Any, Final
 
 from claude_code_hooks_daemon.constants import HookInputField
 from claude_code_hooks_daemon.core.transcript_reader import TranscriptReader
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.transcript_stream import ReverseLines
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +31,6 @@ _DEFAULT_BLOCK_LOOKBACK = 20
 
 # Byte offset representing the start of a file.
 _FILE_START_OFFSET: Final[int] = 0
-_NEWLINE_BYTE: Final[bytes] = b"\n"
-_NEWLINE_STR: Final[str] = "\n"
 # Step size for the backward walk. 64 KiB holds far more than 20 transcript
 # records in the common case, so the loop almost always runs once.
 _TAIL_CHUNK_BYTES: Final[int] = 65_536
@@ -144,24 +144,20 @@ def _read_tail_lines(transcript_path: str, lookback: int) -> list[str]:
         The trailing lines, oldest first. Fewer than ``lookback`` when the file
         is shorter or when the scan ceiling is reached first.
     """
+    if lookback < 1:
+        raise ValueError(f"lookback must be at least 1, got {lookback}")
     with open(transcript_path, "rb") as handle:
-        handle.seek(_FILE_START_OFFSET, os.SEEK_END)
-        size = handle.tell()
-        position = size
-        buffer = b""
-        while position > _FILE_START_OFFSET and buffer.count(_NEWLINE_BYTE) <= lookback:
-            if size - position >= _MAX_TAIL_SCAN_BYTES:
-                break
-            step = min(_TAIL_CHUNK_BYTES, position)
-            position -= step
-            handle.seek(position)
-            buffer = handle.read(step) + buffer
-
-    lines = buffer.decode("utf-8", errors="replace").split(_NEWLINE_STR)
-    if position > _FILE_START_OFFSET:
-        # The window opened mid-record; the leading fragment is not a record.
-        lines = lines[1:]
-    return lines[-lookback:]
+        size = handle.seek(_FILE_START_OFFSET, os.SEEK_END)
+        # A window opening mid-record loses its leading fragment inside ReverseLines.
+        newest_first = ReverseLines(
+            handle,
+            size,
+            max(_FILE_START_OFFSET, size - _MAX_TAIL_SCAN_BYTES),
+            chunk_bytes=_TAIL_CHUNK_BYTES,
+        )
+        kept = [raw.decode("utf-8", errors="replace") for raw in islice(newest_first, lookback)]
+    kept.reverse()
+    return kept
 
 
 def transcript_is_readable(transcript_path: str | None) -> bool:

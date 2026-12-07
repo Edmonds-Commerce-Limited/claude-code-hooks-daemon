@@ -13,9 +13,10 @@ like any entry, its proof being the restricted ``tar --compare`` of its one
 member (the partly-removed path), never the member set of the whole archive.
 
 Only regular files and symbolic links are loose files here: a directory is an
-entry of its own, and a special file is never packed. A file with more than one
-hard link, a claim from another directory, or a file changed since its claim
-refuses the whole batch and leaves no archive; the claims are the caller's to
+entry of its own, and a special file is never packed. A hard-linked file is
+packed by content (see :mod:`scratch_archive_pack`), exactly as a plain copy
+of it would be. A claim from another directory, or a file changed since its
+claim, refuses the whole batch and leaves no archive; the claims are the caller's to
 release. Nothing here removes anything but the unrecorded archive of a refused
 batch (through :meth:`ArchiveStore.discard_unrecorded`).
 """
@@ -126,7 +127,11 @@ def _same_dir(fd_a: int, fd_b: int) -> bool:
 
 
 def _loose_node(handle: Claimed) -> Node:
-    """Walk one claimed loose file; refuse anything but an unchanged, singly linked file or link."""
+    """Walk one claimed loose file; refuse anything but an unchanged file or link.
+
+    A hard-linked file is packed by content (:mod:`scratch_archive_pack`), as a
+    plain copy of it would be; the path-based secret guard is unchanged.
+    """
     try:
         listing = walk_tree(handle.parent_fd, handle.claimed_name, max_inodes=1)
     except WalkRefused as exc:
@@ -134,8 +139,6 @@ def _loose_node(handle: Claimed) -> Node:
     node = listing.root
     if node.kind not in LOOSE_KINDS:
         raise BatchRefused(f"{handle.name!r} is a {node.kind}, not a loose file")
-    if node.nlink > 1:
-        raise BatchRefused(f"{handle.name!r} has {node.nlink} hard links")
     if fingerprint_of(listing) != handle.fingerprint:
         raise BatchRefused(f"{handle.name!r} changed since its claim")
     try:

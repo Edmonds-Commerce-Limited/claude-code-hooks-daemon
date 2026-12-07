@@ -24,6 +24,7 @@ their reason, and the checker reports that record.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import logging
@@ -32,6 +33,7 @@ import signal
 import subprocess  # nosec B404 - argv list, no shell
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -252,17 +254,25 @@ def owned_repair_pids() -> list[int]:
         return [owned.child.pid for owned in _owned if owned.child.poll() is None]
 
 
-def _end_group(child: subprocess.Popen[bytes], sig: int, grace: float) -> bool:
-    """Signal the child's whole process group; True when the child exited within ``grace``."""
-    try:
-        signal_own_session_child(child, sig)
-    except ProcessLookupError:
-        return child.poll() is not None
-    try:
-        child.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        return False
-    return True
+def _end_groups(children: list[subprocess.Popen[bytes]], sig: int, grace: float) -> list[int]:
+    """Signal every child's process group at once, then wait ONE ``grace`` for all of them.
+
+    Returns the pids of the children still running when the grace ends. The
+    wait is a single deadline shared by the children, not one per child, so the
+    phase takes at most ``grace`` however many repairs there are.
+    """
+    for child in children:
+        # A child already gone has no group to signal; the wait below reaps it.
+        with contextlib.suppress(ProcessLookupError):
+            signal_own_session_child(child, sig)
+    deadline = time.monotonic() + grace
+    survivors: list[int] = []
+    for child in children:
+        try:
+            child.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            survivors.append(child.pid)
+    return survivors
 
 
 def _withdraw_unfinished_claim(state: Path) -> None:
@@ -276,26 +286,29 @@ def _withdraw_unfinished_claim(state: Path) -> None:
         state.unlink(missing_ok=True)
 
 
-def stop_owned_repairs(grace: float = float(Timeout.DAEMON_REPAIR_STOP_GRACE)) -> list[int]:
+def stop_owned_repairs(grace: float = Timeout.DAEMON_REPAIR_STOP_GRACE) -> list[int]:
     """End every owned repair, and its processes, and wait: nothing writes after this returns.
 
-    SIGTERM to the process group, SIGKILL after ``grace`` seconds, ``grace``
-    more to reap. Returns the pids of the repairs that were still running.
-    New spawns are refused from here until :func:`resume_owned_spawns`.
+    SIGTERM to every process group, SIGKILL to those left after ``grace``
+    seconds, ``grace`` more to reap. The grace is shared by all repairs, so the
+    whole call takes at most ``2 * grace`` (``Timeout.DAEMON_REPAIR_STOP_DEADLINE``
+    by default) however many repairs there are. Returns the pids of the repairs
+    that were still running. New spawns are refused from here until
+    :func:`resume_owned_spawns`.
     """
     global _stopping
     with _owned_lock:
         _stopping = True
         owned, _owned[:] = list(_owned), []
-    stopped: list[int] = []
+    running = [repair for repair in owned if repair.child.poll() is None]
+    stopped = [repair.child.pid for repair in running]
+    survivors = set(_end_groups([r.child for r in running], signal.SIGTERM, grace))
+    holdouts = [r.child for r in running if r.child.pid in survivors]
+    unreaped = set(_end_groups(holdouts, signal.SIGKILL, grace)) if holdouts else set()
     for repair in owned:
-        child = repair.child
-        if child.poll() is None:
-            stopped.append(child.pid)
-            if not _end_group(child, signal.SIGTERM, grace):
-                if not _end_group(child, signal.SIGKILL, grace):
-                    logger.error("relay repair %d survived SIGKILL", child.pid)
-                    continue
+        if repair.child.pid in unreaped:
+            logger.error("relay repair %d survived SIGKILL", repair.child.pid)
+            continue
         _withdraw_unfinished_claim(repair.state)
     return stopped
 

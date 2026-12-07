@@ -106,8 +106,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         )
         self._parked_rule = Rule(
             rule_id=RuleID.BRANCH_PARKED_POOL,
-            blocked="creating a branch while the parked pool is at `branches.parked.cap` "
-            "or holds a branch parked past `branches.parked.max_age_days`",
+            blocked="creating a branch while the parked pool is past `branches.parked.cap` "
+            "(at the cap itself it only warns) or holds a branch parked past `branches.parked.max_age_days`",
             why="Parking is a pause, not a place to leave work for ever; an un-cleared "
             "park is dormant work with a reason attached",
             fix=f"Merge it, `branch-park <name> --clear`, delete it ({POOL_DELETE_CONDITION}), "
@@ -120,8 +120,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         )
         self._merged_rule = Rule(
             rule_id=RuleID.BRANCH_MERGED_POOL,
-            blocked="creating a branch while the merged pool is at `branches.merged.cap` "
-            "or holds an unkept merged branch",
+            blocked="creating a branch while the merged pool is past `branches.merged.cap` "
+            "(at the cap itself it only warns) or holds an unkept merged branch",
             why="A merged branch is finished work: it is deleted, or kept on purpose with a "
             "reason, so merged branches never pile up unexplained",
             fix="Run the `branch-sweep --clean` line below (it deletes only what its proof shows "
@@ -244,9 +244,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "denied while a pool is full: OPEN work at `branches.wip.cap` plus "
             "`branches.wip.creation_grace` (the cap itself only warns; the stop gate and "
             "session start carry that pressure), PARKED "
-            "branches at `branches.parked.cap` (or one parked past "
-            "`branches.parked.max_age_days`), MERGED branches at `branches.merged.cap` "
-            "(or one unkept or kept past `branches.merged.max_age_days`). Each pool "
+            "branches past `branches.parked.cap` (or one parked past "
+            "`branches.parked.max_age_days`), MERGED branches past `branches.merged.cap` "
+            "(at either cap itself it only warns; or one unkept or kept past `branches.merged.max_age_days`). Each pool "
             "has `mode: block|warn|off`. Merge an open branch, or delete it only when the guard proves "
             "nothing is lost or a human confirmed it; parking is a short, bounded "
             "pause. Clear a park with `branch-park <name> --clear` or re-park with a NEW reason; "

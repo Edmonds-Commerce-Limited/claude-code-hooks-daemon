@@ -310,9 +310,6 @@ class SelfMatchingProcessProbeHandler(PreToolUseHandlerBase):
         )
         self._deny_rule = Rule(
             rule_id=RuleID.PGREP_SELF_MATCH,
-            # No literal `|` here: `blocked` is rendered into a markdown TABLE
-            # cell, and a pipe inside backticks still splits the row (see the
-            # mangled R-CURL-PIPE-SHELL row for what that looks like).
             blocked=(
                 "a `pgrep -f`/`pkill -f`/`ps`-piped-to-`grep` probe whose literal "
                 "pattern matches this command's own argv"
@@ -493,12 +490,16 @@ class SelfMatchingProcessProbeHandler(PreToolUseHandlerBase):
 
         Deduplicated by rule: two uncapped loops in one command are two
         findings but one lesson, and repeating it would bill the reader twice.
+        Each rule's lesson ends with its own Fix footer (Plan 00644): the chain
+        adds a footer only to a deny, and only for one rule.
         """
         seen: list[Rule] = []
         for finding in advisories:
             if finding.rule not in seen:
                 seen.append(finding.rule)
-        return "\n\n".join(self._formatter.verbose(rule) for rule in seen)
+        return "\n\n".join(
+            self._formatter.with_fix_footer(self._formatter.verbose(rule), rule) for rule in seen
+        )
 
     def get_claude_md(self) -> str | None:
         """Earns a section under Test 1: this handler DENIES a Bash command.

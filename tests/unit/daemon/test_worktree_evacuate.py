@@ -43,7 +43,6 @@ from claude_code_hooks_daemon.daemon.install_layout import (
 )
 from claude_code_hooks_daemon.daemon.worktree_evacuate import (
     EvacuateSeams,
-    confirm_evacuate_interactively,
     evacuate_scratch,
 )
 
@@ -77,6 +76,10 @@ def _build(base: Path) -> ScratchTree:
     commit_file(project, ".gitignore", "untracked/\n.claude/worktrees/\n", "ignore worktrees")
     git(project, "push", "-q", "origin", "main")
     git(project, "worktree", "add", "-q", "-b", _NAME, str(project / _RELATIVE))
+    # A branch with a commit of its own, merged: a worktree that never started is kept.
+    commit_file(project / _RELATIVE, "work.txt", "done\n", "work")
+    git(project, "merge", "-q", "--ff-only", _NAME)
+    git(project, "push", "-q", "origin", "main")
     (project / ".claude" / "hooks-daemon").mkdir(parents=True, exist_ok=True)
     return built.tree
 
@@ -154,7 +157,7 @@ def _reap(
     return cmd_worktree_reap(
         args,
         age_fn=lambda _p: 999_999.0,
-        process_cwds_fn=lambda: {},
+        process_cwds_fn=lambda: {1: Path("/elsewhere")},
         evacuate_seams=EvacuateSeams(
             confirm=confirm,
             wall_clock=lambda: now,
@@ -230,29 +233,42 @@ class TestMinimum:
         assert (main_scratch / "old" / "sub" / "b.txt").read_bytes() == b"beta"
         assert (main_scratch / "young.txt").read_bytes() == b"not yet due"
 
-    def test_no_terminal_keeps_the_worktree_and_creates_no_store(
+    def test_a_merged_scratch_only_worktree_is_reaped_with_no_terminal(
         self,
         tree: ScratchTree,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         now = _due_and_young(tree)
-        monkeypatch.setattr("sys.stdin", _Stream(f"evacuate {_RELATIVE}\n", tty=False))
+        monkeypatch.setattr("sys.stdin", _Stream("", tty=False))
+
+        rc = _reap(tree, reap=True, now=now)
+
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert not _worktree(tree).exists(), out
+        assert len(_restore_ids(out)) == 2, out
+        assert "terminal" not in out
+
+    def test_a_worktree_with_a_commit_ahead_is_kept_and_not_archived(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        now = _due_and_young(tree)
+        commit_file(_worktree(tree), "ahead.txt", "unmerged\n", "unmerged work")
 
         rc = _reap(tree, reap=True, now=now)
 
         out = capsys.readouterr().out
         assert rc == 1
         assert _worktree(tree).is_dir()
-        assert (_scratch(tree) / "young.txt").read_bytes() == b"not yet due"
         assert not _store(tree).exists()
-        assert f"worktree-reap --reap --only {_NAME}" in out
+        assert "KEEP" in out
 
-    def test_session_children_keep_the_worktree_without_asking(
+    def test_a_session_named_link_keeps_the_worktree_without_asking(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
         now = _due_and_young(tree)
-        _write(_scratch(tree) / _SESSION / "child.txt", b"session work", now - 5 * _DAY)
+        (_scratch(tree) / _SESSION).symlink_to("/elsewhere")
 
         rc = _reap(tree, reap=True, now=now, confirm=_never_asked)
 
@@ -277,9 +293,12 @@ class TestMinimum:
         out = capsys.readouterr().out
         assert "would remove" not in out.lower()
         assert "young.txt" in out or "2 entr" in out
+        assert "OFFER" in out
+        assert "terminal" not in out
+        assert "--reap archives" in out
 
 
-class TestTheQuestion:
+class TestConsent:
     def _gate(self) -> EvacuationGate:
         return EvacuationGate(
             blockers=(),
@@ -289,50 +308,7 @@ class TestTheQuestion:
             by_verdict=(("DISPOSABLE", 2),),
         )
 
-    @pytest.mark.parametrize(
-        ("stdin_tty", "stdout_tty", "typed", "expected"),
-        [
-            (True, True, f"evacuate {_RELATIVE}\n", True),
-            (False, True, f"evacuate {_RELATIVE}\n", False),
-            (True, False, f"evacuate {_RELATIVE}\n", False),
-            (True, True, "yes\n", False),
-            (True, True, f"evacuate {_RELATIVE}/\n", False),
-            (True, True, "\n", False),
-            (True, True, "", False),
-        ],
-    )
-    def test_only_the_exact_phrase_at_a_terminal_consents(
-        self, stdin_tty: bool, stdout_tty: bool, typed: str, expected: bool
-    ) -> None:
-        prompt = io.StringIO()
-        answer = confirm_evacuate_interactively(
-            _RELATIVE,
-            self._gate(),
-            stdin=_Stream(typed, tty=stdin_tty),
-            stdout=_Stream(tty=stdout_tty),
-            prompt_stream=prompt,
-        )
-        assert answer is expected
-
-    def test_the_prompt_states_what_happens(self) -> None:
-        prompt = io.StringIO()
-        confirm_evacuate_interactively(
-            _RELATIVE,
-            self._gate(),
-            stdin=_Stream("no\n", tty=True),
-            stdout=_Stream(tty=True),
-            prompt_stream=prompt,
-        )
-        text = prompt.getvalue()
-        assert _RELATIVE in text
-        assert "2 entries" in text
-        assert "1 not yet due" in text
-        assert "DISPOSABLE 2" in text
-        assert "restore" in text
-        assert "removed" in text
-        assert f"evacuate {_RELATIVE}" in text
-
-    def test_no_option_stands_in_for_the_question(self) -> None:
+    def test_no_option_stands_in_for_the_consent(self) -> None:
         args = build_parser().parse_args(["worktree-reap"])
         keys = [key for key in vars(args) if "confirm" in key or "yes" in key]
         assert keys == []
@@ -445,43 +421,6 @@ def _store_ids(tree: ScratchTree) -> list[str]:
     return sorted(record.archive_id for record in _store_records(tree).values())
 
 
-class TestThroughTheRealPrompt:
-    @pytest.mark.parametrize(
-        "typed",
-        [f"evacuate {_RELATIVE}x\n", "evacuate\n", "\n", ""],
-        ids=["wrong-phrase", "bare-word", "empty-line", "end-of-input"],
-    )
-    def test_anything_but_the_phrase_keeps_everything(
-        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch, typed: str
-    ) -> None:
-        now = _due_and_young(tree)
-        before = _inodes(_worktree(tree))
-        prompt = io.StringIO()
-        out = _Stream(tty=True)
-        monkeypatch.setattr("sys.stdin", _Stream(typed, tty=True))
-        monkeypatch.setattr("sys.stdout", out)
-        monkeypatch.setattr("sys.stderr", prompt)
-
-        rc = _reap(tree, reap=True, now=now)
-
-        assert f"Type 'evacuate {_RELATIVE}'" in prompt.getvalue()
-        assert rc == 1
-        assert _inodes(_worktree(tree)) == before
-        assert not _store(tree).exists()
-        assert f"worktree-reap --reap --only {_NAME}" in out.getvalue()
-
-    def test_the_phrase_itself_reaps(
-        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        now = _due_and_young(tree)
-        monkeypatch.setattr("sys.stdin", _Stream(f"evacuate {_RELATIVE}\n", tty=True))
-        monkeypatch.setattr("sys.stdout", _Stream(tty=True))
-        monkeypatch.setattr("sys.stderr", io.StringIO())
-
-        assert _reap(tree, reap=True, now=now) == 0
-        assert not _worktree(tree).exists()
-
-
 def _state(tree: ScratchTree) -> WorktreeState:
     return WorktreeState(
         name=_NAME,
@@ -521,7 +460,10 @@ class TestBackgroundRecords:
         record = _background_file(_main(tree) if checkout == "main" else _worktree(tree))
         record.parent.mkdir(parents=True, exist_ok=True)
         command = f"tail -f {_scratch(tree).resolve()}/old/a.txt"
-        record.write_text(json.dumps({"command": command}) + "\n", encoding="utf-8")
+        # A running pid: a record not shown running holds a quiet entry no longer than
+        # the evacuation's quiet window (N838, N846), and this entry is quiet.
+        line = {"command": command, "recorded_at": now, "pid": os.getpid()}
+        record.write_text(json.dumps(line) + "\n", encoding="utf-8")
 
         result = evacuate_scratch(
             _main(tree), _state(tree), reap=True, seams=_seams(now, confirm=_never_asked)
@@ -719,11 +661,13 @@ _OTHER = "agent-evac-2"
 def _add_worktree(tree: ScratchTree, name: str) -> Path:
     path = _main(tree) / ".claude" / "worktrees" / name
     git(_main(tree), "worktree", "add", "-q", "-b", name, str(path))
+    commit_file(path, f"{name}.txt", "done\n", f"work of {name}")
+    git(_main(tree), "merge", "-q", "--ff-only", name)
     return path
 
 
 class TestTheHousekeepingStep:
-    def test_with_no_terminal_it_reaps_a_clean_worktree_and_keeps_one_with_scratch(
+    def test_with_no_terminal_it_reaps_a_clean_worktree_and_archives_the_scratch_one(
         self,
         tree: ScratchTree,
         monkeypatch: pytest.MonkeyPatch,
@@ -738,8 +682,7 @@ class TestTheHousekeepingStep:
         step = next(step for step in mutating_steps() if step.name == "worktree-reap-reap")
         args = build_parser().parse_args(list(step.cli_argv))
         args.project_root = str(_main(tree))
-        # The phrase is on stdin, but stdin is no terminal: it must not count.
-        monkeypatch.setattr("sys.stdin", _Stream(f"evacuate {_RELATIVE}\n", tty=False))
+        monkeypatch.setattr("sys.stdin", _Stream("", tty=False))
 
         cmd_worktree_reap(
             args,
@@ -751,11 +694,10 @@ class TestTheHousekeepingStep:
         out = capsys.readouterr().out
         assert not clean.exists(), out
         assert any(line.startswith("REAPED") and _OTHER in line for line in out.splitlines()), out
-        assert _worktree(tree).is_dir()
-        for relative, content in files.items():
-            assert (_scratch(tree) / relative).read_bytes() == content
-        assert not _store(tree).exists()
-        assert f"worktree-reap --reap --only {_NAME}" in _keep_text(out), out
+        assert not _worktree(tree).exists(), out
+        assert files
+        assert _store(tree).is_dir()
+        assert _restore_ids(out), out
 
 
 class TestEvacuationExpiresNothing:
@@ -793,7 +735,7 @@ class TestEvacuationExpiresNothing:
             assert record.archive_id in listed, listed
 
 
-_BLOCKING = frozenset({"KEPT", "PROTECTED", "REFERENCED", "STUCK"})
+_BLOCKING = frozenset({"KEPT", "PROTECTED", "STUCK"})
 _KINDS = ("due_file", "due_dir", "young", "due_file", "kept", "live", "session", "fresh")
 
 
@@ -845,15 +787,28 @@ def _oracle(tree: ScratchTree, now: float, cwds: dict[int, Path]) -> list[str]:
         config=config.scratch,
         reference_roots=tuple(config.reference_repos.roots),
     )
+    quiet_seconds = config.branches.evacuation_quiet_minutes * 60.0
     document = report_json(sources.classify(root))
     if not document["complete"]:
         return ["incomplete"]
-    rows = [row for report in (document, *document["sessions"]) for row in report["entries"]]
-    return [
-        f"{row['name']}: {row['verdict']}"
-        for row in rows
-        if row["verdict"] in _BLOCKING or (row["verdict"] == "LIVE" and row["ttl_hold"] is None)
+    # A session container is never archived whole: its children are the rows that hold.
+    split = {Path(sub["root"]).name for sub in document["sessions"]}
+    rows = [row for row in document["entries"] if row["name"] not in split] + [
+        row for sub in document["sessions"] for row in sub["entries"]
     ]
+    return [f"{row['name']}: {row['verdict']}" for row in rows if _holds(row, quiet_seconds)]
+
+
+def _holds(row: dict[str, Any], quiet_seconds: float) -> bool:
+    """Whether a reap must keep the worktree for ``row`` (Plan 00646 Task 2.9 widened the young rows)."""
+    if row["verdict"] in _BLOCKING:
+        return True
+    if row["verdict"] != "LIVE":
+        return False
+    if row["ttl_hold"] is None:
+        return True
+    # Young: held by its age alone, so only a holding verdict underneath or a write inside the window.
+    return row["ttl_hold"] in {"KEPT", "PROTECTED", "STUCK"} or row["idle_seconds"] < quiet_seconds
 
 
 class TestProperty:
@@ -878,7 +833,7 @@ class TestProperty:
             cmd_worktree_reap(
                 args,
                 age_fn=lambda _p: 999_999.0,
-                process_cwds_fn=lambda: {},
+                process_cwds_fn=lambda: {1: Path("/elsewhere")},
                 evacuate_seams=EvacuateSeams(
                     confirm=_yes, wall_clock=_clock_at(now), process_cwds=_cwds_of(cwds)
                 ),
@@ -890,3 +845,48 @@ class TestProperty:
             assert gone or holding, (seed, out)
             reaped += gone
         assert reaped >= 1
+
+
+class TestOtherSideWorktreeIsNeverEvacuated:
+    """Plan 00646 Task 1.4: a worktree made on the other side is judged from there."""
+
+    def test_a_foreign_side_record_is_refused_and_scratch_untouched(
+        self, tree: ScratchTree
+    ) -> None:
+        main = _main(tree)
+        wt = _worktree(tree)
+        recorded = f"/nonexistent-root/{_RELATIVE}"
+        (wt / ".git").write_text(f"gitdir: /nonexistent-root/.git/worktrees/{_NAME}\n")
+        (main / ".git" / "worktrees" / _NAME / "gitdir").write_text(f"{recorded}/.git\n")
+        _write(_scratch(tree) / "old" / "a.txt", b"alpha", time.time() - 5 * _DAY)
+        before = _inodes(wt)
+        state = dataclasses.replace(_state(tree), path=Path(recorded))
+
+        result = evacuate_scratch(
+            main, state, reap=True, seams=_seams(time.time(), confirm=_never_asked)
+        )
+
+        assert not result.evacuated
+        assert any("judge from the other side" in line for line in result.lines), result.lines
+        assert _inodes(wt) == before
+        assert not _store(tree).exists()
+
+    def test_an_unverifiable_record_is_refused_and_scratch_untouched(
+        self, tree: ScratchTree
+    ) -> None:
+        main = _main(tree)
+        wt = _worktree(tree)
+        recorded = main / ".claude" / "worktrees" / "ghost"
+        (main / ".git" / "worktrees" / _NAME / "gitdir").write_text(f"{recorded}/.git\n")
+        _write(_scratch(tree) / "old" / "a.txt", b"alpha", time.time() - 5 * _DAY)
+        before = _inodes(wt)
+        state = dataclasses.replace(_state(tree), path=recorded)
+
+        result = evacuate_scratch(
+            main, state, reap=True, seams=_seams(time.time(), confirm=_never_asked)
+        )
+
+        assert not result.evacuated
+        assert any("could not verify which side" in line for line in result.lines), result.lines
+        assert _inodes(wt) == before
+        assert not _store(tree).exists()

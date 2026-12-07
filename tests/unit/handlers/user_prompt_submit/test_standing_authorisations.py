@@ -21,16 +21,19 @@ import pytest
 
 from claude_code_hooks_daemon.constants import HandlerID, Priority
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.user_prompt_submit import standing_authorisations
 from claude_code_hooks_daemon.handlers.user_prompt_submit.standing_authorisations import (
     _SIGNAL_SUBDIR,
     _SIGNAL_SUFFIX,
     _SOURCE_REINFORCEMENT,
     AUTHORISATION_COMMIT_PUSH_CADENCE,
+    AUTHORISATION_DAEMON_AUTO_UPGRADE,
     AUTHORISATION_SCRATCH_EXPIRED_CLEANUP,
     AUTHORISATION_SUBAGENT_DELEGATION,
     AUTHORISATION_WORKFLOWS,
     SUPERVISOR_CHANNEL_HEADER,
     StandingAuthorisationsHandler,
+    auto_upgrade_authorised,
     write_standing_auth_signal,
 )
 
@@ -71,9 +74,14 @@ class TestNothingIsAuthorisedByDefault:
         assert result.decision == Decision.ALLOW
 
     def test_every_builtin_entry_ships_disabled(self) -> None:
-        """The default set exists to be discoverable, not to be active."""
+        """The default set exists to be discoverable, not to be active.
+
+        Plan 00625 owner ruling: `daemon-auto-upgrade` ships off too and is
+        rolled out one project at a time, so no id is enabled on a fresh handler.
+        """
         handler = StandingAuthorisationsHandler()
         assert handler._resolve_entries() == []
+        assert handler._enabled_ids() == set()
 
     def test_explicitly_disabled_entry_stays_silent(self) -> None:
         handler = StandingAuthorisationsHandler()
@@ -160,6 +168,7 @@ class TestEnablingAnAuthorisation:
         assert handler.handle(_hook_input()).context == []
 
 
+@pytest.mark.usefixtures("signature_gate_wired")
 class TestTextIsARecordedRequestNeverACountermand:
     """Decision 2 — the single most important property of this handler."""
 
@@ -170,6 +179,7 @@ class TestTextIsARecordedRequestNeverACountermand:
             AUTHORISATION_WORKFLOWS,
             AUTHORISATION_COMMIT_PUSH_CADENCE,
             AUTHORISATION_SCRATCH_EXPIRED_CLEANUP,
+            AUTHORISATION_DAEMON_AUTO_UPGRADE,
         ],
     )
     def test_no_entry_tells_the_agent_to_disregard_instructions(self, entry_id: str) -> None:
@@ -186,6 +196,7 @@ class TestTextIsARecordedRequestNeverACountermand:
             AUTHORISATION_WORKFLOWS,
             AUTHORISATION_COMMIT_PUSH_CADENCE,
             AUTHORISATION_SCRATCH_EXPIRED_CLEANUP,
+            AUTHORISATION_DAEMON_AUTO_UPGRADE,
         ],
     )
     def test_every_entry_attributes_the_request_to_the_project(self, entry_id: str) -> None:
@@ -230,6 +241,169 @@ class TestScratchExpiredCleanupConfig:
         assert AUTHORISATION_SCRATCH_EXPIRED_CLEANUP not in (
             StandingAuthorisationsHandler()._enabled_ids()
         )
+
+
+_AUTO_UPGRADE_ON: dict[str, Any] = {"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": True}
+_ON_CONFIG: dict[str, Any] = {"options": {"authorisations": [_AUTO_UPGRADE_ON]}}
+
+
+class TestAutoUpgradeIsInertUntilPhase9:
+    """Review Blocker 2: without release tag signature verification the entry does nothing."""
+
+    def test_an_opted_in_project_hears_nothing(self) -> None:
+        handler = StandingAuthorisationsHandler()
+        handler._authorisations = [dict(_AUTO_UPGRADE_ON)]
+        assert handler.handle(_hook_input()).context == []
+        assert AUTHORISATION_DAEMON_AUTO_UPGRADE not in handler._enabled_ids()
+
+    def test_the_other_entries_are_unaffected(self) -> None:
+        handler = StandingAuthorisationsHandler()
+        handler._authorisations = [
+            dict(_AUTO_UPGRADE_ON),
+            {"id": AUTHORISATION_WORKFLOWS, "enabled": True},
+        ]
+        assert len(handler.handle(_hook_input()).context) == 1
+
+    def test_claude_md_says_it_is_inert(self) -> None:
+        guidance = StandingAuthorisationsHandler().get_claude_md()
+        assert guidance is not None
+        assert "inert" in guidance
+        assert "Phase 9" in guidance
+
+
+@pytest.fixture
+def signature_gate_wired(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate Plan 00625 Phase 9 being wired."""
+    monkeypatch.setattr(standing_authorisations, "UNATTENDED_SIGNATURE_GATE_WIRED", True)
+
+
+@pytest.mark.usefixtures("signature_gate_wired")
+class TestDaemonAutoUpgrade:
+    """Plan 00625: off by default; a project opts in with one config line.
+
+    Owner ruling (relayed): roll automatic upgrades out progressively, so the
+    entry ships disabled like every other and each project turns it on itself.
+    """
+
+    def _handler(self, authorisations: list[Any] | None) -> StandingAuthorisationsHandler:
+        handler = StandingAuthorisationsHandler()
+        handler._authorisations = authorisations
+        return handler
+
+    def _text(self, handler: StandingAuthorisationsHandler) -> str:
+        return " ".join(handler.handle(_hook_input()).context)
+
+    def test_absent_entry_is_silent(self) -> None:
+        assert self._text(self._handler(None)) == ""
+
+    def test_recorded_entry_is_injected_as_the_projects_request(self) -> None:
+        text = self._text(self._handler([dict(_AUTO_UPGRADE_ON)]))
+        assert "on file for this project" in text
+        assert "recorded in" in text
+        assert "--unattended" in text
+        assert "shipped default" not in text
+
+    def test_text_states_what_it_does_not_cover(self) -> None:
+        text = self._text(self._handler([dict(_AUTO_UPGRADE_ON)]))
+        for phrase in ("MAJOR", "READ THIS FIRST", "release in progress", "failed"):
+            assert phrase in text
+
+    @pytest.mark.parametrize("value", [False, "no", "true", "True", 1, None, "on"])
+    def test_listed_entry_not_exactly_true_is_silent(self, value: Any) -> None:
+        handler = self._handler([{"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": value}])
+        assert self._text(handler) == ""
+
+    def test_listed_entry_without_enabled_is_silent(self) -> None:
+        handler = self._handler([{"id": AUTHORISATION_DAEMON_AUTO_UPGRADE}])
+        assert self._text(handler) == ""
+
+    def test_a_conflicting_second_entry_switches_it_off(self) -> None:
+        # Two entries for one id that disagree: the opt-out wins (fail closed).
+        handler = self._handler(
+            [dict(_AUTO_UPGRADE_ON), {"id": AUTHORISATION_DAEMON_AUTO_UPGRADE, "enabled": False}]
+        )
+        assert self._text(handler) == ""
+        assert AUTHORISATION_DAEMON_AUTO_UPGRADE not in handler._enabled_ids()
+
+    def test_short_form_names_where_it_is_recorded(self) -> None:
+        handler = self._handler([dict(_AUTO_UPGRADE_ON)])
+        clock = _FakeClock()
+        handler._clock = clock
+        handler.handle(_hook_input())
+        clock.advance(handler._interval_minutes * 60 + 1)
+        later = " ".join(handler.handle(_hook_input()).context)
+        assert "--unattended" in later
+        assert "hooks-daemon.yaml" in later
+
+    def test_supervisor_channel_names_it(self) -> None:
+        lines = self._handler([dict(_AUTO_UPGRADE_ON)])._render_supervisor_lines()
+        assert "automatic daemon upgrades" in lines[1]
+
+    def test_claude_md_lists_the_id_and_keeps_every_entry_disabled(self) -> None:
+        guidance = StandingAuthorisationsHandler().get_claude_md()
+        assert guidance is not None
+        assert AUTHORISATION_DAEMON_AUTO_UPGRADE in guidance
+        assert "Every entry ships disabled" in guidance
+
+    def test_the_shipped_example_lists_it_disabled(self) -> None:
+        configured = _configured_authorisations(
+            _REPO_ROOT / ".claude" / "hooks-daemon.yaml.example"
+        )
+        assert configured[AUTHORISATION_DAEMON_AUTO_UPGRADE] is False
+
+    def test_this_repo_does_not_enable_it_yet(self) -> None:
+        # The owner's rollout: this repo is the canary, switched on in a
+        # separate step AFTER the feature merges, never in the feature PR.
+        configured = _configured_authorisations(_REPO_ROOT / ".claude" / "hooks-daemon.yaml")
+        assert configured[AUTHORISATION_DAEMON_AUTO_UPGRADE] is False
+
+
+class TestAutoUpgradeAuthorised:
+    """The installed pre-check's reader: authorised only by an explicit opt-in."""
+
+    def test_no_config_is_not_authorised(self) -> None:
+        assert auto_upgrade_authorised(None) is False
+
+    def test_empty_block_is_not_authorised(self) -> None:
+        assert auto_upgrade_authorised({}) is False
+
+    def test_entry_absent_is_not_authorised(self) -> None:
+        config = {"enabled": True, "options": {"authorisations": [{"id": "x", "enabled": True}]}}
+        assert auto_upgrade_authorised(config) is False
+
+    def test_explicit_true_is_authorised(self) -> None:
+        assert auto_upgrade_authorised(_ON_CONFIG) is True
+
+    def test_explicit_true_with_handler_enabled_true_is_authorised(self) -> None:
+        assert auto_upgrade_authorised({"enabled": True, **_ON_CONFIG}) is True
+
+    @pytest.mark.parametrize("value", [False, "false", "true", 1, "no", None])
+    def test_listed_entry_not_exactly_true_is_not_authorised(self, value: Any) -> None:
+        config = {"options": {"authorisations": [{"id": "daemon-auto-upgrade", "enabled": value}]}}
+        assert auto_upgrade_authorised(config) is False
+
+    @pytest.mark.parametrize("value", [False, "false", "true", 0, None])
+    def test_handler_enabled_not_exactly_true_is_not_authorised(self, value: Any) -> None:
+        assert auto_upgrade_authorised({"enabled": value, **_ON_CONFIG}) is False
+
+    def test_a_conflicting_second_entry_is_not_authorised(self) -> None:
+        config = {
+            "options": {
+                "authorisations": [
+                    _AUTO_UPGRADE_ON,
+                    {"id": "daemon-auto-upgrade", "enabled": False},
+                ]
+            }
+        }
+        assert auto_upgrade_authorised(config) is False
+
+    def test_malformed_shapes_are_not_authorised(self) -> None:
+        assert auto_upgrade_authorised({"options": {"authorisations": "nope"}}) is False
+        assert (
+            auto_upgrade_authorised({"options": {"authorisations": {"daemon-auto-upgrade": True}}})
+            is False
+        )
+        assert auto_upgrade_authorised({"options": "nope"}) is False
 
 
 class TestMatches:

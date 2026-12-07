@@ -120,6 +120,9 @@ class TestHandle:
         work = _git(repo, "commit-tree", tree, "-p", "main", "-m", "unmerged work").strip()
         sha = _git(repo, "commit-tree", tree, "-p", work, "-m", message).strip()
         _git(repo, "update-ref", "refs/heads/held", sha)
+        other_work = _git(repo, "commit-tree", tree, "-p", "main", "-m", "other work").strip()
+        other = _git(repo, "commit-tree", tree, "-p", other_work, "-m", message).strip()
+        _git(repo, "update-ref", "refs/heads/held2", other)
         handler._branches = handler._branches.model_copy(
             update={
                 "wip": BranchWipConfig(cap=9, mode="block"),

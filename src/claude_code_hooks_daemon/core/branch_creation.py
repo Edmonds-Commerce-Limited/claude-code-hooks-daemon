@@ -21,6 +21,7 @@ import re
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cache
 from pathlib import Path
 from typing import Final, Literal
 
@@ -49,6 +50,13 @@ from claude_code_hooks_daemon.core.branch_park import (
     park_covers_tip,
     park_marked_refs,
     read_park_records,
+)
+from claude_code_hooks_daemon.core.branch_reflog import (
+    creation_time,
+    parse_reflogs,
+    read_common_dir,
+    reflogs_args,
+    unstarted_names,
 )
 from claude_code_hooks_daemon.core.branch_stacks import (
     WorkStack,
@@ -501,7 +509,62 @@ def _merged_refnames(
         logger.info("branch_creation: merged listing failed: %s", result.stderr.strip())
         return set()
     merged = {line for line in result.stdout.splitlines() if line}
+    merged -= _unstarted_refnames(repo, config, refs, default, merged)
     return merged | _proven_refnames(repo, config, refs, targets, merged)
+
+
+def _unstarted_refnames(
+    repo: Path, config: BranchesConfig, refs: list[_Ref], default: str | None, merged: set[str]
+) -> set[str]:
+    """The merged-looking local work refs that are just-created open work, not merged.
+
+    The inventory's rule (:func:`branch_reflog.judge_branch`), read through the one
+    batched ``git log -g`` its reflog read uses: a local branch with no commit of its
+    own, younger than ``unstarted_grace_hours``, sits at the default tip and so lists
+    as merged until its first commit. Remote refs are never unstarted. A failed
+    reflog call leaves the batch unreadable, which ages every candidate by its
+    creation time instead, so it is held open only while young: the guard over-counts
+    open work rather than under-counting it, the direction this module already takes.
+    """
+    candidates = {
+        ref.name: ref
+        for ref in refs
+        if ref.local and ref.refname in merged and is_work_branch(ref.name, config, default)
+    }
+    if not candidates:
+        return set()
+    names = sorted(candidates)
+    result = run_git(repo, *reflogs_args(names), timeout=branch_metadata_timeout())
+    reflogs = parse_reflogs(result)
+    if reflogs is None:
+        logger.info(
+            "branch_creation: reflog read failed, ageing by creation time: %s",
+            result.stderr.strip() or f"git exited {result.returncode}",
+        )
+
+    @cache
+    def worktrees() -> Mapping[str, Path] | None:
+        return worktrees_by_branch(repo)
+
+    @cache
+    def common_dir() -> Path | None:
+        return read_common_dir(repo, timeout=branch_metadata_timeout())
+
+    def created(name: str) -> int:
+        return creation_time(
+            name, candidates[name].committed, worktrees=worktrees(), common_dir=common_dir()
+        )
+
+    return {
+        candidates[name].refname
+        for name in unstarted_names(
+            names,
+            reflogs,
+            now=time.time(),
+            grace_seconds=config.unstarted_grace_hours * 3600,
+            fallback_created=created,
+        )
+    }
 
 
 def _carried_refnames(
@@ -813,14 +876,19 @@ def _parked_pool_lines(
     stale_names = {work.name for work in stale}
     head = f"Parked branches: {len(parked)} (cap {cap}, branches.parked.cap)"
     if len(parked) >= cap:
-        head += " are at the cap"
+        head += " are over the cap" if len(parked) > cap else " are at the cap"
     if stale:
         head += (
             f"; {len(stale)} stale (past branches.parked.max_age_days "
             f"{config.effective_pool_max_age(Pool.PARKED)})"
         )
+    advice = (
+        "Clear or merge one before starting another"
+        if len(parked) > cap or stale
+        else "Creating is still allowed, but clear or merge one soon"
+    )
     lines = [
-        f"{head}. Clear or merge one before starting another, or delete it "
+        f"{head}. {advice}, or delete it "
         f"({POOL_DELETE_CONDITION}); {POOL_PARK_CLAUSE} if it must be re-parked:"
     ]
     park = daemon_cli_command_for_docs("branch-park")
@@ -852,6 +920,17 @@ def _stale_merged(merged: list[_Work]) -> list[_Work]:
     return [work for work in merged if work.stale]
 
 
+#: The route for a merged branch that has a worktree (N845): the sweep first, a keep
+#: only for what the sweep still refuses (its KEEP line names the entry).
+MERGED_WORKTREE_ROUTE: Final[str] = (
+    "`{sweep}` archives its worktree's untracked/scratch/ into the main checkout's "
+    "store (each entry restorable with scratch-sweep restore), then removes the "
+    "worktree and deletes the branch. The sweep still refuses a scratch entry that is "
+    "KEPT, PROTECTED or in use, and its KEEP line names it: resolve that entry, or "
+    "keep the branch on purpose with `{keep_fix}`"
+)
+
+
 def _merged_pool_lines(
     merged: list[_Work],
     stale: list[_Work],
@@ -864,7 +943,7 @@ def _merged_pool_lines(
     stale_names = {work.name for work in stale}
     head = f"Merged branches: {len(merged)} (cap {cap}, branches.merged.cap)"
     if len(merged) >= cap:
-        head += " are at the cap"
+        head += " are over the cap" if len(merged) > cap else " are at the cap"
     if stale:
         head += (
             f"; {len(stale)} stale (neither deleted nor kept: stale from day 0 whatever its "
@@ -880,15 +959,22 @@ def _merged_pool_lines(
         "counts), or keep one with a reason:",
         sweep_clean_line(remote=remote),
     ]
-    fixes = [sweep_clean_command(remote=remote)]
+    sweep = sweep_clean_command(remote=remote)
+    fixes = [sweep]
     ordered = sorted(
         merged, key=lambda work: (work.name not in stale_names, work.committed, work.name)
     )
     for work in ordered[:DENY_LIST_LIMIT]:
         flag = "  [STALE]" if work.name in stale_names else ""
-        keep_fix = f"{keep} {work.name} --reason ..."
-        fixes.append(keep_fix)
         lines.append(f"  - {_detail(work, now, worktrees)}{flag}")
+        keep_fix = f"{keep} {work.name} --reason ..."
+        if worktrees is not None and work.name in worktrees:
+            # N845: the sweep archives a merged worktree's scratch restorably; a keep
+            # is only the fallback for an entry the sweep still refuses.
+            route = MERGED_WORKTREE_ROUTE.format(sweep=sweep, keep_fix=keep_fix)
+            lines.append(f"      -> {route}")
+            continue
+        fixes.append(keep_fix)
         lines.append(f"      -> keep it: {keep_fix}")
     if len(ordered) > DENY_LIST_LIMIT:
         lines.append(f"  ... and {len(ordered) - DENY_LIST_LIMIT} more")
@@ -1100,7 +1186,10 @@ def creation_report(
         sections.append(
             ReportSection(
                 RuleID.BRANCH_PARKED_POOL,
-                config.parked.mode == "block",
+                # A cap is the number allowed: at it creation only warns (issue 387);
+                # a pool over it, or a stale park, refuses.
+                config.parked.mode == "block"
+                and (len(parked) > config.effective_pool_cap(Pool.PARKED) or bool(stale_parked)),
                 True,
                 tuple(lines),
                 tuple(fixes),
@@ -1111,7 +1200,9 @@ def creation_report(
         sections.append(
             ReportSection(
                 RuleID.BRANCH_MERGED_POOL,
-                config.merged.mode == "block",
+                # Same as the parked pool: at the cap it warns, over it or stale it refuses.
+                config.merged.mode == "block"
+                and (len(merged) > config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)),
                 True,
                 tuple(lines),
                 tuple(fixes),

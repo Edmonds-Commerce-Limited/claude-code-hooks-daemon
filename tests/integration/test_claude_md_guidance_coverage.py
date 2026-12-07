@@ -97,6 +97,9 @@ _EARNS_GUIDANCE: dict[str, str] = {
         "T1 denies a subagent's tool calls past hard_tokens outside the handoff steps"
     ),
     "UsagePauseToolGateHandler": "T1 denies every tool but the cron tools while usage-paused",
+    "UsageSpawnCutoffHandler": (
+        "T1 denies new sub-agents, workflows and background Bash near the usage limit"
+    ),
     "UsagePauseGateHandler": (
         "T2 changes what the agent must do: the pause directive says to replace every cron "
         "and stop, and to ignore the triggering request"
@@ -1033,11 +1036,14 @@ class TestGuidanceActuallyReachesClaudeMd:
         classes = _discover_handler_classes()
         present = self._markers_in_claude_md()
 
+        # Promoted prose is marked by display name; a tiered handler or
+        # advisory line names its handler by config key (Plan 00644).
         missing = sorted(
             f"{class_name} (name={classes[class_name]().name})"
             for class_name in _EARNS_GUIDANCE
             if class_name not in _DORMANT_IN_THIS_PROJECT
             and classes[class_name]().name not in present
+            and classes[class_name]().config_key not in present
         )
 
         assert not missing, (

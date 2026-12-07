@@ -65,6 +65,10 @@ class RuleID:
     #: A patch saved where git does not track it, then the worktree/branch destroyed.
     GIT_EVACUATE_THEN_DESTROY: str = "R-GIT-EVACUATE-THEN-DESTROY"
 
+    #: git worktree prune, or worktree remove of a record the other side of a shared
+    #: checkout may own — deletes that side's live worktree registration.
+    GIT_WORKTREE_PRUNE_OTHER_SIDE: str = "R-GIT-WORKTREE-PRUNE-OTHER-SIDE"
+
     #: git commit --amend — rewrites the previous commit.
     GIT_COMMIT_AMEND: str = "R-GIT-COMMIT-AMEND"
 
@@ -75,10 +79,10 @@ class RuleID:
     #: creating a branch while an unmerged, unparked branch is at the dormancy block stage.
     BRANCH_DORMANT: str = "R-BRANCH-DORMANT"
 
-    #: creating a branch while the parked pool is at its cap or holds a stale parked branch.
+    #: creating a branch while the parked pool is past its cap or holds a stale parked branch.
     BRANCH_PARKED_POOL: str = "R-BRANCH-PARKED-POOL"
 
-    #: creating a branch while the merged-not-deleted pool is at its cap or holds a stale branch.
+    #: creating a branch while the merged-not-deleted pool is past its cap or holds a stale branch.
     BRANCH_MERGED_POOL: str = "R-BRANCH-MERGED-POOL"
 
     #: a stop that leaves a dirty worktree, unpushed commits or a merged branch behind.
@@ -780,6 +784,10 @@ class RuleID:
     #: A Stop refused while a usage-paused session's crons are not yet exactly
     #: the one resume cron.
     USAGE_PAUSE_STOP: str = "R-USAGE-PAUSE-STOP"
+
+    #: A main-thread Agent/Task, Workflow or background Bash refused because a
+    #: usage window is at or above its spawn cutoff (Plan 00479 Task 7.1).
+    USAGE_SPAWN_CUTOFF: str = "R-USAGE-SPAWN-CUTOFF"
 
     # ------------------------------------------------------------------
     # lsp_noise_checker handler (Plan 00368) — both advisory

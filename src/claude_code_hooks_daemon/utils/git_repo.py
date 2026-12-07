@@ -26,19 +26,26 @@ from __future__ import annotations
 
 import logging
 import os
+import selectors
+import signal
 import subprocess  # nosec B404 — only ever runs the trusted system ``git`` binary
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol, TypeVar
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.realpath import realpath
+from claude_code_hooks_daemon.utils.safe_signal import (
+    RefusedSignalTarget,
+    signal_own_session_group,
+)
 from claude_code_hooks_daemon.utils.secret_file_matching import (
     path_is_protected,
     resolve_configured_patterns,
@@ -177,8 +184,10 @@ def strip_branch_ref(refname: str) -> str:
 
 _WORKTREE_LINE_PREFIX: Final[str] = "worktree "
 _BRANCH_LINE_PREFIX: Final[str] = "branch " + HEADS_PREFIX
+_HEAD_LINE_PREFIX: Final[str] = "HEAD "
 _LOCKED_MARKER: Final[str] = "locked"
 _PRUNABLE_MARKER: Final[str] = "prunable"
+_BARE_MARKER: Final[str] = "bare"
 
 
 @dataclass(frozen=True)
@@ -190,12 +199,65 @@ class WorktreeRecord:
         branch: The bare branch it has checked out, or None when detached.
         locked: Whether it carries a ``locked`` line (a deliberate hold).
         prunable: Whether git marks it ``prunable`` (its directory is gone).
+        bare: Whether it is the bare repository itself (a ``bare`` line).
+        lock_reason: The text after ``locked`` (``""`` for a lock with no
+            reason), or None when the record is not locked.
+        head: The commit its ``HEAD`` line names (read from git's admin entry,
+            so present even when the directory is gone), or None.
     """
 
     path: Path
     branch: str | None
     locked: bool
     prunable: bool
+    bare: bool = False
+    lock_reason: str | None = None
+    head: str | None = None
+
+
+_C_ESCAPES: Final[dict[str, int]] = {
+    "a": 0x07,
+    "b": 0x08,
+    "f": 0x0C,
+    "n": 0x0A,
+    "r": 0x0D,
+    "t": 0x09,
+    "v": 0x0B,
+    '"': 0x22,
+    "\\": 0x5C,
+}
+
+
+def _c_unquote(text: str) -> str:
+    """Undo git's C-style quoting of a porcelain value (``"..."`` with escapes).
+
+    Git quotes a value holding non-ASCII bytes, ``"`` or ``\\`` (quote.c
+    ``quote_c_style``): bytes above 0x7f become ``\\ooo`` octal. A value that
+    is not wholly enclosed in quotes is returned unchanged.
+    """
+    if len(text) < 2 or not (text.startswith('"') and text.endswith('"')):
+        return text
+    body = text[1:-1]
+    out = bytearray()
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char != "\\" or index + 1 == len(body):
+            out += char.encode("utf-8")
+            index += 1
+            continue
+        escape = body[index + 1]
+        octal = body[index + 1 : index + 4]
+        if len(octal) == 3 and all(c in "01234567" for c in octal):
+            out.append(int(octal, 8))
+            index += 4
+        elif escape in _C_ESCAPES:
+            out.append(_C_ESCAPES[escape])
+            index += 2
+        else:
+            out += f"\\{escape}".encode()
+            index += 2
+    return out.decode("utf-8", errors="replace")
 
 
 def parse_worktree_porcelain(listing: str) -> tuple[WorktreeRecord, ...]:
@@ -213,13 +275,18 @@ def parse_worktree_porcelain(listing: str) -> tuple[WorktreeRecord, ...]:
             records.append(WorktreeRecord(path=path, branch=None, locked=False, prunable=False))
         elif not records:
             continue
+        elif line.startswith(_HEAD_LINE_PREFIX):
+            records[-1] = replace(records[-1], head=line[len(_HEAD_LINE_PREFIX) :].strip() or None)
         elif line.startswith(_BRANCH_LINE_PREFIX):
             branch = line[len(_BRANCH_LINE_PREFIX) :].strip()
             records[-1] = replace(records[-1], branch=branch)
         elif line.split(" ", 1)[0] == _LOCKED_MARKER:
-            records[-1] = replace(records[-1], locked=True)
+            reason = line.split(" ", 1)[1] if " " in line else ""
+            records[-1] = replace(records[-1], locked=True, lock_reason=_c_unquote(reason))
         elif line.split(" ", 1)[0] == _PRUNABLE_MARKER:
             records[-1] = replace(records[-1], prunable=True)
+        elif line.strip() == _BARE_MARKER:
+            records[-1] = replace(records[-1], bare=True)
     return tuple(records)
 
 
@@ -298,7 +365,7 @@ def run_git(
 
     Never raises: an absent git binary or a timeout is reported as a non-zero
     ``returncode`` with the reason in ``stderr``. That is the same
-    feature-detection convention :func:`_git_output` documents — 'not a repo' IS
+    feature-detection convention :func:`git_output` documents — 'not a repo' IS
     the answer — and it keeps a wedged git from stalling hook dispatch or
     aborting daemon startup.
 
@@ -332,6 +399,193 @@ def run_git(
         return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", str(exc))
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(argv, _GIT_UNAVAILABLE, "", str(exc))
+
+
+#: Bytes read from a streamed git listing at a time.
+_STREAM_CHUNK_BYTES: Final[int] = 65536
+_NUL: Final[bytes] = b"\0"
+
+
+def run_git_records(
+    cwd: Path,
+    *args: str,
+    on_record: Callable[[bytes], None],
+    timeout: float = Timeout.GIT_CONTEXT,
+    env: Mapping[str, str] | None = None,
+    cancel: threading.Event | None = None,
+) -> int:
+    """Run ``git -C <cwd> <args>`` and hand each NUL-terminated record to ``on_record``.
+
+    For a listing too large to hold: stdout is read in chunks and no more than
+    one chunk plus one partial record is ever in memory, which ``run_git``
+    (it captures everything) cannot offer. ``args`` must make git emit ``-z``
+    records. Returns git's exit status, or ``GIT_TIMED_OUT`` when ``timeout``
+    (or an active :func:`git_deadline`) ran out and git was killed, or the
+    "could not run" status when git could not start. Like :func:`run_git` it
+    never raises for those, and a non-zero status means the records already
+    delivered may be incomplete.
+
+    git runs in its own process group and the whole group is killed on timeout
+    or cancel, so a helper git spawned (an alias, a filter) that still holds the
+    stdout pipe cannot keep this call blocked. Setting ``cancel`` stops git and
+    returns promptly with a non-zero status.
+    """
+    argv = ["git", "-C", str(cwd), *args]
+    active = _DEADLINE.get()
+    if active is not None:
+        timeout = min(timeout, active[0] - active[1]())
+        if timeout <= 0:
+            return GIT_TIMED_OUT
+    try:
+        process = subprocess.Popen(  # nosec B603 B607 — fixed argv, no shell, trusted binary
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=_child_environment(env),
+            start_new_session=True,
+        )
+    except OSError as exc:
+        log_and_continue(
+            logger, exc, reason="a git that cannot start is reported as the could-not-run status"
+        )
+        return _GIT_UNAVAILABLE
+    timed_out = threading.Event()
+
+    def expire() -> None:
+        timed_out.set()
+        _kill_group(process)
+
+    timer = threading.Timer(timeout, expire)
+    timer.start()
+    cancelled = False
+    with process:  # closes the stdout pipe whatever happens below
+        drained = False
+        try:
+            cancelled = _deliver_records(process, on_record, cancel)
+            drained = not cancelled
+        finally:
+            # A drained stdout means every writer, helpers included, has closed
+            # it, so only a cancel or a raising callback leaves git to stop. The
+            # group is killed before the reap, while git's unreaped pid still
+            # holds the group id; the timer stays armed through the wait, so a
+            # git that hangs after closing stdout is still stopped.
+            if not drained:
+                _kill_group(process)
+            status = process.wait()
+            timer.cancel()
+    if timed_out.is_set():
+        return GIT_TIMED_OUT
+    return GIT_CANCELLED if cancelled else status
+
+
+#: Returned when the caller's ``cancel`` event stopped git (not a git exit status).
+GIT_CANCELLED: Final[int] = 130
+#: How often a silent git is checked for a cancel request, in seconds.
+_CANCEL_POLL_SECONDS: Final[float] = 0.1
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    """Kill git's whole process group (git runs as its own session leader).
+
+    Through :func:`signal_own_session_group`, which refuses a reaped leader (its
+    pid may be reused), pid 1 and this process's own group.
+    """
+    try:
+        signal_own_session_group(process, signal.SIGKILL)
+    except ProcessLookupError as exc:
+        log_and_continue(
+            logger, exc, reason="git and its group already exited", level=logging.DEBUG
+        )
+    except RefusedSignalTarget as exc:
+        log_and_continue(
+            logger, exc, reason="a group that is not provably git's is never signalled"
+        )
+
+
+def _deliver_records(
+    process: subprocess.Popen[bytes],
+    on_record: Callable[[bytes], None],
+    cancel: threading.Event | None,
+) -> bool:
+    """Feed ``on_record`` each NUL-terminated record of ``process``'s stdout.
+
+    Returns True when ``cancel`` was set and delivery stopped early.
+    """
+    stream = process.stdout
+    if stream is None:
+        return False
+    pending = b""
+    descriptor = stream.fileno()
+    # A selector, not select.select: that raises for a descriptor numbered 1024
+    # or above, which a long-lived daemon can reach.
+    with selectors.DefaultSelector() as selector:
+        selector.register(descriptor, selectors.EVENT_READ)
+        while True:
+            if cancel is not None:
+                if cancel.is_set():
+                    return True
+                if not selector.select(_CANCEL_POLL_SECONDS):
+                    continue
+            chunk = os.read(descriptor, _STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            *records, pending = (pending + chunk).split(_NUL)
+            for record in records:
+                if record:
+                    on_record(record)
+    if pending:
+        on_record(pending)
+    return False
+
+
+class _HasReturncode(Protocol):
+    """Any git result: the retry only reads its exit status."""
+
+    @property
+    def returncode(self) -> int:
+        """The git exit status."""
+        ...
+
+
+_StatusResult = TypeVar("_StatusResult", bound=_HasReturncode)
+
+
+def git_seconds_allowed(nominal: float) -> float:
+    """``nominal`` seconds, less whatever an enclosing :func:`git_deadline` has left.
+
+    Read BEFORE the git call runs, so a timed-out message reports the time the check
+    really had, not the nominal limit a deadline may have cut.
+    """
+    active = _DEADLINE.get()
+    if active is None:
+        return nominal
+    return min(nominal, max(active[0] - active[1](), 0.0))
+
+
+def worktree_status_seconds_allowed() -> float:
+    """Seconds :func:`run_worktree_status` may spend now: both tries, less any deadline."""
+    return git_seconds_allowed(float(Timeout.GIT_CONTEXT + Timeout.GIT_WORKTREE_STATUS_RETRY))
+
+
+def run_worktree_status(run_fn: Callable[..., _StatusResult], path: Path) -> _StatusResult:
+    """``git status --porcelain`` of the worktree at ``path``, retried once on a timeout.
+
+    A removal-safety check that reads the status on a large repository can
+    outlast the short git limit (GitHub #405); a timeout says nothing about the
+    tree, so it is retried once with ``Timeout.GIT_WORKTREE_STATUS_RETRY``. A
+    second timeout is returned as is (``GIT_TIMED_OUT``) for the caller to
+    refuse on, never to count as a path. Any other failure is not retried.
+    """
+    result = run_fn(path, "status", "--porcelain", SEE_SUBMODULES, timeout=Timeout.GIT_CONTEXT)
+    if result.returncode != GIT_TIMED_OUT:
+        return result
+    return run_fn(
+        path,
+        "status",
+        "--porcelain",
+        SEE_SUBMODULES,
+        timeout=Timeout.GIT_WORKTREE_STATUS_RETRY,
+    )
 
 
 def read_blobs(
@@ -550,26 +804,42 @@ def is_linked_worktree(checkout: Path) -> bool:
             level=logging.DEBUG,
         )
         return False
+    target = parse_gitdir_line(content)
+    return target is not None and _WORKTREE_GITDIR_MARKER in target
+
+
+def parse_gitdir_line(content: str) -> str | None:
+    """The raw value of the first ``gitdir:`` line of a ``.git`` file's text, else None.
+
+    Not resolved: a path recorded by the other side of a shared checkout must
+    stay in the form it was written in.
+    """
     for line in content.splitlines():
         stripped = line.strip()
         if stripped.startswith(_GIT_FILE_GITDIR_PREFIX):
-            target = stripped[len(_GIT_FILE_GITDIR_PREFIX) :].strip()
-            return _WORKTREE_GITDIR_MARKER in target
-    return False
+            return stripped[len(_GIT_FILE_GITDIR_PREFIX) :].strip()
+    return None
+
+
+def read_gitdir_value(checkout: Path) -> str | None:
+    """The raw ``gitdir:`` value of ``checkout``'s ``.git`` FILE, else None.
+
+    None when ``.git`` is not a file or holds no ``gitdir:`` line. An
+    unreadable file raises ``OSError`` so a caller deciding something
+    destructive cannot mistake 'unreadable' for 'absent'.
+    """
+    git_path = checkout / _GIT_DIR_ENTRY
+    if not git_path.is_file():
+        return None
+    return parse_gitdir_line(git_path.read_text(encoding="utf-8", errors="replace"))
 
 
 def _gitdir_target(checkout: Path) -> Path | None:
     """The ``gitdir:`` target of ``checkout``'s ``.git`` FILE, resolved; else None."""
-    git_path = checkout / _GIT_DIR_ENTRY
     try:
-        if not git_path.is_file():
-            return None
-        content = git_path.read_text(encoding="utf-8", errors="replace")
-        for line in content.splitlines():
-            stripped = line.strip()
-            if stripped.startswith(_GIT_FILE_GITDIR_PREFIX):
-                raw = stripped[len(_GIT_FILE_GITDIR_PREFIX) :].strip()
-                return (checkout / raw).resolve()
+        raw = read_gitdir_value(checkout)
+        if raw is not None:
+            return (checkout / raw).resolve()
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger,
@@ -620,7 +890,7 @@ def is_worktree_of_repo(checkout: Path, project_root: Path) -> bool:
     return checkout_common is not None and checkout_common == _common_git_dir(project_root)
 
 
-def _git_output(cwd: Path, *args: str) -> str | None:
+def git_output(cwd: Path, *args: str) -> str | None:
     """Run git and return stripped stdout, else ``None``.
 
     ``None`` means git was unavailable, the command exited non-zero (e.g. not a
@@ -651,7 +921,7 @@ class GitRepo:
         start = path if path.is_dir() else path.parent
         while not start.exists() and start != start.parent:
             start = start.parent
-        top = _git_output(start, "rev-parse", "--show-toplevel")
+        top = git_output(start, "rev-parse", "--show-toplevel")
         return cls(Path(top)) if top else None
 
     def main_worktree_root(self) -> Path:
@@ -663,7 +933,7 @@ class GitRepo:
         unavailable, empty listing) ``root`` is returned unchanged, which is
         exact for a main checkout and no worse than before for the rest.
         """
-        listing = _git_output(self.root, "worktree", "list", "--porcelain")
+        listing = git_output(self.root, "worktree", "list", "--porcelain")
         records = parse_worktree_porcelain(listing) if listing else ()
         return records[0].path if records else self.root
 
@@ -673,7 +943,7 @@ class GitRepo:
         Type-agnostic: returns the raw string. Typed parsing (int, bool, …) is
         the caller's responsibility.
         """
-        return _git_output(self.root, "config", "--local", "--get", key)
+        return git_output(self.root, "config", "--local", "--get", key)
 
     def remote_urls(self) -> tuple[str, ...]:
         """The URL of every configured remote, whatever it is named.
@@ -682,9 +952,7 @@ class GitRepo:
         repository from this whole SET, so a caller asking "does this checkout
         point at X?" must not read ``origin`` alone (Plan 00408 Task 3.8).
         """
-        output = _git_output(
-            self.root, "config", "--local", "--get-regexp", _REMOTE_URL_KEY_PATTERN
-        )
+        output = git_output(self.root, "config", "--local", "--get-regexp", _REMOTE_URL_KEY_PATTERN)
         if output is None:
             return ()
         # Each line is `<key> <value>`; a URL never contains the separator.

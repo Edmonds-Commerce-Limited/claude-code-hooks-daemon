@@ -95,6 +95,41 @@ answers one of those failures.
   lost when the branch is dropped, which is how ledger 00466's N53 and N253
   branches ended up holding entries `main` never had.
 
+## Worktree Hygiene: Has Value, Keep; No Value, Remove
+
+Worktrees follow the branch rule above, and the daemon decides which is which
+(Plan 00646). An agent never asserts that a worktree is empty, and never
+deletes one by hand.
+
+- **One verdict per worktree.** `bin/hooks-daemon worktree-reap` prints it,
+  and `branch-sweep --clean --apply` and the session-start and stop lines read
+  the same function (`core/worktree_verdict.py`). The verdict is one of:
+  - `keep: unmerged | unpushed | dirty | live-process | young`;
+  - `remove: lossless`;
+  - `human: <reason>`.
+- **Removal is by proof.** A `remove: lossless` worktree is removed by
+  `worktree-reap --reap`, or by the sweep after its branch merges. The tip, the
+  changed paths and the untracked set are read again just before the removal,
+  and any change keeps the worktree. Scratch is archived first, restorably
+  (`scratch-sweep restore <id>`).
+- **After every merge** run `bin/hooks-daemon branch-sweep --clean --remote --apply`.
+  A merged worktree it keeps names its reason, usually scratch that a live
+  process or a recorded background command still names. A live process
+  holds it while it runs. A command's record with no running process
+  recorded (no pid, or an exited one) holds an entry only while the entry
+  changes inside `branches.evacuation_quiet_minutes` (N838, N846); a quiet
+  entry is archived restorably and the worktree is cleared. `scratch-sweep`
+  keeps the longer hold (`scratch.background_record_max_age_hours`).
+- **This checkout is shared by a container and its host.** Worktree links are
+  recorded under `/workspace/...`, so from the host every container worktree
+  looks `prunable`. Such a record is `foreign-side`: it is judged and removed
+  only from the side whose path it is. A bare `git worktree prune` is denied
+  while one exists (`R-GIT-WORKTREE-PRUNE-OTHER-SIDE`). Use
+  `bin/hooks-daemon worktree-prune`, which spares those records.
+- **Across projects**, `bin/hooks-daemon project-census` reports every
+  project's branch and worktree state read-only. Its roots live in a
+  gitignored local file, never in `.claude/hooks-daemon.yaml`.
+
 ## Which Daemon Answers a Worktree's Hooks
 
 The daemon that answers a hook is the one belonging to the checkout whose

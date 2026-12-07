@@ -304,7 +304,7 @@ Safety handlers protect against destructive or dangerous operations. Most are bl
 
 **Blocked commands:**
 
-- `git reset --hard` -- destroys all uncommitted changes
+- `git reset --hard` / `git reset --merge` -- destroys uncommitted changes (`git reset --keep` is allowed, owner ruling A6)
 - `git clean -f` -- permanently deletes untracked files
 - `git checkout .` -- discards all working tree changes
 - `git checkout -- <file>` -- discards local changes to specific files
@@ -680,7 +680,7 @@ handlers:
 | **Event**      | PreToolUse                   |
 | **Scope**      | Main thread only             |
 
-**Description:** A foreground Bash call blocks the session: messages from the owner and from other agents wait until it ends. This guard denies a foreground call that looks long and gives the exact `run_in_background` form, with a pointer to the Monitor tool for waiting on a condition. Judgement is by command shape; nothing is measured. Ships **off**; enable it per project.
+**Description:** A foreground Bash call blocks the session: messages from the owner and from other agents wait until it ends. This guard denies a foreground call that looks long and gives the exact `run_in_background` form, with a pointer to the Monitor tool for waiting on a condition. Judgement is by command shape; nothing is measured. Ships **off**; enable it per project. While the usage spawn cutoff is active (`usage_spawn_cutoff`), it allows a long command in the foreground with an advisory naming the cutoff instead, because the cutoff refuses `run_in_background`.
 
 **Denied** (main thread, foreground only):
 
@@ -1039,6 +1039,44 @@ handlers:
     usage_pause_tool_gate:
       enabled: true   # default
       priority: 9
+```
+
+---
+
+#### usage_spawn_cutoff
+
+| Property       | Value                |
+| -------------- | -------------------- |
+| **Config key** | `usage_spawn_cutoff` |
+| **Priority**   | 10                   |
+| **Type**       | Blocking (terminal)  |
+| **Event**      | PreToolUse           |
+
+**Description:** A softer tier below the usage pause (Plan 00479 Task 7.1, `R-USAGE-SPAWN-CUTOFF`). Once either subscription window (5-hour or 7-day) is at or above its spawn cutoff, a main-thread call that starts new parallel work is denied: `Agent`/`Task`, `Workflow`, and `Bash` with `run_in_background: true`. Foreground Bash and every other tool are allowed, the turn is not halted, and running sub-agents are never touched. The deny names the window, its percentage and the threshold, and tells the main thread to wind up: let running sub-agents finish and harvest them, commit and push, journal. The status line shows `🧵 no spawns 5h 98%` while it is active.
+
+**With `long_running_command_guard`:** while the cutoff is active, that guard allows a long foreground command with an advisory naming the cutoff, instead of sending it to `run_in_background`, so the two never send the agent in a circle. The cutoff's background-Bash deny says so.
+
+**Stands down:** when the handler itself is off (its `enabled: false`, or excluded by the event's tag filters), which also hides the status-line marker; under the owner's `usage-pause clear` override; for a window whose host `usage_ceiling` is at or below its cutoff (the pause owns that window); on a reading older than 15 minutes, past its reset, or absent; and on any read failure (fails open).
+
+**Options:** none on the handler. The thresholds are the top-level `usage_spawn_cutoff` block (`enabled`, default true; `five_hour` and `seven_day`, default 97; `threshold_percent` for both), and a `hosts:` entry may carry its own `usage_spawn_cutoff` block, which replaces the top-level one for matching hosts (the first matching entry that has one wins).
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    usage_spawn_cutoff:
+      enabled: true   # default
+      priority: 10
+
+usage_spawn_cutoff:
+  five_hour: 95
+  seven_day: 95
+
+hosts:
+  laptop:
+    usage_spawn_cutoff:
+      enabled: false   # no cutoff on this host
 ```
 
 ---
@@ -2255,7 +2293,12 @@ sourcing. **Deny-by-default, not a list of bad readers** (the `sed_blocker`
 framing); there is no echo exemption and no commit-message exemption.
 Authoring a SCRIPT that references a protected path is denied too (the
 write-then-execute route); markdown/prose naming a protected file stays
-writable. `Glob` is never blocked — presence is the feature.
+writable. A script the guard cannot place (a `cd "$R"` or `tar -C "${R}"`
+whose words it cannot follow while the link scan is unfinished) is denied
+too, because a script's content is not judged again when it is run; the
+denial names the directory change and the first such word with its line and
+column. Write the script with literal directories, or run the commands
+directly where the `Bash` route can judge them. `Glob` is never blocked — presence is the feature.
 
 Two sanctioned routes remain: the `hooks-daemon secret-meta <path>` CLI
 (existence, bucketed size, mtime, permissions with a `chmod 600` hygiene
@@ -2738,7 +2781,7 @@ handlers:
 | **Type**       | Blocking                |
 | **Event**      | PreToolUse              |
 
-**Description:** Denies a git command that creates a branch (`switch -c`, `checkout -b`, `branch <name>`, `worktree add`) or an Agent dispatch with `isolation: "worktree"` while the open work branches already number `branches.wip.cap` (rule `R-BRANCH-WIP-CAP`), a branch is at the dormancy block stage (`R-BRANCH-DORMANT`), the parked pool is at `branches.parked.cap` or holds a stale park (`R-BRANCH-PARKED-POOL`), or the merged pool is at `branches.merged.cap` or holds an unkept or lapsed merged branch (`R-BRANCH-MERGED-POOL`). Each deny lists that pool's branches with that pool's own actions (merged ones name `branch-sweep --clean`). Each `mode: warn` only warns. `branches.bot_owned` branches are never counted. A name already in `refs/heads` is never a creation, and a name close to an existing branch's draws a duplicate warning (`branches.duplicates.mode`) that never blocks. WorktreeCreate applies the same verdict before its `git worktree add`.
+**Description:** Denies a git command that creates a branch (`switch -c`, `checkout -b`, `branch <name>`, `worktree add`) or an Agent dispatch with `isolation: "worktree"` while the open work branches already number `branches.wip.cap` (rule `R-BRANCH-WIP-CAP`), a branch is at the dormancy block stage (`R-BRANCH-DORMANT`), the parked pool is past `branches.parked.cap` or holds a stale park (`R-BRANCH-PARKED-POOL`), or the merged pool is past `branches.merged.cap` or holds an unkept or lapsed merged branch (`R-BRANCH-MERGED-POOL`). Each deny lists that pool's branches with that pool's own actions (merged ones name `branch-sweep --clean`). Each `mode: warn` only warns. `branches.bot_owned` branches are never counted. A name already in `refs/heads` is never a creation, and a name close to an existing branch's draws a duplicate warning (`branches.duplicates.mode`) that never blocks. WorktreeCreate applies the same verdict before its `git worktree add`.
 
 **Example trigger (at the cap):**
 
@@ -4005,7 +4048,7 @@ handlers:
 | **Type**       | Advisory              |
 | **Event**      | PostToolUse           |
 
-**Description:** After a `git merge` concludes, names the merged branch's delete command (`branches.cleanup_after_merge.mode: advise`, the default) or deletes the branch when it is proven merged and nothing is lost (`act`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` for a human at a terminal to archive the scratch and remove the worktree. This handler packs and removes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
+**Description:** After a `git merge` concludes, names the merged branch's delete command (`branches.cleanup_after_merge.mode: advise`, the default) or deletes the branch when it is proven merged and nothing is lost (`act`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` to archive the scratch and remove the worktree (no typed phrase for a started, merged branch). This handler packs and removes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
 
 **Config example:**
 
@@ -5242,7 +5285,7 @@ These handlers run when the user submits a prompt.
 | **Type**       | Blocking           |
 | **Event**      | UserPromptSubmit   |
 
-**Description:** Pauses a session at its host usage ceiling (Plan 00479). When `hosts:` gives the host a `usage_ceiling` and a live usage window reaches it, the pause is recorded (`<session>.usage-paused`, also read by the ccy supervisor) and the model is told to `CronList`, `CronDelete` every cron, `CronCreate` ONE recurring resume cron on the schedule `*/10 * * * *` (no clock time, so no host time zone can misplace it), and to wind up its subagents (start none, let running ones finish), then stop. The directive travels as context on the prompt that trips the ceiling, because a UserPromptSubmit `block` reason reaches the user and never the model. While the record is live every other prompt (cron tick, supervisor message, human) is blocked before the model (`R-USAGE-PAUSE-PROMPT`), but each held prompt first re-checks the ceiling and lifts a pause that no longer applies. The owner can type `! bin/hooks-daemon usage-pause clear` in the paused session (or run it without the `!` in a terminal): it removes the pause and records an override until the latest reset among the windows over the ceiling (at most 8 days), during which no pause is started for that session; `usage-pause status` shows it. No session id, an unreadable record, or one that cannot be read back never pauses; a reset only seconds away still pauses, resuming two minutes after the reset. The resume cron's prompt starts `[tick:usage-resume]`: a tick before the resume time costs no model turn: it reads the usage snapshot, lifts the pause when a fresh reading (seen within 15 minutes) is under the ceiling, silently re-bases the recorded resume time when a fresh reading is still over on a different window, and is otherwise dropped (the same host-wide snapshot a held prompt already trusts); the first one at or after the resume time re-reads usage, and under the ceiling the record is cleared and the model is told to delete the resume cron, re-create the failsafe and declared crons and continue; still over it, the record is refreshed and the same resume cron stays in place.
+**Description:** Pauses a session at its host usage ceiling (Plan 00479). When `hosts:` gives the host a `usage_ceiling` and a live usage window reaches it, the pause is recorded (`<session>.usage-paused`, also read by the ccy supervisor) and the model is told to `CronList`, `CronDelete` every cron, `CronCreate` ONE recurring resume cron on the schedule `*/10 * * * *` (no clock time, so no host time zone can misplace it), and to wind up its subagents (start none, let running ones finish), then stop. The directive travels as context on the prompt that trips the ceiling, because a UserPromptSubmit `block` reason reaches the user and never the model. While the record is live every other prompt (cron tick, supervisor message, human) is blocked before the model (`R-USAGE-PAUSE-PROMPT`), but each held prompt first re-checks the ceiling and lifts a pause that no longer applies. The owner can type `! bin/hooks-daemon usage-pause clear` in the paused session (or run it without the `!` in a terminal): it removes the pause and records an override until the latest reset among the windows over the ceiling (at most 8 days), during which no pause is started for that session below the usage backstop (95% of either window by default, `usage_backstop`; at the backstop the session is paused whatever the override says); `usage-pause status` shows it. A `/compact` prompt is never held, so a paused session can still compact. No session id, an unreadable record, or one that cannot be read back never pauses; a reset only seconds away still pauses, resuming two minutes after the reset. The resume cron's prompt starts `[tick:usage-resume]`: a tick before the resume time costs no model turn: it reads the usage snapshot, lifts the pause when a fresh reading (seen within 15 minutes) is under the ceiling, silently re-bases the recorded resume time when a fresh reading is still over on a different window, and is otherwise dropped (the same host-wide snapshot a held prompt already trusts); the first one at or after the resume time re-reads usage, and under the ceiling the record is cleared and the model is told to delete the resume cron, re-create the failsafe and declared crons and continue; still over it, the record is refreshed and the same resume cron stays in place.
 
 **Fails open:** no ceiling for the host, an unknown hostname, no usage snapshot, no project context, or a record that cannot be written never pauses a session (a debug line says which). Never terminal.
 
@@ -5454,18 +5497,25 @@ handlers:
 
 It is a filing cabinet, not a countermand. A test asserts that no entry's text contains *ignore*, *disregard*, *override*, *overrule* or *bypass*, and that every entry attributes the request to the project and names the config key holding it — an authorisation that cannot be audited is not a request, and one that cannot be revoked is not one either.
 
-**Nothing is authorised by default.** The handler ships enabled so the options are discoverable; every built-in entry ships disabled. Every other default-on handler in this daemon *adds* a restriction — this one relaxes one, and shipping that active would have the daemon assert consent nobody gave.
+**Nothing is authorised by default.** The handler ships enabled so the options are discoverable; every built-in entry ships disabled. Every other default-on handler in this daemon *adds* a restriction — this one relaxes one, and shipping that active would have the daemon assert consent nobody gave. An entry is on only when it says exactly `enabled: true`, and every entry naming the same id must say so.
+
+**`daemon-auto-upgrade`** (Plan 00625) lets the agent upgrade the daemon to the latest *published* release without asking, by running the hooks-daemon skill's upgrade with `--unattended` and finishing the skill's steps. It never covers a MAJOR bump, anything the pre-deploy gate lists under READ THIS FIRST, a release in progress, uncommitted changes to the paths the upgrade rewrites, or a version whose unattended attempt already failed; those need a human (the scripts enforce this, the text only states it). The session-start version check says `AUTO-UPGRADE AUTHORISED` when the local pre-check passes. **It is inert for now:** until Plan 00625 Phase 9 makes the unattended route verify the release tag's signature against the project's signers file, enabling it injects nothing and the version check never invites an unattended upgrade. Once wired it will be rolled out one project at a time, and only a plain YAML `true` opts in (`yes`, `on` and `True` do not). To opt in:
+
+```yaml
+          - id: daemon-auto-upgrade
+            enabled: true
+```
 
 **Options:**
 
 | Option                       | Type  | Default | Description                                                                                                                                                                                                                           |
 | ---------------------------- | ----- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `authorisations`             | list  | `[]`    | List of `{id, enabled}` entries. Built-in ids: `subagent-delegation`, `workflow-orchestration`, `commit-push-cadence`, `scratch-expired-cleanup`. An unrecognised id is ignored, never fatal.                                         |
+| `authorisations`             | list  | `[]`    | List of `{id, enabled}` entries. Built-in ids: `subagent-delegation`, `workflow-orchestration`, `commit-push-cadence`, `scratch-expired-cleanup`, `daemon-auto-upgrade`, all default off. An unrecognised id is ignored, never fatal. |
 | `prompt_interval`            | int   | `5`     | Reinforce after this many HUMAN prompts since the last delivery (Plan 00283). Automated turns do not count.                                                                                                                           |
 | `interval_minutes`           | float | `15`    | Reinforce once this many minutes have elapsed since the last delivery, whichever fires first with `prompt_interval` (Plan 00283).                                                                                                     |
 | `supervisor_channel_enabled` | bool  | `false` | Opt-in (Plan 00283). When on AND a ccy supervisor is armed+live, a due reinforcement is typed by the supervisor as a real user-role line instead of folded hook-context; fails open to hook-context otherwise. See the caution below. |
 
-The two built-in ids are separate because the restrictions they answer are separate: authorising sub-agent delegation says nothing about authorising multi-agent workflow orchestration.
+The first two built-in ids are separate because the restrictions they answer are separate: authorising sub-agent delegation says nothing about authorising multi-agent workflow orchestration.
 
 **Delivery cadence (why UserPromptSubmit):** measured, not assumed. Against a real 37,475-record transcript spanning 18 compactions, `SessionStart` proved to be a different transport (`hook_system_message`, appearing zero times in `hook_additional_context`) whose full payload was delivered exactly **once** — the prevailing `is_resume_session` gate is a transcript-size heuristic that is true for every post-compaction session. `UserPromptSubmit` delivered **198** times, one per prompt. Since the instruction being answered lives in a system prompt re-sent on every request, only a per-prompt channel keeps pace with it.
 

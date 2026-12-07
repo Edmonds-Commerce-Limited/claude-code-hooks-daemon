@@ -1829,6 +1829,62 @@ def _get_untracked_dir(project_path: Path) -> Path:
     return result
 
 
+_RUN_USER_DIR = re.compile(r"^/run/user/(\d+)(?:/|$)")
+_WARNED_FOREIGN_OVERRIDES: set[tuple[str, str]] = set()
+
+
+def foreign_override_reason(path: Path | str) -> str | None:
+    """Why ``path`` cannot belong to the current user, or None when it can (Plan 00647).
+
+    A path under another uid's ``/run/user/<N>``, or in an existing directory
+    the current uid cannot write to, is a stale override copied from another
+    seat: this user can never bind or write there. Root is exempt (it can bind
+    anywhere), and writability, not ownership, is the test, so a bind-mounted
+    directory another uid owns but this one can write stays usable. ``init.sh``
+    applies the same rule, so the forwarder and the CLI agree.
+    """
+    text = str(path)
+    uid = os.getuid()
+    if uid == 0:
+        return None
+    match = _RUN_USER_DIR.match(text)
+    if match is not None and int(match.group(1)) != uid:
+        return f"it is under /run/user/{match.group(1)}, another user's runtime directory"
+    parent = Path(text).parent
+    try:
+        if not parent.exists():
+            return None
+    except OSError as exc:
+        return f"its directory {parent} cannot be inspected ({exc})"
+    if not os.access(parent, os.W_OK):
+        return f"its directory {parent} is not writable by uid {uid}"
+    return None
+
+
+def usable_env_override(var: str) -> str | None:
+    """The value of override variable ``var``, or None when unset or foreign.
+
+    A foreign override (see :func:`foreign_override_reason`) is ignored with a
+    loud stderr warning, once per process per value, so the computed default
+    is used and the session keeps working.
+    """
+    value = os.environ.get(var)
+    if not value:
+        return None
+    reason = foreign_override_reason(value)
+    if reason is None:
+        return value
+    if (var, value) not in _WARNED_FOREIGN_OVERRIDES:
+        _WARNED_FOREIGN_OVERRIDES.add((var, value))
+        print(
+            f"WARNING: ignoring {var}={value}: {reason}. Using the computed default "
+            "path instead. A stale override in .claude/hooks-daemon.env is the likely "
+            "cause; remove it.",
+            file=sys.stderr,
+        )
+    return None
+
+
 def get_socket_path(project_dir: Path | str) -> Path:
     """
     Generate Unix socket path for project-specific daemon.
@@ -1851,7 +1907,7 @@ def get_socket_path(project_dir: Path | str) -> Path:
         Path('/home/dev/alpha/.claude/hooks-daemon/untracked/daemon.sock')
     """
     # An override (init.sh passes its own computation) is fitted like the default.
-    if env_path := os.environ.get("CLAUDE_HOOKS_SOCKET_PATH"):
+    if env_path := usable_env_override("CLAUDE_HOOKS_SOCKET_PATH"):
         return fit_socket_path(project_dir, Path(env_path))
     _get_untracked_dir(Path(project_dir).resolve()).mkdir(parents=True, exist_ok=True)
     return fit_socket_path(project_dir)
@@ -2146,7 +2202,7 @@ def get_pid_path(project_dir: Path | str) -> Path:
         Path('/home/dev/alpha/.claude/hooks-daemon/untracked/daemon.pid')
     """
     # An override (init.sh passes its own computation) is fitted like the default.
-    if env_path := os.environ.get("CLAUDE_HOOKS_PID_PATH"):
+    if env_path := usable_env_override("CLAUDE_HOOKS_PID_PATH"):
         return fit_pid_path(project_dir, Path(env_path))
 
     # Use daemon's untracked directory (secure, project-specific)
@@ -2305,6 +2361,169 @@ def cleanup_socket_discovery_file(project_dir: Path | str) -> None:
             e,
             reason=f"a socket discovery file {discovery_file} left behind is stale but harmless; the next daemon start overwrites it and shutdown must finish",
         )
+
+
+def draining_marker_path(pid_path: Path, pid: int) -> Path:
+    """The marker a daemon of ``pid`` writes beside ``pid_path`` once it begins shutting down."""
+    return pid_path.with_name(f"{pid_path.name}.draining.{pid}")
+
+
+_STAT_START_TIME_INDEX = 19  # field 22 of /proc/<pid>/stat, counted after the ')' of comm
+
+
+def process_start_ticks(pid: int) -> str:
+    """The start time of ``pid`` (field 22 of ``/proc/<pid>/stat``), or "" when unreadable.
+
+    With the pid it identifies one process: a reused pid has another start time.
+    """
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return ""
+    fields = raw.rpartition(")")[2].split()
+    if len(fields) <= _STAT_START_TIME_INDEX:
+        return ""
+    return fields[_STAT_START_TIME_INDEX]
+
+
+def _marker_names_live_process(marker: Path, pid: int) -> bool:
+    """True when ``marker`` was written by the process now holding ``pid``.
+
+    A marker with no recorded start time (one a platform without ``/proc``
+    wrote), or one that is empty or unparsable (no ``pid:`` form at all), is
+    taken as the pid's own: only its age then bounds it. The conservative
+    reading, as the marker is atomically written and so never half-seen.
+    """
+    try:
+        text = marker.read_text()
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"an unreadable draining marker {marker} names no process, so it is not proof of a drain",
+        )
+        return False
+    _head, separator, recorded = text.partition(":")
+    if not separator:
+        return True
+    return recorded == process_start_ticks(pid)
+
+
+def _marker_is_unparsable(marker: Path) -> bool:
+    """True when ``marker`` is readable but holds no ``pid:starttime`` form (empty, say)."""
+    try:
+        return ":" not in marker.read_text()
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"an unreadable draining marker {marker} is not parsable, so the stale-marker check judges it by its process",
+        )
+        return False
+
+
+def mark_draining(pid_path: Path, pid: int) -> None:
+    """Record that daemon ``pid`` has begun shutting down and is draining in-flight calls.
+
+    Written BEFORE the socket and PID file are unlinked, so no successor can
+    see the daemon unlisted but unmarked. A daemon that goes on to be stopped
+    while draining loses nothing it has not already lost. The marker holds
+    ``pid:starttime`` so a later process reusing the pid is not mistaken for it.
+    """
+    marker = draining_marker_path(pid_path, pid)
+    # Imported here, not at module level: this file is also loaded by path with
+    # no package on sys.path.
+    from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
+
+    # Written beside the marker then renamed onto it: `write_text` truncates
+    # first, and a reader in that window would see an empty marker.
+    scratch = unique_temp_path(marker)
+    try:
+        scratch.write_text(f"{pid}:{process_start_ticks(pid)}")
+        scratch.replace(marker)
+    except OSError as e:
+        scratch.unlink(missing_ok=True)
+        log_and_continue(
+            logger,
+            e,
+            reason=f"without the draining marker {marker} a successor's enforcement may stop this daemon before its drain ends; shutdown must finish",
+        )
+
+
+def clear_draining(pid_path: Path, pid: int) -> None:
+    """Remove daemon ``pid``'s draining marker; a missing one is fine."""
+    marker = draining_marker_path(pid_path, pid)
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"a draining marker {marker} left behind expires on its own after the drain bound, and shutdown must finish",
+        )
+
+
+def is_draining(pid_path: Path, pid: int, max_age_seconds: float) -> bool:
+    """True when daemon ``pid`` marked itself draining within ``max_age_seconds``.
+
+    The caller passes a bound above the drain plus its margin
+    (``Timeout.DAEMON_SHUTDOWN``): it keeps the spare finite, as a marker left
+    by a daemon killed mid-drain, or outliving it under a reused pid, stops
+    sparing once it is older. (A parameter, as this module is also run
+    standalone and cannot import the package's constants.)
+    """
+    marker = draining_marker_path(pid_path, pid)
+    try:
+        age = time.time() - marker.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"an unreadable draining marker {marker} is not proof of a drain, so the peer is not spared",
+        )
+        return False
+    return age <= max_age_seconds and _marker_names_live_process(marker, pid)
+
+
+def _marker_age(marker: Path) -> float:
+    """Seconds since ``marker`` was modified; infinite when it cannot be statted (so: old)."""
+    try:
+        return time.time() - marker.stat().st_mtime
+    except OSError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"a draining marker {marker} that cannot be statted has no age, so it is taken as old",
+        )
+        return float("inf")
+
+
+def remove_stale_draining_markers(pid_path: Path, max_age_seconds: float) -> None:
+    """Remove every draining marker beside ``pid_path`` whose process is gone or was replaced.
+
+    Run at daemon start: a daemon killed mid-drain leaves its marker, and the
+    pid may since belong to another process. A marker it cannot parse is kept
+    while it is younger than ``max_age_seconds`` (it may be a drain's own,
+    seen mid-write), and removed once older.
+    """
+    prefix = f"{pid_path.name}.draining."
+    for marker in pid_path.parent.glob(f"{prefix}*"):
+        suffix = marker.name[len(prefix) :]
+        if suffix.isdigit() and _marker_is_unparsable(marker):
+            if _marker_age(marker) <= max_age_seconds:
+                continue
+        elif suffix.isdigit() and _marker_names_live_process(marker, int(suffix)):
+            continue
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError as e:
+            log_and_continue(
+                logger,
+                e,
+                reason=f"a stale draining marker {marker} left behind expires on its own after the drain bound, and start must finish",
+            )
 
 
 def is_pid_alive(pid: int) -> bool:

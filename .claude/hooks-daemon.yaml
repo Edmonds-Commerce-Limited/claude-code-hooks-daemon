@@ -67,13 +67,16 @@ tool_policy:
 # real hot set above the frequency cliff. auto_continue_stop is a judgement
 # add: stop-hook blocks are not tool_result denies, so the transcript scan
 # cannot count them, but they fire in nearly every session.
+# Plan 00644: block-report now advises on claude_md.hot_rules per rule, counted
+# by distinct agents (min_agents); min_sessions is read by nothing, because
+# sub-agents share their parent's session.
 claude_md:
   # Plan 00599: lead the block with the ownership sentence and drop the ownership
   # hints. The daemon's own repository is owned by the agents working in it.
   ownership: own
   promotion:
     min_blocks: 20
-    min_sessions: 3
+    min_agents: 3
     promoted_handlers:
       - lsp_enforcement
       - pipe_blocker
@@ -181,6 +184,13 @@ handlers:
     usage_pause_tool_gate:
       enabled: true
       priority: 9
+
+    # Plan 00479 Task 7.1: once a usage window reaches its spawn cutoff (97% by
+    # default, top-level usage_spawn_cutoff), a main-thread Agent/Task, Workflow
+    # or background Bash is denied and the session winds up.
+    usage_spawn_cutoff:
+      enabled: true
+      priority: 10
 
     # Ledger 00474 N264: a sub-agent's edits landed, uncommitted, in a SIBLING
     # branch's worktree and would have been committed under the wrong branch's
@@ -500,6 +510,17 @@ handlers:
       options:
         paths:
           - .claude/ccy/ccy.env.local
+          # Plan 00643 (review 3 F7): the coordinator release-call gate. Its
+          # config, the Task 0.4 fail-open closure marker, the GitHub tag
+          # ruleset kept as code and the gate's source are human-changed.
+          # release_call.enabled: true is refused unless every one of these
+          # is listed here with this guard enabled, so removing an entry
+          # switches the route off. Each later Plan 00643 task adds its own
+          # sources in the PR that creates them.
+          - .claude/release-call/release-call.yaml
+          - .claude/release-call/fail-open-states-closed
+          - .github/rulesets/release-tags.json
+          - src/claude_code_hooks_daemon/config/release_call.py
 
     ask_user_question_blocker: # UNATTENDED: blocks EVERY AskUserQuestion, justified or not
       enabled: true
@@ -1445,6 +1466,10 @@ handlers:
           # expired-scratch cleanup via `housekeeping --run scratch-sweep-apply` only.
           - id: scratch-expired-cleanup
             enabled: true
+          # Plan 00625: ships off. This repo is the rollout canary and is
+          # switched on in its own later step, after the feature merges.
+          - id: daemon-auto-upgrade
+            enabled: false
 
     # auto_continue:  # Auto-continues on 'continue' keyword
     #   enabled: false # Optional - enable for auto-continue behavior

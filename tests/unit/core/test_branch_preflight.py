@@ -22,6 +22,7 @@ from claude_code_hooks_daemon.core.branch_creation import (
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
 )
+from tests.support.git_fixtures import age_branch_reflog
 
 NOW: Final[int] = 1_800_000_000
 DAY: Final[int] = 86_400
@@ -85,6 +86,15 @@ def _park(repo: Path, name: str, *, days_ago: float = 1) -> None:
 
 def _merged(repo: Path, name: str) -> None:
     _git(repo, "branch", name, "main")
+    # A branch just created at the default tip is open work (N826); this one is old.
+    age_branch_reflog(repo, name, hours=48)
+
+
+def _merged_pair(repo: Path) -> None:
+    """Two merged branches at distinct tips: one more than a merged cap of 1."""
+    _merged(repo, "done")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "main moves on")
+    _merged(repo, "done2")
 
 
 def _config(**extra: Any) -> BranchesConfig:
@@ -115,10 +125,11 @@ def _blocked_repo(
         labels["stale"] = {"group": "dormant", "action": None, "stage": "block"}
         return _config(), labels
     if state == RuleID.BRANCH_PARKED_POOL:
-        _open(repo, "held")
-        _park(repo, "held")
+        for name in ("held", "held2"):
+            _open(repo, name)
+            _park(repo, name)
         return _config(parked={"cap": 1}), labels
-    _merged(repo, "done")
+    _merged_pair(repo)
     return _config(merged={"cap": 1}), labels
 
 
@@ -161,7 +172,9 @@ class TestReportAndVerdictAgree:
         _open(repo, "two")
         _open(repo, "held")
         _park(repo, "held")
-        _merged(repo, "done")
+        _open(repo, "held2")
+        _park(repo, "held2")
+        _merged_pair(repo)
         config = _config(
             wip={"cap": 2, "mode": "block", "count_remote": True},
             parked={"cap": 1},
@@ -173,6 +186,8 @@ class TestReportAndVerdictAgree:
             RuleID.BRANCH_PARKED_POOL,
             RuleID.BRANCH_MERGED_POOL,
         ]
+        # The open pool is only at its cap (grace), so it warns; both other pools are over.
+        assert [b.refuses for b in report.blockers] == [False, True, True]
         assert report.may_create is False
 
     def test_a_warn_mode_pool_is_listed_but_does_not_refuse(self, repo: Path) -> None:
@@ -182,6 +197,17 @@ class TestReportAndVerdictAgree:
         assert [b.rule_id for b in report.blockers] == [RuleID.BRANCH_MERGED_POOL]
         assert report.blockers[0].refuses is False
         assert report.may_create is True
+
+    def test_a_parked_pool_exactly_at_cap_is_listed_but_does_not_refuse(self, repo: Path) -> None:
+        """Issue 387: preflight and the guard share one judgement; at the cap is a warning."""
+        _open(repo, "held")
+        _park(repo, "held")
+        config = _config(parked={"cap": 1})
+        report = creation_report(repo, config, "fresh", now=NOW)
+        assert [b.rule_id for b in report.blockers] == [RuleID.BRANCH_PARKED_POOL]
+        assert report.blockers[0].refuses is False
+        assert report.may_create is True
+        assert creation_verdict(repo, config, "fresh", now=NOW).decision == "warn"
 
     def test_an_existing_branch_name_is_a_reset_not_a_creation(self, repo: Path) -> None:
         config, labels = _blocked_repo(repo, RuleID.BRANCH_WIP_CAP)

@@ -6,6 +6,7 @@ function. One helper -- reused, not re-derived.
 """
 
 import subprocess
+import time
 from pathlib import Path
 from typing import Final
 
@@ -48,3 +49,28 @@ def commit_content(root: Path, message: str) -> None:
     path.write_text(f"{message}\n", encoding="utf-8")
     run_git(root, "add", path.name)
     run_git(root, "commit", "-m", message)
+
+
+def age_branch_reflog(repo: Path, name: str, *, hours: int = 48) -> None:
+    """Rewrite every timestamp of a local branch's reflog to ``hours`` ago.
+
+    A branch made at the default tip is "just created" open work until its reflog is
+    older than ``branches.unstarted_grace_hours``; a fixture standing for a merged,
+    abandoned branch ages it with this.
+    """
+    common = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=git_setup_timeout(),
+    ).stdout.strip()
+    path = Path(common) / "logs" / "refs" / "heads" / name
+    then = int(time.time()) - hours * 3600
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        head, _, rest = line.partition("\t")
+        fields = head.split(" ")
+        fields[-2] = str(then)
+        lines.append(f"{' '.join(fields)}\t{rest}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")

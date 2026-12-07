@@ -10,7 +10,12 @@ from pathlib import Path
 
 from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.constants import Timeout
-from claude_code_hooks_daemon.daemon.paths import read_pid_file, read_pid_file_text
+from claude_code_hooks_daemon.daemon.paths import (
+    is_draining,
+    read_pid_file,
+    read_pid_file_text,
+    read_socket_discovery_file,
+)
 from claude_code_hooks_daemon.daemon.process_verification import (
     bound_socket_paths,
     find_all_daemon_processes,
@@ -84,6 +89,62 @@ def _serving_only(pids: list[int]) -> list[int]:
     return serving
 
 
+def _not_draining(pids: list[int], pid_path: Path) -> list[int]:
+    """``pids`` less every daemon that has begun shutting down.
+
+    A stopping daemon unlinks its socket and PID file, then answers the calls
+    it already accepted. Its listener stays bound to the unlinked path, so it
+    still looks like a serving peer; signalling it would drop those calls. It
+    marks itself at shutdown start (``mark_draining``) and exits once drained,
+    so sparing it is bounded and leaves no second serving daemon.
+    """
+    kept = [
+        pid
+        for pid in pids
+        if not is_draining(pid_path, pid, Timeout.DAEMON_DRAINING_MARKER_MAX_AGE)
+    ]
+    for pid in pids:
+        if pid not in kept:
+            logger.info(f"Sparing PID {pid}: it is draining in-flight calls before it exits")
+    return kept
+
+
+def live_discovered_daemon(project_root: Path, socket_path: Path | None) -> tuple[Path, int] | None:
+    """The healthy daemon this project published, when it is not at ``socket_path``.
+
+    Healthy means the discovery file names a socket that answers AND the
+    sibling PID file names a verified live daemon (Plan 00647). The single
+    definition shared by ``cmd_start``'s reuse check and enforcement's spare,
+    so the two can never disagree about whether a start may fork a second
+    daemon or signal the first.
+
+    Returns:
+        ``(published_socket, pid)``, or None when there is no such daemon.
+    """
+    published = read_socket_discovery_file(project_root)
+    if published is None or published == socket_path:
+        return None
+    pid = read_pid_file(str(published.with_suffix(".pid")), verify_daemon=True)
+    if pid is None or not _socket_is_live(published):
+        return None
+    # A pid file is only a claim: a reused pid can be some other hooks-daemon
+    # server, so the pid must hold THIS socket bound. Unreadable sockets are
+    # not proof, which is the safe answer (the daemon is then not reused).
+    try:
+        bound = bound_socket_paths(pid)
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"Cannot read the sockets of PID {pid}; it is not proven to own {published}",
+            level=logging.INFO,
+        )
+        return None
+    if str(published) not in bound:
+        return None
+    return published, pid
+
+
 def enforce_single_daemon(
     config: Config,
     pid_path: Path,
@@ -150,7 +211,18 @@ def enforce_single_daemon(
             logger.info(f"Sparing live socket owner (PID {incumbent_pid}) from enforcement")
             other_daemons = [pid for pid in other_daemons if pid != incumbent_pid]
 
+    # Plan 00647: also spare the daemon whose OWN published socket (discovery
+    # file) is live, whatever socket this start computed: a stale override must
+    # never make a healthy daemon look like an orphan.
+    if project_root is not None:
+        discovered = live_discovered_daemon(project_root, socket_path)
+        if discovered is not None and discovered[1] in other_daemons:
+            published_pid = discovered[1]
+            logger.info(f"Sparing owner of published socket (PID {published_pid})")
+            other_daemons = [pid for pid in other_daemons if pid != published_pid]
+
     other_daemons = _serving_only(other_daemons)
+    other_daemons = _not_draining(other_daemons, pid_path)
 
     logger.debug(f"Found {len(other_daemons)} other daemon process(es)")
 

@@ -7,6 +7,7 @@ its label and floored percentage run together (``📈 5h13%|7d3%``); a window at
 spaced and adds its reset countdown (``📈 5h 67% 3h 0m|7d 81% 6d 22h``).
 """
 
+import json
 import re
 from collections.abc import Iterator
 from datetime import datetime
@@ -16,7 +17,13 @@ from unittest.mock import patch
 import pytest
 from tests.support.status_usage import NOW, load_status_payload
 
-from claude_code_hooks_daemon.config.models import Config, HostConfig, UsageCeilingConfig
+from claude_code_hooks_daemon.config.models import (
+    Config,
+    HostConfig,
+    UsageCeilingConfig,
+    UsageCompactionConfig,
+    UsageSpawnCutoffConfig,
+)
 from claude_code_hooks_daemon.constants import HookInputField
 from claude_code_hooks_daemon.core.data_layer import get_data_layer, reset_data_layer
 from claude_code_hooks_daemon.core.project_context import ProjectContext
@@ -30,6 +37,7 @@ from claude_code_hooks_daemon.utils.stop_failure_records import (
     resolve_session,
 )
 from claude_code_hooks_daemon.utils.usage_pause import (
+    SIGNAL_SUFFIX,
     WINDOW_FIVE_HOUR,
     UsagePause,
     write_usage_override,
@@ -346,11 +354,20 @@ class TestPausedSession:
 
     def test_an_unreadable_record_shows_no_pause_and_does_not_raise(self, tmp_path: Path) -> None:
         self._pause(tmp_path)
-        with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+        real_read_text = Path.read_text
+
+        def deny_pause_record(
+            path: Path, encoding: str | None = None, errors: str | None = None
+        ) -> str:
+            # Only the pause record fails: a blanket failure would also make the
+            # absent override marker unreadable, which shows a chip of its own.
+            if path.name.endswith(SIGNAL_SUFFIX):
+                raise PermissionError("denied")
+            return real_read_text(path, encoding=encoding, errors=errors)
+
+        with patch.object(Path, "read_text", deny_pause_record):
             text = self._render_paused(tmp_path)
-        # A blanket read failure also makes the (absent) override marker unreadable;
-        # only the pause chip is under test here.
-        assert text is None or "⏸" not in text
+        assert text is None
 
     def test_another_session_shows_no_pause(self, tmp_path: Path) -> None:
         self._pause(tmp_path, session="someone-else")
@@ -691,3 +708,207 @@ class TestHandlerContract:
 
     def test_acceptance_tests_declared(self) -> None:
         assert UsageIndicatorHandler().get_acceptance_tests()
+
+
+class TestSpawnCutoffMarker:
+    """Plan 00479 Task 7.1: ``🧵 no spawns`` while new spawns are cut off near the limit."""
+
+    _SESSION = "sess-spawn-cutoff"
+
+    def _render(
+        self, tmp_path: Path, seven_day: float, config: Config | None = None
+    ) -> tuple[str, dict[str, object]]:
+        payload = load_status_payload("main_thread_integer.json")
+        payload["rate_limits"]["seven_day"]["used_percentage"] = seven_day
+        payload["session_id"] = self._SESSION
+        get_data_layer().usage.update_from_status_event(payload, now=NOW)
+        handler = UsageIndicatorHandler()
+        handler._config_loader = lambda: config or Config()
+        with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
+            result = handler.handle(payload)
+        assert result.context
+        return _plain(result.context[0]), payload
+
+    def test_marker_names_the_window_and_percentage(self, tmp_path: Path) -> None:
+        text, _ = self._render(tmp_path, 98)
+        assert text.endswith("7d 98% 6d 22h 🧵 no spawns 7d 98%")
+
+    def test_no_marker_below_the_cutoff(self, tmp_path: Path) -> None:
+        assert "no spawns" not in self._render(tmp_path, 96)[0]
+
+    def test_no_marker_when_the_cutoff_is_off(self, tmp_path: Path) -> None:
+        config = Config(usage_spawn_cutoff=UsageSpawnCutoffConfig(enabled=False))
+        assert "no spawns" not in self._render(tmp_path, 99, config)[0]
+
+    def test_no_marker_when_the_handler_is_disabled(self, tmp_path: Path) -> None:
+        """Review I2: nothing is denied, so the marker must not claim otherwise."""
+        config = Config.model_validate(
+            {"handlers": {"pre_tool_use": {"usage_spawn_cutoff": {"enabled": False}}}}
+        )
+        assert "no spawns" not in self._render(tmp_path, 99, config)[0]
+
+    def test_no_marker_under_the_owners_override(self, tmp_path: Path) -> None:
+        write_usage_override(tmp_path, self._SESSION, until=NOW + 3600, now=NOW)
+        assert "no spawns" not in self._render(tmp_path, 99)[0]
+
+    def test_no_marker_beside_a_live_pause(self, tmp_path: Path) -> None:
+        write_usage_pause(
+            tmp_path,
+            UsagePause(
+                session_id=self._SESSION,
+                paused_at=NOW - 60,
+                resume_at=NOW + 3600,
+                window=WINDOW_FIVE_HOUR,
+                used_percentage=99.0,
+                ceiling=98.0,
+                reason="five_hour window at 99% (ceiling 98%)",
+            ),
+        )
+        assert "no spawns" not in self._render(tmp_path, 99)[0]
+
+    def test_marker_comes_before_the_compaction_marker(self, tmp_path: Path) -> None:
+        payload = load_status_payload("main_thread_integer.json")
+        payload["rate_limits"]["seven_day"]["used_percentage"] = 98
+        payload["session_id"] = self._SESSION
+        payload["context_window"] = {"used_percentage": 50.0, "context_window_size": 1_000_000}
+        get_data_layer().usage.update_from_status_event(payload, now=NOW)
+        handler = UsageIndicatorHandler()
+        handler._config_loader = Config
+        with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
+            text = _plain(handler.handle(payload).context[0])
+        assert text.endswith("🧵 no spawns 7d 98% ⏳ compact 7d 98%")
+
+    def test_a_failure_is_no_marker(self, tmp_path: Path) -> None:
+        with patch(
+            "claude_code_hooks_daemon.utils.usage_spawn_cutoff.spawn_cutoff_due",
+            side_effect=RuntimeError("decision"),
+        ):
+            text, _ = self._render(tmp_path, 99)
+        assert "no spawns" not in text
+        assert "7d 99%" in text
+
+    def test_explanation_names_the_marker(self) -> None:
+        explanation = UsageIndicatorHandler().explain_segment()
+        assert "🧵" in explanation.glyphs
+        assert "no spawns" in explanation.how_to_read
+
+
+class TestCompactionDueMarker:
+    """Plan 00479 Task 9.5: ``⏳ compact`` names the window that makes a compaction due."""
+
+    @staticmethod
+    def _payload(seven_day: float, tokens_pct: float = 50.0) -> dict[str, object]:
+        payload = load_status_payload("main_thread_integer.json")
+        payload["rate_limits"]["seven_day"]["used_percentage"] = seven_day
+        payload["context_window"] = {
+            "used_percentage": tokens_pct,
+            "context_window_size": 1_000_000,
+        }
+        return payload
+
+    def _render_payload(self, payload: dict[str, object], config: Config | None = None) -> str:
+        get_data_layer().usage.update_from_status_event(payload, now=NOW)
+        handler = UsageIndicatorHandler()
+        handler._config_loader = lambda: config or Config()
+        result = handler.handle(payload)
+        assert result.context
+        return _plain(result.context[0])
+
+    def test_marker_names_the_window_and_percentage(self) -> None:
+        text = self._render_payload(self._payload(98))
+        assert text.endswith("7d 98% 6d 22h ⏳ compact 7d 98%")
+
+    def test_no_marker_below_the_threshold(self) -> None:
+        assert "compact" not in self._render_payload(self._payload(90))
+
+    def test_no_marker_for_a_small_context(self) -> None:
+        assert "compact" not in self._render_payload(self._payload(98, tokens_pct=1.0))
+
+    def test_no_marker_when_the_feature_is_off(self) -> None:
+        config = Config(usage_compaction=UsageCompactionConfig(enabled=False))
+        assert "compact" not in self._render_payload(self._payload(98), config)
+
+    def test_no_marker_without_context_figures(self) -> None:
+        payload = self._payload(98)
+        del payload["context_window"]
+        assert "compact" not in self._render_payload(payload)
+
+    def test_marker_shows_projected_minutes(self) -> None:
+        handler = UsageIndicatorHandler()
+        payload = self._payload(85)
+        get_data_layer().usage.update_from_status_event(payload, now=NOW)
+        handler._config_loader = Config
+        window = get_data_layer().usage.latest(now=NOW)
+        assert window is not None and window.seven_day is not None
+        resets = window.seven_day.resets_at
+        handler._rise_meter.observe("seven_day", 75.0, resets, NOW - 600)
+        text = _plain(handler.handle(payload).context[0])
+        assert text.endswith("⏳ compact 7d ~15m")
+
+    def test_a_fresh_handler_projects_from_the_usage_history(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        payload = self._payload(85)
+        get_data_layer().usage.update_from_status_event(payload, now=NOW)
+        window = get_data_layer().usage.latest(now=NOW)
+        assert window is not None and window.seven_day is not None
+        weekly = window.seven_day.resets_at
+        history = tmp_path / "usage-history.jsonl"
+        history.write_text(
+            "".join(
+                json.dumps(
+                    {
+                        "observed_at": NOW - age,
+                        "weekly_resets_at": weekly,
+                        "seven_day": {"used_percentage": used, "resets_at": weekly},
+                    }
+                )
+                + "\n"
+                for age, used in ((600, 75.0), (120, 83.0))
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.handlers.status_line.usage_indicator."
+            "resolve_usage_history_file",
+            lambda: history,
+        )
+        handler = UsageIndicatorHandler()
+        handler._config_loader = Config
+        text = _plain(handler.handle(payload).context[0])
+        assert text.endswith("⏳ compact 7d ~15m")
+
+    def test_no_marker_while_a_pause_owns_the_compaction(self, tmp_path: Path) -> None:
+        write_usage_pause(
+            tmp_path,
+            UsagePause(
+                session_id="sess-1",
+                paused_at=NOW - 60,
+                resume_at=NOW + 3 * 3600,
+                window=WINDOW_FIVE_HOUR,
+                used_percentage=91.0,
+                ceiling=80.0,
+                reason="five_hour window at 91% (ceiling 80%)",
+            ),
+        )
+        payload = self._payload(98)
+        payload["session_id"] = "sess-1"
+        with patch.object(ProjectContext, "daemon_untracked_dir", return_value=tmp_path):
+            text = self._render_payload(payload)
+        assert "⏸ usage" in text
+        assert "compact" not in text
+
+    def test_no_marker_from_another_sessions_reading(self) -> None:
+        get_data_layer().usage.update_from_status_event(self._payload(98), now=NOW)
+        payload = self._payload(98)
+        del payload["rate_limits"]
+        handler = UsageIndicatorHandler()
+        handler._config_loader = Config
+        result = handler.handle(payload)
+        assert result.context
+        assert "compact" not in _plain(result.context[0])
+
+    def test_explanation_mentions_the_marker(self) -> None:
+        explanation = UsageIndicatorHandler().explain_segment()
+        assert "⏳" in explanation.glyphs
+        assert "compact" in explanation.how_to_read

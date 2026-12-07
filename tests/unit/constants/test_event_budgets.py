@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -20,7 +21,9 @@ import pytest
 from claude_code_hooks_daemon.config.models import ChainConfig, TransportConfig
 from claude_code_hooks_daemon.constants.events import EventType
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import worktree_side
 from claude_code_hooks_daemon.core.chain import HandlerChain
+from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.handlers.worktree_create import worktree_create_handler as wch
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
     WorktreeCreateHandler,
@@ -35,15 +38,22 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _BUDGET_EVENTS = [EventType.WORKTREE_CREATE, EventType.WORKTREE_REMOVE]
 
 
-def _recorded_git_timeouts(module: Any, handler: Any, hook_input: dict[str, Any]) -> list[float]:
-    """Run ``handler`` with every git call failing; return each call's timeout."""
+def _recorded_git_timeouts(
+    module: Any, handler: Any, hook_input: dict[str, Any], *also: Any
+) -> list[float]:
+    """Run ``handler`` with every git call failing; return each call's timeout.
+
+    ``also`` names further modules whose ``run_git`` the handler reaches.
+    """
     timeouts: list[float] = []
 
     def fake_run_git(cwd: Path, *args: str, timeout: float = 0, **_: Any) -> Any:
         timeouts.append(timeout)
         return subprocess.CompletedProcess(["git", *args], 1, "", "boom")
 
-    with patch.object(module, "run_git", fake_run_git):
+    with ExitStack() as stack:
+        for target in (module, *also):
+            stack.enter_context(patch.object(target, "run_git", fake_run_git))
         try:
             handler.handle(hook_input)
         except subprocess.CalledProcessError:
@@ -71,6 +81,8 @@ class TestBudgetOrdering:
             wch,
             WorktreeCreateHandler(),
             {"cwd": str(tmp_path), "name": "x", "prompt_id": "p", "session_id": "s"},
+            worktree_side,
+            branch_safety,
         )
         assert timeouts, "the handler made no git call"
         # The branch-cap verdict's calls run in core modules: at worst a
@@ -86,6 +98,8 @@ class TestBudgetOrdering:
             Timeout.GIT_WORKTREE_UNDO_CALLS
         )
         assert Timeout.GIT_WORKTREE_CLEANUP_CALLS == cleanup_calls
+        # Eight undo calls plus the branch-held check's two (worktree list, rev-parse).
+        assert Timeout.GIT_WORKTREE_UNDO_CALLS == 10
         expected = (
             attempts * Timeout.GIT_WORKTREE_ADD_MAX
             + Timeout.GIT_WORKTREE_CLEANUP_MAX * cleanup_calls
@@ -94,7 +108,7 @@ class TestBudgetOrdering:
             * Timeout.GIT_BRANCH_RECORD_CALLS
         )
         assert Timeout.EVENT_HANDLER_BUDGET[EventType.WORKTREE_CREATE] == expected
-        assert expected == 500
+        assert expected == 540
 
     def test_a_timed_out_add_and_its_retry_at_the_ceiling_fit_the_budget(
         self, tmp_path: Path
@@ -116,6 +130,8 @@ class TestBudgetOrdering:
         handler = WorktreeCreateHandler()
         with (
             patch.object(wch, "run_git", fake_run_git),
+            patch.object(worktree_side, "run_git", fake_run_git),
+            patch.object(branch_safety, "run_git", fake_run_git),
             patch("claude_code_hooks_daemon.utils.load_scaling.os.getloadavg") as loadavg,
             patch.object(WorktreeCreateHandler, "_judge_branch_cap"),
             pytest.raises(subprocess.CalledProcessError),
@@ -125,6 +141,24 @@ class TestBudgetOrdering:
         assert adds == Timeout.GIT_WORKTREE_ADD_ATTEMPTS
         verdict = Timeout.GIT_BRANCH_METADATA_MAX * Timeout.GIT_BRANCH_CREATION_CALLS
         assert sum(timeouts) + verdict <= Timeout.EVENT_HANDLER_BUDGET[EventType.WORKTREE_CREATE]
+
+    def test_checked_out_refusal_passes_its_timeout_to_both_git_calls(self, tmp_path: Path) -> None:
+        """The listing succeeds empty, so the admin-dir pass's rev-parse runs and is bounded too."""
+        calls: list[tuple[tuple[str, ...], float]] = []
+
+        def fake_run_git(cwd: Path, *args: str, timeout: float = 0, **_: Any) -> Any:
+            calls.append((args, timeout))
+            if args[:2] == ("worktree", "list"):
+                return subprocess.CompletedProcess(["git", *args], 0, "", "")
+            return subprocess.CompletedProcess(["git", *args], 1, "", "boom")
+
+        with patch.object(branch_safety, "run_git", fake_run_git):
+            refusal = branch_safety.checked_out_refusal(
+                tmp_path, "b", timeout=Timeout.GIT_WORKTREE_CLEANUP_MAX
+            )
+        assert refusal is not None
+        assert [args[0] for args, _ in calls] == ["worktree", "rev-parse"]
+        assert all(value <= Timeout.GIT_WORKTREE_CLEANUP_MAX for _, value in calls)
 
     def test_creation_verdict_calls_are_short(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.config.models import BranchesConfig, BranchWipConfig
@@ -159,7 +193,9 @@ class TestBudgetOrdering:
             wrh,
             WorktreeRemoveHandler(),
             {"cwd": str(tmp_path), "worktree_path": str(worktree)},
+            worktree_side,
         )
+        # The listing fails, then the prune's classification fails, so nothing is pruned.
         assert len(timeouts) == 2
         assert sum(timeouts) <= Timeout.EVENT_HANDLER_BUDGET[EventType.WORKTREE_REMOVE]
 

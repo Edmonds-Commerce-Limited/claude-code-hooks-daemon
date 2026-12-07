@@ -1,12 +1,9 @@
-"""Tests for the block-report ranked table + promotion recommendation
-(Plan 00116 Task 2b.1).
+"""Tests for the block-report per-rule table, hot-rule recommendation and export
+(Plan 00116 Task 2b.1, Plan 00644).
 
-The report ranks handlers by real block frequency and recommends which
-should be PROMOTED (full guidance resident) per the configured
-``min_blocks``/``min_sessions`` thresholds, plus drift notes when the
-committed ``promoted_handlers`` list disagrees with the measured evidence.
-The report itself never enforces anything — the injector reads the
-committed config list, not this recommendation.
+Spread is measured in AGENTS (transcript files), not sessions. The report
+recommends ``claude_md.hot_rules.add`` entries and never emits a remove
+snippet for a shipped hot rule. The export carries per-rule counts only.
 """
 
 from __future__ import annotations
@@ -15,172 +12,225 @@ from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.block_report.analyser import BlockSummary, BlockUsage
+from claude_code_hooks_daemon.block_report.analyser import BlockSummary, BlockUsage, RuleUsage
 from claude_code_hooks_daemon.block_report.report import (
     BlockReport,
-    Drift,
+    build_export,
     build_report,
     render_markdown,
     report_to_json,
 )
 
 
-def _summary(
-    blocks: dict[str, BlockUsage],
+def _rule(
+    rule_id: str,
+    total: int,
+    agents: set[str],
     *,
-    transcripts_scanned: int = 3,
-    sessions_scanned: int = 3,
-    malformed_lines: int = 0,
-    unattributed_denies: int = 0,
+    handler: str | None = "sed_blocker",
+    sessions: set[str] | None = None,
+    first_seen: str | None = "2026-08-01",
+    last_seen: str | None = "2026-08-30",
+) -> RuleUsage:
+    return RuleUsage(
+        rule_id=rule_id,
+        handler=handler,
+        total=total,
+        agents=frozenset(agents),
+        sessions=frozenset(sessions if sessions is not None else {"s1"}),
+        first_seen=first_seen,
+        last_seen=last_seen,
+    )
+
+
+def _summary(
+    rules: list[RuleUsage] | None = None,
+    blocks: dict[str, BlockUsage] | None = None,
+    **overrides: int,
 ) -> BlockSummary:
     return BlockSummary(
-        transcripts_scanned=transcripts_scanned,
-        sessions_scanned=sessions_scanned,
-        malformed_lines=malformed_lines,
-        unattributed_denies=unattributed_denies,
-        blocks=blocks,
+        transcripts_scanned=overrides.get("transcripts_scanned", 3),
+        sessions_scanned=overrides.get("sessions_scanned", 3),
+        malformed_lines=overrides.get("malformed_lines", 0),
+        unattributed_denies=overrides.get("unattributed_denies", 0),
+        blocks=blocks or {},
+        rules={usage.rule_id: usage for usage in rules or []},
     )
 
 
-def _usage(
-    handler: str, total: int, sessions: set[str], last_seen: str | None = None
-) -> BlockUsage:
-    return BlockUsage(
-        handler=handler, total=total, sessions=frozenset(sessions), last_seen=last_seen
+def _build(summary: BlockSummary, hot: list[str] | None = None) -> BlockReport:
+    return build_report(
+        summary,
+        promoted_handlers=[],
+        hot_rule_ids=hot or [],
+        min_blocks=5,
+        min_agents=2,
     )
 
 
-class TestBuildReport:
-    def test_ranks_by_total_blocks_descending(self) -> None:
-        summary = _summary(
-            {
-                "sed_blocker": _usage("sed_blocker", 10, {"s1", "s2"}),
-                "git_stash": _usage("git_stash", 3, {"s1"}),
-            }
-        )
-        report = build_report(summary, promoted_handlers=[], min_blocks=5, min_sessions=2)
-        assert [row.handler for row in report.rows] == ["sed_blocker", "git_stash"]
+class TestRuleRows:
+    def test_ranks_by_denies_descending(self) -> None:
+        report = _build(_summary([_rule("R-A", 3, {"a"}), _rule("R-B", 9, {"a", "b"})]))
+        assert [row.rule_id for row in report.rules] == ["R-B", "R-A"]
 
-    def test_recommends_promotion_above_both_thresholds(self) -> None:
-        summary = _summary({"sed_blocker": _usage("sed_blocker", 10, {"s1", "s2"})})
-        report = build_report(summary, promoted_handlers=[], min_blocks=5, min_sessions=2)
-        row = report.rows[0]
-        assert row.recommended_promote is True
+    def test_recommends_at_both_thresholds(self) -> None:
+        report = _build(_summary([_rule("R-A", 5, {"a", "b"})]))
+        assert report.rules[0].recommended_hot is True
 
-    def test_does_not_recommend_promotion_below_session_threshold(self) -> None:
-        summary = _summary({"sed_blocker": _usage("sed_blocker", 10, {"s1"})})
-        report = build_report(summary, promoted_handlers=[], min_blocks=5, min_sessions=2)
-        row = report.rows[0]
-        assert row.recommended_promote is False
+    def test_not_recommended_below_agent_threshold(self) -> None:
+        report = _build(_summary([_rule("R-A", 50, {"a"}, sessions={"s1", "s2", "s3"})]))
+        assert report.rules[0].recommended_hot is False
 
-    def test_does_not_recommend_promotion_below_block_threshold(self) -> None:
-        summary = _summary({"sed_blocker": _usage("sed_blocker", 4, {"s1", "s2"})})
-        report = build_report(summary, promoted_handlers=[], min_blocks=5, min_sessions=2)
-        row = report.rows[0]
-        assert row.recommended_promote is False
+    def test_not_recommended_below_deny_threshold(self) -> None:
+        report = _build(_summary([_rule("R-A", 4, {"a", "b", "c"})]))
+        assert report.rules[0].recommended_hot is False
 
-    def test_currently_promoted_flag_reflects_config(self) -> None:
-        summary = _summary({"sed_blocker": _usage("sed_blocker", 10, {"s1", "s2"})})
+    def test_currently_hot_flag_follows_the_passed_list(self) -> None:
+        report = _build(_summary([_rule("R-A", 9, {"a", "b"})]), hot=["R-A"])
+        assert report.rules[0].currently_hot is True
+
+    def test_counts_carried_through(self) -> None:
+        report = _build(_summary([_rule("R-A", 9, {"a", "b"}, sessions={"s1"})]))
+        row = report.rules[0]
+        assert (row.denies, row.distinct_agents, row.distinct_sessions) == (9, 2, 1)
+        assert row.handler == "sed_blocker"
+
+    def test_hot_rules_without_denies_are_listed(self) -> None:
+        report = _build(_summary([_rule("R-A", 9, {"a", "b"})]), hot=["R-A", "R-QUIET"])
+        assert report.hot_without_denies == ["R-QUIET"]
+
+
+class TestHandlerRows:
+    def test_handler_rows_are_frequency_only(self) -> None:
+        blocks = {
+            "sed_blocker": BlockUsage("sed_blocker", 10, frozenset({"s1"}), "2026-08-30"),
+            "git_stash": BlockUsage("git_stash", 3, frozenset({"s1"}), None),
+        }
         report = build_report(
-            summary, promoted_handlers=["sed_blocker"], min_blocks=5, min_sessions=2
+            _summary(blocks=blocks),
+            promoted_handlers=["sed_blocker", "never_fired"],
+            hot_rule_ids=[],
+            min_blocks=5,
+            min_agents=2,
         )
+        assert [row.handler for row in report.rows] == ["sed_blocker", "git_stash", "never_fired"]
         assert report.rows[0].currently_promoted is True
-
-    def test_drift_promoted_but_cold(self) -> None:
-        """A handler in promoted_handlers with too few real blocks."""
-        summary = _summary({"pipe_blocker": _usage("pipe_blocker", 1, {"s1"})})
-        report = build_report(
-            summary, promoted_handlers=["pipe_blocker"], min_blocks=5, min_sessions=2
-        )
-        assert report.rows[0].drift == Drift.PROMOTED_BUT_COLD
-
-    def test_drift_hot_but_unpromoted(self) -> None:
-        summary = _summary({"sed_blocker": _usage("sed_blocker", 10, {"s1", "s2"})})
-        report = build_report(summary, promoted_handlers=[], min_blocks=5, min_sessions=2)
-        assert report.rows[0].drift == Drift.HOT_BUT_UNPROMOTED
-
-    def test_no_drift_when_promotion_matches_evidence(self) -> None:
-        summary = _summary({"sed_blocker": _usage("sed_blocker", 10, {"s1", "s2"})})
-        report = build_report(
-            summary, promoted_handlers=["sed_blocker"], min_blocks=5, min_sessions=2
-        )
-        assert report.rows[0].drift is None
-
-    def test_a_promoted_handler_with_zero_observed_blocks_still_appears(self) -> None:
-        """Promoted-but-zero-evidence is the strongest form of drift, and the
-        handler never appears in summary.blocks at all (no denies observed)."""
-        summary = _summary({})
-        report = build_report(
-            summary, promoted_handlers=["never_fired"], min_blocks=5, min_sessions=2
-        )
-        row = next(r for r in report.rows if r.handler == "never_fired")
-        assert row.total_blocks == 0
-        assert row.drift == Drift.PROMOTED_BUT_COLD
+        assert report.rows[1].currently_promoted is False
+        assert not hasattr(report.rows[0], "drift")
+        assert not hasattr(report.rows[0], "recommended_promote")
 
     def test_provenance_fields_carried_through(self) -> None:
-        summary = _summary({}, transcripts_scanned=7, sessions_scanned=4, unattributed_denies=2)
-        report = build_report(summary, promoted_handlers=[], min_blocks=5, min_sessions=2)
+        summary = _summary(transcripts_scanned=7, sessions_scanned=4, unattributed_denies=2)
+        report = _build(summary)
         assert report.transcripts_scanned == 7
         assert report.sessions_scanned == 4
         assert report.unattributed_denies == 2
 
 
 class TestBlockReportRequiresThresholds:
-    """Task 2.7 (Plan 00295): BlockReport must not re-declare its own
-    min_blocks/min_sessions defaults -- PromotionConfig (config/models.py)
-    is the single source of truth for those thresholds, and a second,
-    independently-maintained default here is a duplication that can drift
-    from it silently. Required fields force every caller to source the
-    values explicitly rather than fall back on a stale local copy.
-
-    Constructed via a plain dict + ``**`` unpacking, not literal keyword
-    arguments: a missing required dataclass field is a STATIC mypy error
-    (correctly), but this test's whole point is pinning the RUNTIME
-    TypeError a caller who skips the field would hit -- the dict keeps the
-    omission invisible to the type checker so the runtime check is what
-    actually runs.
-    """
+    """The thresholds are owned by PromotionConfig; a second default here
+    could drift from it, so both are required."""
 
     def test_min_blocks_is_required(self) -> None:
-        kwargs: dict[str, Any] = {"min_sessions": 2}
+        kwargs: dict[str, Any] = {"min_agents": 2}
         with pytest.raises(TypeError):
             BlockReport(**kwargs)
 
-    def test_min_sessions_is_required(self) -> None:
+    def test_min_agents_is_required(self) -> None:
         kwargs: dict[str, Any] = {"min_blocks": 5}
         with pytest.raises(TypeError):
             BlockReport(**kwargs)
 
 
 class TestRenderMarkdown:
-    def test_contains_handler_and_counts(self) -> None:
-        summary = _summary({"sed_blocker": _usage("sed_blocker", 10, {"s1", "s2"}, "2026-08-30")})
-        report = build_report(summary, promoted_handlers=[], min_blocks=5, min_sessions=2)
+    def test_rule_table_and_counts(self) -> None:
+        report = _build(_summary([_rule("R-A", 9, {"a", "b"})]))
         markdown = render_markdown(report)
-        assert "sed_blocker" in markdown
-        assert "10" in markdown
+        assert "| R-A | sed_blocker | 9 | 2 |" in markdown
         assert "2026-08-30" in markdown
 
-    def test_never_leaks_command_text(self) -> None:
-        """Only handler names/counts are inputs to the renderer at all — this
-        guards the privacy contract even if a caller misuses the report."""
-        summary = _summary({"sed_blocker": _usage("sed_blocker", 1, {"s1"})})
-        report = build_report(summary, promoted_handlers=[], min_blocks=5, min_sessions=2)
+    def test_yaml_add_snippet_for_recommended_not_hot(self) -> None:
+        report = _build(
+            _summary([_rule("R-NEW", 9, {"a", "b"}), _rule("R-HOT", 9, {"a", "b"})]),
+            hot=["R-HOT"],
+        )
         markdown = render_markdown(report)
+        assert "claude_md:\n  hot_rules:\n    add:\n      - R-NEW\n" in markdown
+        assert "      - R-HOT" not in markdown
+
+    def test_no_snippet_when_nothing_recommended(self) -> None:
+        markdown = render_markdown(_build(_summary([_rule("R-A", 1, {"a"})])))
+        assert "add:" not in markdown
+
+    def test_never_emits_a_remove_snippet_and_explains_short_windows(self) -> None:
+        report = _build(_summary([_rule("R-A", 9, {"a", "b"})]), hot=["R-QUIET"])
+        markdown = render_markdown(report)
+        assert "remove:" not in markdown
+        assert "- R-QUIET" in markdown
+        assert "not evidence to remove" in markdown
+
+    def test_handler_table_has_no_promote_or_drift_column(self) -> None:
+        blocks = {"sed_blocker": BlockUsage("sed_blocker", 10, frozenset({"s1"}), None)}
+        markdown = render_markdown(_build(_summary(blocks=blocks)))
+        assert "| Handler | Blocks | Sessions | Last seen | Promoted |" in markdown
+        assert "Drift" not in markdown
+        assert "PROMOTE" not in markdown
+        assert "project's choice" in markdown
+
+    def test_never_leaks_command_text(self) -> None:
+        markdown = render_markdown(_build(_summary([_rule("R-A", 1, {"a"})])))
         assert "rm -rf" not in markdown
 
 
 class TestReportToJson:
-    def test_round_trips_handler_and_counts(self) -> None:
-        summary = _summary({"sed_blocker": _usage("sed_blocker", 10, {"s1", "s2"}, "2026-08-30")})
-        report = build_report(
-            summary, promoted_handlers=["sed_blocker"], min_blocks=5, min_sessions=2
-        )
+    def test_carries_rules_and_min_agents(self) -> None:
+        report = _build(_summary([_rule("R-A", 9, {"a", "b"})]), hot=["R-A"])
         payload = report_to_json(report)
-        row = next(r for r in payload["rows"] if r["handler"] == "sed_blocker")
-        assert row["total_blocks"] == 10
-        assert row["distinct_sessions"] == 2
-        assert row["last_seen"] == "2026-08-30"
-        assert row["currently_promoted"] is True
-        assert row["recommended_promote"] is True
-        assert row["drift"] is None
+        assert payload["min_agents"] == 2
+        assert payload["rules"][0] == {
+            "rule_id": "R-A",
+            "handler": "sed_blocker",
+            "denies": 9,
+            "distinct_agents": 2,
+            "distinct_sessions": 1,
+            "last_seen": "2026-08-30",
+            "currently_hot": True,
+            "recommended_hot": True,
+        }
+
+    def test_handler_rows_keep_frequency_fields(self) -> None:
+        blocks = {"sed_blocker": BlockUsage("sed_blocker", 10, frozenset({"s1"}), "2026-08-30")}
+        payload = report_to_json(_build(_summary(blocks=blocks)))
+        assert payload["rows"] == [
+            {
+                "handler": "sed_blocker",
+                "total_blocks": 10,
+                "distinct_sessions": 1,
+                "last_seen": "2026-08-30",
+                "currently_promoted": False,
+            }
+        ]
+
+
+class TestBuildExport:
+    def test_carries_only_version_and_per_rule_counts(self) -> None:
+        summary = _summary(
+            [_rule("R-A", 9, {"proj/subagents/secret-agent-1.jsonl", "b"}, sessions={"sess-xyz"})],
+            blocks={"sed_blocker": BlockUsage("sed_blocker", 9, frozenset({"sess-xyz"}), None)},
+        )
+        export = build_export(summary, daemon_version="9.9.9")
+        assert export == {
+            "daemon_version": "9.9.9",
+            "rules": {
+                "R-A": {
+                    "denies": 9,
+                    "agents": 2,
+                    "first_seen": "2026-08-01",
+                    "last_seen": "2026-08-30",
+                }
+            },
+        }
+        serialised = str(export)
+        assert "secret-agent" not in serialised
+        assert "sess-xyz" not in serialised
+        assert "sed_blocker" not in serialised

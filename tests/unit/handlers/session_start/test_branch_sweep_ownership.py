@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.support.git_fixtures import age_branch_reflog
 
 from claude_code_hooks_daemon.config.models import (
     BranchesConfig,
@@ -72,6 +73,7 @@ def busy_repo(tmp_path: Path) -> Path:
     _git(tmp_path, "init", "-q", "-b", "main")
     _commit(tmp_path, "base")
     _git(tmp_path, "branch", "done", "main")
+    age_branch_reflog(tmp_path, "done")
     _git(tmp_path, "checkout", "-q", "-b", "open")
     _commit(tmp_path, "open")
     _git(tmp_path, "checkout", "-q", "main")

@@ -40,11 +40,18 @@ class TestUpgradeValidatesProjectHandlers:
         assert "print_warning" in block
         assert "PROJECT PROTECTION DEGRADED" in block
 
-    def test_validation_does_not_fail_the_upgrade(self) -> None:
-        """The gate is defence-in-depth — it warns, it must not abort."""
+    def test_validation_does_not_fail_an_attended_upgrade(self) -> None:
+        """Attended, the gate is defence-in-depth: it warns, it must not abort.
+
+        Plan 00625 review minor 5: unattended, nobody reads the warning, so the
+        one exit in the block belongs to the unattended branch (which rolls back).
+        """
         block = _project_handler_validation_block()
-        assert "exit 1" not in block
         assert "exit 2" not in block
+        assert block.count("exit 1") == 1
+        unattended_branch = block.index('elif [ "$UNATTENDED" = true ]; then')
+        attended_branch = block.index("else\n", unattended_branch)
+        assert unattended_branch < block.index("exit 1") < attended_branch
 
     def test_validation_tells_user_to_restart(self) -> None:
         block = _project_handler_validation_block()

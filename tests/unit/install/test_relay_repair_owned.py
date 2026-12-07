@@ -9,6 +9,7 @@ parent is a hook process that exits at once, so it stays detached by design.
 
 from __future__ import annotations
 
+import inspect
 import signal
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from typing import Any
 import psutil
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.install import relay_repair
 from claude_code_hooks_daemon.install.background_sync import SyncStatus, read_state_file
 from claude_code_hooks_daemon.install.relay_repair import (
@@ -100,6 +102,27 @@ class TestStopOwnedRepairs:
 
         assert _gone(pid)
         assert time.monotonic() - started < scaled_seconds(5.0)
+
+    def test_several_stubborn_repairs_share_one_deadline(self, tmp_path: Path) -> None:
+        """The stop takes two graces in all, not two per repair (drain bound, Plan 00648)."""
+        grace = 0.5
+        pids = [
+            spawn_owned(_argv(_IGNORES_TERM, tmp_path / f"s{n}.state"), tmp_path / f"s{n}.log")
+            for n in range(4)
+        ]
+        time.sleep(0.5)  # let each child install its handler
+
+        started = time.monotonic()
+        assert stop_owned_repairs(grace) == pids
+        elapsed = time.monotonic() - started
+
+        assert all(_gone(pid) for pid in pids)
+        # Per repair it would be 4 * 2 * grace = 4 s; shared it is 2 * grace.
+        assert elapsed < scaled_seconds(2 * grace + 1.5)
+
+    def test_the_default_grace_gives_the_deadline_the_drain_bound_counts(self) -> None:
+        default = inspect.signature(stop_owned_repairs).parameters["grace"].default
+        assert 2 * default == Timeout.DAEMON_REPAIR_STOP_DEADLINE
 
     def test_a_process_the_child_started_is_ended_too(self, tmp_path: Path) -> None:
         pid_file = tmp_path / "grandchild.pid"

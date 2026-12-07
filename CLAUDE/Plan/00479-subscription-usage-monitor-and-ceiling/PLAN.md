@@ -207,18 +207,30 @@ feedback loop.
   Done, merged at `c19f072db` after two review rounds ([report](subagent-reports/261010-task-6.1-visible-override-sonnet.md)):
   one marker reader (`read_usage_override`), `override_notices` on each prompt (guarded, so a usage-read failure
   never denies), and the chip (red over the ceiling, yellow under it, `override (end unknown)` for an unreadable
-  marker). Release note 012. Left: the pause-chip test in `test_usage_indicator.py` asserts only "no ⏸"; make it
-  fail the read for the pause record alone and assert `is None` again.
-- [ ] ⬜ **Task 6.2**: A backstop the override cannot suppress. Blocked on owner question 5. Also covers the resume
+  marker). Release note 012. The pause-chip test in `test_usage_indicator.py` now fails
+  the read for the pause record alone and asserts `is None` (Phase 9 branch).
+- [x] ✅ **Task 6.2** (`882656a6a`, `2cfbfce74`; release note 180;
+  [report](subagent-reports/261205-python-developer-t62.md); done as below: `usage_backstop` block, default 95%,
+  pauses through the override; a `/compact` prompt is never held; the resume lift under an override carries the
+  Task 6.1 notice; an unreadable marker keeps its no-end behaviour, recorded here, and cannot suppress the backstop)
+  (reopened: the owner's later answer in the hooks-daemon team's question 1 chose option 1, a hard
+  backstop at 95% of either window that pauses even under an override, "but I think we need to allow compact
+  through". It replaces their earlier option B relayed through lts-ops): A backstop the override cannot suppress.
+  The backstop pause must let the compaction before the limit (Phase 9) and a supervisor compact through, so a
+  session can still compact while it is held. Also covered the resume
   tick under an override, which lifts the pause without the Task 6.1 notice (the next ordinary prompt carries it).
   And an unreadable override marker: it counts as an override with no end, so it never expires while the file stays
   unreadable (existing behaviour on main; Task 6.1 makes it visible but does not change it).
 
 ### Phase 7: A single-thread cutoff below the pause (#104)
 
-- [ ] ⬜ **Task 7.1**: Deny new sub-agent and background spawns at a usage threshold below the pause, and tell
-  the main thread to wind up. Blocked on owner question 6. Proposal, relations and questions:
-  [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md).
+- [x] ✅ **Task 7.1** (`2e8156eeb`, `ff35be5f4`, merged in PR #393; release note 169;
+  [report](subagent-reports/261204-python-developer-opus-t71.md)): Deny new sub-agent and background spawns
+  at a usage threshold below the pause, and tell the main thread to wind up. Owner decided: on by default for
+  every installation at 97% of either window (hooks-daemon team question 2, option 3, replacing the earlier
+  95%), overridable per window by a project, background `Bash` included, cleared by the override. Proposal and
+  the decision: [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md). Built as the `usage_spawn_cutoff` handler
+  and config block (per-host block under `hosts:`), with a `🧵 no spawns` status-line marker.
 
 ### Phase 8: Re-evaluate a pause before its resume time (#132)
 
@@ -229,7 +241,8 @@ account's reading. But `_resume` drops every tick before `resume_at` unread. A h
 (`_hold_or_lift`), but an unattended paused session gets none: the supervisor sends nothing and the resume tick is the
 only automated prompt left.
 
-- [ ] ⬜ **Task 8.1**: An early resume tick consults the current snapshot, which costs no model turn:
+- [x] ✅ **Task 8.1** (merged `9a0eb8088`, shipped in v3.71.0; `_early_tick` in
+  `handlers/user_prompt_submit/usage_pause_gate.py`, tests in `test_usage_pause_gate.py`): An early resume tick consults the current snapshot, which costs no model turn:
 
   - a **fresh** reading (every limited window's `observed_at` recent) under the ceiling lifts the pause;
   - a fresh reading still over the ceiling re-bases the record on that reading's reset when it differs, and otherwise
@@ -238,6 +251,133 @@ only automated prompt left.
 
   TDD: a red test reproducing the token-change case first. The token label is not used: the daemon sees only a
   host-wide last-launch file, not a per-session identity.
+
+### Phase 9: Compact before the account limit (owner request, 2026-12-04)
+
+Owner request, relayed by the coordinator on 2026-12-04: "when a session is
+approaching usage limit, we must ensure it gets compacted before it runs out -
+otherwise we end up with a 500k cold cache session which is very expensive to
+resume".
+
+The prompting case: a session hit the account's weekly limit with a large
+context and stayed down overnight, so resuming it costs a full re-read of an
+uncached context. Phase 4 already compacts at a pause, but only at a CEILING
+configured under `hosts:`. With no ceiling configured, or when the limit
+arrives first, nothing compacts. A compaction is itself a model call, so it is
+impossible once the limit is reached: it has to run while head-room remains.
+Plan 00523 answers the rate-limit menu after the fact and Plan 00603 compacts
+on context size after ten minutes of true idle; neither is keyed to usage.
+(Dedupe: 00479 owns the usage snapshot and the pause; 00603 and Plan 00152's
+red band own the safe-point rules; 00452 Task 4.5 shares the cold-cache
+motive.)
+
+Design:
+
+- **Trigger.** Either window (`five_hour`, `seven_day`) at or above a
+  pre-limit threshold, read from the Phase 2 usage snapshot. The threshold is
+  set lower than any ceiling and lower than the hard limit by a margin that
+  still pays for a compaction.
+- **Worth it.** Only a context above a floor is compacted (reuse
+  `CCY_IDLE_COMPACT_MIN_TOKENS`, default 100,000 tokens). A small context
+  costs little to resume cold.
+- **Once per window.** At most one pre-limit compaction per session per window
+  reset, recorded so a restart does not repeat it.
+- **Safe point, never mid-work.** The supervisor injects `/compact`, and it
+  does so only at a turn boundary once output has settled. That is the
+  red-band rule from Plan 00152, not 00603's ten-minute idle, because a
+  session burning toward a limit may never be idle that long. It is never
+  injected while a tool call, a sub-agent or a background task is running, or
+  while the input box holds text. The compaction continues the work; the pause
+  compaction of Task 4.5 is the one that stops.
+- **Both sides.** The daemon decides that a compaction is due and records it
+  in the context sidecar the supervisor already reads (as Task 4.5 records the
+  pause). The supervisor decides when it is safe to inject.
+
+Tasks (TDD, red test first in each):
+
+- [x] ✅ **Task 9.1** ([report](subagent-reports/261204-task91-usage-rise-opus.md)): Ground truth. From transcripts and the usage snapshot
+  history, measure how fast each window rises near the limit for a busy
+  session (points per hour), per account (an account with a small allowance
+  rises faster), to size the default margin. Confirm what the
+  session can still do once a window reads 100%: whether a `/compact` is
+  refused or counted, and what Plan 00523's menu shows. Found:
+
+  - No usage history is kept; the rates come from four recorded limit hits.
+  - Account A's 5-hour window rose 34 points per hour on average, and about 50
+    in the hour before the limit. The weekly window rose 1 point per hour or
+    less.
+  - At 100% every request, `/compact` included, is refused until the reset.
+  - A compaction costs about 1 to 3 points warm.
+
+  This measurement first set the defaults at 80% for the 5-hour window and 90%
+  for the weekly window. The owner overrode both: the defaults are 97% on both
+  windows (see the owner override under Task 9.6).
+
+- [x] ✅ **Task 9.2** (`b39d69a1d`; release note 163): Daemon:
+
+  - A top-level `usage_compaction` config block: on by default, `five_hour`
+    97, `seven_day` 97 (the owner override, Task 9.6), an optional
+    `threshold_percent` for both, and `min_context_tokens` 100,000.
+  - A pure function `core/usage_compaction.py` `pre_limit_compaction_due`.
+  - The status-line context sidecar (`handlers/status_line/context_sidecar.py`)
+    writes `compact_before_limit` (`window`, `used_percent`, `resets_at`,
+    `trigger`, and `minutes_to_limit` when projected) or null.
+
+  A missing, stale or malformed reading is never due (Task 4.7's rule).
+
+- [x] ✅ **Task 9.3** (PR 377, merge `e61ca2cb5`): Supervisor: read the record, inject one continuing
+  `/compact` at the next safe point under the rules above, and mark the record
+  done. Inject nothing while a pause (Task 4.5) is in force; the pause owns
+  that compaction.
+
+- [x] ✅ **Task 9.4** (`b39d69a1d`, in `pre_limit_compaction_due`): Interaction
+  with a configured ceiling. When a host ceiling is at or below the pre-limit
+  threshold for a window, the pause path (Phase 4) compacts and this one
+  stands down for that window. A threshold above a ceiling is not an error:
+  the pause simply comes first.
+
+- [x] ✅ **Task 9.5** (`d207b6d82`; release note 166): Status line marker for
+  "compaction due before the limit". `⏳ compact 7d 98%` (or `~12m` when the
+  projection tripped it) ends the usage segment, computed in
+  `usage_indicator.py` from the same `pre_limit_compaction_due`; explained by
+  `status-line-explained`; documented in `CLAUDE/development/CcySupervisor.md`.
+  No config option, so no `config-changes` entry.
+
+- [x] ✅ **Task 9.6** (the coordinator's suggestion, adopted; merged in PRs
+  376, 388 and 392): per-account rise.
+
+  - [x] Append each usage change to a bounded JSONL history, keyed by the weekly
+    reset time, which tells accounts apart without naming them
+    (`UsageTracker._persist_locked`; see the Task 9.1 report). Done in
+    `69505217b` (release note 167): `usage-history.jsonl` beside the snapshot,
+    2,000 lines, changes only.
+  - [x] Seed `UsageRiseMeter` from that history after a daemon restart. Done in
+    `91a9e871f` (release note 168): the first `projected_minutes` call per meter
+    reads the history's tail (64 KiB), keeps this account's lines (same
+    `weekly_resets_at`) inside the 30-minute lookback, and feeds them through
+    `observe`; a missing or torn history seeds nothing.
+  - [x] Add a second trigger: the projected time to the limit at the recent rate
+    is under 20 minutes. Whichever trigger fires first wins. Done in PR 376:
+    `UsageRiseMeter` (an in-memory, lock-guarded record of recent readings, so
+    it starts empty after a daemon restart), `usage_compaction.projected_minutes`
+    (default 20; 0 disables) and `projection_floor_percent` (default 80), and
+    `trigger` / `minutes_to_limit` in the sidecar record. Any host ceiling on a
+    window owns it for the projection; unchanged readings are stored at most every
+    30 seconds; a fall, or a rise of over 25 points, restarts a window's samples
+    (another account sharing the reset time). After a restart the meter is
+    seeded from the persisted history (the bullet above).
+
+  A small-allowance account or a burst of sub-agents climbs faster than a
+  fixed percent allows for.
+
+  **Owner override of the thresholds.** The owner said, relayed by the team
+  coordinator on 4 Dec: "90% is way too soon. 10% of ultra is a lot, its not
+  clear how much but I'd imagine this should kick in at 97% or someth9ing liek
+  that". That is the source of 97% on both windows, replacing the earlier 80% and
+  90% split from Task 9.1.
+
+Owner question 7 (below) is resolved: on by default; 97% of both windows, by the
+owner override above.
 
 ## Open questions for the owner
 
@@ -255,8 +395,11 @@ only automated prompt left.
 
 4. **Resolved (coordinator call)**: folding `persistent_crons` host selection into the `hosts:` block at the next major, with the old form working until then.
 
-5. **Open (owner)**: should anything pause a session through the owner's override? The override is the owner's
-   decision, and a backstop changes what it means, so the coordinator does not choose. Options:
+5. **Resolved (owner)**: option (b), via the hooks-daemon team's question 1: a hard backstop at 95% of either
+   window that pauses even under an override, "but I think we need to allow compact through". Built in Task 6.2.
+   The unreadable-marker no-end behaviour (an override that never expires while the file stays unreadable) is left
+   as it is: it fails toward not pausing below the backstop, and the backstop now bounds the harm. Question as asked:
+   should anything pause a session through the owner's override? Options:
 
    - (a) No change. The override holds to the window's reset. Task 6.1's warnings are the only feedback.
    - (b) A hard backstop, for example 95%, that pauses even under an override. Recommended: it keeps the head-room
@@ -271,6 +414,16 @@ only automated prompt left.
 6. **Open (owner)**: the single-thread cutoff (#104): default on or opt-in, the window and threshold, which
    spawns count, its interaction with the override (decide with question 5), and a status-line marker. Listed in
    [SINGLE-THREAD-CUTOFF.md](SINGLE-THREAD-CUTOFF.md).
+
+7. **Resolved (owner's own words, read by the coordinator)**: Phase 9's
+   default. The request says a session approaching the limit "must" be
+   compacted before it runs out, so it is on by default for every session, at
+   97% of either window, with the 100,000-token context floor. The 97% is the
+   owner's override of the earlier 90% ("90% is way too soon. 10% of ultra is a
+   lot, its not clear how much but I'd imagine this should kick in at 97% or
+   someth9ing liek that", relayed by the team coordinator on 4 Dec). The rise is
+   measured per account, not as one estate figure, because an account with a
+   small allowance climbs faster than a fixed percent allows for.
 
 ## Success Criteria
 
@@ -313,9 +466,16 @@ only automated prompt left.
   - On 2026-10-10 at 09:35 UTC the gate lifted a later pause by itself, on an `issue-sdlc` tick: it re-read usage,
     found it back under the ceiling, and released the session about 22.5 hours before the pause's recorded resume
     (2026-10-11 08:02). So an early lift on falling usage is observed; a lift at the resume time is not.
-  - Still open: Task 6.1. The override hid the window's climb to 100%.
+  - Task 6.1 (an active override made visible) has since landed.
 
-  Left unticked until Phase 6 lands.
+  **Blocked on an external event.** Every task is done. Two things are left unobserved, both in
+  this repository's always-on session after it reaches 80% of a window, which no agent can cause:
+
+  - the cron swap, which needs the pause left uncleared until the session stops;
+  - the lift at the resume time, which needs the pause to run to its reset. The Phase 8 re-check
+    can pre-empt that by lifting early on falling usage, as it did on 2026-10-10.
+
+  Ticked from that session's transcript when they happen.
 
 - [x] Missing or stale usage data never stops a session (Task 4.7; acceptance step 6 and the
   chain test).

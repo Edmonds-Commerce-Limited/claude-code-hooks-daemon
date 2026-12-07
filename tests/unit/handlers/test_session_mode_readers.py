@@ -75,6 +75,10 @@ MODE_READERS: Final[dict[str, str]] = {
     ),
     "session_start/failsafe_cron_session_advisor.py": "driver: no cron while usage-paused",
     "session_start/persistent_cron_assertor.py": "driver: no cron while usage-paused",
+    "status_line/context_sidecar.py": (
+        "reads the host usage-ceiling config only, never the pause record: the "
+        "projected compaction trigger stands down where a ceiling will pause and compact"
+    ),
     "status_line/environment_indicator.py": "displays the autonomy verdict",
     "status_line/session_mode_indicator.py": "displays the session's modes",
     "status_line/usage_indicator.py": "displays the usage pause",
@@ -161,6 +165,20 @@ def test_no_tool_call_guard_reads_a_mode() -> None:
     """Only the usage-pause tool gate, among PreToolUse handlers, reads mode state."""
     pre_tool_use = {name for name in _readers() if name.startswith("pre_tool_use/")}
     assert pre_tool_use == _PRE_TOOL_USE_READERS
+
+
+def test_the_shared_spawn_cutoff_reads_no_mode_state() -> None:
+    """The usage spawn cutoff the PreToolUse guards share reads no mode state either.
+
+    ``utils.usage_spawn_cutoff`` sits outside the handler tree, so the scan above does
+    not reach it; ``usage_spawn_cutoff`` and ``long_running_command_guard`` call it.
+    It reads the usage reading, the config and the owner's override marker, never the
+    usage-pause record or the registry, so neither guard depends on a mode.
+    """
+    import claude_code_hooks_daemon.utils.usage_spawn_cutoff as cutoff
+
+    names = REGISTRY_NAMES | USAGE_PAUSE_NAMES | {"read_usage_pause", "UsagePause"}
+    assert _reads(Path(cutoff.__file__), REGISTRY_MODULES, names) == set()
 
 
 def test_the_usage_pause_tool_gate_reads_no_registry_or_policy() -> None:

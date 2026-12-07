@@ -12,9 +12,16 @@ the narrow one the owner ruled: bash's default expansion is assumed only when
 EVERY readable snapshot records both options, and ``nocaseglob`` (Ledger 00474
 N716), as off, and ``globasciiranges`` (N719) as on. Any snapshot that turns
 either on, that cannot be read, that does not record both, or no snapshot at
-all, leaves the caller on the conservative reading. So does a command that
-runs ``shopt`` or ``set -O`` itself, since it may switch the options on for its
-own run.
+all, leaves :func:`default_glob_semantics` on the conservative reading. So does
+a command that runs ``shopt`` or ``set -O`` itself, since it may switch the
+options on for its own run.
+
+:func:`dot_names_hidden` answers the narrower ``dotglob`` question and differs
+on one point: with no snapshot directory at all it answers bash's own default
+(dot names hidden). That is the host Claude Code has never started a shell on
+(CI, a fresh machine), where nothing is evidence of ``dotglob``; reading it wide
+denied a bare ``*`` beside a dot entry that bash would never match. Once any
+snapshot exists it must positively show bash with ``dotglob`` off.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ import threading
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.utils.bounded_fifo_map import BoundedFifoMap
 from claude_code_hooks_daemon.utils.claude_config import claude_config_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
@@ -62,10 +70,28 @@ _SWITCHES_OPTIONS: Final[re.Pattern[str]] = re.compile(
     re.MULTILINE,
 )
 
+#: A glob option's name anywhere in the text, quoted, in an array or a variable
+#: (``o='-O dotglob'; bash $o``), where :data:`_SWITCHES_OPTIONS` sees no ``-O``.
+_NAMES_GLOB_OPTION: Final[re.Pattern[str]] = re.compile(
+    r"dotglob|globstar|nocaseglob|extglob|globskipdots|GLOBIGNORE|BASHOPTS|shopt|set\s+[-+]f"
+    r"|setopt|unsetopt|(?i:glob_?dots)|\(D\)"
+)
+#: A zsh option a snapshot may hold that lets a wildcard match dot names.
+_ZSH_GLOB_OPTION: Final[re.Pattern[str]] = re.compile(r"setopt|(?i:glob_?dots)")
+#: ``shopt -s`` with ``dotglob`` among several names, which :data:`_SHOPT_LINE` does not read.
+_SETS_DOTGLOB_AMONG_OTHERS: Final[re.Pattern[str]] = re.compile(
+    r"^[ \t]*shopt[ \t]+-s\b[^\n]*\bdotglob\b", re.MULTILINE
+)
+
 _Signature = tuple[int, tuple[tuple[str, int], ...]]
 
 _lock = threading.Lock()
-_cache: dict[str, tuple[_Signature, bool]] = {}
+#: Verdicts kept, one per snapshot directory. Capped because the directory comes
+#: from the caller; an evicted one is simply read again.
+SNAPSHOT_CACHE_MAX_ENTRIES: Final[int] = 64
+_cache: BoundedFifoMap[str, tuple[_Signature, bool]] = BoundedFifoMap(
+    max_entries=SNAPSHOT_CACHE_MAX_ENTRIES
+)
 
 
 def reset_snapshot_cache() -> None:
@@ -85,6 +111,77 @@ def default_glob_semantics(command: str, *, config_dir: Path | None = None) -> b
         return False
     directory = (config_dir if config_dir is not None else claude_config_dir()) / SNAPSHOT_DIRNAME
     return _snapshots_all_off(directory)
+
+
+def dot_names_hidden(command: str, *, config_dir: Path | None = None) -> bool:
+    """Does a wildcard in ``command`` skip dot names, as bash does with ``dotglob`` off?
+
+    Narrower than :func:`default_glob_semantics`, which needs every option
+    proven: here only ``dotglob`` matters, and only a command that may switch
+    options itself (or names a glob option anywhere: :data:`_NAMES_GLOB_OPTION`),
+    or a snapshot that turns ``dotglob`` on or cannot be read, says dot names
+    may match. With no snapshot at all bash's own default holds.
+    """
+    if _SWITCHES_OPTIONS.search(command) or _NAMES_GLOB_OPTION.search(command):
+        return False
+    directory = (config_dir if config_dir is not None else claude_config_dir()) / SNAPSHOT_DIRNAME
+    try:
+        signature, newest = _signature(directory)
+    except FileNotFoundError as error:
+        log_and_continue(
+            logger,
+            error,
+            reason=f"no shell snapshots in {directory}: bash's default dotglob (off) applies",
+            level=logging.DEBUG,
+        )
+        return True
+    except OSError as error:
+        log_and_continue(
+            logger,
+            error,
+            reason=f"shell snapshots unreadable in {directory}: dot names may match",
+            level=logging.DEBUG,
+        )
+        return False
+    key = f"dotglob:{directory}"
+    with _lock:
+        cached = _cache.get(key)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    verdict = all(_shows_bash_dotglob_off(directory / name) for name in newest)
+    with _lock:
+        _cache[key] = (signature, verdict)
+    return verdict
+
+
+def _shows_bash_dotglob_off(path: Path) -> bool:
+    """Does the snapshot positively show bash with ``dotglob`` off?
+
+    Only a bash snapshot holding ``shopt -u dotglob`` and no other word about
+    dot names does: a zsh snapshot, a zsh option (``setopt``, ``globdots``), a
+    ``shopt -s`` naming ``dotglob`` among others, or no record of ``dotglob``
+    at all, says dot names may match.
+    """
+    if "zsh" in path.name:
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        log_and_continue(
+            logger,
+            error,
+            reason=f"shell snapshot {path} unreadable: dot names may match",
+            level=logging.DEBUG,
+        )
+        return False
+    if _ZSH_GLOB_OPTION.search(text) or _SETS_DOTGLOB_AMONG_OTHERS.search(text):
+        return False
+    states = {
+        match.group("state")
+        for match in _SHOPT_LINE.finditer(text)
+        if match.group("option") == "dotglob"
+    }
+    return states == {"u"}
 
 
 def _snapshots_all_off(directory: Path) -> bool:

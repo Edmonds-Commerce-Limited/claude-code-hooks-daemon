@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.support.scratch_tree import ScratchTree, git
+from tests.support.scratch_tree import ScratchTree, commit_file, git
 from tests.unit.daemon.test_worktree_evacuate import (
     _NAME,
     _all_due,
@@ -55,6 +56,8 @@ def _later(tree: ScratchTree) -> Path:
 def _add_later(tree: ScratchTree, monkeypatch: pytest.MonkeyPatch) -> None:
     """A second clean worktree, judged after the asked one whatever git's listing order."""
     git(_main(tree), "worktree", "add", "-q", "-b", _LATER, str(_later(tree)))
+    commit_file(_later(tree), "later.txt", "done\n", "work of the later worktree")
+    git(_main(tree), "merge", "-q", "--ff-only", _LATER)
     real = worktree_reaping.collect_worktree_states
 
     def asked_first(*args: Any, **kwargs: Any) -> tuple[Any, ...]:
@@ -95,7 +98,8 @@ def _run(
     rc = cmd_worktree_reap(
         args,
         age_fn=lambda _p: 999_999.0,
-        process_cwds_fn=lambda: dict(cwds),
+        # An empty read is liveness unknown; pid 1 stands for the unrelated rest.
+        process_cwds_fn=lambda: {1: Path("/elsewhere"), **cwds},
         evacuate_seams=EvacuateSeams(
             confirm=confirm,
             wall_clock=lambda: now,
@@ -186,7 +190,15 @@ class TestTheAskedWorktree:
         def record_then_yes(_relative: str, _gate: EvacuationGate) -> bool:
             record.parent.mkdir(parents=True, exist_ok=True)
             command = f"tail -f {_scratch(tree).resolve()}/two.txt"
-            record.write_text(json.dumps({"command": command}) + "\n", encoding="utf-8")
+            # The tracker dates every record; written now on _run's clock (a day
+            # ahead, so the entries are due), it is seconds old, not a day old. Its
+            # pid is running: a record not shown running releases a quiet entry (N846).
+            line = {
+                "command": command,
+                "recorded_at": time.time() + _DAY + 60,
+                "pid": os.getpid(),
+            }
+            record.write_text(json.dumps(line) + "\n", encoding="utf-8")
             return True
 
         rc, out = _run(tree, capsys, confirm=record_then_yes, cwds={})

@@ -8,6 +8,8 @@ daemon:
 
   stale_file_days: 7  # Remove daemon runtime files older than this (days)
   spend_ledger_retention_days: 90  # Keep each session's spend ledger this long (days)
+  memory:
+    rss_ceiling_mib: 768  # Recycle the daemon past this resident memory (MiB); 0 disables, else at least 256
 
   # Hook transport (Plan 00290, Plan 00529). The Rust relay is the default for
   # new installs: install/upgrade provisions the binary and the forwarders exec
@@ -111,6 +113,10 @@ handlers:
     usage_pause_tool_gate:  # A usage-paused session may use only CronList/CronDelete/CronCreate (Plan 00479)
       enabled: true         # Inert unless a usage pause is recorded for the session. The deny halts the turn.
       priority: 9
+
+    usage_spawn_cutoff:     # Near the usage limit, no new Agent/Task, Workflow or background Bash (Plan 00479)
+      enabled: true         # Threshold: top-level usage_spawn_cutoff (97% default) or a hosts: entry's.
+      priority: 10          # Main thread only; lifted by the owner's usage-pause clear override.
 
     subagent_worktree_write_guard:  # A SUBAGENT working in a linked worktree writes only in it (N264)
       enabled: true         # Denies Write/Edit/NotebookEdit into a sibling worktree or the main tree.
@@ -1014,6 +1020,13 @@ handlers:
           # housekeeping step only (`housekeeping --run scratch-sweep-apply`).
           - id: scratch-expired-cleanup
             enabled: false
+          # Automatic upgrades to the latest published release, via the
+          # hooks-daemon skill's `upgrade --unattended` (Plan 00625). Only an
+          # exact `enabled: true` turns it on. Never covers a MAJOR bump, a
+          # READ THIS FIRST gate escalation, a release in progress, uncommitted
+          # changes to the daemon's own paths, or a version whose attempt failed.
+          - id: daemon-auto-upgrade
+            enabled: false
 
     daemon_upgrade_detector:  # Notice the INSTALLED daemon version changing underneath a running process (Plan 00395)
       # Compares what this process loaded against `.daemon-metadata.json` in
@@ -1386,6 +1399,51 @@ pseudo_events:
 #       max_used_percent: 80   # 0 < x <= 100, applies to both windows
 #       five_hour: 85          # optional per-window override
 #       seven_day: 70          # optional per-window override
+
+# Compact a large session before the account's usage limit (Plan 00479 Phase 9).
+# A compaction is a model call, so it is impossible once a window reaches its
+# limit, and a large context that stays down costs a full uncached re-read to
+# resume. On by default. The daemon only records that a compaction is due, in the
+# context sidecar (`compact_before_limit`); the ccy supervisor injects it at a
+# safe point. A window whose `hosts:` usage_ceiling is at or below its threshold
+# is left to the pause path, which compacts at the pause.
+# Both windows default to 97 (the owner's call: 90 was far too soon). A second
+# trigger fires earlier on a fast climb: a window at or above
+# projection_floor_percent that is projected to reach 100% in under
+# projected_minutes is due too. Whichever trigger fires first wins. A window with
+# any hosts: usage_ceiling is never due on the projection (the pause comes first).
+# A projection_floor_percent at or above a window's threshold means the projection
+# can never fire for that window.
+# Optional keys, each 1 to 99: five_hour and seven_day set one window each;
+# threshold_percent sets every window that has no value of its own. Use one style.
+# usage_compaction:
+#   enabled: true
+#   five_hour: 97                  # default 97
+#   seven_day: 97                  # default 97
+#   min_context_tokens: 100000     # a smaller context is not worth compacting
+#   projected_minutes: 20          # default 20; 0 disables the projection
+#   projection_floor_percent: 80   # default 80; the projection counts only at or above this
+
+# Stop new parallel work near the account's usage limit (Plan 00479 Task 7.1).
+# On by default: once a window reaches its cutoff, a main-thread Agent/Task,
+# Workflow or background Bash is denied (handler usage_spawn_cutoff) and the
+# session winds up; running sub-agents and foreground work carry on. Lifted by the
+# owner's `usage-pause clear` override; stands down for a window whose hosts:
+# usage_ceiling is at or below its cutoff. A hosts: entry may carry its own
+# usage_spawn_cutoff block, which replaces this one for matching hosts.
+# usage_spawn_cutoff:
+#   enabled: true
+#   five_hour: 97                  # default 97 (1 to 99)
+#   seven_day: 97                  # default 97; threshold_percent sets both
+
+# The usage backstop (Plan 00479 Task 6.2). The owner's `usage-pause clear`
+# override suppresses the pause, but never past this: once either window reaches
+# it the session is paused whatever the override says, on every host. A /compact
+# prompt still passes a held session.
+# usage_backstop:
+#   enabled: true
+#   five_hour: 95                  # default 95 (1 to 99)
+#   seven_day: 95                  # default 95; threshold_percent sets both
 
 # Teamchat seats (Plans 00631, 00474). The team-only handlers stay enabled
 # and are silent in any session that resolves no team seat; this block only

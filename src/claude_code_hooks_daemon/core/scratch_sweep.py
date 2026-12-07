@@ -42,7 +42,13 @@ from claude_code_hooks_daemon.core.scratch_filing import (
     build_plan_index,
     propose,
 )
-from claude_code_hooks_daemon.core.scratch_liveness import LivenessInputs, entry_liveness
+from claude_code_hooks_daemon.core.scratch_liveness import (
+    LivenessInputs,
+    entry_liveness,
+    finished_commands_name,
+    finished_released,
+    session_hold_reasons,
+)
 from claude_code_hooks_daemon.core.scratch_references import (
     References,
     ReferenceSet,
@@ -70,6 +76,7 @@ from claude_code_hooks_daemon.core.scratch_verdict import (
     Verdict,
     has_keep_marker,
     judge,
+    keep_marker_present,
     uncovered_nodes,
 )
 from claude_code_hooks_daemon.core.scratch_walk import (
@@ -80,7 +87,9 @@ from claude_code_hooks_daemon.core.scratch_walk import (
     list_entries,
     walk_entry,
 )
+from claude_code_hooks_daemon.core.scratch_worktree_release import RELEASE_REASON
 from claude_code_hooks_daemon.core.untracked_roots import SweepRoot
+from claude_code_hooks_daemon.utils.birth_time import birth_stamp
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded
 from claude_code_hooks_daemon.utils.path_containment import (
     path_is_relative_to,
@@ -88,6 +97,7 @@ from claude_code_hooks_daemon.utils.path_containment import (
 )
 
 _SECONDS_PER_HOUR = 3600.0
+_NANOSECONDS_PER_SECOND = 1_000_000_000
 
 #: Said when no process working directory could be read at all.
 NO_CWDS_NOTE = (
@@ -181,8 +191,29 @@ class EntryRow:
     filing_destination: str = ""
     filing_command: str = ""
     #: :attr:`Judgement.ttl_hold`: set only on a LIVE row held by its TTL alone.
+    #: This is the explicit split between "LIVE because young" (set) and "LIVE
+    #: because in use" (None, with a liveness reason): a worktree evacuation
+    #: releases the first after a quiet window and never the second.
     ttl_hold: Verdict | None = None
     ttl_hold_proofs: tuple[Proof, ...] = ()
+    #: Seconds since the newest activity in the entry (the TTL clock's own
+    #: reading, unrounded). None when the row was built without one.
+    idle_seconds: float | None = None
+    #: True when a finished background command (its recorded process exited) names the
+    #: entry and the entry was quiet long enough for that command to be released.
+    released_by_finished: bool = False
+    #: True when the row is LIVE only because its session directory is held, every
+    #: hold of that directory is LIVE and nothing about it is unproved
+    #: (:func:`_carried_down`), never because the entry itself is in use. A merged
+    #: worktree's evacuation re-reads that hold with live signals alone (N846).
+    held_by_container: bool = False
+    #: Roots, from the scratch root, of the detached worktrees in the entry that the apply
+    #: step releases (archive, then prune) once the entry is archived (N880).
+    releasable_worktrees: tuple[str, ...] = ()
+
+    def idle_for(self) -> float:
+        """Seconds idle: the exact reading, else the rounded ``age_hours``."""
+        return self.idle_seconds if self.idle_seconds is not None else self.age_hours * 3600.0
 
 
 def pending_verdict(row: EntryRow) -> Verdict:
@@ -254,6 +285,8 @@ def run_sweep(
     scandir: ScandirFn = os.scandir,
     hash_budget: HashBudget | None = None,
     plan_dir: str | None = None,
+    classify_young_repos: bool = False,
+    evacuating: bool = False,
 ) -> SweepReport:
     """Judge every entry of a resolved sweep root; read only.
 
@@ -264,6 +297,12 @@ def run_sweep(
     so every due entry is STUCK: nothing can be proved about tracked files).
     ``plan_dir`` is the project's plan directory, indexed once for filing
     proposals (None: no plan folder is proposed).
+    ``classify_young_repos`` classifies the repositories of entries still inside
+    their TTL as well; only a merged worktree's evacuation sets it (N846), so
+    plain pressure mode never finds a young repository eligible.
+    ``evacuating`` marks a worktree evacuation, which archives every entry
+    restorably and never deletes one; only then does an unreadable git pointer
+    stop being a refusal of the whole sweep (N859).
 
     Each real session directory that is not itself a repository is judged again
     as a sub-root of its own (``SweepReport.sessions``): its children are the
@@ -271,7 +310,18 @@ def run_sweep(
     """
     return _run(
         sweep_root,
-        _Context(config, now, budget, inputs, project_root, project_git, scandir, plan_dir),
+        _Context(
+            config,
+            now,
+            budget,
+            inputs,
+            project_root,
+            project_git,
+            scandir,
+            plan_dir,
+            classify_young_repos,
+            evacuating,
+        ),
         hash_budget or HashBudget(),
         None,
     )
@@ -289,6 +339,8 @@ class _Context:
     project_git: ProjectGit | None
     scandir: ScandirFn
     plan_dir: str | None
+    classify_young_repos: bool = False
+    evacuating: bool = False
 
 
 def _run(
@@ -333,13 +385,19 @@ def _run(
     )
     if project_git is not None and project_git.verified_note:
         notes.append(f"remote proof: {project_git.verified_note}")
+    names = [
+        name
+        for name in listing.value
+        if name not in sweep_root.skip and not (container and container_file(name))
+    ]
+    births = _entry_births(root, names, notes)
     judged = [
         _judge_entry(
             root,
             resolved_root,
             relative_root,
             name,
-            _clock(name, ttl_hours, config.max_lifetime_hours, now, container),
+            _clock(name, ttl_hours, config.max_lifetime_hours, now, container, births[name]),
             budget,
             inputs,
             scandir,
@@ -348,11 +406,11 @@ def _run(
                 None if tracked is None else tracked.get(name, ()),
                 hashing,
                 references.for_entry(name),
+                ctx.classify_young_repos,
             ),
             filing,
         )
-        for name in listing.value
-        if name not in sweep_root.skip and not (container and _container_file(name))
+        for name in names
     ]
     rows, dependency_unknown, depended_on = _with_dependencies(judged)
     sessions: list[SweepReport] = []
@@ -375,8 +433,8 @@ def _run(
         rows = [_carried_down(row, container) for row in rows]
     if hashing.spent:
         notes.append(P3_BUDGET_NOTE)
-    if rows:
-        # Phase 1 records no birth for any entry, so the note holds for every row: said once.
+    if any(birth is None for birth in births.values()):
+        # The filesystem reports no birth time for some entry: said once for all of them.
         notes.append(NO_BIRTH_NOTE)
     stopped = sum(not row.walk_complete for row in rows)
     reasons: list[str] = []
@@ -392,7 +450,14 @@ def _run(
     if references.unknown:
         reasons.append(references.unknown)
     if dependency_unknown:
-        reasons.append(dependency_unknown)
+        if ctx.evacuating:
+            # A worktree evacuation archives every entry restorably and never deletes one,
+            # and an unread pointer leaves each actionable row STUCK (archived
+            # never-expiring) while every real hold still holds; what the pointer could
+            # name is the files beside it plus refs in a git dir archiving never touches.
+            notes.append(dependency_unknown)
+        else:
+            reasons.append(dependency_unknown)
     reasons.extend(
         f"session directory {Path(sub.root).name} is incomplete"
         for sub in sessions
@@ -542,7 +607,8 @@ def _with_dependencies(
     if unknown:
         reason = (
             f"{len(unknown)} git pointer(s) unknown (first: {unknown[0]}), so which "
-            "entries other entries depend on is unknown"
+            "entries other entries depend on is unknown; repair or delete that pointer "
+            "file by hand (a worktree evacuation instead archives it restorably)"
         )
     rows: list[EntryRow] = []
     for row, _pointers in judged:
@@ -614,7 +680,7 @@ def _is_repository(directory: Path) -> bool:
 _MANIFEST_TEMP_PREFIX = f".{MANIFEST_NAME}.tmp-"
 
 
-def _container_file(name: str) -> bool:
+def container_file(name: str) -> bool:
     """True for a session directory's own files, which are never its entries."""
     return name in (MANIFEST_NAME, KEEP_MARKER) or name.startswith(_MANIFEST_TEMP_PREFIX)
 
@@ -633,20 +699,18 @@ def _container_holds(
     """
     holds: list[tuple[Verdict, str]] = []
     session = root / name
-    if os.path.lexists(session / KEEP_MARKER):
+    if keep_marker_present(session):
         holds.append((Verdict.KEPT, "the session directory holds a keep marker"))
-    resolved = parent.resolved_root / name
-    for pid, cwd in sorted(inputs.cwds.items()):
-        if Path(cwd) == resolved:
-            holds.append(
-                (Verdict.LIVE, f"process {pid} has its working directory at the session directory")
-            )
-            break
-    needles = [str(resolved)]
-    if parent.relative_root:
-        needles.append(f"{parent.relative_root}/{name}")
-    if any(needle in command for command in inputs.background.commands for needle in needles):
-        holds.append((Verdict.LIVE, "a tracked background command names the session directory"))
+    holds.extend(
+        (Verdict.LIVE, reason)
+        for reason in session_hold_reasons(
+            resolved=parent.resolved_root / name,
+            relative=f"{parent.relative_root}/{name}" if parent.relative_root else None,
+            cwds=inputs.cwds,
+            commands=(*inputs.background.commands, *inputs.background.finished),
+            process_texts=inputs.process_texts,
+        )
+    )
     if parent.references.root_sites:
         holds.append((Verdict.REFERENCED, "a tracked file names the root above the session"))
     if name in parent.depended_on:
@@ -666,19 +730,59 @@ def _carried_down(row: EntryRow, container: _Container) -> EntryRow:
         return row
     if container.holds:
         verdict, reason = container.holds[0]
-        return _overruled(row, verdict, reason)
+        overruled = _overruled(row, verdict, reason)
+        # Marked releasable only when every hold is LIVE and nothing is unproved: a
+        # LIVE first in line must never hide a PROTECTED or REFERENCED hold (N846).
+        only_live = all(held is Verdict.LIVE for held, _ in container.holds)
+        if only_live and not container.unproved:
+            return dataclasses.replace(overruled, held_by_container=True)
+        return overruled
     if container.unproved:
         return _overruled(row, Verdict.STUCK, f"not judged: {container.unproved}")
     return row
 
 
 def _clock(
-    name: str, ttl_hours: int, max_lifetime_hours: int, now: float, container: _Container | None
+    name: str,
+    ttl_hours: int,
+    max_lifetime_hours: int,
+    now: float,
+    container: _Container | None,
+    birth: float | None,
 ) -> _EntryClock:
     """The entry's clock: a session child's recorded TTL is used when longer, up to the backstop."""
     lifetime = max(max_lifetime_hours, ttl_hours)
     recorded = container.recorded_ttl.get(name, 0) if container else 0
-    return _EntryClock(min(max(ttl_hours, recorded), lifetime), lifetime, now)
+    return _EntryClock(min(max(ttl_hours, recorded), lifetime), lifetime, now, birth)
+
+
+def _entry_births(root: Path, names: list[str], notes: list[str]) -> dict[str, float | None]:
+    """When each entry was created, from the filesystem; None where it cannot say.
+
+    Read by ``statx`` without following a link. Feeds the maximum-lifetime
+    backstop (Plan 00646): past ``max_lifetime_hours`` from birth an entry is
+    due however fresh its mtimes, and is still archived first, never removed
+    unarchived, and never acted on while LIVE. A birth that cannot be read is
+    reported on ``notes`` by name: that entry is judged on its mtimes alone.
+    """
+    births: dict[str, float | None] = {}
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        notes.append(f"{root}: unreadable ({exc}), so no entry's birth time is known")
+        return dict.fromkeys(names)
+    try:
+        for name in names:
+            try:
+                stamp = birth_stamp(root_fd, name)
+            except OSError as exc:
+                notes.append(f"{name}: no birth time readable ({exc}); judged on its mtimes")
+                births[name] = None
+                continue
+            births[name] = None if stamp is None else stamp.birth_ns / _NANOSECONDS_PER_SECOND
+    finally:
+        os.close(root_fd)
+    return births
 
 
 #: Why a session directory is never acted on as one entry (Task 4.3).
@@ -763,6 +867,8 @@ class _EntryGit:
     tracked: tuple[str, ...] | None
     hashing: HashBudget
     references: References
+    #: Classify a young entry's repositories too (a merged worktree's evacuation only).
+    classify_young: bool = False
 
 
 @dataclass(frozen=True)
@@ -777,11 +883,13 @@ class _Filing:
 
 @dataclass(frozen=True)
 class _EntryClock:
-    """The root's TTL, the lifetime backstop (never shorter than the TTL), and now."""
+    """The root's TTL, the lifetime backstop (never shorter than the TTL), now, and the birth."""
 
     ttl_hours: int
     max_lifetime_hours: int
     now: float
+    #: The entry's filesystem birth time (seconds); None when the filesystem has none.
+    birth: float | None = None
 
 
 def _judge_entry(
@@ -800,17 +908,33 @@ def _judge_entry(
     walk = walk_entry(root, name, now=now, budget=budget, scandir=scandir)
     stats = walk.value
     age = entry_age(
-        stats, now=now, ttl_hours=clock.ttl_hours, max_lifetime_hours=clock.max_lifetime_hours
+        stats,
+        now=now,
+        ttl_hours=clock.ttl_hours,
+        max_lifetime_hours=clock.max_lifetime_hours,
+        birth=clock.birth,
     )
+    entry_path = resolved_root / name
+    relative = f"{relative_root}/{name}" if relative_root else None
+    hold_idle = _quiet_seconds(stats, age.age_seconds, now) if walk.complete else None
     liveness = entry_liveness(
-        resolved_root / name,
-        relative=f"{relative_root}/{name}" if relative_root else None,
+        entry_path,
+        relative=relative,
         root_ctime_ns=stats.root_ctime_ns,
-        birth=None,
+        birth=clock.birth,
         inputs=inputs,
+        idle_seconds=hold_idle,
+    )
+    released = (
+        finished_released(inputs, hold_idle)
+        and finished_commands_name(inputs.background.finished, entry_path, relative)
+        and not inputs.background.error
     )
     repos: RepoFindings | None = None
-    needs_git = not liveness and age.due and walk.complete and not stats.multi_linked
+    # A young entry's repositories are classified only for a merged worktree's
+    # evacuation, so its ``ttl_hold`` says what it would be when due; plain pressure
+    # mode keeps a young repository STUCK "not classified", never eligible (N846).
+    needs_git = not liveness and (age.due or git.classify_young) and walk.complete
     if needs_git and git.project is not None:
         repos = classify_entry(
             root,
@@ -831,6 +955,9 @@ def _judge_entry(
     )
     if judgement.verdict is Verdict.UNCERTAIN:
         judgement = _with_p3(root, walk, age, repos, git, judgement)
+    releasable = repos.releasable_worktrees if repos is not None else ()
+    if releasable and judgement.verdict in _ACTIONABLE:
+        judgement = dataclasses.replace(judgement, reasons=(*judgement.reasons, RELEASE_REASON))
     proposal = propose(
         name,
         kind=stats.kind,
@@ -862,8 +989,21 @@ def _judge_entry(
         filing_command=proposal.command if proposal else "",
         ttl_hold=judgement.ttl_hold,
         ttl_hold_proofs=judgement.ttl_hold_proofs,
+        idle_seconds=age.age_seconds,
+        released_by_finished=released,
+        releasable_worktrees=releasable,
     )
     return row, _entry_pointers(root, resolved_root, name, walk)
+
+
+def _quiet_seconds(stats: EntryStats, age_seconds: float, now: float) -> float:
+    """Seconds nothing in the entry has changed, by mtime or ctime (never negative).
+
+    The newest ctime across the whole walk is read too: a write that keeps the old
+    mtime (``rsync -a``, ``cp -p``) still moves the ctime of what it wrote.
+    """
+    since_ctime = max(0.0, now - stats.newest_ctime_ns / _NANOSECONDS_PER_SECOND)
+    return min(age_seconds, since_ctime)
 
 
 #: The most of a ``.scratch-keep`` file read for its reason.

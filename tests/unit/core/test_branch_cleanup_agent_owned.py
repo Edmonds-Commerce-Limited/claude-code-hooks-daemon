@@ -18,6 +18,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep
 from claude_code_hooks_daemon.utils.work_queue import WORK_QUEUE_FILENAME, add_record
+from tests.support.git_fixtures import age_branch_reflog
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test Author",
@@ -61,6 +62,7 @@ def _fresh_worktree(repo: Path, name: str, *, under: str) -> Path:
     path = repo / under / name
     path.parent.mkdir(parents=True, exist_ok=True)
     _git(repo, "worktree", "add", "-b", name, str(path), "main")
+    age_branch_reflog(repo, name)
     return path
 
 
@@ -124,6 +126,7 @@ class TestRunningAgentsAreLeftAlone:
         self, repo: Path, tmp_path: Path
     ) -> None:
         _git(repo, "branch", "queued")
+        age_branch_reflog(repo, "queued")
         _queue(tmp_path / "untracked", branch="queued", worktree="gone")
         report = _sweep(repo, tmp_path)
         assert "queued" in _branches(repo)

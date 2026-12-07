@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 from tests.support.scratch_tree import ScratchTree, build_git_project, git
 
+from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading
+from claude_code_hooks_daemon.daemon import cli as cli_mod
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_sweep
 
 _DAY = 86400.0
@@ -235,6 +237,30 @@ class TestOutput:
         assert document["complete"] is False
         assert any("inode cap of 1" in reason for reason in document["incomplete_reasons"])
 
+    @pytest.mark.parametrize("signal", ["text", "open"])
+    def test_running_process_signals_reach_the_sweep(
+        self,
+        tree: ScratchTree,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+        signal: str,
+    ) -> None:
+        """Plan 00646: the CLI hands the sweep each process's open files and cmdline/environ."""
+        tree.file("job/out.log", b"x")
+        tree.set_tree_mtime("job", time.time() - 2 * _DAY)
+        held = (tree.root / "job").resolve() / "out.log"
+        reading = ProcessCwdReading(
+            {1: Path("/elsewhere")},
+            (),
+            {9: (held,)} if signal == "open" else {},
+            {9: f"python job.py --log {held}"} if signal == "text" else {},
+        )
+        monkeypatch.setattr(cli_mod._ScratchSources, "cwds", lambda _self: reading)
+        assert _run(tree, _args(tree, as_json=True)) == 0
+        (row,) = json.loads(capsys.readouterr().out)["entries"]
+        assert row["verdict"] == "LIVE"
+        assert any("process 9" in reason for reason in row["reasons"])
+
     def test_a_malformed_background_record_makes_entries_live(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -246,3 +272,24 @@ class TestOutput:
         assert _run(tree, _args(tree, as_json=True)) == 0
         (row,) = json.loads(capsys.readouterr().out)["entries"]
         assert row["verdict"] == "LIVE"
+
+    @pytest.mark.parametrize("changed_ago", [2 * _DAY, 0.25 * 3600])
+    def test_a_pidless_background_record_still_holds_a_quiet_entry_in_the_report(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], changed_ago: float
+    ) -> None:
+        """N846 releases on evacuation only: scratch-sweep keeps the record's 24-hour hold."""
+        clock = time.time() + 3 * _DAY
+        tree.file("t7.txt", b"x")
+        tree.set_tree_mtime("t7.txt", clock - changed_ago)
+        untracked = tree.base / "project" / ".claude" / "hooks-daemon" / "untracked"
+        untracked.mkdir()
+        record = {
+            "command": f"pytest > {(tree.root / 't7.txt').resolve()} 2>&1",
+            "recorded_at": clock - 3600,
+            "run_in_background": True,
+        }
+        (untracked / "background-processes.jsonl").write_text(json.dumps(record) + "\n")
+        assert _run(tree, _args(tree, as_json=True), now=clock) == 0
+        (row,) = json.loads(capsys.readouterr().out)["entries"]
+        held = any("tracked background command" in reason for reason in row["reasons"])
+        assert held, row

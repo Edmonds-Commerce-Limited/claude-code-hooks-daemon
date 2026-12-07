@@ -39,6 +39,7 @@ import shutil
 import socket
 import subprocess  # nosec B404 - subprocess used for daemon management (systemctl) only
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -57,6 +58,7 @@ from claude_code_hooks_daemon.config.models import (
     TransportConfig,
     handler_options,
 )
+from claude_code_hooks_daemon.config.release_call import read_release_call
 from claude_code_hooks_daemon.constants import DaemonPath, HandlerID, Timeout
 from claude_code_hooks_daemon.constants.dbf import DefectClass, DefenceBeforeFix
 from claude_code_hooks_daemon.constants.modes import DaemonMode, SessionModeIPC
@@ -66,7 +68,10 @@ from claude_code_hooks_daemon.core.handler_bases import StatusLineSegmentHandler
 from claude_code_hooks_daemon.core.project_context import GitContextError, ProjectContext
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.daemon import paths as daemon_paths
-from claude_code_hooks_daemon.daemon.enforcement import enforce_single_daemon
+from claude_code_hooks_daemon.daemon.enforcement import (
+    enforce_single_daemon,
+    live_discovered_daemon,
+)
 
 # The daemon's untracked directory for the current install mode: the ONE rule,
 # not a copy of it (self-install keeps it at ``{project}/untracked/``, a client
@@ -121,6 +126,7 @@ from claude_code_hooks_daemon.daemon.permission_audit import (
     audit_untracked_permissions,
     tighten_permissions,
 )
+from claude_code_hooks_daemon.daemon.process_memory import memory_status_line
 from claude_code_hooks_daemon.daemon.process_verification import (
     CALLER_ROOT_ENV_VAR,
     DAEMON_CLI_MODULE,
@@ -130,6 +136,7 @@ from claude_code_hooks_daemon.daemon.process_verification import (
     is_this_users_process,
     root_names_project,
 )
+from claude_code_hooks_daemon.daemon.rss_ceiling import rss_ceiling_status_lines
 from claude_code_hooks_daemon.daemon.server import (
     DaemonAlreadyRunningError,
     DaemonIdentity,
@@ -167,10 +174,6 @@ from claude_code_hooks_daemon.install.relay_deploy import (
     relay_binary_missing_warning,
 )
 from claude_code_hooks_daemon.install.relay_repair import relay_repair_status_lines
-from claude_code_hooks_daemon.install.release_notes import load_release_notes_between
-from claude_code_hooks_daemon.install.repair_install import repair_install, settings_path
-from claude_code_hooks_daemon.issue_report.build import build_report
-from claude_code_hooks_daemon.issue_report.upstream import filing_command
 from claude_code_hooks_daemon.qa.full_qa_lock import host_lock_path as qa_host_lock_path
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.claude_config import claude_config_dir, is_in_claude_config_dir
@@ -181,6 +184,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
+    GitRepo,
     git_visible_ancestor_dirs,
     git_visible_paths,
     parse_worktree_porcelain,
@@ -205,7 +209,6 @@ from claude_code_hooks_daemon.utils.permission_surface import (
 )
 from claude_code_hooks_daemon.utils.plugin_hooks import ACKNOWLEDGED_PLUGINS_OPTION, health_lines
 from claude_code_hooks_daemon.utils.relay_host import relay_fix_subcommand
-from claude_code_hooks_daemon.utils.report_scrubbing import scrub_report
 from claude_code_hooks_daemon.utils.safe_signal import (
     DaemonStop,
     RefusedSignalTarget,
@@ -226,6 +229,7 @@ from .init_config import generate_config
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.core.branch_cleanup import WorktreeBlockersFn
     from claude_code_hooks_daemon.core.branch_reject import Digest, IssuedRequest, RejectRoute
+    from claude_code_hooks_daemon.core.branch_reject_remote import RemoteRemoval
     from claude_code_hooks_daemon.core.release_slate import (
         CiRunState,
         PlanSummary,
@@ -238,6 +242,7 @@ if TYPE_CHECKING:
     from claude_code_hooks_daemon.daemon.project_handler_health import (
         ProjectHandlerHealthState,
     )
+    from claude_code_hooks_daemon.daemon.tracemalloc_profile import TracemallocProfiler
     from claude_code_hooks_daemon.daemon.worktree_evacuate import EvacuateSeams
     from claude_code_hooks_daemon.rule_explain.checks import CheckEntry
 
@@ -270,7 +275,9 @@ _UV_SYNC_TIMEOUT_SECONDS = Timeout.BASH_DEFAULT // _MILLISECONDS_PER_SECOND
 _VERIFY_IMPORT_TIMEOUT_SECONDS = Timeout.BASH_DEFAULT // _MILLISECONDS_PER_SECOND
 
 
-def get_project_path(override_path: Path | None = None) -> Path:
+def get_project_path(
+    override_path: Path | None = None, *, require_valid_config: bool = True
+) -> Path:
     """Detect project path from current working directory.
 
     Walks up directory tree to find .claude directory and validates installation
@@ -278,6 +285,10 @@ def get_project_path(override_path: Path | None = None) -> Path:
 
     Args:
         override_path: Optional path to use instead of auto-detection
+        require_valid_config: False only for a command that needs nothing but
+            the project root (``stop``, ``status``): a config that does not
+            validate is then reported as a warning instead of ending the run.
+            See :func:`_validate_installation`.
 
     Returns:
         Path to project root directory
@@ -290,7 +301,7 @@ def get_project_path(override_path: Path | None = None) -> Path:
         if not (override_path / ".claude").is_dir():
             print(f"ERROR: No .claude directory at: {override_path}", file=sys.stderr)
             sys.exit(1)
-        return _validate_installation(override_path)
+        return _validate_installation(override_path, require_valid_config=require_valid_config)
 
     current = Path.cwd()
 
@@ -308,10 +319,10 @@ def get_project_path(override_path: Path | None = None) -> Path:
             # broken one ran the daemon on an ENCLOSING repository's config and
             # reported that file's unrelated errors (Plan 00466 N24 review 2 P2).
             if (claude_dir / DaemonPath.CONFIG_FILE).is_file():
-                return _validate_installation(current)
+                return _validate_installation(current, require_valid_config=require_valid_config)
             # Validate installation based on config
             try:
-                return _validate_installation(current)
+                return _validate_installation(current, require_valid_config=require_valid_config)
             except SystemExit as exit_signal:
                 log_and_continue(
                     logger,
@@ -382,7 +393,10 @@ def resolve_tree_root(args: argparse.Namespace) -> Path | None:
     return project_root
 
 
-def _validate_installation(project_root: Path) -> Path:
+_FIX_THE_CONFIG = "Fix the configuration file and try again."
+
+
+def _validate_installation(project_root: Path, *, require_valid_config: bool = True) -> Path:
     """Validate hooks daemon installation at project root.
 
     Checks:
@@ -390,8 +404,19 @@ def _validate_installation(project_root: Path) -> Path:
     2. Not the hooks-daemon repo without self_install_mode
     3. .claude/hooks-daemon/ directory exists unless in self_install_mode
 
+    A config that cannot be loaded and validated ends the run, unless
+    ``require_valid_config`` is False. That is for ``stop`` and ``status``,
+    which need only the project root: a newer release's config holds keys an
+    older daemon's models forbid, and an older daemon that could not be
+    stopped for that reason made every switch to the newer release fail.
+    The failure is then printed as a WARNING and ``self_install_mode`` is
+    read from the unvalidated YAML, when the YAML was read at all. When it
+    was not (unparseable, or a git failure came first) the mode is unknown,
+    and neither mode-dependent refusal below is made.
+
     Args:
         project_root: Path to project root with .claude directory
+        require_valid_config: End the run on a config that does not validate.
 
     Returns:
         project_root if valid
@@ -410,7 +435,8 @@ def _validate_installation(project_root: Path) -> Path:
 
     # Load config to check self_install_mode
     # FAIL FAST: Invalid config must be surfaced immediately
-    self_install = False
+    # None: unknown, only ever for a command that needs nothing but the root.
+    self_install: bool | None = False
     config_dict: dict[str, Any] | None = None
     if config_file.exists():
         try:
@@ -422,35 +448,38 @@ def _validate_installation(project_root: Path) -> Path:
             config_dict = ConfigLoader.load(config_file)
             config = Config.model_validate(config_dict)
             self_install = config.daemon.self_install_mode
+            _warn_on_refused_release_call(project_root, config_dict)
         except PydanticValidationError as e:
-            # FAIL FAST: Format Pydantic errors with user-friendly messages
+            # Format Pydantic errors with user-friendly messages
             from claude_code_hooks_daemon.config.validation_ux import format_validation_error
 
             friendly_msg = format_validation_error(e, config_dict)
-            print(
-                f"ERROR: Invalid configuration in {config_file}:\n\n{friendly_msg}\n\n"
-                "Fix the configuration file and try again.",
-                file=sys.stderr,
+            _report_config_failure(
+                f"Invalid configuration in {config_file}:\n\n{friendly_msg}",
+                _FIX_THE_CONFIG,
+                require_valid_config=require_valid_config,
             )
-            sys.exit(1)
+            self_install = _unvalidated_self_install_mode(config_dict)
         except GitContextError as e:
             # A git failure is not a configuration error: no edit of the config fixes it.
-            print(
-                f"ERROR: Git failure for project at {project_root}:\n\n{e}\n\n"
+            _report_config_failure(
+                f"Git failure for project at {project_root}:\n\n{e}",
                 "Check that the repository is readable by this git "
                 "(run `git -C <project> status`) and that the installed git version "
                 "supports the repository's format.",
-                file=sys.stderr,
+                require_valid_config=require_valid_config,
             )
-            sys.exit(1)
+            self_install = _unvalidated_self_install_mode(config_dict)
         except Exception as e:
-            # FAIL FAST: Config validation errors must abort with clear message
-            print(
-                f"ERROR: Invalid configuration in {config_file}:\n\n{e}\n\n"
-                "Fix the configuration file and try again.",
-                file=sys.stderr,
+            _report_config_failure(
+                f"Invalid configuration in {config_file}:\n\n{e}",
+                _FIX_THE_CONFIG,
+                require_valid_config=require_valid_config,
             )
-            sys.exit(1)
+            self_install = _unvalidated_self_install_mode(config_dict)
+
+    if self_install is None:
+        return project_root
 
     # Check if this is the hooks-daemon repo without self_install_mode
     if (project_root / ".git").exists() and is_hooks_daemon_repo(project_root):
@@ -477,6 +506,48 @@ def _validate_installation(project_root: Path) -> Path:
             sys.exit(1)
 
     return project_root
+
+
+def _warn_on_refused_release_call(project_root: Path, config_dict: dict[str, Any]) -> None:
+    """Print a WARNING when the release-call block is refused (Plan 00643).
+
+    Never ends the run: a refused block keeps only the release route off, and
+    every other command (``start`` above all) must still work.
+    """
+    _block, problem = read_release_call(project_root, config_dict)
+    if problem is not None:
+        print(
+            f"WARNING: {problem}\nThe coordinator release route stays off until this is fixed.",
+            file=sys.stderr,
+        )
+
+
+def _report_config_failure(problem: str, remedy: str, *, require_valid_config: bool) -> None:
+    """Print why the config did not load: an ERROR that ends the run, or a WARNING.
+
+    The WARNING is for a command that needs only the project root, which then
+    goes on without the configuration.
+    """
+    if require_valid_config:
+        # FAIL FAST: Config validation errors must abort with clear message
+        print(f"ERROR: {problem}\n\n{remedy}", file=sys.stderr)
+        sys.exit(1)
+    print(
+        f"WARNING: {problem}\n\n{remedy}\n"
+        "This command needs only the project root, so it goes on without the configuration.",
+        file=sys.stderr,
+    )
+
+
+def _unvalidated_self_install_mode(config_dict: dict[str, Any] | None) -> bool | None:
+    """``daemon.self_install_mode`` from YAML that did not validate.
+
+    False when the YAML was read and does not set it; None when no YAML was read.
+    """
+    if not isinstance(config_dict, dict):
+        return None
+    daemon = config_dict.get("daemon")
+    return isinstance(daemon, dict) and daemon.get("self_install_mode") is True
 
 
 def send_daemon_request(
@@ -611,8 +682,9 @@ def _resolve_effective_daemon(
     pid_path = _resolve_pid_path(args, project_path)
 
     # An explicit override (flag or env) pins the target — respect it verbatim.
+    # A foreign override ``get_socket_path`` discarded is not an override.
     explicit = (getattr(args, "socket", None) is not None) or bool(
-        os.environ.get("CLAUDE_HOOKS_SOCKET_PATH")
+        daemon_paths.usable_env_override("CLAUDE_HOOKS_SOCKET_PATH")
     )
     if explicit:
         return socket_path, pid_path, None
@@ -736,6 +808,26 @@ def _flush_before_fork() -> None:
             _detach_from_a_closed_reader(stream)
 
 
+def _start_memory_profile(project_path: Path) -> "TracemallocProfiler | None":
+    """Start the opt-in tracemalloc profile (Plan 00648); a bad setting is logged, not fatal.
+
+    Returns the running profiler, which the caller finishes at shutdown, or None.
+    """
+    from claude_code_hooks_daemon.daemon import tracemalloc_profile
+
+    profiler: TracemallocProfiler | None = None
+    try:
+        profiler = tracemalloc_profile.start_if_enabled(project_path, os.environ)
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="the tracemalloc profile is a diagnostic: a mistyped setting is reported loudly and the daemon starts without it",
+            level=logging.ERROR,
+        )
+    return profiler
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     """Start daemon in background.
 
@@ -802,6 +894,29 @@ def cmd_start(args: argparse.Namespace) -> int:
         launch.close()
 
 
+def _live_daemon_at_discovered_socket(project_path: Path, socket_path: Path) -> int | None:
+    """PID of a live daemon of this project serving a socket other than ``socket_path``.
+
+    Uses :func:`enforcement.live_discovered_daemon`, the same predicate
+    enforcement spares by. Prints a loud split-brain warning to stderr when
+    such a daemon is found: killing a healthy daemon is never right (Plan 00647).
+    """
+    found = live_discovered_daemon(project_path, socket_path)
+    if found is None:
+        return None
+    discovered_socket, live_pid = found
+    print(
+        "WARNING: a healthy daemon of this project is already serving on "
+        f"{discovered_socket} (PID {live_pid}), but this start computed "
+        f"{socket_path}. Reusing it; NOT starting a second daemon and NOT "
+        "stopping it. A stale CLAUDE_HOOKS_SOCKET_PATH / CLAUDE_HOOKS_PID_PATH "
+        "override (e.g. from .claude/hooks-daemon.env) is the likely cause: "
+        "remove it.",
+        file=sys.stderr,
+    )
+    return live_pid
+
+
 def _start_under_launch_lock(
     project_path: Path,
     socket_path: Path,
@@ -864,6 +979,13 @@ def _start_under_launch_lock(
             file=sys.stderr,
         )
         return 1
+
+    # Plan 00647: a healthy daemon of this project serving the socket it published
+    # (discovery file) is reused even when this start computed a different path
+    # (a stale override). Enforcement would otherwise kill it.
+    discovered_pid = _live_daemon_at_discovered_socket(project_path, Path(socket_path))
+    if discovered_pid is not None:
+        return 0
 
     # No live incumbent on our socket — now enforce single daemon (if enabled).
     # (Runs AFTER the reuse gate so a healthy shared daemon is never killed.)
@@ -1022,13 +1144,26 @@ def _start_under_launch_lock(
         published.append(True)
         launch.release()
 
+    def _release_discovery() -> None:
+        # At shutdown START, before the socket path is unlinked: a successor
+        # writes the same file (the same socket path under the AF_UNIX
+        # fallback) only after it binds, so removing it any later could delete
+        # the successor's. A path comparison cannot tell the two apart.
+        if published:
+            published.clear()
+            cleanup_socket_discovery_file(project_path)
+
     daemon = HooksDaemon(
         daemon_config,
         controller,
         start_lock_waiting=reporter.start_lock_waiting,
         serving=_serving,
+        runtime_paths_released=_release_discovery,
         deferred_startup=controller.take_deferred_startup(),
+        untracked_dir=_daemon_untracked_dir(project_path),
     )
+
+    memory_profile = _start_memory_profile(project_path)
 
     try:
         asyncio.run(daemon.start())
@@ -1048,9 +1183,13 @@ def _start_under_launch_lock(
         traceback.print_exc()
         sys.exit(1)
     finally:
+        if memory_profile is not None:
+            memory_profile.finish()
         launch.release()
-        if published:
-            cleanup_socket_discovery_file(project_path)
+        # Only a daemon that never reached shutdown (a crash): a shutdown has
+        # already released the file at its start, and may since have lost it
+        # to a successor.
+        _release_discovery()
 
     sys.exit(0)
 
@@ -1385,7 +1524,8 @@ def cmd_stop(args: argparse.Namespace) -> int:
     Returns:
         0 if daemon stopped successfully, 1 otherwise
     """
-    project_path = get_project_path(getattr(args, "project_root", None))
+    # Only the root is needed: an older daemon must stop on a newer config.
+    project_path = get_project_path(getattr(args, "project_root", None), require_valid_config=False)
     pid_path = _resolve_pid_path(args, project_path)
     socket_path = _resolve_socket_path(args, project_path)
 
@@ -1607,6 +1747,24 @@ def _load_status_transport_config(project_path: Path) -> _StatusTransport:
         return _StatusTransport(None, f"{location}: {first['msg']}")
 
 
+def _rss_ceiling_status_lines(project_path: Path) -> list[str]:
+    """The RSS-ceiling lines for ``status``; an unreadable config is said, never dropped."""
+    try:
+        ceiling_mib = Config.find_and_load(project_path).daemon.memory.rss_ceiling_mib
+    except (FileNotFoundError, PydanticValidationError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                "cmd_status: no readable config means no ceiling to report; the transport "
+                "check already names an invalid config loudly"
+            ),
+            level=logging.DEBUG,
+        )
+        return ["RSS ceiling: unknown (config unreadable)"]
+    return rss_ceiling_status_lines(ceiling_mib, _daemon_untracked_dir(project_path))
+
+
 def _print_transport_status_warnings(project_path: Path, transport: _StatusTransport) -> None:
     """Print the loud transport WARNING lines: unreadable config, or an unusable relay binary."""
     if transport.problem is not None:
@@ -1645,7 +1803,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     Returns:
         0 if daemon is running, 1 otherwise
     """
-    project_path = get_project_path(getattr(args, "project_root", None))
+    # Only the root is needed; an unreadable transport config is reported below.
+    project_path = get_project_path(getattr(args, "project_root", None), require_valid_config=False)
     # Plan 00187: reconcile the computed socket/PID with the daemon's own
     # discovery file so a stale hooks-daemon.env override does not make us
     # report NOT RUNNING while hooks fire fine on a differently-named socket.
@@ -1666,6 +1825,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("Daemon: NOT RUNNING")
         print(f"Socket: {socket_path}")
         print(f"PID file: {pid_path}")
+        # A recycled daemon is not running until the next hook call: this is
+        # when an operator asks what happened.
+        for line in _rss_ceiling_status_lines(project_path):
+            print(line)
         _print_install_stamp_line()
         for line in last_build_lines(_daemon_untracked_dir(project_path).parent):
             print(line)
@@ -1679,6 +1842,9 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     print("Daemon: RUNNING")
     print(f"PID: {pid}")
+    print(memory_status_line(pid))
+    for line in _rss_ceiling_status_lines(project_path):
+        print(line)
     print(f"Socket: {socket_path} ({'exists' if socket_exists else 'MISSING'})")
     print(f"PID file: {pid_path}")
     _print_install_stamp_line()
@@ -4603,13 +4769,14 @@ def claude_md_block_is_stale(config: Config, project_path: Path) -> bool:
     The upgrade script asks this after a restart. The controller is built with
     the deferred start-up and the deferred steps (CLAUDE.md injection, asset and
     rules syncs) are dropped, so the answer comes from the registered handlers
-    alone.
+    alone. The ``max_block_tokens`` size advice is left out: an up-to-date block
+    over budget is not stale (Plan 00644).
     """
     controller = _build_initialised_controller(
         config, project_path, defer_nonessential_startup=True
     )
     controller.take_deferred_startup()
-    return bool(controller.claude_md_notices())
+    return bool(controller.claude_md_stale_notices())
 
 
 def _regenerate_docs_refusal(project_path: Path) -> str | None:
@@ -6300,6 +6467,7 @@ def cmd_usage_pause(args: argparse.Namespace) -> int:
         0 on success (including "nothing to clear"), 1 on refusal/failure.
     """
     from claude_code_hooks_daemon.core.project_context import ProjectContext
+    from claude_code_hooks_daemon.utils.usage_environment import UsageEnvironment
     from claude_code_hooks_daemon.utils.usage_pause import (
         clear_usage_pause,
         read_usage_pause,
@@ -6308,7 +6476,6 @@ def cmd_usage_pause(args: argparse.Namespace) -> int:
     )
     from claude_code_hooks_daemon.utils.usage_pause_gate import (
         RESUME_MARGIN_SECONDS,
-        PauseEnvironment,
         current_breaches,
         resume_time_text,
     )
@@ -6363,7 +6530,7 @@ def cmd_usage_pause(args: argparse.Namespace) -> int:
     try:
         resets += [
             float(breach.resets_at)
-            for breach in current_breaches({"session_id": session_id}, PauseEnvironment())
+            for breach in current_breaches({"session_id": session_id}, UsageEnvironment())
         ]
     except (OSError, ValueError, RuntimeError) as e:
         print(f"WARNING: could not read current usage: {e}", file=sys.stderr)
@@ -6382,7 +6549,9 @@ def cmd_usage_pause(args: argparse.Namespace) -> int:
         override_note = (
             f"Until {resume_time_text(until)} (the latest reset among the windows over "
             "the ceiling, at most 8 days) no pause will be started for this session, even "
-            "if usage is still over the ceiling."
+            "if usage is still over the ceiling, unless either window reaches the usage "
+            "backstop (95% by default, `usage_backstop` in the config): the override never "
+            "holds past it."
         )
     try:
         removed = clear_usage_pause(untracked_dir, session_id)
@@ -6751,6 +6920,10 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
 
 #: ``scratch-sweep``'s default budget: the whole run, not one entry (Plan 00627 Task 1.7).
 SCRATCH_SWEEP_DEFAULT_SECONDS: Final[float] = 300.0
+SECONDS_PER_MINUTE: Final[float] = 60.0
+#: A finished background record is never released sooner than this, whatever
+#: ``branches.evacuation_quiet_minutes`` says (0 must not release at once).
+FINISHED_RELEASE_MIN_QUIET_SECONDS: Final[float] = SECONDS_PER_MINUTE
 SCRATCH_SWEEP_DEFAULT_MAX_INODES: Final[int] = 5_000_000
 
 
@@ -6785,7 +6958,10 @@ def cmd_scratch_sweep(
     import dataclasses
 
     from claude_code_hooks_daemon.core import scratch_sweep
-    from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
+    from claude_code_hooks_daemon.core.untracked_roots import (
+        loose_restore_root,
+        resolve_sweep_root,
+    )
 
     repo = get_project_path(getattr(args, "project_root", None))
     config = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml")
@@ -6800,6 +6976,9 @@ def cmd_scratch_sweep(
         config=config.scratch,
         reference_roots=tuple(config.reference_repos.roots),
     )
+    if action == "restore":
+        # Files archived from a merged worktree's untracked/ come back to untracked/ (N851).
+        sweep_root = loose_restore_root(root, project_root=repo) or sweep_root
     sources = _ScratchSources(
         repo=repo,
         config=config,
@@ -7109,14 +7288,97 @@ def _scratch_pressure_notice(report: Any, pressure: Any) -> str:
     )
 
 
+#: The one running ``scratch-inventory-refresh`` child, if any (single-flight guard).
+_inventory_child: "subprocess.Popen[bytes] | None" = None
+_inventory_child_lock = threading.Lock()
+#: How much of a failed refresh child's stderr reaches the daemon log (characters).
+_INVENTORY_CHILD_STDERR_TAIL = 2000
+
+
+def cmd_scratch_inventory_refresh(args: argparse.Namespace) -> int:
+    """``scratch-inventory-refresh``: internal; classify once and write the cached inventory.
+
+    Run as a short-lived child of the daemon (Plan 00648 Task 2.5) so the
+    classification's memory goes back to the OS when it exits instead of staying
+    in the daemon as allocator high-water.
+
+    Returns:
+        0 when the file was written; 1 on failure, leaving the cached file unchanged.
+    """
+    repo = get_project_path(getattr(args, "project_root", None))
+    try:
+        _refresh_scratch_inventory(repo)
+    except Exception as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="scratch inventory refresh failed; the cached file is unchanged",
+            level=logging.ERROR,
+        )
+        return 1
+    return 0
+
+
 def start_scratch_inventory_refresh(repo: Path) -> Any:
-    """Refresh ``untracked/scratch-inventory.json`` in a background thread.
+    """Refresh ``untracked/scratch-inventory.json`` in a detached child process.
 
     The SessionStart entry point of Plan 00627 Task 5.1: one fresh
     classification of the project's scratch root with the default budget,
-    exactly what ``scratch-sweep`` runs. Returns the thread, or ``None`` when a
-    refresh is already running.
+    exactly what ``scratch-sweep`` runs, done by ``scratch-inventory-refresh``
+    in its own process. Returns the child, or ``None`` when the previous child
+    is still running.
     """
+    global _inventory_child
+    with _inventory_child_lock:
+        if _inventory_child is not None and _inventory_child.poll() is None:
+            return None
+        # -P: the cwd is the project, whose own top-level modules must not shadow ours.
+        argv = [
+            sys.executable,
+            "-P",
+            "-m",
+            DAEMON_CLI_MODULE,
+            "--project-root",
+            str(repo),
+            "scratch-inventory-refresh",
+        ]
+        child = subprocess.Popen(  # nosec B603 - fixed argv, no shell
+            argv,
+            cwd=repo,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        _inventory_child = child
+    reaper = threading.Thread(
+        target=_reap_inventory_child, args=(child,), name="scratch-inventory-reaper", daemon=True
+    )
+    try:
+        reaper.start()
+    except RuntimeError:
+        # Nothing would drain the child's stderr or reap it: end it here.
+        child.kill()
+        child.communicate()
+        with _inventory_child_lock:
+            _inventory_child = None
+        raise
+    return child
+
+
+def _reap_inventory_child(child: "subprocess.Popen[bytes]") -> None:
+    """Wait for the refresh child so no zombie outlives it; log its stderr if it failed."""
+    _, err = child.communicate()
+    if child.returncode:
+        logger.error(
+            "scratch inventory refresh child exited %d; the cached file is unchanged: %s",
+            child.returncode,
+            (err or b"").decode("utf-8", errors="replace")[-_INVENTORY_CHILD_STDERR_TAIL:],
+        )
+
+
+def _refresh_scratch_inventory(repo: Path) -> None:
+    """Classify the project's scratch root and write the cached inventory file."""
     from claude_code_hooks_daemon.core import scratch_inventory
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
 
@@ -7138,9 +7400,10 @@ def start_scratch_inventory_refresh(repo: Path) -> Any:
         process_cwds=None,
         git_runner=None,
     )
-    return scratch_inventory.refresh_in_background(
+    scratch_inventory.refresh_inventory(
         repo / "untracked" / scratch_inventory.INVENTORY_FILE,
         lambda: sources.classify(sweep_root),
+        now=time.time(),
         caps=config.scratch.caps,
         store=lambda: _scratch_store_status(sources.store_path, sources.retention_hours()),
     )
@@ -7280,6 +7543,42 @@ class _ScratchSources:
     store_checkout: Path | None = None
     #: Other checkouts' background records that may name this root (an evacuation).
     extra_background: tuple[Path, ...] = ()
+    #: Release the hold of a background command not shown running (no pid, or an exited one)
+    #: once its entry has been quiet this many minutes (a merged worktree's evacuation,
+    #: N846); None keeps every hold, as every scratch-sweep path does.
+    release_finished_after_minutes: float | None = None
+    #: Classify a young entry's repositories too (a merged worktree's evacuation, N846).
+    classify_young_repos: bool = False
+    #: A merged worktree's evacuation: an unreadable git pointer is a note, not a refusal of the sweep (N859).
+    evacuating: bool = False
+    #: When set, ``cwds`` reads the process table through it, so a run reads it once.
+    shared_reading: Any = None
+
+    def with_shared_reading(self) -> "_ScratchSources":
+        """These sources, reading the process table once per run (:class:`SharedReading`)."""
+        import dataclasses
+
+        from claude_code_hooks_daemon.core.scratch_archive_facts import SharedReading
+
+        fresh = dataclasses.replace(self, shared_reading=None)
+        return dataclasses.replace(self, shared_reading=SharedReading(fresh.cwds, self.wall_clock))
+
+    def discard_shared_reading(self) -> None:
+        """Make the next process-table read fresh (a no-op when nothing is shared)."""
+        if self.shared_reading is not None:
+            self.shared_reading.discard()
+
+    def container_live(self, root: Path, relative_root: str, session: str) -> bool:
+        """True when session directory ``session`` holds every child, by the sweep's own rule."""
+        from claude_code_hooks_daemon.core.scratch_archive_facts import container_in_use
+
+        return container_in_use(
+            session,
+            root=root,
+            relative_root=relative_root,
+            reading=self.cwds(),
+            background=self.background(),
+        )
 
     @property
     def store_path(self) -> Path:
@@ -7296,12 +7595,20 @@ class _ScratchSources:
             read_background_records,
         )
 
+        max_age = self.config.scratch.background_record_max_age_hours
         readings = [
-            read_background_records(path) for path in (self.background_file, *self.extra_background)
+            read_background_records(
+                path,
+                now=self.wall_clock(),
+                max_age_hours=max_age,
+                release_finished=self.release_finished_after_minutes is not None,
+            )
+            for path in (self.background_file, *self.extra_background)
         ]
         return BackgroundRecords(
             commands=tuple(command for reading in readings for command in reading.commands),
             error="; ".join(reading.error for reading in readings if reading.error),
+            finished=tuple(command for reading in readings for command in reading.finished),
         )
 
     def now(self) -> datetime.datetime:
@@ -7320,6 +7627,8 @@ class _ScratchSources:
             read_process_cwds,
         )
 
+        if self.shared_reading is not None:
+            return self.shared_reading()
         if self.process_cwds is not None:
             return ProcessCwdReading(self.process_cwds(), ())
         return read_process_cwds()
@@ -7350,6 +7659,16 @@ class _ScratchSources:
             min_age_minutes=self.config.scratch.min_age_minutes,
             now=now,
             unreadable_pids=reading.unreadable,
+            open_paths=reading.open_paths,
+            process_texts=reading.texts,
+            finished_quiet_seconds=(
+                None
+                if self.release_finished_after_minutes is None
+                else max(
+                    self.release_finished_after_minutes * SECONDS_PER_MINUTE,
+                    FINISHED_RELEASE_MIN_QUIET_SECONDS,
+                )
+            ),
         )
         return scratch_sweep.run_sweep(
             sweep_root,
@@ -7363,6 +7682,8 @@ class _ScratchSources:
             project_git=self.project_git(),
             scandir=self.scandir,
             plan_dir=self.config.plan_workflow.directory,
+            classify_young_repos=self.classify_young_repos,
+            evacuating=self.evacuating,
         )
 
 
@@ -7475,6 +7796,7 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         StoreRefused,
     )
     from claude_code_hooks_daemon.core.scratch_archive_apply import (
+        LOOSE_ROOT,
         ApplyFacts,
         ApplySettings,
         apply_sessions,
@@ -7487,11 +7809,13 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
     )
     from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, find_gnu_tar
     from claude_code_hooks_daemon.core.scratch_references import build_references
+    from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
 
     try:
         tar = find_gnu_tar()
     except PackRefused as exc:
         return str(exc)
+    sources = sources.with_shared_reading()
     resolved, relative = _scratch_relative_root(sources, sweep_root)
 
     def live_in(root: Path, relative_root: str) -> Callable[[str], bool]:
@@ -7514,6 +7838,9 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         classify=lambda: sources.classify(sweep_root),
         entry_live=live_in(resolved, relative),
         referenced=parent_references,
+        discard_shared_reading=sources.discard_shared_reading,
+        # Loose files a worktree evacuation archived (N851) expire with the rest.
+        loose_referenced=references_of(LOOSE_ROOT),
     )
 
     def for_session(name: str) -> ApplyFacts:
@@ -7524,6 +7851,7 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
             child_live=live_in(resolved / name, f"{relative}/{name}"),
             child_referenced=references_of(f"{relative}/{name}"),
             container_referenced=parent_references.root_named,
+            container_live=lambda: sources.container_live(resolved, relative, name),
         )
 
     settings = ApplySettings(
@@ -7540,6 +7868,8 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         # so expiry here would judge the main checkout's archives by this
         # checkout's claims and references (Task 6.2 row): expire nothing.
         expire=(sources.store_checkout or sources.repo).resolve() == sources.repo.resolve(),
+        # A detached worktree the sweep archives has its record pruned afterwards (N880).
+        release_worktrees=WorktreeRelease(sources.repo),
     )
     if not settings.expire:
         print(
@@ -7834,10 +8164,14 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
 def cmd_branch_keep(args: argparse.Namespace) -> int:
     """``branch-keep <name> --reason ...``: keep a merged branch on purpose (Plan 00571).
 
+    With ``--lift`` it lifts a keep that no longer has a reason to stand, on a branch
+    in any state, so the branch is eligible for ``branch-sweep --clean`` again.
+
     Returns:
-        0 when the keep stands (a failed push is reported, with its retry command),
-        1 when it could not be written or the branch is not merged, 2 when the branch
-        is already kept with this exact reason.
+        0 when the keep (or lift) stands (a failed push is reported, with its retry
+        command), 1 when it could not be written or, for a keep, the branch is not
+        merged, 2 when the branch is already kept with this exact reason (or, for
+        ``--lift``, is not kept).
     """
     import time
 
@@ -7850,8 +8184,10 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
     )
     from claude_code_hooks_daemon.core.branch_keep import (
         BranchKeepError,
+        BranchKeepNotKept,
         BranchKeepSameReason,
         keep_branch,
+        lift_keep,
     )
 
     repo = get_project_path(getattr(args, "project_root", None))
@@ -7865,7 +8201,8 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
     if record is None:
         print(f"ERROR: branch-keep: no branch {args.name}", file=sys.stderr)
         return 1
-    if record.state not in CLEAN_STATES:
+    lifting = bool(getattr(args, "lift", False))
+    if not lifting and record.state not in CLEAN_STATES:
         print(
             f"ERROR: branch-keep: {args.name} is not merged ({record.state.value}); "
             f"park it instead: {daemon_cli_command_for_docs('branch-park')} {args.name} "
@@ -7875,6 +8212,27 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
         return 1
     tips = [tip for tip in (record.local_tip, record.remote_tip) if tip is not None]
     user = run_git(repo, "config", "user.name", timeout=Timeout.GIT_CONTEXT).stdout.strip()
+    if lifting:
+        try:
+            lifted = lift_keep(
+                repo,
+                tips,
+                reason=args.reason or "",
+                remote=branches.remote,
+                user=user or "unknown",
+                now=time.time(),
+            )
+        except BranchKeepNotKept as e:
+            print(f"ERROR: branch-keep: {args.name}: {e}", file=sys.stderr)
+            return 2
+        except BranchKeepError as e:
+            print(f"ERROR: branch-keep: {e}", file=sys.stderr)
+            return 1
+        print(f"Lifted the keep on {args.name}: {args.reason}")
+        if not lifted.pushed:
+            print(f"WARNING: the push failed ({lifted.push_error}); the local lift stands.")
+            print(f"Retry: {lifted.retry_command}")
+        return 0
     try:
         result = keep_branch(
             repo,
@@ -7924,12 +8282,17 @@ def _branch_sweep_clean(args: argparse.Namespace, repo: Path, branches: Branches
     if apply and args.dry_run:
         print("ERROR: --apply and --dry-run contradict each other", file=sys.stderr)
         return 2
+    from claude_code_hooks_daemon.daemon import worktree_evacuate
+
     try:
+        # A merged worktree holding only scratch is archived first, then removed (N774).
+        main_root = GitRepo(repo).main_worktree_root()
         report = branch_cleanup.clean_sweep(
             repo,
             branches,
             dry_run=not apply,
             remote=remote,
+            evacuate=worktree_evacuate.sweep_evacuator(main_root),
         )
     except (branch_inventory.BranchInventoryError, ValueError) as e:
         print(f"ERROR: branch-sweep --clean could not run for {repo}: {e}", file=sys.stderr)
@@ -8010,6 +8373,8 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
     repo = get_project_path(getattr(args, "project_root", None))
     branches = _branches_config(repo)
     name: str = args.branch
+    if getattr(args, "remote_only", False):
+        return _branch_reject_request_remote(args, repo, branches, name)
     resolved_default = git_sync.resolve_default_branch(branches, repo)
     if resolved_default is None:
         print("ERROR: cannot determine the default branch; set branches.default", file=sys.stderr)
@@ -8028,6 +8393,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
     (classification,) = report.classifications
     if classification.refusal is not None:
         print(f"REFUSED: {name}: {classification.detail}", file=sys.stderr)
+        _print_remote_review_hint(repo, branches, name)
         return 1
     if classification.tier != TIER_UNPROVEN:
         print(
@@ -8035,6 +8401,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
             f"Run: hooks-daemon delete-branch {name}",
             file=sys.stderr,
         )
+        _print_remote_review_hint(repo, branches, name)
         return 1
     route, unavailable = _delete_reject_route(repo, branches, resolved_default)
     if route is None:
@@ -8072,6 +8439,84 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -> None:
+    """Name the remote route when ``name`` has a remote copy (ledger N763).
+
+    Advisory text only: the lookup asks whether the tracking ref resolves, and any
+    answer other than yes (absent, or git failing) prints nothing. The route itself
+    re-checks every fact and fails closed.
+    """
+    from claude_code_hooks_daemon.utils.git_repo import run_git
+
+    tracking = f"refs/remotes/{branches.remote}/{name}^{{commit}}"
+    if run_git(repo, "rev-parse", "--verify", "--quiet", tracking).returncode != 0:
+        return
+    print(
+        f"{branches.remote}/{name} exists. If its pull request was closed unmerged, its "
+        f"remote copy is reviewed with: hooks-daemon branch-reject request {name} --remote-only",
+        file=sys.stderr,
+    )
+
+
+def _branch_reject_request_remote(
+    args: argparse.Namespace, repo: Path, branches: BranchesConfig, name: str
+) -> int:
+    """``branch-reject request <name> --remote-only``: review a closed-PR remote branch.
+
+    Returns:
+        0 when the requests are stored, 1 when the branch or the route refuses, 2 when
+        the default branch cannot be resolved or a fact cannot be read.
+    """
+    from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
+
+    default = git_sync.resolve_remote_default_branch(branches, repo)
+    if default is None:
+        print(
+            f"ERROR: {branches.remote}'s default branch is not known here; run "
+            f"`git remote set-head {branches.remote} --auto` or set branches.default",
+            file=sys.stderr,
+        )
+        return 2
+    route, unavailable = _delete_reject_route(repo, branches, default)
+    if route is None:
+        print(f"REFUSED: the no-value route is unavailable here: {unavailable}", file=sys.stderr)
+        return 1
+    label = f"{branches.remote}/{name}"
+    try:
+        subject, issued = branch_reject_remote.issue_remote_requests(
+            repo, branches, default, name, route, branch_reject_remote.pr_runner(repo)
+        )
+    except branch_reject.RejectRefusedError as exc:
+        print(f"REFUSED: {label}: {exc}", file=sys.stderr)
+        return 1
+    except branch_reject.RejectError as exc:
+        print(f"ERROR: {label}: {exc}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        payload = {
+            "branch": name,
+            "remote": subject.remote,
+            "pr_number": subject.pr_number,
+            "tip": subject.tip,
+            "reviewer_type": branch_reject.REVIEWER_AGENT_TYPE,
+            "reviewers_required": len(issued),
+            "requests": [
+                {
+                    "nonce": item.request.nonce,
+                    "prompt": item.prompt,
+                    "prompt_sha256": item.request.prompt_sha256,
+                }
+                for item in issued
+            ],
+        }
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Remote copy {label}: pull request #{subject.pr_number} closed unmerged.")
+        _print_review_prompts(issued)
+        print(f"Then run: hooks-daemon delete-branch --remote-only {name}")
+    return 0
+
+
 def _format_epoch(epoch: float | None) -> str:
     if epoch is None:
         return "never"
@@ -8098,14 +8543,16 @@ def _digest_text(digest: "Digest", present: Sequence[bool], window_days: int) ->
         lines.append("Nothing new since the last mark.")
     for line, still in zip(digest.removals, present, strict=True):
         flag = "  STILL PRESENT at its tip: git never removed it" if still else ""
+        label = f"{line.remote}/{line.branch} (remote)" if line.remote else line.branch
         lines.append(
-            f"REMOVED {line.branch} at {line.tip[:12]} on {_format_epoch(line.removed_at)}{flag}"
+            f"REMOVED {label} at {line.tip[:12]} on {_format_epoch(line.removed_at)}{flag}"
         )
         lines.append(f"  reviewers: {', '.join(line.reviewer_agent_ids)}")
         lines.extend(f"  restore: {command}" for command in line.restore_commands)
     for refusal in digest.refusals:
+        refused = f"{refusal.remote}/{refusal.branch}" if refusal.remote else refusal.branch
         lines.append(
-            f"GIT REFUSED {refusal.branch} at {refusal.tip[:12]} on "
+            f"GIT REFUSED {refused} at {refusal.tip[:12]} on "
             f"{_format_epoch(refusal.refused_at)}: {refusal.detail}"
         )
     for keep in digest.keeps:
@@ -8350,18 +8797,84 @@ def _delete_remote_branches(
             file=sys.stderr,
         )
         return 2
+    from dataclasses import replace
+
+    from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
+
     report = branch_cleanup.delete_remote_branches(repo, branches, default, args.branches)
+    deleted = set(report.deleted_remote)
+    rejected = [
+        name
+        for name in dict.fromkeys(branch_name(n) for n in args.branches)
+        if f"{branches.remote}/{name}" not in deleted
+        and _has_remote_verdict(repo, branches, default, name)
+    ]
+    removed, refused = _delete_rejected_remotes(repo, branches, default, rejected)
+    prefixes = tuple(f"{branches.remote}/{name}: " for name in removed)
+    report = replace(report, skipped=tuple(s for s in report.skipped if not s.startswith(prefixes)))
     for line in branch_cleanup.render(report):
         print(line)
-    if report.skipped:
+    for removal in removed.values():
         print(
-            "\nA remote branch the proof does not accept is never deleted by this "
-            "command. Finish the work (merge it) or ask the human who owns the branch "
-            "to decide.",
+            f"Deleted remote branch {removal.remote}/{removal.name} at {removal.tip[:12]} "
+            f"(no-value verdict; pull request #{removal.pr_number} closed unmerged)"
+        )
+        print(f"      recovery bundle: {removal.bundle}")
+        _print_restore_lines(removal.restore, file=sys.stdout)
+    for line in refused:
+        print(f"Skipped {line}", file=sys.stderr)
+    if report.skipped or refused:
+        print(
+            "\nA remote branch the proof does not accept is deleted by this command only "
+            "through the no-value route: its pull request closed unmerged at the remote "
+            "tip, an independent reviewer's verdict for exactly that tip (`hooks-daemon "
+            "branch-reject request <name> --remote-only`) and a recovery bundle the guard "
+            "writes. Otherwise finish the work (merge it) or ask the human who owns the "
+            "branch to decide.",
             file=sys.stderr,
         )
         return 1
     return 0
+
+
+def _has_remote_verdict(repo: Path, branches: BranchesConfig, default: str, name: str) -> bool:
+    """Whether any remote-scope verdict names ``name``: only then is the route consulted.
+
+    A damaged store reads as True, so the route runs and refuses with the reason
+    rather than the damage being hidden behind the plain refusal.
+    """
+    from claude_code_hooks_daemon.core import branch_reject
+
+    route, _unavailable = _delete_reject_route(repo, branches, default)
+    if route is None:
+        return False
+    try:
+        return bool(route.store.verdicts_named(name, remote=branches.remote))
+    except branch_reject.RejectError:
+        return True
+
+
+def _delete_rejected_remotes(
+    repo: Path, branches: BranchesConfig, default: str, names: Sequence[str]
+) -> "tuple[dict[str, RemoteRemoval], list[str]]":
+    """Offer each name to the remote no-value route: ``(removed, refusal lines)``."""
+    from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
+
+    removed: dict[str, RemoteRemoval] = {}
+    refused: list[str] = []
+    for name in names:
+        route, unavailable = _delete_reject_route(repo, branches, default)
+        label = f"{branches.remote}/{name}"
+        if route is None:
+            refused.append(f"{label}: the no-value route is unavailable here: {unavailable}")
+            continue
+        try:
+            removed[name] = branch_reject_remote.delete_rejected_remote(
+                repo, branches, default, name, route, branch_reject_remote.pr_runner(repo)
+            )
+        except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
+            refused.append(f"{label}: nothing deleted; the no-value route refused: {exc}")
+    return removed, refused
 
 
 def _print_restore_lines(commands: Sequence[str], *, file: TextIO) -> None:
@@ -9354,6 +9867,25 @@ def cmd_team_seat(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_project_census(args: argparse.Namespace) -> int:
+    """Print the daemon installs under the locally declared roots (Plan 00646); read-only.
+
+    Returns:
+        0 complete, 2 bad ``--output``, 3 a project skipped or unreadable, 4 invalid config.
+    """
+    from claude_code_hooks_daemon.daemon.project_census_cli import main as project_census_main
+
+    project_root = Path(getattr(args, "project_root", None) or get_project_path(None))
+    return project_census_main(
+        project_root=project_root,
+        environ=os.environ,
+        as_json=args.json,
+        output=args.output,
+        stdout=sys.stdout,
+        stderr=sys.stderr,
+    )
+
+
 def _loaded_handler_keys(
     args: argparse.Namespace, project_root: Path, event_config_key: str
 ) -> set[str]:
@@ -9896,6 +10428,8 @@ def cmd_repair_install(args: argparse.Namespace) -> int:
         0 when nothing is broken (and, with ``--check``, nothing would change);
         1 otherwise.
     """
+    from claude_code_hooks_daemon.install.repair_install import repair_install, settings_path
+
     project_root = (args.project_root or Path.cwd()).resolve()
     try:
         report = repair_install(project_root, check=args.check)
@@ -11169,6 +11703,53 @@ def cmd_find_comment_blocks(args: argparse.Namespace) -> int:
     return 1 if findings else 0
 
 
+def cmd_worktree_prune(args: argparse.Namespace) -> int:
+    """``git worktree prune`` that spares the records the other side of a shared checkout may own.
+
+    The safe route the ``R-GIT-WORKTREE-PRUNE-OTHER-SIDE`` guard names. Prints each record
+    it spared and each it pruned.
+
+    Returns:
+        0 when the prune ran, 1 when it did not (the reasons go to stderr).
+    """
+    from claude_code_hooks_daemon.core.worktree_side import (
+        WorktreeSide,
+        classify_worktrees,
+        prune_sparing_other_side,
+    )
+
+    repo_root = Path(getattr(args, "project_root", None) or get_project_path(None))
+    try:
+        before = {
+            item.record.path
+            for item in classify_worktrees(repo_root)
+            if item.side is WorktreeSide.TRULY_GONE
+        }
+    except (RuntimeError, OSError) as exc:
+        print(
+            f"worktree-prune: not pruned: worktree records not classified: {exc}", file=sys.stderr
+        )
+        return 1
+    outcome = prune_sparing_other_side(repo_root, timeout=Timeout.GIT_WORKTREE)
+    for problem in outcome.problems:
+        print(f"worktree-prune: not pruned: {problem}", file=sys.stderr)
+    if not outcome.pruned:
+        return 1
+    try:
+        after = {item.record.path for item in classify_worktrees(repo_root)}
+    except (RuntimeError, OSError) as exc:
+        print(f"worktree-prune: pruned, but the result could not be listed: {exc}", file=sys.stderr)
+        return 1
+    pruned = sorted(before - after)
+    for path in outcome.spared:
+        print(f"spared: {path} (may be live on the other side)")
+    for path in pruned:
+        print(f"pruned: {path}")
+    if not outcome.spared and not pruned:
+        print("nothing to prune")
+    return 0
+
+
 def cmd_worktree_reap(
     args: argparse.Namespace,
     *,
@@ -11204,6 +11785,11 @@ def cmd_worktree_reap(
         one needs a human. The refusals are the actionable output.
     """
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
+    from claude_code_hooks_daemon.core.worktree_judging import (
+        facts_for_state,
+        is_other_side,
+        unstarted_refusal,
+    )
     from claude_code_hooks_daemon.core.worktree_reaping import (
         PruneOutcome,
         WorktreeState,
@@ -11215,6 +11801,12 @@ def cmd_worktree_reap(
         prune_branch,
         reap_refusal_reason,
         reap_worktree,
+    )
+    from claude_code_hooks_daemon.core.worktree_verdict import (
+        VerdictKind,
+        WorktreeVerdict,
+        judge_worktree,
+        read_proof,
     )
     from claude_code_hooks_daemon.daemon import worktree_evacuate
 
@@ -11319,40 +11911,6 @@ def cmd_worktree_reap(
             record.path for record in parse_worktree_porcelain(listing.stdout) if record.locked
         )
 
-    def keep_reason(
-        state: WorktreeState,
-        holds: agent_ownership.RunningHolds,
-        locked_paths: frozenset[Path] | None,
-    ) -> str | None:
-        """Why ``state`` is kept, name first, or None when nothing but blockers can keep it."""
-        if locked_paths is None:
-            return f"{state.name}: git worktree list failed, so a lock cannot be ruled out"
-        owned = agent_ownership.ownership_refusal(
-            state.branch or "",
-            state.path,
-            locked=state.path in locked_paths,
-            holds=holds,
-            harness_directory=False,
-        )
-        if owned is not None:
-            return f"{state.name}: {owned}"
-        return reap_refusal_reason(state)
-
-    def reread(state: WorktreeState) -> tuple[WorktreeState | None, str | None]:
-        """``state`` read afresh with every keep predicate; the reason when one keeps it."""
-        fresh = next((found for found in collect() if found.path == state.path), None)
-        if fresh is None:
-            return None, f"{state.name}: no longer listed as an agent worktree"
-        return fresh, keep_reason(fresh, *read_holds())
-
-    def recheck_of(asked_state: WorktreeState) -> Callable[[], str | None]:
-        """The keep reason for ``asked_state`` read again, bound to that state."""
-
-        def recheck() -> str | None:
-            return reread(asked_state)[1]
-
-        return recheck
-
     def blockers_of(path: Path) -> Sequence[str]:
         # `is_reapable` reads `git status`, which lists no ignored file, and git
         # deletes ignored files on a plain remove: scratch would go with it.
@@ -11360,23 +11918,95 @@ def cmd_worktree_reap(
             path, reap_config.cleanup_after_merge.regenerable
         )
 
+    def verdict_of(
+        state: WorktreeState,
+        holds: agent_ownership.RunningHolds,
+        locked_paths: frozenset[Path] | None,
+    ) -> WorktreeVerdict:
+        """The one verdict (Plan 00646 Task 2.1); an empty process read is liveness unknown."""
+        refusal = reap_refusal_reason(state) if is_other_side(state.side) else None
+        if refusal is not None:
+            # Made on the other side (or of unknown side): only that side can judge it,
+            # and the refusal names that side and its route.
+            return WorktreeVerdict(
+                VerdictKind.HUMAN, refusal, foreign_side=True, names_worktree=True
+            )
+        return judge_worktree(
+            facts_for_state(
+                state,
+                holds=holds,
+                locked_paths=locked_paths,
+                liveness_known=bool((process_cwds_fn or default_process_cwds)()),
+                blockers=blockers_of,
+                scratch_only_fn=lambda path: branch_cleanup.scratch_only(
+                    path, reap_config.cleanup_after_merge.regenerable
+                ),
+                unstarted=lambda: unstarted_refusal(
+                    repo_root,
+                    state.branch,
+                    state.path,
+                    grace_hours=reap_config.unstarted_grace_hours,
+                ),
+                run_fn=git,
+            )
+        )
+
+    def reread(state: WorktreeState) -> tuple[WorktreeState | None, WorktreeVerdict | None]:
+        """``state`` read afresh and judged again; None for both when it is no longer listed."""
+        fresh = next((found for found in collect() if found.path == state.path), None)
+        if fresh is None:
+            return None, None
+        return fresh, verdict_of(fresh, *read_holds())
+
+    def recheck_of(asked_state: WorktreeState) -> Callable[[], str | None]:
+        """Why ``asked_state``, judged again, is no longer removable; None while it still is."""
+
+        def recheck() -> str | None:
+            fresh, verdict = reread(asked_state)
+            if fresh is None or verdict is None:
+                return f"{asked_state.name}: no longer listed as an agent worktree"
+            if verdict.kind is VerdictKind.REMOVE:
+                return None
+            return verdict.line(asked_state.name)
+
+        return recheck
+
     holds, locked_paths = read_holds()
     refused = 0
-    # F-BYPS L1: the typed question waits as long as the human takes, so after
-    # one, nothing read before it is trusted: each later worktree is read again.
+    # F-BYPS L1: an evacuation takes time, so after one, nothing read before it
+    # is trusted: each later worktree is read again.
     asked = False
     for state in states:
-        reason = keep_reason(state, holds, locked_paths)
-        if reason is None and asked:
-            fresh, reason = reread(state)
-            state = fresh or state
-        if reason is not None:
+        verdict = verdict_of(state, holds, locked_paths)
+        if verdict.kind is VerdictKind.REMOVE and asked:
+            fresh, fresh_verdict = reread(state)
+            if fresh is None or fresh_verdict is None:
+                refused += 1
+                print(f"KEEP    {state.name}: no longer listed as an agent worktree")
+                continue
+            state, verdict = fresh, fresh_verdict
+        if verdict.kind is not VerdictKind.REMOVE:
             refused += 1
-            print(f"KEEP    {reason}")
+            print(f"KEEP    {verdict.line(state.name)}")
             continue
-        blockers = blockers_of(state.path)
-        if worktree_evacuate.only_scratch(blockers):
-            # Plan 00627 Task 6.2: scratch alone may be evacuated, on a typed phrase.
+        # What the verdict rests on, read now and compared again at the removal.
+        proof = read_proof(state.path, run_fn=git) if reap else None
+        if reap and proof is None:
+            refused += 1
+            print(f"KEEP    {state.name}: its tip and status could not be read, so no proof")
+            continue
+        if proof is not None and proof.tip != state.tip:
+            refused += 1
+            print(
+                f"KEEP    {state.name}: the tip it was judged at "
+                f"({(state.tip or 'unreadable')[:12]}) is not the tip now ({proof.tip[:12]}), "
+                "so nothing was removed"
+            )
+            continue
+        if verdict.scratch_first:
+            # Plan 00627 Task 6.2: scratch alone may be evacuated. The verdict already
+            # holds the sweep's started-and-merged judgement (Plan 00646): "no commit
+            # ahead" also fits a worktree that never started.
             evacuation = worktree_evacuate.evacuate_scratch(
                 repo_root,
                 state,
@@ -11389,22 +12019,32 @@ def cmd_worktree_reap(
                 print(line)
             if evacuation.evacuated:
                 # Packing took time too: every predicate again, then the blockers.
-                fresh, reason = reread(state)
-                if reason is not None or fresh is None:
+                fresh, fresh_verdict = reread(state)
+                if fresh is None or fresh_verdict is None:
                     refused += 1
-                    print(f"KEEP    {reason}")
+                    print(f"KEEP    {state.name}: no longer listed as an agent worktree")
                     continue
-                state = fresh
-                blockers = blockers_of(state.path)
-        if blockers:
+                if fresh_verdict.kind is not VerdictKind.REMOVE:
+                    refused += 1
+                    print(f"KEEP    {fresh_verdict.line(fresh.name)}")
+                    continue
+                state, verdict = fresh, fresh_verdict
+        if verdict.blockers:
             refused += 1
-            print(f"KEEP    {state.name}: {branch_cleanup.blockers_line(state.path, blockers)}")
+            print(
+                f"KEEP    {state.name}: {branch_cleanup.blockers_line(state.path, verdict.blockers)}"
+            )
             continue
         # The state carries the path git reported. Rebuilding it here picked
         # `.claude/worktrees/` unconditionally, which named a path that does
         # not exist for every worktree under the other sanctioned root.
         outcome = reap_worktree(
-            repo_root, state, blockers_fn=blockers_of, dry_run=not reap, **collect_kwargs
+            repo_root,
+            state,
+            blockers_fn=blockers_of,
+            dry_run=not reap,
+            proof=proof,
+            **collect_kwargs,
         )
         if outcome.blocked:
             refused += 1
@@ -11760,21 +12400,22 @@ def cmd_tool_report(args: argparse.Namespace) -> int:
 
 
 def cmd_block_report(args: argparse.Namespace) -> int:
-    """Produce the handler block-frequency report (Plan 00116 Task 2b.1).
+    """Produce the rule and handler block-frequency report (Plan 00116, Plan 00644).
 
     Scans the project's Claude Code session transcripts for hook DENY
-    events, attributes each to a blocking handler by deny-message
-    fingerprint, and prints a ranked report plus a data-driven promotion
-    recommendation (Decision I). RECOMMENDS only — the committed
-    ``claude_md.promotion.promoted_handlers`` config list is the contract
-    the injector reads, not this report. Privacy: only handler names and
-    counts are read out of the transcripts; command text and file contents
-    never reach the report.
+    events, attributes each to a rule and a blocking handler by deny-message
+    fingerprint, and prints a per-rule table with a recommended
+    ``claude_md.hot_rules.add`` list (denies >= ``min_blocks`` AND distinct
+    agents >= ``min_agents``) plus a frequency-only handler table.
+    RECOMMENDS only: the committed config is the contract the injector reads.
+    With ``--export`` it instead writes ``block-report-export.json``: per-rule
+    counts for library rules only, with no paths, ids or text. Privacy: only
+    rule and handler names and counts are read out of the transcripts.
 
     Args:
         args: Parsed CLI arguments with optional ``project_root``,
             ``transcripts_dir`` (override for tests/unusual layouts),
-            ``json_output`` and ``no_write``.
+            ``json_output``, ``no_write`` and ``export``.
 
     Returns:
         0 on success (a project with no transcripts yet still reports),
@@ -11782,6 +12423,7 @@ def cmd_block_report(args: argparse.Namespace) -> int:
     """
     from claude_code_hooks_daemon.block_report.analyser import analyse_transcripts
     from claude_code_hooks_daemon.block_report.report import (
+        build_export,
         build_report,
         render_markdown,
         report_to_json,
@@ -11806,11 +12448,33 @@ def cmd_block_report(args: argparse.Namespace) -> int:
     transcripts_root = _report_transcripts_root(args, project_root)
 
     summary = analyse_transcripts(transcripts_root)
+
+    if getattr(args, "export", False):
+        from claude_code_hooks_daemon.version import __version__
+
+        export = build_export(summary, daemon_version=__version__)
+        if getattr(args, "json_output", False):
+            print(json.dumps(export, indent=2))
+        if not getattr(args, "no_write", False):
+            reports_dir = _daemon_untracked_dir(project_root) / "reports"
+            try:
+                reports_dir.mkdir(parents=True, exist_ok=True)
+                (reports_dir / "block-report-export.json").write_text(
+                    json.dumps(export, indent=2) + "\n", encoding="utf-8"
+                )
+            except OSError as exc:
+                print(f"ERROR: cannot write export file: {exc}", file=sys.stderr)
+                return 2
+            if not getattr(args, "json_output", False):
+                print(f"Export written to {reports_dir}/block-report-export.json")
+        return 0
+
     report = build_report(
         summary,
         promoted_handlers=promotion.promoted_handlers,
+        hot_rule_ids=config.claude_md.hot_rules.effective_ids(),
         min_blocks=promotion.min_blocks,
-        min_sessions=promotion.min_sessions,
+        min_agents=promotion.min_agents,
     )
     markdown = render_markdown(report)
     payload = report_to_json(report)
@@ -12948,6 +13612,9 @@ def cmd_issue_report(args: argparse.Namespace) -> int:
         print(f"Cannot generate an issue report: {error}")
         return 1
 
+    from claude_code_hooks_daemon.install.release_notes import load_release_notes_between
+    from claude_code_hooks_daemon.issue_report.build import build_report
+    from claude_code_hooks_daemon.issue_report.upstream import filing_command
     from claude_code_hooks_daemon.version import __version__ as installed
 
     daemon_root = _issue_report_daemon_root()
@@ -13040,6 +13707,8 @@ def _scrub_bug_report(report: str, project_path: Path) -> str:
     the whole document passes through this one call on its way to disk or
     stdout.
     """
+    from claude_code_hooks_daemon.utils.report_scrubbing import scrub_report
+
     return scrub_report(
         report,
         project_root=project_path,
@@ -14074,8 +14743,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser_block_report = subparsers.add_parser(
         "block-report",
         help=(
-            "Report hook-deny frequency per handler from session transcripts "
-            "vs the claude_md.promotion config (recommends only)"
+            "Report hook-deny frequency per rule and handler from session "
+            "transcripts and recommend claude_md.hot_rules additions (recommends only)"
+        ),
+    )
+    parser_block_report.add_argument(
+        "--export",
+        dest="export",
+        action="store_true",
+        help=(
+            "Write block-report-export.json instead: per-rule deny/agent counts "
+            "for library rules only (no paths, ids or text), safe to share"
         ),
     )
     parser_block_report.add_argument(
@@ -14581,6 +15259,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_worktree_reap.set_defaults(func=cmd_worktree_reap)
 
+    # worktree-prune command (Plan 00646 Task 1.3) — the safe route for a shared checkout
+    parser_worktree_prune = subparsers.add_parser(
+        "worktree-prune",
+        help="Prune worktree registrations, sparing records the other side of a shared "
+        "checkout (container vs host) may own",
+    )
+    parser_worktree_prune.add_argument(
+        "--project-root",
+        dest="project_root",
+        default=None,
+        help="Project root override (default: auto-detected)",
+    )
+    parser_worktree_prune.set_defaults(func=cmd_worktree_prune)
+
     # cache-gaps command (Plan 00452 Phase 2) — does warming pay for THIS project?
     parser_cache_gaps = subparsers.add_parser(
         "cache-gaps",
@@ -14944,7 +15636,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Delete the named REMOTE branch(es) instead of local ones, each only when "
         "the remote-delete proof accepts it (merged into the default or an integration "
-        "line, or holding no file found nowhere else), under a lease on the proven tip",
+        "line, or holding no file found nowhere else), under a lease on the proven tip; "
+        "or, for a branch whose pull request closed unmerged, when a remote-scope "
+        "no-value verdict (`branch-reject request <name> --remote-only`) covers exactly "
+        "its remote tip, with a recovery bundle",
     )
     parser_delete_branch.set_defaults(func=cmd_delete_branch)
 
@@ -14960,7 +15655,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Admit a review of one unproven branch and print the exact reviewer prompt(s); "
         "takes no free text",
     )
-    parser_reject_request.add_argument("branch", help="The local unproven branch to review")
+    parser_reject_request.add_argument(
+        "branch",
+        help="The unproven branch to review (local, or with --remote-only its remote copy)",
+    )
+    parser_reject_request.add_argument(
+        "--remote-only",
+        dest="remote_only",
+        action="store_true",
+        help="Review the REMOTE copy (branches.remote) of a branch whose pull request was "
+        "closed unmerged with its head at the remote tip; refused when the PR state cannot "
+        "be read, the branch is merged or a worktree has it checked out. A no-value verdict "
+        "for that exact tip lets `delete-branch --remote-only` delete it under a lease, "
+        "with a recovery bundle",
+    )
     parser_reject_request.add_argument(
         "--format",
         choices=["text", "json"],
@@ -15065,7 +15773,8 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "Exit 0 for a report, complete or not. The report says when the walk "
             "budget ran out or a directory could not be read.\n\n"
-            "An entry holding a regular .scratch-keep file at its top is KEPT (a "
+            "An entry holding a .scratch-keep at its top, of any kind (a file, a link, "
+            "a directory), is KEPT (a "
             "human's pin; never acted on). An entry a tracked file names is REFERENCED. "
             "A repository in an entry is "
             "classified (a registered worktree, a related clone with unpushed or dirty "
@@ -15141,6 +15850,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", dest="status_json", action="store_true", help="Print the archives as JSON"
     )
     parser_scratch_sweep.set_defaults(func=cmd_scratch_sweep)
+
+    # Internal (Plan 00648 Task 2.5): the daemon spawns this; it has no help line.
+    parser_scratch_inventory_refresh = subparsers.add_parser(
+        "scratch-inventory-refresh", help=argparse.SUPPRESS
+    )
+    parser_scratch_inventory_refresh.set_defaults(func=cmd_scratch_inventory_refresh)
 
     # scratch command (Plan 00627 Task 4.2): entries in the session directory.
     parser_scratch = subparsers.add_parser(
@@ -15223,10 +15938,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser_branch_keep = subparsers.add_parser(
         "branch-keep",
         help="Keep a merged branch on purpose (a note on its tip, pushed); an unkept merged "
-        "branch is stale, a keep lapses after branches.merged.max_age_days",
+        "branch is stale, a keep lapses after branches.merged.max_age_days. --lift removes a "
+        "keep that has no reason left to stand, so the branch is eligible for "
+        "`branch-sweep --clean` again",
     )
-    parser_branch_keep.add_argument("name", help="Merged branch to keep")
-    parser_branch_keep.add_argument("--reason", help="Why it is kept (one line)")
+    parser_branch_keep.add_argument("name", help="Merged branch to keep (any kept branch to lift)")
+    parser_branch_keep.add_argument(
+        "--reason", help="Why it is kept, or with --lift why the keep is lifted (one line)"
+    )
+    parser_branch_keep.add_argument(
+        "--lift",
+        action="store_true",
+        help="Lift the keep on the branch instead of adding one (exit 2 when it is not kept)",
+    )
     parser_branch_keep.set_defaults(func=cmd_branch_keep)
 
     # release-notes command
@@ -15399,6 +16123,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--project-root", type=Path, help="Project root (auto-detected by default)"
     )
     parser_team_seat.set_defaults(func=cmd_team_seat)
+
+    # project-census (Plan 00646 Task 4.2) — read-only: daemon installs under local roots
+    parser_project_census = subparsers.add_parser(
+        "project-census",
+        help=(
+            "Read-only census of the daemon installs under the roots in the local, gitignored "
+            "census file: worktree sides and branch pools per project, scoped to this "
+            "session's team seat"
+        ),
+    )
+    parser_project_census.add_argument("--json", action="store_true", help="Emit JSON")
+    parser_project_census.add_argument(
+        "--output",
+        type=Path,
+        help="Write the census to this file instead of stdout (inside the untracked dir only)",
+    )
+    parser_project_census.add_argument(
+        "--project-root", type=Path, help="Project root (auto-detected by default)"
+    )
+    parser_project_census.set_defaults(func=cmd_project_census)
 
     # probe (Plan 00466 N12) — a hand-built payload, marked as synthetic traffic
     parser_probe = subparsers.add_parser(

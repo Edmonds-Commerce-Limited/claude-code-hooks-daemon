@@ -876,7 +876,19 @@ def build_and_save_corpus(
     documents: dict[str, DocRecord] = {}
     for abs_path in iter_corpus_paths(project_root, policy):
         rel_path = str(path_relative_to(abs_path, project_root))
-        stat = abs_path.stat()
+        try:
+            stat = abs_path.stat()
+        except OSError as exc:
+            # Removed or unreachable since enumeration: a concurrent git merge
+            # or checkout moving the file. Dropped, as revalidate_corpus does;
+            # INFO so a persistent EACCES still leaves a trace.
+            log_and_continue(
+                logger,
+                exc,
+                reason="a file removed or unreachable after enumeration is left out of the corpus, which only caches what is on disk",
+                level=logging.INFO,
+            )
+            continue
         cached = previous_documents.get(rel_path)
         if (
             cached is not None
@@ -887,7 +899,9 @@ def build_and_save_corpus(
             continue
         try:
             text = abs_path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
+        except (OSError, UnicodeDecodeError):
+            # Mirrors revalidate_corpus: keep the identity, drop the derived
+            # fields; a file gone since its stat is dropped at the next build.
             documents[rel_path] = DocRecord(
                 rel_path=rel_path, mtime_ns=stat.st_mtime_ns, size=stat.st_size, links=()
             )

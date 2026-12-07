@@ -48,6 +48,7 @@ from claude_code_hooks_daemon.daemon.playbook_harness import (
     inconclusive_skip_reason,
     is_lint_probe,
     lint_unusable_failure,
+    missing_rule_pointer,
     split_playbook,
     verdict,
     wrapper_unreachable_reason,
@@ -266,7 +267,11 @@ def _run_probe(
         blocked = environment_blocked(probe, decision, text)
         if blocked is not None:
             return _EnvironmentBlocked(blocked)
-        return inconclusive_probe(probe, decision, text) or verdict(probe, decision, text)
+        return (
+            inconclusive_probe(probe, decision, text)
+            or verdict(probe, decision, text)
+            or missing_rule_pointer(decision, text)
+        )
     finally:
         if created is not None and created.exists():
             created.unlink()

@@ -50,14 +50,30 @@ from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
-from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
+from claude_code_hooks_daemon.core.worktree_side import (
+    ClassifiedWorktree,
+    WorktreeSide,
+    classify_listing,
+    holds_other_side_records,
+    other_side_note,
+    read_common_git_dir,
+)
+from claude_code_hooks_daemon.core.worktree_verdict import (
+    KeepReason,
+    Problem,
+    WorktreeProof,
+    proof_change,
+    read_proof,
+)
+from claude_code_hooks_daemon.daemon.branch_safety import checked_out_refusal, delete_branches
 from claude_code_hooks_daemon.utils.git_repo import (
     AGENT_BRANCH_PREFIX,
     GIT_TIMED_OUT,
-    SEE_SUBMODULES,
     parse_worktree_porcelain,
     run_git,
+    run_worktree_status,
     strip_branch_ref,
+    worktree_status_seconds_allowed,
 )
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
@@ -158,7 +174,7 @@ def default_process_cwds() -> ProcessCwds:
     return cwds
 
 
-def _live_pids_under(path: Path, process_cwds: ProcessCwds) -> tuple[int, ...]:
+def live_pids_under(path: Path, process_cwds: ProcessCwds) -> tuple[int, ...]:
     """pids from `process_cwds` whose cwd is `path` itself or inside it."""
     resolved = path.resolve()
     return tuple(
@@ -219,6 +235,10 @@ class WorktreeState:
         age_seconds: Seconds since the worktree was created, or `None` when
             that could not be determined — never read as "old enough" (Plan
             00372, same UNKNOWN-is-not-safe rule as the counts above).
+        side: Which side of a shared checkout made it (Plan 00646). Anything but
+            ``live`` is never reapable from here: its path only looks missing,
+            and the other side holds the work. The git-derived fields of such a
+            state are placeholders; nothing reads them.
     """
 
     name: str
@@ -229,62 +249,113 @@ class WorktreeState:
     unlanded_patches: int
     live_process_pids: tuple[int, ...]
     age_seconds: float | None
+    #: ``git rev-parse HEAD`` when the state was read (None when git could not say). A
+    #: removal's proof must be at this tip: a commit landing after the read is not
+    #: something the verdict judged.
+    tip: str | None = None
+    side: WorktreeSide = WorktreeSide.LIVE
 
 
-def reap_refusal_reason(state: WorktreeState) -> str | None:
-    """Why this worktree must be kept, or ``None`` when it is safe to remove.
+def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
+    """Every reason this worktree must be kept, each with its :class:`KeepReason`.
 
     Every applicable problem is reported, not just the first: a caller that
     fixed one and re-ran to discover the next would spend a cycle per problem.
     """
-    problems: list[str] = []
+    problems: list[Problem] = []
 
     if state.uncommitted_paths:
         listed = ", ".join(state.uncommitted_paths)
-        problems.append(f"{len(state.uncommitted_paths)} uncommitted path(s): {listed}")
+        problems.append(
+            Problem(
+                KeepReason.DIRTY, f"{len(state.uncommitted_paths)} uncommitted path(s): {listed}"
+            )
+        )
 
     # A negative count cannot come from git; it means the collector failed and
     # substituted a sentinel. Reading that as "zero commits ahead" would turn a
     # collection failure into a deletion.
     if state.commits_ahead_of_base != 0:
-        problems.append(f"{state.commits_ahead_of_base} commit(s) not on the base branch")
+        problems.append(
+            Problem(
+                KeepReason.UNMERGED,
+                f"{state.commits_ahead_of_base} commit(s) not on the base branch",
+            )
+        )
 
     if state.unlanded_patches != 0:
-        problems.append(f"{state.unlanded_patches} patch(es) git cherry cannot find on the base")
+        problems.append(
+            Problem(
+                KeepReason.UNMERGED,
+                f"{state.unlanded_patches} patch(es) git cherry cannot find on the base",
+            )
+        )
 
     if state.live_process_pids:
         pids = ", ".join(str(pid) for pid in state.live_process_pids)
         noun = "pid" if len(state.live_process_pids) == 1 else "pids"
-        problems.append(f"a live process has its working directory inside it ({noun} {pids})")
+        problems.append(
+            Problem(
+                KeepReason.LIVE_PROCESS,
+                f"a live process has its working directory inside it ({noun} {pids})",
+            )
+        )
 
     # None means the collector could not determine an age — treated the same
     # as "too young", not as "old enough", for the same reason a negative
     # count above is never read as "nothing to lose".
     if state.age_seconds is None:
-        problems.append("its creation time could not be determined")
+        problems.append(Problem(KeepReason.YOUNG, "its creation time could not be determined"))
     elif state.age_seconds < MINIMUM_AGE_SECONDS:
         problems.append(
-            f"created {int(state.age_seconds)}s ago, under the {MINIMUM_AGE_SECONDS}s "
-            "minimum age a worktree with no history of its own needs before it "
-            "can be told apart from one that just started"
+            Problem(
+                KeepReason.YOUNG,
+                f"created {int(state.age_seconds)}s ago, under the {MINIMUM_AGE_SECONDS}s "
+                "minimum age a worktree with no history of its own needs before it "
+                "can be told apart from one that just started",
+            )
         )
+    return tuple(problems)
 
-    if not problems:
-        return None
 
+_REFUSAL_ADVICE = (
+    ". This is a refusal by THIS command, not a reservation for a human: "
+    "`git worktree remove --force <path>` is allowed only when nothing would "
+    "be lost (R-GIT-WORKTREE-REMOVE-FORCE names any path that blocks it), so "
+    "whoever is reading this — agent or human — can inspect, deal with each "
+    "listed path, and remove it. It is accounted for when "
+    "`git log --oneline <base>..<branch>` is empty AND every path listed "
+    "above is generated output or a change already on the base. The reason "
+    "this command will not decide that for you is that a rebased commit "
+    "which already landed looks exactly like one that did not."
+)
+
+
+def problems_text(state: WorktreeState, problems: Sequence[Problem]) -> str:
+    """The refusal text for ``problems`` of ``state`` (what ``reap_refusal_reason`` returns)."""
     return (
         f"{state.name} is not safe to reap: "
-        + "; ".join(problems)
-        + ". This is a refusal by THIS command, not a reservation for a human: "
-        "`git worktree remove --force <path>` is allowed only when nothing would "
-        "be lost (R-GIT-WORKTREE-REMOVE-FORCE names any path that blocks it), so "
-        "whoever is reading this — agent or human — can inspect, deal with each "
-        "listed path, and remove it. It is accounted for when "
-        "`git log --oneline <base>..<branch>` is empty AND every path listed "
-        "above is generated output or a change already on the base. The reason "
-        "this command will not decide that for you is that a rebased commit "
-        "which already landed looks exactly like one that did not."
+        + "; ".join(problem.text for problem in problems)
+        + _REFUSAL_ADVICE
     )
+
+
+def reap_refusal_reason(state: WorktreeState) -> str | None:
+    """Why this worktree must be kept, or ``None`` when it is safe to remove.
+
+    The side is read first: a worktree the other side of a shared checkout made is
+    never reaped from here, whatever its placeholder counts say.
+    """
+    note = other_side_note(state.side, state.path)
+    if note is not None:
+        return (
+            f"{state.name} is not reaped from this side: {note}. A worktree made on the "
+            "other side of a checkout shared between a container and its host looks "
+            "missing from here and is not stale; reaping or pruning it would delete "
+            "work the other side may still be using."
+        )
+    problems = reap_problems(state)
+    return problems_text(state, problems) if problems else None
 
 
 def is_reapable(state: WorktreeState) -> bool:
@@ -297,15 +368,19 @@ class _WorktreeEntry:
 
     path: Path
     branch: str | None
+    side: WorktreeSide
 
 
-def _worktree_entries(listing: str, repo_root: Path) -> list[_WorktreeEntry]:
-    """The agent worktrees in `git worktree list --porcelain` output.
+def _worktree_entries(
+    classified: tuple[ClassifiedWorktree, ...], repo_root: Path
+) -> list[_WorktreeEntry]:
+    """The agent worktrees among the classified `git worktree list` records.
 
     The main checkout appears in that listing too and must never become a reap
     candidate, so records are kept only when their path sits under one of the
     sanctioned worktree directories — the same tuple the path-classifying
-    helpers use.
+    helpers use. A ``foreign-side`` record is matched at the path it has on THIS
+    side, since its recorded path is under the other side's root.
 
     The path and the branch are both taken from the listing rather than derived
     from the directory name afterwards. Git already answered both questions
@@ -316,11 +391,37 @@ def _worktree_entries(listing: str, repo_root: Path) -> list[_WorktreeEntry]:
     entries: list[_WorktreeEntry] = []
     # The shared parser attaches each branch line to ITS record, so the main
     # checkout's `refs/heads/main` cannot land on a neighbouring agent worktree.
-    for record in parse_worktree_porcelain(listing):
-        relative = str(record.path)[len(str(repo_root)) :].lstrip("/")
+    for item in classified:
+        where = item.local_path or item.record.path
+        relative = str(where)[len(str(repo_root)) :].lstrip("/")
         if any(relative.startswith(pattern) for pattern in WORKTREE_DIR_PATTERNS):
-            entries.append(_WorktreeEntry(path=record.path, branch=record.branch))
+            entries.append(
+                _WorktreeEntry(path=item.record.path, branch=item.record.branch, side=item.side)
+            )
     return entries
+
+
+def _classify_listing_output(
+    repo_root: Path, listing: GitResult, run_fn: RunGit
+) -> tuple[ClassifiedWorktree, ...] | None:
+    """Classify a successful listing; None when git cannot name the common git dir."""
+    common = read_common_git_dir(repo_root, run_fn)
+    if common is None:
+        return None
+    return classify_listing(parse_worktree_porcelain(listing.stdout), common)
+
+
+def _bare_prune_is_safe(repo_root: Path, run_fn: RunGit) -> bool:
+    """Whether a bare ``git worktree prune`` can only drop records this side owns.
+
+    False when any record is ``foreign-side`` or ``unverifiable``, and also when
+    git cannot say: an unanswerable question never licenses a prune.
+    """
+    listing = run_fn(repo_root, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return False
+    classified = _classify_listing_output(repo_root, listing, run_fn)
+    return classified is not None and not holds_other_side_records(classified)
 
 
 def _count(result: GitResult) -> int:
@@ -374,13 +475,20 @@ def _ignored_in_main(
     return frozenset(line for line in result.stdout.splitlines() if line)
 
 
-def _work_paths(status: GitResult, repo_root: Path, run_fn: RunGit) -> tuple[str, ...]:
+def _work_paths(
+    status: GitResult, repo_root: Path, run_fn: RunGit, allowed_seconds: float
+) -> tuple[str, ...]:
     """Uncommitted paths that could be work, generated output excluded.
 
     An unreadable status is not an empty one, so it becomes a sentinel that
     keeps the refusal explicit and names why. The sentinel is a MESSAGE, not a
     path, so it is never handed to ``git check-ignore``.
     """
+    if status.returncode == GIT_TIMED_OUT:
+        return (
+            f"<git status timed out after {allowed_seconds:g} s, so the "
+            "worktree could not be checked: run `git status --porcelain` in it and retry>",
+        )
     if status.returncode != 0:
         return ("<git status failed, so the worktree could not be checked>",)
 
@@ -414,15 +522,39 @@ def collect_worktree_states(
     listing = run_fn(repo_root, "worktree", "list", "--porcelain")
     if listing.returncode != 0:
         return ()
+    # Classified ONCE for the whole run, not once per record.
+    classified = _classify_listing_output(repo_root, listing, run_fn)
+    if classified is None:
+        return ()
 
     # One /proc scan serves every worktree in this run, not one per worktree.
     process_cwds = process_cwds_fn()
 
     states = []
-    for entry in _worktree_entries(listing.stdout, repo_root):
+    for entry in _worktree_entries(classified, repo_root):
         path = entry.path
-        status = run_fn(path, "status", "--porcelain", SEE_SUBMODULES)
-        uncommitted = _work_paths(status, repo_root, run_fn)
+        if entry.side is not WorktreeSide.LIVE:
+            # Its path only looks missing from here. No git call is made at it, and
+            # the placeholders below are never read: the side alone refuses the reap.
+            states.append(
+                WorktreeState(
+                    name=path.name,
+                    path=path,
+                    branch=entry.branch,
+                    uncommitted_paths=(),
+                    commits_ahead_of_base=UNKNOWN_COUNT,
+                    unlanded_patches=UNKNOWN_COUNT,
+                    live_process_pids=(),
+                    age_seconds=None,
+                    side=entry.side,
+                )
+            )
+            continue
+        # The tip first: a commit landing during the reads below then shows as a later tip.
+        head = run_fn(path, "rev-parse", "HEAD")
+        allowed = worktree_status_seconds_allowed()
+        status = run_worktree_status(run_fn, path)
+        uncommitted = _work_paths(status, repo_root, run_fn, allowed)
         states.append(
             WorktreeState(
                 name=path.name,
@@ -433,8 +565,9 @@ def collect_worktree_states(
                     run_fn(path, "rev-list", "--count", f"{base_branch}..HEAD")
                 ),
                 unlanded_patches=_unlanded(run_fn(path, "cherry", base_branch, "HEAD")),
-                live_process_pids=_live_pids_under(path, process_cwds),
+                live_process_pids=live_pids_under(path, process_cwds),
                 age_seconds=age_fn(path),
+                tip=head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None,
             )
         )
     return tuple(states)
@@ -463,6 +596,7 @@ def reap_worktree(
     blockers_fn: BlockersFn,
     run_fn: RunGit = run_git,
     dry_run: bool = False,
+    proof: WorktreeProof | None = None,
 ) -> ReapOutcome:
     """Remove one worktree and its branch, if the predicate cleared it.
 
@@ -491,6 +625,10 @@ def reap_worktree(
     Both the worktree and the branch are addressed with what the collector read
     out of git, never with anything rebuilt from the directory name — see
     :class:`WorktreeState`.
+
+    With a ``proof`` (Plan 00646 Task 2.2) the tip, status and untracked set are read
+    again right after the blockers, and any change keeps the worktree (``blocked``);
+    a removal's detail names the proof it rested on.
     """
     refusal = reap_refusal_reason(state)
     if refusal is not None:
@@ -521,12 +659,35 @@ def reap_worktree(
             detail=f"{state.name}: a removal would now lose {', '.join(blockers)}",
             blocked=True,
         )
+    if proof is not None:
+        moved = proof_change(proof, read_proof(state.path, run_fn=run_fn))
+        if moved is not None:
+            return ReapOutcome(
+                state.name,
+                removed=False,
+                branch_removed=False,
+                detail=(
+                    f"{state.name}: the proof ({proof.describe()}) changed before the "
+                    f"removal: {moved}"
+                ),
+                blocked=True,
+            )
+    audit = f" (proof: {proof.describe()})" if proof is not None else ""
     removal = run_fn(repo_root, "worktree", "remove", str(state.path), timeout=removal_budget)
     if removal.returncode == GIT_TIMED_OUT:
         # git was killed part-way through deleting the tree, so what is on disk
         # is neither the worktree nor its absence. Retrying `worktree remove`
         # fails on the missing `.git`; `prune` forgets the registration instead.
-        recovery = "git worktree prune"
+        if _bare_prune_is_safe(repo_root, run_fn):
+            recovery = "git worktree prune"
+        else:
+            # `prune` has no per-path form: with a record from the other side in
+            # the list it would drop that too. Name no command rather than that one.
+            recovery = (
+                "no bare git worktree prune (a record here belongs to the other side or "
+                "could not be verified; run `git worktree list --porcelain` and judge it "
+                "from the other side)"
+            )
         if state.branch is not None:
             recovery += f", then git branch -d {state.branch}"
         return ReapOutcome(
@@ -556,7 +717,7 @@ def reap_worktree(
             state.name,
             removed=True,
             branch_removed=False,
-            detail=f"removed {state.path}; it had no branch attached, so none was deleted",
+            detail=f"removed {state.path}{audit}; it had no branch attached, so none was deleted",
         )
 
     # Task 2.3: a removed worktree that leaves its branch behind has only moved
@@ -567,6 +728,17 @@ def reap_worktree(
     # `refs/heads/` and REJECTS an already-qualified `refs/heads/<name>`
     # outright — verified live (Plan 00372) after a full-ref argument here
     # made every branch delete fail with "not found", never once succeeding.
+    #
+    # Asked AFTER the removal, so this worktree no longer counts: any other worktree
+    # still holding the branch, one `git worktree list` cannot see included, keeps it.
+    held = checked_out_refusal(repo_root, state.branch, run_fn=run_fn)
+    if held is not None:
+        return ReapOutcome(
+            state.name,
+            removed=True,
+            branch_removed=False,
+            detail=f"removed {state.path}{audit}, but kept the branch {state.branch}: {held}",
+        )
     branch = run_fn(
         repo_root,
         "branch",
@@ -580,7 +752,7 @@ def reap_worktree(
             removed=True,
             branch_removed=False,
             detail=(
-                f"removed {state.path}, but git kept the branch {state.branch}: "
+                f"removed {state.path}{audit}, but git kept the branch {state.branch}: "
                 f"{branch.stderr.strip()}"
             ),
         )
@@ -589,7 +761,7 @@ def reap_worktree(
         state.name,
         removed=True,
         branch_removed=True,
-        detail=f"removed {state.path} and its branch {state.branch}",
+        detail=f"removed {state.path} and its branch {state.branch}{audit}",
     )
 
 

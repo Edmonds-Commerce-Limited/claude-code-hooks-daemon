@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.support.git_fixtures import age_branch_reflog
 from tests.unit.core.test_branch_reject import _ledger_line
 
 from claude_code_hooks_daemon.config.models import (
@@ -127,6 +128,7 @@ class TestSummary:
 
     def test_writes_the_labels_snapshot_for_the_creation_guard(self, repo: Path) -> None:
         _git(repo, "branch", "done", "main")
+        age_branch_reflog(repo, "done")
         _git(repo, "checkout", "-q", "-b", "open")
         _commit(repo, "open")
         _git(repo, "checkout", "-q", "main")
@@ -342,6 +344,7 @@ class TestPoolPressureReport:
     def test_lists_every_blocker_not_only_the_first(self, repo: Path) -> None:
         self._two_open(repo)
         _git(repo, "branch", "done", "main")
+        age_branch_reflog(repo, "done")
         handler = self._handler(wip={"cap": 1}, merged={"cap": 1})
         text = "\n".join(_run(handler, repo, _new()))
         assert "Open work branches" in text
@@ -490,3 +493,38 @@ class TestRejectDigestCount:
     def test_claude_md_names_the_digest_count(self) -> None:
         text = BranchSweepHandler().get_claude_md() or ""
         assert "branch-reject digest" in text
+
+
+class TestWorktreeVerdictLines:
+    """Worktrees counted by verdict, with the command that clears the removable (Plan 00646 Task 3.1)."""
+
+    def _worktree(self, repo: Path, name: str, *, age_minutes: float) -> Path:
+        path = repo / ".claude" / "worktrees" / name
+        _git(repo, "worktree", "add", "-q", "-b", name, str(path))
+        past = time.time() - age_minutes * 60
+        os.utime(path / ".git", (past, past))
+        return path
+
+    def test_a_new_session_counts_the_removable_and_names_the_command(self, repo: Path) -> None:
+        self._worktree(repo, "agent-old", age_minutes=60)
+        text = "\n".join(_run(BranchSweepHandler(), repo, _new()))
+        assert "Worktrees: 0 kept, 1 removable, 0 human, 0 foreign-side" in text
+        assert "worktree-reap --reap" in text
+
+    def test_a_resumed_session_does_not_repeat_it(self, repo: Path, tmp_path: Path) -> None:
+        self._worktree(repo, "agent-old", age_minutes=60)
+        hook_input = _resume(tmp_path)
+        Path(hook_input[HookInputField.TRANSCRIPT_PATH]).write_text('{"type": "user"}\n' * 2000)
+        text = "\n".join(_run(BranchSweepHandler(), repo, hook_input))
+        assert "Worktrees:" not in text
+
+    def test_worktrees_all_in_flight_are_silent(self, repo: Path) -> None:
+        self._worktree(repo, "agent-new", age_minutes=0)
+        text = "\n".join(_run(BranchSweepHandler(), repo, _new()))
+        assert "Worktrees:" not in text
+
+    def test_a_failing_count_does_not_break_the_summary(self, repo: Path) -> None:
+        target = "claude_code_hooks_daemon.core.worktree_judging.collect_verdicts"
+        with patch(target, side_effect=OSError("boom")):
+            text = "\n".join(_run(BranchSweepHandler(), repo, _new()))
+        assert "Worktrees:" not in text

@@ -57,6 +57,7 @@ from claude_code_hooks_daemon.core.branch_sweep import (
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.ownership import OwnershipHint
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.worktree_judging import worktree_summary_lines
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
@@ -119,6 +120,7 @@ class BranchSweepHandler(SessionStartHandlerBase):
         context = [
             *self._ended_park_lines(),
             *self._branch_lines(hook_input),
+            *self._worktree_lines(hook_input),
             *self._reject_digest_lines(),
             *self._claude_md_notice_lines(),
         ]
@@ -140,6 +142,20 @@ class BranchSweepHandler(SessionStartHandlerBase):
                 level=logging.DEBUG,
             )
             return []
+
+    def _worktree_lines(self, hook_input: dict[str, Any]) -> list[str]:
+        """Worktrees counted by verdict with the command that clears them (Plan 00646 Task 3.1).
+
+        A new session only (a resume repeats nothing), within the sweep budget, and silent
+        when no worktree is removable, human or foreign-side.
+        """
+        if is_resume_session(hook_input):
+            return []
+        return worktree_summary_lines(
+            self._get_project_root(),
+            self._branches,
+            budget_seconds=self._branches.sweep.budget_ms / 1000,
+        )
 
     def _reject_digest_lines(self) -> list[str]:
         """The count of no-value removals not yet digested (Plan 00620); empty when none.

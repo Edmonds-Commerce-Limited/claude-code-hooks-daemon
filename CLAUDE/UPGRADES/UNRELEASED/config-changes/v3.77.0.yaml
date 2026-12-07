@@ -1,4 +1,4 @@
-# Drafted by Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use) and Plan 00636 (owner_wait_stop_guard).
+# Drafted by Plan 00646 (branches.evacuation_quiet_minutes, branches.unstarted_grace_hours, project_census), Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard), Plan 00625 (daemon-auto-upgrade), Plan 00643 (release_call) and Plan 00644 (claude_md.rules_format, claude_md.hot_rules, claude_md.max_block_tokens, claude_md.promotion.min_agents).
 version: "3.77.0"
 date: "UNRELEASED"
 
@@ -6,6 +6,119 @@ breaking: false
 
 config_changes:
   added:
+    - key: usage_compaction
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00479 Task 9.2). Compact a large session before the account's
+        usage limit. On by default: when a usage window reaches its threshold
+        (five_hour and seven_day both default 97, each valid 1 to 99;
+        threshold_percent, when set, replaces the default of a window with no
+        override) and the context holds at least min_context_tokens (default
+        100000), the context sidecar's new compact_before_limit field carries
+        the window, its percentage, its reset time and the trigger, for the
+        supervisor to act on. A second trigger fires earlier on a fast climb:
+        a window at or above projection_floor_percent (default 80) that is
+        projected to reach 100% in under projected_minutes (default 20; 0
+        disables the projection) is due too, and the record then carries
+        trigger projected and minutes_to_limit. Whichever trigger fires first
+        wins. A window with any hosts: usage ceiling is never due on the
+        projection (the pause comes first), and a projection_floor_percent at
+        or above a window's threshold means the projection never fires for it.
+        The 97 default is the owner's call, replacing an earlier 80 and
+        90 split; the owner said, relayed by the team coordinator on 4 Dec:
+        "90% is way too soon. 10% of ultra is a lot, its not clear how much
+        but I'd imagine this should kick in at 97% or someth9ing liek that".
+        A window whose hosts: usage ceiling is at or below its threshold is
+        left to the pause path. A missing or expired usage reading is never
+        due.
+      migration_note: >-
+        Nothing to do. Set enabled: false to switch it off, or change the
+        thresholds, the projection or the floor.
+      example_yaml: |
+        usage_compaction:
+          enabled: true
+          five_hour: 97
+          seven_day: 97
+          min_context_tokens: 100000
+          projected_minutes: 20
+          projection_floor_percent: 80
+    - key: usage_spawn_cutoff
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00479 Task 7.1, #104). Deny new parallel work near the
+        account's usage limit. On by default: once a usage window reaches its
+        cutoff (five_hour and seven_day both default 97, each valid 1 to 99;
+        threshold_percent, when set, replaces the default of a window with no
+        override), a main-thread Agent/Task, Workflow or Bash with
+        run_in_background is denied with a wind-up instruction. Foreground
+        work and running sub-agents carry on. A hosts: entry may carry its own
+        usage_spawn_cutoff block (hosts.<label>.usage_spawn_cutoff), which
+        replaces the top-level block for matching hosts; the first matching
+        entry with a block wins. Lifted by the owner's usage-pause clear
+        override; stands down for a window whose hosts: usage ceiling is at or
+        below its cutoff; never fires on a reading older than 15 minutes or a
+        missing one. The 97 default and default-on are the owner's decision.
+      migration_note: >-
+        Nothing to do. Set enabled: false (top level, or under one hosts:
+        entry) to switch it off, or change the thresholds.
+      example_yaml: |
+        usage_spawn_cutoff:
+          enabled: true
+          five_hour: 97
+          seven_day: 97
+    - key: handlers.pre_tool_use.usage_spawn_cutoff
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00479 Task 7.1). The handler that applies the
+        usage_spawn_cutoff block (priority 10, R-USAGE-SPAWN-CUTOFF). On by
+        default; no options of its own.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            usage_spawn_cutoff:
+              enabled: true
+              priority: 10
+      migration_note: >-
+        Nothing to do; it is enabled by default.
+    - key: branches.evacuation_quiet_minutes
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00646 Task 2.9, N824). How long an entry in a merged
+        worktree's untracked/scratch/ must have been unchanged before its age
+        alone stops holding the worktree. branch-sweep --clean --apply and
+        worktree-reap --reap archive such an entry (restorable) and remove the
+        worktree instead of waiting for the scratch TTL. Default 60 (minimum
+        0; 0 archives a young entry at once). An entry in use, and a kept,
+        protected or stuck one, still holds the worktree; plain scratch-sweep
+        --apply still honours the TTL.
+      migration_note: >-
+        Nothing to do. Raise it if a merged worktree's scratch is routinely
+        written to again after a pause of more than an hour.
+      example_yaml: |
+        branches:
+          evacuation_quiet_minutes: 60
+    - key: branches.unstarted_grace_hours
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00646 Tasks 2.6 and 2.11, N812 and N826). How long a branch
+        at the default (or an integration line) tip that has made no commit of
+        its own stays open work instead of reading as merged. The branch
+        inventory, branch-sweep --clean, the stop guard, the creation guard,
+        branch-preflight and the pool banner share this one reflog rule, so a
+        branch made for a sub-agent is neither counted in the merged pool nor
+        swept before its first commit. Only a reflog entry that made a commit
+        counts as work. Default 24 (minimum 1).
+      migration_note: >-
+        Nothing to do. Raise it if branches are routinely created more than a
+        day before their first commit.
+      example_yaml: |
+        branches:
+          unstarted_grace_hours: 24
     - key: branches.reject
       recommended: false
       dormant: false
@@ -46,6 +159,39 @@ config_changes:
         scratch cleanup. Every removal is archived and restorable with
         `scratch-sweep restore` until its retention ends; the
         `scratch-sweep --apply` verb keeps its terminal confirmation either way.
+    - key: handlers.user_prompt_submit.standing_authorisations.options.authorisations.daemon-auto-upgrade
+      recommended: false
+      dormant: true
+      description: >-
+        NEW built-in standing-authorisation id `daemon-auto-upgrade` (Plan
+        00625). When a project enables it, the session-start version check
+        tells the agent to upgrade the hooks daemon to the latest published
+        release without asking, by running the hooks-daemon skill's upgrade
+        with --unattended. Unattended mode only adds refusals: never across a
+        MAJOR version, past READ THIS FIRST, while untracked/release-state.json
+        exists, with uncommitted changes to the paths the upgrade rewrites, or
+        to a version whose unattended attempt failed; it rolls back when the
+        new daemon does not start or fails validation. INERT IN THIS RELEASE:
+        until Plan 00625 Phase 9 wires release tag signature verification into
+        the unattended route, enabling it injects nothing, the version check
+        never invites an unattended upgrade, and scripts/upgrade.sh
+        --unattended itself refuses (exit 5) by every route, config or none;
+        attended upgrades are unaffected. Ships disabled like every standing
+        authorisation; only a plain YAML `true` turns it on. Also: two entries
+        for one id that disagree now leave that id off, for every id.
+      migration_note: >-
+        Nothing to do; enabling it has no effect until Phase 9 ships. Every
+        upgrade and provision sync now takes an upgrade lock at
+        <git common dir>/hooks-daemon-upgrade.lock; a background sync takes it
+        only once this upgrade has replaced your deployed .claude/provision.sh.
+      example_yaml: |
+        handlers:
+          user_prompt_submit:
+            standing_authorisations:
+              options:
+                authorisations:
+                  - id: daemon-auto-upgrade
+                    enabled: true
     - key: handlers.pre_tool_use.branch_reject_dispatch_gate
       recommended: true
       dormant: false
@@ -160,6 +306,23 @@ config_changes:
       example_yaml: |
         scratch:
           untracked_default_ttl: 36h
+    - key: scratch.background_record_max_age_hours
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00646). How long a tracked background command keeps the
+        scratch entries it names LIVE. Default 24 (minimum 1). A record whose
+        recorded pid is still running also holds past it, until that process
+        ends; a record whose process has exited still holds until it is this
+        old, because an exited wrapper's child may still run (N838). Before
+        this, every record held its entries for ever, so one stale command
+        pinned a whole session directory and the sweep never archived it.
+      migration_note: >-
+        Nothing to do. Raise it only if background jobs that write into
+        scratch routinely run for more than a day.
+      example_yaml: |
+        scratch:
+          background_record_max_age_hours: 24
     - key: scratch.caps
       recommended: false
       dormant: false
@@ -490,6 +653,164 @@ config_changes:
             coordinator_conduct:
               enabled: true
               priority: 48
+    - key: claude_md.rules_format
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00644), and a changed default for the injected CLAUDE.md
+        block. `tiered` (default): hot rules as `ID: blocked - fix` lines,
+        every other enforcing handler as one `key: blocked [rule IDs]` line,
+        advisories as one line of names, in XML section tags. `list`: every
+        rule as an `ID: blocked - fix` line. `table`: the previous padded
+        four-column table. `list` and `table` are kept for one release cycle.
+        The block regenerates at the first daemon restart after upgrading.
+      migration_note: >-
+        Nothing to do. Set `rules_format: table` only if a tool of the project
+        parses the table rows.
+      example_yaml: |
+        claude_md:
+          rules_format: tiered
+    - key: claude_md.hot_rules
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00644). `add` and `remove` adjust the shipped list of hot
+        rules, whose `ID: blocked - fix` line stays resident under the tiered
+        format. Entries must be rule IDs (`R-...`); one ID in both lists is a
+        config error; an `add` entry no loaded handler declares renders
+        nothing and is reported at SessionStart and as a log warning.
+      example_yaml: |
+        claude_md:
+          hot_rules:
+            add: [R-GIT-RESET-HARD]
+            remove: []
+    - key: claude_md.max_block_tokens
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00644). The injected CLAUDE.md block's size budget in
+        estimated tokens (characters divided by 3.6), default 5000, minimum 1.
+        Above it, every SessionStart carries a notice naming the three largest
+        parts of the block and the setting that trims each. Never a deny.
+      migration_note: >-
+        Nothing to do. A project that keeps a lot of promoted prose on purpose
+        can raise the budget to silence the notice.
+      example_yaml: |
+        claude_md:
+          max_block_tokens: 5000
+    - key: claude_md.promotion.min_agents
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00644). block-report now recommends hot rules
+        (claude_md.hot_rules.add) rather than promoted handlers: a rule with at
+        least promotion.min_blocks denies across at least min_agents distinct
+        agents (default 2; the main session and each sub-agent transcript
+        count separately). promotion.min_sessions is still accepted and no
+        longer read, because sub-agents share their parent's session.
+      migration_note: >-
+        Replace promotion.min_sessions with promotion.min_agents if you had
+        tuned it; leaving min_sessions in place is harmless.
+      example_yaml: |
+        claude_md:
+          promotion:
+            min_blocks: 5
+            min_agents: 2
+    - key: release_call
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (Plan 00643 Task 1.1). The coordinator release-call gate: enabled
+        (default false), teams (default empty) and window_seconds (default
+        14400, 1 to 86400). Read ONLY from its own file,
+        .claude/release-call/release-call.yaml, so a project can write-protect
+        it without freezing the rest of its config; a release_call key in
+        .claude/hooks-daemon.yaml is a config error. enabled: true is refused
+        unless .github/rulesets/release-tags.json (non-empty) and the Task 0.4
+        marker .claude/release-call/fail-open-states-closed are both regular
+        files, at least one team is listed, and
+        handlers.pre_tool_use.write_protected_paths is enabled, has scope ALL
+        (the default; MAIN or SUB refuses), and lists the block's file, the
+        marker, the ruleset file and, in a client project, the installed check
+        .claude/hooks-daemon/src/claude_code_hooks_daemon/config/release_call.py
+        (the installer puts the daemon inside the project and nothing else
+        protects it). Removing any entry turns the route off. A refused block keeps
+        the route off and is reported (daemon degraded mode, config validate,
+        a CLI warning); it never stops the daemon. Nothing reads the block
+        yet: the route it gates is built by later Plan 00643 tasks.
+      migration_note: >-
+        Nothing to do. Do not create the file: the route ships disabled and is
+        enabled only by a human, after the tag ruleset is live on GitHub.
+      example_yaml: |
+        # .claude/release-call/release-call.yaml (not hooks-daemon.yaml)
+        enabled: false
+        teams: []
+        window_seconds: 14400
+    - key: project_census
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00646 Task 4.2). The switch and defaults of the read-only
+        hooks-daemon project-census command. enabled (default true) turns the
+        command off with one printed line; max_depth (default 3, 1 to 10) is
+        how many directory levels are searched below a root;
+        per_project_budget_seconds (default 10) bounds the git time each
+        project may spend. The block holds NO roots and NO team names, and
+        rejects a roots or teams key: this file is tracked, and some projects
+        keep it in a public repository. The roots and the team-to-roots map
+        live in the gitignored local file project-census.yaml in the daemon's
+        untracked directory (untracked/ in a self-install,
+        .claude/hooks-daemon/untracked/ in a client install).
+      migration_note: >-
+        Nothing to do. To use the command, create the local file the command
+        prints when it finds none; never put roots in hooks-daemon.yaml.
+      example_yaml: |
+        project_census:
+          enabled: true
+          max_depth: 3
+          per_project_budget_seconds: 10
+    - key: daemon.memory.rss_ceiling_mib
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00648 Task 3.1). The daemon checks its own resident memory
+        every 10 seconds and, past this many MiB, recycles itself: it logs a
+        WARNING, removes its socket and PID file, finishes the requests in
+        flight and exits cleanly. The next hook call lazy-starts a fresh
+        daemon; a call that had already found the old daemon is sent once
+        more after a start, and any call that still finds no daemon is denied
+        for safety as before. On by default at 768 (about twice the 350 MiB
+        high-water seen on a live daemon); 0 disables it, and any other value
+        under 256 or any negative value is refused. A daemon already over its
+        ceiling at its first check logs an ERROR and keeps serving, unwatched,
+        rather than recycling in a loop. `status` shows the ceiling and the
+        last recycle, running or not. The check is inert, logged once at
+        INFO, on a host with no readable /proc.
+      migration_note: >-
+        Nothing to do. Raise the value for a project whose daemon legitimately
+        holds more, or set 0 to switch the ceiling off.
+      example_yaml: |
+        daemon:
+          memory:
+            rss_ceiling_mib: 768
+  changed:
+    - key: branches.cleanup_after_merge.regenerable
+      description: >-
+        CHANGED default (Plan 00646 Task 2.3, N776). untracked/config-changes/
+        and untracked/truth-changes/, the reports the daemon writes into the
+        project's untracked/ in every install mode, are added to the default
+        list, so they no longer keep a merged branch's worktree. The daemon's
+        other runtime files (untracked/.protected-paths.snapshot,
+        untracked/bin/, untracked/cleanup_status.json,
+        untracked/daemon.launch.lock, untracked/relay-build/,
+        untracked/relay-repair/) are regenerable only in a self-install
+        checkout and are not part of this list; in a client project a file of
+        that name is the project's own and still keeps the worktree.
+        untracked/scratch/ is still never regenerable; branch-sweep --clean
+        --apply now archives it (restorably) before removing a merged worktree.
+      migration_note: >-
+        Nothing to do with the default. A project that sets its own
+        regenerable list keeps it unchanged and can add the two report entries.
   removed:
     - key: handlers.user_prompt_submit.idle_housekeeping_advisory.options.stale_scratch_days
       description: >-

@@ -20,7 +20,13 @@ DESIGN.md section 5.2. One run, under the store lock, in this order:
    tracked file still names.
 
 REFERENCED, STUCK, PROTECTED and LIVE entries are never touched; that REFERENCED
-is not archived diverges from DESIGN 5.2 (recorded in DESIGN section 13).
+is not archived diverges from DESIGN 5.2 (recorded in DESIGN section 13). The one
+exception is a worktree evacuation of a merged branch (``Pressure.evacuating``),
+which also archives a REFERENCED or STUCK entry, old or young, into a never-expiring
+archive, and one LIVE only through its session directory's hold under the UNCERTAIN
+retention (N846); the claim's fresh liveness reading still refuses one in use. STUCK
+never expires because the verdict ladder decides it before KEPT and PROTECTED: what
+it hides is unknown, so only an archive that is never removed loses nothing.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
+from typing import Final, Protocol
 
 from claude_code_hooks_daemon.config.models import ScratchCapsConfig
 from claude_code_hooks_daemon.core.scratch_archive import (
@@ -86,14 +93,23 @@ from claude_code_hooks_daemon.core.scratch_session import (
     remove_empty_session_dir,
 )
 from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport, pending_verdict
-from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER, Verdict
+from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
 from claude_code_hooks_daemon.utils.birth_time import BirthStamp, birth_stamp
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 _LOG = logging.getLogger(__name__)
 
+#: The root a worktree evacuation records the loose files of a merged worktree's
+#: ``untracked/`` under (N851); ``scratch-sweep --root untracked restore`` puts one back.
+LOOSE_ROOT: Final[str] = "untracked"
+
 #: The only verdicts an apply run acts on, and only when the entry is due.
 ACTIONABLE = frozenset({Verdict.DISPOSABLE, Verdict.UNCERTAIN})
+
+#: What a worktree evacuation archives into a never-expiring archive (null ``expires_at``).
+#: REFERENCED: a tracked file cites it. STUCK: the sweep could not decide, and its rung
+#: comes before KEPT and PROTECTED, so it may hide either (N846).
+_NEVER_EXPIRING_ON_EVACUATION = frozenset({Verdict.REFERENCED, Verdict.STUCK})
 
 #: Step names passed to ``after_step`` (the crash-test seam).
 STEP_CLAIM = "claim"
@@ -104,6 +120,17 @@ RESTORE_COMMAND = "hooks-daemon scratch-sweep restore {archive_id}"
 
 #: The :class:`EntryOutcome` outcome of an entry packed, recorded and removed.
 OUTCOME_ARCHIVED = "archived"
+
+
+class WorktreeReleaser(Protocol):
+    """What the apply step needs to release the worktrees of an archived entry."""
+
+    def mark(self, worktree: Path) -> None:
+        """Prove ``worktree`` (still on disk) belongs to this side, before it is archived."""
+
+    def prune(self) -> str:
+        """Drop the stale records after the trees are gone; returns a note."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -120,6 +147,13 @@ class ApplyFacts:
     classify: Callable[[], SweepReport]
     entry_live: Callable[[str], bool]
     referenced: Callable[[str], bool]
+    #: Called just before the post-rename liveness check: drops any shared process
+    #: reading, so that check always reads the process table fresh.
+    discard_shared_reading: Callable[[], None] = lambda: None
+    #: ``referenced(name)`` for the project's ``untracked/`` itself, where a worktree
+    #: evacuation records the loose files it archives (:data:`LOOSE_ROOT`). Expiry
+    #: judges those records by it; None: they are held, as any record of another root.
+    loose_referenced: Callable[[str], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +177,13 @@ class Pressure:
     #: ``(path, birth stamp)`` of each consented entry: the run packs a not-due
     #: entry only while its name still holds that very inode (device, inode, birth).
     identities: frozenset[tuple[str, BirthStamp]] = frozenset()
+    #: True only for a worktree evacuation of a merged branch (Plan 00646 Task 2.9):
+    #: ``idle_hours`` is then the quiet window, a young entry a tracked file names
+    #: (``ttl_hold`` REFERENCED) is a candidate too, and a young entry is archived
+    #: under at least the UNCERTAIN retention. A REFERENCED entry, old or young, is
+    #: archived as REFERENCED with a null ``expires_at`` (never expires). Never set
+    #: for ``scratch-sweep --apply``.
+    evacuating: bool = False
 
 
 def pressure_for(
@@ -275,6 +316,10 @@ class ApplySettings:
     #: the main checkout's too, so expiry would judge the main checkout's archives
     #: by the worktree's claims and references. Reclaim and resume still run.
     expire: bool = True
+    #: The git-side steps for an entry holding a releasable detached worktree (N880):
+    #: ``mark`` before the entry is claimed, ``prune`` once after a pass that archived one.
+    #: None: registrations are left (a worktree evacuation never sets it).
+    release_worktrees: WorktreeReleaser | None = None
 
 
 @dataclass(frozen=True)
@@ -353,6 +398,8 @@ def apply_sweep(
             )
             for row in _pressure_order(report.rows)
         ]
+        if settings.release_worktrees is not None and _archived_a_worktree(report, entries):
+            notes.append(settings.release_worktrees.prune())
         adoptions = unfinished_adoptions(store)
         if adoptions:
             notes.append(
@@ -378,6 +425,14 @@ def apply_sweep(
         unfinished_adoptions=adoptions,
         audit=audit,
         notes=tuple(notes),
+    )
+
+
+def _archived_a_worktree(report: SweepReport, entries: list[EntryOutcome]) -> bool:
+    """True when an entry holding a releasable detached worktree was archived this pass."""
+    holders = {row.name for row in report.rows if row.releasable_worktrees}
+    return any(
+        outcome.outcome == OUTCOME_ARCHIVED and outcome.name in holders for outcome in entries
     )
 
 
@@ -421,13 +476,15 @@ def session_facts(
     child_live: Callable[[str], bool],
     child_referenced: Callable[[str], bool],
     container_referenced: Callable[[], bool],
+    container_live: Callable[[], bool],
 ) -> ApplyFacts:
     """Fresh facts for one session directory's children, read through the parent's.
 
     The classification is the parent's fresh one, narrowed to ``session``'s
     sub-report; a session no longer listed gives an incomplete empty report, so
-    nothing acts. A child is held as live when it, or the session directory in
-    the parent root, is, or when ``session_dir`` holds a keep marker now
+    nothing acts. A child is held as live when it, or the session directory as
+    a container (``container_live``: the sweep's own judgement of what holds
+    every sibling), is, or when ``session_dir`` holds a keep marker now
     (:func:`_session_kept`); referenced when it is, or when anything names the
     container (``container_referenced``: the parent's root sites or an unknown
     reference set).
@@ -444,9 +501,10 @@ def session_facts(
     return ApplyFacts(
         classify=classify,
         entry_live=lambda name: (
-            _session_kept(session_dir) or child_live(name) or parent.entry_live(session)
+            _session_kept(session_dir) or child_live(name) or container_live()
         ),
         referenced=lambda name: container_referenced() or child_referenced(name),
+        discard_shared_reading=parent.discard_shared_reading,
     )
 
 
@@ -454,20 +512,10 @@ def _session_kept(session_dir: Path) -> bool:
     """True when the session holds a ``.scratch-keep`` now, or that cannot be read (fail closed).
 
     Read again at apply time: a marker added after the classification still
-    holds every child. Any ``lstat`` failure but "absent" counts as kept, and a
-    link counts like the file.
+    holds every child. Decided by :func:`keep_marker_present`, the rule the
+    classification and an entry root's marker are read by.
     """
-    try:
-        os.lstat(session_dir / KEEP_MARKER)
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        log_and_continue(
-            _LOG,
-            exc,
-            reason=f"{session_dir}: keep marker unreadable, read as kept (fail closed)",
-        )
-    return True
+    return keep_marker_present(session_dir)
 
 
 def apply_sessions(
@@ -477,14 +525,19 @@ def apply_sessions(
     for_session: Callable[[str], ApplyFacts],
     *,
     after_step: Callable[[str, str], None] = _no_step,
+    record_names: Mapping[str, str] | None = None,
 ) -> tuple[tuple[str, ApplyResult], ...]:
     """One apply pass per session directory a fresh ``facts`` classification lists.
 
     Run after the root's own pass with the same lock held. Each session
     directory is a root of its own whose entries are its children; the
     directory itself is never an entry here. ``for_session(name)`` supplies
-    the facts (normally :func:`session_facts`).
+    the facts (normally :func:`session_facts`). ``record_names`` maps a session
+    directory to the directory its children's records name, for a worktree's
+    session whose restore directory in the main checkout has another name
+    (the same session id); a session not in it is recorded under its own name.
     """
+    names = record_names or {}
     store.require_lock("apply")
     listed = [(Path(sub.root).name, sub.identity) for sub in facts.classify().sessions]
     results: list[tuple[str, ApplyResult]] = []
@@ -497,7 +550,7 @@ def apply_sessions(
         sub_settings = dataclasses.replace(
             settings,
             root=settings.root / name,
-            original_prefix=f"{settings.original_prefix}/{name}",
+            original_prefix=f"{settings.original_prefix}/{names.get(name, name)}",
             expected_identity=identity,
         )
         try:
@@ -529,6 +582,8 @@ def _remove_if_empty(
     born_before = settings.clock().timestamp() - settings.empty_session_hours * 3600
 
     def held() -> bool:
+        # The last check before the removal: never reuse a process read taken earlier.
+        facts.discard_shared_reading()
         if facts.entry_live(name):
             return True
         gone = expired_ids(store.read_events())
@@ -625,12 +680,58 @@ def _candidate(row: EntryRow, pressure: Pressure | None) -> bool:
     What the ``--apply`` question counts and :func:`consent_to` binds. A row
     LIVE for a liveness reason carries no ``ttl_hold``, so it never matches.
     """
+    if pressure is None or row.due:
+        return False
+    if pressure.evacuating and is_session_dir_name(row.name):
+        # A session directory is a container judged by its children, never packed whole.
+        eligible = row.ttl_hold in ACTIONABLE | {Verdict.REFERENCED}
+    elif pressure.evacuating:
+        eligible = row.ttl_hold in ACTIONABLE or _evacuation_releases(row, pressure)
+    else:
+        eligible = row.ttl_hold in ACTIONABLE
+    return eligible and row.idle_for() >= pressure.idle_hours * 3600.0
+
+
+def _evacuating(row: EntryRow, pressure: Pressure | None) -> bool:
+    """A worktree evacuation's row that is not a session directory, walked to the end."""
     return (
         pressure is not None
-        and not row.due
-        and row.ttl_hold in ACTIONABLE
-        and row.age_hours >= pressure.idle_hours
+        and pressure.evacuating
+        and row.walk_complete
+        # A session directory is a container judged by its children, never packed whole.
+        and not is_session_dir_name(row.name)
     )
+
+
+def _evacuating_never_expiring(row: EntryRow, pressure: Pressure | None) -> bool:
+    """A REFERENCED or STUCK row (old, or young by ``ttl_hold``) of a worktree evacuation."""
+    return _evacuating(row, pressure) and pending_verdict(row) in _NEVER_EXPIRING_ON_EVACUATION
+
+
+def _evacuating_session_held(row: EntryRow, pressure: Pressure | None) -> bool:
+    """A row of a worktree evacuation LIVE only through its session directory's hold (N846)."""
+    return (
+        _evacuating(row, pressure)
+        and pending_verdict(row) is Verdict.LIVE
+        and row.held_by_container
+    )
+
+
+def _evacuation_releases(row: EntryRow, pressure: Pressure | None) -> bool:
+    """What an evacuation archives beyond the actionable verdicts."""
+    return _evacuating_never_expiring(row, pressure) or _evacuating_session_held(row, pressure)
+
+
+def _reference_holds(row: EntryRow, pressure: Pressure | None) -> bool:
+    """False only for a REFERENCED or STUCK row of an evacuation.
+
+    The claim-time reference re-check exists so that nothing a tracked file
+    cites is lost. A REFERENCED row is cited by definition, and a STUCK one may
+    be (its reference scan may be what failed); both archives never expire
+    (:func:`_record`), so the re-check would only refuse what the never-expiring
+    archive already protects. Every other row is still checked.
+    """
+    return not _evacuating_never_expiring(row, pressure)
 
 
 def _pressured(row: EntryRow, pressure: Pressure | None, root: str | Path) -> bool:
@@ -647,7 +748,7 @@ def _actionable(row: EntryRow, pressure: Pressure | None, root: str | Path) -> b
     if not row.walk_complete:
         return False
     if row.due:
-        return row.verdict in ACTIONABLE
+        return row.verdict in ACTIONABLE or _evacuation_releases(row, pressure)
     return _pressured(row, pressure, root)
 
 
@@ -665,9 +766,24 @@ def _skip_reason(row: EntryRow) -> str:
     return f"{pending_verdict(row).value} (not yet due: within its TTL)"
 
 
-def _safe(facts: ApplyFacts, name: str) -> bool:
-    """A fresh liveness and reference reading both say the entry may go."""
-    return not facts.entry_live(name) and not facts.referenced(name)
+def _safe_fresh(facts: ApplyFacts, name: str, *, check_references: bool) -> str | None:
+    """:func:`_refusal` after the claim's rename, on a process table read now, never an older one."""
+    facts.discard_shared_reading()
+    return _refusal(facts, name, check_references=check_references)
+
+
+def _refusal(facts: ApplyFacts, name: str, *, check_references: bool = True) -> str | None:
+    """None when a fresh liveness and reference reading both say the entry may go; else why not.
+
+    ``check_references`` is False only for a REFERENCED or STUCK row of a worktree
+    evacuation, whose archive never expires (:func:`_reference_holds`); liveness is
+    always read.
+    """
+    if facts.entry_live(name):
+        return "entry is live"
+    if check_references and facts.referenced(name):
+        return "entry is referenced by a tracked file (or its references cannot be read)"
+    return None
 
 
 def _apply_row(
@@ -689,6 +805,13 @@ def _apply_row(
     if not row.due and not _consent_holds(root_fd, settings, name):
         # record_claim then ties this inode to the fingerprint, so the chain holds to the claim.
         return EntryOutcome(name, "refused", "not the entry consented to (replaced or unproven)")
+    if settings.release_worktrees is not None:
+        try:
+            for worktree in row.releasable_worktrees:
+                settings.release_worktrees.mark(settings.root / worktree)
+        except (OSError, RuntimeError) as exc:
+            # Unmarked, its record could never be pruned once the tree is archived away.
+            return EntryOutcome(name, "refused", f"worktree not marked as this side's: {exc}")
     archive_id = new_archive_id()
     try:
         # Recorded before the rename, so a leftover claim with no record is not ours.
@@ -711,7 +834,9 @@ def _apply_row(
             expected,
             max_inodes=settings.max_inodes,
             max_depth=settings.max_depth,
-            liveness_ok=lambda: _safe(facts, name),
+            liveness_check=lambda: _safe_fresh(
+                facts, name, check_references=_reference_holds(row, settings.pressure)
+            ),
         )
     except (ClaimRefused, ValueError) as exc:
         return EntryOutcome(name, "refused", str(exc))
@@ -779,22 +904,37 @@ def _archive_claimed(
 
 
 def _record(row: EntryRow, packed: PackResult, settings: ApplySettings) -> ArchiveRecord:
-    verdict = pending_verdict(row).value
+    verdict = pending_verdict(row)
     proofs = row.proofs if row.ttl_hold is None else row.ttl_hold_proofs
+    evacuating = settings.pressure is not None and settings.pressure.evacuating
+    never_expires = _evacuating_never_expiring(row, settings.pressure)
+    if never_expires:
+        # STUCK may hide KEPT or PROTECTED: what it hides keeps no proof either.
+        proofs = proofs if verdict is Verdict.REFERENCED else ()
+    elif evacuating and (
+        _evacuating_session_held(row, settings.pressure)
+        or (not row.due and verdict is Verdict.DISPOSABLE)
+    ):
+        # A young entry has not earned the short hold; a session-held one never proved it.
+        verdict, proofs = Verdict.UNCERTAIN, ()
+    verdict_name = verdict.value
     packed_at = settings.clock()
-    hold = settings.retention_hours[verdict]
-    if settings.pressure is not None and not row.due:
-        # Packing early is not removing early: the TTL's remainder is added.
-        hold += max(0.0, settings.pressure.ttl_hours - row.age_hours)
-    expires_at = packed_at + timedelta(hours=hold)
+    expires_at: datetime | None = None
+    if not never_expires:
+        # A cited or STUCK entry's archive never expires (null ``expires_at``), however old.
+        hold = settings.retention_hours[verdict_name]
+        if settings.pressure is not None and not row.due:
+            # Packing early is not removing early: the TTL's remainder is added.
+            hold += max(0.0, settings.pressure.ttl_hours - row.age_hours)
+        expires_at = packed_at + timedelta(hours=hold)
     return ArchiveRecord(
         archive_id=packed.archive_id,
         original_path=str(PurePosixPath(settings.original_prefix) / row.name),
         checkout=settings.checkout,
-        verdict=verdict,
+        verdict=verdict_name,
         proof_ids=tuple(proof.value for proof in proofs),
         packed_at=packed_at.isoformat(),
-        expires_at=expires_at.isoformat(),
+        expires_at=expires_at.isoformat() if expires_at is not None else None,
         counts=dict(packed.counts),
         archive_size=packed.size,
         sha256=packed.sha256,
@@ -820,14 +960,21 @@ def _expire(
 ) -> tuple[ExpiryOutcome, ...]:
     """Expire due archives LAST; hold any whose entry is still claimed or still named.
 
-    A record of another root cannot be checked from this one (neither its claim
-    nor its references), so it is held.
+    A loose-file record (:data:`LOOSE_ROOT`) is judged by the project's reference
+    set for ``untracked/`` alone: it has no claim here. A record of any other
+    root cannot be checked from this one (neither its claim nor its references),
+    so it is held.
     """
     prefix = PurePosixPath(settings.original_prefix)
+    loose = PurePosixPath(LOOSE_ROOT)
 
     def still_referenced(records: tuple[ArchiveRecord, ...]) -> bool:
         for record in records:
             path = PurePosixPath(record.original_path)
+            if path.parent == loose and prefix != loose:
+                if facts.loose_referenced is None or facts.loose_referenced(path.name):
+                    return True
+                continue
             if path.parent != prefix:
                 return True
             if _claim_present(root_fd, path.name) or facts.referenced(path.name):

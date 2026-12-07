@@ -7,6 +7,7 @@ Used during upgrades after config merge to ensure the result is valid.
 """
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
@@ -84,11 +85,15 @@ class ConfigValidator:
     into structured, user-friendly ValidationResult objects.
     """
 
-    def validate(self, config: dict[str, Any]) -> ValidationResult:
+    def validate(
+        self, config: dict[str, Any], *, project_root: Path | None = None
+    ) -> ValidationResult:
         """Validate a configuration dictionary against the Pydantic schema.
 
         Args:
             config: Configuration dictionary to validate
+            project_root: The project the config belongs to; when known, the
+                release-call block in its own file is checked too (Plan 00643)
 
         Returns:
             ValidationResult with errors and warnings
@@ -126,6 +131,9 @@ class ConfigValidator:
                 valid=False,
                 errors=[f"Unexpected validation error: {e}"],
             )
+        business_rule_errors.extend(
+            _BusinessRuleValidator.release_call_errors(config, project_root)
+        )
         if business_rule_errors:
             return ValidationResult(valid=False, errors=business_rule_errors)
 

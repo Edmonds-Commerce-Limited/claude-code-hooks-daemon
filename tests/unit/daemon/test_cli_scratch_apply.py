@@ -367,6 +367,29 @@ class TestEndToEnd:
         assert (tree.root / "old" / "sub" / "b.txt").read_bytes() == b"beta"
         assert archive_id in capsys.readouterr().out
 
+    def test_apply_still_holds_an_entry_named_by_a_young_pidless_record(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """N846 is about evacuation: a scratch-sweep --apply keeps the 24-hour record hold."""
+        now = time.time() + 3 * _DAY
+        _old_entry(tree, now)
+        project = _project(tree)
+        untracked = project / ".claude" / "hooks-daemon" / "untracked"
+        untracked.mkdir()
+        record = {
+            "command": f"pytest > {(tree.root / 'old' / 'a.txt').resolve()} 2>&1",
+            "recorded_at": now - 3600,
+            "run_in_background": True,
+        }
+        (untracked / "background-processes.jsonl").write_text(json.dumps(record) + "\n")
+
+        assert _run(_parse(project, "--apply", "--json"), now=now) == 0
+
+        document = json.loads(capsys.readouterr().out)
+        (row,) = [row for row in document["entries"] if row["name"] == "old"]
+        assert row.get("outcome") != "archived", document
+        assert (tree.root / "old" / "a.txt").read_bytes() == b"alpha"
+
     def test_the_keep_cap_comes_from_scratch_keep_max_keeps(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -460,3 +483,109 @@ class TestSessionChildren:
         for session in document["sessions"]:
             assert all(row["outcome"] != "archived" for row in session["entries"])
         assert (tree.root / _SESSION / "old" / "a.txt").read_bytes() == b"alpha"
+
+
+class TestAnEntryRootMarkerOfAnyShapeIsNeverArchived:
+    """N767: a top-level ``.scratch-keep`` that is not a regular file still keeps the entry."""
+
+    @pytest.mark.parametrize("shape", ["symlink", "dangling", "loop", "directory"])
+    def test_the_pinned_entry_stays_and_its_sibling_goes(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], shape: str
+    ) -> None:
+        now = time.time() + 3 * _DAY
+        _old_entry(tree, now)
+        tree.file("pinned/a.txt", b"pinned")
+        marker = tree.root / "pinned" / ".scratch-keep"
+        if shape == "symlink":
+            marker.symlink_to(tree.root / "pinned" / "a.txt")
+        elif shape == "dangling":
+            marker.symlink_to(tree.root / "nowhere")
+        elif shape == "loop":
+            marker.symlink_to(marker)
+        else:
+            marker.mkdir()
+        tree.set_tree_mtime("pinned", now - 5 * _DAY)
+        assert _run(_parse(_project(tree), "--apply", "--json"), now=now) == 0
+        outcomes = {row["name"]: row for row in json.loads(capsys.readouterr().out)["entries"]}
+        assert outcomes["old"]["outcome"] == "archived", outcomes
+        assert outcomes["pinned"]["outcome"] != "archived"
+        assert (tree.root / "pinned" / "a.txt").read_bytes() == b"pinned"
+
+
+class TestTheProcessTableIsReadOncePerRun:
+    """Plan 00646 Task 2.5: ``--apply`` reads ``/proc`` a fixed number of times, not per entry."""
+
+    @staticmethod
+    def _reads(tmp_path: Path, entries: int, capsys: pytest.CaptureFixture[str]) -> int:
+        tree = build_git_project(tmp_path).tree
+        (tmp_path / "project" / ".claude" / "hooks-daemon").mkdir(parents=True)
+        now = time.time() + 3 * _DAY
+        for number in range(entries):
+            tree.file(f"e{number}/f.txt", b"x")
+            tree.set_tree_mtime(f"e{number}", now - 5 * _DAY)
+        _session_children(tree, now)
+        reads: list[int] = []
+
+        def cwds() -> dict[int, Path]:
+            # A read made while an entry is claimed is the post-rename check: always fresh.
+            if not any(tree.root.glob(".sweeping-*")):
+                reads.append(1)
+            return {1: Path("/elsewhere")}
+
+        assert _run(_parse(_project(tree), "--apply", "--json"), now=now, cwds=cwds) == 0
+        document = json.loads(capsys.readouterr().out)
+        archived = [row for row in document["entries"] if row["outcome"] == "archived"]
+        assert len(archived) == entries, document
+        return len(reads)
+
+    def test_many_entries_cost_no_more_reads_than_one(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        one = self._reads(tmp_path / "one", 1, capsys)
+        many = self._reads(tmp_path / "many", 6, capsys)
+        assert many == one
+
+
+class TestThePostRenameCheckReadsFresh:
+    """The claim's liveness re-check runs after the rename, so it never reuses an older read."""
+
+    def test_a_process_that_moves_in_during_the_claim_keeps_the_entry(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        now = time.time() + 3 * _DAY
+        _old_entry(tree, now)
+        root = tree.root.resolve()
+
+        def cwds() -> dict[int, Path]:
+            # Nobody is inside before the rename; a process is inside the claimed name after it.
+            if (tree.root / ".sweeping-old").exists():
+                return {1: Path("/elsewhere"), 4: root / ".sweeping-old" / "sub"}
+            return {1: Path("/elsewhere")}
+
+        assert _run(_parse(_project(tree), "--apply", "--json"), now=now, cwds=cwds) == 0
+        document = json.loads(capsys.readouterr().out)
+        (outcome,) = [row for row in document["entries"] if row["name"] == "old"]
+        assert outcome["outcome"] != "archived", document
+        assert (tree.root / "old" / "a.txt").read_bytes() == b"alpha"
+
+
+class TestSessionSiblingsThroughTheCli:
+    """Plan 00646 Task 2.5: work inside one session child holds that child, not its sibling."""
+
+    def test_the_sibling_is_archived_and_the_worked_in_child_is_kept(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        now = time.time() + 3 * _DAY
+        tree.file(f"{_SESSION}/cache/a.txt", b"cache")
+        tree.file(f"{_SESSION}/work/a.txt", b"work")
+        tree.set_tree_mtime(_SESSION, now - 5 * _DAY)
+        held = tree.root.resolve() / _SESSION / "work"
+        args = _parse(_project(tree), "--apply", "--json")
+        assert _run(args, now=now, cwds=lambda: {4: held}) == 0
+        document = json.loads(capsys.readouterr().out)
+        (session,) = document["sessions"]
+        outcomes = {row["name"]: row["outcome"] for row in session["entries"]}
+        assert outcomes["cache"] == "archived", session
+        assert outcomes["work"] != "archived", session
+        assert (tree.root / _SESSION / "work" / "a.txt").read_bytes() == b"work"
+        assert not (tree.root / _SESSION / "cache").exists()

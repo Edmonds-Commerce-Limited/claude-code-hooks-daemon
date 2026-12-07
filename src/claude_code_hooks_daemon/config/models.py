@@ -28,8 +28,19 @@ from claude_code_hooks_daemon.config.exception_entries import (
     plain_patterns,
     unreasoned_entries,
 )
+from claude_code_hooks_daemon.config.release_call import (
+    RELEASE_CALL_CONFIG_PATH,
+    RELEASE_CALL_KEY,
+    ReleaseCallConfig,
+    project_root_of,
+    read_release_call,
+)
 from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
 from claude_code_hooks_daemon.constants import ConfigKey, EventKey, Timeout, wired_event_metas
+from claude_code_hooks_daemon.constants.claude_md_format import (
+    DEFAULT_MAX_BLOCK_TOKENS,
+    ClaudeMdRulesFormat,
+)
 from claude_code_hooks_daemon.constants.events import EventType
 from claude_code_hooks_daemon.constants.handlers import HANDLER_KEY_ALIASES
 from claude_code_hooks_daemon.core.handler_scope import (
@@ -2024,11 +2035,57 @@ class ChainConfig(BaseModel):
         return None
 
 
+#: The lowest non-zero ``daemon.memory.rss_ceiling_mib``. A ceiling under what a
+#: freshly started daemon already holds would recycle it on every hook call.
+RSS_CEILING_FLOOR_MIB: Final = 256
+
+
+class MemoryConfig(BaseModel):
+    """Daemon memory options (Plan 00648 Task 3.1).
+
+    Attributes:
+        rss_ceiling_mib: Resident memory, in MiB, past which the daemon recycles
+            itself: it finishes in-flight requests, exits cleanly, and the next
+            hook call lazy-starts a fresh one. 0 disables the ceiling; a value
+            below ``RSS_CEILING_FLOOR_MIB`` is raised to it with a warning. The default is
+            about twice the 350 MiB high-water seen on a live daemon.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rss_ceiling_mib: int = Field(
+        default=768,
+        description="RSS in MiB past which the daemon recycles itself; 0 disables",
+    )
+
+    @field_validator("rss_ceiling_mib")
+    @classmethod
+    def _zero_or_at_least_the_floor(cls, value: int) -> int:
+        """Raise a ceiling a fresh daemon would already be over to the floor.
+
+        Clamped, not refused: an invalid config puts the daemon in degraded
+        mode, which is far worse than a ceiling a little higher than asked.
+        """
+        if value < 0:
+            raise ValueError(f"rss_ceiling_mib must be 0 (off) or positive, got {value}")
+        if 0 < value < RSS_CEILING_FLOOR_MIB:
+            logger.warning(
+                "daemon.memory.rss_ceiling_mib %d is below the %d MiB floor (a fresh daemon "
+                "would recycle on every hook call); using %d",
+                value,
+                RSS_CEILING_FLOOR_MIB,
+                RSS_CEILING_FLOOR_MIB,
+            )
+            return RSS_CEILING_FLOOR_MIB
+        return value
+
+
 class DaemonConfig(BaseModel):
     """Configuration for the daemon server.
 
     Attributes:
         idle_timeout_seconds: Seconds of inactivity before shutdown
+        memory: Memory options, including the RSS ceiling (Plan 00648)
         log_level: Logging level
         socket_path: Custom socket path (None = auto). EXEMPT from the
             repository-relative rule (Plan 00303): an AF_UNIX socket is
@@ -2070,6 +2127,10 @@ class DaemonConfig(BaseModel):
     idle_timeout_seconds: Annotated[int, Field(ge=1)] = Field(
         default=600,
         description="Idle timeout in seconds",
+    )
+    memory: MemoryConfig = Field(
+        default_factory=MemoryConfig,
+        description="Memory options: the RSS ceiling that recycles a bloated daemon",
     )
     log_level: LogLevel = Field(default=LogLevel.INFO, description="Log level")
     socket_path: str | Path | None = Field(default=None, description="Custom socket path")
@@ -2570,11 +2631,32 @@ class BranchesConfig(BaseModel):
             touches the file fail). It reports a stale block once, in the log
             and at SessionStart; ``regenerate-docs`` on a pull-request branch
             writes it, and it is committed there
+        unstarted_grace_hours: How long a branch sitting at the default (or an
+            integration line) tip that has made no commit of its own stays OPEN work
+            instead of reading as merged. Without it a branch made for a sub-agent is
+            counted in the merged pool and swept before its first commit. Only a reflog
+            entry that made a commit (commit, cherry-pick, revert, a merge or pull that
+            says "Merge made by") counts as work; a rebase, reset, fast-forward or
+            unlabelled update does not. The age is the reflog's oldest entry; with no
+            reflog (or one git cannot read) it is the linked worktree's creation, else
+            the loose ref file's time, else the tip commit's date. Older than this the
+            branch is merged
+            again.
+        evacuation_quiet_minutes: How long an entry in a MERGED worktree's
+            ``untracked/scratch/`` must have been unchanged before its age
+            alone stops holding the worktree. ``branch-sweep --clean --apply``
+            and ``worktree-reap --reap`` archive such an entry (restorable) and
+            then remove the worktree, instead of waiting for its scratch TTL.
+            An entry something is using, and a kept, protected or stuck one,
+            still holds it. ``0`` archives a young entry at once. Plain
+            ``scratch-sweep --apply`` keeps honouring the TTL
     """
 
     model_config = ConfigDict(extra="forbid")
 
     default: str = Field(default=BRANCH_DEFAULT_AUTO, min_length=1)
+    unstarted_grace_hours: int = Field(default=24, ge=1)
+    evacuation_quiet_minutes: int = Field(default=60, ge=0)
     home: list[str] = Field(default_factory=list)
     home_commit: bool = True
     remote: str = Field(default="origin", min_length=1)
@@ -2833,6 +2915,16 @@ class ScratchConfig(BaseModel):
     max_ttl_hours: Annotated[int, Field(ge=1)] = Field(default=72)
     max_lifetime_hours: Annotated[int, Field(ge=1)] = Field(default=168)
     min_age_minutes: Annotated[int, Field(ge=0)] = Field(default=30)
+    background_record_max_age_hours: Annotated[int, Field(ge=1)] = Field(
+        default=24,
+        description=(
+            "Upper limit on how long a tracked background command keeps the scratch "
+            "entries it names LIVE in scratch-sweep; a merged worktree's evacuation "
+            "releases one with no running process recorded once the entry is quiet "
+            "(branches.evacuation_quiet_minutes); a recorded pid that still runs also "
+            "holds past it"
+        ),
+    )
     sweep: ScratchSweepConfig = Field(default_factory=ScratchSweepConfig)
     archive: ScratchArchiveConfig = Field(default_factory=ScratchArchiveConfig)
     keep: ScratchKeepConfig = Field(default_factory=ScratchKeepConfig)
@@ -3283,6 +3375,214 @@ class UsageCeilingConfig(BaseModel):
         return self.seven_day if self.seven_day is not None else self.max_used_percent
 
 
+#: Lowest and highest accepted pre-limit compaction threshold (exclusive of 0 and 100).
+USAGE_COMPACTION_MIN_PERCENT: Final[int] = 1
+USAGE_COMPACTION_MAX_PERCENT: Final[int] = 99
+USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT: Final[int] = 97
+USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT: Final[int] = 97
+USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS: Final[int] = 100_000
+#: Compact when a window is projected to reach its limit within this many minutes (0 disables).
+USAGE_COMPACTION_DEFAULT_PROJECTED_MINUTES: Final[int] = 20
+#: The projection only counts once a window is at or above this percentage.
+USAGE_COMPACTION_DEFAULT_PROJECTION_FLOOR_PERCENT: Final[int] = 80
+
+
+#: A real number in range; strict, so a bool or a numeric string is refused.
+_CompactionPercent = Annotated[
+    float, Field(strict=True, ge=USAGE_COMPACTION_MIN_PERCENT, le=USAGE_COMPACTION_MAX_PERCENT)
+]
+
+
+class UsageCompactionConfig(BaseModel):
+    """Compact a large session before the account's usage limit (Plan 00479 Phase 9).
+
+    A compaction is a model call, so it must run while head-room remains: once a
+    window reaches its limit a session with a large context stays down and costs a
+    full uncached re-read to resume. This block is top-level, not per host, because
+    it applies to every session on the account whatever host ceiling it has.
+
+    Both windows default to 97%: the owner judged 90% far too soon, since 10% of a
+    large allowance is a lot of usage (Plan 00479 Phase 9 owner override). A fast
+    climb can still outrun a fixed percentage, so a second trigger projects the
+    window's recent rise: a window at or above ``projection_floor_percent`` that is
+    on course to reach 100% within ``projected_minutes`` is due too. Whichever
+    trigger fires first wins.
+
+    Attributes:
+        enabled: Switch for the whole feature; on by default.
+        threshold_percent: When set, the threshold for BOTH windows that have no
+            override of their own. Unset by default, so each window uses its own default.
+        five_hour: Threshold for the 5-hour window; unset means ``threshold_percent``,
+            else 97.
+        seven_day: Threshold for the 7-day window; unset means ``threshold_percent``,
+            else 97.
+        min_context_tokens: Contexts smaller than this are not worth compacting.
+        projected_minutes: Due when a window is projected to hit its limit within
+            this many minutes; 0 disables the projection.
+        projection_floor_percent: The projection only counts at or above this
+            percentage, so a short early burst cannot compact a session. At or
+            above a window's threshold the projection can never fire for that
+            window (not validated).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Compact before the account limit")
+    threshold_percent: _CompactionPercent | None = Field(
+        default=None,
+        description="Threshold for both windows without an override (1 to 99); "
+        "unset: each window's own default",
+    )
+    five_hour: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 5-hour window (default 97)"
+    )
+    seven_day: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 7-day window (default 97)"
+    )
+    min_context_tokens: int = Field(
+        default=USAGE_COMPACTION_DEFAULT_MIN_CONTEXT_TOKENS,
+        ge=0,
+        description="Smallest context, in tokens, worth compacting",
+    )
+    projected_minutes: int = Field(
+        default=USAGE_COMPACTION_DEFAULT_PROJECTED_MINUTES,
+        ge=0,
+        description="Compact when a window is projected to hit its limit within this many "
+        "minutes (0 disables the projection)",
+    )
+    projection_floor_percent: _CompactionPercent = Field(
+        default=USAGE_COMPACTION_DEFAULT_PROJECTION_FLOOR_PERCENT,
+        description="The projection only counts once a window is at or above this (1 to 99); "
+        "at or above a window's threshold it can never fire for that window",
+    )
+
+    @property
+    def effective_five_hour(self) -> float:
+        """The 5-hour threshold: its override, else ``threshold_percent``, else 97."""
+        return _first_set(
+            self.five_hour, self.threshold_percent, USAGE_COMPACTION_DEFAULT_FIVE_HOUR_PERCENT
+        )
+
+    @property
+    def effective_seven_day(self) -> float:
+        """The 7-day threshold: its override, else ``threshold_percent``, else 97."""
+        return _first_set(
+            self.seven_day, self.threshold_percent, USAGE_COMPACTION_DEFAULT_SEVEN_DAY_PERCENT
+        )
+
+
+def _first_set(override: float | None, shared: float | None, default: float) -> float:
+    """The override if set, else the shared value if set, else the default."""
+    if override is not None:
+        return override
+    return default if shared is None else shared
+
+
+#: Default spawn cutoff for both windows: the owner's 97% (Plan 00479 Task 7.1, #104).
+USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT: Final[int] = 97
+
+
+class UsageSpawnCutoffConfig(BaseModel):
+    """Stop new parallel work near the account's usage limit (Plan 00479 Task 7.1).
+
+    Once either window reaches its threshold, a main-thread ``Agent``/``Task``,
+    ``Workflow`` or background ``Bash`` call is denied and the main thread is told to
+    wind up; running sub-agents and single-threaded work carry on. On by default for
+    every host (owner decision, 2026-12-04). The top-level block applies everywhere;
+    a ``hosts:`` entry may carry its own block, which replaces it for matching hosts.
+
+    Attributes:
+        enabled: Switch for the cutoff; on by default.
+        threshold_percent: When set, the threshold for BOTH windows that have no
+            override of their own.
+        five_hour: Threshold for the 5-hour window; unset means ``threshold_percent``,
+            else 97.
+        seven_day: Threshold for the 7-day window; unset means ``threshold_percent``,
+            else 97.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Deny new spawns near the usage limit")
+    threshold_percent: _CompactionPercent | None = Field(
+        default=None,
+        description="Threshold for both windows without an override (1 to 99); "
+        "unset: each window's own default",
+    )
+    five_hour: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 5-hour window (default 97)"
+    )
+    seven_day: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 7-day window (default 97)"
+    )
+
+    @property
+    def effective_five_hour(self) -> float:
+        """The 5-hour threshold: its override, else ``threshold_percent``, else 97."""
+        return _first_set(
+            self.five_hour, self.threshold_percent, USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT
+        )
+
+    @property
+    def effective_seven_day(self) -> float:
+        """The 7-day threshold: its override, else ``threshold_percent``, else 97."""
+        return _first_set(
+            self.seven_day, self.threshold_percent, USAGE_SPAWN_CUTOFF_DEFAULT_PERCENT
+        )
+
+
+#: Default backstop for both windows: the owner's 95% (Plan 00479 Task 6.2).
+USAGE_BACKSTOP_DEFAULT_PERCENT: Final[int] = 95
+
+
+class UsageBackstopConfig(BaseModel):
+    """The usage level at which the owner's override stops suppressing the pause (Plan 00479 Task 6.2).
+
+    ``usage-pause clear`` suppresses the pause for a session, but never past this
+    backstop: once either window reaches it the session is paused whatever the
+    override says (owner decision, 2026-12-04). It applies on every host, whether or not
+    the host has a ``usage_ceiling``, and only while an override is in force: with no
+    override the host's own ceiling decides, as before. A compaction command still passes
+    a held session.
+
+    Attributes:
+        enabled: Switch for the backstop; on by default.
+        threshold_percent: When set, the threshold for BOTH windows that have no
+            override of their own.
+        five_hour: Threshold for the 5-hour window; unset means ``threshold_percent``,
+            else 95.
+        seven_day: Threshold for the 7-day window; unset means ``threshold_percent``,
+            else 95.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        default=True, description="Pause through the owner's override near the limit"
+    )
+    threshold_percent: _CompactionPercent | None = Field(
+        default=None,
+        description="Threshold for both windows without an override (1 to 99); "
+        "unset: each window's own default",
+    )
+    five_hour: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 5-hour window (default 95)"
+    )
+    seven_day: _CompactionPercent | None = Field(
+        default=None, description="Threshold for the 7-day window (default 95)"
+    )
+
+    @property
+    def effective_five_hour(self) -> float:
+        """The 5-hour threshold: its override, else ``threshold_percent``, else 95."""
+        return _first_set(self.five_hour, self.threshold_percent, USAGE_BACKSTOP_DEFAULT_PERCENT)
+
+    @property
+    def effective_seven_day(self) -> float:
+        """The 7-day threshold: its override, else ``threshold_percent``, else 95."""
+        return _first_set(self.seven_day, self.threshold_percent, USAGE_BACKSTOP_DEFAULT_PERCENT)
+
+
 class HostConfig(BaseModel):
     """Settings for the hosts one ``hosts:`` entry matches (Plan 00479).
 
@@ -3293,6 +3593,8 @@ class HostConfig(BaseModel):
         pattern: Case-sensitive fnmatch glob matched against the effective
             hostname (``utils.cron_hosts``). None: the label is the exact hostname.
         usage_ceiling: Subscription-usage ceiling, or None for none.
+        usage_spawn_cutoff: This host's spawn cutoff, replacing the top-level
+            ``usage_spawn_cutoff`` block; None to use the top-level block.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3302,6 +3604,10 @@ class HostConfig(BaseModel):
     )
     usage_ceiling: UsageCeilingConfig | None = Field(
         default=None, description="Subscription-usage ceiling for matching hosts"
+    )
+    usage_spawn_cutoff: UsageSpawnCutoffConfig | None = Field(
+        default=None,
+        description="Spawn cutoff for matching hosts; replaces the top-level block",
     )
 
     @field_validator("pattern")
@@ -3332,19 +3638,23 @@ class PromotionConfig(BaseModel):
     so the safe default is pure progressive disclosure (every blocking
     handler reduced to a rule-table row, verbose only on first fire).
 
-    ``bin/hooks-daemon block-report`` re-derives a RECOMMENDED promoted set
-    from this project's own transcripts using ``min_blocks``/
-    ``min_sessions`` as its threshold — the recommendation is advisory; the
+    ``bin/hooks-daemon block-report`` recommends additions to the HOT RULE
+    list (``claude_md.hot_rules``) from this project's own transcripts, using
+    ``min_blocks`` and ``min_agents`` as its per-rule threshold. It makes no
+    promotion recommendation: prose promotion is the project's choice. The
     committed ``promoted_handlers`` list is the contract the injector
     actually reads.
 
     Attributes:
         promoted_handlers: Handler config keys whose guidance stays fully
             resident in the injected block.
-        min_blocks: Total block count ``block-report`` uses as its
-            promotion-recommendation threshold.
-        min_sessions: Distinct-session count ``block-report`` uses as its
-            promotion-recommendation threshold.
+        min_blocks: Deny count a rule needs for ``block-report`` to recommend
+            it as hot.
+        min_sessions: Still loaded so existing configs keep working, but no
+            longer used by any recommendation: sub-agents run under their
+            parent's session, so a session count cannot measure spread.
+        min_agents: Distinct agents (transcript files) that must have been
+            denied by a rule for ``block-report`` to recommend it as hot.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3354,12 +3664,17 @@ class PromotionConfig(BaseModel):
         description="Handler config keys whose guidance stays fully resident",
     )
     min_blocks: int = Field(
-        default=5, ge=0, description="Block-count threshold for the promotion recommendation"
+        default=5, ge=0, description="Deny-count threshold for the hot-rule recommendation"
     )
     min_sessions: int = Field(
         default=2,
         ge=0,
-        description="Distinct-session threshold for the promotion recommendation",
+        description="Deprecated: loaded for compatibility, used by no recommendation",
+    )
+    min_agents: int = Field(
+        default=2,
+        ge=0,
+        description="Distinct-agent threshold for the hot-rule recommendation",
     )
 
 
@@ -3371,10 +3686,67 @@ class ClaudeMdOwnership(StrEnum):
     CUSTOM = "custom"
 
 
-class ClaudeMdConfig(BaseModel):
-    """Injected-``CLAUDE.md``-block configuration (Plan 00116, 00599).
+_RULE_ID_SHAPE = re.compile(r"^R-[A-Z0-9]+(?:-[A-Z0-9]+)*$")
+
+
+class HotRulesConfig(BaseModel):
+    """Project adjustment of the shipped hot-rule list (Plan 00644).
+
+    The tiered block keeps a hot rule's ``ID: blocked - fix`` line resident.
+    The list ships as data (``constants/claude_md_hot_rules.py``); ``add``
+    appends rules after it and ``remove`` drops rules from it. An ID must have
+    the ``R-SCREAMING-KEBAB`` shape, and one ID in both lists is an error.
+    Whether an ``add`` entry exists is judged by the injector, which warns and
+    reports it at SessionStart: project handlers declare their own IDs and are
+    loaded after config, so existence cannot be judged here.
 
     Attributes:
+        add: Rule IDs made resident in addition to the shipped list.
+        remove: Rule IDs taken off the shipped list.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    add: list[str] = Field(default_factory=list, description="Rule IDs to make resident")
+    remove: list[str] = Field(default_factory=list, description="Rule IDs to demote")
+
+    @field_validator("add", "remove")
+    @classmethod
+    def _check_shape(cls, ids: list[str]) -> list[str]:
+        """Each entry is a rule ID, not a handler key or free text."""
+        malformed = [rule_id for rule_id in ids if not _RULE_ID_SHAPE.match(rule_id)]
+        if malformed:
+            raise ValueError(f"claude_md.hot_rules entries must be rule IDs (R-...): {malformed}")
+        return ids
+
+    @model_validator(mode="after")
+    def _check_disjoint(self) -> "HotRulesConfig":
+        """An ID cannot be both added and removed."""
+        both = sorted(set(self.add) & set(self.remove))
+        if both:
+            raise ValueError(f"claude_md.hot_rules lists {both} in both add and remove")
+        return self
+
+    def effective_ids(self) -> tuple[str, ...]:
+        """The shipped list minus ``remove``, then ``add`` entries not already present."""
+        from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
+
+        removed = set(self.remove)
+        ids = [rule_id for rule_id in HOT_RULE_IDS if rule_id not in removed]
+        ids += [rule_id for rule_id in dict.fromkeys(self.add) if rule_id not in ids]
+        return tuple(ids)
+
+
+class ClaudeMdConfig(BaseModel):
+    """Injected-``CLAUDE.md``-block configuration (Plan 00116, 00599, 00644).
+
+    Attributes:
+        rules_format: ``tiered`` (default), ``list`` or ``table``; see
+            ``ClaudeMdRulesFormat``. ``list`` and ``table`` are kept for one
+            release cycle.
+        hot_rules: Adjustments to the shipped hot-rule list, read by ``tiered``.
+        max_block_tokens: Estimated-token size above which SessionStart
+            advises trimming the block; never a deny.
         promotion: Data-driven handler promotion policy (Decision I).
         ownership: ``own`` (default) leads the block with the ownership
             sentence and enables the daemon's ownership hint drops; ``off``
@@ -3385,6 +3757,16 @@ class ClaudeMdConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    rules_format: ClaudeMdRulesFormat = Field(
+        default=ClaudeMdRulesFormat.TIERED,
+        description="tiered | list | table: how enforced rules are rendered",
+    )
+    hot_rules: HotRulesConfig = Field(default_factory=HotRulesConfig)
+    max_block_tokens: int = Field(
+        default=DEFAULT_MAX_BLOCK_TOKENS,
+        ge=1,
+        description="Estimated tokens above which SessionStart advises trimming the block",
+    )
     promotion: PromotionConfig = Field(default_factory=PromotionConfig)
     ownership: ClaudeMdOwnership = Field(
         default=ClaudeMdOwnership.OWN,
@@ -3523,6 +3905,32 @@ class TeamSeatConfig(BaseModel):
         return self.detection == "auto"
 
 
+class ProjectCensusConfig(BaseModel):
+    """The ``project-census`` command's switch and defaults (Plan 00646 Task 4.2).
+
+    Deliberately holds NO roots and NO team names: this file is tracked, and some
+    projects keep it in a public repository, so a root path would publish a home
+    directory and a team-to-roots map would map the estate. Those live in the
+    census-only local file (``core/project_census.py``); ``extra="forbid"`` makes
+    a ``roots`` or ``teams`` key here a validation error rather than a quiet leak.
+
+    Attributes:
+        enabled: Master switch; off, the command prints one line and exits 0
+        max_depth: Directory levels searched below a root
+        per_project_budget_seconds: Git time each project may spend
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Enable the project-census command")
+    max_depth: Annotated[int, Field(ge=1, le=10)] = Field(
+        default=3, description="Directory levels searched below a root"
+    )
+    per_project_budget_seconds: Annotated[float, Field(gt=0, le=600)] = Field(
+        default=10.0, description="Seconds of git time one project may spend"
+    )
+
+
 class Config(BaseModel):
     """Root configuration model for hooks daemon.
 
@@ -3541,9 +3949,18 @@ class Config(BaseModel):
             facade (``core/project_layout.py``)
         hosts: Per-host settings keyed by label, matched against the effective
             session hostname (Plan 00479)
+        usage_compaction: Compact a large session before the account usage
+            limit (Plan 00479 Phase 9)
+        usage_spawn_cutoff: Deny new sub-agent, workflow and background spawns
+            near the account usage limit (Plan 00479 Task 7.1)
+        usage_backstop: The usage level at which the owner's override stops
+            suppressing the pause (Plan 00479 Task 6.2)
         claude_md: Injected ``<hooksdaemon>`` block configuration, currently
             the handler-promotion policy (Plan 00116 Decision I)
         team_seat: The teamchat role probe's detection and TTL (Plan 00631)
+        project_census: The project-census switch and defaults (Plan 00646)
+        release_call: The coordinator release-call gate (Plan 00643), a
+            property read from its own write-protected file, never from here
     """
 
     model_config = ConfigDict(extra="allow")
@@ -3555,6 +3972,7 @@ class Config(BaseModel):
     project_handlers: ProjectHandlersConfig = Field(default_factory=ProjectHandlersConfig)
     plan_workflow: PlanWorkflowConfig = Field(default_factory=PlanWorkflowConfig)
     reference_repos: ReferenceReposConfig = Field(default_factory=ReferenceReposConfig)
+    project_census: ProjectCensusConfig = Field(default_factory=ProjectCensusConfig)
     documentation: DocumentationConfig = Field(default_factory=DocumentationConfig)
     layout: LayoutConfig = Field(default_factory=LayoutConfig)
     projects: list[ProjectConfig] = Field(
@@ -3575,10 +3993,53 @@ class Config(BaseModel):
         default_factory=dict,
         description="Per-host settings keyed by label (Plan 00479)",
     )
+    usage_compaction: UsageCompactionConfig = Field(
+        default_factory=UsageCompactionConfig,
+        description="Compact a large session before the account usage limit (Plan 00479)",
+    )
+    usage_spawn_cutoff: UsageSpawnCutoffConfig = Field(
+        default_factory=UsageSpawnCutoffConfig,
+        description="Deny new spawns near the account usage limit (Plan 00479 Task 7.1)",
+    )
+    usage_backstop: UsageBackstopConfig = Field(
+        default_factory=UsageBackstopConfig,
+        description="Pause through the owner's override near the usage limit (Plan 00479 Task 6.2)",
+    )
     pseudo_events: dict[str, dict[str, Any]] = Field(
         default_factory=dict,
         description="Pseudo-event configurations keyed by pseudo-event name",
     )
+
+    @model_validator(mode="after")
+    def warn_backstop_not_above_ceiling(self) -> Self:
+        """Warn when ``usage_backstop`` is at or below a host ceiling it can never act under.
+
+        At runtime the backstop is raised to the ceiling (an override never pauses earlier
+        than no override), so such a pair loads and works; the warning says the backstop is
+        inert for that window and host.
+        """
+        backstop = self.usage_backstop
+        if not backstop.enabled:
+            return self
+        for label, host in self.hosts.items():
+            ceiling = host.usage_ceiling
+            if ceiling is None:
+                continue
+            for window, limit, floor in (
+                ("five_hour", backstop.effective_five_hour, ceiling.effective_five_hour),
+                ("seven_day", backstop.effective_seven_day, ceiling.effective_seven_day),
+            ):
+                if floor is not None and limit <= floor:
+                    logger.warning(
+                        "usage_backstop %s (%s%%) is at or below the usage_ceiling of host %r "
+                        "(%s%%): the backstop only applies above the ceiling, so it is inert "
+                        "for that window there",
+                        window,
+                        limit,
+                        label,
+                        floor,
+                    )
+        return self
 
     # Legacy field mapping
     settings: dict[str, Any] | None = Field(default=None, exclude=True)
@@ -3592,6 +4053,24 @@ class Config(BaseModel):
     #: The document ``load`` parsed (before ``or {}``), kept so a start-up step that
     #: needs the raw mapping reuses it instead of parsing the file again.
     _source_document: Any = PrivateAttr(default=None)
+
+    #: The ``release_call`` block, read by ``load`` from its own write-protected
+    #: file (Plan 00643); disabled for a config built any other way.
+    _release_call: ReleaseCallConfig = PrivateAttr(default_factory=ReleaseCallConfig)
+    #: Why ``load`` refused that file: the gate stays off and the validators
+    #: report it, so a bad block never stops the daemon serving every other guard.
+    _release_call_error: str | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_release_call_in_main_config(cls, data: Any) -> Any:
+        """The release-call gate is read only from its own protected file."""
+        if isinstance(data, dict) and RELEASE_CALL_KEY in data:
+            raise ValueError(
+                f"{RELEASE_CALL_KEY} is not read from this file: set it in "
+                f"{RELEASE_CALL_CONFIG_PATH}, which the project keeps write-protected"
+            )
+        return data
 
     @model_validator(mode="wrap")
     @classmethod
@@ -3761,7 +4240,20 @@ class Config(BaseModel):
         config = cls.model_validate(data)
         config._source_path = path.resolve()
         config._source_document = document
+        config._release_call, config._release_call_error = read_release_call(
+            project_root_of(path), data if isinstance(data, dict) else {}
+        )
         return config
+
+    @property
+    def release_call(self) -> ReleaseCallConfig:
+        """The coordinator release-call gate; disabled unless its own file enables it."""
+        return self._release_call
+
+    @property
+    def release_call_error(self) -> str | None:
+        """Why ``load`` refused the release-call block (the gate is then off), else None."""
+        return self._release_call_error
 
     @property
     def source_document(self) -> Any:
