@@ -6,11 +6,14 @@ import dataclasses
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
+from claude_code_hooks_daemon.core import branch_stop_guard as stop_guard_module
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 from claude_code_hooks_daemon.core.branch_keep import keep_branch
 from claude_code_hooks_daemon.core.branch_park import park_branch
@@ -329,9 +332,8 @@ class TestMerged:
         assert _judge(wt, agent=AGENT).findings == ()
 
     def test_unknown_main_worktree_never_names_a_removal_of_the_checkout(self, repo: Path) -> None:
-        # With the git budget spent the main worktree cannot be read; a merged branch
-        # checked out in a worktree is then unjudged and incomplete, never a removal
-        # command that could name the main checkout.
+        # With the git budget spent the main worktree cannot be read; the judgement is
+        # incomplete and no removal command could name the main checkout.
         _branch(repo, "work", push=True)
         _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
         _git(repo, "push", "-q", "origin", "main")
@@ -341,6 +343,36 @@ class TestMerged:
         inventory = build_inventory(repo, cfg)
         judgement = judge_stop(repo, inventory, cfg, session_id=SESSION, agent_id=AGENT, budget=0.0)
         assert all(str(repo) not in " ".join(f.commands) for f in judgement.findings)
+        assert judgement.incomplete
+
+    def test_unreadable_worktree_list_reports_merged_as_advisory_without_a_removal(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Only `git worktree list` fails; the budget is intact, so every other check runs.
+        # A genuinely abandoned merged branch is still reported, but never as a block and
+        # never with a worktree removal that could name the main checkout.
+        _branch(repo, "work", push=True)
+        wt = tmp_path / "wt"
+        _git(repo, "worktree", "add", "-q", str(wt), "work")
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _touch(repo, "work", AGENT)
+        cfg = BranchesConfig()
+        inventory = build_inventory(repo, cfg)
+        real_run_git = stop_guard_module.run_git
+
+        def failing_worktree_list(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:2] == ("worktree", "list"):
+                return SimpleNamespace(returncode=128, stdout="", stderr="boom")
+            return real_run_git(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(stop_guard_module, "run_git", failing_worktree_list)
+        judgement = judge_stop(repo, inventory, cfg, session_id=SESSION, agent_id=AGENT)
+        merged = [f for f in judgement.findings if f.check == StopCheck.MERGED]
+        assert len(merged) == 1
+        assert merged[0].advisory
+        assert "worktree remove" not in " ".join(merged[0].commands)
+        assert "main worktree could not be read" in merged[0].note
         assert judgement.incomplete
 
     def test_kept_main_checkout_branch_is_not_held(self, repo: Path) -> None:
