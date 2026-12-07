@@ -139,9 +139,8 @@ class TestHandlerCallSitesHonourYml:
             return Config()
 
         monkeypatch.setattr(owner_wait_stop_guard, "load_config_cached", spy)
-        handler = owner_wait_stop_guard.OwnerWaitStopGuardHandler()
-        handler._workspace_root = tmp_path
-        handler._default_config_loader()
+        monkeypatch.setattr(owner_wait_stop_guard.ProjectContext, "project_root", lambda: tmp_path)
+        owner_wait_stop_guard.OwnerWaitStopGuardHandler()._default_config_loader()
         assert seen == [tmp_path / ".claude" / "hooks-daemon.yml"]
 
 
