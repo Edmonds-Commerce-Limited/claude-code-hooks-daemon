@@ -6742,6 +6742,9 @@ def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
         return
     subcommand_at = _git_subcommand_index(words, 1) if words and words[0] == "git" else -1
     option_values = _set_option_values(words)
+    # Only words in front of the command word may be assignments; tracked as a running flag
+    # so the cost stays linear in the segment's length.
+    only_assignments_before = True
     for index, word in enumerate(words):
         if index in option_values:
             walk.named_only.add(_bare_word(word))
@@ -6768,7 +6771,9 @@ def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
             is_head=index == 0 and not _is_redirection(words, index),
             loose=False,
             operands=[],
+            may_assign=only_assignments_before and not _is_redirection(words, index),
         )
+        only_assignments_before = only_assignments_before and bool(_ASSIGNMENT_WORD.match(word))
 
 
 def _walk_directory_changes(text: str, walk: _DirectoryWalk, depth: int) -> None:
@@ -6875,6 +6880,7 @@ def _note_word_role(
     loose: bool,
     operands: list[str],
     after_operator: bool = False,
+    may_assign: bool | None = None,
 ) -> None:
     """Record whether ``word`` is only a command's name or a ``cd`` operand, else a read position.
 
@@ -6884,11 +6890,17 @@ def _note_word_role(
     (an argument, a redirect file, a path-like or assigned head, any word of an
     unbalanced segment) is a read position and stays judged. A word is exempt
     only when ALL its occurrences in the command are of the first kind.
+
+    A ``NAME=`` word is an assignment only in a command's leading assignment
+    position (``may_assign``, by default ``is_head``), as in bash: after the
+    command word it is an argument, and ``cat lnk=`` opens a link named ``lnk=``.
     """
     bare = _bare_word(word)
     if _note_variable_reference(walk, bare):
         return
-    assignment = _ASSIGNMENT_NAME.match(bare)
+    assignment = (
+        _ASSIGNMENT_NAME.match(bare) if (is_head if may_assign is None else may_assign) else None
+    )
     if assignment is not None and not loose:
         # `NAME=value`: the name is assigned, never opened; the value is judged as a word.
         walk.named_only.update((assignment.group(1), assignment.group(0)))

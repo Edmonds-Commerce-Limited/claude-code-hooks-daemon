@@ -1391,3 +1391,67 @@ class TestTheTopLevelMoveAddsToTheComputedJudgement:
     )
     def test_denied_under_the_cap(self, tree: Tree, command: str) -> None:
         assert _decision(tree, command) is Decision.DENY
+
+
+class TestAnArgumentEndingInAnEqualsSignIsStillARead:
+    """A word shaped ``NAME=`` is an assignment only before the command word.
+
+    A link named ``lnk=`` in a directory the guard cannot place (the ``cd`` target
+    is a variable it cannot read, and the link scan is unfinished) is opened by
+    ``cat lnk=``, so the argument is judged like any other read.
+    """
+
+    @pytest.fixture()
+    def project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+        root = tmp_path.resolve() / "proj"
+        (root / "sub").mkdir(parents=True)
+        (root / _PROTECTED).write_bytes(_DUMMY)
+        target = os.path.relpath(root / _PROTECTED, root / "sub")
+        for name in ("lnk", "lnk="):
+            (root / "sub" / name).symlink_to(target)
+        monkeypatch.setattr(sfm, "_scan_from_index", lambda _root: None)
+        monkeypatch.setattr(sfm, "LINK_SCAN_DIRECTORY_CAP", 1)
+        monkeypatch.chdir("/")
+        protected_file_index.reset_index_cache()
+        link_index.reset_link_indexes()
+        with (
+            patch.object(guard_module, "resolve_project_root", return_value=str(root)),
+            patch.object(sfm, "resolve_project_root", return_value=str(root)),
+            patch.object(path_exclusion, "resolve_project_root", return_value=str(root)),
+        ):
+            index_project(root, SecretFileGuardHandler()._patterns())
+            link_index.prewarm(str(root))
+            link_index.wait_for_link_index(60.0)
+            yield root
+        link_index.reset_link_indexes()
+        protected_file_index.reset_index_cache()
+
+    @staticmethod
+    def _decide(root: Path, command: str) -> Decision:
+        hook_input: dict[str, Any] = {
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": str(root),
+        }
+        handler = SecretFileGuardHandler()
+        if not handler.matches(hook_input):
+            return Decision.ALLOW
+        return handler.handle(hook_input).decision
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'cd "$d"; cat lnk=',
+            'cd "$d"; cat lnk=""',
+            'cd "$d"; cat lnk=x',
+        ],
+    )
+    def test_an_argument_ending_in_equals_is_denied(self, project: Path, command: str) -> None:
+        assert self._decide(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", ['cd "$d"; f=lnk; cat "$f"', 'cd "$d"; f=lnk cat "$f"'])
+    def test_a_leading_assignment_is_still_judged_by_its_value(
+        self, project: Path, command: str
+    ) -> None:
+        # The assigned name is no read, but the value it carries is the link that is opened.
+        assert self._decide(project, command) is Decision.DENY
