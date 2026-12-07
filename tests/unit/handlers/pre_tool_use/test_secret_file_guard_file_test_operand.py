@@ -286,6 +286,10 @@ _QUOTE_DIVERGENCE = (
     f"echo \\${_Q}\\{_Q}X{_Q}\n{_TEST}\n{_Q} | xargs cat",
     f'echo "a\nb"\n{_TEST} && cat {_N}',
     f"echo {_Q}a\nb{_Q}\n{_TEST} && cat {_N}",
+    f"echo a\\ #x{_Q}\n{_TEST}\n{_Q} | xargs cat",
+    f"echo a\\;#x{_Q}\n{_TEST}\n{_Q} | xargs cat",
+    f"echo a\\(#x{_Q}\n{_TEST}\n{_Q} | xargs cat",
+    f"echo `${_Q}`${_Q}`:\n{_TEST}\n{_Q} | xargs cat",
 )
 
 

@@ -7066,6 +7066,7 @@ def _command_position_segments(command: str) -> list[tuple[int, int]]:
     index = 0
     length = len(command)
     ansi = False
+    escaped_at = -2  # index of the character the last unquoted backslash escaped
     refuse_rest = False  # a quote spanned a newline: the scanner may disagree with bash from here
 
     def ansi_quote_at(quote: int) -> bool:
@@ -7118,12 +7119,19 @@ def _command_position_segments(command: str) -> list[tuple[int, int]]:
                 stack.append("bt")
                 dirty = True
             elif char in "'\"" and top == "bt":
-                stack.append("sq" if char == "'" else "dq")
-                ansi = False
+                # bash ends a backtick body at the first unescaped backtick, quotes or no, so
+                # a quote in there may not shield one: refuse the exemption from here on.
+                dirty = True
+                refuse_rest = True
         elif char == "\\":
             dirty = dirty or command.startswith("\n", index + 1)
             index += 1
-        elif char == "#" and (index == 0 or command[index - 1] in _COMMENT_PREFIXES):
+            escaped_at = index
+        elif (
+            char == "#"
+            and (index == 0 or command[index - 1] in _COMMENT_PREFIXES)
+            and escaped_at != index - 1  # `\ #` is mid-word, not a comment
+        ):
             newline = command.find("\n", index)
             index = length if newline == -1 else newline - 1
         elif char == "'":
