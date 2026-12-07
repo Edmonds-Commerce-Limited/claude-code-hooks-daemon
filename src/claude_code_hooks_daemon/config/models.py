@@ -3873,6 +3873,21 @@ class ReferenceReposConfig(BaseModel):
         return normalised
 
 
+class ReleaseAuthoriseConfig(BaseModel):
+    """Which teams' humans may start a release by a teamchat ``/release`` message (Plan 00643).
+
+    Attributes:
+        teams: Teamchat team names; empty (the default) leaves the route off
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    teams: list[str] = Field(
+        default_factory=list,
+        description="Teams whose human /release message may start a release; empty = off",
+    )
+
+
 class TeamSeatConfig(BaseModel):
     """The teamchat role probe (Plan 00631; utils/teamchat_seat).
 
@@ -3962,6 +3977,8 @@ class Config(BaseModel):
             the handler-promotion policy (Plan 00116 Decision I)
         team_seat: The teamchat role probe's detection and TTL (Plan 00631)
         project_census: The project-census switch and defaults (Plan 00646)
+        release_authorise: Teams whose human may start a release from teamchat
+            (Plan 00643)
         release_call: The coordinator release-call gate (Plan 00643), a
             property read from its own write-protected file, never from here
     """
@@ -3992,6 +4009,7 @@ class Config(BaseModel):
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
     claude_md: ClaudeMdConfig = Field(default_factory=ClaudeMdConfig)
     team_seat: TeamSeatConfig = Field(default_factory=TeamSeatConfig)
+    release_authorise: ReleaseAuthoriseConfig = Field(default_factory=ReleaseAuthoriseConfig)
     hosts: dict[str, HostConfig] = Field(
         default_factory=dict,
         description="Per-host settings keyed by label (Plan 00479)",

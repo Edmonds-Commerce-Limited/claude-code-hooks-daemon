@@ -2043,6 +2043,12 @@ scratch:
 team_seat:
   teams_in_use: true
 
+# Plan 00643: a human's `/release` message in this team's teamchat may start a
+# release, accepted by `bin/hooks-daemon release-authorise`.
+release_authorise:
+  teams:
+    - hooks-daemon
+
 # Pseudo-events: synthetic events triggered by real events with frequency control
 pseudo_events:
   nitpick:

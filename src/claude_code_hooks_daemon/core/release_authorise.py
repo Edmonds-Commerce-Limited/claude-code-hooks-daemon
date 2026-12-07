@@ -1,0 +1,211 @@
+"""Human-via-teamchat release authorisation (Plan 00643 Task 1.7, minimal form).
+
+A human's ``/release`` message in teamchat may start a release, exactly as
+``/release`` typed in the terminal does. The decision is deterministic: the
+message is fetched through ``teamchat verify`` and judged by field, never by a
+model reading an envelope. An agent's or a peer's message never qualifies.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import re
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final
+
+#: Untracked ledger of every accepted event id (one JSON object per line).
+LEDGER_FILE: Final = "untracked/release-authorisations.jsonl"
+#: Untracked record of the latest accepted authorisation.
+AUTHORISATION_FILE: Final = "untracked/release-authorisation.json"
+
+VERIFY_TIMEOUT_SECONDS: Final = 30
+MAX_AGE_MS: Final = 24 * 3600 * 1000
+#: Clock skew tolerated for a message stamped ahead of this machine.
+FUTURE_SKEW_MS: Final = 5 * 60 * 1000
+
+_RELEASE_WORD: Final = "/release"
+_BUMPS: Final = frozenset({"major", "minor", "patch"})
+_MODES: Final = frozenset({"accept-wip", "hotfix"})
+_VERSION: Final = re.compile(r"^\d+\.\d+\.\d+$")
+_INVOKE_PREFIX: Final = "bash .claude/skills/release/invoke.sh"
+
+
+class ReleaseAuthoriseError(Exception):
+    """The message does not authorise a release; the text says why."""
+
+
+@dataclass(frozen=True)
+class Authorisation:
+    """One accepted human release authorisation."""
+
+    event_id: str
+    team: str
+    sender: str
+    body_sha256: str
+    args: list[str]
+    accepted_at: str
+
+    def as_record(self) -> dict[str, Any]:
+        """The ledger and state-file shape."""
+        return {
+            "event_id": self.event_id,
+            "team": self.team,
+            "from": self.sender,
+            "body_sha256": self.body_sha256,
+            "args": self.args,
+            "accepted_at": self.accepted_at,
+        }
+
+
+Verifier = Callable[[str, str], str]
+
+
+def run_teamchat_verify(event_id: str, team: str) -> str:
+    """Run ``teamchat verify <event-id> --team <team>`` and return its stdout.
+
+    Raises:
+        ReleaseAuthoriseError: On an option-shaped argument, a missing binary,
+            a timeout or a non-zero exit.
+    """
+    for value in (event_id, team):
+        if not value or value.startswith("-"):
+            raise ReleaseAuthoriseError("refused: invalid teamchat verify argument")
+    argv = ["teamchat", "verify", event_id, "--team", team]
+    try:
+        done = subprocess.run(  # nosec B603 - argv list, validated, no shell
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=VERIFY_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ReleaseAuthoriseError("teamchat verify timed out") from exc
+    except OSError as exc:
+        raise ReleaseAuthoriseError(f"teamchat verify could not be run: {exc}") from exc
+    if done.returncode != 0:
+        raise ReleaseAuthoriseError(f"teamchat verify exited {done.returncode}")
+    return done.stdout
+
+
+def parse_release_args(text: str) -> list[str]:
+    """Parse the ``/release`` arguments from the first line of a message.
+
+    An optional bump (major, minor, patch or X.Y.Z) then an optional mode
+    (accept-wip or hotfix); the first other token ends the arguments and the
+    rest of the message is commentary.
+
+    Raises:
+        ReleaseAuthoriseError: When the first line does not start with ``/release``.
+    """
+    first_line = text.split("\n", 1)[0]
+    tokens = first_line.split()
+    if not tokens or tokens[0] != _RELEASE_WORD or not first_line.startswith(_RELEASE_WORD):
+        raise ReleaseAuthoriseError("refused: the first line must start with /release")
+    rest = tokens[1:]
+    args: list[str] = []
+    if rest and (rest[0] in _BUMPS or _VERSION.match(rest[0])):
+        args.append(rest.pop(0))
+    if rest and rest[0] in _MODES:
+        args.append(rest[0])
+    return args
+
+
+def invoke_line(args: list[str]) -> str:
+    """The exact skill invocation for ``args``."""
+    return " ".join([_INVOKE_PREFIX, *args])
+
+
+def _parse_record(raw: str) -> dict[str, Any]:
+    try:
+        document = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ReleaseAuthoriseError("refused: teamchat verify did not answer JSON") from exc
+    if not isinstance(document, dict):
+        raise ReleaseAuthoriseError("refused: teamchat verify did not answer a JSON object")
+    return document
+
+
+def _judge(record: dict[str, Any], event_id: str, team: str, now_ms: int) -> tuple[str, str, str]:
+    """Check the verified record; return ``(sender, body_sha256, text)``."""
+    if record.get("kind") != "verified":
+        raise ReleaseAuthoriseError("refused: the message is not verified")
+    if record.get("item") != "human" or record.get("human") is not True:
+        raise ReleaseAuthoriseError("refused: the message is not from a human")
+    if record.get("id") != event_id or record.get("team") != team:
+        raise ReleaseAuthoriseError("refused: the verified record names another event or team")
+    sender, digest, text, sent = (
+        record.get("from"),
+        record.get("body_sha256"),
+        record.get("text"),
+        record.get("sent_ms"),
+    )
+    if not isinstance(sender, str) or not isinstance(digest, str) or not isinstance(text, str):
+        raise ReleaseAuthoriseError("refused: the verified record is malformed")
+    if not isinstance(sent, int) or isinstance(sent, bool):
+        raise ReleaseAuthoriseError("refused: the verified record has no send time")
+    if sent - now_ms > FUTURE_SKEW_MS:
+        raise ReleaseAuthoriseError("refused: the message is stamped in the future")
+    if now_ms - sent > MAX_AGE_MS:
+        raise ReleaseAuthoriseError("refused: the message is older than 24 hours")
+    return sender, digest, text
+
+
+def _ledger_has(ledger: Path, event_id: str) -> bool:
+    if not ledger.exists():
+        return False
+    for line in ledger.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ReleaseAuthoriseError(f"refused: the ledger {ledger} is corrupt") from exc
+        if isinstance(entry, dict) and entry.get("event_id") == event_id:
+            return True
+    return False
+
+
+def authorise(
+    *,
+    event_id: str,
+    team: str,
+    allowed_teams: tuple[str, ...],
+    root: Path,
+    now_ms: int,
+    verify: Verifier = run_teamchat_verify,
+) -> Authorisation:
+    """Accept a human's teamchat ``/release`` message, once.
+
+    Raises:
+        ReleaseAuthoriseError: With the reason, when the message is refused.
+    """
+    if team not in allowed_teams:
+        raise ReleaseAuthoriseError(
+            f"refused: team {team!r} is not allowed to start a release " "(release_authorise.teams)"
+        )
+    sender, digest, text = _judge(_parse_record(verify(event_id, team)), event_id, team, now_ms)
+    args = parse_release_args(text)
+    accepted = Authorisation(
+        event_id=event_id,
+        team=team,
+        sender=sender,
+        body_sha256=digest,
+        args=args,
+        accepted_at=datetime.now(UTC).isoformat(),
+    )
+    ledger = root / LEDGER_FILE
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with ledger.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        if _ledger_has(ledger, event_id):
+            raise ReleaseAuthoriseError(f"refused: event {event_id} was already accepted")
+        handle.write(json.dumps(accepted.as_record()) + "\n")
+    state = {**accepted.as_record(), "authorised_by": f"teamchat:{event_id}"}
+    (root / AUTHORISATION_FILE).write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    return accepted

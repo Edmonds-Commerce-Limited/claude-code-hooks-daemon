@@ -66,6 +66,11 @@ from claude_code_hooks_daemon.constants.permissions import FileMode
 from claude_code_hooks_daemon.core.event import EventType
 from claude_code_hooks_daemon.core.handler_bases import StatusLineSegmentHandler
 from claude_code_hooks_daemon.core.project_context import GitContextError, ProjectContext
+from claude_code_hooks_daemon.core.release_authorise import (
+    ReleaseAuthoriseError,
+    authorise,
+    invoke_line,
+)
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.daemon import paths as daemon_paths
 from claude_code_hooks_daemon.daemon.enforcement import (
@@ -10744,6 +10749,43 @@ def cmd_reference_repos(args: argparse.Namespace) -> int:
     return 1 if any(state.needs_attention for state in states) else 0
 
 
+def cmd_release_authorise(args: argparse.Namespace) -> int:
+    """Accept a human's teamchat ``/release`` message as a release trigger (Plan 00643).
+
+    Args:
+        args: Parsed CLI arguments with ``teamchat`` (event id), ``team``,
+            ``json`` and optional ``project_root``.
+
+    Returns:
+        0 when accepted, 1 when refused, 2 on an unresolvable project root.
+    """
+    from claude_code_hooks_daemon.config.models import Config
+
+    project_root = resolve_tree_root(args)
+    if project_root is None:
+        return 2
+    config = Config.load_or_default(Config.project_config_path(project_root))
+    try:
+        accepted = authorise(
+            event_id=args.teamchat,
+            team=args.team,
+            allowed_teams=tuple(config.release_authorise.teams),
+            root=project_root,
+            now_ms=int(time.time() * 1000),
+        )
+    except ReleaseAuthoriseError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    invoke = invoke_line(accepted.args)
+    if args.json:
+        print(json.dumps({**accepted.as_record(), "invoke": invoke}))
+    else:
+        print(f"Accepted human release request {accepted.event_id} from {accepted.sender}.")
+        print(f"Arguments: {' '.join(accepted.args) or '(none)'}")
+        print(f"Run: {invoke}")
+    return 0
+
+
 def cmd_find_plan(args: argparse.Namespace) -> int:
     """Find plans by number, folder name or title (ledger 00413 N7).
 
@@ -16079,6 +16121,29 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser_secret_meta.set_defaults(func=cmd_secret_meta)
+
+    # release-authorise (Plan 00643 Task 1.7) — a human's teamchat /release
+    parser_release_authorise = subparsers.add_parser(
+        "release-authorise",
+        help="Accept a human's teamchat /release message as the trigger of a release",
+    )
+    parser_release_authorise.add_argument(
+        "--teamchat", required=True, metavar="EVENT_ID", help="Event id of the /release message"
+    )
+    parser_release_authorise.add_argument(
+        "--team", required=True, help="Team whose room holds the message"
+    )
+    parser_release_authorise.add_argument(
+        "--json", action="store_true", help="Print the accepted record as JSON"
+    )
+    parser_release_authorise.add_argument(
+        "--project-root",
+        dest="project_root",
+        metavar="PATH",
+        default=None,
+        help="Project root override (default: auto-detected)",
+    )
+    parser_release_authorise.set_defaults(func=cmd_release_authorise)
 
     # issue-validity (Plan 00490) — deterministic GitHub issue lookup and claim
     parser_issue_validity = subparsers.add_parser(

@@ -1,0 +1,97 @@
+"""Tests for the ``release-authorise`` CLI verb and its config option."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import Config
+from claude_code_hooks_daemon.core.release_authorise import (
+    AUTHORISATION_FILE,
+    Authorisation,
+    ReleaseAuthoriseError,
+)
+from claude_code_hooks_daemon.daemon.cli import cmd_release_authorise
+
+
+def _namespace(root: Path, *, as_json: bool = False) -> argparse.Namespace:
+    return argparse.Namespace(
+        teamchat="$evt", team="hooks-daemon", json=as_json, project_root=str(root)
+    )
+
+
+def _config(root: Path, body: str) -> None:
+    (root / ".claude").mkdir()
+    (root / ".claude" / "hooks-daemon.yaml").write_text(body)
+
+
+def _accepted() -> Authorisation:
+    return Authorisation(
+        event_id="$evt",
+        team="hooks-daemon",
+        sender="@j:x",
+        body_sha256="h",
+        args=["patch"],
+        accepted_at="2026-12-07T00:00:00+00:00",
+    )
+
+
+class TestConfigOption:
+    def test_default_route_is_off(self) -> None:
+        assert Config().release_authorise.teams == []
+
+    def test_teams_parse(self) -> None:
+        config = Config.model_validate({"release_authorise": {"teams": ["a"]}})
+        assert config.release_authorise.teams == ["a"]
+
+
+class TestCmd:
+    def test_route_off_by_default(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert cmd_release_authorise(_namespace(tmp_path)) == 1
+        assert "not allowed" in capsys.readouterr().err
+
+    def test_success_prints_args_and_invoke_line(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _config(tmp_path, "version: '2.0'\nrelease_authorise:\n  teams: [hooks-daemon]\n")
+        with patch(
+            "claude_code_hooks_daemon.daemon.cli.authorise", return_value=_accepted()
+        ) as mocked:
+            assert cmd_release_authorise(_namespace(tmp_path)) == 0
+        assert mocked.call_args.kwargs["allowed_teams"] == ("hooks-daemon",)
+        out = capsys.readouterr().out
+        assert "bash .claude/skills/release/invoke.sh patch" in out
+
+    def test_success_json(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        _config(tmp_path, "version: '2.0'\nrelease_authorise:\n  teams: [hooks-daemon]\n")
+        with patch("claude_code_hooks_daemon.daemon.cli.authorise", return_value=_accepted()):
+            assert cmd_release_authorise(_namespace(tmp_path, as_json=True)) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["args"] == ["patch"]
+        assert payload["invoke"] == "bash .claude/skills/release/invoke.sh patch"
+
+    def test_refusal_exit_one(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        _config(tmp_path, "version: '2.0'\nrelease_authorise:\n  teams: [hooks-daemon]\n")
+        with patch(
+            "claude_code_hooks_daemon.daemon.cli.authorise",
+            side_effect=ReleaseAuthoriseError("nope"),
+        ):
+            assert cmd_release_authorise(_namespace(tmp_path)) == 1
+        assert "nope" in capsys.readouterr().err
+
+    def test_unresolvable_root(self, tmp_path: Path) -> None:
+        assert cmd_release_authorise(_namespace(tmp_path / "missing")) == 2
+
+    def test_parser_wires_verb(self) -> None:
+        from claude_code_hooks_daemon.daemon.cli import build_parser
+
+        args = build_parser().parse_args(
+            ["release-authorise", "--teamchat", "$e", "--team", "t", "--json"]
+        )
+        assert args.func is cmd_release_authorise
+        assert (args.teamchat, args.team, args.json) == ("$e", "t", True)
+        assert AUTHORISATION_FILE.endswith("release-authorisation.json")
