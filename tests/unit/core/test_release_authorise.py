@@ -233,7 +233,7 @@ class TestAcceptance:
         assert state["authorised_by"] == f"teamchat:{EVENT_ID}"
         assert state["accepted_at"]
         assert state["sent_ms"] == _record()["sent_ms"]
-        lines =(tmp_path / LEDGER_FILE).read_text().splitlines()
+        lines = (tmp_path / LEDGER_FILE).read_text().splitlines()
         assert len(lines) == 1
         assert json.loads(lines[0])["event_id"] == EVENT_ID
 
