@@ -2872,11 +2872,17 @@ def _gh_api_jq_value_index(args: list[str], target: int) -> bool:
 def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     """Whether the occurrence at ``command[start:end]`` sits in a word that is a jq program.
 
-    Fails closed: a substitution, a redirect, a wrapper, an unreadable word or
-    an option this reading cannot place leaves the word judged as a path.
+    A ``$(`` substitution and a leading compound-command keyword are placed.
+    Fails closed: a backtick, ``(`` or ``<(`` substitution, a double-quoted
+    substitution, a redirect, a wrapper, an unreadable word or an option this
+    reading cannot place leaves the word judged as a path.
     """
     segment_start, _ = _scan_shell_prefix(command[:start])
-    if segment_start > 0 and command[segment_start - 1] in "(`":
+    if (
+        segment_start > 0
+        and command[segment_start - 1] in "(`"
+        and not command[:segment_start].endswith(_COMMAND_SUBSTITUTION_OPENER)
+    ):
         return False
     segment = command[segment_start : end + len(_segment_tail(command, end))]
     spans = shell_word_spans(segment)
@@ -2905,7 +2911,10 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     )
     if host is None or host >= target:
         return False
-    if not all(_ASSIGNMENT_WORD.match(word) for word in words[:host]):
+    if not all(
+        _ASSIGNMENT_WORD.match(word) or word in _JQ_COMPOUND_COMMAND_KEYWORDS
+        for word in words[:host]
+    ):
         return False
     args = words[host + 1 :]
     position = target - host - 1
@@ -2920,6 +2929,14 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
 
 
 _JQ_PROGRAM_HOSTS: Final = frozenset({_JQ_COMMAND, _GH_COMMAND})
+#: ``$(`` opens a command substitution whose first word is a command like any other.
+_COMMAND_SUBSTITUTION_OPENER: Final = "$("
+#: Words that may stand before a command inside a compound command (``do jq ...``)
+#: without changing what that command's operands mean. ``eval`` is deliberately
+#: absent: it re-parses its words, so a program after it is shell text again.
+_JQ_COMPOUND_COMMAND_KEYWORDS: Final = frozenset(
+    {"!", "if", "then", "else", "elif", "do", "while", "until", "time"}
+)
 
 
 def _is_jq_program_word(word: str, command: str) -> bool:
@@ -3197,6 +3214,9 @@ def _bash_occurrence_counts(command: str, start: int, end: int) -> bool:
             after = command[end : end + 1]
             if not (before_ok and (after == "" or after.isspace() or after == quote_char)):
                 return True
+            # The last word of a quoted string is left counted: it may end a
+            # spaced file NAME (`pr 'add x.secret.key'`), which only the whole
+            # quoted word spells (Ledger 00474 N744/N760 review, blocker 1).
             word_start, word_end = quote_index, end
     before = command[word_start - 1] if word_start > 0 else ""
     after_char = command[word_end] if word_end < len(command) else ""
@@ -3298,6 +3318,21 @@ def _is_indexed_name(token: str, index: "ProtectedFileIndex", cwds: tuple[str, .
     return any(entry.relpath.rsplit("/", 1)[-1] == token for entry in index.files)
 
 
+def _names_a_present_file(
+    token: str,
+    *,
+    index: "ProtectedFileIndex | None",
+    cwds: tuple[str, ...],
+    cwd: str | None,
+    project_root: str | None,
+) -> bool:
+    """Whether ``token`` names a file under any base the command may run in, or an indexed one."""
+    bases = {base for base in (*cwds, cwd, project_root) if base}
+    if any(os.path.lexists(Path(base) / token) for base in bases):
+        return True
+    return index is not None and _is_indexed_name(token, index, cwds)
+
+
 def _bare_dotted_counts(
     token: str,
     command: str,
@@ -3309,10 +3344,7 @@ def _bare_dotted_counts(
     project_root: str | None,
 ) -> bool:
     """Whether a bare dotted ``token`` that matched a pattern is a real mention."""
-    bases = {base for base in (*cwds, cwd, project_root) if base}
-    if any(os.path.lexists(Path(base) / token) for base in bases):
-        return True
-    if index is not None and _is_indexed_name(token, index, cwds):
+    if _names_a_present_file(token, index=index, cwds=cwds, cwd=cwd, project_root=project_root):
         return True
     check = _bash_occurrence_counts if context == "bash" else _content_occurrence_counts
     occurrences = [m.span() for m in re.finditer(re.escape(token), command)]
@@ -3601,8 +3633,15 @@ def iter_protected_mentions(
                 if pattern is not None and _is_spaced_word(token):
                     # A quoted multi-word argument: its words are judged one by one
                     # (the ordinary stream yields them too), so one that names no
-                    # file does not make the whole string a mention.
+                    # file does not make the whole string a mention -- unless the
+                    # whole string itself names a file that is there or indexed
+                    # (Ledger 00474 N744/N760 review, blocker 1: `pr 'mid x.secret.key dle'`).
+                    whole = pattern
                     pattern = next((p for p in map(judge, token.split()) if p is not None), None)
+                    if pattern is None and _names_a_present_file(
+                        token, index=index, cwds=effective, cwd=cwd, project_root=project_root
+                    ):
+                        pattern = whole
             except LinkUnresolvedError as exc:
                 unresolved = unresolved or exc
                 pattern = None
