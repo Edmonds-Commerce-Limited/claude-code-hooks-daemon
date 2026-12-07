@@ -130,6 +130,8 @@ TeammateIdleHandlerBase = BlockingHandler
 TaskCompletedHandlerBase = BlockingHandler
 # PreCompact: a hook can block compaction (Plan 00271 item 7).
 PreCompactHandlerBase = BlockingHandler
+# WorktreeCreate: no path plus an exit 1 refuses the creation (#462).
+WorktreeCreateHandlerBase = BlockingHandler
 StopHandlerBase = BlockingHandler
 SubagentStopHandlerBase = BlockingHandler
 
@@ -166,7 +168,6 @@ SessionEndHandlerBase = AdvisoryHandler
 PostCompactHandlerBase = AdvisoryHandler
 NotificationHandlerBase = AdvisoryHandler
 StatusLineHandlerBase = StatusLineSegmentHandler
-WorktreeCreateHandlerBase = AdvisoryHandler
 WorktreeRemoveHandlerBase = AdvisoryHandler
 SetupHandlerBase = AdvisoryHandler
 PermissionDeniedHandlerBase = AdvisoryHandler

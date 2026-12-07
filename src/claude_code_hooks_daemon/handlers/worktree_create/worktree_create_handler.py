@@ -30,7 +30,7 @@ from claude_code_hooks_daemon.constants.handlers import HandlerID
 from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core import AdvisoryResult
+from claude_code_hooks_daemon.core import BlockingResult
 from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
     creation_verdict,
@@ -42,6 +42,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     write_creator,
 )
 from claude_code_hooks_daemon.core.handler_bases import WorktreeCreateHandlerBase
+from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.core.worktree_naming import worktree_dir_name, worktree_path
 from claude_code_hooks_daemon.core.worktree_seed import (
     SEED_MODE_COPY,
@@ -65,6 +66,7 @@ from claude_code_hooks_daemon.utils.path_predicates import path_exists
 from claude_code_hooks_daemon.utils.worktree_seed_apply import refuse_uncommitted_protected_links
 from claude_code_hooks_daemon.utils.worktree_seeding import (
     LinkAudit,
+    WorktreeSeedError,
     seed_link_audit_path,
     seed_worktree,
     validate_seed_sources,
@@ -110,8 +112,28 @@ def _cleanup_budget() -> float:
     return scaled_timeout(Timeout.GIT_WORKTREE_CLEANUP, Timeout.GIT_WORKTREE_CLEANUP_MAX)
 
 
-class BranchCapError(RuntimeError):
-    """The new worktree's branch would exceed ``branches.wip.cap``."""
+class WorktreeRefusal(RuntimeError):
+    """A refusal this handler chose, as opposed to a failure it did not expect.
+
+    Raised from deep inside the creation and turned into a deny result by
+    ``handle`` (#462), so it never reaches the chain as an exception.
+    """
+
+
+class SeedRefusal(WorktreeRefusal, WorktreeSeedError):
+    """A seed refusal, still a ``WorktreeSeedError`` for callers that catch that."""
+
+
+class BranchCapError(WorktreeRefusal):
+    """A branch-pool rule (the cap, dormancy, ...) refuses the new worktree's branch.
+
+    The message names ``rule_id`` in its first line; ``handle`` records the
+    verdict under it, beneath this handler's single headline.
+    """
+
+    def __init__(self, message: str, rule_id: str = RuleID.BRANCH_WIP_CAP) -> None:
+        super().__init__(message)
+        self.rule_id = rule_id
 
 
 class _WorktreeAddError(subprocess.CalledProcessError):
@@ -163,6 +185,19 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         self._seed: Any = None
         self._resolved_seed: list[SeedEntry] | None = None
         self._branches: BranchesConfig = BranchesConfig()
+        self._rule = Rule(
+            rule_id=RuleID.WORKTREE_CREATE_REFUSED,
+            blocked="a worktree creation refused for an unplaceable or uncommitted seed entry",
+            why="A worktree missing its seeded files would hand the agent a setup it "
+            "cannot know is wrong. A branch-pool refusal carries its own rule ID instead",
+            fix="Act on the reason given (commit the seed config change, fix the entry), "
+            "then create the worktree again",
+            verbose=(
+                "WHY:\n"
+                "  WorktreeCreate answers with a path or nothing: a refusal prints its\n"
+                "  reason and exits 1, so no worktree is created and nothing is placed."
+            ),
+        )
         # Options ``add_base_seconds`` / ``add_ceiling_seconds``: the idle-host
         # base and the ceiling of the load-scaled ``git worktree add`` budget.
         self._add_base_seconds: float = Timeout.GIT_WORKTREE
@@ -180,8 +215,29 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         """Handle every WorktreeCreate event (no matcher filtering)."""
         return True
 
-    def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
-        """Create (or reuse) the worktree and return its absolute path."""
+    def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
+        """Create (or reuse) the worktree and return its absolute path.
+
+        A refusal the handler chose comes back as a deny carrying its own words,
+        which the wire carries as no path plus an exit 1; it is not a crash.
+        """
+        try:
+            return self._create(hook_input)
+        except BranchCapError as refusal:
+            # One headline (this handler declares only its own rule, and rule IDs
+            # are unique across handlers); the pool rule is named in the body
+            # and is the rule the verdict is recorded under.
+            filed = BlockingResult.deny(str(refusal)).under_rule(self._rule)
+            return filed.model_copy(update={"rule": refusal.rule_id})
+        except WorktreeRefusal as refusal:
+            return BlockingResult.deny(str(refusal)).under_rule(self._rule)
+
+    def get_rules(self) -> list[Rule]:
+        """Return the rule every refusal of this handler is filed under."""
+        return [self._rule]
+
+    def _create(self, hook_input: dict[str, Any]) -> BlockingResult:
+        """Create (or reuse) the worktree; raise ``WorktreeRefusal`` to refuse."""
         cwd = str(hook_input.get(HookInputField.CWD) or Path.cwd())
         name = hook_input.get(_KEY_NAME)
         prompt_id = hook_input.get(_KEY_PROMPT_ID)
@@ -210,13 +266,17 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             # cannot know are absent. Both calls no-op on an empty list.
             # A copy-mode entry is judged against the guard config read
             # STRICTLY: unreadable refuses the copy (Plan 00613 ruling Q3).
-            validate_seed_sources(
-                Path(root), entries, protected_patterns=sfm.load_protected_patterns_strict
-            )
             # The same committed-config check as `seed-worktree`, with the same
             # config source (review F6, re-review R6): the loaded list may carry
             # an uncommitted edit after a restart.
-            refuse_uncommitted_protected_links(Path(root), entries)
+            try:
+                validate_seed_sources(
+                    Path(root), entries, protected_patterns=sfm.load_protected_patterns_strict
+                )
+                refuse_uncommitted_protected_links(Path(root), entries)
+            except WorktreeSeedError as exc:
+                # Verbatim: `seed-worktree` must give the same words for the same entry.
+                raise SeedRefusal(str(exc)) from exc
 
             path.parent.mkdir(parents=True, exist_ok=True)
             self._git_worktree_add(
@@ -239,18 +299,29 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
 
             # Each link to a protected source is audited in the MAIN checkout's
             # daemon untracked dir before it is made (Plan 00613 Task 2.2).
-            seed_worktree(
-                Path(root),
-                path,
-                entries,
-                audit=LinkAudit(
-                    log_path=seed_link_audit_path(Path(root)),
-                    protected_patterns=sfm.load_protected_patterns_strict,
-                    session_id=str(session_id) if session_id else None,
-                ),
-            )
+            try:
+                seed_worktree(
+                    Path(root),
+                    path,
+                    entries,
+                    audit=LinkAudit(
+                        log_path=seed_link_audit_path(Path(root)),
+                        protected_patterns=sfm.load_protected_patterns_strict,
+                        session_id=str(session_id) if session_id else None,
+                    ),
+                )
+            except WorktreeSeedError as exc:
+                # The worktree exists but the agent would get no path to it, so
+                # it is undone like a failed add rather than left half-seeded.
+                left = self._undo_failed_add(cwd, path, branch, branch_preexisted=False)
+                outcome = (
+                    f"the worktree was removed [{left}]"
+                    if left
+                    else "the worktree and its branch were removed"
+                )
+                raise SeedRefusal(f"{exc}; {outcome}") from exc
 
-        return AdvisoryResult(worktree_path=str(path))
+        return BlockingResult(worktree_path=str(path))
 
     @staticmethod
     def _mark_origin(path: Path, root: Path) -> None:
@@ -280,7 +351,11 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         verdict = creation_verdict(root, self._branches, branch, labels=labels)
         if verdict.decision == "deny":
             rule = verdict.rule_id or RuleID.BRANCH_WIP_CAP
-            raise BranchCapError("\n".join([f"BLOCKED [{rule}]", *verdict.lines]))
+            pointer = (
+                f"Branch rule {rule} refused this; "
+                f"`{daemon_cli_command_for_docs('explain-rule', rule)}` names the fix."
+            )
+            raise BranchCapError("\n".join([pointer, *verdict.lines]), rule)
         for line in verdict.lines:
             logger.warning("worktree_create: %s", line)
 
