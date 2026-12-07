@@ -1,0 +1,112 @@
+# Plan 00650: code mode dogfood research
+
+**Status**: In Progress
+**Created**: 2026-12-07
+**Owner**: dev
+**Priority**: Medium
+**Recommended Executor**: Sonnet
+**Execution Strategy**: Sub-Agent Orchestration
+
+## Overview
+
+Owner request: "start a new plan to research claude code "code mode" once
+3.77.1 is done i want to move into it, you can start research/planning now with
+a sub agent. The goal will be move this repo into "code mode" so we can
+properly dog food it".
+
+Code Mode is an experimental Claude Code feature (v2.1.323+) in which Claude
+writes JavaScript, run by the `REPL` tool, that calls its tools. Hooks still
+fire per inner call under the usual tool name, but the failure semantics,
+the tool set (`Grep`/`Glob` come back on Linux) and the command text
+(`cd 'dir' && cmd`) differ. Since 2.1.329 a PreToolUse hook that FAILS (non-zero
+exit, crash, invalid JSON) lets a script's call through unless the hook sets
+`"onFailure": "block"`. For a guard daemon that is a fail-open regression to
+close before this repo runs in Code Mode.
+
+The sourced facts live in [RESEARCH-code-mode.md](RESEARCH-code-mode.md). This
+plan closes the guard gaps, measures what the docs leave open, then turns Code
+Mode on for this repo's own sessions and proves the guards hold there.
+
+## Goals
+
+- Every blocking PreToolUse guard holds for calls made from Code Mode scripts,
+  including when the forwarder crashes or times out.
+- The undocumented behaviour (PostToolUse/PermissionRequest per inner call,
+  transcript shape, `REPL` payloads) is measured and captured as contracts.
+- This repo's own sessions run in Code Mode for dogfooding, with a documented
+  way to turn it on and off.
+
+## Non-Goals
+
+- Turning Code Mode on for client projects by default (it is user-level opt-in;
+  project settings cannot set it).
+- Static analysis of the JavaScript in `tool_input.code` beyond what a named
+  guard needs.
+- Starting implementation before v3.77.1 ships (owner ordering).
+
+## Tasks
+
+### Phase 1: Research
+
+- [x] ✅ **Task 1.1**: Collect the documented facts with sources into
+  [RESEARCH-code-mode.md](RESEARCH-code-mode.md)
+- [ ] ⬜ **Task 1.2**: Live measurement in a Code Mode session on the installed
+  Claude Code: capture `REPL` PreToolUse and PostToolUse payloads, check whether
+  PostToolUse and PermissionRequest fire per inner call, and record the
+  transcript JSONL shape of a script with several calls
+- [ ] ⬜ **Task 1.3**: Add the captured `REPL` shapes to
+  `contracts/claude-code-hooks/` and a `REPL` constant to `ToolName`
+- [ ] ⬜ **Task 1.4**: Vendor the Code Mode, env-vars, permissions and
+  permission-modes pages into `remote-docs/`
+
+### Phase 2: Guard-gap fixes (TDD, before enabling)
+
+- [ ] ⬜ **Task 2.1**: Owner decision on `onFailure: "block"` scope (PreToolUse
+  only, or PermissionRequest too) and the recovery path when the forwarder
+  itself cannot start
+- [ ] ⬜ **Task 2.2**: Emit the chosen `onFailure` from `canonical_hook_entry()`
+  and reconcile existing installs through the settings merge and
+  `validate_settings_hooks`
+- [ ] ⬜ **Task 2.3**: Extend Bash-only search guards to `Grep|Glob`
+  (`root_recursion_guard`, `flaggable_content_channel_guard`; review
+  `secret_file_guard` for `Glob`)
+- [ ] ⬜ **Task 2.4**: Tests for Bash guards with the `cd '<dir>' && <cmd>` prefix
+  Code Mode produces (`destructive_git`, `bash_safe_mode`, `pipe_blocker`,
+  `sed_blocker`, `project_containment`)
+- [ ] ⬜ **Task 2.5**: Fix PostToolUse- and transcript-dependent handlers found
+  blind to inner calls by Task 1.2
+- [ ] ⬜ **Task 2.6**: Add a Code Mode line to `optimal_config_checker` beside the
+  agent-teams check
+
+### Phase 3: Enable for this repo
+
+- [ ] ⬜ **Task 3.1**: Owner decision on where the env var lives (user settings,
+  or a `--settings` file / launcher for this repo)
+- [ ] ⬜ **Task 3.2**: Decide whether `.claude/agents/*.md` with `tools:` lists
+  get `REPL`
+- [ ] ⬜ **Task 3.3**: Document turning Code Mode on and off for this repo in
+  `CLAUDE/SELF_INSTALL.md`
+
+### Phase 4: Acceptance
+
+- [ ] ⬜ **Task 4.1**: Run the acceptance-test playbook inside Code Mode, with
+  the blocked calls made from scripts
+- [ ] ⬜ **Task 4.2**: Fault injection: forwarder crash and forwarder timeout
+  must refuse a script's call
+- [ ] ⬜ **Task 4.3**: Record the release consequences under
+  `CLAUDE/UPGRADES/UNRELEASED/`
+
+## Success Criteria
+
+- [ ] A forwarder crash or timeout refuses a Code Mode script's tool call
+  (fault-injection test passes).
+- [ ] Every blocking guard that covers searches covers `Grep` and `Glob` too.
+- [ ] Acceptance tests pass in a Code Mode session of this repo.
+- [ ] `REPL` hook payload contracts are committed.
+- [ ] The release consequences are written in the pending-release holding area
+  `CLAUDE/UPGRADES/UNRELEASED/` (a config-change for `onFailure` and a
+  release-notes callout) and cited here.
+
+## Delivery & Milestones
+
+- Research document: [RESEARCH-code-mode.md](RESEARCH-code-mode.md)
