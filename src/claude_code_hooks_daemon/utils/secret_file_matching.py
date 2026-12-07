@@ -706,12 +706,24 @@ def path_mention_words(text: str) -> list[str]:
 
 def _tokenise_with_offsets(command: str) -> list[tuple[str, int]]:
     """:func:`_tokenise`'s tokens, each with its offset in ``command``."""
-    return [(match.group(), match.start()) for match in _TOKEN_PATTERN.finditer(command)]
+    tokens = [(match.group(), match.start()) for match in _TOKEN_PATTERN.finditer(command)]
+    for expansion in _VALUE_EXPANSION.finditer(command):
+        # The word of ``${NAME:=word}`` / ``${NAME:-word}`` ends at the closing brace, which a
+        # token would otherwise carry (``secretlink}``): it is read, or bound, as ``word``.
+        base = expansion.start(1)
+        tokens.extend(
+            (match.group(), base + match.start())
+            for match in _TOKEN_PATTERN.finditer(expansion.group(1))
+        )
+    return sorted(tokens, key=lambda item: item[1])
 
 
 _TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(
     "[^" + re.escape(_TOKEN_DELIMITERS.replace("\n", "")) + "\\n]+"
 )
+#: A parameter expansion carrying a word: ``${NAME:=word}``, ``${NAME=word}``, ``${NAME:-word}``,
+#: ``${NAME-word}``, ``${NAME:+word}``, ``${NAME+word}``; group 1 is the word.
+_VALUE_EXPANSION: Final[re.Pattern[str]] = re.compile(r"\$\{[A-Za-z_]\w*:?[-=+]([^}]*)\}")
 #: The characters bash expands a word's pathname by.
 _GLOB_CHARACTERS: Final[frozenset[str]] = frozenset("*?[")
 
@@ -6998,10 +7010,14 @@ _TEST_LEADERS: Final[frozenset[str]] = frozenset(
 _TEST_CLOSERS: Final[dict[str, str | None]] = {"[": "]", "[[": "]]", "test": None}
 #: Words that join the primaries of a test expression (the next word starts a primary).
 _TEST_JOINERS: Final[frozenset[str]] = frozenset({"!", "(", "-a", "-o"})
-#: A file-test operand the shell passes through unchanged: a plain path, optionally quoted, with
-#: at most a simple ``$NAME`` / ``${NAME}`` in it. No substitution, glob or redirect character.
 _WHITESPACE_WORD: Final[re.Pattern[str]] = re.compile(r"\S+")
-_FILE_TEST_OPERAND: Final[re.Pattern[str]] = re.compile(r"""(["']?)[\w./+@%,:=${}-]+\1""")
+#: A file-test operand the shell passes through unchanged: plain path characters, optionally
+#: quoted, and only simple ``$NAME`` / ``${NAME}`` expansions. No substitution, glob or redirect
+#: character, and no other brace form: ``${F:=name}`` and ``${F=name}`` ASSIGN a variable, so a
+#: later ``cat "$F"`` reads the tested name without naming it.
+_FILE_TEST_OPERAND: Final[re.Pattern[str]] = re.compile(
+    r"""(["']?)(?:[\w./+@%,:=-]|\$\w+|\$\{\w+\})+\1"""
+)
 
 
 def _test_operand_indexes(words: list[str]) -> list[int]:

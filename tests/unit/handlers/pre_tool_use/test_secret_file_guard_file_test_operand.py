@@ -340,3 +340,51 @@ class TestARedefinedTestCommandEarnsNoExemption:
     @pytest.mark.parametrize("command", _REDEFINED_TEST)
     def test_as_written_content(self, project: Path, command: str) -> None:
         assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
+
+
+#: An operand that ASSIGNS a variable as it expands: the tested name is then read through it.
+_ASSIGNING_OPERANDS = (
+    f'[ -f "${{F:={_N}}}" ] && cat "$F"',
+    f'[ -f "${{F={_N}}}" ] && cat "$F"',
+    f'[ -f ${{F:={_N}}} ] && cat "$F"',
+    f'test -e "${{F:={_N}}}" && cat "$F"',
+)
+
+
+#: The same binding with no file test around it.
+_BINDING_WITHOUT_A_FILE_TEST = (
+    f'echo "${{F:={_N}}}"; cat "$F"',
+    f': "${{F={_N}}}"; cat "$F"',
+)
+#: A default or alternative word is the file the command reads.
+_DEFAULT_WORD_READS = (
+    f'cat "${{F:-{_N}}}"',
+    f'cat "${{F-{_N}}}"',
+    f'F=x; cat "${{F:+{_N}}}"',
+)
+
+
+class TestAnAssigningExpansionEarnsNoExemption:
+    """``${F:=name}`` and ``${F=name}`` bind a variable; the operand is not a plain word."""
+
+    @pytest.mark.parametrize("command", _ASSIGNING_OPERANDS)
+    def test_as_a_bash_command(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _ASSIGNING_OPERANDS)
+    def test_as_written_content(self, project: Path, command: str) -> None:
+        assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
+
+    @pytest.mark.parametrize("command", _BINDING_WITHOUT_A_FILE_TEST)
+    def test_a_binding_expansion_without_a_file_test_is_denied(
+        self, project: Path, command: str
+    ) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _DEFAULT_WORD_READS)
+    def test_a_default_word_read_is_denied(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("operand", ['"$HOME/lnk"', '"${HOME}/lnk"', "$HOME/lnk", "a=b/lnk"])
+    def test_a_plain_variable_operand_stays_allowed(self, project: Path, operand: str) -> None:
+        assert _bash(project, f"[ -f {operand} ] && echo ok") is Decision.ALLOW
