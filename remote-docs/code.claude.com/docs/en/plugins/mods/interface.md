@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/interface
-fetched_at: '2026-12-07T11:29:15.026692+00:00'
+fetched_at: '2026-12-07T23:31:51.681567+00:00'
 fidelity: converted
-source_sha256: 958c3537b853285dd925c4976beecb3828db9ffe93ddfc03f89d7fb06e33b60b
+source_sha256: 1e18555e931385520d81fc0af3a909c482c30140122ad67824599481fae339aa
 licence: unreviewed
 stale_after: '2027-03-07'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -1065,8 +1065,6 @@ This table lists what a key does while your pane or band has keyboard focus:
 | Ctrl+X then Ctrl+A | [Collapses the band](#when-the-user-collapses-the-band) to one row while a mod draws there, or expands it again. These keys also work while the prompt has the focus. |
 | Esc | Returns keyboard focus to the prompt. With `closeOnEscape: true`, it also closes the pane. |
 
-A mod can't bind Tab or the arrow keys to anything else, so a game steers with `w`, `a`, `s`, and `d`.
-
 #### Set a hotkey and the first focus
 
 * **`hotkey`**: to let the user press a `Button` with one key, give it a `hotkey` of one digit or one lowercase letter, as in `hotkey: 'a'`
@@ -1349,7 +1347,7 @@ Keep `redraw` for the tab buttons, because `tab` is still a variable.
 
 ### Load a saved value again after `/clear`
 
-If your mod copies a saved value from `$.store` into `$.state` at `session.start`, it has to copy it again after `/clear`, `/resume`, or `/branch`. Those commands reset every `$.state` value to its default, and `session.start` doesn't fire again. [`classic.SessionStart`](https://code.claude.com/docs/en/plugins/mods/events#hook-the-settings-hook-events) does fire after each of them, with `e.source` set to `clear`, `resume`, or `fork`, so copy the value again in a hook on it. Otherwise your drawing shows the default, and a callback that saves the `$.state` value writes the default over what you stored.
+If your mod copies a `$.store` value into `$.state` at the `session.start` event, copy the value again in a [`classic.SessionStart`](https://code.claude.com/docs/en/plugins/mods/events#hook-the-settings-hook-events) hook. The `/clear`, `/resume`, and `/branch` commands reset the `$.state` value to its default and fire the `classic.SessionStart` event. If you skip the hook, your drawing shows the default, and a callback that saves the `$.state` value overwrites what you stored.
 
 This code loads `count` from both hooks. It builds on the `$.state` version of `hello-tabs`, where `count` is an atom and `update` is imported. Put `loadCount` above `register`, and add the `loadCount` call to the `session.start` hook you already have. `classic.SessionStart` also fires at startup and after compaction, which doesn't reset `$.state`, so the filter on `source` keeps the hook to the three resets:
 

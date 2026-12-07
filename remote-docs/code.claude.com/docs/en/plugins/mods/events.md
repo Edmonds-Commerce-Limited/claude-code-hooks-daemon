@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/events
-fetched_at: '2026-12-07T11:29:14.038583+00:00'
+fetched_at: '2026-12-07T23:31:50.731494+00:00'
 fidelity: converted
-source_sha256: 33b566909ab4aba16fd19b24441514a9c6bc3f779cf78d4078c2acc8d85ce6e8
+source_sha256: 95c27a6336dba19ad2f1f0447f2371903fa41d725cbaf42f96c67abc8b916502
 licence: unreviewed
 stale_after: '2027-03-07'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -16,7 +16,7 @@ fetch_method: agent-browser-lite-headless (accept-markdown)
 
 > Handle Claude Code events from a mod: observe, rewrite, or answer tool calls, prompts, and turns, filter which events a hook handles, and plan for other mods.
 
-A hook is an event handler: a function that Claude Code runs when a named event happens. Claude Code fires an event at each point where it's about to act, such as when it runs a tool, submits a prompt, sends a request to the model, or starts or ends a session. Your hook runs before Claude Code acts, so it can observe the event, rewrite it, or answer it in Claude Code's place. You register a hook with [`on(eventName, handler)`](https://code.claude.com/docs/en/plugins/mods/reference#the-hook-function).
+A hook is an event handler, a function that Claude Code runs when a named event happens. Events include tool calls, submitted prompts, model requests, and the start or end of a session. Register a hook with the [`on(eventName, handler)`](https://code.claude.com/docs/en/plugins/mods/reference#the-hook-function) function.
 
 Build your [first mod](https://code.claude.com/docs/en/plugins/mods/create.md) before you start here. For every event and its exact fields, see the [type declarations](https://code.claude.com/docs/en/plugins/mods/reference.md#look-up).
 
@@ -450,7 +450,7 @@ Hooks on the same event form one middleware chain. Each mod's `next` calls the f
 
 Claude Code orders the chain by where each mod comes from:
 
-1. The built-in guard `sec-default@builtin`, a mod built into Claude Code that `/plugin` lists as `cc-plugin-sec-default`, where [it loads](https://code.claude.com/docs/en/plugins/mods/admin.md#know-what-happens-by-default), mods your organization lists in [`prependPlugins`](https://code.claude.com/docs/en/plugins/mods/admin#install-your-organizations-mods), and then any other mod that counts as your organization's and isn't in `appendPlugins`
+1. The built-in guard `sec-default@builtin` [when it loads](https://code.claude.com/docs/en/plugins/mods/admin.md#know-what-happens-by-default), mods your organization lists in the [`prependPlugins`](https://code.claude.com/docs/en/plugins/mods/admin#install-your-organizations-mods) setting, and then any other mod that counts as your organization's and isn't in the `appendPlugins` setting
 2. Mods you install
 3. Mods your organization lists in `appendPlugins`
 4. Other mods built into Claude Code

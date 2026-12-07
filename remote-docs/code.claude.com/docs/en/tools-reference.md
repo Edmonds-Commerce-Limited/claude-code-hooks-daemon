@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/tools-reference.md
-fetched_at: '2026-12-07T11:29:22.409364+00:00'
+fetched_at: '2026-12-07T23:32:00.054459+00:00'
 fidelity: converted
-source_sha256: 35401e4abdb44548a5c2cf2db883a9166a8d3a9ec9703f1848f986c8810ca81a
+source_sha256: 0a36b93ce22843d0ba03f028f917eeb05194992eb6fcb10582aac6b86a5c0587
 licence: unreviewed
 stale_after: '2027-03-07'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -603,8 +603,8 @@ By default, you see at most three cards in a session; Anthropic can adjust that 
 Run `/feedback` with no argument to open your queue. It lists every queued draft from all your sessions, including drafts whose cards you dismissed or never saw. Select a draft to open it for review, where you can:
 
 * Edit the title, area, and details
-* Set **Send transcript** to `yes` or `no`. When the transcript from the session where Claude queued the draft is still available, it starts at `yes`, which sends that conversation to Anthropic; `no` sends the report only
-* Send the draft, discard it, or leave it in the queue for later
+* Choose **Send feedback, report only** to omit the conversation in which Claude queued the draft. If you see the **Send feedback with transcript** option, you can choose it to send Anthropic as much of that conversation as Claude Code can attach. On versions before v2.1.332, change **Send transcript** from `yes` to `no` to omit the conversation
+* Discard the draft or leave it in the queue for later
 
 To write a report yourself instead, press `w` for the standard feedback dialog. `/feedback` with text after it, and `/bug`, open that dialog directly.
 
@@ -612,12 +612,12 @@ To write a report yourself instead, press `w` for the standard feedback dialog. 
 
 When you send a draft, Claude Code submits it the same way as a `/feedback` report, with the same [retention](https://code.claude.com/docs/en/data-usage.md#feedback-using-the-%2Ffeedback-command), and deletes the draft from your machine. When you send from the card, it shows `✓ Sent`; when you send from the queue, it closes with a receipt ID.
 
-The report carries:
+The report includes the following:
 
 * Your title, area, and details
 * Environment info, such as your Claude Code version, operating system, and model
-* The IDs of recent API requests
-* The conversation transcript, when you left **Send transcript** at `yes` in the review screen. Sending from the card never includes the transcript
+* Metadata, such as the draft's session ID and the IDs of recent API requests
+* The conversation transcript, if you include it in the review screen and Claude Code can attach it. Sending from the card doesn't include the transcript
 
 Claude Code keeps your working directory in the local draft so it can find the transcript, and doesn't send the directory.
 

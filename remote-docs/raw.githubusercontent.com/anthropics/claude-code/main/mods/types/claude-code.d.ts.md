@@ -1,8 +1,8 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-07T11:29:30.416170+00:00'
+fetched_at: '2026-12-07T23:32:07.038469+00:00'
 fidelity: converted
-source_sha256: 4fc9864332ff4b0524b0a07f9034d70e0a0eddf9b719e06d3a129341c2363a06
+source_sha256: da4903ab833d3a5e5b8c9dcf403b7d06c409a357e4fb57c4f50353e80af4db87
 licence: unreviewed
 stale_after: '2027-03-07'
 fetch_method: agent-browser-lite-headless (text)
@@ -5229,6 +5229,11 @@ declare module 'claude-code' {
            * In a background session whose folder is not trusted yet, the merge
            * and every other read leave out the folder's files, and the engine
            * raises none of its own.
+           *
+           * With several managed tiers, the `policy` read also holds `managedTiers`,
+           * highest first (`{ source, settings, personWritable? }`), and
+           * `administratorPolicy`, composed of administrators' and the host's tiers
+           * alone. A hook that rewrites the answer covers these keys too.
            *
            * Raised by a plugin's call, and by the engine for its own merge once
            * the loaded plugins or the settings have changed, `next.origin` then
