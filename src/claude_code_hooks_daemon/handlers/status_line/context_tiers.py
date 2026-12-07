@@ -37,6 +37,7 @@ climbed past the critical threshold.
 
 import enum
 import threading
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -58,7 +59,7 @@ _TOKENS_PER_THOUSAND = 1_000
 _TOKENS_PER_MILLION = 1_000_000
 
 # ``used_percentage`` is whole-number rounded; the true value is taken to lie
-# within this many points of it (see ``is_compact_relative``).
+# within this many points of it (see ``_denominator_interval``).
 _PCT_ROUNDING_TOLERANCE = 1.0
 
 # Sessions whose auto-compact window a ``CompactWindowTracker`` remembers.
@@ -167,10 +168,10 @@ def read_total_input_tokens(ctx_data: Mapping[str, object]) -> float | None:
     return float(value)
 
 
-def is_compact_relative(
-    used_pct: float, window_size: int, total_input_tokens: float | None
-) -> bool:
-    """Whether ``used_pct`` is a share of an auto-compact window smaller than ``window_size``.
+def _denominator_interval(
+    used_pct: float, total_input_tokens: float | None
+) -> tuple[float, float] | None:
+    """The auto-compact window sizes consistent with one reading, as ``(low, high)``.
 
     Since Claude Code v2.1.336 the status line payload's ``used_percentage`` is
     ``total_input_tokens`` as a percentage of the auto-compact window, or of
@@ -190,34 +191,14 @@ def is_compact_relative(
     share of the full window (auto-compact off, or low usage where one point of
     rounding is a large share) is NOT compact-relative.
 
-    This single-reading test is NOT stable on its own. For a window near the
-    model's (say 990K of 1M) the same window reads clear on some readings and
-    ambiguous on others as the percentage steps, so the answer would toggle.
-    ``CompactWindowTracker`` adds the memory that makes it stable.
-
-    Args:
-        used_pct: The payload's ``used_percentage`` (0-100)
-        window_size: ``context_window_size`` in tokens (0 when unknown)
-        total_input_tokens: The payload's ``total_input_tokens``, or None
-
-    Returns:
-        True when this reading alone shows progress to a smaller auto-compact window.
-    """
-    if window_size <= 0:
-        return False
-    interval = _denominator_interval(used_pct, total_input_tokens)
-    return interval is not None and interval[1] < window_size
-
-
-def _denominator_interval(
-    used_pct: float, total_input_tokens: float | None
-) -> tuple[float, float] | None:
-    """The auto-compact window sizes consistent with one reading, as ``(low, high)``.
-
     The window is ``total_input_tokens * 100 / true_pct`` and the true percentage
     lies within ``_PCT_ROUNDING_TOLERANCE`` of ``used_pct`` (covers rounding to
     nearest and flooring). None when the reading cannot bound it: no tokens, or
     a percentage so low that the range reaches 0.
+
+    One reading alone is not stable near the model's window (say 990K of 1M): it
+    reads clear on some readings and ambiguous on others. ``CompactWindowTracker``
+    is the decision point; it adds the memory that makes the decision stable.
     """
     if total_input_tokens is None or total_input_tokens <= 0:
         return None
@@ -245,13 +226,14 @@ class CompactWindowTracker:
     Across a rising token count the decision therefore changes at most once, from
     full-window to compact-relative, whatever the window size. For a window so
     close to the model's that no reading ever shows it clearly (about 990K of
-    1M, with floor rounding), the decision stays full-window, which is the
-    pre-existing behaviour. Thread-safe: status-line renders are concurrent.
+    1M, with floor rounding), the decision stays full-window. The least recently
+    used session is evicted past the bound. Thread-safe: status-line renders are
+    concurrent.
     """
 
     def __init__(self, max_sessions: int = _TRACKER_MAX_SESSIONS) -> None:
         self._max_sessions = max_sessions
-        self._windows: dict[str, tuple[float, float]] = {}
+        self._windows: OrderedDict[str, tuple[float, float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def is_compact_relative(
@@ -267,6 +249,8 @@ class CompactWindowTracker:
         interval = _denominator_interval(used_pct, total_input_tokens)
         with self._lock:
             known = self._windows.get(session_id)
+            if known is not None:
+                self._windows.move_to_end(session_id)
             if interval is None:
                 return known is not None
             if known is not None:
@@ -282,10 +266,10 @@ class CompactWindowTracker:
             return False
 
     def _remember(self, session_id: str, interval: tuple[float, float]) -> None:
-        """Store ``interval``, evicting the oldest session when over the bound."""
+        """Store ``interval``, evicting the least recently used session over the bound."""
         self._windows[session_id] = interval
         while len(self._windows) > self._max_sessions:
-            del self._windows[next(iter(self._windows))]
+            self._windows.popitem(last=False)
 
 
 def tier_window_size(window_size: int, *, compact_relative: bool) -> int:

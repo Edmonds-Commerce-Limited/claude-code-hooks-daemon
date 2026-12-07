@@ -475,17 +475,44 @@ class TestCompactWindowTrackerStability:
         assert tracker.is_compact_relative("a", 1.0, 1_000_000, 4_000.0) is False
         assert tracker.is_compact_relative("c", 1.0, 1_000_000, 4_000.0) is True
 
+    def test_eviction_is_least_recently_used(self) -> None:
+        """A session that keeps rendering survives 256-style churn from newer sessions."""
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            CompactWindowTracker,
+        )
 
-class TestIsCompactRelative:
-    """The decision tolerates whole-number rounding of ``used_percentage`` (+/- 1 point)."""
+        tracker = CompactWindowTracker(max_sessions=2)
+        tracker.is_compact_relative("a", 71.0, 1_000_000, 284_000.0)
+        tracker.is_compact_relative("b", 71.0, 1_000_000, 284_000.0)
+        # "a" renders again, so "b" is now the least recently used.
+        tracker.is_compact_relative("a", 71.0, 1_000_000, 284_000.0)
+        tracker.is_compact_relative("c", 71.0, 1_000_000, 284_000.0)
+        assert tracker.is_compact_relative("a", 1.0, 1_000_000, 4_000.0) is True
+        assert tracker.is_compact_relative("b", 1.0, 1_000_000, 4_000.0) is False
+
+    def test_unusable_reading_also_refreshes_recency(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            CompactWindowTracker,
+        )
+
+        tracker = CompactWindowTracker(max_sessions=2)
+        tracker.is_compact_relative("a", 71.0, 1_000_000, 284_000.0)
+        tracker.is_compact_relative("b", 71.0, 1_000_000, 284_000.0)
+        tracker.is_compact_relative("a", 1.0, 1_000_000, 4_000.0)
+        tracker.is_compact_relative("c", 71.0, 1_000_000, 284_000.0)
+        assert tracker.is_compact_relative("a", 1.0, 1_000_000, 4_000.0) is True
+
+
+class TestFreshReading:
+    """A first reading tolerates whole-number rounding of ``used_percentage`` (+/- 1 point)."""
 
     @staticmethod
     def _decide(used: float, window: int, total: float | None) -> bool:
         from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
-            is_compact_relative,
+            CompactWindowTracker,
         )
 
-        return is_compact_relative(used, window, total)
+        return CompactWindowTracker().is_compact_relative("s", used, window, total)
 
     def test_default_auto_window_on_a_million_model(self) -> None:
         assert self._decide(71.0, 1_000_000, 284_000) is True
