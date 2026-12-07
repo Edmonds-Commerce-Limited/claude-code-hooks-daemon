@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from claude_code_hooks_daemon.utils.git_repo import run_git
+
 #: Untracked ledger of every accepted event id (one JSON object per line).
 LEDGER_FILE: Final = "untracked/release-authorisations.jsonl"
 #: Untracked record of the latest accepted authorisation.
@@ -138,17 +140,13 @@ def main_checkout_root(start: Path) -> Path:
     Raises:
         ReleaseAuthoriseError: When ``start`` is not inside a git repository.
     """
-    try:
-        done = subprocess.run(  # nosec B603 B607 - fixed argv, git from PATH, no shell
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            cwd=start,
-            capture_output=True,
-            text=True,
-            timeout=VERIFY_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        raise ReleaseAuthoriseError(f"git could not be run: {exc}") from exc
+    done = run_git(
+        start,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+        timeout=VERIFY_TIMEOUT_SECONDS,
+    )
     if done.returncode != 0 or not done.stdout.strip():
         raise ReleaseAuthoriseError(f"refused: {start} is not inside a git repository")
     return Path(done.stdout.strip()).resolve().parent
