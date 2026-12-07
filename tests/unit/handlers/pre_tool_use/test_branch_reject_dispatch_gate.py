@@ -17,7 +17,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerTag, Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
-from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core import Decision, branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
     PROMPT_MARKER,
     REVIEWER_AGENT_TYPE,
@@ -301,7 +301,10 @@ class TestFailsClosed:
         def boom(*_args: Any, **_kwargs: Any) -> Any:
             raise error
 
-        monkeypatch.setattr(gate, attribute, boom)
+        # ``main_checkout`` is imported by the gate where it is used, so it is replaced
+        # on the core module; the rest are the gate's own module-level names.
+        owner = branch_reject if attribute == "main_checkout" else gate
+        monkeypatch.setattr(owner, attribute, boom)
         result = handler.handle(_event(prompt))
         assert result.decision == Decision.DENY
         assert RuleID.BRANCH_REJECT_DISPATCH in (result.reason or "")

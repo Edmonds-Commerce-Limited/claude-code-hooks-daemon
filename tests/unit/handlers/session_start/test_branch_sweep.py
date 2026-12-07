@@ -50,7 +50,7 @@ from claude_code_hooks_daemon.handlers.session_start.branch_sweep import BranchS
 
 _ROOT = "claude_code_hooks_daemon.handlers.session_start.branch_sweep.ProjectContext.project_root"
 _BUILD = "claude_code_hooks_daemon.handlers.session_start.branch_sweep.build_inventory"
-_DIGEST = "claude_code_hooks_daemon.handlers.session_start.branch_sweep.build_digest"
+_DIGEST = "claude_code_hooks_daemon.core.branch_reject.build_digest"
 DAY = 86_400
 
 
