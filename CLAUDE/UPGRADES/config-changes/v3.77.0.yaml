@@ -1,6 +1,6 @@
 # Drafted by Plan 00646 (branches.evacuation_quiet_minutes, branches.unstarted_grace_hours, project_census), Plan 00620 (branches.reject, branch_reject_* handlers), Plan 00627 (scratch), Plan 00594 (branches.wip.stack_max_depth), Plan 00631 (team_seat), Plan 00474 (team_seat.teams_in_use), Plan 00636 (owner_wait_stop_guard), Plan 00625 (daemon-auto-upgrade), Plan 00643 (release_call) and Plan 00644 (claude_md.rules_format, claude_md.hot_rules, claude_md.max_block_tokens, claude_md.promotion.min_agents).
 version: "3.77.0"
-date: "UNRELEASED"
+date: "2026-12-07"
 
 breaking: false
 
