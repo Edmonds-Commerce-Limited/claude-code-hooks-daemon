@@ -89,3 +89,57 @@ class TestCallSitesHonourYml:
         monkeypatch.setattr(usage_environment, "load_config_cached", spy)
         usage_environment.load_project_config()
         assert seen == [tmp_path / ".claude" / "hooks-daemon.yml"]
+
+
+class TestHandlerCallSitesHonourYml:
+    def test_scratch_sweep_caps(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from claude_code_hooks_daemon.config import models
+        from claude_code_hooks_daemon.handlers.session_start import scratch_sweep
+
+        _write(tmp_path, "hooks-daemon.yml")
+        seen: list[Path] = []
+        real = models.Config.load_or_default
+
+        def spy(path: str | Path | None = None) -> Config:
+            seen.append(Path(str(path)))
+            return real(path)
+
+        monkeypatch.setattr(models.Config, "load_or_default", staticmethod(spy))
+        scratch_sweep._caps_config(tmp_path)
+        assert seen == [tmp_path / ".claude" / "hooks-daemon.yml"]
+
+    def test_scratch_cap_guard_caps(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from claude_code_hooks_daemon.config import models
+        from claude_code_hooks_daemon.handlers.pre_tool_use.scratch_cap_guard import (
+            ScratchCapGuardHandler,
+        )
+
+        _write(tmp_path, "hooks-daemon.yml")
+        seen: list[Path] = []
+        real = models.Config.load_or_default
+
+        def spy(path: str | Path | None = None) -> Config:
+            seen.append(Path(str(path)))
+            return real(path)
+
+        monkeypatch.setattr(models.Config, "load_or_default", staticmethod(spy))
+        ScratchCapGuardHandler()._caps(tmp_path)
+        assert seen == [tmp_path / ".claude" / "hooks-daemon.yml"]
+
+    def test_owner_wait_stop_guard_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.handlers.stop import owner_wait_stop_guard
+
+        _write(tmp_path, "hooks-daemon.yml")
+        seen: list[Path] = []
+
+        def spy(path: str | Path) -> Config:
+            seen.append(Path(path))
+            return Config()
+
+        monkeypatch.setattr(owner_wait_stop_guard, "load_config_cached", spy)
+        handler = owner_wait_stop_guard.OwnerWaitStopGuardHandler()
+        handler._workspace_root = tmp_path
+        handler._default_config_loader()
+        assert seen == [tmp_path / ".claude" / "hooks-daemon.yml"]

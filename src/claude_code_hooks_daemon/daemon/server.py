@@ -1928,13 +1928,10 @@ class HooksDaemon:
         try:
             stat = socket_path.lstat()
         except OSError as e:
-            log_and_continue(
-                logger,
-                e,
-                reason=f"a socket {socket_path} whose identity cannot be read is left in place at shutdown (fail safe), and the next start replaces a stale socket",
-                level=logging.WARNING,
-            )
-            return
+            # A socket just bound that cannot be inspected is a failed start:
+            # without its identity shutdown could never tell it from a successor's.
+            logger.error("Cannot read the identity of the bound socket %s: %s", socket_path, e)
+            raise
         self._bound_socket_identity = (stat.st_dev, stat.st_ino)
 
     async def _bind_event_sockets(self, legacy_socket_path: Path | None) -> None:

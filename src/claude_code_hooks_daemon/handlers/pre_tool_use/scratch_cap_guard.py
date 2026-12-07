@@ -118,7 +118,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
         if self.caps_override is not None:
             return self.caps_override
         try:
-            return Config.load_or_default(root / ".claude" / "hooks-daemon.yaml").scratch.caps
+            return Config.load_or_default(Config.project_config_path(root)).scratch.caps
         except (OSError, ValueError) as exc:
             logger.info("scratch caps: config unreadable (%s); using defaults", type(exc).__name__)
             return ScratchCapsConfig()

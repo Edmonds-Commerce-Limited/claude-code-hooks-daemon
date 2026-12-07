@@ -10480,49 +10480,7 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM.
 
-**Status**: Fixed for `daemon/`, `core/project_census.py` and `utils/`. `Config.project_config_path(root)` (names in `PROJECT_CONFIG_FILE_NAMES`) is the one resolver and `Config.find_and_load` and `cli._project_config` use the same names. Three handler call sites (`scratch_cap_guard`, `scratch_sweep`, `owner_wait_stop_guard`) are still `.yaml`-only and are left to the handler slice.
-
-### N903 — teamchat seat probe waited unbounded when the group kill was refused
-
-**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (N1).
-
-**Status**: Fixed. A refused group kill now kills the leader directly, and the reap waits at most `REAP_TIMEOUT_SECONDS`.
-
-### N904 — delete-branch built the remote reject route twice per branch
-
-**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (N2).
-
-**Status**: Fixed. The route is built once in the command and passed to `_has_remote_verdict` and `_delete_rejected_remotes`.
-
-### N900 — server shutdown: socket and PID-file removal could raise and leave the daemon hung
-
-**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (S1).
-
-**Evidence**: `HooksDaemon._release_runtime_paths` did exists-then-unlink with no error handling, and Plan 00648 made it the first step of `shutdown()` (also run by the RSS recycle). A concurrent removal raised `FileNotFoundError`, skipping the drain and `shutdown_event.set()`; the process then waited for ever.
-
-**Severity**: MEDIUM.
-
-**Status**: Fixed. Removal is `unlink(missing_ok=True)` inside a narrow `OSError` catch that logs and continues, so shutdown always completes.
-
-### N901 — server shutdown removed paths a successor daemon owned
-
-**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (S2).
-
-**Evidence**: the in-process shutdown deleted the socket, PID file and events dir whatever they then named; a successor bound on the same paths lost them.
-
-**Severity**: MEDIUM.
-
-**Status**: Fixed. The daemon records the socket's (device, inode) at bind and removes the socket only while it matches; the PID file and events dir go only while the PID file names this process. Unconfirmed ownership leaves the path.
-
-### N902 — new config lookups ignored `hooks-daemon.yml`
-
-**Source**: the v3.77.0 Step 10 code review, utils/daemon slice (S3).
-
-**Evidence**: worktree evacuation, the scratch inventory, branch commands, the project census, scratch-dir creation and the usage environment loaded only `.claude/hooks-daemon.yaml`, running on defaults in a `.yml` project.
-
-**Severity**: MEDIUM.
-
-**Status**: Fixed for `daemon/`, `core/project_census.py` and `utils/`. `Config.project_config_path(root)` (names in `PROJECT_CONFIG_FILE_NAMES`) is the one resolver and `Config.find_and_load` and `cli._project_config` use the same names. Three handler call sites (`scratch_cap_guard`, `scratch_sweep`, `owner_wait_stop_guard`) are still `.yaml`-only and are left to the handler slice.
+**Status**: Fixed. `Config.project_config_path(root)` (names in `PROJECT_CONFIG_FILE_NAMES`) is the one resolver and `Config.find_and_load` and `cli._project_config` use the same names. Every call site goes through it: `daemon/`, `core/project_census.py`, `utils/` and the handlers `scratch_cap_guard`, `scratch_sweep` and `owner_wait_stop_guard`.
 
 ### N903 — teamchat seat probe waited unbounded when the group kill was refused
 

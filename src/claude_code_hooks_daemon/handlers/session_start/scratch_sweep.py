@@ -94,7 +94,7 @@ def _linked_component(checkout: Path) -> str | None:
 def _caps_config(project_root: Path) -> ScratchCapsConfig:
     """The project's ``scratch.caps``; the defaults when the config cannot be read."""
     try:
-        config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+        config = Config.load_or_default(Config.project_config_path(project_root))
     except (OSError, ValueError) as exc:
         logger.info("scratch caps: config unreadable (%s); using defaults", type(exc).__name__)
         return ScratchCapsConfig()
