@@ -29,6 +29,13 @@ class TestPublicSurface:
         for name in issue_report.__all__:
             assert hasattr(issue_report, name), f"__all__ names missing {name!r}"
 
+    def test_every_exported_name_has_a_defining_submodule(self) -> None:
+        """The lazy re-export table and ``__all__`` list exactly the same names."""
+        assert sorted(issue_report.__all__) == sorted(issue_report._SUBMODULE_OF)
+
+    def test_an_unknown_attribute_raises_attribute_error(self) -> None:
+        assert not hasattr(issue_report, "no_such_export")
+
     def test_the_package_documents_itself(self) -> None:
         assert issue_report.__doc__
         assert issue_report.__doc__.strip()

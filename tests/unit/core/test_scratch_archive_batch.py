@@ -215,14 +215,27 @@ class TestPackBatch:
             pack_batch(claims, store, new_archive_id(), tar=tar)
         assert _store_files(store) == []
 
-    def test_a_hard_linked_file_is_refused(
+    def test_a_hard_linked_file_is_packed_by_content(
         self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool, tmp_path: Path
     ) -> None:
-        _loose(root, ("f",))
+        """N872: its other name keeps the bytes, so the archive stores them as a regular file."""
+        content = _loose(root, ("f", "g"))
         os.link(root / "f", tmp_path / "other-name")
-        with pytest.raises(BatchRefused):
-            pack_batch([_claim(root_fd, "f")], store, new_archive_id(), tar=tar)
-        assert _store_files(store) == []
+        os.link(root / "g", root / "g-twin")
+        names = ("f", "g", "g-twin")
+        claims = [_claim(root_fd, n, store) for n in names]
+        result = pack_batch(claims, store, new_archive_id(), tar=tar)
+        archive = store.path / f"{result.archive_id}.tar"
+        with tarfile.open(archive) as opened:
+            assert {m.type for m in opened.getmembers()} == {tarfile.REGTYPE}
+        assert _archive_files(store, result.archive_id)[f"./{CLAIM_PREFIX}f"] == content["f"]
+        dest = root.parent / "restored"
+        dest.mkdir()
+        _tar(tar, "--extract", "--file", str(archive), "--directory", str(dest))
+        assert (dest / f"{CLAIM_PREFIX}f").read_bytes() == content["f"]
+        assert (dest / f"{CLAIM_PREFIX}f").stat().st_nlink == 1
+        _tar(tar, "--compare", "--file", str(archive), "--directory", str(dest))
+        assert (tmp_path / "other-name").read_bytes() == content["f"]
 
     def test_a_sparse_loose_file_is_batched_sparse(
         self, root: Path, root_fd: int, store: ArchiveStore, tar: TarTool

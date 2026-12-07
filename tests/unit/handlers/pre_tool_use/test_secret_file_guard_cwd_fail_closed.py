@@ -16,6 +16,7 @@ throughout, as in the daemon.
 
 import os
 import subprocess
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -454,6 +455,32 @@ class TestComputedDirectoryChange:
         assert spy.call_count <= 3 * sfm.LINK_SCAN_DIRECTORY_CAP
 
 
+class _ScandirCounter:
+    """Count ``os.scandir`` calls on paths under one root.
+
+    ``patch.object(sfm.os, "scandir")`` replaces ``os.scandir`` for the whole process,
+    so a background thread another test left running in the same worker adds its
+    listings to a bare call count. Counting only paths under this test's own tree
+    keeps the bound about the guard's work. The link index the guard's first call
+    starts building lists this same tree from its own thread; that build is the
+    index's work, not the guard's, and on a slow runner it overlaps the count.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._inner = os.scandir
+        self.count = 0
+
+    def __call__(self, path: Any = ".") -> Any:
+        # An fd or bytes path from another thread is passed through uncounted:
+        # the guard lists absolute str directories only.
+        if threading.current_thread().name == link_index.BUILD_THREAD_NAME:
+            return self._inner(path)
+        if isinstance(path, (str, os.PathLike)) and Path(path).is_relative_to(self._root):
+            self.count += 1
+        return self._inner(path)
+
+
 def _grow(top: Path, width: int, depth: int) -> None:
     """``depth`` levels of ``width`` empty directories each under ``top``."""
     level = [top]
@@ -521,9 +548,10 @@ class TestAWideGlobbedDirectoryChange:
     def test_a_wide_cd_costs_a_bounded_walk(self, wide: Tree) -> None:
         """The work is counted, not timed: listings and cwds stay within the caps."""
         command = "cd t/*; cd */*/*; cd t/*/*/*; grep -r DUMMY own"
-        with patch.object(sfm.os, "scandir", wraps=os.scandir) as spy:
+        counter = _ScandirCounter(wide.worktree.parent)
+        with patch.object(sfm.os, "scandir", counter):
             assert _decision(wide, command) is Decision.DENY
-        assert spy.call_count <= 6 * sfm.LINK_SCAN_DIRECTORY_CAP
+        assert counter.count <= 6 * sfm.LINK_SCAN_DIRECTORY_CAP
         assert len(sfm.effective_cwds(command, str(wide.worktree))) <= 2 * sfm.LINK_DIRECTORY_CAP
 
     def test_a_flat_directory_of_many_matches_is_capped(self, tree: Tree) -> None:

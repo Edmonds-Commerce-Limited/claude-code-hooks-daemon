@@ -37,12 +37,14 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.transcript_stream import iter_tail_lines
 
 logger = logging.getLogger(__name__)
 
@@ -78,9 +80,6 @@ PREFILTER_TOKENS: Final[tuple[str, ...]] = (FALLBACK_SUBTYPE, f'"{FALLBACK_BLOCK
 # still catches the next. Matching TranscriptReader.load_tail's 1 MiB keeps the
 # two bounded readers in this codebase consistent.
 _DEFAULT_TAIL_BYTES: Final[int] = 1_048_576
-
-_NEWLINE: Final[bytes] = b"\n"
-_FILE_START_OFFSET: Final[int] = 0
 
 #: Identity of a record whose entry has no ``uuid``: its line's byte offset.
 OFFSET_RECORD_ID_PREFIX: Final[str] = "offset:"
@@ -233,33 +232,21 @@ def parse_fallback_line(line: str) -> FallbackFacts | None:
     return None if payload is None else parse_fallback_payload(payload)
 
 
-def _read_tail_lines(path: Path, max_bytes: int) -> list[tuple[int, str]]:
+def _read_tail_lines(path: Path, max_bytes: int) -> Iterator[tuple[int, str]]:
     """The whole lines in the last ``max_bytes`` of ``path``, each with its byte offset.
 
     Read as BYTES so each offset is exact: it is a record's identity when its
     entry has no ``uuid``, so it must come out the same on every scan whatever
-    the tail window, and a text-mode seek cannot promise that.
+    the tail window, and a text-mode seek cannot promise that. Streamed, so the
+    window is never held whole. A mid-file window start lands inside a record;
+    that fragment is not a line and is dropped.
+
+    Raises OSError when the file cannot be stat-ed, opened or read.
     """
     size = path.stat().st_size
-    if size <= _FILE_START_OFFSET:
-        return []
-    start = max(_FILE_START_OFFSET, size - max_bytes)
     with path.open("rb") as stream:
-        stream.seek(start)
-        chunk = stream.read()
-    offset = start
-    if start > _FILE_START_OFFSET:
-        # A mid-file seek lands inside a record; that fragment is not a line.
-        newline = chunk.find(_NEWLINE)
-        if newline < 0:
-            return []
-        offset += newline + 1
-        chunk = chunk[newline + 1 :]
-    lines: list[tuple[int, str]] = []
-    for raw in chunk.split(_NEWLINE):
-        lines.append((offset, raw.decode("utf-8", errors="replace")))
-        offset += len(raw) + len(_NEWLINE)
-    return lines
+        for raw in iter_tail_lines(stream, size, max_bytes):
+            yield raw.offset, raw.data.decode("utf-8", errors="replace")
 
 
 def _is_pair(block: FallbackFacts, refusal: FallbackFacts) -> bool:
@@ -299,7 +286,7 @@ def scan_transcript_tail(
     down with it.
     """
     try:
-        lines = _read_tail_lines(path, max_bytes)
+        return _latest_fallback(_read_tail_lines(path, max_bytes))
     except OSError as exc:
         log_and_continue(
             logger,
@@ -309,6 +296,9 @@ def scan_transcript_tail(
         )
         return None
 
+
+def _latest_fallback(lines: Iterable[tuple[int, str]]) -> FallbackFacts | None:
+    """The latest downgrade record among ``(offset, line)`` pairs, oldest first."""
     latest: FallbackFacts | None = None
     latest_is_block = False
     for offset, line in lines:

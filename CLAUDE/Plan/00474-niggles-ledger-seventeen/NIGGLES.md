@@ -10173,3 +10173,103 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. It fails closed and costs one retry.
 
 **Status**: ⬜ Open. Fix direction: do not treat a quoted `tr` operand (or a word with no `/`, in command-argument position of a known text filter) as a path to resolve; add a test with the two command shapes above.
+
+### N872 — branch-sweep: scratch evacuation refuses any hard-linked file, which keeps merged worktrees for ever
+
+**Source**: `branch-sweep --clean --remote --apply` kept a merged worktree: `evacuation refused: m2: '.git/objects/00/...' has 2 hard links`.
+
+**Evidence**: the scratch entry was a local `git clone` of the repository, whose object files are hard links to the source repository (git's default for a local clone). `members_of` in `scratch_archive_pack.py` and `_loose_node` in `scratch_archive_batch.py` refused any non-directory with more than one link, on the reasoning that its other name may be outside the entry. Removing one name deletes nothing (the other name keeps the bytes), so the refusal protected no data.
+
+**Severity**: MEDIUM. Any scratch clone, or any entry holding a hard link, kept its worktree for ever.
+
+**Status**: ✅ Fixed on branch fix-sweep-hardlinks. A hard-linked file is archived by content as a regular file: `tar_create_args()` passes `--hard-dereference`, so no link member is written and the member-type check stays strict (directory, regular file, symlink). `tar --compare` stays clean, and a restore gives a regular file with identical bytes (the shared inode becomes separate inodes, nothing else is lost). A change through the other name after the last check costs nothing (that name holds the newer bytes); one before it is caught by the unchanged compare and by removal's re-walk of link count, ctime, mtime and size. The scope includes loose directories directly under `untracked/`: the verdict rule that made a hard-linked entry STUCK ("another name outside the entry", `scratch_verdict.judge`, the `scratch_sweep` classify gate and the walk's `multi_linked` field) guarded only the pack refusal that no longer happens, so it is removed, and a loose directory holding a hard-linked file is archived. A loose directory holding a git repository was also held as "not classified" whatever its links, so the worktree-evacuate path now classifies its repositories with `classify_entry`: a clean related clone is archived, one with work no remote holds is held, and a repository unrelated to the project stays held (the scratch pass's standalone ruling is not extended to loose directories). There is no protected-inode claim: content is archived exactly as a plain copy would be, the secret guard judges by path and is unchanged, and creating such a link needs the protected path in a command, which R-SECRET-BASH-MENTION denies. Adopt's refusals (the ARCHIVE file having links) are unchanged. Tests in the pack, batch, walk, verdict and loose-untracked test files, including a real `git clone` in a loose directory that is evacuated, restores and passes `git fsck`.
+
+### N873 — CI: the full-suite job log shows only shard totals, never the failing test ids
+
+**Source**: diagnosing a red pull request.
+
+**Evidence**: the full-suite job log prints only totals per shard (for example "2 failed"). The failing test ids exist only in the run's uploaded artifacts (`first-error-lines-*.jsonl`), so finding the failure needs an artifact download.
+
+**Severity**: LOW. It costs a download per red run.
+
+**Status**: ⬜ Open. Recorded only. Fix direction: print the failing test ids (or the first error lines) into the job log or its summary.
+
+### N874 — safe_signal: `_kill_led_group` may skip its group kill on macOS for a zombie
+
+**Source**: a security review (unverified hypothesis).
+
+**Evidence**: `utils/safe_signal.py` `_kill_led_group` calls `os.getpgid(pid)` before `killpg`. On macOS `getpgid` on a zombie may raise ESRCH, so the group kill in `run_git_records` would be silently skipped and a helper holding stdout would block the timeout. To settle it, run `run_git_records(d, "-c", "alias.x=!sleep 20 & exit 0", "x", on_record=print, timeout=1)` on macOS.
+
+**Severity**: LOW until verified.
+
+**Status**: ⬜ Open. Recorded only; needs a macOS run.
+
+### N875 — subagent_worktree_write_guard: a sub-agent's "own" worktree is the main thread's directory at dispatch
+
+**Source**: a sub-agent dispatched with a brief naming its own worktree.
+
+**Evidence**: for `subagent_worktree_write_guard`, the sub-agent's own worktree is the main thread's current directory at dispatch, not the worktree its brief names. A correctly briefed agent dispatched while the main thread's shell sat in another worktree was denied every write.
+
+**Severity**: MEDIUM. It blocks a correctly briefed agent entirely until the dispatcher changes directory.
+
+**Status**: ⬜ Open. Recorded only. Fix direction: take the agent's worktree from where it first works, or from the dispatch declaration, not from the dispatcher's directory.
+
+### N876 — branch-sweep: a hard-linked file's change through its other name kept a scratch entry LIVE
+
+**Source**: dogfooding a `branch-sweep --clean --remote --apply` run.
+
+**Evidence**: a merged worktree held a local `git clone` of an active repository. Every object file of the clone was hard-linked to the source repository, and git freshening an existing loose object in the source moved the shared inode's times. The entry's newest change time kept moving, so a finished-background-command record never released and the entry was held LIVE ("changed inside the quiet window") although nothing in the entry had been written.
+
+**Severity**: MEDIUM. A worktree holding a clone of a busy repository could never be evacuated.
+
+**Status**: ✅ Fixed by PR #432. The walk no longer counts the times of a hard-linked regular file unless every name of its inode is inside the entry; other LIVE signals are unchanged.
+
+### N877 — tests: the secret_file_guard scandir spy counted scans outside its fixture
+
+**Source**: a full-suite CI run that failed one shard and passed on re-run.
+
+**Evidence**: the fail-closed test's `os.scandir` spy counted every call in the process, so a scan by unrelated code in the same window pushed the count past the asserted bound.
+
+**Severity**: LOW. A flaky test only; no runtime effect.
+
+**Status**: ✅ Fixed by PR #436. The spy now counts only paths under the test's own root.
+
+### N878 — branch-sweep: two init.sh runtime markers held merged worktrees for ever
+
+**Source**: dogfooding a `branch-sweep --clean --remote --apply` run.
+
+**Evidence**: `untracked/.exec-bit-checked` (the hourly exec-bit repair throttle) and the `untracked/.daemon-down-stops.*` counters and log were neither known regenerable stores nor scratch, so a merged worktree holding them was judged to carry loose work and kept.
+
+**Severity**: MEDIUM. Every merged worktree whose hooks had run was kept.
+
+**Status**: ✅ Fixed by PR #437. Both are listed in the self-install runtime stores.
+
+### N879 — branch-sweep: a clean pushed clone in scratch was held PROTECTED on a tip miscount
+
+**Source**: dogfooding a `branch-sweep --clean --remote --apply` run.
+
+**Evidence**: a merged worktree's scratch held a related clone with a long history. The tip query capped git's history walk with `--max-count`, so ancestors came back as tips, and an annotated tag was counted both as its tag object and as its commit: 354 tips reported against 156 real ones, past the 200 cap, so the clone was PROTECTED and the worktree kept.
+
+**Severity**: MEDIUM. Any merged worktree holding a long-history clone was kept for ever.
+
+**Status**: ✅ Fixed by PR #439. The count is of distinct peeled tip commits; the cap and every protection for unpushed work are unchanged.
+
+### N880 — scratch: a detached worktree a sub-agent leaves in scratch is held for ever
+
+**Source**: a measurement sub-agent that ran `git worktree add --detach` under its session's scratch directory.
+
+**Evidence**: the scratch sweep classifies a registered worktree of the project as PROTECTED and never archives it, and `branch-sweep` only removes worktrees that hold a merged branch. A plain `git worktree remove` is denied by `destructive_git`, because the worktree holds daemon runtime files its own hooks wrote (`untracked/cache-sidecar/`, `untracked/stop-events.jsonl`, `untracked/thread-registry/`), which are not in `branches.cleanup_after_merge.regenerable` nor in `utils/regenerable_paths.py`, plus the agent's own output. No tool removes it.
+
+**Severity**: MEDIUM. Each such worktree, and everything under it, stays in scratch for good and counts against the scratch cap.
+
+**Status**: ✅ Fixed. The three runtime stores are in the self-install regenerable list, and the scratch sweep now archives a detached worktree in scratch (HEAD held by a ref, no tracked change) whole once it is due and then prunes its record; a worktree on an unheld commit, with tracked changes or with a branch stays PROTECTED, its reason naming the fix.
+
+### N881 — docs QA: a file removed mid-build crashes the post-merge report
+
+**Source**: a backgrounded `git merge --ff-only` that moved a plan folder into `Completed/`. A backgrounded Bash call fires PostToolUse when it launches, so `merge_qa_report` ran while the merge was still rewriting the tree.
+
+**Evidence**: `docs_qa/corpus.py` `build_and_save_corpus` lists candidates with `rglob`, then calls `stat()` and `read_text()` unguarded. A file removed in between raised `FileNotFoundError: .../CLAUDE/Plan/<plan>/PLAN.md`, and the handler crash was reported as "blocking for safety". `revalidate_corpus` in the same module already drops a vanished file.
+
+**Severity**: LOW. A spurious block on one tool call; the next sweep rebuilds the corpus.
+
+**Status**: ✅ Fixed. The build now handles an `OSError` as `revalidate_corpus` does: a file gone or unreachable at its `stat` is logged at INFO and left out; one unreadable at its `read_text` keeps a record with no links.

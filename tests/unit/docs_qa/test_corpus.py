@@ -6,11 +6,13 @@ import os
 import subprocess
 from collections.abc import Callable, Generator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.constants.layout import CORE_VENDORED_BUILD_DIR_NAMES
 from claude_code_hooks_daemon.constants.paths import ProjectPath
+from claude_code_hooks_daemon.docs_qa import corpus as corpus_module
 from claude_code_hooks_daemon.docs_qa.corpus import (
     _CACHE_SCHEMA_VERSION,
     COMMON_VENDORED_BUILD_DIR_NAMES,
@@ -536,6 +538,43 @@ class TestBuildAndSaveCorpus:
         (tmp_path / "docs" / "Guide.md").unlink()
         second = build_and_save_corpus(tmp_path, DocumentationPolicy(), index_path)
         assert "docs/Guide.md" not in second.documents
+
+    def test_a_file_removed_after_enumeration_is_dropped_not_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A git merge moving a plan folder runs concurrently with a post-merge
+        # handler: the file is listed, then gone before its stat.
+        _scaffold(tmp_path)
+        vanished = tmp_path / "CLAUDE" / "Vanished.md"
+        listed = [*corpus_module.iter_corpus_paths(tmp_path, DocumentationPolicy()), vanished]
+        monkeypatch.setattr(corpus_module, "iter_corpus_paths", lambda _root, _policy: listed)
+        index_path = tmp_path / "untracked" / "docs-qa" / "index.json"
+
+        corpus = build_and_save_corpus(tmp_path, DocumentationPolicy(), index_path)
+
+        assert "CLAUDE/Vanished.md" not in corpus.documents
+        assert "CLAUDE/Foo.md" in corpus.documents
+
+    def test_a_file_unreadable_after_its_stat_keeps_an_empty_record_not_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Same shape as revalidate_corpus: identity kept, derived fields dropped.
+        _scaffold(tmp_path)
+        target = tmp_path / "CLAUDE" / "Foo.md"
+        real_read_text = Path.read_text
+
+        def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+            if self == target:
+                raise FileNotFoundError(str(self))
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+        index_path = tmp_path / "untracked" / "docs-qa" / "index.json"
+
+        corpus = build_and_save_corpus(tmp_path, DocumentationPolicy(), index_path)
+
+        assert corpus.documents["CLAUDE/Foo.md"].links == ()
+        assert "docs/Guide.md" in corpus.documents
 
 
 class TestCacheSchemaVersioning:

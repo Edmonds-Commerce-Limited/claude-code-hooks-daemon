@@ -38,7 +38,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Final
+from typing import Final, Protocol
 
 from claude_code_hooks_daemon.config.models import ScratchCapsConfig
 from claude_code_hooks_daemon.core.scratch_archive import (
@@ -120,6 +120,17 @@ RESTORE_COMMAND = "hooks-daemon scratch-sweep restore {archive_id}"
 
 #: The :class:`EntryOutcome` outcome of an entry packed, recorded and removed.
 OUTCOME_ARCHIVED = "archived"
+
+
+class WorktreeReleaser(Protocol):
+    """What the apply step needs to release the worktrees of an archived entry."""
+
+    def mark(self, worktree: Path) -> None:
+        """Prove ``worktree`` (still on disk) belongs to this side, before it is archived."""
+
+    def prune(self) -> str:
+        """Drop the stale records after the trees are gone; returns a note."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -305,6 +316,10 @@ class ApplySettings:
     #: the main checkout's too, so expiry would judge the main checkout's archives
     #: by the worktree's claims and references. Reclaim and resume still run.
     expire: bool = True
+    #: The git-side steps for an entry holding a releasable detached worktree (N880):
+    #: ``mark`` before the entry is claimed, ``prune`` once after a pass that archived one.
+    #: None: registrations are left (a worktree evacuation never sets it).
+    release_worktrees: WorktreeReleaser | None = None
 
 
 @dataclass(frozen=True)
@@ -383,6 +398,8 @@ def apply_sweep(
             )
             for row in _pressure_order(report.rows)
         ]
+        if settings.release_worktrees is not None and _archived_a_worktree(report, entries):
+            notes.append(settings.release_worktrees.prune())
         adoptions = unfinished_adoptions(store)
         if adoptions:
             notes.append(
@@ -408,6 +425,14 @@ def apply_sweep(
         unfinished_adoptions=adoptions,
         audit=audit,
         notes=tuple(notes),
+    )
+
+
+def _archived_a_worktree(report: SweepReport, entries: list[EntryOutcome]) -> bool:
+    """True when an entry holding a releasable detached worktree was archived this pass."""
+    holders = {row.name for row in report.rows if row.releasable_worktrees}
+    return any(
+        outcome.outcome == OUTCOME_ARCHIVED and outcome.name in holders for outcome in entries
     )
 
 
@@ -780,6 +805,13 @@ def _apply_row(
     if not row.due and not _consent_holds(root_fd, settings, name):
         # record_claim then ties this inode to the fingerprint, so the chain holds to the claim.
         return EntryOutcome(name, "refused", "not the entry consented to (replaced or unproven)")
+    if settings.release_worktrees is not None:
+        try:
+            for worktree in row.releasable_worktrees:
+                settings.release_worktrees.mark(settings.root / worktree)
+        except (OSError, RuntimeError) as exc:
+            # Unmarked, its record could never be pruned once the tree is archived away.
+            return EntryOutcome(name, "refused", f"worktree not marked as this side's: {exc}")
     archive_id = new_archive_id()
     try:
         # Recorded before the rename, so a leftover claim with no record is not ours.

@@ -25,12 +25,15 @@ import logging
 import os
 import re
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
+from claude_code_hooks_daemon.utils.transcript_stream import iter_lines
 from claude_code_hooks_daemon.utils.transcript_tail import (
     WEIGHT_OUTPUT,
     as_int,
@@ -52,6 +55,11 @@ _PLAN_NUMBER: Final[re.Pattern[str]] = re.compile(
 _INBOUND_MARKER: Final[str] = "<teammate-message"
 
 _STORE_DIGEST_LENGTH: Final[int] = 16
+
+#: An entry untouched for this long is dropped from memory (one hour: longer than
+#: any pause between an agent's requests, short enough that a crashed agent's
+#: request ids do not outlive it for the daemon's life).
+IDLE_EVICTION_SECONDS: Final[float] = 3600.0
 
 
 def plan_key_from(*candidates: str) -> str:
@@ -249,10 +257,27 @@ class TranscriptSpendCache:
     memory only. Thread-safe: the daemon dispatches handlers concurrently.
     """
 
-    def __init__(self, store_dir: Path | None) -> None:
+    def __init__(
+        self, store_dir: Path | None, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self._store_dir = store_dir
+        self._clock = clock
         self._entries: dict[Path, _Entry] = {}
+        self._touched: dict[Path, float] = {}
         self._lock = threading.Lock()
+
+    def _touch(self, transcript: Path) -> None:
+        """Mark ``transcript`` used now and drop every entry idle past the limit.
+
+        Caller holds the lock. An agent that never reaches SubagentStop would
+        otherwise keep its request-id set for the daemon's life; the sidecar (or
+        a rescan) restores an evicted entry, so this costs time, never totals.
+        """
+        now = self._clock()
+        self._touched[transcript] = now
+        for stale in [p for p, seen in self._touched.items() if now - seen > IDLE_EVICTION_SECONDS]:
+            del self._touched[stale]
+            self._entries.pop(stale, None)
 
     def _store_path(self, transcript: Path) -> Path | None:
         if self._store_dir is None:
@@ -302,6 +327,7 @@ class TranscriptSpendCache:
         """
         with self._lock:
             self._entries.pop(transcript, None)
+            self._touched.pop(transcript, None)
 
     def resident(self) -> int:
         """How many transcripts the cache holds in memory."""
@@ -311,6 +337,7 @@ class TranscriptSpendCache:
     def offset_of(self, transcript: Path) -> int:
         """The byte offset parsed so far (0 for a transcript never read)."""
         with self._lock:
+            self._touch(transcript)
             entry = self._entries.get(transcript)
             if entry is None:
                 entry = self._load(transcript)
@@ -324,6 +351,7 @@ class TranscriptSpendCache:
         what an unmeasurable agent means.
         """
         with self._lock:
+            self._touch(transcript)
             entry = self._entries.get(transcript)
             if entry is None:
                 entry = self._load(transcript)
@@ -331,25 +359,28 @@ class TranscriptSpendCache:
                 stat = os.fstat(handle.fileno())
                 if stat.st_ino != entry.inode or stat.st_size < entry.offset:
                     entry = _Entry(inode=stat.st_ino)
-                handle.seek(entry.offset)
-                data = handle.read(stat.st_size - entry.offset)
-            complete = data.rfind(b"\n") + 1
+                # Streamed: only complete lines count, and the offset moves past
+                # exactly those, so a half-written last line is read again later.
+                complete = 0
+                for raw in iter_lines(handle, entry.offset, stat.st_size):
+                    if not raw.terminated:
+                        break
+                    complete += len(raw.data) + 1
+                    if not raw.data.strip():
+                        continue
+                    try:
+                        record = json.loads(raw.data)
+                    except (ValueError, UnicodeDecodeError) as exc:
+                        log_and_continue(
+                            logger,
+                            exc,
+                            reason="a complete line that is not a transcript record carries no usage; it is parsed once, then the offset moves past it",
+                            level=logging.DEBUG,
+                        )
+                        continue
+                    if isinstance(record, dict):
+                        _apply(entry, record)
             moved = complete > 0
-            for line in data[:complete].split(b"\n"):
-                if not line.strip():
-                    continue
-                try:
-                    record = json.loads(line)
-                except (ValueError, UnicodeDecodeError) as exc:
-                    log_and_continue(
-                        logger,
-                        exc,
-                        reason="a complete line that is not a transcript record carries no usage; it is parsed once, then the offset moves past it",
-                        level=logging.DEBUG,
-                    )
-                    continue
-                if isinstance(record, dict):
-                    _apply(entry, record)
             entry.offset += complete
             self._entries[transcript] = entry
             if moved:

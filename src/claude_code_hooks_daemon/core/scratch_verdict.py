@@ -9,9 +9,10 @@ from a walk that did not finish:
    NEWER mtime, never an older one. An entry LIVE only because it is within
    its TTL also carries ``ttl_hold``: the verdict the remaining rungs give it.
 2. STUCK: liveness could not be read (no process working directory was
-   readable, or some pids were not), the walk did not finish, or a file has
-   another name outside the entry. Nothing is concluded about an entry that
-   was not read whole.
+   readable, or some pids were not), or the walk did not finish. Nothing is
+   concluded about an entry that was not read whole. A hard link is not a
+   reason: its other name keeps the bytes, and the archive stores them by
+   content.
 3. KEPT: a ``.scratch-keep`` of any kind directly in the entry (a human's
    pin, R15; an agent may not create one, ``R-SCRATCH-KEEP-MARKER``). An
    agent's bounded pause is a keep on the ARCHIVE, not an entry verdict.
@@ -476,12 +477,6 @@ def judge(
         return result(Verdict.STUCK, f"liveness unknown: {liveness_unknown}")
     if not walk.complete:
         return result(Verdict.STUCK, walk.reason)
-    if stats.multi_linked:
-        count = len(stats.multi_linked)
-        return result(
-            Verdict.STUCK,
-            f"{count} file(s) have another name outside the entry, first {stats.multi_linked[0]}",
-        )
     if tracked is None:
         return result(Verdict.STUCK, TRACKED_UNKNOWN)
     if references.unknown:

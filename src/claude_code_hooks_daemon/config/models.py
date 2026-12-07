@@ -2035,11 +2035,57 @@ class ChainConfig(BaseModel):
         return None
 
 
+#: The lowest non-zero ``daemon.memory.rss_ceiling_mib``. A ceiling under what a
+#: freshly started daemon already holds would recycle it on every hook call.
+RSS_CEILING_FLOOR_MIB: Final = 256
+
+
+class MemoryConfig(BaseModel):
+    """Daemon memory options (Plan 00648 Task 3.1).
+
+    Attributes:
+        rss_ceiling_mib: Resident memory, in MiB, past which the daemon recycles
+            itself: it finishes in-flight requests, exits cleanly, and the next
+            hook call lazy-starts a fresh one. 0 disables the ceiling; a value
+            below ``RSS_CEILING_FLOOR_MIB`` is raised to it with a warning. The default is
+            about twice the 350 MiB high-water seen on a live daemon.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rss_ceiling_mib: int = Field(
+        default=768,
+        description="RSS in MiB past which the daemon recycles itself; 0 disables",
+    )
+
+    @field_validator("rss_ceiling_mib")
+    @classmethod
+    def _zero_or_at_least_the_floor(cls, value: int) -> int:
+        """Raise a ceiling a fresh daemon would already be over to the floor.
+
+        Clamped, not refused: an invalid config puts the daemon in degraded
+        mode, which is far worse than a ceiling a little higher than asked.
+        """
+        if value < 0:
+            raise ValueError(f"rss_ceiling_mib must be 0 (off) or positive, got {value}")
+        if 0 < value < RSS_CEILING_FLOOR_MIB:
+            logger.warning(
+                "daemon.memory.rss_ceiling_mib %d is below the %d MiB floor (a fresh daemon "
+                "would recycle on every hook call); using %d",
+                value,
+                RSS_CEILING_FLOOR_MIB,
+                RSS_CEILING_FLOOR_MIB,
+            )
+            return RSS_CEILING_FLOOR_MIB
+        return value
+
+
 class DaemonConfig(BaseModel):
     """Configuration for the daemon server.
 
     Attributes:
         idle_timeout_seconds: Seconds of inactivity before shutdown
+        memory: Memory options, including the RSS ceiling (Plan 00648)
         log_level: Logging level
         socket_path: Custom socket path (None = auto). EXEMPT from the
             repository-relative rule (Plan 00303): an AF_UNIX socket is
@@ -2081,6 +2127,10 @@ class DaemonConfig(BaseModel):
     idle_timeout_seconds: Annotated[int, Field(ge=1)] = Field(
         default=600,
         description="Idle timeout in seconds",
+    )
+    memory: MemoryConfig = Field(
+        default_factory=MemoryConfig,
+        description="Memory options: the RSS ceiling that recycles a bloated daemon",
     )
     log_level: LogLevel = Field(default=LogLevel.INFO, description="Log level")
     socket_path: str | Path | None = Field(default=None, description="Custom socket path")

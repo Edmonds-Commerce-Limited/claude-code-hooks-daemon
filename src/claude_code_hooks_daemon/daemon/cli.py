@@ -39,6 +39,7 @@ import shutil
 import socket
 import subprocess  # nosec B404 - subprocess used for daemon management (systemctl) only
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -135,6 +136,7 @@ from claude_code_hooks_daemon.daemon.process_verification import (
     is_this_users_process,
     root_names_project,
 )
+from claude_code_hooks_daemon.daemon.rss_ceiling import rss_ceiling_status_lines
 from claude_code_hooks_daemon.daemon.server import (
     DaemonAlreadyRunningError,
     DaemonIdentity,
@@ -172,10 +174,6 @@ from claude_code_hooks_daemon.install.relay_deploy import (
     relay_binary_missing_warning,
 )
 from claude_code_hooks_daemon.install.relay_repair import relay_repair_status_lines
-from claude_code_hooks_daemon.install.release_notes import load_release_notes_between
-from claude_code_hooks_daemon.install.repair_install import repair_install, settings_path
-from claude_code_hooks_daemon.issue_report.build import build_report
-from claude_code_hooks_daemon.issue_report.upstream import filing_command
 from claude_code_hooks_daemon.qa.full_qa_lock import host_lock_path as qa_host_lock_path
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.claude_config import claude_config_dir, is_in_claude_config_dir
@@ -211,7 +209,6 @@ from claude_code_hooks_daemon.utils.permission_surface import (
 )
 from claude_code_hooks_daemon.utils.plugin_hooks import ACKNOWLEDGED_PLUGINS_OPTION, health_lines
 from claude_code_hooks_daemon.utils.relay_host import relay_fix_subcommand
-from claude_code_hooks_daemon.utils.report_scrubbing import scrub_report
 from claude_code_hooks_daemon.utils.safe_signal import (
     DaemonStop,
     RefusedSignalTarget,
@@ -245,6 +242,7 @@ if TYPE_CHECKING:
     from claude_code_hooks_daemon.daemon.project_handler_health import (
         ProjectHandlerHealthState,
     )
+    from claude_code_hooks_daemon.daemon.tracemalloc_profile import TracemallocProfiler
     from claude_code_hooks_daemon.daemon.worktree_evacuate import EvacuateSeams
     from claude_code_hooks_daemon.rule_explain.checks import CheckEntry
 
@@ -810,6 +808,26 @@ def _flush_before_fork() -> None:
             _detach_from_a_closed_reader(stream)
 
 
+def _start_memory_profile(project_path: Path) -> "TracemallocProfiler | None":
+    """Start the opt-in tracemalloc profile (Plan 00648); a bad setting is logged, not fatal.
+
+    Returns the running profiler, which the caller finishes at shutdown, or None.
+    """
+    from claude_code_hooks_daemon.daemon import tracemalloc_profile
+
+    profiler: TracemallocProfiler | None = None
+    try:
+        profiler = tracemalloc_profile.start_if_enabled(project_path, os.environ)
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="the tracemalloc profile is a diagnostic: a mistyped setting is reported loudly and the daemon starts without it",
+            level=logging.ERROR,
+        )
+    return profiler
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     """Start daemon in background.
 
@@ -1126,13 +1144,26 @@ def _start_under_launch_lock(
         published.append(True)
         launch.release()
 
+    def _release_discovery() -> None:
+        # At shutdown START, before the socket path is unlinked: a successor
+        # writes the same file (the same socket path under the AF_UNIX
+        # fallback) only after it binds, so removing it any later could delete
+        # the successor's. A path comparison cannot tell the two apart.
+        if published:
+            published.clear()
+            cleanup_socket_discovery_file(project_path)
+
     daemon = HooksDaemon(
         daemon_config,
         controller,
         start_lock_waiting=reporter.start_lock_waiting,
         serving=_serving,
+        runtime_paths_released=_release_discovery,
         deferred_startup=controller.take_deferred_startup(),
+        untracked_dir=_daemon_untracked_dir(project_path),
     )
+
+    memory_profile = _start_memory_profile(project_path)
 
     try:
         asyncio.run(daemon.start())
@@ -1152,9 +1183,13 @@ def _start_under_launch_lock(
         traceback.print_exc()
         sys.exit(1)
     finally:
+        if memory_profile is not None:
+            memory_profile.finish()
         launch.release()
-        if published:
-            cleanup_socket_discovery_file(project_path)
+        # Only a daemon that never reached shutdown (a crash): a shutdown has
+        # already released the file at its start, and may since have lost it
+        # to a successor.
+        _release_discovery()
 
     sys.exit(0)
 
@@ -1712,6 +1747,24 @@ def _load_status_transport_config(project_path: Path) -> _StatusTransport:
         return _StatusTransport(None, f"{location}: {first['msg']}")
 
 
+def _rss_ceiling_status_lines(project_path: Path) -> list[str]:
+    """The RSS-ceiling lines for ``status``; an unreadable config is said, never dropped."""
+    try:
+        ceiling_mib = Config.find_and_load(project_path).daemon.memory.rss_ceiling_mib
+    except (FileNotFoundError, PydanticValidationError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                "cmd_status: no readable config means no ceiling to report; the transport "
+                "check already names an invalid config loudly"
+            ),
+            level=logging.DEBUG,
+        )
+        return ["RSS ceiling: unknown (config unreadable)"]
+    return rss_ceiling_status_lines(ceiling_mib, _daemon_untracked_dir(project_path))
+
+
 def _print_transport_status_warnings(project_path: Path, transport: _StatusTransport) -> None:
     """Print the loud transport WARNING lines: unreadable config, or an unusable relay binary."""
     if transport.problem is not None:
@@ -1772,6 +1825,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("Daemon: NOT RUNNING")
         print(f"Socket: {socket_path}")
         print(f"PID file: {pid_path}")
+        # A recycled daemon is not running until the next hook call: this is
+        # when an operator asks what happened.
+        for line in _rss_ceiling_status_lines(project_path):
+            print(line)
         _print_install_stamp_line()
         for line in last_build_lines(_daemon_untracked_dir(project_path).parent):
             print(line)
@@ -1786,6 +1843,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     print("Daemon: RUNNING")
     print(f"PID: {pid}")
     print(memory_status_line(pid))
+    for line in _rss_ceiling_status_lines(project_path):
+        print(line)
     print(f"Socket: {socket_path} ({'exists' if socket_exists else 'MISSING'})")
     print(f"PID file: {pid_path}")
     _print_install_stamp_line()
@@ -7229,14 +7288,97 @@ def _scratch_pressure_notice(report: Any, pressure: Any) -> str:
     )
 
 
+#: The one running ``scratch-inventory-refresh`` child, if any (single-flight guard).
+_inventory_child: "subprocess.Popen[bytes] | None" = None
+_inventory_child_lock = threading.Lock()
+#: How much of a failed refresh child's stderr reaches the daemon log (characters).
+_INVENTORY_CHILD_STDERR_TAIL = 2000
+
+
+def cmd_scratch_inventory_refresh(args: argparse.Namespace) -> int:
+    """``scratch-inventory-refresh``: internal; classify once and write the cached inventory.
+
+    Run as a short-lived child of the daemon (Plan 00648 Task 2.5) so the
+    classification's memory goes back to the OS when it exits instead of staying
+    in the daemon as allocator high-water.
+
+    Returns:
+        0 when the file was written; 1 on failure, leaving the cached file unchanged.
+    """
+    repo = get_project_path(getattr(args, "project_root", None))
+    try:
+        _refresh_scratch_inventory(repo)
+    except Exception as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="scratch inventory refresh failed; the cached file is unchanged",
+            level=logging.ERROR,
+        )
+        return 1
+    return 0
+
+
 def start_scratch_inventory_refresh(repo: Path) -> Any:
-    """Refresh ``untracked/scratch-inventory.json`` in a background thread.
+    """Refresh ``untracked/scratch-inventory.json`` in a detached child process.
 
     The SessionStart entry point of Plan 00627 Task 5.1: one fresh
     classification of the project's scratch root with the default budget,
-    exactly what ``scratch-sweep`` runs. Returns the thread, or ``None`` when a
-    refresh is already running.
+    exactly what ``scratch-sweep`` runs, done by ``scratch-inventory-refresh``
+    in its own process. Returns the child, or ``None`` when the previous child
+    is still running.
     """
+    global _inventory_child
+    with _inventory_child_lock:
+        if _inventory_child is not None and _inventory_child.poll() is None:
+            return None
+        # -P: the cwd is the project, whose own top-level modules must not shadow ours.
+        argv = [
+            sys.executable,
+            "-P",
+            "-m",
+            DAEMON_CLI_MODULE,
+            "--project-root",
+            str(repo),
+            "scratch-inventory-refresh",
+        ]
+        child = subprocess.Popen(  # nosec B603 - fixed argv, no shell
+            argv,
+            cwd=repo,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        _inventory_child = child
+    reaper = threading.Thread(
+        target=_reap_inventory_child, args=(child,), name="scratch-inventory-reaper", daemon=True
+    )
+    try:
+        reaper.start()
+    except RuntimeError:
+        # Nothing would drain the child's stderr or reap it: end it here.
+        child.kill()
+        child.communicate()
+        with _inventory_child_lock:
+            _inventory_child = None
+        raise
+    return child
+
+
+def _reap_inventory_child(child: "subprocess.Popen[bytes]") -> None:
+    """Wait for the refresh child so no zombie outlives it; log its stderr if it failed."""
+    _, err = child.communicate()
+    if child.returncode:
+        logger.error(
+            "scratch inventory refresh child exited %d; the cached file is unchanged: %s",
+            child.returncode,
+            (err or b"").decode("utf-8", errors="replace")[-_INVENTORY_CHILD_STDERR_TAIL:],
+        )
+
+
+def _refresh_scratch_inventory(repo: Path) -> None:
+    """Classify the project's scratch root and write the cached inventory file."""
     from claude_code_hooks_daemon.core import scratch_inventory
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
 
@@ -7258,9 +7400,10 @@ def start_scratch_inventory_refresh(repo: Path) -> Any:
         process_cwds=None,
         git_runner=None,
     )
-    return scratch_inventory.refresh_in_background(
+    scratch_inventory.refresh_inventory(
         repo / "untracked" / scratch_inventory.INVENTORY_FILE,
         lambda: sources.classify(sweep_root),
+        now=time.time(),
         caps=config.scratch.caps,
         store=lambda: _scratch_store_status(sources.store_path, sources.retention_hours()),
     )
@@ -7666,6 +7809,7 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
     )
     from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, find_gnu_tar
     from claude_code_hooks_daemon.core.scratch_references import build_references
+    from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
 
     try:
         tar = find_gnu_tar()
@@ -7724,6 +7868,8 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         # so expiry here would judge the main checkout's archives by this
         # checkout's claims and references (Task 6.2 row): expire nothing.
         expire=(sources.store_checkout or sources.repo).resolve() == sources.repo.resolve(),
+        # A detached worktree the sweep archives has its record pruned afterwards (N880).
+        release_worktrees=WorktreeRelease(sources.repo),
     )
     if not settings.expire:
         print(
@@ -10282,6 +10428,8 @@ def cmd_repair_install(args: argparse.Namespace) -> int:
         0 when nothing is broken (and, with ``--check``, nothing would change);
         1 otherwise.
     """
+    from claude_code_hooks_daemon.install.repair_install import repair_install, settings_path
+
     project_root = (args.project_root or Path.cwd()).resolve()
     try:
         report = repair_install(project_root, check=args.check)
@@ -13464,6 +13612,9 @@ def cmd_issue_report(args: argparse.Namespace) -> int:
         print(f"Cannot generate an issue report: {error}")
         return 1
 
+    from claude_code_hooks_daemon.install.release_notes import load_release_notes_between
+    from claude_code_hooks_daemon.issue_report.build import build_report
+    from claude_code_hooks_daemon.issue_report.upstream import filing_command
     from claude_code_hooks_daemon.version import __version__ as installed
 
     daemon_root = _issue_report_daemon_root()
@@ -13556,6 +13707,8 @@ def _scrub_bug_report(report: str, project_path: Path) -> str:
     the whole document passes through this one call on its way to disk or
     stdout.
     """
+    from claude_code_hooks_daemon.utils.report_scrubbing import scrub_report
+
     return scrub_report(
         report,
         project_root=project_path,
@@ -15697,6 +15850,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", dest="status_json", action="store_true", help="Print the archives as JSON"
     )
     parser_scratch_sweep.set_defaults(func=cmd_scratch_sweep)
+
+    # Internal (Plan 00648 Task 2.5): the daemon spawns this; it has no help line.
+    parser_scratch_inventory_refresh = subparsers.add_parser(
+        "scratch-inventory-refresh", help=argparse.SUPPRESS
+    )
+    parser_scratch_inventory_refresh.set_defaults(func=cmd_scratch_inventory_refresh)
 
     # scratch command (Plan 00627 Task 4.2): entries in the session directory.
     parser_scratch = subparsers.add_parser(

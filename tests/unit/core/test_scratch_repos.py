@@ -485,6 +485,52 @@ class TestRecoverableCommits:
         assert findings.stuck == ()
         assert "e/.git" in findings.p4_covered
 
+    def test_annotated_tags_on_a_pushed_commit_count_once_not_twice(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A tag object and the commit it peels to are one tip, not two: the reflog
+        # listing names the commit and the ref listing named the tag object.
+        repo = gp.clone("e")
+        for number in range(3):
+            git(repo, "tag", "-a", "-m", f"tag {number}", f"v{number}", "origin/main")
+        git(gp.project, "fetch", "-q", "origin")
+        monkeypatch.setattr("claude_code_hooks_daemon.core.scratch_repos.MAX_TIPS", 1)
+        findings = _classify(gp, "e")
+        assert findings.protected == ()
+        assert findings.stuck == ()
+        assert "e/.git" in findings.p4_covered
+
+    def test_deep_pushed_history_is_not_counted_as_tips(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The reflog listing is capped; a cap that made git walk history would report
+        # ancestors as tips and protect every clone with more than MAX_TIPS commits.
+        for number in range(6):
+            commit_file(gp.project, f"deep{number}.txt", f"{number}\n")
+        git(gp.project, "push", "-q", "origin", "main")
+        gp.clone("e")
+        git(gp.project, "fetch", "-q", "origin")
+        monkeypatch.setattr("claude_code_hooks_daemon.core.scratch_repos.MAX_TIPS", 2)
+        findings = _classify(gp, "e")
+        assert findings.protected == ()
+        assert findings.stuck == ()
+        assert "e/.git" in findings.p4_covered
+
+    def test_an_annotated_tag_on_an_unpushed_commit_still_protects_the_clone(
+        self, gp: GitProject
+    ) -> None:
+        repo = gp.clone("e")
+        commit_file(repo, "lost.txt", "only here\n")
+        git(repo, "tag", "-a", "-m", "keep", "keep-me")
+        git(repo, "reset", "-q", "--hard", "origin/main")
+        # Leave the tag as the only thing holding the commit: the reset keeps it in
+        # the HEAD reflog and in ORIG_HEAD, which would protect the clone on their own.
+        git(repo, "reflog", "expire", "--expire=now", "--all")
+        git(repo, "update-ref", "-d", "ORIG_HEAD")
+        findings = _classify(gp, "e")
+        assert _UNHELD in " ".join(findings.protected)
+        assert findings.p4_covered == ()
+
 
 class TestWorktreesAndOutsidePointers:
     def test_a_registered_worktree_of_the_project_is_protected(self, gp: GitProject) -> None:

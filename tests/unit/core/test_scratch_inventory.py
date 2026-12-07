@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 from claude_code_hooks_daemon.config.models import ScratchCapsConfig
 from claude_code_hooks_daemon.core.scratch_archive_status import ArchiveStatus, StoreStatus
@@ -17,7 +18,6 @@ from claude_code_hooks_daemon.core.scratch_inventory import (
     inventory_counts,
     inventory_from_report,
     read_inventory,
-    refresh_in_background,
     refresh_inventory,
     write_inventory,
 )
@@ -234,34 +234,19 @@ def test_refresh_feeds_the_previous_level_forward(tmp_path: Path) -> None:
     assert second.cap_level is CapLevel.BLOCK
 
 
-def test_background_refresh_writes_and_never_raises(tmp_path: Path) -> None:
+def test_refresh_writes_the_file(tmp_path: Path) -> None:
     path = tmp_path / "inv.json"
-    thread = refresh_in_background(path, lambda: _report(_row("a")), caps=_caps())
-    assert thread is not None
-    thread.join(5)
+    refresh_inventory(path, lambda: _report(_row("a")), now=NOW, caps=_caps())
     assert read_inventory(path).inventory is not None
 
+
+def test_a_failing_classification_leaves_no_file(tmp_path: Path) -> None:
     def boom() -> SweepReport:
         raise OSError("gone")
 
-    failing = refresh_in_background(tmp_path / "other.json", boom, caps=_caps())
-    assert failing is not None
-    failing.join(5)
+    with pytest.raises(OSError):
+        refresh_inventory(tmp_path / "other.json", boom, now=NOW, caps=_caps())
     assert read_inventory(tmp_path / "other.json").problem == "missing"
-
-
-def test_a_second_refresh_while_one_runs_is_skipped(tmp_path: Path) -> None:
-    gate = threading.Event()
-
-    def slow() -> SweepReport:
-        gate.wait(5)
-        return _report()
-
-    first = refresh_in_background(tmp_path / "inv.json", slow, caps=_caps())
-    assert refresh_in_background(tmp_path / "inv.json", slow, caps=_caps()) is None
-    gate.set()
-    assert first is not None
-    first.join(5)
 
 
 def test_entries_are_inventory_entries() -> None:

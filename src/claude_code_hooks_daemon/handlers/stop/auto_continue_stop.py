@@ -310,6 +310,23 @@ def _transcript_size(hook_input: dict[str, Any]) -> int | None:
         return None
 
 
+_UNSTATABLE_SIGNATURE = (-1, -1)
+
+
+def _transcript_signature(transcript_path: str) -> tuple[int, int]:
+    """Return ``(size, mtime_ns)`` of the transcript, or ``_UNSTATABLE_SIGNATURE``.
+
+    The freshness poll compares signatures to tell whether the file changed
+    since its last parse. A file that cannot be stat-ed has a signature no real
+    file has, so it is parsed once, and parsed again the moment it appears.
+    """
+    try:
+        stat = Path(transcript_path).stat()
+    except OSError:
+        return _UNSTATABLE_SIGNATURE
+    return (stat.st_size, stat.st_mtime_ns)
+
+
 def _quoted_spans(text: str) -> tuple[tuple[int, int], ...]:
     """Character ranges of quoted spans -- backtick, double, or single quoted.
 
@@ -1355,8 +1372,17 @@ class AutoContinueStopHandler(StopHandlerBase):
         transcript_path = getattr(reader, "_path", None)
         if not transcript_path:
             return None
+        parsed_signature: tuple[int, int] | None = None
         for _ in range(_HAS_EXPLANATION_RETRY_ATTEMPTS):
             time.sleep(_HAS_EXPLANATION_RETRY_DELAY_SECONDS)
+            # Plan 00648 Task 2.2: a file unchanged since the last parse holds
+            # nothing new, and that parse already rejected it. Skipping makes the
+            # poll cost one stat per attempt, not a tail parse that grows with
+            # the transcript.
+            signature = _transcript_signature(transcript_path)
+            if signature == parsed_signature:
+                continue
+            parsed_signature = signature
             retry_reader = TranscriptReader()
             # Bounded tail read (Plan 00177): a whole-file re-parse per poll
             # iteration on a large transcript is exactly what blows the client
