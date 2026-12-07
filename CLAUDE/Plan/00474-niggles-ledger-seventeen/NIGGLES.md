@@ -10282,4 +10282,64 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM. Repeated stop blocks, and a proposed command that would delete the shared checkout if git allowed it.
 
-**Status**: ✅ Fixed. `_in_main_worktree` now reports unknown separately; an unknown main worktree leaves the branch unjudged and marks the judgement incomplete, so a removal is never offered on a guess.
+**Status**: ✅ Fixed. `_in_main_worktree` now reports unknown separately. An unknown main worktree turns the merged finding into an advisory one: it carries a note saying the main worktree could not be read, and its commands offer no worktree removal, so a removal is never offered on a guess and the stop is not blocked.
+
+### N882 — secret guard: a jq filter regex in `$(...)` or after a keyword is read as a path
+
+**Source**: a coordinator's `jq` call whose filter held a regex (`test("...")`) inside a command substitution was denied by R-SECRET-BASH-MENTION.
+
+**Evidence**: `utils/secret_file_matching.py` exempts the jq program position only for a `jq` at the head of a plain command. A `jq` inside `$(...)`, or after a shell keyword (`! if then else elif do while until time`), had its program judged as a path, and a regex token there matched a protected-path glob.
+
+**Severity**: LOW. A false deny on a read-only command; rewording the command avoids it.
+
+**Status**: ✅ Fixed (PR #453). The program-position exemption also covers a `jq` inside `$(...)` and after those keywords. Backticks, `(`, `<(`, arrays, `eval`, wrappers and double-quoted substitutions stay fail-closed.
+
+### N884 — secret guard: the PlanScriptStandards R1 script header is read as a protected path
+
+**Source**: a consuming project's coordinator, from a sub-agent writing a plan script; reproduced in this repository on 2026-12-07 while writing a scratch helper script.
+
+**Evidence**: a `Write` of a bash script containing the standard header line that builds the script directory from `cd`, `dirname` and `BASH_SOURCE[0]` was denied by R-SECRET-SCRIPT-AUTHOR, naming "an SSH private key (entry 5 of 6)" and a `*` token on that line. The reporter also saw `git -C "${VAR}"` denied, and R-SECRET-BASH-MENTION denying a Bash command holding the same text. Neither names a protected path.
+
+**Severity**: MEDIUM. An agent cannot write a standards-compliant plan script through `Write`/`Edit`; the reporter's agent assembled it with `awk` and `cp` instead, a route the content guards do not see.
+
+**Status**: Open. Wanted: the header line and a variable `git -C` are not judged as protected paths. Fixture: the R1 header from the consuming project's `CLAUDE/PlanScriptStandards.md` must pass.
+
+### N885 — events: register the Claude Code 2.1.335 `Interrupt` hook event
+
+**Source**: the v3.77.0 Claude Code changelog review (`subagent-reports/261207-claude-code-review-v3.77.0.md`, adopt row).
+
+**Evidence**: 2.1.335 added an `Interrupt` hook event that fires when a turn is interrupted and says who stopped it. `constants/events.py` does not list it.
+
+**Severity**: LOW. A missed capability; it could feed the usage-pause, cron and stop-gate logic.
+
+**Status**: Open.
+
+### N886 — events: register the 2.1.332 `PreSkillShellCommand` event and guard skill-inline shell commands
+
+**Source**: the v3.77.0 Claude Code changelog review (adopt row).
+
+**Evidence**: 2.1.332 added `PreSkillShellCommand`, which can refuse a skill's or command's inline shell commands as it loads. The daemon's shell-command guards fire on Bash only, so those commands pass unguarded. Naming the event in settings makes Claude Code 2.1.331 and older open a dialog at start, so registration must be gated on version.
+
+**Severity**: MEDIUM. Skill-inline shell commands bypass `destructive_git`, `sed_blocker` and the other Bash guards.
+
+**Status**: Open.
+
+### N887 — session state: `used_percentage` now counts against the auto-compact window
+
+**Source**: the v3.77.0 Claude Code changelog review (conflict row).
+
+**Evidence**: 2.1.336 changed the status line's `used_percentage` and `remaining_percentage` to count against the auto-compact window. `core/session_state.py` stores `used_percentage` as `context_used_percentage`, documented as full-window usage.
+
+**Severity**: LOW. Any consumer that assumes full-window semantics now reads a higher figure; full-window usage is `total_input_tokens / context_window_size`.
+
+**Status**: Open. Check every consumer of `context_used_percentage` and fix the documented meaning.
+
+### N888 — cron refresh: recurring tasks now live 30 days, not 7
+
+**Source**: the v3.77.0 Claude Code changelog review (conflict row).
+
+**Evidence**: 2.1.330 made recurring scheduled tasks and `/loop` run up to 30 days while their session keeps running; tasks made before it still end at 7. `utils/cron_refresh.py` assumes a 7-day expiry and rejects `refresh_after_days` at or above 7.
+
+**Severity**: LOW. Refreshing early is harmless; the bound is only stale.
+
+**Status**: Open. Make the expiry horizon version-aware.
