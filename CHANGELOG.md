@@ -44,6 +44,8 @@ _Scratch management with per-session directories, TTLs and an archive-before-rem
 ### Fixed
 
 - Secret guard: a link loop no longer makes it deny every word; a quoted message that only names a protected glob, a `cd` operand, a jq filter (`//`, `gh api --jq`), a plain glob and a harmless project link in a project with many link folders are no longer denied; a word is resolved through a link instead of being denied by name.
+- Secret guard: a teamchat message sent on stdin (quoted heredoc, single-quoted here-string or one literal `printf`/`echo` pipe) is no longer judged as a path mention, while a quoted multi-word argument that names an existing file is now always one (Plan 00474, N744/N760).
+- Secret guard: a jq filter regex inside `$(...)` or after a compound-command keyword is read as a program, not a path (Plan 00474, N882).
 - `git restore` of a tracked file left at zero bytes, `git checkout <commit> -- <path>` when nothing local can be lost, and removing a worktree whose detached HEAD is held by patch are no longer refused.
 - A remote branch held by another surviving branch, a held commit plus empty commits, and a closed unmerged pull request's branch can be deleted; a `github.com-<suffix>` ssh host alias is read as GitHub.
 - An empty `daemon.languages: []` is read as unset everywhere; `check-config-migrations` no longer recommends handlers that have gone; the optimise step finds its manifests in a self-install.
