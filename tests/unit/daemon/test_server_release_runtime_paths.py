@@ -72,10 +72,13 @@ class TestOwnership:
     def test_leaves_socket_replaced_by_a_successor(self, untracked_dir: Path) -> None:
         daemon = _daemon(untracked_dir)
         socket_path, pid_path = _own(daemon, os.getpid())
-        socket_path.unlink()
-        socket_path.write_text("successor")
+        # A live listener keeps its bound inode, so the successor's entry can never
+        # reuse that inode number; hold it open the same way.
+        with socket_path.open("rb"):
+            socket_path.unlink()
+            socket_path.write_text("successor")
 
-        daemon._release_runtime_paths()
+            daemon._release_runtime_paths()
 
         assert socket_path.read_text() == "successor"
         assert not pid_path.exists()

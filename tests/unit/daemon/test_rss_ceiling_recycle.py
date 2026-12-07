@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -178,7 +179,9 @@ def test_a_recycling_daemon_leaves_the_paths_before_it_drains_so_a_successor_ser
         old = _daemon(tmp_path, old_controller, rss, CEILING_MIB, pid_file)
         old_run = asyncio.create_task(old.start())
         await asyncio.wait_for(old.started_event.wait(), timeout=scaled_seconds(20))
-        pid_file.write_text("1")
+        # The PID file names its owner; both daemons share this process, so the
+        # old one owns it by this pid and the successor's "2" is not the old one's.
+        pid_file.write_text(str(os.getpid()))
 
         in_flight = asyncio.create_task(_call(socket_path))
         await asyncio.to_thread(old_controller.entered.wait, scaled_seconds(20))

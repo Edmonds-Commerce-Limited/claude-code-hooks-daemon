@@ -90,7 +90,7 @@ SUPPORTED_VERSIONS: Final[frozenset[int]] = frozenset({1})
 DEFAULT_TTL_SECONDS: Final[float] = 60.0
 #: Most sessions :class:`SeatContextResolver` remembers at once (review F8).
 MAX_CACHE_ENTRIES: Final[int] = 256
-#: Longest the probe waits to reap a killed leader (v3.77.0 Step 10 review N1).
+#: Longest the probe waits to reap a killed leader (release code review N1).
 REAP_TIMEOUT_SECONDS: Final[float] = 5.0
 #: ``whoami`` exit code: no session here (outside one, or before the seat link).
 EXIT_NO_SESSION: Final[int] = 69
