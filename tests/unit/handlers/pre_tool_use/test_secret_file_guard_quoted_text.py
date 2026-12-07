@@ -531,6 +531,13 @@ class TestRegexInsideAQuotedProgramIsNotAGlob:
             "for n in a; do jq -r {f} vault/" + _PROTECTED_NAME + "; done",
             "eval jq -r {f} notes/a.txt",
             "timeout 5 jq -r {f} notes/a.txt",
+            'x="$(jq -r {f} notes/a.txt)"',
+            "x=`jq -r {f} notes/a.txt`",
+            "a=(jq -r {f} notes/a.txt)",
+            "cat <(jq -r {f} notes/a.txt)",
+            "x=$(jq --rawfile v vault/" + _PROTECTED_NAME + " {f} notes/a.txt)",
+            "x=$(jq -f vault/" + _PROTECTED_NAME + " notes/a.txt)",
+            "if cat vault/" + _PROTECTED_NAME + "; then jq -r {f} notes/a.txt; fi",
         ],
     )
     def test_a_real_mention_or_unplaced_program_still_denies(

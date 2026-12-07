@@ -2872,8 +2872,10 @@ def _gh_api_jq_value_index(args: list[str], target: int) -> bool:
 def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     """Whether the occurrence at ``command[start:end]`` sits in a word that is a jq program.
 
-    Fails closed: a substitution, a redirect, a wrapper, an unreadable word or
-    an option this reading cannot place leaves the word judged as a path.
+    A ``$(`` substitution and a leading compound-command keyword are placed.
+    Fails closed: a backtick, ``(`` or ``<(`` substitution, a double-quoted
+    substitution, a redirect, a wrapper, an unreadable word or an option this
+    reading cannot place leaves the word judged as a path.
     """
     segment_start, _ = _scan_shell_prefix(command[:start])
     if (
