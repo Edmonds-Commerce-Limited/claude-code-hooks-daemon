@@ -631,7 +631,7 @@ class TestAWideCdInAProjectWithNoLinkOut:
         [
             'cd "$(git rev-parse --show-toplevel)" && ls t',
             "cd $(git rev-parse --show-toplevel) && make test",
-            "cd `git rev-parse --show-toplevel` && ls",
+            "cd `git rev-parse --show-toplevel` && ls t",
             'cd t/d00 && cd "$(git rev-parse --show-toplevel)" && grep -r x t/d01',
         ],
     )

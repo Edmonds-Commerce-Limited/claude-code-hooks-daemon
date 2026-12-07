@@ -99,6 +99,7 @@ _PLAIN_PROCESS_FILES: frozenset[str] = frozenset(
         "cgroup",
         "cmdline",
         "comm",
+        "gid_map",
         "io",
         "limits",
         "loginuid",
@@ -111,11 +112,13 @@ _PLAIN_PROCESS_FILES: frozenset[str] = frozenset(
         "sched",
         "schedstat",
         "sessionid",
+        "setgroups",
         "smaps",
         "smaps_rollup",
         "stat",
         "statm",
         "status",
+        "uid_map",
         "wchan",
     }
 )
