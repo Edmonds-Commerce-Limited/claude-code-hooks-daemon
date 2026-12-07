@@ -435,11 +435,12 @@ class TestDeliberateRefusalIsNotACrash:
         with patch.object(
             WorktreeCreateHandler,
             "_judge_branch_cap",
-            side_effect=BranchCapError("BLOCKED [R-X]\ncap reached"),
+            side_effect=BranchCapError("cap reached"),
         ):
             decision, reason = self._execute(repo, strict)
         assert decision == Decision.DENY
-        assert "BLOCKED [R-X]\ncap reached" in reason
+        assert "BLOCKED [R-WORKTREE-CREATE-REFUSED]" in reason
+        assert "cap reached" in reason
         assert "crashed" not in reason
 
     def test_a_real_crash_still_reads_as_a_crash(self, repo: Path) -> None:
@@ -447,6 +448,22 @@ class TestDeliberateRefusalIsNotACrash:
             decision, reason = self._execute(repo, True)
         assert decision == Decision.DENY
         assert "crashed" in reason
+
+    def test_a_real_crash_in_non_strict_mode_gives_no_path_and_is_no_refusal(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        chain = HandlerChain()
+        chain.add(WorktreeCreateHandler())
+        with (
+            patch.object(WorktreeCreateHandler, "_seed_entries", side_effect=ValueError("boom")),
+            caplog.at_level("ERROR"),
+        ):
+            outcome = chain.execute({"cwd": str(repo), "name": "w"}, strict_mode=False)
+        assert outcome.result.worktree_path is None
+        assert outcome.result.rule != "R-WORKTREE-CREATE-REFUSED"
+        assert "R-WORKTREE-CREATE-REFUSED" not in str(outcome.result.reason)
+        assert "raised exception" in caplog.text  # logged as a crash, not chosen
+        assert not (repo / ".claude" / "worktrees").exists()
 
 
 class TestChainDenyNamesTheCause:

@@ -125,7 +125,15 @@ class SeedRefusal(WorktreeRefusal, WorktreeSeedError):
 
 
 class BranchCapError(WorktreeRefusal):
-    """The new worktree's branch would exceed ``branches.wip.cap``."""
+    """A branch-pool rule (the cap, dormancy, ...) refuses the new worktree's branch.
+
+    The message names ``rule_id`` in its first line; ``handle`` records the
+    verdict under it, beneath this handler's single headline.
+    """
+
+    def __init__(self, message: str, rule_id: str = RuleID.BRANCH_WIP_CAP) -> None:
+        super().__init__(message)
+        self.rule_id = rule_id
 
 
 class _WorktreeAddError(subprocess.CalledProcessError):
@@ -179,11 +187,11 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         self._branches: BranchesConfig = BranchesConfig()
         self._rule = Rule(
             rule_id=RuleID.WORKTREE_CREATE_REFUSED,
-            blocked="a worktree creation refused for an unplaceable seed entry or the branch cap",
-            why="A worktree missing its seeded files, or one that starts new work past the "
-            "branch cap, would hand the agent a setup it cannot know is wrong",
-            fix="Act on the reason below (commit the seed config change, fix the entry, or "
-            "finish a branch), then create the worktree again",
+            blocked="a worktree creation refused for an unplaceable or uncommitted seed entry",
+            why="A worktree missing its seeded files would hand the agent a setup it "
+            "cannot know is wrong. A branch-pool refusal carries its own rule ID instead",
+            fix="Act on the reason given (commit the seed config change, fix the entry), "
+            "then create the worktree again",
             verbose=(
                 "WHY:\n"
                 "  WorktreeCreate answers with a path or nothing: a refusal prints its\n"
@@ -215,6 +223,12 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         """
         try:
             return self._create(hook_input)
+        except BranchCapError as refusal:
+            # One headline (this handler declares only its own rule, and rule IDs
+            # are unique across handlers); the pool rule is named in the body
+            # and is the rule the verdict is recorded under.
+            filed = BlockingResult.deny(str(refusal)).under_rule(self._rule)
+            return filed.model_copy(update={"rule": refusal.rule_id})
         except WorktreeRefusal as refusal:
             return BlockingResult.deny(str(refusal)).under_rule(self._rule)
 
@@ -337,7 +351,11 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         verdict = creation_verdict(root, self._branches, branch, labels=labels)
         if verdict.decision == "deny":
             rule = verdict.rule_id or RuleID.BRANCH_WIP_CAP
-            raise BranchCapError("\n".join([f"BLOCKED [{rule}]", *verdict.lines]))
+            pointer = (
+                f"Branch rule {rule} refused this; "
+                f"`{daemon_cli_command_for_docs('explain-rule', rule)}` names the fix."
+            )
+            raise BranchCapError("\n".join([pointer, *verdict.lines]), rule)
         for line in verdict.lines:
             logger.warning("worktree_create: %s", line)
 

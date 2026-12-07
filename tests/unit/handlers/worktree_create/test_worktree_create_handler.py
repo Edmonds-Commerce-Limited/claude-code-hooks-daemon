@@ -145,6 +145,38 @@ class TestBranchCap:
             (repo / ".claude" / "worktrees").iterdir()
         )
 
+    def test_cap_refusal_has_one_headline_and_the_caps_own_rule_id(self, repo: Path) -> None:
+        from claude_code_hooks_daemon.constants.rule_ids import RuleID
+
+        self._open(repo, "one", "two")
+        result = self._handler(cap=2).handle(self._input(repo))
+        assert result.reason is not None
+        assert result.reason.count("BLOCKED [") == 1
+        assert f"explain-rule {RuleID.BRANCH_WIP_CAP}" in result.reason
+        assert result.rule == RuleID.BRANCH_WIP_CAP
+
+    def test_dormancy_refusal_is_filed_under_the_dormancy_rule(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.constants.rule_ids import RuleID
+        from claude_code_hooks_daemon.core.branch_creation import CreationVerdict
+        from claude_code_hooks_daemon.handlers.worktree_create import worktree_create_handler
+
+        def dormant_verdict(*_args: object, **_kwargs: object) -> CreationVerdict:
+            return CreationVerdict("deny", ("old-work is dormant",), RuleID.BRANCH_DORMANT)
+
+        monkeypatch.setattr(worktree_create_handler, "creation_verdict", dormant_verdict)
+        result = self._handler(cap=5).handle(self._input(repo))
+        assert result.reason is not None
+        assert result.reason.count("BLOCKED [") == 1
+        assert RuleID.BRANCH_DORMANT in result.reason
+        assert RuleID.BRANCH_WIP_CAP not in result.reason
+        assert result.rule == RuleID.BRANCH_DORMANT
+
+    def test_the_rules_fix_does_not_point_at_a_reason_below_it(self) -> None:
+        (rule,) = WorktreeCreateHandler().get_rules()
+        assert "below" not in rule.fix
+
     def test_dormancy_refusal_carries_the_dormancy_rule_id(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -157,7 +189,7 @@ class TestBranchCap:
 
         monkeypatch.setattr(worktree_create_handler, "creation_verdict", dormant_verdict)
         reason = _refused(self._handler(cap=5).handle(self._input(repo)))
-        assert f"BLOCKED [{RuleID.BRANCH_DORMANT}]" in reason
+        assert RuleID.BRANCH_DORMANT in reason
         assert RuleID.BRANCH_WIP_CAP not in reason
 
     def test_under_cap_creates(self, repo: Path) -> None:
