@@ -98,7 +98,8 @@ ALLOWED_CONTENT = [
     (
         "Write",
         "scripts/run.bash",
-        SHEBANG + 'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\ncd "$SCRIPT_DIR"\nmake\n',
+        SHEBANG
+        + 'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\ncd "$SCRIPT_DIR"\nmake\n',
     ),
     (
         "Write",
