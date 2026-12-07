@@ -40,6 +40,7 @@ _Scratch management with per-session directories, TTLs and an archive-before-rem
 - The daemon no longer loads command-only code at start, streams transcript reads, bounds its path and pattern caches, and runs the scratch inventory refresh in a short-lived child (Plan 00648).
 - A start never kills a healthy daemon, and a foreign path override is ignored (Plan 00647).
 - An older daemon can be stopped on a config a newer release wrote, so provision can switch to it (Plan 00625).
+- Dependencies: the grouped Dependabot update of the Python dependencies (seven packages), including dev-only `coverage` 7.13.5 → 7.18.0 (#305).
 
 ### Fixed
 
