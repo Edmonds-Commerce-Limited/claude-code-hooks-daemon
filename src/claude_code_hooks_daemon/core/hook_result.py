@@ -142,6 +142,7 @@ REFUSAL_CAPABLE_EVENTS: Final[dict[Decision, frozenset[str]]] = {
             "TeammateIdle",  # exit 2 or continue: false
             "TaskCompleted",  # exit 2 or continue: false
             "PreCompact",  # decision: block (Plan 00271 item 7)
+            "WorktreeCreate",  # no worktreePath + systemMessage: the hook exits 1
         }
     ),
     Decision.ASK: frozenset(
@@ -631,6 +632,16 @@ class HookResult(BaseModel, Generic[DecisionT]):
         # The forwarder extracts .worktreePath and prints it raw.
         if event_name == _WORKTREE_CREATE_EVENT_NAME and self.worktree_path:
             return {_WORKTREE_PATH_KEY: self.worktree_path}
+
+        # A WorktreeCreate refusal is the absence of a path: the forwarder prints
+        # the reason on stderr and exits 1, so Claude Code does not create the
+        # worktree. The reason travels as-is (#462).
+        if (
+            event_name == _WORKTREE_CREATE_EVENT_NAME
+            and self.decision == Decision.DENY
+            and self.reason
+        ):
+            return {"systemMessage": self.reason}
 
         # Silent allow with no context - valid for all events. An allow that
         # carries updatedInput is NOT silent: the rewrite is the payload.
