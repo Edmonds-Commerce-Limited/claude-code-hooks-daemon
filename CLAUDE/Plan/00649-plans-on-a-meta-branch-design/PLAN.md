@@ -51,12 +51,12 @@ The owner then asked to dogfood it directly in this repository: create the meta 
 - [x] ✅ **Task 1.2**: Try each link mechanism in a scratch repository, through merge, rebase, cherry-pick, squash, push and fetch, and record what survives. See [TRIALS.md](TRIALS.md).
 - [x] ✅ **Task 1.3**: Try the `CLAUDE/Plan` symlink-to-meta-worktree mount in a scratch repository: fresh clone, linked worktrees, sub-agent worktrees, `git status`, and the daemon's path guards. See [TRIALS.md](TRIALS.md).
 - [x] ✅ **Task 1.4**: Write `DESIGN.md`: layout, mount, read and write path, concurrency, link mechanism, tooling changes, migration, rollback. See [DESIGN.md](DESIGN.md).
-- [ ] ⬜ **Task 1.5**: An independent review of the design, then the owner's review in the hooks-daemon team's question 3 thread.
+- [ ] 🔄 **Task 1.5**: An independent review of the design, then the owner's review in the hooks-daemon team's question 3 thread. The review's 13 findings are answered in DESIGN.md (second-round trials T9 to T16 in TRIALS.md); the owner's review is next.
 
 ### Phase 2: Dogfood in this repository
 
 - [ ] ⬜ **Task 2.1**: Create the meta branch here and mount it. Make this plan (00649) the first plan kept on it, moved from the code tree.
-- [ ] ⬜ **Task 2.2**: Build the commit link (the design's chosen mechanism) and the daemon verb that shows the plan state for a code commit. Make plan numbering, plan QA, the journal guard and the commit gates follow the mount.
+- [ ] ⬜ **Task 2.2**: Build the commit link (the design's chosen mechanism) and the daemon verb that shows the plan state for a code commit. Make plan numbering, plan QA, the journal guard and the commit gates follow the mount. Everything switches on `plan_workflow.storage: meta_branch`, with a tree-mode regression test beside each changed path (DESIGN.md, Tree mode stays unchanged).
 - [ ] ⬜ **Task 2.3**: Run real plan work on it across several seats and sub-agents, and record what breaks.
 
 ### Phase 3: Migrate

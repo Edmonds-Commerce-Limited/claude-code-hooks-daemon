@@ -1,6 +1,6 @@
 # Plan 00649 trials: link mechanisms and the `CLAUDE/Plan` mount
 
-Tasks 1.2 and 1.3. Every trial ran in throwaway repositories under `/workspace/untracked/scratch/s-20261125T122917Z-897a829a/p649-trials/` (`t1/`, `t5/`, `t7/`), with git 2.47.3, `GIT_CONFIG_GLOBAL=/dev/null` and a fixed trial identity. Remotes are local bare repositories (`remote.git`). Each entry gives the commands that matter and the observed outcome; the full scripts ran under `set -euo pipefail` with `set -x`, so every command is in the run log.
+Tasks 1.2 and 1.3 (T1 to T8), and the second round for Task 1.5 (T9 to T16, at the end). Every first-round trial ran in throwaway repositories under `/workspace/untracked/scratch/s-20261125T122917Z-897a829a/p649-trials/` (`t1/`, `t5/`, `t7/`), with git 2.47.3, `GIT_CONFIG_GLOBAL=/dev/null` and a fixed trial identity. Remotes are local bare repositories (`remote.git`). Each entry gives the commands that matter and the observed outcome; the full scripts ran under `set -euo pipefail` with `set -x`, so every command is in the run log.
 
 What was not trialled and why: GitHub's own squash-merge message and GitHub Actions trigger rules cannot be run in a local repository. DESIGN.md marks the claims that rest on them as to be confirmed in Phase 2.
 
@@ -123,3 +123,116 @@ Repository `t8/code` with tracked `CLAUDE/Plan/00001-old/`, `CLAUDE/Plan/00002-d
 **T8a, one plan mounted inside a still-tracked `CLAUDE/Plan`.** `git worktree add --orphan -b plans untracked/plan-meta`; copy `00002-dogfood/` in and commit it on `plans`; in code, `git rm -r --cached CLAUDE/Plan/00002-dogfood`, add `/CLAUDE/Plan/00002-dogfood` to `.gitignore`, commit; `ln -s ../../untracked/plan-meta/00002-dogfood CLAUDE/Plan/00002-dogfood`. Outcome: code `git status` clean before and after editing the mounted `PLAN.md`; `git -C CLAUDE/Plan/00002-dogfood commit -am ...` commits on `plans`. One plan can live on the meta branch while every other plan stays in the tree.
 
 **T8b, joining the rest with history.** `git subtree split --prefix=CLAUDE/Plan -b plans-split`; in the meta worktree `git merge --allow-unrelated-histories plans-split`. Outcome: a clean merge; the tree holds `00001-old/PLAN.md`, `00002-dogfood/PLAN.md` and `README.md`, and `git log --graph` shows both histories under one merge commit.
+
+## Second round (Task 1.5, after the independent review)
+
+T9 to T16 answer the review's findings 1, 2, 3, 5, 6 and 7. They ran under `/workspace/untracked/scratch/s-20261125T122917Z-897a829a/p649-trials2/` (one directory per trial, one script per trial, logs `tN.log`), with the same git version, `GIT_CONFIG_GLOBAL=/dev/null` and trial identity as the first round. Each script runs under `set -euo pipefail` with `set -x`.
+
+## T9: `plans push` by rebase versus by merge (finding 1)
+
+Per mode: a seed `plans` branch with `/README.md merge=union`, pushed to a bare remote; clones `a` and `b`.
+
+```bash
+# clone a: plans commit P1, not pushed
+echo '| 00002 | from a |' >> a/README.md; git -C a commit -q -am 'a: plan 00002'; P1=$(git -C a rev-parse HEAD)
+# clone a: a code commit stamped with P1
+git -C a worktree add -q --orphan -b main ../a-code
+git -C a-code commit -q -m 'feat: app' --trailer "Plan-Number: 00002" --trailer "Plan-Commit: $P1"
+# clone b pushes first, so a's push is rejected
+git -C b commit -q -am 'b: plan 00003'; git -C b push -q origin plans
+git -C a pull -q --rebase origin plans            # mode rebase
+git -C a pull -q --no-rebase --no-edit origin plans   # mode merge
+git -C a push -q origin plans; git -C a-code push -q origin main
+# fresh clone c
+git -C c cat-file -t "$stamped"; git -C c merge-base --is-ancestor "$stamped" origin/plans
+```
+
+Outcome, rebase: `cat-file` fails and the stamped sha is not reachable from `origin/plans`; P1 was rewritten as a new commit and the original was never pushed. The code commit names a plan commit nobody else can read.
+
+Outcome, merge: the stamped sha is an ancestor of `origin/plans`, and `git show <stamped>:README.md` prints the index as it stood when the code commit was made. The union driver resolved the merge (both rows kept). History gains a merge commit per contended push.
+
+## T10: union on every contended file, and the re-sort (finding 2)
+
+`.gitattributes` on the seed: `/README.md`, `/Completed/README.md` and `/*-niggles-ledger-*/PLAN.md`, each `merge=union`; `git check-attr merge` confirmed all three. Clones `a`, `b`, `c`.
+
+**T10a, merge with union on all three.** `a` and `b` each add a `Completed/README.md` row, an `N2` niggle in the ledger and an index row; `a` pushes; `b` is rejected and runs `git pull --no-rebase --no-edit`. Outcome: `Auto-merging` on all three files, no conflict, every line kept. Both clones chose niggle number `N2`, and the union kept both lines: union cannot see a duplicate number.
+
+**T10b, re-sort after the merge.** The merged index held `00005` before `00004` (arrival order). The re-sort (header kept, rows `sort -u`) was committed and pushed. Outcome: sorted, one extra commit.
+
+**T10c, a stale clone merges onto the re-sorted index.** `c`, still at the seed, appends `00002` and merges. Outcome: clean merge, no duplicate rows, `00002` sat out of order until `c` re-sorted and pushed.
+
+**T10d, a re-sort on one side, an append beside the moved rows on the other.** Outcome: clean merge, no duplicate rows (`uniq -d` empty), rows out of order until re-sorted. No duplication was seen in this shape; the re-sort drops exact duplicates anyway (`sort -u`).
+
+## T11: the `post-checkout` re-mount and per-checkout relative links (findings 2, 6, 8)
+
+Repository `t11/code`: a pre-migration commit tracking `CLAUDE/Plan/00001-old/PLAN.md`, a `subtree split` to `plans`, the meta worktree at `untracked/plan-meta`, the migration commit. The `post-checkout` stand-in (`fixtures/post-checkout`) is local only: if `CLAUDE/Plan` is missing and the meta worktree exists, it creates `CLAUDE/Plan` as a link relative to this checkout (`realpath --relative-to`), and it always exits 0.
+
+**T11a, first mount.** Running the hook in the main checkout created `CLAUDE/Plan -> ../untracked/plan-meta`; the plan reads through it; `git status` clean.
+
+**T11b, re-mount after a pre-migration checkout.** `git switch --detach <pre>` turned `CLAUDE/Plan` into a tracked directory; `git switch main` removed it and the hook re-created the link. Outcome: link back, code and meta `git status` clean.
+
+**T11c, a new linked worktree.** `git worktree add -b feat untracked/worktrees/feat main` ran the hook in the new worktree. Outcome: `CLAUDE/Plan -> ../../../plan-meta`, plan readable, `git -C feat/CLAUDE/Plan rev-parse --abbrev-ref HEAD` answers `plans`, `git status` clean. A relative link works for a linked worktree when it is computed from that worktree's own position.
+
+**T11d, a failing `post-checkout`.** A hook that exits 1: `git worktree add` returned 1, although the worktree was created and listed. Any caller that trusts the status (`worktree_create_handler.py` reports a non-zero status as a failed creation) sees a failure that did not happen.
+
+**T11e, no meta worktree in this clone.** The hook printed `plans: no meta worktree ...; run hooks-daemon plans mount` and exited 0; `git worktree add` returned 0.
+
+**T11f, `project_containment` on a write through a linked worktree's mount.** A Python probe calls `ProjectContainmentHandler` with `ProjectContext.project_root` patched (`t11f_containment_probe.py`). Target: `<main>/untracked/worktrees/feat/CLAUDE/Plan/00001-old/PLAN.md`, whose realpath is `<main>/untracked/plan-meta/...`. Outcome: root = main checkout, not matched (allowed); root = the linked worktree, matched and denied.
+
+## T12: moving the whole clone (finding 2)
+
+`mv code code-moved` after T11. Outcome: both relative links still resolve (main and `feat`), and the main checkout's `git status` works. Every linked worktree's git is broken (`fatal: not a git repository: .../code/.git/worktrees/plan-meta`), because git records linked worktrees by absolute path. `git worktree repair` with no arguments fixed nothing; `git worktree repair <meta path> <feat path> <feat2 path>` from the main checkout fixed all three (`gitdir incorrect`, `.git file broken` repaired). Git 2.47 has no relative-path worktree option, so the repair step is needed whatever the link form.
+
+## T13: chaining onto an existing `commit-msg` hook, and `core.hooksPath` (finding 2)
+
+`fixtures/existing-commit-msg` adds `Existing-Hook: ran`. `fixtures/plans-commit-msg` runs `commit-msg.local` beside itself first (propagating its status), then stamps `Plan-Number` (from a `plan-NNNNN-*` branch) and `Plan-Commit`.
+
+**T13a, no `core.hooksPath`.** The existing `.git/hooks/commit-msg` moved to `commit-msg.local`, the daemon's hook put in its place. Outcome: `Existing-Hook`, `Plan-Number` and `Plan-Commit` all present.
+
+**T13b, `core.hooksPath=.githooks` (tracked).** `git rev-parse --git-path hooks` answers `.githooks`. The daemon's hook placed in `.git/hooks` is skipped: only `Existing-Hook` is stamped.
+
+**T13c, chaining inside the tracked `.githooks/`.** All three trailers present, but `git status` shows ` M .githooks/commit-msg` and `?? .githooks/commit-msg.local`, in every branch: the install dirties the code tree.
+
+**T13d, `core.hooksPath` outside the work tree.** Chaining there works (all three trailers) and dirties nothing, but that directory may serve other repositories, so the hook must do nothing in a repository without `storage: meta_branch`.
+
+## T14: one lock for plan commits and `plans push` in a shared worktree (finding 5, and finding 2's lock)
+
+One clone `w-<mode>` stands for the shared meta worktree. Six writers (`t14_writer.sh`: `git add` + `git commit -- <own file>`) and two pushers (`t14_pusher.sh`: `fetch`, `merge --no-edit origin/plans`, `push`, up to five attempts) start at once while another clone `z` pushes three commits. Locked mode wraps each writer and pusher in `flock <common git dir>/hooksdaemon-plans.lock`.
+
+Outcome, unlocked: 5 of 6 writers failed (`index.lock: File exists`); afterwards one file sat staged and four folders untracked; one plan folder reached the remote.
+
+Outcome, locked: 6 of 6 writers and both pushers succeeded (one pusher on its second attempt, after `z` won a race), worktree clean, no merge in progress, nothing local left unpushed after a final push, all six folders on `origin/plans`.
+
+The lock was `flock(2)` on a file, which needs no deletion (the kernel drops it when the holder exits) and is what Python's `fcntl.flock` takes, the form the daemon verbs would use. `mkplan.bash` itself uses an exclusive-create lock file (`set -C`, `O_EXCL`) because `flock(1)` is not on macOS; that mechanism was not re-trialled here (T7b trialled `mkdir`).
+
+## T15: a branch cut before the migration, merged after it (finding 3)
+
+Repository `t15/code`: `old` is cut from the pre-migration commit in a linked worktree and commits a plan tick, a new plan folder, an index row and a code edit. `main` then migrates and mounts.
+
+**T15a, detection.** `git diff --name-only $(git merge-base main old) old -- CLAUDE/Plan` lists the three plan paths the branch would bring in.
+
+**T15b, a plain merge.** `git merge old` into `main`: `CONFLICT (modify/delete)` on `00001-old/PLAN.md` and `README.md`, the new plan staged as added. Git replaced the mount link with a real `CLAUDE/Plan/` directory holding the branch's copies; the meta worktree was untouched. Any plan edit made in that state lands in the code tree.
+
+**T15c, the carry procedure.** `git merge --abort` left no `CLAUDE/` at all (`merge` and `merge --abort` do not run `post-checkout`); running the hook re-created the link. Then:
+
+```bash
+BASE=$(git merge-base main old)
+git -C <old worktree> diff "$BASE" old -- CLAUDE/Plan > old-plan.patch
+git -C untracked/plan-meta apply -p3 --index old-plan.patch   # strips a/CLAUDE/Plan/
+git -C untracked/plan-meta commit -m 'plans: carry plan edits from branch old'
+git -C <old worktree> rm -r -q --cached CLAUDE/Plan
+git -C <old worktree> commit -m 'old: plan edits moved to the plans branch'
+git merge old    # on main
+```
+
+Outcome: the patch applied cleanly on `plans` (tick, new plan and index row); the merge into `main` succeeded with only `src/app.py` changed, no tracked plan files, the link intact. The patch applies cleanly only while `plans` has not moved on under those files; `git apply -3` is the fallback.
+
+## T16: no `plans` on the remote, no remote, offline (finding 7)
+
+**T16a, origin without `plans`.** `git fetch origin plans` fails (`couldn't find remote ref plans`, status 128); `git ls-remote --exit-code --heads origin plans` returns 2, which tells "no such branch" apart from a network failure. `git worktree add --orphan -b plans untracked/plan-meta`, a first commit and `git push -u origin plans` start it.
+
+**T16b, a later clone.** `git fetch origin plans` then `git worktree add untracked/plan-meta plans` creates a local `plans` tracking `origin/plans` (`branch.plans.remote=origin`).
+
+**T16c, no remote.** `git remote` lists nothing; the orphan worktree and plan commits work locally; there is no `refs/remotes/origin/plans`, so reachability cannot be checked.
+
+**T16d, offline.** With the remote unreachable, `git fetch` fails (status 128); the local `plans` and the meta worktree are unaffected and readable.
