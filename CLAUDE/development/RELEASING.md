@@ -4,8 +4,31 @@
 
 ## 🚨 A RELEASE IS HUMAN-GATED (ABSOLUTE, READ BEFORE ANYTHING ELSE)
 
-**A release may ONLY begin when a human invokes `/release` in the CURRENT session.
-An agent must never start, resume, or complete a release on its own initiative.**
+**A release may ONLY begin when a human triggers it, by one of two routes:
+`/release` typed in the CURRENT session, or a human's `/release` message in
+teamchat that `bin/hooks-daemon release-authorise` accepted. An agent must
+never start, resume, or complete a release on its own initiative.**
+
+**The teamchat route** (Plan 00643 Task 1.7, minimal form): the human posts
+`/release [major|minor|patch|X.Y.Z] [accept-wip|hotfix]` as the FIRST line of a
+message; a seat runs
+`bin/hooks-daemon release-authorise --teamchat <event-id> --team <team>`, which
+asks `teamchat verify` about that one event and accepts it only when it is
+verified, from a human (never an agent or peer seat), from a team listed in
+`release_authorise.teams`, under 24 hours old and not accepted before
+(`untracked/release-authorisations.jsonl`). It prints the exact line to run,
+`bash .claude/skills/release/invoke.sh <args>`; the arguments are those the
+human typed, no others. An agent's or a peer's message never counts, and a
+refusal means no release. Coordinator-started releases are a separate, later
+route (Plan 00643).
+
+The state file records which route started the release as `authorised_by`:
+`terminal` or `teamchat:<event-id>`. `invoke.sh` decides it and prints
+`authorised_by: <value>` at the top of its prompt: `teamchat:<event-id>` only
+when `untracked/release-authorisation.json` (at the main checkout) is under 24
+hours old and its args equal the args `invoke.sh` was given, otherwise
+`terminal`. A consumed file is renamed `release-authorisation.used.json`, so it
+never authorises a second release.
 
 ### Why — this is not ceremony
 
@@ -29,13 +52,13 @@ wrong). The release process is gated ONLY by the factors that confirm the
 release is ready: the pipeline's blocking gates (Steps 6, 8–13). It
 ultimately passes — and publishes — or it fails and is aborted.
 
-| Situation                                                              | Allowed to tag/publish?             |
-| ---------------------------------------------------------------------- | ----------------------------------- |
-| Human invoked `/release` and every blocking gate has passed            | YES — proceed, do not ask           |
-| Release state file exists (a `/release` run in flight, see below)      | YES — resume and finish             |
-| A cron tick, failsafe-recovery wake-up, or `/loop` iteration fires     | **NO** — no state file ⇒ no release |
-| The working tree looks "ready" and a version bump is already committed | **NO**                              |
-| A plan or TODO says "finish the release"                               | **NO**                              |
+| Situation                                                                  | Allowed to tag/publish?             |
+| -------------------------------------------------------------------------- | ----------------------------------- |
+| Human invoked `/release` (terminal, or accepted teamchat) and gates passed | YES — proceed, do not ask           |
+| Release state file exists (a `/release` run in flight, see below)          | YES — resume and finish             |
+| A cron tick, failsafe-recovery wake-up, or `/loop` iteration fires         | **NO** — no state file ⇒ no release |
+| The working tree looks "ready" and a version bump is already committed     | **NO**                              |
+| A plan or TODO says "finish the release"                                   | **NO**                              |
 
 ### A release MAY span a compaction — and then it MUST be finished
 
@@ -58,12 +81,14 @@ recorded WHERE A COMPACTION CANNOT REACH — on disk, not in context.
 ### The release state file
 
 `/release` MUST write `untracked/release-state.json` as its first action, and
-update it as each numbered step completes:
+update it as each numbered step completes. Record the value `invoke.sh` printed
+after `authorised_by:` as the file's `authorised_by` field:
 
 ```json
 {
   "version": "3.52.0",
   "authorised_by_human_at": "<ISO timestamp of the /release invocation>",
+  "authorised_by": "terminal",
   "last_completed_step": 8,
   "notes": "human confirmed scope: plans 00197-00202 + 00206"
 }

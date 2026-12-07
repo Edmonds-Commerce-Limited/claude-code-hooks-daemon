@@ -155,6 +155,10 @@ own.
 - [ ] ⬜ **Task 1.7**: Human route through `release-start --human`: hook
   input's own transcript scanned whole; records only until Task 0.5 lands,
   then gates.
+  Partly delivered, minimal form (owner ruling 2026-12-07): the human-via-
+  teamchat route as `bin/hooks-daemon release-authorise` (core/
+  release_authorise.py, config `release_authorise.teams`); the terminal route
+  and the gate over `release-start` stay open under this task.
 
 ### Phase 2: The release seat's start (after O-S), one PR
 

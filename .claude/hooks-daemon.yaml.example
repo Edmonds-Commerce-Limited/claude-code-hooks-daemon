@@ -1453,6 +1453,11 @@ pseudo_events:
 #   detection: auto           # auto | off (off: every session reads as in no team)
 #   resolve_ttl_seconds: 60   # 1..3600, how long one role answer is reused
 
+# Release by teamchat (Plan 00643): teams whose human's `/release` message may
+# start a release, accepted by `hooks-daemon release-authorise`. Empty = off.
+# release_authorise:
+#   teams: []
+
 # Documentation SSoT enforcement (Plan 00284): one canonical home per fact,
 # everything else points. OPT-IN: disabled by default. Enabling this feeds
 # policy to docs_qa_edit/docs_qa_sweep above (both already registered, but

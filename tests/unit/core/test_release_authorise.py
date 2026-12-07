@@ -1,0 +1,356 @@
+"""Tests for the human-via-teamchat release authorisation (Plan 00643 Task 1.7)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from claude_code_hooks_daemon.core.release_authorise import (
+    AUTHORISATION_FILE,
+    LEDGER_FILE,
+    ReleaseAuthoriseError,
+    authorise,
+    invoke_line,
+    main_checkout_root,
+    parse_release_args,
+    run_teamchat_verify,
+)
+
+NOW_MS = 1_796_700_000_000
+EVENT_ID = "$Inqq-example"
+TEAM = "hooks-daemon"
+REAL_TEXT = "/release patch - \n\npatch level releases ..."
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _record(**overrides: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "kind": "verified",
+        "v": 1,
+        "team": TEAM,
+        "id": EVENT_ID,
+        "item": "human",
+        "from": "@joseph:hooks-daemon.teamchat.internal",
+        "room": "questions",
+        "text": REAL_TEXT,
+        "body_sha256": None,
+        "sent_ms": NOW_MS - 60_000,
+        "human": True,
+        "question": "none",
+        "headline": None,
+    }
+    record.update(overrides)
+    if "body_sha256" not in overrides:
+        record["body_sha256"] = _sha(record["text"]) if isinstance(record["text"], str) else "x"
+    return record
+
+
+def _runner(record: dict[str, Any]) -> Callable[[str, str], str]:
+    def run(event_id: str, team: str) -> str:
+        return json.dumps(record)
+
+    return run
+
+
+def _authorise(
+    root: Path,
+    record: dict[str, Any] | None = None,
+    allowed: tuple[str, ...] = (TEAM,),
+    team: str = TEAM,
+) -> Any:
+    return authorise(
+        event_id=EVENT_ID,
+        team=team,
+        allowed_teams=allowed,
+        root=root,
+        now_ms=NOW_MS,
+        verify=_runner(record if record is not None else _record()),
+    )
+
+
+class TestParseReleaseArgs:
+    """The first line's `/release` arguments."""
+
+    def test_real_message_parses_to_patch(self) -> None:
+        assert parse_release_args(REAL_TEXT) == ["patch"]
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("/release", []),
+            ("/release minor", ["minor"]),
+            ("/release 3.78.0", ["3.78.0"]),
+            ("/release patch hotfix", ["patch", "hotfix"]),
+            ("/release minor accept-wip", ["minor", "accept-wip"]),
+            ("/release hotfix", ["hotfix"]),
+            ("/release   major   accept-wip  ", ["major", "accept-wip"]),
+            ("/release patch\nminor", ["patch"]),
+            ("/release patch -", ["patch"]),
+            ("/release patch — :", ["patch"]),
+            ("/release - \n\nis blocked on X", []),
+        ],
+    )
+    def test_accepted_shapes(self, text: str, expected: list[str]) -> None:
+        assert parse_release_args(text) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "/release is blocked on X",
+            "/release majro",
+            "/release please",
+            "/release patch hotfix accept-wip",
+            "/release major accept-wip trailing words",
+            "/release patch urgent -",
+            "/release 3.78",
+            "/release accept-wip patch",
+            "/release \N{ARABIC-INDIC DIGIT ONE}.\N{ARABIC-INDIC DIGIT TWO}"
+            ".\N{ARABIC-INDIC DIGIT THREE}",
+        ],
+    )
+    def test_unrecognised_first_line_word_refuses(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="unrecognised"):
+            parse_release_args(text)
+
+    @pytest.mark.parametrize("text", ["/release major hotfix", "/release minor hotfix"])
+    def test_hotfix_with_major_or_minor_refuses(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="hotfix"):
+            parse_release_args(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "",
+            "release patch",
+            " /release patch",
+            "hi\n/release patch",
+            "/releases patch",
+            "/releasepatch",
+        ],
+    )
+    def test_first_line_must_start_with_release(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="/release"):
+            parse_release_args(text)
+
+
+class TestRefusals:
+    """Every way the route says no."""
+
+    def test_team_not_allowlisted(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="not allowed"):
+            _authorise(tmp_path, allowed=())
+
+    def test_team_other_than_allowlisted(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="not allowed"):
+            _authorise(tmp_path, allowed=("other",))
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"kind": "refused"},
+            {"item": "agent"},
+            {"human": False},
+            {"human": "true"},
+            {"id": "$other"},
+            {"team": "other"},
+            {"text": 5},
+            {"sent_ms": "x"},
+            {"from": 5},
+            {"body_sha256": None},
+        ],
+    )
+    def test_record_fields(self, tmp_path: Path, override: dict[str, Any]) -> None:
+        with pytest.raises(ReleaseAuthoriseError):
+            _authorise(tmp_path, _record(**override))
+
+    def test_body_hash_mismatch(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="hash"):
+            _authorise(tmp_path, _record(body_sha256=_sha("something else")))
+
+    def test_stale_message(self, tmp_path: Path) -> None:
+        old = _record(sent_ms=NOW_MS - 24 * 3600 * 1000 - 1)
+        with pytest.raises(ReleaseAuthoriseError, match="24"):
+            _authorise(tmp_path, old)
+
+    def test_message_from_the_future(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="future"):
+            _authorise(tmp_path, _record(sent_ms=NOW_MS + 3_600_000))
+
+    def test_not_a_release_message(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="/release"):
+            _authorise(tmp_path, _record(text="hello"))
+
+    def test_unparseable_answer(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="JSON"):
+            authorise(
+                event_id=EVENT_ID,
+                team=TEAM,
+                allowed_teams=(TEAM,),
+                root=tmp_path,
+                now_ms=NOW_MS,
+                verify=lambda e, t: "not json",
+            )
+
+    def test_answer_not_an_object(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="object"):
+            authorise(
+                event_id=EVENT_ID,
+                team=TEAM,
+                allowed_teams=(TEAM,),
+                root=tmp_path,
+                now_ms=NOW_MS,
+                verify=lambda e, t: "[1]",
+            )
+
+    def test_refusal_writes_nothing(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError):
+            _authorise(tmp_path, _record(human=False))
+        assert not (tmp_path / LEDGER_FILE).exists()
+        assert not (tmp_path / AUTHORISATION_FILE).exists()
+
+
+class TestAcceptance:
+    """A good message is recorded once."""
+
+    def test_writes_state_and_ledger(self, tmp_path: Path) -> None:
+        result = _authorise(tmp_path)
+        assert result.args == ["patch"]
+        state = json.loads((tmp_path / AUTHORISATION_FILE).read_text())
+        assert state["event_id"] == EVENT_ID
+        assert state["team"] == TEAM
+        assert state["from"] == "@joseph:hooks-daemon.teamchat.internal"
+        assert state["body_sha256"] == _sha(REAL_TEXT)
+        assert state["args"] == ["patch"]
+        assert state["authorised_by"] == f"teamchat:{EVENT_ID}"
+        assert state["accepted_at"]
+        assert state["sent_ms"] == _record()["sent_ms"]
+        lines = (tmp_path / LEDGER_FILE).read_text().splitlines()
+        assert len(lines) == 1
+        assert json.loads(lines[0])["event_id"] == EVENT_ID
+
+    def test_replay_refused(self, tmp_path: Path) -> None:
+        _authorise(tmp_path)
+        with pytest.raises(ReleaseAuthoriseError, match="already"):
+            _authorise(tmp_path)
+        assert len((tmp_path / LEDGER_FILE).read_text().splitlines()) == 1
+
+    def test_ledger_with_other_ids_and_blank_lines(self, tmp_path: Path) -> None:
+        ledger = tmp_path / LEDGER_FILE
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text('{"event_id": "$older"}\n\n')
+        _authorise(tmp_path)
+        assert len(ledger.read_text().splitlines()) == 3
+
+    def test_corrupt_ledger_refuses(self, tmp_path: Path) -> None:
+        ledger = tmp_path / LEDGER_FILE
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text("garbage\n")
+        with pytest.raises(ReleaseAuthoriseError, match="ledger"):
+            _authorise(tmp_path)
+
+    def test_invoke_line(self) -> None:
+        assert (
+            invoke_line(["patch", "hotfix"]) == "bash .claude/skills/release/invoke.sh patch hotfix"
+        )
+        assert invoke_line([]) == "bash .claude/skills/release/invoke.sh"
+
+
+def _git(cwd: Path, *argv: str) -> None:
+    subprocess.run(["git", *argv], cwd=cwd, check=True, capture_output=True)
+
+
+class TestMainCheckoutRoot:
+    """The ledger lives at the main checkout, whichever worktree runs the verb."""
+
+    def test_worktree_resolves_to_main_checkout(self, tmp_path: Path) -> None:
+        main = tmp_path / "main"
+        main.mkdir()
+        _git(main, "init", "-q")
+        _git(
+            main,
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=n",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        )
+        tree = tmp_path / "tree"
+        _git(main, "worktree", "add", "-q", str(tree), "-b", "wt")
+        assert main_checkout_root(tree) == main.resolve()
+        assert main_checkout_root(main) == main.resolve()
+
+    def test_same_event_refused_from_another_worktree(self, tmp_path: Path) -> None:
+        main = tmp_path / "main"
+        main.mkdir()
+        _git(main, "init", "-q")
+        _git(
+            main,
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=n",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        )
+        tree = tmp_path / "tree"
+        _git(main, "worktree", "add", "-q", str(tree), "-b", "wt")
+        _authorise(main_checkout_root(main))
+        with pytest.raises(ReleaseAuthoriseError, match="already"):
+            _authorise(main_checkout_root(tree))
+
+    def test_not_a_repository_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="git"):
+            main_checkout_root(tmp_path)
+
+
+class TestRunTeamchatVerify:
+    """The subprocess seam: argv list, bounded, never a shell."""
+
+    def test_runs_argv_list(self) -> None:
+        done = subprocess.CompletedProcess([], 0, stdout="{}", stderr="")
+        with patch("subprocess.run", return_value=done) as run:
+            assert run_teamchat_verify(EVENT_ID, TEAM) == "{}"
+        argv = run.call_args.args[0]
+        assert argv == ["teamchat", "verify", EVENT_ID, "--team", TEAM]
+        assert run.call_args.kwargs["timeout"] == 30
+        assert "shell" not in run.call_args.kwargs
+
+    def test_non_zero_exit(self) -> None:
+        done = subprocess.CompletedProcess([], 3, stdout="", stderr="boom")
+        with patch("subprocess.run", return_value=done):
+            with pytest.raises(ReleaseAuthoriseError, match="exited 3"):
+                run_teamchat_verify(EVENT_ID, TEAM)
+
+    def test_timeout(self) -> None:
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("teamchat", 30)):
+            with pytest.raises(ReleaseAuthoriseError, match="timed out"):
+                run_teamchat_verify(EVENT_ID, TEAM)
+
+    def test_missing_binary(self) -> None:
+        with patch("subprocess.run", side_effect=FileNotFoundError("teamchat")):
+            with pytest.raises(ReleaseAuthoriseError, match="could not be run"):
+                run_teamchat_verify(EVENT_ID, TEAM)
+
+    @pytest.mark.parametrize(("event_id", "team"), [("-x", TEAM), (EVENT_ID, "-x"), ("", TEAM)])
+    def test_option_shaped_arguments_refused(self, event_id: str, team: str) -> None:
+        with patch("subprocess.run") as run:
+            with pytest.raises(ReleaseAuthoriseError, match="argument"):
+                run_teamchat_verify(event_id, team)
+        run.assert_not_called()
