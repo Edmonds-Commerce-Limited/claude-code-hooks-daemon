@@ -8335,7 +8335,7 @@ def _delete_protected_names(
 
 
 def _print_review_prompts(issued: "Sequence[IssuedRequest]") -> None:
-    from claude_code_hooks_daemon.core.branch_reject import REVIEWER_AGENT_TYPE
+    from claude_code_hooks_daemon.core.branch_reject_markers import REVIEWER_AGENT_TYPE
 
     total = len(issued)
     first = issued[0].request
@@ -8364,7 +8364,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         0 when the requests are stored, 1 when the branch or the route refuses, 2 when
         the default branch cannot be resolved or a fact cannot be read.
     """
-    from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
+    from claude_code_hooks_daemon.core import branch_cleanup, branch_reject, branch_reject_markers
     from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, delete_branches
 
     repo = get_project_path(getattr(args, "project_root", None))
@@ -8419,7 +8419,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         payload = {
             "branch": name,
             "tip": classification.tip,
-            "reviewer_type": branch_reject.REVIEWER_AGENT_TYPE,
+            "reviewer_type": branch_reject_markers.REVIEWER_AGENT_TYPE,
             "reviewers_required": len(issued),
             "requests": [
                 {
@@ -8464,7 +8464,11 @@ def _branch_reject_request_remote(
         0 when the requests are stored, 1 when the branch or the route refuses, 2 when
         the default branch cannot be resolved or a fact cannot be read.
     """
-    from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
+    from claude_code_hooks_daemon.core import (
+        branch_reject,
+        branch_reject_markers,
+        branch_reject_remote,
+    )
 
     default = git_sync.resolve_remote_default_branch(branches, repo)
     if default is None:
@@ -8495,7 +8499,7 @@ def _branch_reject_request_remote(
             "remote": subject.remote,
             "pr_number": subject.pr_number,
             "tip": subject.tip,
-            "reviewer_type": branch_reject.REVIEWER_AGENT_TYPE,
+            "reviewer_type": branch_reject_markers.REVIEWER_AGENT_TYPE,
             "reviewers_required": len(issued),
             "requests": [
                 {
