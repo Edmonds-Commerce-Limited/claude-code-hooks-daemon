@@ -5,6 +5,7 @@
 set -euo pipefail
 
 EXIT_USAGE=2
+EXIT_REFUSED=3
 
 # Arguments, in any order: a version or bump type, `accept-wip`, `hotfix`.
 # Plan 00359: `accept-wip` is the ONLY way to proceed over in-flight work, and
@@ -42,25 +43,38 @@ VERSION="${VERSION:-auto}"
 # Teamchat route (Plan 00643): `bin/hooks-daemon release-authorise` leaves
 # untracked/release-authorisation.json at the MAIN checkout and prints an
 # invocation ending in `teamchat:<event-id>`. Only that explicit token makes
-# this script read the file: a plain terminal `/release` never touches it, and
-# neither does a resumed release (untracked/release-state.json exists). The
+# this script read the file: a plain terminal `/release` never touches it. The
 # file authorises only when its event id is the token's, its args equal the
 # args given here, and now lies within [sent_ms, valid_until_ms) -- the
 # window is written by release-authorise, not restated here. It is moved aside
 # once consumed so it can never authorise a second release.
+#
+# A token that does not authorise is REFUSED: one reason line on stderr, a
+# non-zero exit and no prompt, so a printed line re-run after use starts
+# nothing. The one exception is a resumed release (untracked/release-state.json
+# exists): the token is ignored, the file left alone, and the prompt printed.
+refuse() {
+    echo "release refused: teamchat:${TEAMCHAT_EVENT} -- $1" >&2
+    exit "${EXIT_REFUSED}"
+}
+
 AUTHORISED_BY="terminal"
-AUTH_COMMON_DIR=""
-if ! AUTH_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+if [[ -n "${TEAMCHAT_EVENT}" ]]; then
     AUTH_COMMON_DIR=""
-fi
-if [[ -n "${TEAMCHAT_EVENT}" && -n "${AUTH_COMMON_DIR}" ]]; then
+    if ! AUTH_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+        refuse "not inside a git repository, so no authorisation file can be found"
+    fi
     MAIN_ROOT="$(dirname "${AUTH_COMMON_DIR}")"
     AUTH_FILE="${MAIN_ROOT}/untracked/release-authorisation.json"
-    if [[ -f "${AUTH_FILE}" && ! -e "${MAIN_ROOT}/untracked/release-state.json" ]]; then
-        AUTH_EVENT=""
-        # An unreadable or malformed file simply does not authorise: the
-        # script prints nothing and the invocation stays `terminal`.
-        if ! AUTH_EVENT="$(python3 -I -c '
+    if [[ -e "${MAIN_ROOT}/untracked/release-state.json" ]]; then
+        echo "teamchat:${TEAMCHAT_EVENT} ignored: a release is in flight (untracked/release-state.json exists); resuming it" >&2
+    elif [[ ! -f "${AUTH_FILE}" ]]; then
+        refuse "untracked/release-authorisation.json is missing (already used, or never written)"
+    else
+        VERDICT=""
+        # The checker prints `ok` or `refuse:<one-line reason>`; any other
+        # outcome (including a crash) refuses.
+        if ! VERDICT="$(python3 -I -c '
 import json, sys, time
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
@@ -70,22 +84,28 @@ try:
     for value in (sent, until):
         if not isinstance(value, int) or isinstance(value, bool):
             raise TypeError("a timestamp is not an integer")
-    now = int(time.time() * 1000)
-    if (
-        sent <= now < until
-        and state["event_id"] == sys.argv[2]
-        and state["args"] == sys.argv[3:]
-    ):
-        print(state["event_id"])
+    event_id = state["event_id"]
+    args = state["args"]
 except (OSError, ValueError, KeyError, TypeError) as exc:
-    print("authorisation file ignored: %s" % exc, file=sys.stderr)
+    print("refuse:authorisation file unreadable (%s)" % str(exc).replace("\n", " "))
+    sys.exit(0)
+now = int(time.time() * 1000)
+if not sent <= now < until:
+    print("refuse:now is outside the authorisation validity window")
+elif event_id != sys.argv[2]:
+    print("refuse:the authorisation file is for another event")
+elif args != sys.argv[3:]:
+    print("refuse:the args differ from those the authorisation was written for")
+else:
+    print("ok")
 ' "${AUTH_FILE}" "${TEAMCHAT_EVENT}" ${RELEASE_ARGS[@]+"${RELEASE_ARGS[@]}"})"; then
-            AUTH_EVENT=""
+            refuse "the authorisation checker failed to run"
         fi
-        if [[ -n "${AUTH_EVENT}" ]]; then
-            AUTHORISED_BY="teamchat:${AUTH_EVENT}"
-            mv -- "${AUTH_FILE}" "${AUTH_FILE%.json}.used.json"
+        if [[ "${VERDICT}" != "ok" ]]; then
+            refuse "${VERDICT#refuse:}"
         fi
+        AUTHORISED_BY="teamchat:${TEAMCHAT_EVENT}"
+        mv -- "${AUTH_FILE}" "${AUTH_FILE%.json}.used.json"
     fi
 fi
 

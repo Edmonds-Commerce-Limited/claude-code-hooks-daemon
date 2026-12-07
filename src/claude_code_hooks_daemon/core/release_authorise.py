@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TextIO
 
 from claude_code_hooks_daemon.utils.git_repo import run_git
 
@@ -260,9 +260,21 @@ def authorise(
             raise ReleaseAuthoriseError(f"refused: event {event_id} was already accepted")
         # The authorisation file lands first: a failed write must not burn the event.
         state = {**accepted.as_record(), "authorised_by": f"teamchat:{event_id}"}
-        _write_atomically(root / AUTHORISATION_FILE, json.dumps(state, indent=2) + "\n")
-        handle.write(json.dumps(accepted.as_record()) + "\n")
+        authorisation_file = root / AUTHORISATION_FILE
+        _write_atomically(authorisation_file, json.dumps(state, indent=2) + "\n")
+        try:
+            _append_ledger(handle, accepted.as_record())
+        except BaseException:
+            # A file with no ledger line could be accepted again: take it back.
+            authorisation_file.unlink(missing_ok=True)
+            raise
     return accepted
+
+
+def _append_ledger(handle: TextIO, record: dict[str, Any]) -> None:
+    """Append one replay-ledger line and flush it to the file."""
+    handle.write(json.dumps(record) + "\n")
+    handle.flush()
 
 
 def _write_atomically(target: Path, content: str) -> None:

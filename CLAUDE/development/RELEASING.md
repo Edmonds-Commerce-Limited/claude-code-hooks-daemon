@@ -31,10 +31,16 @@ release is already in flight (`untracked/release-state.json` absent at the main
 checkout), and `untracked/release-authorisation.json` (same root) names the
 same event id, has args equal to the args `invoke.sh` was given, and lies inside
 its own `sent_ms` to `valid_until_ms` window (`release-authorise` writes
-`valid_until_ms`; a file stamped in the future never authorises). Otherwise the
-value is `terminal`, and a plain terminal `/release` leaves the file untouched.
-A consumed file is renamed `release-authorisation.used.json`, so it never
-authorises a second release.
+`valid_until_ms`; a file stamped in the future never authorises). Without the
+token the value is `terminal`, and a plain terminal `/release` leaves the file
+untouched. A token that fails its check (file missing or used, expired, another
+event id, other args, unreadable) is REFUSED: one reason line on stderr, exit
+code 3, no prompt, so re-running a printed line after use starts nothing. The
+one exception is a release already in flight (`untracked/release-state.json`
+present): the token is ignored with a stderr note, the file is left untouched
+and the prompt prints with `authorised_by: terminal`. A consumed file is
+renamed `release-authorisation.used.json`, so it never authorises a second
+release.
 
 `authorised_by: terminal` means only that no teamchat authorisation was used. It
 is not a verified check that a human typed the command in a terminal.

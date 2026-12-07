@@ -65,6 +65,15 @@ def _write_state(
     )
 
 
+def _assert_refused(result: subprocess.CompletedProcess[str], reason: str) -> None:
+    """A given token that fails its check prints one stderr line and no prompt."""
+    assert result.returncode != 0
+    assert result.stdout == ""
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, result.stderr
+    assert reason in lines[0], lines[0]
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
@@ -103,9 +112,10 @@ class TestAuthorisedBy:
         assert "authorised_by: terminal" in _invoke(repo).stdout
         assert (repo / _STATE).exists()
 
-    def test_token_for_another_event_is_terminal(self, repo: Path) -> None:
+    def test_token_for_another_event_is_refused(self, repo: Path) -> None:
         _write_state(repo, ["patch"])
-        assert "authorised_by: terminal" in _invoke(repo, "patch", "teamchat:$other").stdout
+        result = _invoke(repo, "patch", "teamchat:$other")
+        _assert_refused(result, "event")
         assert (repo / _STATE).exists()
 
     def test_file_is_consumed_and_cannot_authorise_twice(self, repo: Path) -> None:
@@ -113,11 +123,11 @@ class TestAuthorisedBy:
         _invoke(repo, "patch", _TOKEN)
         assert not (repo / _STATE).exists()
         assert (repo / _USED).exists()
-        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
+        _assert_refused(_invoke(repo, "patch", _TOKEN), "missing")
 
-    def test_args_mismatch_is_terminal_and_keeps_the_file(self, repo: Path) -> None:
+    def test_args_mismatch_is_refused_and_keeps_the_file(self, repo: Path) -> None:
         _write_state(repo, ["patch"])
-        assert "authorised_by: terminal" in _invoke(repo, "minor", _TOKEN).stdout
+        _assert_refused(_invoke(repo, "minor", _TOKEN), "args")
         assert (repo / _STATE).exists()
 
     def test_token_is_not_taken_as_the_version(self, repo: Path) -> None:
@@ -129,25 +139,34 @@ class TestAuthorisedBy:
     def test_resumed_release_does_not_consume_the_file(self, repo: Path) -> None:
         _write_state(repo, ["patch"])
         (repo / "untracked" / "release-state.json").write_text("{}", encoding="utf-8")
-        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
+        result = _invoke(repo, "patch", _TOKEN)
+        assert result.returncode == 0, result.stderr
+        assert "authorised_by: terminal" in result.stdout
+        assert "in flight" in result.stderr
         assert (repo / _STATE).exists()
         assert not (repo / _USED).exists()
 
-    def test_expired_valid_until_is_terminal(self, repo: Path) -> None:
+    def test_token_without_a_file_is_refused(self, repo: Path) -> None:
+        _assert_refused(_invoke(repo, "patch", _TOKEN), "missing")
+
+    def test_token_outside_a_repository_is_refused(self, tmp_path: Path) -> None:
+        _assert_refused(_invoke(tmp_path, "patch", _TOKEN), "repository")
+
+    def test_stale_state_file_is_refused_with_a_reason(self, repo: Path) -> None:
         _write_state(repo, ["patch"], age=timedelta(hours=25))
-        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
+        _assert_refused(_invoke(repo, "patch", _TOKEN), "window")
 
     def test_future_stamped_file_never_authorises(self, repo: Path) -> None:
         _write_state(repo, ["patch"], age=timedelta(hours=-2))
-        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
+        _assert_refused(_invoke(repo, "patch", _TOKEN), "window")
         assert (repo / _STATE).exists()
 
-    def test_file_without_valid_until_is_terminal(self, repo: Path) -> None:
+    def test_file_without_valid_until_is_refused(self, repo: Path) -> None:
         _write_state(repo, ["patch"])
         state = json.loads((repo / _STATE).read_text(encoding="utf-8"))
         del state["valid_until_ms"]
         (repo / _STATE).write_text(json.dumps(state), encoding="utf-8")
-        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
+        _assert_refused(_invoke(repo, "patch", _TOKEN), "unreadable")
 
     def test_age_counts_from_the_message_not_its_acceptance(self, repo: Path) -> None:
         # Accepted just now, but the message itself was sent 25 hours ago.
@@ -156,14 +175,12 @@ class TestAuthorisedBy:
         assert datetime.fromisoformat(state["accepted_at"]) > datetime.now(UTC) - timedelta(
             minutes=1
         )
-        assert "authorised_by: terminal" in _invoke(repo, "patch", _TOKEN).stdout
+        _assert_refused(_invoke(repo, "patch", _TOKEN), "window")
 
-    def test_malformed_file_is_terminal(self, repo: Path) -> None:
+    def test_malformed_file_is_refused(self, repo: Path) -> None:
         (repo / "untracked").mkdir()
         (repo / _STATE).write_text("not json", encoding="utf-8")
-        result = _invoke(repo, "patch", _TOKEN)
-        assert result.returncode == 0, result.stderr
-        assert "authorised_by: terminal" in result.stdout
+        _assert_refused(_invoke(repo, "patch", _TOKEN), "unreadable")
 
     def test_releasing_md_says_to_record_it(self) -> None:
         text = (_REPO_ROOT / "CLAUDE" / "development" / "RELEASING.md").read_text()

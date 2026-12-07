@@ -287,6 +287,18 @@ class TestAcceptance:
         _authorise(tmp_path)
         assert (tmp_path / AUTHORISATION_FILE).exists()
 
+    def test_failed_ledger_write_removes_the_authorisation_file(self, tmp_path: Path) -> None:
+        with patch(
+            "claude_code_hooks_daemon.core.release_authorise._append_ledger",
+            side_effect=OSError("ledger disk full"),
+        ):
+            with pytest.raises(OSError, match="ledger disk full"):
+                _authorise(tmp_path)
+        assert not (tmp_path / AUTHORISATION_FILE).exists()
+        _authorise(tmp_path)
+        assert (tmp_path / AUTHORISATION_FILE).exists()
+        assert len((tmp_path / LEDGER_FILE).read_text().splitlines()) == 1
+
     def test_no_temp_file_left_behind(self, tmp_path: Path) -> None:
         _authorise(tmp_path)
         names = sorted(p.name for p in (tmp_path / "untracked").iterdir())
