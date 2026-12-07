@@ -56,6 +56,7 @@ from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     _CONTEXT_TIER_1000K_CRITICAL_PCT,
     _CONTEXT_TIER_1000K_ORANGE_PCT,
     _CONTEXT_TIER_1000K_RED_PCT,
+    CompactWindowTracker,
     TierConfig,
     TierThresholds,
     classify_context,
@@ -134,6 +135,9 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         # Recent usage readings for the projected-time compaction trigger; lock-guarded
         # inside the meter because status-line renders are concurrent.
         self._rise_meter = UsageRiseMeter()
+        # Remembers each session's auto-compact window so red/critical/compact_urgent
+        # do not toggle with rounding of used_percentage.
+        self._window_tracker = CompactWindowTracker()
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Run on every status event (writing is cheap and idempotent)."""
@@ -155,12 +159,14 @@ class ContextSidecarHandler(StatusLineHandlerBase):
         # Same re-basing as the status line: used_percentage is progress to the
         # auto-compact trigger, so red/critical/compact_urgent are judged by the
         # 200k tier and fire shortly before Claude Code compacts, not at 60% of it.
-        tier_size = tier_window_size(used_pct, window_size, total_tokens)
+        session_id = str(hook_input.get(HookInputField.SESSION_ID, "") or "")
+        compact_relative = self._window_tracker.is_compact_relative(
+            session_id, used_pct, window_size, total_tokens
+        )
+        tier_size = tier_window_size(window_size, compact_relative=compact_relative)
 
         model_data = hook_input.get("model", {})
         model_id = str(model_data.get("id", ""))
-
-        session_id = str(hook_input.get(HookInputField.SESSION_ID, "") or "")
 
         cfg = self._build_tier_config()
         tier = classify_context(used_pct, tier_size, cfg)

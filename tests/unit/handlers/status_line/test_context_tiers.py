@@ -8,6 +8,7 @@ test_model_context.py for the behaviour-preservation regression suite).
 """
 
 import dataclasses
+import itertools
 
 import pytest
 
@@ -351,41 +352,25 @@ class TestIsCritical:
 
 
 class TestTierWindowSize:
-    """``tier_window_size`` re-bases the tier when ``used_percentage`` is progress to compaction."""
+    """``tier_window_size`` picks the tier window from the compact-relative decision."""
 
-    def test_no_token_figure_keeps_window_size(self) -> None:
+    def test_full_window_keeps_window_size(self) -> None:
         from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
 
-        assert tier_window_size(60.0, 1_000_000, None) == 1_000_000
+        assert tier_window_size(1_000_000, compact_relative=False) == 1_000_000
+        assert tier_window_size(0, compact_relative=False) == 0
 
-    def test_zero_percentage_keeps_window_size(self) -> None:
+    def test_compact_relative_uses_the_200k_tier(self) -> None:
         from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
 
-        assert tier_window_size(0.0, 1_000_000, 0) == 1_000_000
-
-    def test_unknown_window_keeps_window_size(self) -> None:
-        from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
-
-        assert tier_window_size(50.0, 0, 100_000) == 0
-
-    def test_percentage_of_auto_compact_window_rebases_to_200k_tier(self) -> None:
-        """284K tokens reported as 71% implies a 400K auto-compact window on a 1M model."""
-        from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
-
-        assert tier_window_size(71.0, 1_000_000, 284_000) == _CONTEXT_TIER_200K_SIZE
-
-    def test_percentage_of_full_window_keeps_window_size(self) -> None:
-        """Auto-compact off: 284K of 1M reads 28%, so the full-window tier still applies."""
-        from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
-
-        assert tier_window_size(28.0, 1_000_000, 284_000) == 1_000_000
+        assert tier_window_size(1_000_000, compact_relative=True) == _CONTEXT_TIER_200K_SIZE
 
     def test_one_million_model_not_urgent_at_240k_tokens(self) -> None:
         """240K tokens = 60% of a 400K window: must be orange/yellow, not CRITICAL."""
         from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
 
         cfg = TierConfig.default()
-        size = tier_window_size(60.0, 1_000_000, 240_000)
+        size = tier_window_size(1_000_000, compact_relative=True)
         assert classify_context(60.0, size, cfg) is ContextTier.ORANGE
         assert is_compact_urgent(60.0, size, cfg) is False
 
@@ -393,11 +378,102 @@ class TestTierWindowSize:
         from claude_code_hooks_daemon.handlers.status_line.context_tiers import tier_window_size
 
         cfg = TierConfig.default()
-        size = tier_window_size(85.0, 1_000_000, 340_000)
+        size = tier_window_size(1_000_000, compact_relative=True)
         assert is_compact_urgent(85.0, size, cfg) is True
         assert is_critical(85.0, size, cfg) is False
-        size = tier_window_size(92.0, 1_000_000, 368_000)
         assert is_critical(92.0, size, cfg) is True
+
+
+def _reported(true_pct: float, mode: str) -> float:
+    """``used_percentage`` as Claude Code might round it: nearest (half up) or floor."""
+    return float(min(100, int(true_pct + 0.5) if mode == "nearest" else int(true_pct)))
+
+
+class TestCompactWindowTrackerStability:
+    """Near the full window the rounding interval is ambiguous: the decision must not toggle."""
+
+    @staticmethod
+    def _sweep(compact_window: int, mode: str, *, model_window: int = 1_000_000) -> list[bool]:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            CompactWindowTracker,
+        )
+
+        tracker = CompactWindowTracker()
+        decisions: list[bool] = []
+        for total in range(1_000, compact_window + 1, 1_000):
+            used = _reported(total * 100 / compact_window, mode)
+            decisions.append(tracker.is_compact_relative("s", used, model_window, float(total)))
+        return decisions
+
+    @staticmethod
+    def _transitions(decisions: list[bool]) -> tuple[int, int]:
+        rises = sum(1 for a, b in itertools.pairwise(decisions) if not a and b)
+        falls = sum(1 for a, b in itertools.pairwise(decisions) if a and not b)
+        return rises, falls
+
+    @pytest.mark.parametrize("mode", ["nearest", "floor"])
+    @pytest.mark.parametrize("compact_window", [990_000, 900_000, 400_000, 200_000])
+    def test_at_most_one_transition_per_direction(self, compact_window: int, mode: str) -> None:
+        rises, falls = self._transitions(self._sweep(compact_window, mode))
+        assert rises <= 1
+        assert falls == 0
+
+    @pytest.mark.parametrize("mode", ["nearest", "floor"])
+    def test_default_window_ends_compact_relative(self, mode: str) -> None:
+        assert self._sweep(400_000, mode)[-1] is True
+
+    @pytest.mark.parametrize("mode", ["nearest", "floor"])
+    def test_auto_compact_off_never_compact_relative(self, mode: str) -> None:
+        assert not any(self._sweep(1_000_000, mode))
+
+    def test_unusable_reading_keeps_the_remembered_decision(self) -> None:
+        """Right after /compact the percentage is too low to judge: the window has not changed."""
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            CompactWindowTracker,
+        )
+
+        tracker = CompactWindowTracker()
+        assert tracker.is_compact_relative("s", 71.0, 1_000_000, 284_000.0) is True
+        assert tracker.is_compact_relative("s", 1.0, 1_000_000, 4_000.0) is True
+
+    def test_a_changed_window_is_recognised(self) -> None:
+        """/autocompact 1M mid-session: readings no longer fit the remembered window."""
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            CompactWindowTracker,
+        )
+
+        tracker = CompactWindowTracker()
+        assert tracker.is_compact_relative("s", 71.0, 1_000_000, 284_000.0) is True
+        assert tracker.is_compact_relative("s", 30.0, 1_000_000, 300_000.0) is False
+
+    def test_sessions_are_independent(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            CompactWindowTracker,
+        )
+
+        tracker = CompactWindowTracker()
+        assert tracker.is_compact_relative("a", 71.0, 1_000_000, 284_000.0) is True
+        assert tracker.is_compact_relative("b", 1.0, 1_000_000, 4_000.0) is False
+
+    def test_absent_tokens_are_not_compact_relative(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            CompactWindowTracker,
+        )
+
+        tracker = CompactWindowTracker()
+        assert tracker.is_compact_relative("s", 71.0, 1_000_000, None) is False
+
+    def test_memory_is_bounded(self) -> None:
+        from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
+            CompactWindowTracker,
+        )
+
+        tracker = CompactWindowTracker(max_sessions=2)
+        for sid in ("a", "b", "c"):
+            tracker.is_compact_relative(sid, 71.0, 1_000_000, 284_000.0)
+        # "a" was evicted, so an unusable reading no longer inherits its decision.
+        assert tracker.is_compact_relative("a", 1.0, 1_000_000, 4_000.0) is False
+        assert tracker.is_compact_relative("c", 1.0, 1_000_000, 4_000.0) is True
 
 
 class TestIsCompactRelative:

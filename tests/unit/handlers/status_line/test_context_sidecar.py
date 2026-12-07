@@ -1,5 +1,6 @@
 """Unit tests for the observe-only context sidecar handler (Plan 00135 Slice 1)."""
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -199,6 +200,24 @@ class TestContextSidecarHandler:
         data = self._read_sidecar("s")
         assert data["tier"] == "yellow"
         assert data["red"] is False
+
+    @pytest.mark.parametrize("compact_window", [990_000, 900_000, 400_000])
+    def test_flags_never_toggle_back_as_tokens_rise(
+        self, handler: ContextSidecarHandler, compact_window: int
+    ) -> None:
+        """A 1K-step sweep under nearest rounding: red changes only at tier thresholds.
+
+        Three changes are allowed: red rising, the single re-base from the 1M to
+        the 200k tier (which can lower it), and red rising again. A flickering
+        classification gave dozens.
+        """
+        reds: list[bool] = []
+        for total in range(1_000, compact_window + 1, 1_000):
+            used = float(min(100, int(total * 100 / compact_window + 0.5)))
+            handler.handle(self._compact_input(used, total))
+            reds.append(self._read_sidecar("s")["red"])
+        changes = sum(1 for a, b in itertools.pairwise(reds) if a != b)
+        assert changes <= 3
 
     def test_total_input_tokens_null_when_absent(self, handler: ContextSidecarHandler) -> None:
         handler.handle(_hook_input(session_id="s"))
