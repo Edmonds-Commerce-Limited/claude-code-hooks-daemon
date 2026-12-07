@@ -13,15 +13,18 @@ _A human can start a release from teamchat (Plan 00643), the secret guard no lon
 
 - `bin/hooks-daemon release-authorise --teamchat <event-id> --team <team>`: a human's `/release [bump] [accept-wip|hotfix]` message in teamchat can start a release. The message is verified through `teamchat verify` and accepted only from a human in a team listed under the new `release_authorise.teams` option; a message older than 24 hours or already accepted is refused, and an agent's or a peer's message never counts. The command prints the exact `invoke.sh` line to run (Plan 00643).
 - Config-changes manifest for `release_authorise` (Plan 00643).
+- The release skill's `invoke.sh` prints `authorised_by` (`terminal`, or `teamchat:<event-id>` when a fresh, matching teamchat authorisation exists, which it then uses up), and the release state file records it (Plan 00643).
 
 ### Changed
 
 - `release-authorise` accepts ASCII-only versions, refuses a major or minor hotfix, and measures a message's age from its send time; hardened after a security review (Plan 00643).
 - Plan 00650 researches and plans moving this repository onto Claude Code's Code Mode (research and plan only; nothing is switched on).
+- The generated CLAUDE.md guidance lists `worktree_create` among the enforced handlers (#469).
 
 ### Fixed
 
-- Secret guard (#464): a script whose bootstrap only file-tests a protected path (`[ -f ... ]`, `test -e ...`) or walks up with `cd` is no longer refused as a protected-path read. The exemption holds only where the file-test is in command position and the guard's own streams never read the operand; a decoded read of a file-tested name, a line continuation outside quotes, a quote spanning a newline, an escaped prefix character, a `NAME=` word before the command word, and a command that may rebind `[` or `test` (function, alias, `enable -n`, disguised rebind) all still refuse it. An unresolvable variable or name in script content is no longer a protected-path read.
+- Secret guard (#464): a script whose bootstrap only file-tests a protected path (`[ -f ... ]`, `test -e ...`) or walks up with `cd` is no longer refused as a protected-path read. The exemption holds only where the file-test is in command position and the guard's own streams never read the operand; a decoded read of a file-tested name, a line continuation outside quotes, a quote spanning a newline, an escaped prefix character, and a command that may rebind `[` or `test` (function, alias, `enable -n`, disguised rebind) all still refuse it. An unresolvable variable or name in script content is no longer a protected-path read.
+- Secret guard: a `NAME=` word counts as a shell assignment only before the command word, as in bash; a later `NAME=` word (`cat lnk=`) is a read and is judged, so a protected file behind a link named `lnk=` is no longer opened unjudged.
 - `worktree_create` (#462): a seed refusal is returned as a valid, enforced deny result in its own words instead of "Handler worktree-create crashed"; a deny no longer emits a path; one headline per cap refusal.
 - `release-authorise` finds the main checkout through the bounded git runner, so it takes no optional index lock and always has a timeout (Plan 00643).
 
