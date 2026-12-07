@@ -1270,14 +1270,20 @@ class HandlerChain:
 
                 if strict_mode:
                     # STRICT MODE: FAIL FAST - handler crash = BLOCK operation (fail-closed)
-                    crash_reason = (
-                        f"SYSTEM ERROR: Handler {handler.name} crashed - blocking for safety"
-                    )
-                    # An exception that knows its own cause and safe retry says
-                    # so in the deny, instead of leaving it to the log.
                     crash_detail = getattr(e, "deny_detail", None)
-                    if isinstance(crash_detail, str) and crash_detail:
-                        crash_reason += f": {crash_detail}"
+                    has_detail = isinstance(crash_detail, str) and bool(crash_detail)
+                    if has_detail and getattr(e, "is_refusal", False) is True:
+                        # A refusal the handler chose is not a crash: the reason
+                        # is its own words alone (#462).
+                        crash_reason = str(crash_detail)
+                    else:
+                        crash_reason = (
+                            f"SYSTEM ERROR: Handler {handler.name} crashed - blocking for safety"
+                        )
+                        # An exception that knows its own cause and safe retry
+                        # says so in the deny, instead of leaving it to the log.
+                        if has_detail:
+                            crash_reason += f": {crash_detail}"
                     error_result = HookResult.deny(reason=crash_reason)
                     accumulated_context.append(f"Handler exception: {type(e).__name__}: {e}")
                     error_result.add_handler(handler.name)

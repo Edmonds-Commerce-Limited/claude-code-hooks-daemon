@@ -65,6 +65,7 @@ from claude_code_hooks_daemon.utils.path_predicates import path_exists
 from claude_code_hooks_daemon.utils.worktree_seed_apply import refuse_uncommitted_protected_links
 from claude_code_hooks_daemon.utils.worktree_seeding import (
     LinkAudit,
+    WorktreeSeedError,
     seed_link_audit_path,
     seed_worktree,
     validate_seed_sources,
@@ -110,7 +111,27 @@ def _cleanup_budget() -> float:
     return scaled_timeout(Timeout.GIT_WORKTREE_CLEANUP, Timeout.GIT_WORKTREE_CLEANUP_MAX)
 
 
-class BranchCapError(RuntimeError):
+class WorktreeRefusal(RuntimeError):
+    """A refusal this handler chose, as opposed to a failure it did not expect.
+
+    WorktreeCreate's answer is a path and nothing else, so a refusal can only
+    leave as a raise. The chain reads ``is_refusal`` and quotes ``deny_detail``
+    as the whole reason, instead of reporting a crash that hides it (#462).
+    """
+
+    is_refusal = True
+
+    @property
+    def deny_detail(self) -> str:
+        """The refusal in its own words, for the chain to put in the deny."""
+        return str(self)
+
+
+class SeedRefusal(WorktreeRefusal, WorktreeSeedError):
+    """A seed refusal, still a ``WorktreeSeedError`` for callers that catch that."""
+
+
+class BranchCapError(WorktreeRefusal):
     """The new worktree's branch would exceed ``branches.wip.cap``."""
 
 
@@ -210,13 +231,17 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             # cannot know are absent. Both calls no-op on an empty list.
             # A copy-mode entry is judged against the guard config read
             # STRICTLY: unreadable refuses the copy (Plan 00613 ruling Q3).
-            validate_seed_sources(
-                Path(root), entries, protected_patterns=sfm.load_protected_patterns_strict
-            )
             # The same committed-config check as `seed-worktree`, with the same
             # config source (review F6, re-review R6): the loaded list may carry
             # an uncommitted edit after a restart.
-            refuse_uncommitted_protected_links(Path(root), entries)
+            try:
+                validate_seed_sources(
+                    Path(root), entries, protected_patterns=sfm.load_protected_patterns_strict
+                )
+                refuse_uncommitted_protected_links(Path(root), entries)
+            except WorktreeSeedError as exc:
+                # Verbatim: `seed-worktree` must give the same words for the same entry.
+                raise SeedRefusal(str(exc)) from exc
 
             path.parent.mkdir(parents=True, exist_ok=True)
             self._git_worktree_add(
@@ -239,16 +264,27 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
 
             # Each link to a protected source is audited in the MAIN checkout's
             # daemon untracked dir before it is made (Plan 00613 Task 2.2).
-            seed_worktree(
-                Path(root),
-                path,
-                entries,
-                audit=LinkAudit(
-                    log_path=seed_link_audit_path(Path(root)),
-                    protected_patterns=sfm.load_protected_patterns_strict,
-                    session_id=str(session_id) if session_id else None,
-                ),
-            )
+            try:
+                seed_worktree(
+                    Path(root),
+                    path,
+                    entries,
+                    audit=LinkAudit(
+                        log_path=seed_link_audit_path(Path(root)),
+                        protected_patterns=sfm.load_protected_patterns_strict,
+                        session_id=str(session_id) if session_id else None,
+                    ),
+                )
+            except WorktreeSeedError as exc:
+                # The worktree exists but the agent would get no path to it, so
+                # it is undone like a failed add rather than left half-seeded.
+                left = self._undo_failed_add(cwd, path, branch, branch_preexisted=False)
+                outcome = (
+                    f"the worktree was removed [{left}]"
+                    if left
+                    else "the worktree and its branch were removed"
+                )
+                raise SeedRefusal(f"{exc}; {outcome}") from exc
 
         return AdvisoryResult(worktree_path=str(path))
 

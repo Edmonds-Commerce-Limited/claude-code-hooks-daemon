@@ -12,11 +12,13 @@ import pytest
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.chain import HandlerChain
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
+    BranchCapError,
     WorktreeCreateHandler,
     _WorktreeAddError,
 )
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 from claude_code_hooks_daemon.utils.git_repo import run_git as real_run_git
+from claude_code_hooks_daemon.utils.worktree_seeding import SeedPlacementError, WorktreeSeedError
 
 _HANDLER_MODULE = "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler"
 _LOADAVG = "claude_code_hooks_daemon.utils.load_scaling.os.getloadavg"
@@ -337,6 +339,89 @@ class TestUnregisteredPartialDirectory:
     def test_a_missing_directory_is_not_an_error(self, repo: Path) -> None:
         path = repo / ".claude" / "worktrees" / "never-made"
         assert WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False) == ""
+
+
+_REFUSAL_TEXT = (
+    "seed entry #1: it links a protected path, and the config committed on the default "
+    "branch does not list it; nothing was placed"
+)
+
+
+def _worktrees(repo: Path) -> list[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+
+
+class TestDeliberateRefusalIsNotACrash:
+    """A refusal the handler chose reaches the agent in its own words (issue 462)."""
+
+    def _execute(self, repo: Path) -> str:
+        chain = HandlerChain()
+        handler = WorktreeCreateHandler()
+        chain.add(handler)
+        result = chain.execute({"cwd": str(repo), "name": "w"}, strict_mode=True)
+        return str(result.result.reason)
+
+    def test_an_uncommitted_protected_link_refusal_is_quoted_without_crash_wording(
+        self, repo: Path
+    ) -> None:
+        with patch(
+            f"{_HANDLER_MODULE}.refuse_uncommitted_protected_links",
+            side_effect=WorktreeSeedError(_REFUSAL_TEXT),
+        ):
+            reason = self._execute(repo)
+        assert _REFUSAL_TEXT in reason
+        assert "crashed" not in reason
+        assert "SYSTEM ERROR" not in reason
+
+    def test_an_unusable_source_refusal_is_quoted_and_creates_nothing(self, repo: Path) -> None:
+        with patch(
+            f"{_HANDLER_MODULE}.validate_seed_sources",
+            side_effect=WorktreeSeedError("seed entry #1: absent"),
+        ):
+            reason = self._execute(repo)
+        assert "seed entry #1: absent" in reason
+        assert "crashed" not in reason
+        records = [line for line in _worktrees(repo) if line.startswith("worktree ")]
+        assert len(records) == 1  # the main checkout only
+        assert not (repo / ".claude" / "worktrees").exists()
+
+    def test_a_placement_failure_removes_the_worktree_and_says_so(self, repo: Path) -> None:
+        with patch(
+            f"{_HANDLER_MODULE}.seed_worktree",
+            side_effect=SeedPlacementError("seed entry #1 could not be placed", []),
+        ):
+            reason = self._execute(repo)
+        assert "seed entry #1 could not be placed" in reason
+        assert "crashed" not in reason
+        assert "removed" in reason
+        assert not any(p.is_dir() for p in (repo / ".claude" / "worktrees").glob("*"))
+        branches = subprocess.run(
+            ["git", "-C", str(repo), "branch", "--format=%(refname:short)"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.split()
+        assert len(branches) == 1
+
+    def test_the_branch_cap_refusal_is_not_a_crash_either(self, repo: Path) -> None:
+        with patch.object(
+            WorktreeCreateHandler,
+            "_judge_branch_cap",
+            side_effect=BranchCapError("BLOCKED [R-X]\ncap reached"),
+        ):
+            reason = self._execute(repo)
+        assert "cap reached" in reason
+        assert "crashed" not in reason
+
+    def test_a_real_crash_still_reads_as_a_crash(self, repo: Path) -> None:
+        with patch.object(WorktreeCreateHandler, "handle", side_effect=RuntimeError("boom")):
+            reason = self._execute(repo)
+        assert "crashed" in reason
 
 
 class TestChainDenyNamesTheCause:
