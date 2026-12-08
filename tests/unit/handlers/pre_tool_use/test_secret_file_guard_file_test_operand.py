@@ -12,6 +12,7 @@ file named like a protected one, and a link to it.
 """
 
 import os
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -19,13 +20,19 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.load_scaling import scaled_seconds
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
 from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
-from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
+from claude_code_hooks_daemon.utils import (
+    link_index,
+    path_exclusion,
+    protected_file_index,
+    shell_expansion,
+)
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 # Assembled so this file never spells a protected name itself.
@@ -340,3 +347,197 @@ class TestARedefinedTestCommandEarnsNoExemption:
     @pytest.mark.parametrize("command", _REDEFINED_TEST)
     def test_as_written_content(self, project: Path, command: str) -> None:
         assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
+
+
+#: An operand that ASSIGNS a variable as it expands: the tested name is then read through it.
+_ASSIGNING_OPERANDS = (
+    f'[ -f "${{F:={_N}}}" ] && cat "$F"',
+    f'[ -f "${{F={_N}}}" ] && cat "$F"',
+    f'[ -f ${{F:={_N}}} ] && cat "$F"',
+    f'test -e "${{F:={_N}}}" && cat "$F"',
+)
+
+
+#: The same binding with no file test around it.
+_BINDING_WITHOUT_A_FILE_TEST = (
+    f'echo "${{F:={_N}}}"; cat "$F"',
+    f': "${{F={_N}}}"; cat "$F"',
+)
+#: A default or alternative word is the file the command reads.
+_DEFAULT_WORD_READS = (
+    f'cat "${{F:-{_N}}}"',
+    f'cat "${{F-{_N}}}"',
+    f'F=x; cat "${{F:+{_N}}}"',
+)
+
+
+class TestAnAssigningExpansionEarnsNoExemption:
+    """``${F:=name}`` and ``${F=name}`` bind a variable; the operand is not a plain word."""
+
+    @pytest.mark.parametrize("command", _ASSIGNING_OPERANDS)
+    def test_as_a_bash_command(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _ASSIGNING_OPERANDS)
+    def test_as_written_content(self, project: Path, command: str) -> None:
+        assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
+
+    @pytest.mark.parametrize("command", _BINDING_WITHOUT_A_FILE_TEST)
+    def test_a_binding_expansion_without_a_file_test_is_denied(
+        self, project: Path, command: str
+    ) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _DEFAULT_WORD_READS)
+    def test_a_default_word_read_is_denied(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("operand", ['"$HOME/lnk"', '"${HOME}/lnk"', "$HOME/lnk", "a=b/lnk"])
+    def test_a_plain_variable_operand_stays_allowed(self, project: Path, operand: str) -> None:
+        assert _bash(project, f"[ -f {operand} ] && echo ok") is Decision.ALLOW
+
+
+#: Expansions whose name is a positional or special parameter, or an array element.
+_POSITIONAL_AND_ARRAY_BINDINGS = (
+    f'F="${{1:-{_N}}}"; cat "$F"',
+    f'cat "${{1:-{_N}}}"',
+    f'cat "${{@:-{_N}}}"',
+    f'cat "${{*:-{_N}}}"',
+    f': "${{1:={_N}}}"; cat "$1"',
+    f'[ -f "${{1:={_N}}}" ] && cat "$1"',
+    f'cat "${{A[0]:-{_N}}}"',
+    f'echo "${{A[0]:={_N}}}"; cat "${{A[0]}}"',
+)
+#: A default word the shell joins from quoted pieces and a backslash.
+_QUOTED_DEFAULT_WORDS = (
+    "cat ${F:-'secret'link}",
+    'cat ${F:-"secret"link}',
+    "cat ${F:-secret''link}",
+    "cat ${F:-secret\\link}",
+    "cat ${F:-$'secret'link}",
+)
+
+
+class TestAnExpansionNameIsAnyParameter:
+    """Positional, special and array-element names carry a word like any other."""
+
+    @pytest.mark.parametrize("command", _POSITIONAL_AND_ARRAY_BINDINGS)
+    def test_the_word_is_read(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _QUOTED_DEFAULT_WORDS)
+    def test_a_quote_joined_word_is_read(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'echo "${F:-README.md}"',
+            'echo "${HOME:-/tmp}/x"',
+            'echo "${1:-README.md}" "${A[0]:-x}"',
+            '[ -f "${CONF:-conf/marker.cfg}" ] && echo ok',
+        ],
+    )
+    def test_a_harmless_word_stays_allowed(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.ALLOW
+
+
+class TestTheScannersRunInLinearTime:
+    """The guard judges every Bash command, so a hostile one must not stall it."""
+
+    def test_a_failing_file_test_operand_decides_quickly(self) -> None:
+        operand = "$AAAAAA" * 30 + "*"
+        started = time.perf_counter()
+        assert sfm._FILE_TEST_OPERAND.fullmatch(operand) is None
+        assert time.perf_counter() - started < scaled_seconds(0.5)
+
+    def test_a_long_run_of_unclosed_expansions_decides_quickly(self) -> None:
+        command = "${a=" * 20000
+        started = time.perf_counter()
+        sfm._tokenise_with_offsets(command)
+        assert time.perf_counter() - started < scaled_seconds(1.0)
+
+    def test_a_long_run_of_unclosed_array_expansions_decides_quickly(self) -> None:
+        command = "${a[" * 20000
+        started = time.perf_counter()
+        sfm._tokenise_with_offsets(command)
+        assert time.perf_counter() - started < scaled_seconds(1.0)
+
+
+#: Many expansion heads sharing ONE later closing brace: each head must not rescan the text.
+_SHARED_CLOSER_HEADS = 2000
+
+
+class TestExpansionHeadsSharingOneCloserStayLinear:
+    """Each ``${`` is paired with its own ``}``, so no closing brace serves many heads."""
+
+    @pytest.mark.parametrize("quote", ["", "'"])
+    def test_the_tokeniser_reads_shared_closer_heads_in_linear_time(self, quote: str) -> None:
+        command = "echo " + quote + "${a=x" * _SHARED_CLOSER_HEADS + "}" + quote
+        started = time.perf_counter()
+        tokens = sfm._tokenise_with_offsets(command)
+        assert time.perf_counter() - started < scaled_seconds(2.0)
+        # Linear in the input: the old scan produced about n*n/2 tokens here.
+        assert len(tokens) < 4 * len(command)
+
+    def test_the_guard_decides_a_shared_closer_command_quickly(self, project: Path) -> None:
+        command = "echo '" + "${a=x" * 500 + "}'"
+        started = time.perf_counter()
+        assert _bash(project, command) is Decision.ALLOW
+        assert time.perf_counter() - started < scaled_seconds(2.0)
+
+    def test_deeply_nested_words_past_the_bound_fail_closed(self, project: Path) -> None:
+        depth = 1000
+        command = "echo " + "${a:-" * depth + "x" + "}" * depth
+        started = time.perf_counter()
+        assert _bash(project, command) is Decision.DENY
+        assert time.perf_counter() - started < scaled_seconds(2.0)
+
+    def test_the_bound_raises_an_incomplete_scan(self) -> None:
+        depth = 1000
+        command = "echo " + "${a:-" * depth + "x" + "}" * depth
+        with pytest.raises(sfm.IncompleteScanError):
+            sfm._tokenise_with_offsets(command)
+
+
+#: A word holding a nested expansion: the word ends at ITS closing brace, not the inner one.
+_NESTED_WORD_READS = (
+    "cat ${KEY:-${HOME}/.ssh/" + _PROTECTED + "}",
+    "cat ${F:-${G:-.}/" + _N + "}",
+    "cat ${F:-${G}./" + _N + "}",
+    'cat "${F:-${G:-.}/' + _N + '}"',
+)
+#: Indirection with a default word.
+_INDIRECT_WORD_READS = (
+    "cat ${!F:-" + _N + "}",
+    "cat ${!F:-./" + _N + "}",
+)
+
+
+class TestANestedOrIndirectExpansionWordIsRead:
+    """``${F:-${G:-.}/name}`` and ``${!F:-name}`` read ``name`` like any default word."""
+
+    @pytest.mark.parametrize("command", _NESTED_WORD_READS + _INDIRECT_WORD_READS)
+    def test_as_a_bash_command(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _NESTED_WORD_READS + _INDIRECT_WORD_READS)
+    def test_as_written_content(self, project: Path, command: str) -> None:
+        assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'echo "${F:-${HOME}/README.md}"',
+            'echo "${F:-${G:-.}/README.md}"',
+            'echo "${!F:-README.md}"',
+            'echo "${HOME:-/tmp}/x"',
+            'echo "${F:-a}b}"',
+            _BOOTSTRAP,
+        ],
+    )
+    def test_a_harmless_nested_word_stays_allowed(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.ALLOW
+
+    def test_one_opening_pattern_is_shared_with_the_brace_reader(self) -> None:
+        assert sfm._EXPANSION_HEAD is shell_expansion.DEFAULT_WORD_OPENER_RE

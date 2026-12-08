@@ -12,6 +12,7 @@ Tests run against a real temporary git repo — faithful to the production path.
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import subprocess
 import time
@@ -39,7 +40,10 @@ from claude_code_hooks_daemon.core.worktree_side import (
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
     WorktreeCreateHandler,
 )
-from claude_code_hooks_daemon.utils.worktree_seeding import seed_link_audit_path
+from claude_code_hooks_daemon.utils.worktree_seeding import (
+    WorktreeSeedError,
+    seed_link_audit_path,
+)
 
 
 def _refused(result: HookResult) -> str:
@@ -48,6 +52,17 @@ def _refused(result: HookResult) -> str:
     assert result.worktree_path is None
     assert result.reason
     return result.reason
+
+
+def _branch_names(repo: Path) -> list[str]:
+    """Every local branch of ``repo``, sorted."""
+    listing = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--format=%(refname:short)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return sorted(listing.stdout.split())
 
 
 def _init_repo(root: Path) -> None:
@@ -674,6 +689,56 @@ class TestSeedingOnCreate:
 
         worktrees = repo / ".claude" / "worktrees"
         assert not worktrees.exists() or not any(worktrees.iterdir())
+
+    def test_a_failed_seed_leaves_no_creator_record_or_origin_marker(self, repo: Path) -> None:
+        """A branch that no longer exists must not keep a creator record or origin marker."""
+        handler = WorktreeCreateHandler()
+        module = "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler"
+        with (
+            patch(f"{module}.seed_worktree", side_effect=WorktreeSeedError("seed exploded")),
+            # Keep the branch (and its git-config section) alive, so the records
+            # themselves are what the test judges, not git's branch-delete cleanup.
+            patch.object(WorktreeCreateHandler, "_delete_created_branch"),
+            # Spies: the origin marker lives under .git/worktrees/<name>/, which the
+            # worktree removal deletes, so only a spy proves it was never written.
+            patch(f"{module}.mark_origin") as mark_origin_spy,
+            patch(f"{module}.write_creator") as write_creator_spy,
+        ):
+            assert "seed exploded" in _refused(handler.handle(self._input(repo)))
+
+        mark_origin_spy.assert_not_called()
+        write_creator_spy.assert_not_called()
+        records = subprocess.run(
+            ["git", "-C", str(repo), "config", "--get-regexp", r"^branch\..*hooksdaemon"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert records.stdout == ""
+
+    def test_a_non_seed_error_during_seeding_is_a_failed_seed(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Any seeding exception undoes the add and denies, so no record-less worktree stays."""
+        branches_before = _branch_names(repo)
+        handler = WorktreeCreateHandler()
+        module = "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler"
+        with (
+            caplog.at_level(logging.ERROR),
+            patch(f"{module}.seed_worktree", side_effect=OSError("audit log unwritable")),
+            patch(f"{module}.mark_origin") as mark_origin_spy,
+            patch(f"{module}.write_creator") as write_creator_spy,
+        ):
+            reason = _refused(handler.handle(self._input(repo)))
+
+        assert "audit log unwritable" in reason
+        mark_origin_spy.assert_not_called()
+        write_creator_spy.assert_not_called()
+        worktrees = repo / ".claude" / "worktrees"
+        assert not worktrees.exists() or not any(worktrees.iterdir())
+        assert _branch_names(repo) == branches_before
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert any(r.exc_info and "audit log unwritable" in str(r.exc_info[1]) for r in errors)
 
     def test_refire_does_not_reseed_over_the_agents_own_edits(
         self, repo: Path, guard_config: Path

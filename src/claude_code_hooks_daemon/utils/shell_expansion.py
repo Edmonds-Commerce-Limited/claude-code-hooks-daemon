@@ -281,8 +281,13 @@ _SHELL_WORD_STOP_CHARS: Final[frozenset[str]] = frozenset(" \t\n;|&<>()")
 _PLAIN_DOLLAR_RE: Final[re.Pattern[str]] = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])")
 
 #: The opening of a parameter expansion whose operator takes a word that
-#: quoting reads as it reads any word: `${name:-`, `=`, `+` or `?`.
-_DEFAULT_WORD_OPENER_RE: Final[re.Pattern[str]] = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=+?]")
+#: quoting reads as it reads any word: `${name:-`, `=`, `+` or `?`. The name
+#: is a variable, a positional or a special parameter, optionally subscripted
+#: (`${A[0]:-`) and optionally indirect (`${!F:-`). Shared with the secret
+#: guard's mention scan, which reads the word that follows.
+DEFAULT_WORD_OPENER_RE: Final[re.Pattern[str]] = re.compile(
+    r"\$\{!?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(?:\[[^\]}]{0,64}\])?:?[-=+?]"
+)
 
 #: A `case` word inside a substitution: where it is the reserved word, its
 #: patterns' bare `)` would end the substitution early for a paren count.
@@ -367,9 +372,9 @@ def _parameter_end(
     of them, other than a nested substitution or plain ``$name``, cannot be
     read with certainty, and neither can an unterminated one. The exception
     is the word of a ``-``, ``=``, ``+`` or ``?`` operator after a plain
-    name (:data:`_DEFAULT_WORD_OPENER_RE`), read by :func:`_default_word_end`;
+    name (:data:`DEFAULT_WORD_OPENER_RE`), read by :func:`_default_word_end`;
     ``in_double`` says the expansion sits inside double quotes."""
-    if _DEFAULT_WORD_OPENER_RE.match(text, start) is not None:
+    if DEFAULT_WORD_OPENER_RE.match(text, start) is not None:
         return _default_word_end(text, start, substitutions, in_double)
     n = len(text)
     j = start + 2
@@ -400,7 +405,7 @@ def _default_word_end(
     quotes), ``"..."`` quotes, and substitutions and expansions nest; a
     bare ``{`` or an unterminated quote is not read with certainty."""
     n = len(text)
-    opener = _DEFAULT_WORD_OPENER_RE.match(text, start)
+    opener = DEFAULT_WORD_OPENER_RE.match(text, start)
     if opener is None:
         raise ValueError(f"not a parameter expansion with a word: {text[start : start + 80]!r}")
     j = opener.end()

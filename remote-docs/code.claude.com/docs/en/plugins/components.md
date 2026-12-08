@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/components
-fetched_at: '2026-12-07T11:29:09.560838+00:00'
+fetched_at: '2026-12-07T23:31:46.246940+00:00'
 fidelity: converted
-source_sha256: 1a69469c59dad7fc255c0686cf63d9608f10be3ea6ec4ce58d1a97268d1c52c2
+source_sha256: 3ecfac02a2a4a8eff346e34da806270351dd1d1f212f5ef72cde3901b8d34435
 licence: unreviewed
 stale_after: '2027-03-07'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -467,6 +467,13 @@ For `transport`, timeouts, restarts, and the other fields, see [`lspServers`](ht
 Send log output to stderr, not stdout. Claude Code reads a server's stdout as protocol messages only, and accepts message headers up to 64 KiB and a message body up to 32 MiB.
 
 Claude Code disconnects a server that exceeds either limit or writes non-protocol output to stdout, and counts the disconnect as a crash for `restartOnCrash` and `maxRestarts`. When you run with `--debug`, Claude Code writes an error naming the cause to the debug log.
+
+#### Configure a slow language server
+
+If your language server starts slowly, omit `startupTimeout` from the server's [`.lsp.json` or `lspServers` entry](https://code.claude.com/docs/en/plugins/manifest-reference#lspservers) and set `requestTimeout` higher than the time it takes to answer the initialize request. If you don't set `requestTimeout`, requests time out after `60000` milliseconds. The result of a slow startup depends on whether you set `startupTimeout`:
+
+* **Unset**: requests wait for the server. If it takes longer than `requestTimeout` to start, Claude's [LSP tool](https://code.claude.com/docs/en/tools-reference.md#lsp-tool-behavior) calls return an `is still starting` error right away until it's ready.
+* **Set**: if the server doesn't start within `startupTimeout`, the waiting request fails and Claude Code stops the server. Claude Code restarts it on the next request, up to `maxRestarts` times, which is three by default. If the last restart also times out, or if you set `restartOnCrash` to `false`, the server stays stopped until you run `/reload-plugins`.
 
 ### Executables
 

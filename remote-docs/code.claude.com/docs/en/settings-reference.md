@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/settings-reference
-fetched_at: '2026-12-07T11:29:20.471551+00:00'
+fetched_at: '2026-12-07T23:31:58.143998+00:00'
 fidelity: converted
-source_sha256: 464bc07ae89240747bfcbf1eba0b1e496bdf98720e40dd974eff46c006255775
+source_sha256: 26730ecdcfbf5350cb7a5bef79df15b681f7ce5e58df666b7d2604f101169f38
 licence: unreviewed
 stale_after: '2027-03-07'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -1939,7 +1939,7 @@ This masks only the `oauth_token` value in the `gh` hosts file, replaces every o
 
 ### `sandbox.credentials.envVars`
 
-Protect environment variables from sandboxed commands. With `"mode": "deny"`, Claude Code removes the variable from the environment of sandboxed commands. With `"mode": "mask"`, sandboxed commands see a per-session sentinel value, and the sandbox proxy substitutes the real value on outbound requests to that entry's `injectHosts`, so tools such as `gh` and `npm` keep authenticating without ever holding the real credential.
+Protect environment variables from sandboxed commands. With `"mode": "deny"`, Claude Code removes the variable from the environment of sandboxed commands. With `"mode": "mask"`, sandboxed commands see a per-session sentinel value, and the sandbox proxy substitutes the real value on outbound requests to that entry's `injectHosts`, so tools such as `gh` and `npm` keep authenticating.
 
 * **Scope**: [`Any file`](#scopes). Claude Code drops `mask` entries from project `.claude/settings.json` and local `.claude/settings.local.json`.
 * **Type**: array of objects, each with `name` and a `mode` of `"deny"` or `"mask"`, plus the optional [mask fields for environment variables](#mask-fields-for-environment-variables)

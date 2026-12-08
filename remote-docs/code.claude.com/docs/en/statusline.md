@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/statusline
-fetched_at: '2026-12-07T11:29:21.545410+00:00'
+fetched_at: '2026-12-07T23:31:59.320370+00:00'
 fidelity: converted
 source_sha256: 644a3d97e576706a8c78b999fb258b5fcb68fd971fae790fe13351a3c061f464
 licence: unreviewed

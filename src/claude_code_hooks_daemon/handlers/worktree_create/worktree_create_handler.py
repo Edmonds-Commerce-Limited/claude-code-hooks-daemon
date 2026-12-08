@@ -286,16 +286,6 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 base=self._add_base_seconds,
                 ceiling=self._add_ceiling_seconds,
             )
-            self._mark_origin(path, Path(root))
-            # `worktree add -b` refuses an existing branch, so this call made it.
-            # The agent is bound later by its first touch (branch_touch_recorder);
-            # a failed write is logged and the worktree still answers.
-            write_creator(
-                Path(root),
-                branch,
-                identity(str(session_id or ""), None),
-                WORKTREE_CREATE_ROUTE,
-            )
 
             # Each link to a protected source is audited in the MAIN checkout's
             # daemon untracked dir before it is made (Plan 00613 Task 2.2).
@@ -310,9 +300,13 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                         session_id=str(session_id) if session_id else None,
                     ),
                 )
-            except WorktreeSeedError as exc:
-                # The worktree exists but the agent would get no path to it, so
-                # it is undone like a failed add rather than left half-seeded.
+            except Exception as exc:
+                # Any seeding failure (a WorktreeSeedError, or an OSError from the audit
+                # log) leaves a worktree the agent would get no path to and no records
+                # for, so it is undone like a failed add rather than left half-made.
+                # Never silent: the error is logged and carried in the deny reason.
+                if not isinstance(exc, WorktreeSeedError):
+                    logger.exception("worktree seeding failed unexpectedly for %s", path)
                 left = self._undo_failed_add(cwd, path, branch, branch_preexisted=False)
                 outcome = (
                     f"the worktree was removed [{left}]"
@@ -320,6 +314,19 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                     else "the worktree and its branch were removed"
                 )
                 raise SeedRefusal(f"{exc}; {outcome}") from exc
+
+            # Records are written only once the seed has succeeded, so a refused
+            # creation never leaves a record for a worktree or branch it removed.
+            self._mark_origin(path, Path(root))
+            # `worktree add -b` refuses an existing branch, so this call made it.
+            # The agent is bound later by its first touch (branch_touch_recorder);
+            # a failed write is logged and the worktree still answers.
+            write_creator(
+                Path(root),
+                branch,
+                identity(str(session_id or ""), None),
+                WORKTREE_CREATE_ROUTE,
+            )
 
         return BlockingResult(worktree_path=str(path))
 

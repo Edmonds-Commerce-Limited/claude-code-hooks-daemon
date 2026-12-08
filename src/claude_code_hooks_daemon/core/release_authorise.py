@@ -11,13 +11,15 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import os
 import re
+import shlex
 import subprocess  # nosec B404 - argv only, never a shell
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TextIO
 
 from claude_code_hooks_daemon.utils.git_repo import run_git
 
@@ -55,6 +57,8 @@ class Authorisation:
     args: list[str]
     accepted_at: str
     sent_ms: int
+    #: Exclusive end of validity: ``invoke.sh`` accepts only while now is below it.
+    valid_until_ms: int
 
     def as_record(self) -> dict[str, Any]:
         """The ledger and state-file shape."""
@@ -66,6 +70,7 @@ class Authorisation:
             "args": self.args,
             "accepted_at": self.accepted_at,
             "sent_ms": self.sent_ms,
+            "valid_until_ms": self.valid_until_ms,
         }
 
 
@@ -152,9 +157,14 @@ def main_checkout_root(start: Path) -> Path:
     return Path(done.stdout.strip()).resolve().parent
 
 
-def invoke_line(args: list[str]) -> str:
-    """The exact skill invocation for ``args``."""
-    return " ".join([_INVOKE_PREFIX, *args])
+def invoke_line(args: list[str], event_id: str) -> str:
+    """The exact skill invocation for ``args``, naming the teamchat route.
+
+    The final ``teamchat:<event-id>`` token is quoted (event ids start with
+    ``$``) and is what lets ``invoke.sh`` use the authorisation file; a plain
+    terminal ``/release`` never carries it.
+    """
+    return " ".join([_INVOKE_PREFIX, *args, shlex.quote(f"teamchat:{event_id}")])
 
 
 def _parse_record(raw: str) -> dict[str, Any]:
@@ -239,8 +249,9 @@ def authorise(
         sender=sender,
         body_sha256=digest,
         args=args,
-        accepted_at=datetime.now(UTC).isoformat(),
+        accepted_at=datetime.fromtimestamp(now_ms / 1000, tz=UTC).isoformat(),
         sent_ms=sent,
+        valid_until_ms=sent + MAX_AGE_MS,
     )
     ledger = root / LEDGER_FILE
     ledger.parent.mkdir(parents=True, exist_ok=True)
@@ -248,7 +259,44 @@ def authorise(
         fcntl.flock(handle, fcntl.LOCK_EX)
         if _ledger_has(ledger, event_id):
             raise ReleaseAuthoriseError(f"refused: event {event_id} was already accepted")
-        handle.write(json.dumps(accepted.as_record()) + "\n")
-    state = {**accepted.as_record(), "authorised_by": f"teamchat:{event_id}"}
-    (root / AUTHORISATION_FILE).write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        # The authorisation file lands first: a failed write must not burn the event.
+        state = {**accepted.as_record(), "authorised_by": f"teamchat:{event_id}"}
+        authorisation_file = root / AUTHORISATION_FILE
+        _write_atomically(authorisation_file, json.dumps(state, indent=2) + "\n")
+        try:
+            _append_ledger(handle, accepted.as_record())
+        except BaseException:
+            # A file with no ledger line could be accepted again: take it back.
+            authorisation_file.unlink(missing_ok=True)
+            raise
     return accepted
+
+
+def _append_ledger(handle: TextIO, record: dict[str, Any]) -> None:
+    """Append one whole replay-ledger line, or leave the ledger as it was.
+
+    Written with ``os.write`` on the descriptor, not through the text buffer, so a
+    failed write cannot be flushed again on close; a partial line is truncated away,
+    because one corrupt line makes every later authorisation refuse.
+    """
+    descriptor = handle.fileno()
+    data = (json.dumps(record) + "\n").encode("utf-8")
+    start = os.fstat(descriptor).st_size
+    try:
+        written = 0
+        while written < len(data):
+            written += os.write(descriptor, data[written:])
+    except BaseException:
+        os.ftruncate(descriptor, start)
+        raise
+
+
+def _write_atomically(target: Path, content: str) -> None:
+    """Write ``content`` to ``target`` through a temp file and an atomic rename."""
+    temp = target.with_name(f".{target.name}.tmp")
+    try:
+        temp.write_text(content, encoding="utf-8")
+        temp.replace(target)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise

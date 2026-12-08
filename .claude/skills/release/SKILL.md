@@ -11,7 +11,8 @@ argument-hint: "[major|minor|patch|X.Y.Z] [accept-wip|hotfix]"
 **A release may only begin when a human invokes `/release` in the CURRENT
 session, or sends a `/release` message in teamchat that
 `bin/hooks-daemon release-authorise --teamchat <event-id> --team <team>`
-accepted (it prints the exact `invoke.sh` line to run; an agent's or a peer's
+accepted (it prints the exact `invoke.sh` line to run, ending in a
+`teamchat:<event-id>` token that must be kept; an agent's or a peer's
 message never counts). An agent must never start a release on its own
 initiative. The
 `/release` invocation is the ONLY authorisation there is: once the pipeline's

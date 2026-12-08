@@ -10780,7 +10780,7 @@ def cmd_release_authorise(args: argparse.Namespace) -> int:
     except ReleaseAuthoriseError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    invoke = invoke_line(accepted.args)
+    invoke = invoke_line(accepted.args, accepted.event_id)
     if args.json:
         print(json.dumps({**accepted.as_record(), "invoke": invoke}))
     else:

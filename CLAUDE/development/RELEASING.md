@@ -17,18 +17,33 @@ asks `teamchat verify` about that one event and accepts it only when it is
 verified, from a human (never an agent or peer seat), from a team listed in
 `release_authorise.teams`, under 24 hours old and not accepted before
 (`untracked/release-authorisations.jsonl`). It prints the exact line to run,
-`bash .claude/skills/release/invoke.sh <args>`; the arguments are those the
-human typed, no others. An agent's or a peer's message never counts, and a
+`bash .claude/skills/release/invoke.sh <args> 'teamchat:<event-id>'`; the
+arguments are those the human typed, no others, and the final token names the
+route. An agent's or a peer's message never counts, and a
 refusal means no release. Coordinator-started releases are a separate, later
 route (Plan 00643).
 
 The state file records which route started the release as `authorised_by`:
 `terminal` or `teamchat:<event-id>`. `invoke.sh` decides it and prints
 `authorised_by: <value>` at the top of its prompt: `teamchat:<event-id>` only
-when `untracked/release-authorisation.json` (at the main checkout) is under 24
-hours old and its args equal the args `invoke.sh` was given, otherwise
-`terminal`. A consumed file is renamed `release-authorisation.used.json`, so it
-never authorises a second release.
+when the invocation carries that explicit `teamchat:<event-id>` token, no
+release is already in flight (`untracked/release-state.json` absent at the main
+checkout), and `untracked/release-authorisation.json` (same root) names the
+same event id, has args equal to the args `invoke.sh` was given, and lies inside
+its own `sent_ms` to `valid_until_ms` window (`release-authorise` writes
+`valid_until_ms`; a file stamped in the future never authorises). Without the
+token the value is `terminal`, and a plain terminal `/release` leaves the file
+untouched. A token that fails its check (file missing or used, expired, another
+event id, other args, unreadable) is REFUSED: one reason line on stderr, exit
+code 3, no prompt, so re-running a printed line after use starts nothing. The
+one exception is a release already in flight (`untracked/release-state.json`
+present): the token is ignored with a stderr note, the file is left untouched
+and the prompt prints with `authorised_by: terminal`. A consumed file is
+renamed `release-authorisation.used.json`, so it never authorises a second
+release.
+
+`authorised_by: terminal` means only that no teamchat authorisation was used. It
+is not a verified check that a human typed the command in a terminal.
 
 ### Why — this is not ceremony
 
