@@ -37,6 +37,7 @@ from typing import Any, Final
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.branch_reject import (
+    VOTE_DECIDE,
     IssuedRequest,
     LedgerLine,
     RejectError,
@@ -357,22 +358,20 @@ def open_review_threads(runner: GhRunner, repository: str, number: int) -> int:
     return sum(1 for flag in flags if flag is False)
 
 
-def refuse_open_review_comments(
-    runner: GhRunner, repository: str, name: str, prs: list[BranchPr]
-) -> None:
-    """Refuse when any PR of ``name``, in any state, has an unresolved review thread.
+def open_review_evidence(runner: GhRunner, repository: str, prs: list[BranchPr]) -> str:
+    """The daemon's line naming every PR with unresolved review threads; "" when none.
 
-    The owner ruling (Q17): a branch with open review comments is never deleted.
-    Every PR is asked, and any unreadable answer refuses (:func:`open_review_threads`).
+    Unresolved threads no longer refuse: they make vote 3 required even on a
+    concession and are quoted to votes 2 and 3 (Plan 00637 D5). Only the PR numbers
+    and counts are quoted; thread text is caller text. Every PR is asked, and any
+    unreadable answer refuses (:func:`open_review_threads`).
     """
-    for pr in prs:
-        unresolved = open_review_threads(runner, repository, pr.number)
-        if unresolved:
-            raise RejectRefusedError(
-                f"pull request #{pr.number} for `{name}` has {unresolved} open review "
-                "comment thread(s); a branch with open review comments is never deleted. "
-                "Resolve them on the pull request first"
-            )
+    found = [
+        f"pull request #{pr.number} has {count} unresolved review thread(s)"
+        for pr in prs
+        if (count := open_review_threads(runner, repository, pr.number))
+    ]
+    return "; ".join(found)
 
 
 @dataclass(frozen=True)
@@ -392,6 +391,8 @@ class RemoteSubject:
     repository: str
     #: The OPEN pull requests of the branch: a concede closes them before the delete.
     open_prs: tuple[int, ...] = ()
+    #: Unresolved review threads, as quoted to the votes; non-empty requires vote 3.
+    review_evidence: str = ""
 
 
 def _git_top(repo: Path) -> Path:
@@ -435,7 +436,8 @@ def check_subject(
     """Every precondition of the remote route, read NOW; raises on the first refusal.
 
     Any seat, and a pull request in any state, may be voted on (D3); every seat is
-    refused while any PR of the branch has an open review comment. RejectRefusedError
+    voted on whatever its review threads; unresolved ones are carried as evidence that
+    makes vote 3 required (D5). RejectRefusedError
     for a refusal, RejectError for a git fact that cannot be read.
     """
     remote = branches.remote
@@ -478,7 +480,7 @@ def check_subject(
         raise RejectRefusedError(live)
     prs = branch_prs(runner, repository, name)
     pr_number = retire_pr(prs, tip)
-    refuse_open_review_comments(runner, repository, name, prs)
+    review_evidence = open_review_evidence(runner, repository, prs)
     refuse_open_base_prs(runner, repository, name)
     return RemoteSubject(
         remote=remote,
@@ -491,6 +493,7 @@ def check_subject(
         top=top,
         repository=repository,
         open_prs=open_pr_numbers(prs),
+        review_evidence=review_evidence,
     )
 
 
@@ -517,6 +520,7 @@ def issue_remote_requests(
         remote=subject.remote,
         pr_number=subject.pr_number,
         retire=subject.pr_number is None,
+        decider_required=subject.review_evidence,
     )
     if issued[0].request.tip != subject.tip:
         raise RejectError(f"`{subject.remote}/{name}` moved while it was reviewed; run again")
@@ -548,10 +552,15 @@ def _votes_comment(approval: RemovalApproval) -> str:
     voters = ", ".join(
         f"{v.reviewer.agent_id} ({', '.join(v.reviewer.models)})" for v in approval.verdicts
     )
+    decided = any(v.vote == VOTE_DECIDE for v in approval.verdicts)
+    outcome = (
+        f"The decider ({voters}) answered remove in the final vote."
+        if decided
+        else f"The defender ({voters}) conceded it could make no case for keeping the work."
+    )
     return (
         f"Closed by the hooks daemon: branch `{approval.branch}` at {approval.tip[:12]} "
-        f"was removed by vote. The defender ({voters}) conceded it could make no case "
-        f"for keeping the work. Requester's reasons:\n\n{_fenced(approval.reasons)}"
+        f"was removed by vote. {outcome} Requester's reasons:\n\n{_fenced(approval.reasons)}"
     )
 
 
@@ -597,6 +606,7 @@ def delete_rejected_remote(
         scoped,
         default_ref=subject.default_ref,
         remote=subject.remote,
+        decider_required=subject.review_evidence,
     )
     line = record_removal(approval, scoped)
     gone, refusals = branch_cleanup.push_leased_deletes(
@@ -671,11 +681,11 @@ __all__ = [
     "delete_rejected_remote",
     "issue_remote_requests",
     "open_pr_numbers",
+    "open_review_evidence",
     "open_review_threads",
     "parse_branch_prs",
     "pr_runner",
     "refuse_open_base_prs",
-    "refuse_open_review_comments",
     "remote_retirements",
     "repository_slug",
     "retire_pr",

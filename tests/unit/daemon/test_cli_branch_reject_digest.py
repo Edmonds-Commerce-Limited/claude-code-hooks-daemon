@@ -169,7 +169,7 @@ class TestRate:
         assert data["removals_in_window"] == config.refuse_after
         assert data["reviewers_next"] is None
         _, text, _ = _run(project, capsys, format="text")
-        assert "refusing" in text
+        assert "deferred" in text
 
 
 class TestMarkRead:

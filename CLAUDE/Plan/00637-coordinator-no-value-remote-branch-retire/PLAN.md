@@ -116,7 +116,7 @@ session.
   `test_branch_reject_retire.py` (worker seat now deletes; open PR closed
   then deleted; moved tip refused). Acceptance: dispatch gate entry for a
   sub-Opus defender denied; live concede-and-delete in a scratch repo.
-- [ ] ⬜ **Task 4.3** (D4, D5, D6): vote 3. Decider prompt from inventory,
+- [x] ✅ **Task 4.3** (D4, D5, D6): vote 3. Decider prompt from inventory,
   vote 1 and vote 2; `remove` | `complete`; independent of vote 2's agent;
   single-use, tip-bound, final. Required after a vote-2 keep or with
   unresolved review threads (not by the rate window, which only defers).
@@ -126,7 +126,11 @@ session.
   `tests/unit/core/test_branch_reject_decider.py` (incl. two prior keeps no
   longer refuse; past `refuse_after` an agreed deletion defers). Acceptance:
   dispatch gate entry for a sub-Opus decider denied; live keep-then-remove and
-  keep-then-complete runs.
+  keep-then-complete runs (still open: the live runs need a real session).
+  Built: `plan_vote` picks the vote; the `hooks-daemon-branch-reject-decider`
+  agent; unresolved threads are evidence (`open_review_evidence`), not a
+  refusal. `two_reviewer_after` still asks two defenders (D5 says it should
+  not; left for Task 4.9 with the config change).
 - [ ] ⬜ **Task 4.4** (D7): KEEP creates completion work that must end. Only a
   vote-3 `complete` writes the completion record (`branch-keep` machinery, Plan
   00641 date rule) citing a plan task or issue; uncited keeps are named by the
@@ -161,8 +165,9 @@ session.
 - [ ] ⬜ **Task 4.7** (D10): BLOCKED state. `branch-block <branch> --on <ref>`
   (issue, PR, plan, branch; unresolvable refuses; a branch blocker that is
   parked or blocked refuses, so no cycles); own pool line; no park clock;
-  returns to open work when the blocker resolves. Tests: new
-  `tests/unit/core/test_branch_block.py`, CLI and pool tests. Acceptance:
+  returns to open work when the blocker resolves. Tests: the park record and
+  pool tests the blocked state joins (`tests/unit/core/test_branch_park.py`,
+  `tests/unit/core/test_branch_park_record.py`), CLI and pool tests. Acceptance:
   live block on a closed issue refused, on an open one accepted.
 - [x] ✅ **Task 4.8** (D11): the human is never asked to delete a branch.
   Reword every human-directed removal message (`admit_request`,

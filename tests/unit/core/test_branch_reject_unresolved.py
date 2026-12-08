@@ -1,10 +1,11 @@
 """Tests for unresolved review attempts (Plan 00620 review fix 3, F-BYPS F2).
 
 A review that ends with no verdict (an unparseable reply, a damaged transcript, a
-killed reviewer, a withdrawn verdict, or a review still running) used to leave no
-trace, so the requester could simply ask again for the same tip: opinion shopping.
-Each unresolved attempt on the same WORK now adds one required reviewer, and
-``MAX_UNRESOLVED_REVIEWS`` of them close the route until a human decides.
+killed reviewer, a withdrawn verdict, or a review still running) is counted per vote
+on the same WORK. Below ``MAX_UNRESOLVED_REVIEWS`` the requesting thread dispatches
+the vote again; at it, vote 2 counts as keep and vote 3 runs, and a vote 3 that keeps
+failing leaves the branch as open work. No vote is ever routed to a human
+(Plan 00637 Phase 4, D6).
 
 The count is DERIVED from the store (a dispatch with no verdict of its own) and
 unioned with the ``failures/`` trace records, so a reviewer that never stopped
@@ -13,7 +14,6 @@ counts too. Every read fails closed.
 
 from __future__ import annotations
 
-import inspect
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -24,6 +24,8 @@ from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core import branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
     MAX_UNRESOLVED_REVIEWS,
+    VOTE_DECIDE,
+    VOTE_DEFEND,
     DispatchRecord,
     FailureRecord,
     RejectError,
@@ -31,7 +33,6 @@ from claude_code_hooks_daemon.core.branch_reject import (
     RejectRequest,
     RejectRoute,
     RejectStore,
-    admit_request,
     compute_inventory,
     issue_requests,
     new_id,
@@ -266,96 +267,61 @@ class TestUnresolvedAttempts:
             _count(repo, store)
 
 
-class TestAdmissionRaisesTheBar:
-    def test_one_unresolved_attempt_adds_a_reviewer(
-        self, repo: Path, config: BranchRejectConfig
+class TestPerVoteCount:
+    def test_a_vote_filter_counts_only_that_votes_requests(
+        self, repo: Path, store: RejectStore
     ) -> None:
+        _dispatched(repo, store)
         inventory = compute_inventory(repo, "feat", "main")
         tip = _tip(repo)
-        assert admit_request("feat", tip, inventory, [], 0, config, unresolved_attempts=1) == 2
-        assert admit_request("feat", tip, inventory, [], 3, config, unresolved_attempts=1) == 3
-
-    def test_two_unresolved_attempts_close_the_route(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        inventory = compute_inventory(repo, "feat", "main")
-        with pytest.raises(RejectRefusedError, match="park it with a reason"):
-            admit_request(
-                "feat",
-                _tip(repo),
-                inventory,
-                [],
-                0,
-                config,
-                unresolved_attempts=MAX_UNRESOLVED_REVIEWS,
-            )
-
-    def test_the_count_is_required_and_keyword_only(self) -> None:
-        parameter = inspect.signature(admit_request).parameters["unresolved_attempts"]
-        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
-        assert parameter.default is inspect.Parameter.empty
+        assert unresolved_attempts(store, "feat", tip, inventory, vote=VOTE_DEFEND) == 1
+        assert unresolved_attempts(store, "feat", tip, inventory, vote=VOTE_DECIDE) == 0
 
 
 class TestIssueRequests:
-    def test_an_unparseable_reply_raises_the_bar_then_a_second_refuses(
+    def test_a_failed_defender_is_dispatched_again_then_vote_three_runs(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         route = _route(repo, store, config)
-        (first,) = issue_requests(repo, "feat", route, reasons="superseded by the merged rewrite")
-        store.write_dispatch(
-            DispatchRecord(
-                nonce=first.request.nonce, session_id="s1", tool_use_id="t1", agent_id="a1"
+        for attempt in range(MAX_UNRESOLVED_REVIEWS):
+            (issued,) = issue_requests(repo, "feat", route, reasons="superseded by the rewrite")
+            assert issued.request.vote == VOTE_DEFEND
+            store.write_dispatch(
+                DispatchRecord(issued.request.nonce, "s1", f"t{attempt}", f"a{attempt}")
             )
-        )
-        store.write_failure(_failure(first.request))
-        second = issue_requests(repo, "feat", route, reasons="superseded by the merged rewrite")
-        assert len(second) == 2
-        assert {item.request.reviewers_required for item in second} == {2}
-        store.write_dispatch(
-            DispatchRecord(
-                nonce=second[0].request.nonce, session_id="s1", tool_use_id="t2", agent_id="a2"
-            )
-        )
-        with pytest.raises(RejectRefusedError, match="park it with a reason"):
-            issue_requests(repo, "feat", route, reasons="superseded by the merged rewrite")
+            store.write_failure(_failure(issued.request))
+        (decider,) = issue_requests(repo, "feat", route, reasons="superseded by the rewrite")
+        assert decider.request.vote == VOTE_DECIDE
+        assert decider.request.answers == ""
+        assert "counts as keep" in decider.prompt
 
-    def test_a_dispatch_with_no_stop_raises_the_bar(
+    def test_a_dispatch_with_no_stop_is_dispatched_again_alone(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         _dispatched(repo, store)
         route = _route(repo, store, config)
-        assert (
-            len(issue_requests(repo, "feat", route, reasons="superseded by the merged rewrite"))
-            == 2
-        )
+        (issued,) = issue_requests(repo, "feat", route, reasons="superseded by the rewrite")
+        assert (issued.request.vote, issued.request.reviewers_required) == (VOTE_DEFEND, 1)
 
 
 class TestApproval:
-    def test_an_older_no_value_verdict_cannot_meet_the_raised_count(
+    def test_a_concession_deletes_whatever_attempts_failed_beside_it(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         _issue(repo, store, reviewer=_reviewer("first"))
         _dispatched(repo, store)
-        route = _route(repo, store, config)
-        assert not _delete(repo, route)
-        assert read_ledger(route.ledger_path) == []
-
-    def test_a_second_distinct_reviewer_meets_the_raised_count(
-        self, repo: Path, store: RejectStore, config: BranchRejectConfig
-    ) -> None:
-        _issue(repo, store, reviewer=_reviewer("first"))
         _dispatched(repo, store)
-        _issue(repo, store, reviewer=_reviewer("second"))
-        assert _delete(repo, _route(repo, store, config))
+        route = _route(repo, store, config)
+        assert _delete(repo, route)
+        assert [line.branch for line in read_ledger(route.ledger_path)] == ["feat"]
 
-    def test_two_unresolved_attempts_refuse_whatever_verdicts_exist(
+    def test_no_verdict_at_all_refuses_without_asking_a_human(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
-        for agent in ("r1", "r2", "r3", "r4"):
-            _issue(repo, store, reviewer=_reviewer(agent))
         _dispatched(repo, store)
         _dispatched(repo, store)
         route = _route(repo, store, config)
-        with pytest.raises(RejectRefusedError, match="park it with a reason"):
+        with pytest.raises(RejectRefusedError) as refused:
             branch_reject.approve_removal(repo, "feat", _tip(repo), route, default_ref="main")
+        assert "human" not in str(refused.value)
         assert not _delete(repo, route)
