@@ -69,7 +69,8 @@ human judgement; the votes now are that judgement.
 Opus-or-above decider (different agent id from vote 2, the existing
 independence check) is given the inventory, vote 1's reasons and vote 2's
 argument and answers `remove` or `complete`. Its answer is single-use, bound to
-the tip, and final for that tip. Rationale: the owner's "third and final vote".
+the tip, and final for that work (same tip or `same_work`; a `complete`
+stays final until its completion record lapses, D7). Rationale: the owner's "third and final vote".
 Finality stops re-rolling the vote until a desired answer appears, which the
 existing "a keep is final for that tip" rule already guards.
 
@@ -116,7 +117,7 @@ issue-filing guards apply to it.
 
 The existing `admit_request` rule "two keep verdicts close the route for this
 work" is removed: under three votes it is a permanent removal lock with no
-exit, the landmine the owner ruled out. Finality per tip (D4) and the lapse
+exit, the landmine the owner ruled out. Finality per work (D4, D7) and the lapse
 above replace it.
 
 **D8. No recovery bundles.** `write_bundle`, `bundle_problems`,
