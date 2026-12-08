@@ -595,6 +595,7 @@ class TestAMessageFlagThatIsAnotherFlagsValue:
             f"git commit --author -m '{_P}'",
             f"git commit -C -m '{_P}'",
             f"git commit --cleanup -m '{_P}'",
+            f"git commit --squash -m '{_P}'",
             f"git tag -u -m '{_P}' v1",
             f"git merge -s -m '{_P}' topic",
             f"git commit --frobnicate -m '{_P}'",

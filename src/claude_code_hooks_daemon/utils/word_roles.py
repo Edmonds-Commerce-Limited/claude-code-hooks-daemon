@@ -249,17 +249,22 @@ _GIT_BOOLEAN_LONG: Final[frozenset[str]] = frozenset(
         "--short",
         "--sign",
         "--signoff",
-        "--squash",
         "--status",
         "--verbose",
     }
 )
+#: Long flags that take no value on `git merge` only: `git commit --squash`
+#: takes a commit as its value, so on commit it would swallow a following `-m`.
+_GIT_MERGE_BOOLEAN_LONG: Final[frozenset[str]] = frozenset({"--squash"})
+_GIT_MERGE: Final[str] = "merge"
 _END_OF_OPTIONS: Final[str] = "--"
 _STDIN: Final[str] = "-"
 
 
-def _is_git_boolean_flag(word: str) -> bool:
-    """Whether ``word`` is a flag of commit/tag/merge known to take no value."""
+def _is_git_boolean_flag(word: str, subcommand: str | None) -> bool:
+    """Whether ``word`` is a flag of ``subcommand`` known to take no value."""
+    if subcommand == _GIT_MERGE and word in _GIT_MERGE_BOOLEAN_LONG:
+        return True
     return word in _GIT_BOOLEAN_LONG or _GIT_BOOLEAN_SHORT.fullmatch(word) is not None
 
 
@@ -309,7 +314,7 @@ def _git(args: list[_Word]) -> _Roles | None:
         elif value.startswith("--file=") or (value.startswith("-F") and len(value) > 2):
             roles[index] = (WordRole.FILE_OPERAND, _WHY_OPERAND)
             index += 1
-        elif value.startswith("-") and not _is_git_boolean_flag(value):
+        elif value.startswith("-") and not _is_git_boolean_flag(value, subcommand):
             # An option this reader does not know may take the next word as its
             # value (even one that starts with `-`), so no later `-m` is trusted.
             break

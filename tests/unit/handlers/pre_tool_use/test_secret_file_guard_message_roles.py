@@ -146,6 +146,8 @@ _DENIED: tuple[str, ...] = (
     f"git commit --author -m '{_NAME}'",
     f"git commit -C -m '{_NAME}'",
     f"git commit --cleanup -m '{_NAME}'",
+    # `--squash` takes a commit on `git commit` (only `git merge --squash` has no value).
+    f"git commit --squash -m '{_NAME}'",
     f"git commit -c -m '{_NAME}'",
     f"git commit --reuse-message -m '{_NAME}'",
     f"git commit -S -m '{_NAME}'",
