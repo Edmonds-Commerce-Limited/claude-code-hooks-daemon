@@ -2,7 +2,7 @@
 
 The Claude Code Hooks Daemon mark, its colours, and how to use them.
 
-<p align="center"><img src="../../assets/brand/logo-256.png" width="160" alt="Claude Code Hooks Daemon logo"></p>
+<img src="../../assets/brand/logo-256.png" width="160" alt="Claude Code Hooks Daemon logo">
 
 ## The mark
 
