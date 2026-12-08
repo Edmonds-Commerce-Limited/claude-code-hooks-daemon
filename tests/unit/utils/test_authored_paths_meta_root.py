@@ -18,13 +18,16 @@ from claude_code_hooks_daemon.plan_qa.context import _tree_and_readme
 from claude_code_hooks_daemon.plan_qa.model import PlanTree
 from claude_code_hooks_daemon.utils.authored_paths import contained_authored_path
 from claude_code_hooks_daemon.utils.git_repo import meta_worktree_for_checkout
+from tests.support.git_fixtures import git_setup_timeout
 
 FOLDER = "00001-mounted-plan"
 
 
 def git(cwd: Path, *args: str) -> None:
     """Run git in ``cwd`` and fail loudly."""
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, timeout=60)
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, timeout=git_setup_timeout()
+    )
 
 
 def _write_config(main: Path, storage: str) -> None:

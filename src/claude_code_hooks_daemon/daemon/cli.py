@@ -10890,7 +10890,7 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
         matches = [
             match
             for match in matches
-            if not (project_root / match.path).resolve().is_relative_to(real_worktree)
+            if not path_is_relative_to((project_root / match.path).resolve(), real_worktree)
         ]
         matches = sorted(
             [*matches, *find_meta_plans(meta, query, search_body=bool(args.body))],

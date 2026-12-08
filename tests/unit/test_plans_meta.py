@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.plans_meta import (
     mount,
     push_plans,
 )
+from tests.support.git_fixtures import git_setup_timeout
 
 _IDENTITY = ("user.email", "plans-tester@test.invalid"), ("user.name", "Plans Tester")
 
@@ -38,7 +39,7 @@ def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
         capture_output=True,
         text=True,
         check=check,
-        timeout=60,
+        timeout=git_setup_timeout(),
     )
 
 
@@ -89,7 +90,9 @@ def remote_project(tmp_path: Path) -> Path:
 def _second_clone(remote_project: Path, tmp_path: Path) -> Path:
     origin = _git(remote_project, "remote", "get-url", "origin").stdout.strip()
     clone = tmp_path / "clone-b"
-    subprocess.run(["git", "clone", "--quiet", origin, str(clone)], check=True, timeout=60)
+    subprocess.run(
+        ["git", "clone", "--quiet", origin, str(clone)], check=True, timeout=git_setup_timeout()
+    )
     for key, value in _IDENTITY:
         _git(clone, "config", key, value)
     (clone / ".gitignore").write_text("/untracked/\n")
@@ -213,7 +216,7 @@ class TestMount:
         assert os.access(hook, os.X_OK)
         assert report.hook == "installed"
         result = subprocess.run(
-            [str(hook)], capture_output=True, text=True, timeout=60, cwd=project
+            [str(hook)], capture_output=True, text=True, timeout=git_setup_timeout(), cwd=project
         )
         assert result.returncode == 0
 
@@ -225,7 +228,7 @@ class TestMount:
         existing.chmod(0o755)
         mount(_meta_for(project))
         assert (hooks / "post-checkout.local").is_file()
-        subprocess.run([str(existing)], check=True, timeout=60, cwd=project)
+        subprocess.run([str(existing)], check=True, timeout=git_setup_timeout(), cwd=project)
         assert (project / "chained-ran").is_file()
 
     def test_second_mount_does_not_chain_the_hook_into_itself(self, project: Path) -> None:

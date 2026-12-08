@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support.git_fixtures import git_setup_timeout
 
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision
@@ -16,7 +17,11 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import Destr
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(
-        ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True, timeout=60
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=git_setup_timeout(),
     )
 
 

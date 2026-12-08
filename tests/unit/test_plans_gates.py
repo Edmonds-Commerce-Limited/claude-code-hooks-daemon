@@ -22,6 +22,7 @@ from claude_code_hooks_daemon.plans_meta import (
     mount,
     push_plans,
 )
+from tests.support.git_fixtures import git_setup_timeout
 
 _IDENTITY = ("user.email", "plans-tester@test.invalid"), ("user.name", "Plans Tester")
 _SECRET_TERM = "zebra-quokka-7731"
@@ -34,7 +35,11 @@ _SECRET_OPTIONS = (
 
 def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True, timeout=60
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=git_setup_timeout(),
     ).stdout
 
 

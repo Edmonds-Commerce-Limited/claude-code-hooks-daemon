@@ -12,10 +12,13 @@ from claude_code_hooks_daemon.core.release_slate import CiRunState, collect_slat
 from claude_code_hooks_daemon.core.worktree_side import is_meta_branch
 from claude_code_hooks_daemon.daemon.branch_safety import REFUSAL_PROTECTED, classify_branch
 from claude_code_hooks_daemon.utils.git_repo import meta_branch_for_checkout
+from tests.support.git_fixtures import git_setup_timeout
 
 
 def git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, timeout=60)
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, timeout=git_setup_timeout()
+    )
 
 
 def _config(repo: Path, storage: str) -> None:
@@ -64,7 +67,12 @@ class TestBranchSafety:
 
 def _run_git(cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=60, check=False
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=git_setup_timeout(),
+        check=False,
     )
 
 

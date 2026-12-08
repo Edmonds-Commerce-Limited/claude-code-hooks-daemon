@@ -28,11 +28,14 @@ from claude_code_hooks_daemon.utils.worktree_seed_apply import (
     SeedApplyRefused,
     seed_existing_worktree,
 )
+from tests.support.git_fixtures import git_setup_timeout
 
 
 def git(cwd: Path, *args: str) -> None:
     """Run git in ``cwd`` and fail loudly."""
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, timeout=60)
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, timeout=git_setup_timeout()
+    )
 
 
 @pytest.fixture
@@ -91,7 +94,11 @@ def test_worktree_remove_handler_keeps_the_meta_worktree(
     WorktreeRemoveHandler()._remove(main, meta, _Clock())
     assert meta.is_dir()
     branches = subprocess.run(
-        ["git", "branch", "--list", "plans"], cwd=main, capture_output=True, text=True, timeout=60
+        ["git", "branch", "--list", "plans"],
+        cwd=main,
+        capture_output=True,
+        text=True,
+        timeout=git_setup_timeout(),
     ).stdout
     assert "plans" in branches
 

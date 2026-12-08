@@ -14,10 +14,13 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, judge_stop
+from tests.support.git_fixtures import git_setup_timeout
 
 
 def git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, timeout=60)
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, timeout=git_setup_timeout()
+    )
 
 
 def _make(repo: Path, storage: str) -> Path:

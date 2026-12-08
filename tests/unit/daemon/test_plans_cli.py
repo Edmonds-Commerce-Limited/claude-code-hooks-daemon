@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.support.git_fixtures import git_setup_timeout
 
 from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.daemon.cli import cmd_find_plan
@@ -16,7 +17,11 @@ from claude_code_hooks_daemon.handlers.utils.plan_numbering import next_plan_num
 
 def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True, timeout=60
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=git_setup_timeout(),
     ).stdout
 
 

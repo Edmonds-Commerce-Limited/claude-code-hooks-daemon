@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.support.git_fixtures import git_setup_timeout
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.project_containment import (
@@ -24,7 +25,9 @@ from claude_code_hooks_daemon.utils.git_repo import meta_worktree_for_checkout
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, timeout=60)
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, timeout=git_setup_timeout()
+    )
 
 
 def _make(main: Path, storage: str) -> tuple[Path, Path]:

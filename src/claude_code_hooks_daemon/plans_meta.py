@@ -38,6 +38,8 @@ from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
 from claude_code_hooks_daemon.plan_finder import PlanMatch, find_plans, find_plans_in_ref
 from claude_code_hooks_daemon.plans_gates import GateDenied, run_commit_gates, run_push_gates
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 
 logger = logging.getLogger(__name__)
@@ -327,7 +329,12 @@ def _seed_tree(meta: PlansMeta) -> str:
 def _ensure_worktree(meta: PlansMeta) -> bool:
     """Make the meta worktree exist and work. Returns True when it was created."""
     if meta.worktree.exists():
-        probe = run_git(meta.worktree, "rev-parse", "--is-inside-work-tree", timeout=_LOCAL_TIMEOUT)
+        probe = run_git(
+            meta.worktree,
+            "rev-parse",
+            "--is-inside-work-tree",
+            timeout=scaled_timeout(_LOCAL_TIMEOUT, Timeout.GIT_WORKTREE_ADD_MAX),
+        )
         if probe.returncode != 0:
             _git(meta.main_checkout, "worktree", "repair", str(meta.worktree))
             _git(meta.worktree, "rev-parse", "--is-inside-work-tree")
@@ -392,7 +399,7 @@ def _sync_links(meta: PlansMeta) -> tuple[list[str], list[str]]:
     for entry in sorted(meta.plan_dir.iterdir()):
         if not entry.is_symlink() or entry.exists():
             continue
-        if entry.resolve().is_relative_to(real_worktree):
+        if path_is_relative_to(entry.resolve(), real_worktree):
             entry.unlink()
             unlinked.append(entry.name)
     names = [entry.name for entry in meta.plan_dir.iterdir() if entry.is_symlink()]
@@ -450,9 +457,9 @@ def _relative_paths(meta: PlansMeta, paths: Sequence[Path]) -> list[str]:
     relative: list[str] = []
     for path in paths:
         real = path.resolve()
-        if not real.is_relative_to(real_worktree):
+        if not path_is_relative_to(real, real_worktree):
             raise PlansError(f"{path} is outside the meta worktree {meta.worktree}")
-        relative.append(str(real.relative_to(real_worktree)))
+        relative.append(str(path_relative_to(real, real_worktree)))
     return relative
 
 
@@ -482,7 +489,14 @@ def _commit_locked(meta: PlansMeta, paths: Sequence[Path], message: str) -> str 
         _unstage(meta, relative)
         raise PlansError(f"commit refused, nothing committed: {denied}") from denied
     committed = run_git(
-        meta.worktree, "commit", "--quiet", "-m", message, "--", *relative, timeout=_LOCAL_TIMEOUT
+        meta.worktree,
+        "commit",
+        "--quiet",
+        "-m",
+        message,
+        "--",
+        *relative,
+        timeout=scaled_timeout(_LOCAL_TIMEOUT, Timeout.GIT_FETCH_SESSION_MAX),
     )
     if committed.returncode != 0:
         _unstage(meta, relative)
@@ -627,7 +641,7 @@ def push_plans(meta: PlansMeta) -> PushReport:
                 "-u",
                 remote,
                 meta.branch,
-                timeout=Timeout.GIT_FETCH_SESSION,
+                timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
                 env=remote_git_env(),
             )
             if pushed.returncode == 0:

@@ -8,11 +8,16 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.core.meta_worktree_raw_git import meta_worktree_raw_git_denial
+from tests.support.git_fixtures import git_setup_timeout
 
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(
-        ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True, timeout=60
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=git_setup_timeout(),
     )
 
 
