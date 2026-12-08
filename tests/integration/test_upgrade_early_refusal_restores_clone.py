@@ -166,6 +166,74 @@ def test_a_step_1_refusal_under_layer1_restores_the_handed_over_ref(tmp_path: Pa
     )
 
 
+def test_an_unknown_installed_version_leaves_the_clone_and_says_so(tmp_path: Path) -> None:
+    """No venv stamp, no HOOKS-DAEMON.md, no handoff: nothing to restore to."""
+    project = _project(tmp_path, git="none")
+    daemon = _daemon_clone_on_target(tmp_path, project)
+    result = _direct(project, daemon, _env(tmp_path))
+    assert result.returncode == 1, result.stdout
+    assert "cannot be told" in result.stdout, result.stdout
+    assert _head(daemon) == _commit(daemon, _TARGET), result.stdout
+
+
+def test_a_second_pass_never_restores(tmp_path: Path) -> None:
+    """A second pass follows a completed deploy: the target is what is installed."""
+    project = _project(tmp_path, git="none")
+    daemon = _daemon_clone_on_target(tmp_path, project)
+    (project / ".claude" / "HOOKS-DAEMON.md").write_text(
+        f"> Generated on 2026-09-24 ({_INSTALLED}) by `generate-docs`\n", encoding="utf-8"
+    )
+    env = {**_env(tmp_path), "HOOKS_DAEMON_UPGRADE_SECOND_PASS": "1"}
+    result = _direct(project, daemon, env)
+    assert result.returncode == 1, result.stdout
+    assert _head(daemon) == _commit(daemon, _TARGET), result.stdout
+
+
+def _tagged_project_repo(root: Path) -> Path:
+    """A project that is itself a repository with both tags, on the target, edited."""
+    project = root / "project"
+    project.mkdir()
+    _git(project, "init", "-q", "-b", "main")
+    (project / "tracked.txt").write_text("installed\n", encoding="utf-8")
+    _git(project, "add", "tracked.txt")
+    _git(project, "commit", "-q", "-m", "installed")
+    _git(project, "tag", _INSTALLED)
+    (project / "tracked.txt").write_text("target\n", encoding="utf-8")
+    _git(project, "commit", "-q", "-am", "target")
+    _git(project, "tag", _TARGET)
+    (project / ".claude" / "hooks-daemon").mkdir(parents=True)
+    (project / ".claude" / "HOOKS-DAEMON.md").write_text(
+        f"> Generated on 2026-09-24 ({_INSTALLED}) by `generate-docs`\n", encoding="utf-8"
+    )
+    (project / "tracked.txt").write_text("uncommitted edit\n", encoding="utf-8")
+    return project
+
+
+def _assert_project_untouched(project: Path, result: subprocess.CompletedProcess[str]) -> None:
+    assert result.returncode == 1, result.stdout
+    assert _head(project) == _commit(project, _TARGET), (
+        "Layer 2 reset the project's own repository:\n" + result.stdout
+    )
+    assert (project / "tracked.txt").read_text(encoding="utf-8") == "uncommitted edit\n"
+
+
+def test_a_self_install_refusal_never_resets_the_developers_repository(tmp_path: Path) -> None:
+    """The daemon's dev-repo layout: `.claude/hooks-daemon` is a plain directory."""
+    project = _tagged_project_repo(tmp_path)
+    (project / "src" / "claude_code_hooks_daemon").mkdir(parents=True)
+    (project / "pyproject.toml").write_text("[project]\nname = 'x'\n", encoding="utf-8")
+    result = _direct(project, project / ".claude" / "hooks-daemon", _env(tmp_path))
+    assert "SELF-INSTALL MODE DETECTED" in result.stdout, result.stdout
+    _assert_project_untouched(project, result)
+
+
+def test_a_daemon_dir_inside_the_project_repository_is_never_reset(tmp_path: Path) -> None:
+    project = _tagged_project_repo(tmp_path)
+    result = _direct(project, project / ".claude" / "hooks-daemon", _env(tmp_path))
+    assert "not the root of its own git repository" in result.stdout, result.stdout
+    _assert_project_untouched(project, result)
+
+
 def test_a_linked_worktree_project_gets_past_step_1(tmp_path: Path) -> None:
     project = _project(tmp_path, git="worktree")
     daemon = _daemon_clone_on_target(tmp_path, project)
