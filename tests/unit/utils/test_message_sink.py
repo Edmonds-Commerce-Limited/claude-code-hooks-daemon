@@ -232,6 +232,10 @@ class TestOneStageIsASink:
             " stdbuf -o0 teamchat say ops",
             " X=1 teamchat reply m1",
             " timeout $T teamchat reply m1",
+            # PR #502 review: a wrapper named by path is not the wrapper itself.
+            " /tmp/nice teamchat reply m1",
+            " /usr/bin/timeout 30 teamchat reply m1",
+            " ./nohup teamchat reply m1",
             " teamchat reply m1 --file x",
             " teamchat reply m1 '--file' x",
             ' teamchat reply "$ID"',

@@ -149,7 +149,9 @@ def is_message_sink_stage(stage: str) -> bool:
     names, start = peel_command_wrappers(words)
     if not set(names) <= RECEIVER_WRAPPERS:
         return False
-    if not all(_BARE_WORD.fullmatch(word) for word in words[:start]):
+    # A wrapper word must be bare and name no path: the wrapper peel reads
+    # `/tmp/nice` as `nice`, but a binary named by path is not the wrapper.
+    if not all(_BARE_WORD.fullmatch(word) and "/" not in word for word in words[:start]):
         return False
     return _plain_teamchat_words(words[start:]) is not None
 
