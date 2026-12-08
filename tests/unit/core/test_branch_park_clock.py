@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     park_history_for,
     read_park_histories,
     read_park_record,
+    read_park_records,
 )
 from tests.support.git_fixtures import git_setup_timeout
 
@@ -106,8 +107,30 @@ class TestHistory:
 
     def test_a_merge_ends_the_history(self, repo: Path) -> None:
         _park(repo, "waiting on review")
+        _git(repo, "merge", "-q", "--no-ff", "work", "-m", "merge work")
+        _git(repo, "branch", "-D", "work")
+        assert read_park_histories(repo) != {}
+        announce_ended_parks(repo, max_age_days=_MAX_AGE)
+        assert read_park_histories(repo) == {}
+
+    def test_clear_park_history_removes_the_work_history(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
         clear_park_history(repo, "work")
         assert read_park_histories(repo) == {}
+
+    def test_a_history_keeps_no_commit_the_default_already_holds(self, repo: Path) -> None:
+        _git(repo, "checkout", "-q", "work")
+        (repo / "g.txt").write_text("y")
+        _git(repo, "add", "g.txt")
+        _git(repo, "commit", "-q", "-m", "second")
+        _git(repo, "checkout", "-q", "main")
+        _park(repo, "waiting on review")
+        _git(repo, "merge", "-q", "--ff-only", "work~1")
+        _park(repo, "still waiting")
+        history = park_history_for(repo, "work")
+        assert history is not None
+        assert _git(repo, "rev-parse", "work~1") not in history.commits
+        assert _git(repo, "rev-parse", "work") in history.commits
 
 
 class TestExpiry:
@@ -207,6 +230,78 @@ class TestExpiry:
         _park(repo, "waiting on review")
         _backdate_first_park(repo, "work", _MAX_AGE + 1)
         _park(repo, "a brand new reason", max_age=None)
+
+
+def _age_work(repo: Path, name: str, days: int) -> None:
+    _backdate_first_park(repo, name, days)
+
+
+def _new_branch_off_main(repo: Path, name: str) -> None:
+    _git(repo, "checkout", "-q", "-b", name, "main")
+    (repo / f"{name}.txt").write_text(name)
+    _git(repo, "add", f"{name}.txt")
+    _git(repo, "commit", "-q", "-m", f"{name} work")
+    _git(repo, "checkout", "-q", "main")
+
+
+class TestMergedWorkDoesNotPoisonLaterBranches:
+    """A park history relates to a branch only through commits main does not hold."""
+
+    def test_new_branch_after_old_parked_work_merged_and_deleted(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
+        _age_work(repo, "work", _MAX_AGE + 26)
+        _git(repo, "merge", "-q", "--no-ff", "work", "-m", "merge work")
+        _git(repo, "branch", "-D", "work")
+        _new_branch_off_main(repo, "brandnew")
+        _park(repo, "unrelated new work", name="brandnew")
+        assert read_park_record(repo, "brandnew") is not None
+
+    def test_record_only_park_of_an_unstarted_branch_poisons_nothing(self, repo: Path) -> None:
+        _git(repo, "branch", "idle", "main")
+        _park(repo, "later", name="idle")
+        _age_work(repo, "idle", _MAX_AGE + 26)
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "more main")
+        _new_branch_off_main(repo, "other")
+        _park(repo, "unrelated", name="other")
+        assert read_park_record(repo, "other") is not None
+
+    def test_a_reused_branch_name_inherits_no_clock(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
+        _age_work(repo, "work", _MAX_AGE + 26)
+        _git(repo, "branch", "-D", "work")
+        _new_branch_off_main(repo, "work")
+        _park(repo, "unrelated work under an old name")
+        record = read_park_record(repo, "work")
+        assert record is not None
+        assert not park_expired(record, _MAX_AGE, now=time.time())
+
+    def test_a_reused_name_shows_no_expired_park_in_the_records(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
+        _age_work(repo, "work", _MAX_AGE + 26)
+        _git(repo, "branch", "-D", "work")
+        _new_branch_off_main(repo, "work")
+        # The reused branch carries a record written for it (a re-park under the name).
+        _git(repo, "config", "branch.work.hooksDaemonParked", _git(repo, "rev-parse", "work"))
+        _git(repo, "config", "branch.work.hooksDaemonParkedReason", "new")
+        _git(repo, "config", "branch.work.hooksDaemonParkedAt", str(int(time.time())))
+        _git(repo, "config", "branch.work.hooksDaemonParkedBy", "t")
+        record = read_park_records(repo)["work"]
+        assert park_expired(record, _MAX_AGE, now=time.time()) is False
+
+    def test_a_merged_history_is_cleared_by_the_sweep_even_with_the_name_gone(
+        self, repo: Path
+    ) -> None:
+        _park(repo, "waiting on review")
+        _git(repo, "merge", "-q", "--no-ff", "work", "-m", "merge work")
+        _git(repo, "branch", "-D", "work")
+        announce_ended_parks(repo, max_age_days=_MAX_AGE)
+        assert read_park_histories(repo) == {}
+
+    def test_an_unmerged_history_survives_the_sweep(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
+        _git(repo, "branch", "-D", "work")
+        announce_ended_parks(repo, max_age_days=_MAX_AGE)
+        assert read_park_histories(repo) != {}
 
 
 class TestParkExpired:

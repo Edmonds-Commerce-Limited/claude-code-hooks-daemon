@@ -25,7 +25,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core.branch_reject import same_work
 from claude_code_hooks_daemon.utils.git_config_write import (
     GitConfigLockError,
     run_git_config_write,
@@ -37,6 +36,8 @@ from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 logger = logging.getLogger(__name__)
 
 _SECONDS_PER_DAY = 86400
+#: The remote whose HEAD names the default branch when a caller does not say.
+_DEFAULT_REMOTE = "origin"
 _HEADS = "refs/heads/"
 _REMOTES = "refs/remotes/"
 
@@ -168,12 +169,16 @@ def read_park_record(repo: Path, name: str) -> ParkRecord | None:
     return read_park_records(repo).get(name)
 
 
-def read_park_records(repo: Path) -> dict[str, ParkRecord]:
+def read_park_records(repo: Path, remote: str = _DEFAULT_REMOTE) -> dict[str, ParkRecord]:
     """Every complete, readable park record in ``repo``, by branch name, in ONE git process.
 
     A branch with an incomplete record, or one whose ``ParkedAt`` is not an integer,
     is left out: an unreadable record is not a park, so every guard judges that
     branch as unparked, which is never laxer than the record it could not read.
+
+    A record carries the clock of a history only when the work at the branch's tip (the
+    park commit, when the branch is gone) is that history's work (`_history_relates`):
+    a reused branch name inherits nothing.
     """
     branch_fields, section_fields = _read_config_fields(repo)
     histories = _histories_from_sections(section_fields)
@@ -182,7 +187,7 @@ def read_park_records(repo: Path) -> dict[str, ParkRecord]:
         record = _record_from_fields(name, found)
         if record is None:
             continue
-        history = _history_carrying(histories.values(), name)
+        history = _related_history(repo, histories.values(), name, record, remote)
         if history is not None:
             record = replace(
                 record,
@@ -202,6 +207,21 @@ def read_park_histories(repo: Path) -> dict[str, ParkHistory]:
 def park_history_for(repo: Path, name: str) -> ParkHistory | None:
     """The park history of the work ``name`` was parked as, or None when it never was."""
     return _history_carrying(read_park_histories(repo).values(), name)
+
+
+def _related_history(
+    repo: Path, histories: Iterable[ParkHistory], name: str, record: ParkRecord, remote: str
+) -> ParkHistory | None:
+    """The oldest history that carried ``name`` and whose work ``name``'s tip still holds."""
+    carried = [history for history in histories if name in history.names]
+    if not carried:
+        return None
+    verified = run_git(repo, "rev-parse", "--verify", "--quiet", f"{_HEADS}{name}^{{commit}}")
+    tip = verified.stdout.strip() if verified.returncode == 0 else record.sha
+    commits = _unique_commits(repo, tip, remote)
+    default = default_ref_of(repo, remote)
+    related = [h for h in carried if _history_relates(repo, h, tip, commits, default)]
+    return min(related, key=lambda history: history.first_parked_at, default=None)
 
 
 def _history_carrying(histories: Iterable[ParkHistory], name: str) -> ParkHistory | None:
@@ -311,8 +331,12 @@ def park_history_blocked(repo: Path, first_tip: str) -> bool:
 def clear_park_history(repo: Path, name: str) -> None:
     """Remove the park history of the work ``name`` carried: it merged, so the work is done."""
     history = park_history_for(repo, name)
-    if history is None:
-        return
+    if history is not None:
+        _remove_history(repo, history)
+
+
+def _remove_history(repo: Path, history: ParkHistory) -> None:
+    """Unset every config leaf of ``history``."""
     for leaf in _HISTORY_LEAVES:
         key = _history_key(history.first_tip, leaf)
         if run_git(repo, "config", "--get", key).returncode == 0:
@@ -337,7 +361,12 @@ def end_park_block(repo: Path, name: str, *, now: float) -> None:
 def park_age_days(record: ParkRecord, *, now: float) -> float:
     """Days the park clock has run: from the FIRST park of the work, minus paused time.
 
-    A block that still stands (Plan 00637 D10) freezes the clock at its start.
+    A block that still stands (Plan 00637 D10) freezes the clock at its start. A block whose
+    blocker has resolved is still "standing" here until ``announce_ended_blocks`` (the
+    SessionStart sweep and ``branch-sweep``) or ``branch-block --clear`` ends it: the moment
+    an issue, PR or plan resolved is not recorded, so no honest pause end can be computed
+    before then. The pause therefore runs to the sweep, which errs toward the owner of the
+    work, and the sweep adds the full blocked time to ``paused_seconds``.
     """
     start = record.parked_at if record.first_parked_at is None else record.first_parked_at
     end = now if record.blocked_at is None else min(now, record.blocked_at)
@@ -407,7 +436,9 @@ def park_covers_tip(
     return is_ancestor(park.sha, tip)
 
 
-def announce_ended_parks(repo: Path, *, max_age_days: int) -> list[str]:
+def announce_ended_parks(
+    repo: Path, *, max_age_days: int, remote: str = _DEFAULT_REMOTE
+) -> list[str]:
     """Report each park that has ended, then remove its record, so it is said once.
 
     A park ends when the branch is gone, its tip does not build on the park
@@ -424,8 +455,9 @@ def announce_ended_parks(repo: Path, *, max_age_days: int) -> list[str]:
         return probe.returncode == 0
 
     lines: list[str] = []
-    # The park history is not cleared here: a branch that is gone but not merged leaves
-    # its work parked, and the same work parked under another name keeps the clock.
+    # A history is cleared only once the default holds all of its work: a branch that is gone
+    # but not merged leaves its work parked, and the same work parked under another name
+    # keeps the clock.
     for name in _recorded_park_names(repo):
         record = read_park_record(repo, name)
         if record is None:
@@ -437,7 +469,18 @@ def announce_ended_parks(repo: Path, *, max_age_days: int) -> list[str]:
             continue
         clear_park_record(repo, name)
         lines.append(f"Park cleared: {name} ({record.reason})")
+    _clear_merged_histories(repo, remote)
     return lines
+
+
+def _clear_merged_histories(repo: Path, remote: str) -> None:
+    """Remove every park history whose work the default branch already contains."""
+    default = default_ref_of(repo, remote)
+    if default is None:
+        return
+    for history in read_park_histories(repo).values():
+        if _history_merged(repo, history, default):
+            _remove_history(repo, history)
 
 
 def _config_write(repo: Path, *args: str) -> None:
@@ -770,8 +813,9 @@ def default_ref_of(repo: Path, remote: str) -> str | None:
 def _unique_commits(repo: Path, tip: str, remote: str) -> tuple[str, ...]:
     """The commits ``tip`` holds beyond the default branch (the newest ``_MAX_HISTORY_COMMITS``).
 
-    When the default cannot be found or git cannot list them, the tip alone stands for the
-    work: it still matches the same tip, never less than before.
+    A tip the default already holds has none: it is not work of its own, so it matches no
+    history. When the default cannot be found or git cannot list them, the tip alone stands
+    for the work.
     """
     default = default_ref_of(repo, remote)
     if default is None:
@@ -779,32 +823,71 @@ def _unique_commits(repo: Path, tip: str, remote: str) -> tuple[str, ...]:
     listing = run_git(
         repo, "rev-list", f"--max-count={_MAX_HISTORY_COMMITS}", tip, "--not", default
     )
-    commits = tuple(listing.stdout.split()) if listing.returncode == 0 else ()
-    return commits or (tip,)
+    if listing.returncode != 0:
+        return (tip,)
+    return tuple(listing.stdout.split())
 
 
 def _history_of_same_work(
-    repo: Path, name: str, tip: str, remote: str
+    repo: Path, tip: str, remote: str
 ) -> tuple[ParkHistory | None, tuple[str, ...]]:
-    """The park history of the work ``name`` at ``tip`` belongs to, and the tip's unique commits.
+    """The park history of the work at ``tip`` belongs to, and the tip's unique commits.
 
-    Same work is :func:`branch_reject.same_work` (the name, the tip, a shared unique commit)
-    plus a tip built on the work's first-parked tip. The histories are keyed by the work,
-    not a branch name, so deleting or renaming the branch changes nothing. The oldest
-    related history is the work's clock. None when the work was never parked.
+    A history relates to a branch only through work the default branch does not hold: a
+    commit the tip has beyond the default that the history remembers, or a tip built on a
+    first-parked tip the default does not contain. A name match alone relates nothing, and
+    a history whose work already merged relates to no later branch. The histories are keyed
+    by the work, not a branch name, so deleting or renaming the branch changes nothing. The
+    oldest related history is the work's clock. None when the work was never parked.
     """
     commits = _unique_commits(repo, tip, remote)
-    related: list[ParkHistory] = []
-    for history in read_park_histories(repo).values():
-        carried = name if name in history.names else ""
-        if same_work(name, tip, commits, carried, history.first_tip, history.commits):
-            related.append(history)
-            continue
-        probe = run_git(repo, "merge-base", "--is-ancestor", history.first_tip, tip)
-        if probe.returncode == 0:
-            related.append(history)
+    default = default_ref_of(repo, remote)
+    related = [
+        history
+        for history in read_park_histories(repo).values()
+        if _history_relates(repo, history, tip, commits, default)
+    ]
     found = min(related, key=lambda history: history.first_parked_at, default=None)
     return found, commits
+
+
+def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    """Whether ``ancestor`` is reachable from ``descendant``; False when git cannot say."""
+    return run_git(repo, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
+
+
+def _history_relates(
+    repo: Path, history: ParkHistory, tip: str, commits: Iterable[str], default: str | None
+) -> bool:
+    """Whether the work at ``tip`` (its unmerged ``commits``) is the work ``history`` clocks.
+
+    ``commits`` are beyond the default, so a shared one is unmerged work by construction. The
+    first-parked tip counts only while the default does not contain it.
+    """
+    if set(commits) & set(history.commits):
+        return True
+    if default is not None and _is_ancestor(repo, history.first_tip, default):
+        return False
+    return _is_ancestor(repo, history.first_tip, tip)
+
+
+def _unmerged(repo: Path, commits: Iterable[str], default: str | None) -> tuple[str, ...]:
+    """The ``commits`` the default does not contain, in order (all of them when git cannot say)."""
+    wanted = tuple(dict.fromkeys(commits))
+    if default is None or not wanted:
+        return wanted
+    listing = run_git(repo, "rev-list", *wanted, "--not", default)
+    if listing.returncode != 0:
+        return wanted
+    beyond = set(listing.stdout.split())
+    return tuple(sha for sha in wanted if sha in beyond)
+
+
+def _history_merged(repo: Path, history: ParkHistory, default: str) -> bool:
+    """Whether the default holds the whole work of ``history`` (git unable to say is no)."""
+    if not _is_ancestor(repo, history.first_tip, default):
+        return False
+    return not _unmerged(repo, history.commits, default)
 
 
 def _total_elapsed_days(history: ParkHistory) -> float:
@@ -815,10 +898,10 @@ def _total_elapsed_days(history: ParkHistory) -> float:
 
 def _refuse_expired(repo: Path, name: str, tip: str, max_age_days: int, remote: str) -> None:
     """Raise when the work at ``tip`` has been parked, in total, longer than ``max_age_days``."""
-    history, _commits = _history_of_same_work(repo, name, tip, remote)
+    history, _commits = _history_of_same_work(repo, tip, remote)
     if history is None:
         standing = read_park_record(repo, name)
-        if standing is None:
+        if standing is None or not _standing_is_this_work(repo, standing, tip, remote):
             return
         # A park written before histories were kept: its own time is the first park.
         history = ParkHistory(standing.parked_at, standing.sha)
@@ -831,15 +914,25 @@ def _refuse_expired(repo: Path, name: str, tip: str, max_age_days: int, remote: 
         )
 
 
+def _standing_is_this_work(repo: Path, standing: ParkRecord, tip: str, remote: str) -> bool:
+    """Whether the standing record parks work that ``tip`` carries and the default lacks."""
+    default = default_ref_of(repo, remote)
+    if default is not None and _is_ancestor(repo, standing.sha, default):
+        return False
+    return _is_ancestor(repo, standing.sha, tip)
+
+
 def _note_park_history(repo: Path, name: str, old_tip: str, remote: str) -> None:
     """Record the first park of the work, or add this name and its commits to the clock."""
-    found, commits = _history_of_same_work(repo, name, old_tip, remote)
+    found, commits = _history_of_same_work(repo, old_tip, remote)
     if found is None:
         standing = read_park_record(repo, name)
-        started = standing.parked_at if standing is not None else int(time.time())
+        own = standing is not None and _standing_is_this_work(repo, standing, old_tip, remote)
+        started = standing.parked_at if standing is not None and own else int(time.time())
         found = ParkHistory(started, old_tip)
     names = found.names if name in found.names else (*found.names, name)
-    merged = tuple(dict.fromkeys((*found.commits, *commits)))[-_MAX_HISTORY_COMMITS:]
+    kept = _unmerged(repo, (*found.commits, *commits), default_ref_of(repo, remote))
+    merged = kept[-_MAX_HISTORY_COMMITS:]
     updated = replace(found, names=names, commits=merged)
     if updated != found or park_history_for(repo, name) is None:
         write_park_history(repo, updated)

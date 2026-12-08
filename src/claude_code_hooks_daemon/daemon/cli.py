@@ -6959,7 +6959,9 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
     if not args.json:
         # A park that ended (new work, a vanished branch) is said once, then its record goes.
         for line in announce_ended_parks(
-            repo, max_age_days=branches.effective_pool_max_age(branch_inventory.Pool.PARKED)
+            repo,
+            max_age_days=branches.effective_pool_max_age(branch_inventory.Pool.PARKED),
+            remote=branches.remote,
         ):
             print(line)
         # A block whose blocker resolved ends here and the park clock resumes (Plan 00637 D10).

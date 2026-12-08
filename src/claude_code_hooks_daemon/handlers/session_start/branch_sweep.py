@@ -133,7 +133,9 @@ class BranchSweepHandler(SessionStartHandlerBase):
         try:
             root = self._get_project_root()
             lines = announce_ended_parks(
-                root, max_age_days=self._branches.effective_pool_max_age(Pool.PARKED)
+                root,
+                max_age_days=self._branches.effective_pool_max_age(Pool.PARKED),
+                remote=self._branches.remote,
             )
             # A block whose blocker resolved ends here and the park clock resumes (D10).
             lookups = default_lookups(root, default_ref_of(root, self._branches.remote))
