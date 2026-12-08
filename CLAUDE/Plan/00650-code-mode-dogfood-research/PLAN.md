@@ -66,9 +66,11 @@ Mode on for this repo's own sessions and proves the guards hold there.
   cannot start: a human runs `! bin/hooks-daemon repair` in the prompt; Task 1.2
   must confirm that a `!` command bypasses tool hooks in Code Mode, and the
   recovery line goes into the forwarder's failure message
-- [ ] ⬜ **Task 2.2**: Emit the chosen `onFailure` from `canonical_hook_entry()`
+- [x] ✅ **Task 2.2**: Emit the chosen `onFailure` from `canonical_hook_entry()`
   and reconcile existing installs through the settings merge and
-  `validate_settings_hooks`
+  `validate_settings_hooks` (also `install.py` and the `install_version.sh`
+  fallback; tracked `.claude/settings.json` regenerated with `settings-merge`;
+  callout `CLAUDE/UPGRADES/UNRELEASED/release-notes/001-decision-hooks-fail-closed.md`)
 - [ ] ⬜ **Task 2.3**: Extend Bash-only search guards to `Grep|Glob`
   (`root_recursion_guard`, `flaggable_content_channel_guard`; review
   `secret_file_guard` for `Glob`)

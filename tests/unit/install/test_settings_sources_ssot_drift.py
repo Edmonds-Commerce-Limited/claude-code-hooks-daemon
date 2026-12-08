@@ -27,9 +27,12 @@ from pathlib import Path
 
 from claude_code_hooks_daemon.constants.events import STATUS_LINE_JSON_KEY, wired_event_metas
 from claude_code_hooks_daemon.utils.hook_registration import (
+    _BASH_KEYS_FAILING_CLOSED,
     _BASH_KEYS_WITH_TIMEOUT,
     _DEFAULT_HOOK_TIMEOUT_SECONDS,
     HOOK_COMMAND_TEMPLATE,
+    HOOK_EVENTS_IN_SETTINGS,
+    canonical_hook_entry,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -95,6 +98,35 @@ def test_install_py_timeout_value_matches_reconciler() -> None:
     match = re.search(r'command\["timeout"\]\s*=\s*(\d+)', text)
     assert match is not None, "could not locate the timeout assignment in install.py"
     assert int(match.group(1)) == _DEFAULT_HOOK_TIMEOUT_SECONDS
+
+
+def test_install_py_fail_closed_set_matches_reconciler() -> None:
+    # Plan 00650 Task 2.2: the forwarders registered with onFailure "block" must
+    # be identical in install.py and canonical_hook_entry, else a fresh install
+    # would register a decision hook that fails open.
+    install = _load_install_module()
+    assert set(install._HOOKS_FAILING_CLOSED) == set(_BASH_KEYS_FAILING_CLOSED)
+
+
+def test_install_py_on_failure_value_matches_reconciler() -> None:
+    text = (_REPO_ROOT / "install.py").read_text()
+    match = re.search(r'command\["onFailure"\]\s*=\s*"(\w+)"', text)
+    assert match is not None, "could not locate the onFailure assignment in install.py"
+    assert {"onFailure": match.group(1)}.items() <= canonical_hook_entry("pre-tool-use").items()
+
+
+def test_tracked_settings_json_forwarders_are_canonical() -> None:
+    # The tracked template is what the shell installers copy to clients, so each
+    # daemon forwarder in it must be the canonical entry, onFailure included.
+    settings = json.loads((_REPO_ROOT / ".claude" / "settings.json").read_text())
+    for json_key, bash_key in HOOK_EVENTS_IN_SETTINGS.items():
+        forwarders = [
+            inner
+            for group in settings["hooks"][json_key]
+            for inner in group["hooks"]
+            if inner.get("command", "").endswith(f"/.claude/hooks/{bash_key}")
+        ]
+        assert forwarders == [canonical_hook_entry(bash_key)], json_key
 
 
 def test_install_py_command_template_matches_reconciler() -> None:

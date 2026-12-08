@@ -115,20 +115,14 @@ class TestHookRegistrationCheckerHandle:
         actionable, so the handler emits nothing. Commands are already in the
         modern ``bash <path>`` form so no migration notice fires either.
         """
-        from claude_code_hooks_daemon.utils.hook_registration import HOOK_EVENTS_IN_SETTINGS
+        from claude_code_hooks_daemon.utils.hook_registration import (
+            HOOK_EVENTS_IN_SETTINGS,
+            canonical_hook_entry,
+        )
 
+        # The canonical entry the daemon emits, onFailure included.
         hooks: dict[str, Any] = {
-            json_key: [
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f'bash "$CLAUDE_PROJECT_DIR"/.claude/hooks/{bash_key}',
-                            "timeout": 60,
-                        }
-                    ]
-                }
-            ]
+            json_key: [{"hooks": [canonical_hook_entry(bash_key)]}]
             for json_key, bash_key in HOOK_EVENTS_IN_SETTINGS.items()
         }
 

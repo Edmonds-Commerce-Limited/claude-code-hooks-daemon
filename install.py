@@ -391,6 +391,11 @@ _DAEMON_FORWARDER_HOOKS: dict[str, str] = {
 # Forwarders that carry an explicit per-invocation timeout in settings.json.
 _HOOKS_WITH_TIMEOUT: frozenset[str] = frozenset({"pre-tool-use", "post-tool-use"})
 
+# Decision-hook forwarders registered with `"onFailure": "block"`, so a forwarder
+# crash or timeout refuses the call instead of letting it through (Plan 00650).
+# Kept identical to hook_registration._BASH_KEYS_FAILING_CLOSED by a drift test.
+_HOOKS_FAILING_CLOSED: frozenset[str] = frozenset({"pre-tool-use", "permission-request"})
+
 # Ownership banner stamped into every script this installer generates into the
 # CLIENT's .claude/ (Plan 00217). These files are daemon-owned but deliberately
 # NOT git-ignored — they only work when committed — so they land inside the
@@ -802,7 +807,8 @@ def create_settings_json(project_root: Path) -> None:
 
     # Derive every hook registration from the single forwarder SSoT so a
     # newly-wired event needs no edit here (Plan 00170). PreToolUse/PostToolUse
-    # carry an explicit timeout; all others use the default.
+    # carry an explicit timeout; PreToolUse/PermissionRequest fail closed; all
+    # others use Claude Code's defaults.
     # Seeded from the client's own hooks block, so an event the daemon does not
     # wire is carried through rather than dropped.
     existing_hooks = settings.get("hooks")
@@ -811,6 +817,8 @@ def create_settings_json(project_root: Path) -> None:
         command: dict[str, Any] = {"type": "command", "command": _hook_cmd(bash_key)}
         if bash_key in _HOOKS_WITH_TIMEOUT:
             command["timeout"] = 60
+        if bash_key in _HOOKS_FAILING_CLOSED:
+            command["onFailure"] = "block"
         hooks_section[json_key] = [{"hooks": [command]}]
 
     # The status line is a RECOMMENDED default, not a daemon-owned one: supplied
