@@ -636,6 +636,52 @@ class TestPr492InvertedStagesNeverOverCredited:
         assert _ps_verdict(command) is ProbeVerdict.SAFE
 
 
+class TestPr492BasicRegexExclusions:
+    """PR #492 re-review: plain grep reads BRE, where `| + ? ( ) {` are literal.
+
+    An exclusion read as ERE was credited with dropping `grep myjob` when real
+    grep only drops lines holding the literal text, so a self-match was allowed.
+    """
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps aux | grep -v 'grep|sed' | grep myjob",
+            "ps aux | grep -v 'gre+p' | grep myjob",
+            "ps aux | grep -v 'gr?ep' | grep myjob",
+            "ps aux | grep -v 'g(r)ep' | grep myjob",
+            "ps aux | grep -v 'gre{1}p' | grep myjob",
+            # Not a word boundary anywhere `\<` could be mapped soundly.
+            "ps aux | grep -v '[[:alpha:]]rep' | grep myjob",
+        ],
+    )
+    def test_a_literal_bre_operator_does_not_exempt(self, command: str) -> None:
+        assert _ps_verdict(command) is ProbeVerdict.SELF_MATCHING
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps aux | grep -v 'gre\\+p' | grep myjob",
+            "ps aux | grep -v 'gre\\{1\\}p' | grep myjob",
+            "ps aux | grep -v 'grep\\|sed' | grep myjob",
+            "ps aux | grep -v '\\<grep\\>' | grep myjob",
+            # ERE spellings, where the bare operators ARE operators.
+            "ps aux | grep -Ev 'grep|sed' | grep myjob",
+            "ps aux | grep -v -E 'gre+p' | grep myjob",
+            "ps aux | egrep -v 'gr?ep' | grep myjob",
+            "ps aux | grep -E -v '\\<grep\\>' | grep myjob",
+        ],
+    )
+    def test_a_real_operator_still_exempts(self, command: str) -> None:
+        assert _ps_verdict(command) is ProbeVerdict.SAFE
+
+    def test_the_last_flavour_option_wins(self) -> None:
+        """`-E -G` is BRE again, so the bare `|` is literal."""
+        assert _ps_verdict("ps aux | grep -E -G -v 'grep|sed' | grep myjob") is (
+            ProbeVerdict.SELF_MATCHING
+        )
+
+
 class TestPr492UnreadableExclusionsAreUnresolved:
     """PR #492 review, finding 3: a pattern built by expansion must never cause a deny."""
 

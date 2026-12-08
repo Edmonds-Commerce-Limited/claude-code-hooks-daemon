@@ -1541,6 +1541,7 @@ class _GrepStage:
         unreadable: Some pattern cannot be read here — built by expansion, or
             read from a file with ``-f``.
         own_line: This grep's own argv as ``ps`` prints it.
+        flavour: The regex syntax the patterns are written in (BRE by default).
         fixed, ignore_case, word, whole_line: grep's matching modes.
     """
 
@@ -1548,26 +1549,45 @@ class _GrepStage:
     patterns: tuple[_GrepPattern, ...]
     unreadable: bool
     own_line: str
+    flavour: str
     fixed: bool
     ignore_case: bool
     word: bool
     whole_line: bool
 
-    def matches(self, pattern: _GrepPattern, line: str) -> bool:
-        """Whether this stage's ``pattern`` selects ``line``, in grep's own mode.
+    def _python_regex(self, pattern: _GrepPattern) -> str | None:
+        """``pattern`` as a Python regex meaning what grep reads, or None if unsure."""
+        if self.fixed:
+            return re.escape(pattern.text)
+        if self.flavour == _PERL:
+            # PCRE and Python's engine part ways in too many corners to vouch for.
+            return None
+        translated = _posix_to_python(pattern.text, basic=self.flavour == _BASIC)
+        return None if translated is None else _as_python_regex(translated)
 
-        ERE is assumed for a non-fixed pattern, as for ``pgrep``; GNU grep's
-        default BRE differs only in which of ``+?|(){}`` need a backslash.
-        """
-        regex = re.escape(pattern.text) if self.fixed else _as_python_regex(pattern.text)
+    def _selects(self, regex: str, line: str) -> bool | None:
+        """Whether ``regex`` selects ``line`` in this stage's modes; None if it won't compile."""
         if self.word:
             regex = rf"(?<!\w)(?:{regex})(?!\w)"
         try:
             compiled = re.compile(regex, re.IGNORECASE if self.ignore_case else 0)
         except re.error:
-            return pattern.text in line
+            return None
         found = compiled.fullmatch(line) if self.whole_line else compiled.search(line)
         return found is not None
+
+    def matches(self, pattern: _GrepPattern, line: str) -> bool:
+        """Whether this stage's ``pattern`` selects ``line``, in grep's own syntax.
+
+        Used where a match is what leads to a DENY, so a pattern that cannot be
+        translated with certainty falls back to the ERE reading, and one that
+        will not compile to its literal text.
+        """
+        regex = self._python_regex(pattern)
+        selected = None if regex is None else self._selects(regex, line)
+        if selected is None:
+            selected = self._selects(_as_python_regex(pattern.text), line)
+        return pattern.text in line if selected is None else selected
 
     def drops_wherever_printed(self, pattern: _GrepPattern, line: str) -> bool:
         """Whether this exclusion drops ``line`` however ``ps`` prefixes it.
@@ -1577,12 +1597,16 @@ class _GrepStage:
         counts: an unanchored search does, while ``^``/``$`` anchors and a
         ``-x`` whole-line match are judged against text ``ps`` never prints
         alone (PR #492 review: ``grep -v '^grep'`` looked like it dropped
-        ``grep myjob`` and drops nothing in ``ps aux``).
+        ``grep myjob`` and drops nothing in ``ps aux``). A pattern whose
+        translation to Python is not certain, or that will not compile, is
+        never credited: crediting it is what produces a false allow.
         """
         if self.whole_line or pattern.expanded:
             return False
-        anchored = not self.fixed and bool(_ANCHORS.intersection(pattern.text))
-        return not anchored and self.matches(pattern, line)
+        if not self.fixed and _ANCHORS.intersection(pattern.text):
+            return False
+        regex = self._python_regex(pattern)
+        return regex is not None and self._selects(regex, line) is True
 
     def passes(self, line: str) -> bool | None:
         """Whether ``line`` gets through this stage; None when that cannot be read.
@@ -1627,11 +1651,103 @@ def _grep_stage(invocation: _Invocation) -> _GrepStage:
         patterns=tuple(patterns),
         unreadable=from_file or any(p.expanded for p in patterns),
         own_line=" ".join([invocation.name, *invocation.arguments]),
+        flavour=_regex_flavour(invocation),
         fixed=invocation.name == _FGREP or _has_option(invocation, _GREP_FIXED),
         ignore_case=_has_option(invocation, _GREP_IGNORE_CASE),
         word=_has_option(invocation, _GREP_WORD),
         whole_line=_has_option(invocation, _GREP_LINE),
     )
+
+
+_BASIC: Final = "basic"
+_EXTENDED: Final = "extended"
+_PERL: Final = "perl"
+
+#: grep's syntax-selecting options. The LAST one given wins, as in GNU grep.
+_GREP_FLAVOURS: Final[dict[str, str]] = {
+    "-G": _BASIC,
+    "--basic-regexp": _BASIC,
+    "-E": _EXTENDED,
+    "--extended-regexp": _EXTENDED,
+    "-P": _PERL,
+    "--perl-regexp": _PERL,
+}
+
+_EGREP: Final = "egrep"
+
+#: Characters BRE and ERE swap: an operator bare in ERE, only escaped in BRE.
+_BRE_SWAPPED: Final[frozenset[str]] = frozenset("+?|(){}")
+
+#: GNU word-edge escapes, which Python spells ``\b``.
+_GNU_WORD_EDGES: Final[frozenset[str]] = frozenset("<>")
+
+#: Escaped letters and digits Python reads exactly as GNU grep does. Any other
+#: (``\d``, ``\0``, ``\Q``…) differs between them, so the pattern is unsure.
+_SHARED_ESCAPES: Final[frozenset[str]] = frozenset("wWsSbB123456789")
+
+
+def _regex_flavour(invocation: _Invocation) -> str:
+    """Which regex syntax this grep reads its patterns in."""
+    flavour = _EXTENDED if invocation.name == _EGREP else _BASIC
+    for option in invocation.options:
+        flavour = _GREP_FLAVOURS.get(option.name, flavour)
+    return flavour
+
+
+def _posix_to_python(pattern: str, *, basic: bool) -> str | None:
+    """A POSIX ``grep`` pattern re-spelt for Python's engine, or None if unsure.
+
+    BRE (plain ``grep``) reads ``+ ? | ( ) { }`` as LITERALS and only their
+    backslashed forms as operators; ERE and Python read them the other way
+    round, so a BRE pattern has the two swapped. ``\\<``/``\\>`` become
+    ``\\b``. A bracket expression is copied only when Python reads it the same
+    way: one holding a backslash or a nested ``[`` (``[[:alpha:]]``) is unsure.
+    """
+    result: list[str] = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == _ESCAPE:
+            if index + 1 >= len(pattern):
+                return None
+            escaped = pattern[index + 1]
+            index += 2
+            if escaped in _GNU_WORD_EDGES:
+                result.append(r"\b")
+            elif basic and escaped in _BRE_SWAPPED:
+                result.append(escaped)
+            elif escaped.isalnum() and escaped not in _SHARED_ESCAPES:
+                return None
+            else:
+                result.append(f"{_ESCAPE}{escaped}")
+            continue
+        if char == "[":
+            end = _bracket_end(pattern, index)
+            if end is None:
+                return None
+            body = pattern[index : end + 1]
+            if _ESCAPE in body or "[" in body[1:]:
+                return None
+            result.append(body)
+            index = end + 1
+            continue
+        result.append(f"{_ESCAPE}{char}" if basic and char in _BRE_SWAPPED else char)
+        index += 1
+    return "".join(result)
+
+
+def _bracket_end(pattern: str, start: int) -> int | None:
+    """Index of the ``]`` closing the bracket expression opened at ``start``.
+
+    A ``]`` straight after ``[`` or ``[^`` is a member, not the close.
+    """
+    index = start + 1
+    if pattern[index : index + 1] == "^":
+        index += 1
+    if pattern[index : index + 1] == "]":
+        index += 1
+    end = pattern.find("]", index)
+    return None if end < 0 else end
 
 
 def _survives(line: str, stages: tuple[_GrepStage, ...]) -> bool | None:
