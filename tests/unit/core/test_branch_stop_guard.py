@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.core.branch_stop_guard import (
     StopJudgement,
     judge_stop,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from tests.support.git_fixtures import age_branch_reflog
 
 SESSION = "sess-1"
@@ -396,7 +397,7 @@ class TestMerged:
         _touch(repo, "work", AGENT)
         cfg = BranchesConfig()
         inventory = build_inventory(repo, cfg)
-        real_run_git = stop_guard_module.run_git
+        real_run_git = run_git
 
         def failing_worktree_list(cwd: Path, *args: str, **kwargs: Any) -> Any:
             if args[:2] == ("worktree", "list"):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -340,6 +341,35 @@ class TestGhCache:
         for n in range(branch_block.GH_CACHE_MAX_ENTRIES + 20):
             cached(["api", f"repos/x/y/issues/{n}"])
         assert len(branch_block._GH_CACHE) <= branch_block.GH_CACHE_MAX_ENTRIES
+
+    def test_concurrent_callers_never_corrupt_the_cache(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The daemon serves requests from a thread pool sharing one module-level cache.
+        monkeypatch.setattr(branch_block, "GH_CACHE_SECONDS", 0.0005)
+        monkeypatch.setattr(branch_block, "GH_CACHE_MAX_ENTRIES", 8)
+        errors: list[BaseException] = []
+        barrier = threading.Barrier(8)
+
+        def inner(args: Sequence[str]) -> str:
+            return "open"
+
+        def worker(seed: int) -> None:
+            cached = default_lookups_gh_cache(inner, "race-test")
+            barrier.wait()
+            try:
+                for n in range(1500):
+                    cached(["api", f"repos/x/y/issues/{seed * 10000 + n}"])
+                    cached(["api", f"repos/x/y/issues/{n % 20}"])
+            except BaseException as exc:  # collected so the main thread can assert
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert errors == []
 
     def test_a_failure_is_not_cached(self) -> None:
         gh = _Gh(broken=True)

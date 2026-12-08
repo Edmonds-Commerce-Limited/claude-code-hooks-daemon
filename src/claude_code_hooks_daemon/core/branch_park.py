@@ -170,7 +170,10 @@ def read_park_record(repo: Path, name: str) -> ParkRecord | None:
 
 
 def read_park_records(repo: Path, remote: str = _DEFAULT_REMOTE) -> dict[str, ParkRecord]:
-    """Every complete, readable park record in ``repo``, by branch name, in ONE git process.
+    """Every complete, readable park record in ``repo``, by branch name.
+
+    Costs one git process to read the config fields, plus a few more per record that has
+    park history (one to relate each history to the branch tip).
 
     A branch with an incomplete record, or one whose ``ParkedAt`` is not an integer,
     is left out: an unreadable record is not a park, so every guard judges that
