@@ -13,7 +13,7 @@ the current shipped revision, so a customised copy disables the no-value
 removal route rather than changing how it judges.
 -->
 
-<!-- hooks-daemon-agent-version: 1.0.0 -->
+<!-- hooks-daemon-agent-version: 1.1.0 -->
 
 # Branch Reject Reviewer
 
