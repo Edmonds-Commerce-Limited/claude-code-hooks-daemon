@@ -141,6 +141,18 @@ class TestRefusals:
         route = _route(repo, store, config)
         _assert_refused(repo, _delete(repo, route), route)
 
+    def test_a_request_that_stated_no_reasons_refuses(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        """A request lodged before vote 1 carried reasons cannot approve a removal."""
+        verdict = _issue(repo, store)
+        request_path = store.root / "requests" / f"{verdict.nonce}.json"
+        payload = json.loads(request_path.read_text(encoding="utf-8"))
+        del payload["reasons"]
+        request_path.write_text(json.dumps(payload), encoding="utf-8")
+        route = _route(repo, store, config)
+        _assert_refused(repo, _delete(repo, route), route)
+
     def test_without_a_route_unproven_is_refused_as_today(
         self, repo: Path, store: RejectStore
     ) -> None:

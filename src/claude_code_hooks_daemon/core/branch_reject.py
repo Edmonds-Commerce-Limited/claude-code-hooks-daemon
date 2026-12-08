@@ -155,8 +155,8 @@ def subject_ref(branch: str, remote: str = "") -> str:
     """The ref a review judges: ``refs/heads/<b>``, or ``refs/remotes/<remote>/<b>``.
 
     ``remote`` is the review's SCOPE (ledger N763): empty for the local route. A remote
-    name that is not one plain path component raises RejectError, since it becomes both
-    a ref and a directory of the recovery bundle's path.
+    name that is not one plain path component raises RejectError, since it becomes part
+    of a ref and of the review records' paths.
     """
     if not remote:
         return branch_ref(branch)
@@ -2253,6 +2253,11 @@ def approve_removal(
     set_problems = verdict_set_problems(valid, required=required)
     if set_problems:
         raise RejectRefusedError("; ".join(set_problems))
+    if not stated:
+        raise RejectRefusedError(
+            "no reasons were stated for removing this branch (its request predates vote 1); "
+            "lodge a fresh branch-reject request that states why it should go"
+        )
     return RemovalApproval(
         branch=branch,
         tip=tip,
