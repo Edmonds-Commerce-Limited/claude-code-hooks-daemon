@@ -705,7 +705,7 @@ def push_plans(meta: PlansMeta) -> PushReport:
                 "-u",
                 remote,
                 meta.branch,
-                timeout=_network_timeout(),
+                timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
                 env=remote_git_env(),
             )
             if pushed.returncode == 0:
