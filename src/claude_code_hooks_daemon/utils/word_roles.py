@@ -39,6 +39,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import pairwise
 from typing import Final
 
 from claude_code_hooks_daemon.utils.command_position import (
@@ -103,6 +104,7 @@ WHY_TEAMCHAT_STDIN: Final[str] = "teamchat stdin"
 WHY_PRINTED: Final[str] = "printed text"
 WHY_GIT_MESSAGE: Final[str] = "git message"
 WHY_GH_BODY: Final[str] = "gh body"
+WHY_GH_TITLE: Final[str] = "gh title or notes"
 WHY_SEARCH_PATTERN: Final[str] = "search pattern"
 
 _WHY_COMMAND: Final[str] = "command name"
@@ -280,6 +282,7 @@ _GH_PROSE: Final[dict[str, frozenset[str]]] = {
     "pr": frozenset({"create", "comment", "edit", "review", "merge"}),
     "release": frozenset({"create", "edit"}),
 }
+_GH_BODY_FLAGS: Final[frozenset[str]] = frozenset({"--body", "-b"})
 _GH_PROSE_FLAGS: Final[dict[str, frozenset[str]]] = {
     "issue": frozenset({"--body", "-b", "--title", "-t"}),
     "pr": frozenset({"--body", "-b", "--title", "-t"}),
@@ -302,12 +305,20 @@ def _gh(args: list[_Word]) -> _Roles | None:
         0: (WordRole.NON_PATH, _WHY_SUBCOMMAND),
         1: (WordRole.NON_PATH, _WHY_SUBCOMMAND),
     }
-    for index in range(2, len(args) - 1):
+    index = 2
+    while index < len(args) - 1:
         value = args[index].value
-        if value in _GH_PROSE_FLAGS[group]:
+        if value in _GH_BODY_FLAGS and value in _GH_PROSE_FLAGS[group]:
             roles[index + 1] = (WordRole.MESSAGE, WHY_GH_BODY)
+        elif value in _GH_PROSE_FLAGS[group]:
+            roles[index + 1] = (WordRole.MESSAGE, WHY_GH_TITLE)
         elif value in _GH_FILE_FLAGS[group]:
             roles[index + 1] = (WordRole.FILE_OPERAND, _WHY_OPERAND)
+        else:
+            index += 1
+            continue
+        # The word after a value flag is that flag's value, never a flag itself.
+        index += 2
     for index, arg in enumerate(args):
         flag, equals, _value = (arg.value or "").partition("=")
         if equals and flag in _GH_FILE_FLAGS[group]:
@@ -518,6 +529,28 @@ def output_reaches_only_receivers(command: str, statement_span: tuple[int, int])
     if statement_span not in spans:
         return False
     return _only_receivers(_stage_texts(command, spans, spans.index(statement_span)))
+
+
+def every_pipe_stage_is_receiver(command: str) -> bool:
+    """Whether every stage that follows a `|` anywhere in ``command`` is a :data:`RECEIVERS` stage.
+
+    A stored text (a git message) may be read back by a later pipe and run
+    (`git log -1 --format=%B | sh`), so a guard that blanks stored messages
+    needs every piped stage to be one that runs and opens nothing it is fed.
+
+    Args:
+        command: The whole Bash command.
+
+    Returns:
+        False when any piped stage is not a receiver, or the command is unreadable.
+    """
+    spans = segment_spans(command)
+    stages = [
+        command[start:end]
+        for (_, previous_end), (start, end) in pairwise(spans)
+        if command[previous_end:start] == _PIPE
+    ]
+    return _only_receivers(stages)
 
 
 @dataclass(frozen=True)
@@ -735,12 +768,29 @@ def message_spans(command: str) -> tuple[tuple[int, int], ...]:
     )
 
 
-def without_message_text(command: str, placeholder: str = "MESSAGE_TEXT") -> str:
+def without_message_text(
+    command: str,
+    placeholder: str = "MESSAGE_TEXT",
+    *,
+    reasons: frozenset[str] | None = None,
+) -> str:
     """``command`` with each MESSAGE word (quotes included) replaced by ``placeholder``.
 
     Unchanged when the command is incomplete, since it then has no MESSAGE word.
+
+    Args:
+        command: The whole Bash command.
+        placeholder: The text put in place of each blanked word.
+        reasons: When given, only MESSAGE words whose ``why`` is in it are blanked
+            (a guard that still counts printed text as a mention passes the
+            teamchat, git and gh reasons only).
     """
-    for start, end in reversed(message_spans(command)):
+    spans = sorted(
+        (word.start, word.end)
+        for word in classify_command(command).words
+        if word.role is WordRole.MESSAGE and (reasons is None or word.why in reasons)
+    )
+    for start, end in reversed(spans):
         command = command[:start] + placeholder + command[end:]
     return command
 

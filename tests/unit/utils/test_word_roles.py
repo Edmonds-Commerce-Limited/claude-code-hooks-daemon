@@ -581,3 +581,16 @@ class TestProperties:
         assert view == expected
         if not classify_command(command).complete:
             assert view == command
+
+
+class TestWithoutMessageTextReasons:
+    """`reasons` limits the blanking to the kinds of message a guard relaxes."""
+
+    def test_only_the_named_reasons_are_blanked(self) -> None:
+        command = "echo 'printed' && git commit -m 'stored'"
+        assert without_message_text(command, "M", reasons=frozenset({WHY_GIT_MESSAGE})) == (
+            "echo 'printed' && git commit -m M"
+        )
+
+    def test_no_reasons_blanks_every_message(self) -> None:
+        assert without_message_text("echo 'printed'", "M") == "echo M"
