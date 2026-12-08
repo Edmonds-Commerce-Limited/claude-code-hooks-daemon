@@ -593,3 +593,31 @@ class TestCompoundCommandSyntaxIsNotSequencing:
         fixture = next(t for t in handler.get_acceptance_tests() if "compound" in t.title)
         assert fixture.expected_decision == Decision.ALLOW
         assert not handler.matches(_bash(fixture.command))
+
+
+class TestCodeModeCdPrefix:
+    """Code Mode runs `cd '<dir>' && <cmd>`: the prefix never changes the verdict."""
+
+    @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
+    @pytest.mark.parametrize(
+        "command",
+        ["git commit -m x", "pytest tests/", "ls -la", "git status --short"],
+    )
+    def test_a_single_command_stays_allowed(
+        self, strict_handler: BashSafeModeHandler, directory: str, command: str
+    ) -> None:
+        prefixed = _bash(f"cd '{directory}' && {command}")
+        assert strict_handler.matches(prefixed) is False
+        assert strict_handler.handle(prefixed).decision == Decision.ALLOW
+
+    @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
+    @pytest.mark.parametrize(
+        "command",
+        ["pytest tests/; git commit -m x", "grep x a; grep y b"],
+    )
+    def test_an_ungated_sequence_is_denied_with_or_without_the_prefix(
+        self, strict_handler: BashSafeModeHandler, directory: str, command: str
+    ) -> None:
+        assert strict_handler.handle(_bash(command)).decision == Decision.DENY
+        prefixed = _bash(f"cd '{directory}' && {command}")
+        assert strict_handler.handle(prefixed).decision == Decision.DENY

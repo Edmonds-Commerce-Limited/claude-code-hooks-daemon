@@ -629,3 +629,25 @@ class TestEveryDenyCarriesItsRuleId:
 
         assert result.decision == "deny"
         assert result.rule == RuleID.PIPE_TO_TAIL
+
+
+class TestCodeModeCdPrefix:
+    """Code Mode runs `cd '<dir>' && <cmd>`: the inner command is judged as it is bare."""
+
+    @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("pytest tests/ | tail -20", True),
+            ("pytest tests/ 2>&1 | head -5", True),
+            ("git log --oneline | head -5", False),
+            ("pytest tests/", False),
+        ],
+    )
+    def test_the_prefix_does_not_change_the_verdict(
+        self, handler: PipeBlockerHandler, directory: str, command: str, expected: bool
+    ) -> None:
+        bare = {"tool_name": "Bash", "tool_input": {"command": command}}
+        prefixed = {"tool_name": "Bash", "tool_input": {"command": f"cd '{directory}' && {command}"}}
+        assert handler.matches(bare) is expected
+        assert handler.matches(prefixed) is expected

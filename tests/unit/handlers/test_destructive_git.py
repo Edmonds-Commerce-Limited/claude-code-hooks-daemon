@@ -1212,3 +1212,30 @@ class TestDestructiveGitUpdateRefBranchDelete:
             "tool_input": {"command": "git fetch origin && git update-ref -d refs/heads/feature"},
         }
         assert handler.matches(hook_input) is True
+
+
+class TestCodeModeCdPrefix:
+    """Code Mode runs `cd '<dir>' && <cmd>`: the inner command is judged as it is bare."""
+
+    @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("git reset --hard HEAD~1", True),
+            ("git push --force origin main", True),
+            ("git status", False),
+            ("git commit -m 'work in progress'", False),
+        ],
+    )
+    def test_the_prefix_does_not_change_the_verdict(
+        self, directory: str, command: str, expected: bool
+    ) -> None:
+        handler = DestructiveGitHandler()
+        bare = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": directory}
+        prefixed = {
+            "tool_name": "Bash",
+            "tool_input": {"command": f"cd '{directory}' && {command}"},
+            "cwd": directory,
+        }
+        assert handler.matches(bare) is expected
+        assert handler.matches(prefixed) is expected
