@@ -1,3 +1,5 @@
+<img src="assets/brand/logo-256.png" width="160" alt="Claude Code Hooks Daemon logo">
+
 # Claude Code Hooks Daemon
 
 ![Version](https://img.shields.io/badge/version-3.78.0-blue)
@@ -9,7 +11,7 @@
 
 *~265,000 lines of source, ~535,000 lines of tests — the test tree is 2.0× the size of the thing it tests.*
 
-Maintained by [Edmonds Commerce](https://edmondscommerce.co.uk).
+Maintained by [Edmonds Commerce](https://edmondscommerce.co.uk). Logo, palette and usage rules: [brand guide](docs/brand/README.md).
 
 **Deterministic guardrails for coding agents — policy enforcement and quality gates, evaluated on every tool call before it runs.**
 
