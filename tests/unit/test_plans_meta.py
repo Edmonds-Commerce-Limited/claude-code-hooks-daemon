@@ -223,6 +223,16 @@ class TestMount:
         )
         assert result.returncode == 0
 
+    def test_post_checkout_hook_runs_a_client_install_launcher(self, project: Path) -> None:
+        mount(_meta_for(project))
+        launcher = project / ".claude" / "hooks-daemon" / "bin" / "hooks-daemon"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text('#!/bin/sh\necho "$@" > "$PWD/launcher-ran"\n')
+        launcher.chmod(0o755)
+        hook = project / ".git" / "hooks" / "post-checkout"
+        subprocess.run([str(hook)], check=True, timeout=git_setup_timeout(), cwd=project)
+        assert (project / "launcher-ran").read_text().startswith("plans mount ")
+
     def test_post_checkout_hook_chains_an_existing_hook(self, project: Path) -> None:
         hooks = project / ".git" / "hooks"
         hooks.mkdir(exist_ok=True)

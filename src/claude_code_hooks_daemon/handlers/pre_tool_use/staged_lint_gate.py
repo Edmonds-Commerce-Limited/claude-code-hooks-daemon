@@ -31,6 +31,7 @@ import logging
 import os
 import re
 import subprocess  # nosec B404 - subprocess used for lint validation only (trusted tools)
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -561,13 +562,14 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
         ]
 
 
-def staged_lint_report(root: Path, *, max_files: int = _DEFAULT_MAX_FILES) -> str | None:
+def staged_lint_report(root: Path, options: Mapping[str, Any]) -> str | None:
     """The per-file findings of the cheap syntax check over the index in ``root``.
 
     The check the ``plans`` verbs call before a commit on the meta branch, whose
-    commits never pass through this handler's PreToolUse hook. ``None`` when
-    every staged lintable file passes or when more than ``max_files`` are
-    staged (the handler's own stand-down).
+    commits never pass through this handler's PreToolUse hook. ``options`` are the
+    handler's configured options, applied as the registry would apply them.
+    ``None`` when every staged lintable file passes or when more than the
+    configured ``max_files`` are staged (the handler's own stand-down).
 
     Raises:
         RuntimeError: git could not list the staged files, so nothing was judged.
@@ -578,9 +580,13 @@ def staged_lint_report(root: Path, *, max_files: int = _DEFAULT_MAX_FILES) -> st
     if listed.returncode != 0:
         raise RuntimeError(f"git diff --cached failed: {listed.stderr.strip()}")
     recorded = [entry for entry in listed.stdout.split("\0") if entry]
+    # Imported here: the registry imports the handlers, this module among them.
+    from claude_code_hooks_daemon.handlers.registry import apply_handler_options
+
     handler = StagedLintGateHandler()
+    apply_handler_options(handler, options)
     lintable = handler.lintable_files(root, recorded)
-    if not lintable or len(lintable) > max_files:
+    if not lintable or len(lintable) > handler._max_files_option():
         return None
     failures = handler.check_all(lintable)
     return handler.findings_block(failures) if failures else None

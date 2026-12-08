@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
 )
 from claude_code_hooks_daemon.plan_finder import PlanMatch, find_plans, find_plans_in_ref
 from claude_code_hooks_daemon.plans_gates import GateDenied, run_commit_gates, run_push_gates
+from claude_code_hooks_daemon.utils.cli_command import launcher_spellings
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
@@ -88,6 +89,8 @@ _ROOT_ENV: Final[Mapping[str, str]] = {
 _HOOK_MARKER: Final[str] = "# hooks-daemon plans post-checkout"
 _HOOK_NAME: Final[str] = "post-checkout"
 _HOOK_CHAINED_NAME: Final[str] = "post-checkout.local"
+#: The launchers the hook tries, quoted for sh, relative to the checkout's root.
+_HOOK_LAUNCHERS: Final[str] = " ".join(f'"$ROOT/{path}"' for path in launcher_spellings())
 _HOOK_TEXT: Final[str] = f"""#!/bin/sh
 {_HOOK_MARKER} (Plan 00649): re-link new plans; local only, and it always exits 0,
 # because a failing post-checkout makes `git worktree add` report failure.
@@ -96,9 +99,12 @@ if [ -x "$HOOK_DIR/{_HOOK_CHAINED_NAME}" ]; then
     "$HOOK_DIR/{_HOOK_CHAINED_NAME}" "$@" || exit $?
 fi
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-if [ -x "$ROOT/bin/hooks-daemon" ]; then
-    "$ROOT/bin/hooks-daemon" plans mount --if-enabled --quiet --project-root "$ROOT"
-fi
+for LAUNCHER in {_HOOK_LAUNCHERS}; do
+    if [ -x "$LAUNCHER" ]; then
+        "$LAUNCHER" plans mount --if-enabled --quiet --project-root "$ROOT"
+        exit 0
+    fi
+done
 exit 0
 """
 

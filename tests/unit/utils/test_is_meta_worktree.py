@@ -41,6 +41,19 @@ class TestLoadSpec:
             branch="plans", worktree=tmp_path / "untracked/plan-meta"
         )
 
+    def test_a_block_this_version_cannot_validate_does_not_hide_the_spec(
+        self, tmp_path: Path
+    ) -> None:
+        config = tmp_path / ".claude" / "hooks-daemon.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            "version: '2.0'\nteam_seat:\n  detection: sometimes\n"
+            "plan_workflow:\n  storage: hybrid\n"
+        )
+        assert load_meta_worktree_spec(tmp_path) == MetaWorktreeSpec(
+            branch="plans", worktree=tmp_path / "untracked/plan-meta"
+        )
+
 
 class TestPredicate:
     """The configured path or the configured branch marks a meta worktree."""

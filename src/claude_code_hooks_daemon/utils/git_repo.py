@@ -893,6 +893,10 @@ def is_worktree_of_repo(checkout: Path, project_root: Path) -> bool:
     return checkout_common is not None and checkout_common == _common_git_dir(project_root)
 
 
+#: The config block that names the plans meta branch and worktree.
+_PLAN_WORKFLOW_KEY: Final[str] = "plan_workflow"
+
+
 @dataclass(frozen=True)
 class MetaWorktreeSpec:
     """The configured meta branch and where its shared worktree sits (Plan 00649)."""
@@ -913,12 +917,30 @@ def meta_worktree_spec_from_config(
 
 
 def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
-    """The meta worktree ``main_checkout``'s config names, or None in ``tree`` storage."""
-    # Imported here: config imports this module's neighbours, so a top-level import cycles.
-    from claude_code_hooks_daemon.config.models import Config
+    """The meta worktree ``main_checkout``'s config names, or None in ``tree`` storage.
 
-    config = Config.load_or_default(Config.project_config_path(main_checkout))
-    return meta_worktree_spec_from_config(main_checkout, config.plan_workflow)
+    Only the ``plan_workflow`` block is validated: every branch sweep and worktree
+    listing reads this, so a block of the config this version cannot validate must
+    not stop them (or hide the meta branch from them).
+
+    Raises:
+        ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
+    """
+    # Imported here: config imports this module's neighbours, so a top-level import cycles.
+    import yaml
+
+    from claude_code_hooks_daemon.config.models import Config, PlanWorkflowConfig
+
+    path = Config.project_config_path(main_checkout)
+    if not path.is_file():
+        return None
+    try:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML in {path}: {exc}") from exc
+    block = document.get(_PLAN_WORKFLOW_KEY) if isinstance(document, dict) else None
+    config = PlanWorkflowConfig() if block is None else PlanWorkflowConfig.model_validate(block)
+    return meta_worktree_spec_from_config(main_checkout, config)
 
 
 def meta_worktree_for_checkout(checkout: Path) -> Path | None:

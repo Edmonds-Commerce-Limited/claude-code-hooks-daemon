@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from claude_code_hooks_daemon.config.models import Config, handler_options
 from claude_code_hooks_daemon.constants import HandlerID
@@ -41,11 +41,10 @@ class GateDenied(Exception):
     """A commit gate refused the staged tree; the message is the gate's reason."""
 
 
-def _lint_mode(config: Config) -> str:
-    options = handler_options(
+def _lint_options(config: Config) -> dict[str, Any]:
+    return handler_options(
         config.handlers.pre_tool_use.get(HandlerID.STAGED_LINT_GATE.config_key)
     )
-    return str(options.get("mode", "warn"))
 
 
 def _warn(text: str) -> None:
@@ -78,11 +77,11 @@ def run_commit_gates(project_root: Path, worktree: Path, message: str) -> None:
         raise GateDenied(f"conflict marker found on an added line:\n{markers}")
 
     try:
-        lint = staged_lint_report(worktree)
+        lint = staged_lint_report(worktree, _lint_options(config))
     except RuntimeError as exc:
         raise GateDenied(f"lint check could not run: {exc}") from exc
     if lint:
-        if _lint_mode(config) == _BLOCK:
+        if str(_lint_options(config).get("mode", "warn")) == _BLOCK:
             raise GateDenied(f"staged lint failed:\n{lint}")
         _warn(f"staged lint:\n{lint}")
 

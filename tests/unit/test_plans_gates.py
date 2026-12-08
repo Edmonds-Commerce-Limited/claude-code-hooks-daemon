@@ -162,6 +162,18 @@ class TestStagedLintGate:
         assert _head(meta) == before
         assert _staged(meta) == ""
 
+    def test_configured_max_files_stands_the_check_down(self, meta: PlansMeta) -> None:
+        _write_config(
+            meta.project_root,
+            "handlers:\n  pre_tool_use:\n    staged_lint_gate:\n      enabled: true\n"
+            "      options:\n        mode: block\n        max_files: 1\n",
+        )
+        first = meta.worktree / "broken.py"
+        second = meta.worktree / "also_broken.py"
+        first.write_text("def broken(:\n")
+        second.write_text("def broken(:\n")
+        assert commit_plans(meta, [first, second], "add files") is not None
+
 
 class TestPlanQaGate:
     def test_block_mode_denies_a_plan_folder_with_no_index_row(self, meta: PlansMeta) -> None:
