@@ -41,7 +41,12 @@ def store(project: Path, config: BranchRejectConfig) -> RejectStore:
 
 
 def _args(repo: Path, **overrides: Any) -> argparse.Namespace:
-    defaults: dict[str, Any] = {"project_root": repo, "branch": "feat", "format": "json"}
+    defaults: dict[str, Any] = {
+        "project_root": repo,
+        "branch": "feat",
+        "format": "json",
+        "reasons": "superseded by the merged rewrite",
+    }
     defaults.update(overrides)
     return argparse.Namespace(**defaults)
 
@@ -129,11 +134,42 @@ class TestRequest:
 
 
 class TestParser:
-    def test_it_takes_one_branch_and_no_free_text(self) -> None:
+    def test_it_takes_one_branch_and_the_requesters_reasons(self) -> None:
         parser = build_parser()
-        args = parser.parse_args(["branch-reject", "request", "feat"])
+        args = parser.parse_args(["branch-reject", "request", "feat", "--reasons", "obsolete"])
         assert args.branch == "feat"
+        assert args.reasons == "obsolete"
         assert args.func is cmd_branch_reject_request
-        for extra in (["--reason", "obsolete"], ["feat2"]):
-            with pytest.raises(SystemExit):
-                parser.parse_args(["branch-reject", "request", "feat", *extra])
+        with pytest.raises(SystemExit):
+            parser.parse_args(["branch-reject", "request", "feat", "feat2", "--reasons", "x"])
+
+    def test_reasons_are_required(self, capsys: pytest.CaptureFixture[str]) -> None:
+        with pytest.raises(SystemExit) as raised:
+            build_parser().parse_args(["branch-reject", "request", "feat"])
+        assert raised.value.code == 2
+        assert "--reasons" in capsys.readouterr().err
+
+
+class TestReasons:
+    def test_the_reasons_are_stored_on_the_request(
+        self, project: Path, store: RejectStore, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code, out, _ = _run(project, capsys, reasons="  nothing left worth keeping  ")
+        assert code == 0
+        (entry,) = json.loads(out)["requests"]
+        stored = store.read_request(entry["nonce"])
+        assert stored is not None
+        assert stored.reasons == "nothing left worth keeping"
+
+    @pytest.mark.parametrize("reasons", ["", "two\nlines", "x" * 1001])
+    def test_unusable_reasons_are_refused_with_the_fix_and_store_nothing(
+        self,
+        project: Path,
+        store: RejectStore,
+        capsys: pytest.CaptureFixture[str],
+        reasons: str,
+    ) -> None:
+        code, _, err = _run(project, capsys, reasons=reasons)
+        assert code == 1
+        assert err.startswith("REFUSED: feat:")
+        assert not (store.root / "requests").exists()

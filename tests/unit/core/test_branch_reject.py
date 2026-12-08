@@ -12,7 +12,6 @@ wiring that acts on the answers is slice 2.
 from __future__ import annotations
 
 import json
-import shlex
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -25,7 +24,6 @@ from claude_code_hooks_daemon.core.branch_reject import (
     DECISION_NO_VALUE,
     KIND_COMMIT,
     KIND_PATH,
-    BundleRecord,
     DispatchRecord,
     Inventory,
     Item,
@@ -41,8 +39,6 @@ from claude_code_hooks_daemon.core.branch_reject import (
     admit_request,
     append_ledger,
     append_refusal,
-    bundle_path_for,
-    bundle_problems,
     compute_inventory,
     consumed_verdict_ids,
     is_keep_by_default,
@@ -51,12 +47,9 @@ from claude_code_hooks_daemon.core.branch_reject import (
     read_ledger,
     read_ledger_entries,
     removals_in_window,
-    restore_commands,
     reviewers_for_rate,
-    sha256_of,
     verdict_problems,
     verdict_set_problems,
-    write_bundle,
 )
 
 _ENV = {
@@ -71,6 +64,7 @@ NOW = 1_800_000_000.0
 HOUR = 3600.0
 DAY = 86_400.0
 OPUS = "claude-opus-5-5"
+REASONS = "superseded by the merged rewrite; nothing left worth keeping"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -180,6 +174,7 @@ def _issue(
         reviewers_required=1,
         prompt_sha256="b" * 64,
         created_at=issued_at - 60,
+        reasons=REASONS,
     )
     store.write_request(request)
     store.write_dispatch(
@@ -237,10 +232,8 @@ def _ledger_line(branch: str = "feat", removed_at: float = NOW) -> LedgerLine:
         reviewer_agent_ids=("r1",),
         reviewer_models=(OPUS,),
         reply_sha256s=("a" * 64,),
-        bundle_path="/m/x.bundle",
-        bundle_sha256="c" * 64,
-        restore_commands=("git branch feat " + "1" * 40,),
         removed_at=removed_at,
+        reasons=REASONS,
     )
 
 
@@ -806,190 +799,6 @@ class TestMainCheckout:
         plain.mkdir()
         with pytest.raises(RejectError):
             main_checkout(plain)
-
-
-class TestBundle:
-    def test_the_bundle_lands_in_the_main_checkout(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        record = write_bundle(repo, "feat", _tip(repo), _main_sha(repo), config)
-        expected = repo.resolve() / config.bundle_dir / f"feat-{_tip(repo)[:12]}.bundle"
-        assert record.path == expected
-        assert record.tip == _tip(repo)
-        assert bundle_problems(repo, record, "feat") == []
-
-    def test_a_run_from_a_linked_worktree_writes_into_the_main_checkout(
-        self, repo: Path, tmp_path: Path, config: BranchRejectConfig
-    ) -> None:
-        linked = tmp_path / "linked"
-        _git(repo, "worktree", "add", "-q", str(linked), "-b", "wt")
-        record = write_bundle(linked, "feat", _tip(repo), _main_sha(repo), config)
-        assert record.path.is_relative_to(repo.resolve() / config.bundle_dir)
-        assert not (linked / config.bundle_dir).exists()
-        assert bundle_problems(linked, record, "feat") == []
-
-    def test_the_bundle_restores_the_branch(self, repo: Path, config: BranchRejectConfig) -> None:
-        tip = _tip(repo)
-        record = write_bundle(repo, "feat", tip, _main_sha(repo), config)
-        _git(repo, "branch", "-D", "feat")
-        fetch, _ = restore_commands("feat", tip, record.path)
-        argv = shlex.split(fetch)
-        assert argv[:2] == ["git", "fetch"]
-        _git(repo, *argv[1:])
-        assert _tip(repo) == tip
-
-    def test_the_slug_replaces_unsafe_characters(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        path = bundle_path_for(repo, config, "feat/a b", "f" * 40)
-        assert path.name == f"feat-a-b-{'f' * 12}.bundle"
-
-    def test_an_existing_bundle_is_never_overwritten(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        first = write_bundle(repo, "feat", _tip(repo), _main_sha(repo), config)
-        before = first.path.read_bytes()
-        second = write_bundle(repo, "feat", _tip(repo), _main_sha(repo), config)
-        assert second == first
-        assert first.path.read_bytes() == before
-
-    def test_an_existing_file_that_is_not_a_sound_bundle_refuses(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        path = bundle_path_for(repo, config, "feat", _tip(repo))
-        path.parent.mkdir(parents=True)
-        path.write_bytes(b"not a bundle")
-        with pytest.raises(RejectError):
-            write_bundle(repo, "feat", _tip(repo), _main_sha(repo), config)
-        assert path.read_bytes() == b"not a bundle"
-
-    def test_an_unwritable_bundle_dir_raises(self, repo: Path, config: BranchRejectConfig) -> None:
-        blocker = repo / config.bundle_dir
-        blocker.parent.mkdir(parents=True, exist_ok=True)
-        blocker.write_text("a file where the directory should be")
-        with pytest.raises(RejectError):
-            write_bundle(repo, "feat", _tip(repo), _main_sha(repo), config)
-
-    def test_a_tip_that_is_not_the_branch_raises(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        with pytest.raises(RejectError):
-            write_bundle(repo, "feat", _main_sha(repo), _main_sha(repo), config)
-
-    def test_the_record_carries_the_base_it_was_cut_against(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        record = write_bundle(repo, "feat", _tip(repo), _main_sha(repo), config)
-        assert record.base == _main_sha(repo)
-
-    def test_a_planted_truncated_bundle_is_refused(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        """``git bundle verify`` reads the header only, so a cut pack passes it."""
-        tip = _tip(repo)
-        path = bundle_path_for(repo, config, "feat", tip)
-        path.parent.mkdir(parents=True)
-        _git(repo, "bundle", "create", str(path), "refs/heads/feat", "^refs/heads/main")
-        path.write_bytes(path.read_bytes()[:-40])
-        with pytest.raises(RejectError, match="not written by the guard"):
-            write_bundle(repo, "feat", tip, _main_sha(repo), config)
-
-    def test_a_planted_filtered_bundle_is_refused(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        tip = _tip(repo)
-        path = bundle_path_for(repo, config, "feat", tip)
-        path.parent.mkdir(parents=True)
-        _git(
-            repo,
-            "bundle",
-            "create",
-            str(path),
-            "--filter=blob:none",
-            "refs/heads/feat",
-            "^refs/heads/main",
-        )
-        with pytest.raises(RejectError, match="filter"):
-            write_bundle(repo, "feat", tip, _main_sha(repo), config)
-
-    def test_a_guard_written_bundle_altered_later_is_refused(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        record = write_bundle(repo, "feat", _tip(repo), _main_sha(repo), config)
-        record.path.write_bytes(record.path.read_bytes()[:-40])
-        with pytest.raises(RejectError, match="not written by the guard"):
-            write_bundle(repo, "feat", _tip(repo), _main_sha(repo), config)
-
-    def test_a_planted_thin_bundle_is_refused(self, repo: Path, config: BranchRejectConfig) -> None:
-        """A bundle needing a branch-only commit loses that commit once the ref is gone."""
-        _git(repo, "switch", "-q", "feat")
-        _commit(repo, "src/second.py", "y = 2\n", "second")
-        _git(repo, "switch", "-q", "main")
-        tip = _tip(repo)
-        path = bundle_path_for(repo, config, "feat", tip)
-        path.parent.mkdir(parents=True)
-        _git(repo, "bundle", "create", str(path), "refs/heads/feat", "^refs/heads/feat~1")
-        with pytest.raises(RejectError, match="prerequisite"):
-            write_bundle(repo, "feat", tip, _main_sha(repo), config)
-
-
-class TestBundleProblems:
-    @pytest.fixture
-    def record(self, repo: Path, config: BranchRejectConfig) -> BundleRecord:
-        return write_bundle(repo, "feat", _tip(repo), _main_sha(repo), config)
-
-    def test_a_missing_file(self, repo: Path, record: BundleRecord) -> None:
-        record.path.unlink()
-        assert any("missing" in p for p in bundle_problems(repo, record, "feat"))
-
-    def test_a_sha256_mismatch(self, repo: Path, record: BundleRecord) -> None:
-        wrong = replace(record, sha256="0" * 64)
-        assert any("sha256" in p for p in bundle_problems(repo, wrong, "feat"))
-
-    def test_a_failed_verify(self, repo: Path, record: BundleRecord) -> None:
-        record.path.write_bytes(b"# v2 git bundle\ngarbage\n")
-        rehashed = replace(record, sha256=sha256_of(record.path))
-        assert any("verify" in p for p in bundle_problems(repo, rehashed, "feat"))
-
-    def test_the_tip_absent_from_the_bundle(self, repo: Path, record: BundleRecord) -> None:
-        other = replace(record, tip=_main_sha(repo))
-        assert any("does not list" in p for p in bundle_problems(repo, other, "feat"))
-
-    def test_the_tip_under_another_branch_name(self, repo: Path, record: BundleRecord) -> None:
-        assert any("does not list" in p for p in bundle_problems(repo, record, "other"))
-
-    def test_a_prerequisite_off_the_base(self, repo: Path, record: BundleRecord) -> None:
-        """Against a base that does not hold the prerequisite, the bundle is not sound."""
-        _git(repo, "switch", "-q", "--orphan", "lone")
-        _commit(repo, "lone.txt", "z\n", "lone")
-        lone = _tip(repo, "lone")
-        _git(repo, "switch", "-q", "main")
-        assert bundle_problems(repo, record, "feat") == []
-        unrelated = replace(record, base=lone)
-        assert any("prerequisite" in p for p in bundle_problems(repo, unrelated, "feat"))
-
-    def test_a_prerequisite_that_is_not_an_object_id(
-        self, repo: Path, record: BundleRecord
-    ) -> None:
-        record.path.write_bytes(b"# v2 git bundle\n-not-a-sha comment\n\n")
-        rehashed = replace(record, sha256=sha256_of(record.path))
-        assert any("header" in p for p in bundle_problems(repo, rehashed, "feat"))
-
-    def test_a_bundle_with_no_header_end(self, repo: Path, record: BundleRecord) -> None:
-        record.path.write_bytes(b"# v2 git bundle\n-" + b"a" * 40)
-        rehashed = replace(record, sha256=sha256_of(record.path))
-        assert any("header" in p for p in bundle_problems(repo, rehashed, "feat"))
-
-
-class TestRestoreCommands:
-    def test_both_lines(self) -> None:
-        fetch, branch = restore_commands("feat", "1" * 40, Path("/m/untracked/b.bundle"))
-        assert fetch == "git fetch /m/untracked/b.bundle refs/heads/feat:refs/heads/feat"
-        assert branch == f"git branch feat {'1' * 40}"
-
-    def test_a_path_with_a_space_is_quoted(self) -> None:
-        fetch, _ = restore_commands("feat", "1" * 40, Path("/m n/b.bundle"))
-        assert fetch.startswith("git fetch '/m n/b.bundle' ")
 
 
 class TestLedger:

@@ -69,6 +69,10 @@ class RuleID:
     #: checkout may own — deletes that side's live worktree registration.
     GIT_WORKTREE_PRUNE_OTHER_SIDE: str = "R-GIT-WORKTREE-PRUNE-OTHER-SIDE"
 
+    #: A raw git commit, merge or push run in the plans meta worktree (hybrid
+    #: storage) — skips the plan gates that `plans commit` / `plans push` run.
+    GIT_META_WORKTREE_RAW: str = "R-GIT-META-WORKTREE-RAW"
+
     #: git commit --amend — rewrites the previous commit.
     GIT_COMMIT_AMEND: str = "R-GIT-COMMIT-AMEND"
 

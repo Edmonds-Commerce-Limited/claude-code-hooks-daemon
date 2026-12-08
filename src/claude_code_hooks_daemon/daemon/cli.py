@@ -35,6 +35,7 @@ import logging
 import math
 import os
 import platform
+import shlex
 import shutil
 import socket
 import subprocess  # nosec B404 - subprocess used for daemon management (systemctl) only
@@ -8529,7 +8530,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         print(f"REFUSED: the no-value route is unavailable here: {unavailable}", file=sys.stderr)
         return 1
     try:
-        issued = branch_reject.issue_requests(repo, name, route)
+        issued = branch_reject.issue_requests(repo, name, route, reasons=args.reasons)
     except branch_reject.RejectRefusedError as exc:
         print(f"REFUSED: {name}: {exc}", file=sys.stderr)
         return 1
@@ -8643,6 +8644,7 @@ def _branch_reject_request_remote(
             name,
             route,
             branch_reject_remote.pr_runner(repo),
+            reasons=args.reasons,
             coordinator=_coordinator_retire_seat(repo),
         )
     except branch_reject.RejectRefusedError as exc:
@@ -8714,7 +8716,7 @@ def _digest_text(digest: "Digest", present: Sequence[bool], window_days: int) ->
             f"REMOVED {label} at {line.tip[:12]} on {_format_epoch(line.removed_at)}{flag}"
         )
         lines.append(f"  reviewers: {', '.join(line.reviewer_agent_ids)}")
-        lines.extend(f"  restore: {command}" for command in line.restore_commands)
+        lines.append(f"  reasons: {line.reasons or '(none recorded)'}")
     for refusal in digest.refusals:
         refused = f"{refusal.remote}/{refusal.branch}" if refusal.remote else refusal.branch
         lines.append(
@@ -8773,7 +8775,7 @@ def cmd_branch_reject_report(args: argparse.Namespace) -> int:
     """The daily-report lines: each remote branch the route retired (Plan 00637 Task 3.1).
 
     One line per REMOTE removal in the last ``--hours`` that git did not refuse:
-    branch, tip, verdict ids, reviewers and bundle, read from the ledger. It writes
+    branch, tip, verdict ids, reviewers and reasons, read from the ledger. It writes
     nothing and gates nothing.
 
     Returns:
@@ -8906,7 +8908,6 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
                             "content_unique_paths": list(c.content_unique_paths),
                             "detail": c.detail,
                             "held_by": c.held_by or None,
-                            "recovery_bundle": c.recovery_bundle or None,
                         }
                         for c in report.classifications
                     ],
@@ -8920,8 +8921,6 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
     for c in report.classifications:
         verdict = c.refusal or c.tier
         print(f"  {c.name}: {verdict} — {c.detail}")
-        if c.recovery_bundle:
-            print(f"      recovery bundle: {c.recovery_bundle}")
         if c.tier == TIER_UNPROVEN and c.content_unique_paths:
             # Show the CONTENT-unique files: these are the only ones whose
             # bytes disappear. A merely path-unique file is already safe.
@@ -8953,8 +8952,8 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             print(
                 "\nA branch whose content cannot be proven recoverable is deleted by "
                 "this command only through the no-value route: an independent "
-                "reviewer's verdict (`hooks-daemon branch-reject request <name>`) and "
-                "a recovery bundle the guard writes and verifies. Otherwise finish "
+                "reviewer's verdict (`hooks-daemon branch-reject request <name>`, "
+                "stating why it should go). Otherwise finish "
                 "the work (merge it) or ask the human who owns the branch to decide.",
                 file=sys.stderr,
             )
@@ -9023,8 +9022,14 @@ def _delete_remote_branches(
             f"Deleted remote branch {removal.remote}/{removal.name} at {removal.tip[:12]} "
             f"(no-value verdict; {carried})"
         )
-        print(f"      recovery bundle: {removal.bundle}")
-        _print_restore_lines(removal.restore, file=sys.stdout)
+        print(f"      requester's reasons: {removal.reasons or '(none recorded)'}")
+        _print_restore_lines(
+            (
+                f"git push {shlex.quote(removal.remote)} "
+                f"{removal.tip}:{shlex.quote(f'refs/heads/{removal.name}')}",
+            ),
+            file=sys.stdout,
+        )
     for line in refused:
         print(f"Skipped {line}", file=sys.stderr)
     if report.skipped or refused:
@@ -9033,8 +9038,8 @@ def _delete_remote_branches(
             "through the no-value route: its pull request closed unmerged at the remote "
             "tip (or, in a declared coordinator seat, no closed pull request and no open "
             "review comment), an independent reviewer's verdict for exactly that tip (`hooks-daemon "
-            "branch-reject request <name> --remote-only`) and a recovery bundle the guard "
-            "writes. Otherwise finish the work (merge it) or ask the human who owns the "
+            "branch-reject request <name> --remote-only --reasons '<why>'`). "
+            "Otherwise finish the work (merge it) or ask the human who owns the "
             "branch to decide.",
             file=sys.stderr,
         )
@@ -11013,6 +11018,7 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
     """
     from claude_code_hooks_daemon.config.models import Config
     from claude_code_hooks_daemon.plan_finder import find_plans
+    from claude_code_hooks_daemon.plans_meta import PlansMeta, find_meta_plans
 
     resolved_root = resolve_tree_root(args)
     if resolved_root is None:
@@ -11024,6 +11030,21 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
     query = " ".join(args.query) if args.query else ""
     matches = find_plans(project_root, plan_dir_rel, query, search_body=bool(args.body))
 
+    # Plan 00649: with hybrid storage, new plans live on the meta branch. Search
+    # both stores and label each match; tree mode prints exactly what it always did.
+    meta = PlansMeta.from_config(project_root, config.plan_workflow)
+    if meta.enabled:
+        real_worktree = meta.worktree.resolve()
+        matches = [
+            match
+            for match in matches
+            if not path_is_relative_to((project_root / match.path).resolve(), real_worktree)
+        ]
+        matches = sorted(
+            [*matches, *find_meta_plans(meta, query, search_body=bool(args.body))],
+            key=lambda match: (match.number, match.path),
+        )
+
     if not matches:
         # Not an error: "no plan covers this" is frequently the answer the
         # caller wanted, and is the whole point of a dedupe check.
@@ -11032,7 +11053,8 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
 
     for match in matches:
         status = match.status or "?"
-        print(f"{match.number:05d}  {status:<12}  {match.path}")
+        label = f"[{match.store}]  " if meta.enabled else ""
+        print(f"{match.number:05d}  {status:<12}  {label}{match.path}")
         if match.title:
             print(f"         {match.title}")
     print(f"\n{len(matches)} plan(s) matched, searched {plan_dir_rel}/ including archives.")
@@ -11450,19 +11472,11 @@ def _sensitive_content_guard(project_root: Path) -> Any:
     import yaml
 
     try:
-        from claude_code_hooks_daemon.constants import HandlerID
         from claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content import (
-            SensitiveContentHandler,
+            configured_scanner,
         )
-        from claude_code_hooks_daemon.handlers.registry import apply_handler_options
 
-        config = Config.load_or_default(Config.project_config_path(project_root))
-        options = handler_options(
-            config.handlers.pre_tool_use.get(HandlerID.SENSITIVE_CONTENT.config_key)
-        )
-        handler = SensitiveContentHandler()
-        apply_handler_options(handler, {**options, "project_root_override": project_root})
-        return handler.scan_text
+        return configured_scanner(project_root)
     except (ImportError, RuntimeError, OSError, ValueError, yaml.YAMLError) as exc:
         logger.warning("sensitive-content guard unavailable for capture: %s", exc)
         raise _ContentGuardUnavailableError(
@@ -14926,6 +14940,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_find_plan.set_defaults(func=cmd_find_plan)
 
+    # plans command (Plan 00649) — plans on a meta branch (hybrid storage)
+    from claude_code_hooks_daemon.daemon.plans_cli import register_plans_parser
+
+    register_plans_parser(subparsers)
+
     # plan-qa command (Plan 00144) — sweep / staged gate / single-file lint
     parser_plan_qa = subparsers.add_parser(
         "plan-qa",
@@ -15909,21 +15928,28 @@ def build_parser() -> argparse.ArgumentParser:
         "line, or holding no file found nowhere else), under a lease on the proven tip; "
         "or, for a branch whose pull request closed unmerged, when a remote-scope "
         "no-value verdict (`branch-reject request <name> --remote-only`) covers exactly "
-        "its remote tip, with a recovery bundle",
+        "its remote tip",
     )
     parser_delete_branch.set_defaults(func=cmd_delete_branch)
 
     # branch-reject command family (Plan 00620)
     parser_branch_reject = subparsers.add_parser(
         "branch-reject",
-        help="The no-value removal route for an unproven branch: a reviewer verdict plus a "
-        "verified recovery bundle let delete-branch remove it",
+        help="The no-value removal route for an unproven branch: the requester's reasons "
+        "plus an independent reviewer verdict let delete-branch remove it",
     )
     reject_sub = parser_branch_reject.add_subparsers(dest="reject_command", required=True)
     parser_reject_request = reject_sub.add_parser(
         "request",
         help="Admit a review of one unproven branch and print the exact reviewer prompt(s); "
-        "takes no free text",
+        "the only free text is the requester's --reasons, stored and never quoted into "
+        "the prompt",
+    )
+    parser_reject_request.add_argument(
+        "--reasons",
+        required=True,
+        help="Why this branch should be deleted (required; one line of at most 1000 "
+        "characters, no control characters)",
     )
     parser_reject_request.add_argument(
         "branch",
@@ -15936,8 +15962,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Review the REMOTE copy (branches.remote) of a branch whose pull request was "
         "closed unmerged with its head at the remote tip; refused when the PR state cannot "
         "be read, the branch is merged or a worktree has it checked out. A no-value verdict "
-        "for that exact tip lets `delete-branch --remote-only` delete it under a lease, "
-        "with a recovery bundle",
+        "for that exact tip lets `delete-branch --remote-only` delete it under a lease",
     )
     parser_reject_request.add_argument(
         "--format",
@@ -15967,7 +15992,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_reject_report = reject_sub.add_parser(
         "report",
         help="The daily-report lines: each remote branch the no-value route retired "
-        "(branch, tip, verdict, reviewer, bundle); writes nothing",
+        "(branch, tip, verdict, reviewer, reasons); writes nothing",
     )
     parser_reject_report.add_argument(
         "--hours",

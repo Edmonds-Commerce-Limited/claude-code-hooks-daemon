@@ -254,6 +254,10 @@ class ProjectLayout:
     #: The one declaration both lint gates read through ``module_context``.
     #: ``hash=False``: a dict is unhashable and nothing hashes a layout by it.
     ansible_configs: dict[str, str] = field(default_factory=dict, hash=False)
+    #: Repo-relative path of the plans meta worktree (Plan 00649), or "" in
+    #: ``tree`` storage where no such worktree exists. Defaulted and last for
+    #: the same additive reason as the axes above.
+    meta_worktree: str = ""
 
     def is_source_path(self, rel_path: str) -> bool:
         """True when ``rel_path`` has a declared/built-in source dir component."""
@@ -364,6 +368,7 @@ class ProjectLayout:
             plan_archive_dirs=doc_axes.plan_archive_dirs,
             workflow_docs=doc_axes.workflow_docs,
             ansible_configs=dict(layout_config.ansible_configs) if layout_config else {},
+            meta_worktree=doc_axes.meta_worktree,
         )
 
     @classmethod
@@ -395,6 +400,9 @@ class ProjectLayout:
             plan_archive_dirs=archive_dirs,
             workflow_docs=config.plan_workflow.workflow_docs,
             ansible_configs=dict(config.layout.ansible_configs),
+            meta_worktree=(
+                "" if config.plan_workflow.storage == "tree" else config.plan_workflow.meta_worktree
+            ),
         )
 
 

@@ -219,6 +219,16 @@ _RECOVERY_SPELLINGS: Final[tuple[str, ...]] = (
 )
 
 
+def launcher_spellings() -> tuple[str, ...]:
+    """The project-root-relative wrapper paths, in ``init.sh``'s order.
+
+    The daemon clone's launcher first (a client install), then the project
+    root's (self-install). For generated shell that must find the launcher of
+    whichever install the checkout has.
+    """
+    return _RECOVERY_SPELLINGS
+
+
 def _resolve(path: Path) -> Path:
     """The real path of the longest part of ``path`` that exists, the rest
     appended as written: ``init.sh``'s ``_resolve``, which hooks-relay shares."""

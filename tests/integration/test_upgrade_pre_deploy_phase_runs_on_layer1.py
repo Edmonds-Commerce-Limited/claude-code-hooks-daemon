@@ -90,6 +90,7 @@ _PRE_GATE_WARNING: Final[str] = "THE UPGRADE DID NOT COMPLETE"
 #: touched the project.
 _FIRST_DEPLOY_MARKER: Final[str] = "Deploying hooks to project"
 _DIGEST_RE: Final[re.Pattern[str]] = re.compile(rf"{re.escape(SKIP_READING_FLAG)}=(\w+)")
+_MANIFEST_NAME_RE: Final[re.Pattern[str]] = re.compile(r"v(\d+\.\d+\.\d+)\.yaml")
 
 _TASK_BODY: Final[str] = """# Task: {title}
 
@@ -172,6 +173,26 @@ def _set_version(tree: Path, old: str, new: str) -> None:
         path.write_text(text.replace(before, pattern.format(v=new), 1))
 
 
+def _version_tuple(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _drop_manifests_after(tree: Path, current: str) -> None:
+    """Remove every released config/truth-changes manifest newer than ``current``.
+
+    The fixture's own tags define what each upgrade changes. A real manifest
+    for a later version (a just-released tree holds the promoted UNRELEASED
+    one) would otherwise attach to the fixture's same-numbered tag, and a
+    ``breaking: true`` there turns the ordinary reading stop into a READ THIS
+    FIRST stop the tests never planted.
+    """
+    for kind in ("config-changes", "truth-changes"):
+        for manifest in (tree / "CLAUDE" / "UPGRADES" / kind).glob("v*.yaml"):
+            match = _MANIFEST_NAME_RE.fullmatch(manifest.name)
+            if match and _version_tuple(match.group(1)) > _version_tuple(current):
+                manifest.unlink()
+
+
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -182,6 +203,7 @@ def _build_origin(root: Path, current: str, target: str, major: str) -> Path:
     origin = root / "origin"
     origin.mkdir()
     _snapshot_working_tree(origin)
+    _drop_manifests_after(origin, current)
     _git(origin, "init", "-q", "-b", "main")
     # --force: a few files (uv.lock among them) are tracked despite matching
     # .gitignore, and the snapshot holds nothing else that is ignored.

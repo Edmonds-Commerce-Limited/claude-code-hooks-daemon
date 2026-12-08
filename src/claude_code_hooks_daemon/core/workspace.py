@@ -24,6 +24,7 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -31,8 +32,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from claude_code_hooks_daemon.core.project_layout import ProjectLayout
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.realpath import realpath
+from claude_code_hooks_daemon.utils.regenerable_paths import composer_bin_dir
 from claude_code_hooks_daemon.utils.vendor_paths import VendorScope
 
 if TYPE_CHECKING:
@@ -44,13 +47,34 @@ if TYPE_CHECKING:
 # declared, and what the detector reports as worth declaring.
 _MANIFEST_KINDS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("package.json", "node", ("node_modules/.bin",)),
-    ("composer.json", "php", ("vendor/bin",)),
+    # PHP's bin dir is decided by the manifest's `config.bin-dir` (see `_manifest_in`).
+    ("composer.json", "php", ()),
     ("pyproject.toml", "python", (".venv/bin", "venv/bin")),
     ("go.mod", "go", ()),
     ("Cargo.toml", "rust", ()),
 )
 
 _UNKNOWN_KIND = "unknown"
+
+logger = logging.getLogger(__name__)
+
+
+def _composer_bin_dir_of(manifest: Path) -> str:
+    """The Composer ``bin-dir`` a ``composer.json`` declares, default ``vendor/bin``.
+
+    Resolution always answers (:meth:`ProjectRegistry.for_path`), so a manifest
+    that cannot be read as UTF-8 yields the default directory instead of raising.
+    """
+    try:
+        text = manifest.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"an unreadable {manifest.name} uses the default tool directories",
+        )
+        return composer_bin_dir(None)
+    return composer_bin_dir(text)
 
 
 def _manifest_in(directory: Path) -> tuple[Path | None, str, tuple[str, ...]]:
@@ -67,6 +91,8 @@ def _manifest_in(directory: Path) -> tuple[Path | None, str, tuple[str, ...]]:
     for filename, kind, bin_dir_names in _MANIFEST_KINDS:
         candidate = directory / filename
         if candidate.is_file():
+            if kind == "php":
+                bin_dir_names = (_composer_bin_dir_of(candidate),)
             return candidate, kind, bin_dir_names
     return None, _UNKNOWN_KIND, ()
 

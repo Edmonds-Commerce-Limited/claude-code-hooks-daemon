@@ -239,14 +239,18 @@ class TestReject:
         assert reject.window_days == 7
         assert (reject.two_reviewer_after, reject.refuse_after) == (3, 10)
         assert reject.ledger_path == ".claude/branch-removals.jsonl"
-        assert reject.bundle_dir == "untracked/branch-rejects"
         assert reject.state_dir == "untracked/branch-reject-state"
+        assert not hasattr(reject, "bundle_dir")
 
     def test_refuse_must_not_precede_two_reviewers(self) -> None:
         with pytest.raises(ValidationError, match="refuse_after"):
             BranchesConfig.model_validate({"reject": {"two_reviewer_after": 5, "refuse_after": 4}})
 
-    @pytest.mark.parametrize("key", ["ledger_path", "bundle_dir", "state_dir"])
+    def test_the_removed_bundle_dir_key_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="bundle_dir"):
+            BranchesConfig.model_validate({"reject": {"bundle_dir": "untracked/branch-rejects"}})
+
+    @pytest.mark.parametrize("key", ["ledger_path", "state_dir"])
     @pytest.mark.parametrize("value", ["/etc/x", "../outside", "a/../../b", ""])
     def test_an_absolute_or_escaping_path_is_rejected(self, key: str, value: str) -> None:
         with pytest.raises(ValidationError):

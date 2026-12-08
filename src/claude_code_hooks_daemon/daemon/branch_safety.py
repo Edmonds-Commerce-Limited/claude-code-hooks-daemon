@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Protocol
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_park import is_content_free, walk_park_range
+from claude_code_hooks_daemon.core.worktree_side import MetaBranch, resolve_meta_branch
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -332,8 +333,6 @@ class BranchClassification:
     proven_against: str = ""
     #: ``<remote>: <ref>`` that proved ``remote-held``; "" otherwise.
     held_by: str = ""
-    #: The verified recovery bundle a ``rejected-bundled`` removal wrote; "" otherwise.
-    recovery_bundle: str = ""
 
     @property
     def is_safe(self) -> bool:
@@ -368,18 +367,13 @@ class DeletionReport:
         its net change) or on a remote, so this is a pointer back to the exact tip, valid while git still
         holds the commit, and not a recovery copy a delete may lean on.
         """
-        from claude_code_hooks_daemon.core import branch_reject
-
         by_name = {c.name: c for c in self.classifications}
         lines: list[str] = []
         for name in self.deleted:
             c = by_name.get(name)
             if c is None or not c.tip:
                 continue
-            if c.recovery_bundle:
-                lines.extend(branch_reject.restore_commands(name, c.tip, Path(c.recovery_bundle)))
-            else:
-                lines.append(f"git branch {shlex.quote(name)} {c.tip}")
+            lines.append(f"git branch {shlex.quote(name)} {c.tip}")
         return tuple(lines)
 
 
@@ -953,10 +947,13 @@ def classify_branch(
     line_names: Sequence[str] = (),
     line_targets: Sequence[str] | None = None,
     remote_listing: RemoteSource | None = None,
+    meta_branch: MetaBranch | None = None,
 ) -> BranchClassification:
     """Classify one branch, returning its tier or the reason it is refused.
 
     Args:
+        meta_branch: The plans meta branch, resolved once by a caller judging many
+            branches. None resolves it for this call.
         line_names: Globs naming integration lines. A branch matching one is proved
             merged against ``line_targets`` ONLY (the default branch; ``protected_ref``
             when None), never against another line, and is otherwise refused with
@@ -994,7 +991,9 @@ def classify_branch(
             refusal=REFUSAL_CURRENT_BRANCH,
             detail=_REFUSAL_DETAIL[REFUSAL_CURRENT_BRANCH],
         )
-    if matches_any_glob(name, protected_names):
+    if matches_any_glob(name, protected_names) or (
+        meta_branch or resolve_meta_branch(repo)
+    ).is_branch(name):
         return BranchClassification(
             name=name,
             refusal=REFUSAL_PROTECTED,
@@ -1172,24 +1171,18 @@ def classify_branch(
     )
 
 
-def _rejected_bundled(
+def _rejected_voted(
     classification: BranchClassification, approval: RemovalApproval
 ) -> BranchClassification:
-    """The classification an approved no-value removal reports (Plan 00620)."""
+    """The classification an approved no-value removal reports (Plan 00620, 00637)."""
     from claude_code_hooks_daemon.core import branch_reject
 
     reviewers = ", ".join(v.reviewer.identity for v in approval.verdicts)
-    bundle = approval.bundle
-    where = (
-        f"the work is in the verified bundle {bundle.path}"
-        if bundle is not None
-        else "the bundle is written and verified at delete time"
-    )
+    reasons = approval.reasons or "(none recorded)"
     return replace(
         classification,
-        tier=branch_reject.TIER_REJECTED_BUNDLED,
-        detail=f"judged no-value by {reviewers}; {where}",
-        recovery_bundle=str(bundle.path) if bundle is not None else "",
+        tier=branch_reject.TIER_REJECTED_VOTED,
+        detail=f"judged no-value by {reviewers}; requester's reasons: {reasons}",
     )
 
 
@@ -1283,12 +1276,12 @@ def _delete_rejected(
     The line goes in BEFORE git is asked (RULINGS.md section 1 item 5). Should git
     then refuse, a ``git-refused`` line cancels it, so the ledger never reports a
     removal that did not happen; if even that append fails, the message says so. The
-    delete is keyed to ``approval.tip``, the exact sha the verdicts and bundle cover.
+    delete is keyed to ``approval.tip``, the exact sha the verdicts cover.
     """
     from claude_code_hooks_daemon.core import branch_reject
 
     try:
-        line = branch_reject.record_removal(repo, approval, route)
+        line = branch_reject.record_removal(approval, route)
     except branch_reject.RejectError as exc:
         return f"{classification.name}: nothing deleted; the no-value route refused: {exc}"
     refused = _compare_and_delete(repo, classification.name, approval.tip)
@@ -1375,8 +1368,8 @@ def delete_branches(
     An ``unproven`` branch is never deleted: only a machine-checked tier deletes,
     and the caller's own assertion is not a tier. The one exception is the no-value
     route (Plan 00620), consulted only when ``reject_route`` is given: it needs a valid
-    reviewer verdict for the current tip AND a recovery bundle the guard wrote and
-    verified itself, and reports the removal as ``rejected-bundled``.
+    reviewer verdict for the current tip (no recovery copy is kept), and reports the
+    removal as ``rejected-voted``.
 
     Args:
         reject_route: The no-value route's store, ledger and config. None, the
@@ -1391,6 +1384,7 @@ def delete_branches(
             outside the fetched refs. None makes no network call.
     """
     listing = LazyRemoteRefs(repo, remote) if remote is not None else None
+    meta_branch = resolve_meta_branch(repo)
 
     def classify(name: str, *, ignore_worktree: bool = False) -> BranchClassification:
         return classify_branch(
@@ -1404,6 +1398,7 @@ def delete_branches(
             line_names=line_names,
             line_targets=line_targets,
             remote_listing=listing,
+            meta_branch=meta_branch,
         )
 
     def explained(verdict: BranchClassification) -> BranchClassification:
@@ -1440,7 +1435,6 @@ def delete_branches(
                     c.tip,
                     reject_route,
                     default_ref=reject_route.default_ref or protected_ref,
-                    write=not dry_run,
                     pending=len(approvals),
                 )
             except (branch_reject.RejectError, branch_reject.RejectRefusedError) as exc:
@@ -1450,8 +1444,7 @@ def delete_branches(
             classifications=classifications, refused=True, blockers=tuple(blocker_list)
         )
     classifications = tuple(
-        _rejected_bundled(c, approvals[c.name]) if c.name in approvals else c
-        for c in classifications
+        _rejected_voted(c, approvals[c.name]) if c.name in approvals else c for c in classifications
     )
 
     if dry_run:
