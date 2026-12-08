@@ -786,7 +786,6 @@ class TestJournalDayFilesAreExempt:
         assert handler.matches(hook_input) is True
 
 
-
 _PLAN_PATH = "/workspace/CLAUDE/Plan/00146-x/PLAN.md"
 
 

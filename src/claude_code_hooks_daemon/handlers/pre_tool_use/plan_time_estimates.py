@@ -149,7 +149,9 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
         r"(?:expires?|retr(?:y|ies)|polls?|refreshe?s?|sleeps?|debounces?|rotates?|"
         r"re-?checks?|flush(?:es)?|times?\s+out|evicts?)"
     )
-    _PARAM_FIGURE: ClassVar[str] = rf"(?:(?:about|around|roughly|approximately)\s+|~\s*)?\d+(?:\.\d+)?\s*-?\s*{_SHORT_UNIT}\b"
+    _PARAM_FIGURE: ClassVar[str] = (
+        rf"(?:(?:about|around|roughly|approximately)\s+|~\s*)?\d+(?:\.\d+)?\s*-?\s*{_SHORT_UNIT}\b"
+    )
     #: A short duration that states a behaviour parameter by ADJACENCY: parameter noun then the
     #: figure ("TTL 24 hours", "cooldown of about 8 minutes"), the figure then the noun
     #: ("a 5 minute timeout", "8 minutes of cooldown"), or a parameter verb then after/every.
