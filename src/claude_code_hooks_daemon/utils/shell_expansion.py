@@ -296,8 +296,27 @@ _CASE_WORD_RE: Final[re.Pattern[str]] = re.compile(r"case(?=\s)")
 #: The `$` forms a double-quoted span or a parameter expansion nests.
 _NESTED_DOLLAR_OPENERS: Final[tuple[str, ...]] = ("${", "$(")
 
+#: Spans the span scanner reads one inside another before it gives up.
+#: Each level costs a few Python frames, so an unbounded run of openings
+#: (issue 479: `${a=x` repeated 500 times) reached Python's recursion
+#: limit, a ``RecursionError`` no caller reads as a resolution failure.
+#: Past this bound the span is unresolvable, which every caller fails
+#: closed on; no command a person writes nests anywhere near it.
+_MAX_SPAN_NESTING_DEPTH: Final[int] = 64
 
-def _quoted_span_end(text: str, i: int, substitutions: list[str] | None = None) -> int | None:
+
+def _check_span_depth(text: str, start: int, depth: int) -> None:
+    """Raise :class:`UnresolvableBraceQuotingError` when the span at
+    ``start`` sits ``depth`` spans deep, past :data:`_MAX_SPAN_NESTING_DEPTH`."""
+    if depth >= _MAX_SPAN_NESTING_DEPTH:
+        raise UnresolvableBraceQuotingError(
+            f"spans nest more than {_MAX_SPAN_NESTING_DEPTH} deep at {text[start : start + 80]!r}"
+        )
+
+
+def _quoted_span_end(
+    text: str, i: int, substitutions: list[str] | None = None, *, depth: int = 0
+) -> int | None:
     """If ``text[i]`` opens a span bash's brace expansion skips, the index
     just past it; otherwise ``None``.
 
@@ -308,7 +327,8 @@ def _quoted_span_end(text: str, i: int, substitutions: list[str] | None = None) 
     substitution's body is appended to ``substitutions`` when given.
     Raises :class:`UnresolvableBraceQuotingError` where the extent depends
     on syntax this does not model (:func:`_parameter_end`,
-    :func:`_substitution_end`).
+    :func:`_substitution_end`), or where the span sits ``depth`` spans deep
+    past :data:`_MAX_SPAN_NESTING_DEPTH`.
     """
     n = len(text)
     ch = text[i]
@@ -319,7 +339,7 @@ def _quoted_span_end(text: str, i: int, substitutions: list[str] | None = None) 
         close = text.find("'", i + 1)
         return n if close == -1 else close + 1
     if ch == '"':
-        return _double_quote_end(text, i + 1, substitutions)
+        return _double_quote_end(text, i + 1, substitutions, depth=depth)
     if ch == "`":
         close, body = _close_backtick(text, i + 1)
         if substitutions is not None:
@@ -331,18 +351,22 @@ def _quoted_span_end(text: str, i: int, substitutions: list[str] | None = None) 
             j += 2 if text[j] == "\\" else 1
         return min(j + 1, n)
     if ch == "$" and nxt == '"':
-        return _double_quote_end(text, i + 2, substitutions)
+        return _double_quote_end(text, i + 2, substitutions, depth=depth)
     if ch == "$" and nxt == "{":
-        return _parameter_end(text, i, substitutions)
+        return _parameter_end(text, i, substitutions, depth=depth)
     if ch in "$<>" and nxt == "(":
-        return _substitution_end(text, i + 1, substitutions)
+        return _substitution_end(text, i + 1, substitutions, depth=depth)
     return None
 
 
-def _double_quote_end(text: str, start: int, substitutions: list[str] | None) -> int:
+def _double_quote_end(
+    text: str, start: int, substitutions: list[str] | None, *, depth: int = 0
+) -> int:
     """Just past the ``"`` closing a double-quoted span whose body starts at
     ``start``: a backslash escapes the next character, and a substitution
-    inside is skipped whole."""
+    inside is skipped whole. ``depth`` is the span's nesting depth
+    (:func:`_check_span_depth`)."""
+    _check_span_depth(text, start, depth)
     n = len(text)
     j = start
     while j < n:
@@ -353,17 +377,22 @@ def _double_quote_end(text: str, start: int, substitutions: list[str] | None) ->
             j += 2
             continue
         if text.startswith("${", j):
-            j = _parameter_end(text, j, substitutions, in_double=True)
+            j = _parameter_end(text, j, substitutions, in_double=True, depth=depth + 1)
             continue
         if ch == "`" or text.startswith(_NESTED_DOLLAR_OPENERS, j):
-            j = _quoted_span_end(text, j, substitutions) or j + 1
+            j = _quoted_span_end(text, j, substitutions, depth=depth + 1) or j + 1
             continue
         j += 1
     return n
 
 
 def _parameter_end(
-    text: str, start: int, substitutions: list[str] | None, *, in_double: bool = False
+    text: str,
+    start: int,
+    substitutions: list[str] | None,
+    *,
+    in_double: bool = False,
+    depth: int = 0,
 ) -> int:
     """Just past the ``}`` closing the ``${`` at ``start``.
 
@@ -373,9 +402,11 @@ def _parameter_end(
     read with certainty, and neither can an unterminated one. The exception
     is the word of a ``-``, ``=``, ``+`` or ``?`` operator after a plain
     name (:data:`DEFAULT_WORD_OPENER_RE`), read by :func:`_default_word_end`;
-    ``in_double`` says the expansion sits inside double quotes."""
+    ``in_double`` says the expansion sits inside double quotes, and
+    ``depth`` is its nesting depth (:func:`_check_span_depth`)."""
+    _check_span_depth(text, start, depth)
     if DEFAULT_WORD_OPENER_RE.match(text, start) is not None:
-        return _default_word_end(text, start, substitutions, in_double)
+        return _default_word_end(text, start, substitutions, in_double, depth=depth)
     n = len(text)
     j = start + 2
     while j < n:
@@ -383,7 +414,7 @@ def _parameter_end(
         if ch == "}":
             return j + 1
         if text.startswith(_NESTED_DOLLAR_OPENERS, j):
-            j = _quoted_span_end(text, j, substitutions) or j + 1
+            j = _quoted_span_end(text, j, substitutions, depth=depth + 1) or j + 1
             continue
         plain = _PLAIN_DOLLAR_RE.match(text, j)
         if plain is not None:
@@ -398,12 +429,13 @@ def _parameter_end(
 
 
 def _default_word_end(
-    text: str, start: int, substitutions: list[str] | None, in_double: bool
+    text: str, start: int, substitutions: list[str] | None, in_double: bool, *, depth: int
 ) -> int:
     """Just past the ``}`` closing ``${name<op>word}`` at ``start``. In the
     word a backslash escapes, ``'...'`` quotes (literal inside double
-    quotes), ``"..."`` quotes, and substitutions and expansions nest; a
-    bare ``{`` or an unterminated quote is not read with certainty."""
+    quotes), ``"..."`` quotes, and substitutions and expansions nest, one
+    ``depth`` deeper; a bare ``{`` or an unterminated quote is not read
+    with certainty."""
     n = len(text)
     opener = DEFAULT_WORD_OPENER_RE.match(text, start)
     if opener is None:
@@ -423,13 +455,13 @@ def _default_word_end(
             j = close + 1
             continue
         if ch == '"':
-            j = _double_quote_end(text, j + 1, substitutions)
+            j = _double_quote_end(text, j + 1, substitutions, depth=depth + 1)
             continue
         if text.startswith("${", j):
-            j = _parameter_end(text, j, substitutions, in_double=in_double)
+            j = _parameter_end(text, j, substitutions, in_double=in_double, depth=depth + 1)
             continue
         if ch == "`" or text.startswith("$(", j):
-            j = _quoted_span_end(text, j, substitutions) or j + 1
+            j = _quoted_span_end(text, j, substitutions, depth=depth + 1) or j + 1
             continue
         if ch == "{":
             break
@@ -439,7 +471,9 @@ def _default_word_end(
     )
 
 
-def _substitution_end(text: str, open_paren: int, substitutions: list[str] | None) -> int:
+def _substitution_end(
+    text: str, open_paren: int, substitutions: list[str] | None, *, depth: int = 0
+) -> int:
     """Just past the ``)`` closing the command or process substitution
     whose ``(`` is at ``open_paren``, its body read as a command: quotes and
     nested substitutions skipped whole, nested parentheses counted, and a
@@ -448,10 +482,12 @@ def _substitution_end(text: str, open_paren: int, substitutions: list[str] | Non
     by the shared scanner, and is not read with certainty where that stops.
     An unterminated body runs to the end of ``text``.
     Only this body is appended to ``substitutions``: the ones nested in it
-    are found when it is read in turn.
+    are found when it is read in turn. ``depth`` is the substitution's
+    nesting depth (:func:`_check_span_depth`).
     """
+    _check_span_depth(text, open_paren, depth)
     n = len(text)
-    depth = 1
+    parens = 1
     j = open_paren + 1
     word_start = True
     while j < n:
@@ -476,16 +512,16 @@ def _substitution_end(text: str, open_paren: int, substitutions: list[str] | Non
             if substitutions is not None:
                 substitutions.append(text[open_paren + 1 : close - 1])
             return close
-        end = _quoted_span_end(text, j)
+        end = _quoted_span_end(text, j, depth=depth + 1)
         if end is not None:
             j = end
             word_start = False
             continue
         if ch == "(":
-            depth += 1
+            parens += 1
         elif ch == ")":
-            depth -= 1
-            if depth == 0:
+            parens -= 1
+            if parens == 0:
                 if substitutions is not None:
                     substitutions.append(text[open_paren + 1 : j])
                 return j + 1

@@ -493,6 +493,28 @@ class TestExpansionHeadsSharingOneCloserStayLinear:
         assert _bash(project, command) is Decision.DENY
         assert time.perf_counter() - started < scaled_seconds(2.0)
 
+    @pytest.mark.parametrize("opening", ["${a=x", '"${a=', "$("])
+    def test_a_deep_opening_run_is_judged_as_a_shallow_one(
+        self, project: Path, opening: str
+    ) -> None:
+        """Issue 479: the brace-word scan overflowed Python's recursion limit
+        at about 500 openings, and the guard's catch-all allowed with an
+        advisory. Past the span scanner's depth bound the run is
+        unresolvable, so the guard judges it as it judges a shallow run."""
+        reads = "; cat README.md"
+        shallow = _bash(project, opening * 3 + reads)
+        started = time.perf_counter()
+        with patch.object(guard_module.logger, "exception") as logged_an_error:
+            assert _bash(project, opening * 600 + reads) is shallow
+        logged_an_error.assert_not_called()
+        assert time.perf_counter() - started < scaled_seconds(2.0)
+
+    @pytest.mark.parametrize("opening", ["${a=x", '"${a=', "$("])
+    def test_a_protected_read_after_a_deep_opening_run_is_denied(
+        self, project: Path, opening: str
+    ) -> None:
+        assert _bash(project, opening * 600 + "; cat " + _N) is Decision.DENY
+
     def test_the_bound_raises_an_incomplete_scan(self) -> None:
         depth = 1000
         command = "echo " + "${a:-" * depth + "x" + "}" * depth

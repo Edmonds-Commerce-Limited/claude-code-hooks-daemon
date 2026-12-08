@@ -474,6 +474,53 @@ class TestIterShellBraceWords:
         assert list(iter_shell_brace_words("x{a,b}$")) == ["x{a,b}$"]
 
 
+#: Nesting far past the span scanner's bound and Python's recursion limit.
+_DEEP = 600
+
+#: Each shape nests one span inside the last, `_DEEP` levels deep (issue 479).
+_DEEPLY_NESTED_SPANS = {
+    "default word": "echo " + "${a=x" * _DEEP,
+    "closed default word": "echo " + "${a=x" * _DEEP + "}" * _DEEP,
+    "command substitution": "echo " + "$(" * _DEEP + "x" + ")" * _DEEP,
+    "quoted substitution": "echo " + '"$(' * _DEEP + "x",
+    "quoted default word": "echo " + '"${a=' * _DEEP,
+    "plain expansion": "echo ${a" + "${b" * _DEEP,
+}
+
+
+class TestDeeplyNestedSpansFailClosed:
+    """Issue 479: the span scanner recursed once per nesting level, so a deep
+    enough command raised ``RecursionError``, which no caller treats as a
+    resolution failure. Past its depth bound the span is unresolvable."""
+
+    @pytest.mark.parametrize("text", _DEEPLY_NESTED_SPANS.values(), ids=_DEEPLY_NESTED_SPANS)
+    def test_a_group_after_a_deep_span_raises_unresolvable(self, text: str) -> None:
+        with pytest.raises(UnresolvableBraceQuotingError):
+            list(iter_shell_brace_words(text + " .p-{q,r}"))
+
+    @pytest.mark.parametrize("text", _DEEPLY_NESTED_SPANS.values(), ids=_DEEPLY_NESTED_SPANS)
+    def test_a_deep_span_with_no_group_to_follow_ends_the_scan(self, text: str) -> None:
+        assert list(iter_shell_brace_words(text + "; cat README.md")) == []
+
+    @pytest.mark.parametrize("text", _DEEPLY_NESTED_SPANS.values(), ids=_DEEPLY_NESTED_SPANS)
+    def test_the_brace_expander_never_overflows(self, text: str) -> None:
+        try:
+            expand_braces(text + " .p-{q,r}")
+        except TooManyToEnumerateError:
+            return
+
+    def test_nesting_within_the_bound_still_resolves(self) -> None:
+        depth = shell_expansion._MAX_SPAN_NESTING_DEPTH - 1
+        text = "echo " + "${a=x" * depth + "}" * depth + " .p-{q,r}"
+        assert ".p-{q,r}" in list(iter_shell_brace_words(text))
+
+    def test_nesting_past_the_bound_is_unresolvable(self) -> None:
+        depth = shell_expansion._MAX_SPAN_NESTING_DEPTH + 1
+        text = "echo " + "${a=x" * depth + "}" * depth + " .p-{q,r}"
+        with pytest.raises(UnresolvableBraceQuotingError):
+            list(iter_shell_brace_words(text))
+
+
 class TestShellWordSpellings:
     """Plan 00466 N107: a word holding quoted whitespace is read as tokens,
     each piece between whitespace outside every group expanded on its own."""
