@@ -50,7 +50,7 @@ Mode on for this repo's own sessions and proves the guards hold there.
 
 - [x] ✅ **Task 1.1**: Collect the documented facts with sources into
   [RESEARCH-code-mode.md](RESEARCH-code-mode.md)
-- [ ] ⬜ **Task 1.2**: Live measurement in a Code Mode session on the installed
+- [x] ✅ **Task 1.2**: Live measurement in a Code Mode session on the installed
   Claude Code: capture `REPL` PreToolUse and PostToolUse payloads, check whether
   PostToolUse and PermissionRequest fire per inner call, and record the
   transcript JSONL shape of a script with several calls
