@@ -10564,6 +10564,8 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Status**: ⬜ Open. Wanted: find the slow handler, run slow ones last (as N276 did for SessionStart) and keep the cheap handlers' output.
 
+**Addendum (same seat, later 8 December 2026 Code Mode session)**: the merge-qa-report chain on `git merge` again exceeded its dispatch budget, so the later post-merge handlers dropped their output. Fourth occurrence (three above, one here).
+
 ### N912 — R-GIT-WORKTREE-REMOVE-FORCE refuses a non-force `git worktree remove` of a clean detached worktree
 
 **Source**: coordinator seat, 2026-12-08. Related: N721.
@@ -10643,3 +10645,43 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. Four false failures.
 
 **Status**: ⬜ Open. Wanted: the playbook should skip or mark a test when its linter is missing.
+
+### N920 — R-PLAN-FOLDER-MKDIR denies a `mkdir -p` of a plan-shaped folder name under untracked/scratch/
+
+**Source**: coordinator seat, 8 December 2026 (Code Mode session). Cross-reference: Plan 00650.
+
+**Evidence**: `mkdir -p <session scratch>/evac/main-untracked/CLAUDE/Plan/00650-code-mode-dogfood-research` was denied by plan_number_helper (R-PLAN-FOLDER-MKDIR). The path is under `untracked/scratch/`, not the configured plan root, but ends in a `NNNNN-name` folder under a `CLAUDE/Plan/` segment. A related misfire of the same rule is the entry that names `mkdir :CLAUDE/Plan/00483-...`.
+
+**Severity**: LOW. A false positive with a workaround, but it blocks evacuation copies of plan trees.
+
+**Status**: ⬜ Open. Wanted: judge only paths that resolve inside the configured plan directory of this checkout; a path under `untracked/scratch/` (or any non-root `CLAUDE/Plan/` mirror) is allowed.
+
+### N921 — `gh run view --log-failed` and the job-logs API return nothing while a non-blocking arm64 job holds the run in_progress
+
+**Source**: coordinator seat, 8 December 2026 (Code Mode session). Related: N873.
+
+**Evidence**: with a failed integration job and a non-blocking arm64 job still running, the run stays in_progress and neither `gh run view --log-failed` nor the job-logs API returns the failed job's log. The coordinator had to cancel the run to read it. The failing test ids are in the uploaded qa artefact (`first-error-lines-*.jsonl`), which is available earlier (N873).
+
+**Severity**: MEDIUM. A red run cannot be diagnosed without destroying the run.
+
+**Status**: ⬜ Open. Wanted: ci_state_reading (or the merge tooling) names the `first-error-lines-*` artefact and the `gh run download` command as the fast route when the log is unavailable on an in_progress run.
+
+### N922 — `worktree-reap` "git ls-files timed out" refuses a large worktree under load
+
+**Source**: coordinator seat, 8 December 2026 (Code Mode session). Related: N464 (the same short metadata budget).
+
+**Evidence**: `worktree-reap` reported "git ls-files timed out after 5 s" on a large worktree and refused; a later retry succeeded, so the cause was load, not state.
+
+**Severity**: LOW. Transient refusal, but a retry is not suggested.
+
+**Status**: ⬜ Open. Wanted: a larger or size-scaled budget for `git ls-files`, one automatic retry, and a reason that says the refusal is a timeout worth retrying.
+
+### N923 — Agent worktrees seed from LOCAL main, so an unpushed daemon auto-commit rides into a pull request
+
+**Source**: coordinator seat, 8 December 2026 (Code Mode session). Compounds N915.
+
+**Evidence**: the daemon's local CLAUDE.md auto-commit on `main` (N915) was in the seed of an agent worktree, so PR #557 carried it and it landed on `origin/main`.
+
+**Severity**: MEDIUM. A local-only commit reaches origin through an unrelated PR.
+
+**Status**: ⬜ Open. Wanted: seed agent worktrees from `origin/main` (or refuse to seed when local main is ahead of it, naming the commits); fixing N915 removes the source.
