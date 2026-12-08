@@ -411,10 +411,75 @@ class TestCodeModeInnerCall:
         self, handler: LongRunningCommandGuardHandler
     ) -> None:
         data = self._inner("some-unknown-tool --go")
-        if handler.matches(data):
-            result = handler.handle(data)
-            assert result.decision == Decision.ALLOW
-            assert ".timeout(" in (result.guidance or "")
+        assert handler.matches(data) is True
+        result = handler.handle(data)
+        assert result.decision == Decision.ALLOW
+        guidance = result.guidance or ""
+        assert ".timeout(" in guidance
+        assert "no timeout" in guidance
+        assert "looks long" not in guidance
+        assert "run_in_background: true" not in guidance
+
+    @pytest.mark.parametrize(
+        ("command", "rule"),
+        [
+            ("timeout 300 ./run-thing.sh", RuleID.LONG_RUNNING_TIMEOUT),
+            ("sleep 60", RuleID.LONG_RUNNING_SLEEP),
+            (PYTEST_COMMAND, RuleID.LONG_RUNNING_SLOW_COMMAND),
+            (WAIT_COMMAND, RuleID.LONG_RUNNING_WAIT_LOOP),
+        ],
+    )
+    def test_inner_call_is_advised_for_every_denying_kind(
+        self, handler: LongRunningCommandGuardHandler, command: str, rule: str
+    ) -> None:
+        data = self._inner(command)
+        assert handler.matches(data) is True
+        result = handler.handle(data)
+        assert result.decision == Decision.ALLOW
+        guidance = result.guidance or ""
+        assert "looks long" in guidance
+        assert ".timeout(" in guidance
+        assert rule in " ".join(result.context or [])
+
+    def test_inner_call_in_advise_mode_gets_the_repl_advice(
+        self, handler: LongRunningCommandGuardHandler
+    ) -> None:
+        handler._mode = "advise"
+        result = handler.handle(self._inner(PYTEST_COMMAND))
+        assert result.decision == Decision.ALLOW
+        assert ".timeout(" in (result.guidance or "")
+        assert "run_in_background: true" not in (result.guidance or "")
+
+    def test_inner_call_under_the_spawn_cutoff_gets_the_repl_advice(
+        self, handler: LongRunningCommandGuardHandler
+    ) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from claude_code_hooks_daemon.core.project_context import ProjectContext
+
+        handler._spawn_env = _cutoff_env(98.0)
+        hook = {**self._inner(PYTEST_COMMAND), "session_id": "sess-1"}
+        with patch.object(
+            ProjectContext, "daemon_untracked_dir", return_value=Path("/nonexistent")
+        ):
+            result = handler.handle(hook)
+        assert result.decision == Decision.ALLOW
+        text = " ".join([result.guidance or "", *(result.context or [])])
+        assert ".timeout(" in text
+        assert RuleID.USAGE_SPAWN_CUTOFF not in text
+
+    def test_advice_qualifies_the_not_blocking_claim(
+        self, handler: LongRunningCommandGuardHandler
+    ) -> None:
+        guidance = handler.handle(self._inner(PYTEST_COMMAND)).guidance or ""
+        assert "permission" in guidance
+        assert "600" in guidance
+
+    def test_advice_with_no_findings_never_prints_empty_parentheses(self) -> None:
+        guidance = LongRunningCommandGuardHandler._code_mode_advice(()).guidance or ""
+        assert "()" not in guidance
+        assert ".timeout(" in guidance
 
     def test_normal_call_with_toolu_id_still_denied(
         self, handler: LongRunningCommandGuardHandler
