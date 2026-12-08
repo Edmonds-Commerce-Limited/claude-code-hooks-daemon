@@ -10870,6 +10870,7 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
     """
     from claude_code_hooks_daemon.config.models import Config
     from claude_code_hooks_daemon.plan_finder import find_plans
+    from claude_code_hooks_daemon.plans_meta import PlansMeta, find_meta_plans
 
     resolved_root = resolve_tree_root(args)
     if resolved_root is None:
@@ -10881,6 +10882,21 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
     query = " ".join(args.query) if args.query else ""
     matches = find_plans(project_root, plan_dir_rel, query, search_body=bool(args.body))
 
+    # Plan 00649: with hybrid storage, new plans live on the meta branch. Search
+    # both stores and label each match; tree mode prints exactly what it always did.
+    meta = PlansMeta.from_config(project_root, config.plan_workflow)
+    if meta.enabled:
+        real_worktree = meta.worktree.resolve()
+        matches = [
+            match
+            for match in matches
+            if not (project_root / match.path).resolve().is_relative_to(real_worktree)
+        ]
+        matches = sorted(
+            [*matches, *find_meta_plans(meta, query, search_body=bool(args.body))],
+            key=lambda match: (match.number, match.path),
+        )
+
     if not matches:
         # Not an error: "no plan covers this" is frequently the answer the
         # caller wanted, and is the whole point of a dedupe check.
@@ -10889,7 +10905,8 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
 
     for match in matches:
         status = match.status or "?"
-        print(f"{match.number:05d}  {status:<12}  {match.path}")
+        label = f"[{match.store}]  " if meta.enabled else ""
+        print(f"{match.number:05d}  {status:<12}  {label}{match.path}")
         if match.title:
             print(f"         {match.title}")
     print(f"\n{len(matches)} plan(s) matched, searched {plan_dir_rel}/ including archives.")
@@ -14782,6 +14799,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Project root override (default: auto-detected)",
     )
     parser_find_plan.set_defaults(func=cmd_find_plan)
+
+    # plans command (Plan 00649) — plans on a meta branch (hybrid storage)
+    from claude_code_hooks_daemon.daemon.plans_cli import register_plans_parser
+
+    register_plans_parser(subparsers)
 
     # plan-qa command (Plan 00144) — sweep / staged gate / single-file lint
     parser_plan_qa = subparsers.add_parser(

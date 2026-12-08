@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
+from claude_code_hooks_daemon.config.models import Config, PlanWorkflowConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
     default_remote,
@@ -144,6 +144,12 @@ class PushReport:
     merged: bool
     pushed: bool
     note: str
+
+
+def load_plans_meta(project_root: Path) -> PlansMeta:
+    """:meth:`PlansMeta.from_config` using the project's own ``plan_workflow`` config."""
+    config = Config.load_or_default(Config.project_config_path(project_root))
+    return PlansMeta.from_config(project_root, config.plan_workflow)
 
 
 def _main_checkout(project_root: Path) -> Path:

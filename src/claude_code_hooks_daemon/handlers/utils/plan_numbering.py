@@ -329,6 +329,14 @@ def write_plan_counter(repo_root: Path, value: int) -> None:
     )
 
 
+def _meta_branch_highest(repo_root: Path) -> int:
+    """Highest plan number on the meta branch (0 in tree mode)."""
+    # Imported here: plans_meta imports this module for its numbering helpers.
+    from claude_code_hooks_daemon.plans_meta import load_plans_meta, meta_highest_number
+
+    return meta_highest_number(load_plans_meta(repo_root))
+
+
 def next_plan_number_for_target(
     target_path: Path,
     plan_subdir: str,
@@ -388,7 +396,9 @@ def next_plan_number_with_notice(
     if counter is None:
         # Bootstrap: no counter yet — seed it from the filesystem high-water mark.
         write_plan_counter(repo_root, disk)
-    highest = max(counter or 0, disk)
+    # Plan 00649: with hybrid storage the new plans live on the meta branch, a
+    # second store this directory scan cannot see (zero in tree mode).
+    highest = max(counter or 0, disk, _meta_branch_highest(repo_root))
     notice: str | None = None
     if include_remote:
         scan = remote_highest_plan_number(repo_root, plan_subdir)
