@@ -64,6 +64,7 @@ def test_keep_writes_note_and_reports_a_failed_push(
     assert _run(project, "done", "--reason", "audit") == 0
     out = capsys.readouterr().out
     assert "Kept done" in out and "Retry: git push origin refs/notes/hooks-daemon/keep" in out
+    assert "follows the name done: renaming the branch drops it" in out
     tip = _git(project, "rev-parse", "done")
     assert "Kept-Reason: audit" in _git(
         project, "notes", "--ref=refs/notes/hooks-daemon/keep", "show", tip
@@ -160,7 +161,8 @@ def test_lift_unkeeps_and_reports(project: Path, capsys: pytest.CaptureFixture[s
     assert "Retry: git push origin refs/notes/hooks-daemon/keep" in out
     tip = _git(project, "rev-parse", "done")
     body = _git(project, "notes", "--ref=refs/notes/hooks-daemon/keep", "show", tip)
-    assert "Lifted-Reason: audit finished" in body
+    assert "Unkept-Reason: audit finished" in body
+    assert "Unkept-Branch: done" in body
 
 
 def test_lift_works_on_an_unmerged_branch(

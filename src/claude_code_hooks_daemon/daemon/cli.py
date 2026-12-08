@@ -8256,6 +8256,7 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
         print(f"ERROR: branch-keep: {e}", file=sys.stderr)
         return 1
     print(f"Kept {args.name}: {args.reason}")
+    print(f"The keep follows the name {args.name}: renaming the branch drops it.")
     clear_label_stale(repo / LABELS_RELATIVE_PATH, args.name)
     if not result.pushed:
         print(f"WARNING: the push failed ({result.push_error}); the local keep stands.")
@@ -15988,7 +15989,9 @@ def build_parser() -> argparse.ArgumentParser:
     # branch-keep command (Plan 00571 Phase 3)
     parser_branch_keep = subparsers.add_parser(
         "branch-keep",
-        help="Keep a merged branch on purpose (a note on its tip, pushed); an unkept merged "
+        help="Keep a merged branch on purpose (a note on its tip naming the branch, pushed); "
+        "the keep follows the branch NAME, so a rename drops it and another branch at the same "
+        "commit is not kept. An unkept merged "
         "branch is stale, a keep lapses after branches.merged.max_age_days. --lift removes a "
         "keep that has no reason left to stand, so the branch is eligible for "
         "`branch-sweep --clean` again",

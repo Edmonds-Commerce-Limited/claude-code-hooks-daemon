@@ -13,18 +13,36 @@ would not work, because the tracking ref still holds the keep and a union merge
 brings it back. Keeps and lifts are events; the newest by timestamp decides, and
 at equal timestamps the lift wins.
 
-A keep is keyed by branch name AND tip (issue #487): an entry names its branch
-(``Kept-Branch``/``Lifted-Branch``), and only the events naming a branch decide
-whether that branch is kept, so keeping or lifting one branch never keeps or lifts
-another that merely sits at the same commit. The tip still matters as DESIGN.md
-section 2 wants: a moved tip leaves the note behind, so the keep lapses, and a
-local branch and its remote copy share one keep because they share the name.
-Every write is an append, so a keep of one branch never overwrites another's.
+A keep is keyed by branch NAME and tip (issue #487): an entry names its branch,
+and only the events naming a branch decide whether that branch is kept, so keeping
+or lifting one branch never keeps or lifts another that merely sits at the same
+commit. The tip still matters as DESIGN.md section 2 wants: a moved tip leaves the
+note behind, so the keep lapses, and a local branch and its remote copy share one
+keep because they share the name. The keep follows the NAME, not the ref: after
+``git branch -m kept renamed`` the renamed branch is unkept (and sweepable) until
+it is kept again under its new name. Every write is an append, so a keep of one
+branch never overwrites another's.
 
-An entry with no branch field predates this and was written when the tip was the
-key, so it still covers every branch at its tip: a legacy keep keeps them all
-(until a branch's own lift, or a newer legacy lift), and a legacy lift lifts them
-all. Old and new entries parse side by side, so union-merged notes stay valid.
+The entry kinds, and what a daemon older than #487 makes of each (its reader
+matches only ``^(Kept|Lifted)-(Reason|By|At):``, so it must always err towards
+keeping too much, never too little):
+
+- ``Kept-Reason``/``Kept-Branch``/``Kept-By``/``Kept-At`` -- a branch keep. An old
+  reader skips ``Kept-Branch`` and sees a keep of the whole tip: it keeps more
+  than asked, which is safe.
+- ``Unkept-Reason``/``Unkept-Branch``/``Unkept-By``/``Unkept-At`` -- a branch lift.
+  Deliberately NOT ``Lifted-*``: an old reader would read that as a lift of the
+  whole tip and sweep another branch kept there. An old reader skips ``Unkept-*``
+  entirely, so it still sees the branch kept, which is safe. An ``Unkept`` entry
+  without a branch is ignored rather than widened to the whole tip.
+- ``Lifted-*`` -- the legacy lift, never written now. Without a branch it lifts
+  every branch at its tip; with one (the short-lived first #487 format) it lifts
+  only that branch, the narrower reading.
+
+An entry with no branch field (or an empty one) predates this and was written when
+the tip was the key, so it still covers every branch at its tip: a legacy keep
+keeps them all (until a branch's own lift, or a newer legacy lift). Old and new
+entries parse side by side, so union-merged notes stay valid.
 """
 
 from __future__ import annotations
@@ -49,7 +67,12 @@ logger = logging.getLogger(__name__)
 KEEP_NOTES_REF: Final[str] = "refs/notes/hooks-daemon/keep"
 _TRACKING_ROOT: Final[str] = "refs/notes/hooks-daemon-remote"
 _ISO: Final[str] = "%Y-%m-%dT%H:%M:%SZ"
-_FIELD: Final[re.Pattern[str]] = re.compile(r"^(Kept|Lifted)-(Reason|Branch|By|At):[ \t]*(.*)$")
+_FIELD: Final[re.Pattern[str]] = re.compile(
+    r"^(Kept|Lifted|Unkept)-(Reason|Branch|By|At):[ \t]*(.*)$"
+)
+_KEEP: Final[str] = "Kept"
+#: The branch-scoped lift; see the module docstring for why it is not ``Lifted``.
+_UNKEEP: Final[str] = "Unkept"
 
 
 class BranchKeepError(Exception):
@@ -143,12 +166,14 @@ def _events(body: str) -> list[_Event]:
     events: list[_Event] = []
     for entry in entries:
         at = _epoch(entry.get("At", ""))
+        branch = entry.get("Branch") or None
         if not entry.get("Reason") or at is None:
             continue
+        if entry["kind"] == _UNKEEP and branch is None:
+            # Never widen a branch lift to the whole tip: that would unkeep others.
+            continue
         keep = Keep(entry["Reason"], entry.get("By", "unknown"), at)
-        events.append(
-            _Event(at, keep if entry["kind"] == "Kept" else None, entry.get("Branch") or None)
-        )
+        events.append(_Event(at, keep if entry["kind"] == _KEEP else None, branch))
     return events
 
 
@@ -381,7 +406,7 @@ def keep_branch(
         )
     for tip in distinct:
         stamp = _stamp(now, _newest_at(events, tip))
-        _write_note(repo, tip, _entry("Kept", name, stripped, user, stamp))
+        _write_note(repo, tip, _entry(_KEEP, name, stripped, user, stamp))
     result = _push_with_merge(repo, remote)
     outcome = read_keeps(repo, distinct, remote, branch=name)
     if any(tip not in outcome or outcome[tip].reason != stripped for tip in distinct):
@@ -420,7 +445,7 @@ def lift_keep(
         raise BranchKeepNotKept("this branch is not kept, so there is no keep to lift")
     for tip in sorted(current):
         stamp = _stamp(now, _newest_at(events, tip))
-        _write_note(repo, tip, _entry("Lifted", name, stripped, user, stamp))
+        _write_note(repo, tip, _entry(_UNKEEP, name, stripped, user, stamp))
     result = _push_with_merge(repo, remote)
     if read_keeps(repo, current, remote, branch=name):
         raise BranchKeepError(f"the branch is still kept after the lift ({_what_happened(result)})")

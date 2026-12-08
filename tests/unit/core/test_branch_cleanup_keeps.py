@@ -22,7 +22,7 @@ from claude_code_hooks_daemon.config.models import (
 from claude_code_hooks_daemon.core.branch_cleanup import CleanupReport, clean_sweep
 from claude_code_hooks_daemon.core.branch_keep import keep_branch
 from tests.conftest import HERMETIC_GIT_EMAIL
-from tests.support.git_fixtures import git_setup_timeout
+from tests.support.git_fixtures import age_branch_reflog, git_setup_timeout
 
 _DAY = 86_400
 _CONFIG = BranchesConfig(default="main", merged=BranchMergedConfig(max_age_days=7))
@@ -123,6 +123,27 @@ class TestLocalKeeps:
         _keep(repo, _merged(repo, "lapsed"), "lapsed", age_days=30)
         report = _sweep(repo, tmp_path, remote=False)
         assert report.deleted == ("lapsed",)
+
+    def test_a_keep_spares_its_branch_and_not_an_unkept_twin_at_the_same_tip(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """Issue #487: the keep names its branch, so a same-tip twin is swept."""
+        tip = _merged(repo, "kept")
+        _git(repo, "branch", "twin", "kept")
+        age_branch_reflog(repo, "twin")
+        _keep(repo, tip, "kept")
+        report = _sweep(repo, tmp_path, remote=False)
+        assert report.deleted == ("twin",)
+        assert "kept: kept: needed for the audit" in report.skipped
+        assert _git(repo, "branch", "--list", "kept")
+
+    def test_a_renamed_kept_branch_is_unkept_because_the_keep_follows_the_name(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _keep(repo, _merged(repo, "kept"), "kept")
+        _git(repo, "branch", "-m", "kept", "renamed")
+        age_branch_reflog(repo, "renamed")
+        assert _sweep(repo, tmp_path, remote=False).deleted == ("renamed",)
 
     def test_an_unkept_merged_branch_is_still_cleaned(self, repo: Path, tmp_path: Path) -> None:
         _merged(repo, "plain")

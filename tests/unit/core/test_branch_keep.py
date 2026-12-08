@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import calendar
+import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -109,7 +112,54 @@ class TestParseLift:
 
 _KEEP_A = "Kept-Reason: ka\nKept-Branch: a\nKept-By: A\nKept-At: 2026-01-01T00:00:00Z\n"
 _KEEP_B = "Kept-Reason: kb\nKept-Branch: b\nKept-By: B\nKept-At: 2026-01-02T00:00:00Z\n"
-_LIFT_A = "Lifted-Reason: la\nLifted-Branch: a\nLifted-By: A\nLifted-At: 2026-02-01T00:00:00Z\n"
+_LIFT_A = "Unkept-Reason: la\nUnkept-Branch: a\nUnkept-By: A\nUnkept-At: 2026-02-01T00:00:00Z\n"
+
+#: The reader of a daemon older than issue #487, copied verbatim: a note written now
+#: must never read to it as LESS kept than it is, or its sweep deletes a kept branch.
+_OLD_FIELD = re.compile(r"^(Kept|Lifted)-(Reason|By|At):[ \t]*(.*)$")
+
+
+def _old_reader_kept(body: str) -> bool:
+    """Whether the pre-#487 ``parse_keep_note`` reads ``body`` as kept (its logic, copied)."""
+    entries: list[dict[str, str]] = []
+    for line in body.splitlines():
+        match = _OLD_FIELD.match(line)
+        if match is None:
+            continue
+        kind, field, value = match.group(1), match.group(2), match.group(3).strip()
+        if field == "Reason":
+            entries.append({"kind": kind})
+        if entries and entries[-1]["kind"] == kind:
+            entries[-1][field] = value
+    events = [
+        (calendar.timegm(time.strptime(e["At"], "%Y-%m-%dT%H:%M:%SZ")), e["kind"] != "Kept")
+        for e in entries
+        if e.get("Reason") and e.get("At")
+    ]
+    newest = max(events, default=None)
+    return newest is not None and not newest[1]
+
+
+class TestOldReaderErrsSafe:
+    """Review of PR #489: an older daemon must read new notes as kept too much, never too little."""
+
+    def test_a_branch_lift_is_not_a_lift_to_the_old_reader(self) -> None:
+        body = _KEEP_A + "\n" + _KEEP_B + "\n" + _LIFT_A
+        assert _old_reader_kept(body) is True
+        assert parse_keep_note(body, "b") is not None
+
+    def test_a_branch_keep_is_a_whole_tip_keep_to_the_old_reader(self) -> None:
+        assert _old_reader_kept(_KEEP_A) is True
+
+    def test_the_written_lift_is_not_a_lift_to_the_old_reader(self, repo: Path) -> None:
+        _git(repo, "branch", "a", "main")
+        _git(repo, "branch", "b", "main")
+        tip = _git(repo, "rev-parse", "main")
+        for branch, now in (("a", 1_800_000_000), ("b", 1_800_000_100)):
+            keep_branch(repo, [tip], branch=branch, reason="r", remote="origin", user="T", now=now)
+        _lift(repo, tip, 1_800_000_200, branch="a")
+        body = _git(repo, "notes", f"--ref={KEEP_NOTES_REF}", "show", tip)
+        assert _old_reader_kept(body) is True
 
 
 class TestParsePerBranch:
@@ -145,6 +195,21 @@ class TestParsePerBranch:
         assert parse_keep_note(body, "a") is None
         assert parse_keep_note(body, "b") is None
 
+    def test_an_empty_kept_branch_reads_as_a_legacy_whole_tip_keep(self) -> None:
+        body = "Kept-Reason: k\nKept-Branch:\nKept-By: A\nKept-At: 2026-01-01T00:00:00Z\n"
+        assert parse_keep_note(body, "a") is not None
+        assert parse_keep_note(body, "b") is not None
+
+    def test_an_unkept_entry_without_a_branch_lifts_nothing(self) -> None:
+        lift = "Unkept-Reason: l\nUnkept-By: B\nUnkept-At: 2026-02-01T00:00:00Z\n"
+        assert parse_keep_note(_KEEP_T1 + "\n" + lift, "a") is not None
+
+    def test_a_branch_named_legacy_lift_lifts_only_that_branch(self) -> None:
+        lift = "Lifted-Reason: l\nLifted-Branch: a\nLifted-By: B\nLifted-At: 2026-02-01T00:00:00Z\n"
+        body = _KEEP_T1 + "\n" + lift
+        assert parse_keep_note(body, "a") is None
+        assert parse_keep_note(body, "b") is not None
+
 
 def _lift(
     repo: Path, tip: str, now: float, reason: str = "gone stale", branch: str = "main"
@@ -179,7 +244,8 @@ class TestPerBranchNotes:
         _lift(repo, tip, 1_800_000_100, branch="a")
         body = _git(repo, "notes", f"--ref={KEEP_NOTES_REF}", "show", tip)
         assert "Kept-Branch: a" in body
-        assert "Lifted-Branch: a" in body
+        assert "Unkept-Branch: a" in body
+        assert "Lifted-" not in body
 
     def test_keeping_b_after_a_leaves_a_kept(self, repo: Path, tip: str) -> None:
         self._keep(repo, tip, "a", "audit a", 1_800_000_000)
@@ -210,6 +276,28 @@ class TestPerBranchNotes:
         assert read_keeps(repo, {tip}, "origin", branch="a") == {}
         assert read_keeps(repo, {tip}, "origin", branch="b")[tip].reason == "k"
 
+    def test_the_keep_follows_the_name_so_a_rename_drops_it(self, repo: Path, tip: str) -> None:
+        self._keep(repo, tip, "a", "audit a", 1_800_000_000)
+        _git(repo, "branch", "-m", "a", "renamed")
+        assert read_keeps(repo, {tip}, "origin", branch="renamed") == {}
+        self._keep(repo, tip, "renamed", "audit a", 1_800_000_100)
+        assert read_keeps(repo, {tip}, "origin", branch="renamed")[tip].reason == "audit a"
+
+    def test_keeps_of_two_branches_from_two_clones_both_survive_the_union_merge(
+        self, repo: Path, tip: str, tmp_path: Path
+    ) -> None:
+        other = tmp_path / "other"
+        _git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+        self._keep(repo, tip, "a", "audit a", 1_800_000_000)
+        result = keep_branch(
+            other, [tip], branch="b", reason="audit b", remote="origin", user="O", now=1_800_000_050
+        )
+        assert result.pushed is True
+        assert fetch_keeps(repo, "origin") is None
+        assert read_keeps(repo, {tip}, "origin", branch="a")[tip].reason == "audit a"
+        assert read_keeps(repo, {tip}, "origin", branch="b")[tip].reason == "audit b"
+        assert read_keeps(other, {tip}, "origin", branch="a")[tip].reason == "audit a"
+
     def test_read_branch_keeps_resolves_each_branch_on_its_own(self, repo: Path, tip: str) -> None:
         self._keep(repo, tip, "a", "audit a", 1_800_000_000)
         found = read_branch_keeps(repo, {"a": [tip], "b": [tip], "main": [tip]}, "origin")
@@ -227,9 +315,9 @@ class TestLift:
         assert read_keeps(repo, {tip}, "origin", branch="main") == {}
         body = _git(repo, "notes", f"--ref={KEEP_NOTES_REF}", "show", tip)
         assert "Kept-Reason: r" in body
-        assert "Lifted-Reason: gone stale" in body
-        assert "Lifted-By: Tess" in body
-        assert "Lifted-At: 2027-01-15T08:01:40Z" in body
+        assert "Unkept-Reason: gone stale" in body
+        assert "Unkept-By: Tess" in body
+        assert "Unkept-At: 2027-01-15T08:01:40Z" in body
 
     def test_lift_is_visible_from_another_clone(self, repo: Path, tmp_path: Path) -> None:
         tip = _git(repo, "rev-parse", "main")
@@ -335,7 +423,7 @@ class TestClockSkew:
         assert result.pushed is True
         assert read_keeps(repo, {tip}, "origin", branch="main") == {}
         body = _git(repo, "notes", f"--ref={KEEP_NOTES_REF}", "show", tip)
-        assert "Lifted-At: 2027-01-15T08:08:21Z" in body  # keep time + 1s
+        assert "Unkept-At: 2027-01-15T08:08:21Z" in body  # keep time + 1s
 
     def test_lift_of_a_keep_that_exists_only_in_the_tracking_ref(self, repo: Path) -> None:
         tip = _git(repo, "rev-parse", "main")
