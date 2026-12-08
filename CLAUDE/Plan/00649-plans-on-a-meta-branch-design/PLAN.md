@@ -67,6 +67,15 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
   - Deferred to Task 2.2, none of it needed until storage is switched on: the commit gates' checks inside `commit`/`push` (so `plans commit` does not yet run the secret-word scan, conflict-marker, lint or plan QA checks); the raw-git deny in the meta worktree; the index re-sort after a merge and the niggle-number uniqueness check; the git older than 2.38 fallback (`push` fails fast with a clear message); journalling a plan that has been archived under `Completed/` on `plans`.
   - Deferred to Task 2.4: the `commit-msg` hook and trailers.
 - [ ] ⬜ **Task 2.2**: Safety. The commit gates called by the verbs and the raw-git deny in the meta worktree (round-3 finding 1); plan QA on the meta side plus the tree-side skip of mounted folders, and the second allowed root in `contained_authored_path` (finding 3); `is_meta_worktree()` in every worktree-listing module that acts (finding 4); the realpath mapping in `ProjectLayout`, the two guard exemptions, and the stop-guard meta check.
+  - [x] `plans commit` runs the sensitive-content, conflict-marker, staged-lint and plan QA checks (`plans_gates.py`).
+  - [x] Raw `git commit`/`merge`/`push` denied inside the meta worktree (`R-GIT-META-WORKTREE-RAW`).
+  - [x] Plan QA on the meta side; the tree side skips mounted folders; `contained_authored_path` allows the meta worktree as a second root.
+  - [x] `is_meta_worktree()` in the worktree listing (reap, judge, prune, evacuate, seed, remove); the `plans` branch exempt from branch sweeps, the release slate and delete proofs.
+  - [x] `ProjectLayout` realpath mapping; `subagent_worktree_write_guard` and `project_containment` exemptions; the stop guard flags uncommitted plan work in the meta worktree.
+  - [x] `_meta_branch_highest` takes the loaded config; config-changes manifest for `plan_workflow.storage`.
+  - [ ] `plans push` scans the outgoing added lines before pushing, and refuses when the gates cannot run.
+  - [ ] Carried from Task 2.1: index re-sort after a merge, niggle-number uniqueness, the git older than 2.38 fallback, journalling a plan archived under `Completed/` on `plans`.
+  - [ ] The stop guard also flags unpushed commits on `plans`.
 - [ ] ⬜ **Task 2.3**: Switch this repository on: `storage: hybrid`, `plans mount`, the pointer line in `CLAUDE/Plan/README.md`, push `plans`, and confirm `gh run list --branch plans` stays empty.
 - [ ] ⬜ **Task 2.4**: The commit link: `commit-msg` trailers with the stale `Plan-Commit` warning, the push-reachability check, and `plan-state`.
 - [ ] ⬜ **Task 2.5**: Run real new plans on it across several seats and sub-agents, and record what breaks.
