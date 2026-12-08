@@ -56,7 +56,7 @@ Mode on for this repo's own sessions and proves the guards hold there.
   transcript JSONL shape of a script with several calls. Done for everything
   this bypassPermissions session can show (RESEARCH 3.1); the three items it
   cannot show moved to Task 1.5
-- [ ] ⬜ **Task 1.3**: Add the captured `REPL` shapes to
+- [x] ✅ **Task 1.3**: Add the captured `REPL` shapes to
   `contracts/claude-code-hooks/` and a `REPL` constant to `ToolName`
 - [x] ✅ **Task 1.4**: Vendor the Code Mode, env-vars, permissions and
   permission-modes pages into `remote-docs/` (PR #505)

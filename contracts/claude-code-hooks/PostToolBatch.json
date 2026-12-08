@@ -44,5 +44,34 @@
         "tool_response": "     1\tfrom __future__ import annotations\n     2\t..."
       }
     ]
+  },
+  "measured_tool_shapes": {
+    "REPL": {
+      "status": "MEASURED",
+      "claude_code_version": "2.1.337",
+      "source": "CLAUDE/Plan/00650-code-mode-dogfood-research/RESEARCH-code-mode.md section 3.1 (live capture, UUIDs replaced by placeholders)",
+      "notes": "For a script dispatched asynchronously the batch entry's tool_response is the dispatch receipt, not the script's result; the real output arrives in a later tool call (Poll).",
+      "input_example": {
+        "session_id": "00000000-0000-0000-0000-000000000000",
+        "transcript_path": "/home/user/.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",
+        "cwd": "/home/user/my-project",
+        "prompt_id": "11111111-1111-1111-1111-111111111111",
+        "permission_mode": "bypassPermissions",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PostToolBatch",
+        "tool_calls": [
+          {
+            "tool_name": "REPL",
+            "tool_input": {
+              "code": "// script: two Bash calls, one Read\nconst a = await $`echo hello`.text();\nconst b = await tools.Read({file_path: '/path/to/file.txt', limit: 2});\n({a, b})"
+            },
+            "tool_use_id": "toolu_01ABC123...",
+            "tool_response": "(dispatched #58)"
+          }
+        ]
+      }
+    }
   }
 }

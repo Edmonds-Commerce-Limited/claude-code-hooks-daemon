@@ -38,5 +38,32 @@
     "error": "Exit code 1\nError: Cannot find module 'express'",
     "is_interrupt": false,
     "duration_ms": 4187
+  },
+  "measured_tool_shapes": {
+    "REPL inner call": {
+      "status": "MEASURED",
+      "claude_code_version": "2.1.337",
+      "source": "CLAUDE/Plan/00650-code-mode-dogfood-research/RESEARCH-code-mode.md section 3.1 (live capture, UUIDs replaced by placeholders)",
+      "notes": "An inner Bash call with a non-zero exit fires PostToolUseFailure. tool_use_id has the repl_ prefix. In a sub-agent the payload also carries agent_id and agent_type. Shell command text can arrive prefixed with cd '<dir>' && when the shell's directory differs from the session's.",
+      "input_example": {
+        "session_id": "00000000-0000-0000-0000-000000000000",
+        "transcript_path": "/home/user/.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",
+        "cwd": "/home/user/my-project",
+        "prompt_id": "11111111-1111-1111-1111-111111111111",
+        "permission_mode": "bypassPermissions",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PostToolUseFailure",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "ls /missing"
+        },
+        "tool_use_id": "repl_66666666-6666-6666-6666-666666666666",
+        "error": "Exit code 2\nls: cannot access '/missing': No such file or directory",
+        "is_interrupt": false,
+        "duration_ms": 18
+      }
+    }
   }
 }
