@@ -177,7 +177,7 @@ session.
   pool tests the blocked state joins (`tests/unit/core/test_branch_park.py`,
   `tests/unit/core/test_branch_park_record.py`), CLI and pool tests. Acceptance:
   live block on a closed issue refused, on an open one accepted.
-- [ ] ⬜ **Task 4.8** (D11): the human is never asked to delete a branch.
+- [x] ✅ **Task 4.8** (D11): the human is never asked to delete a branch.
   Reword every human-directed removal message (`admit_request`,
   `branch_creation_guard`, `core/branch_creation.py`, `branch_safety`); a pin
   test fails on any removal, park or block message that asks a human to

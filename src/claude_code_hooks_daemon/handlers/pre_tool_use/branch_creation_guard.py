@@ -125,8 +125,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             why="A merged branch is finished work: it is deleted, or kept on purpose with a "
             "reason, so merged branches never pile up unexplained",
             fix="Run the `branch-sweep --clean` line below (it deletes only what its proof shows "
-            "loses nothing; or the human deletes them themselves; your own assertion never "
-            "counts), or keep a branch with `branch-keep <name> --reason ...`",
+            "loses nothing; a branch it will not delete goes through `branch-reject request "
+            "<name>`; your own assertion never counts), or keep a branch with `branch-keep <name> --reason ...`",
             verbose=(
                 "WHY:\n"
                 "  An unkept merged branch is stale from day 0; a keep lapses after\n"
@@ -248,7 +248,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "`branches.parked.max_age_days`), MERGED branches past `branches.merged.cap` "
             "(at either cap itself it only warns; or one unkept or kept past `branches.merged.max_age_days`). Each pool "
             "has `mode: block|warn|off`. Merge an open branch, or delete it only when the guard proves "
-            "nothing is lost or the three votes agreed (`branch-reject request`); parking is a short, bounded "
+            "nothing is lost or the three votes agreed (`branch-reject request <name>`); "
+            "parking is a short, bounded "
             "pause. Clear a park with `branch-park <name> --clear` or re-park with a NEW reason; "
             "clear merged branches with `branch-sweep --clean` or keep one with "
             "`branch-keep <name> --reason ...`. `branch-preflight [name]` (read-only) lists "

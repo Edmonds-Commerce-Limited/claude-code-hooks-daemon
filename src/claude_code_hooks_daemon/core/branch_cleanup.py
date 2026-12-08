@@ -772,7 +772,11 @@ def remote_delete_advice(
         if problem is None and name in proof.tips:
             return daemon_cli_command_for_docs("delete-branch", "--remote-only", shlex.quote(name))
         problem = problem or "the proof did not accept it"
-    return f"remote delete of {remote}/{name} is for the owner: {problem}"
+    return (
+        f"remote delete of {remote}/{name} is not proven: {problem}; "
+        f"`{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(name), '--remote-only')}` "
+        "sends it for an independent reviewer's verdict"
+    )
 
 
 def _classify(
@@ -890,7 +894,8 @@ def _held_worktree_advice(repo: Path, name: str, held_by: Path) -> tuple[str, li
     if reap_name is None:
         return (
             f"{where}, which holds scratch (untracked/scratch/) a removal would lose; "
-            "a human files or deletes it by hand, then removes the worktree",
+            "move the notes into a tracked file or a plan journal entry "
+            "(`CLAUDE/Plan/mkplan.bash --journal`), then remove the worktree",
             [],
         )
     return (

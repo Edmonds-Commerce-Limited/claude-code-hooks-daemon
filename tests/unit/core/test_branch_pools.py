@@ -590,7 +590,7 @@ class TestMergedPool:
         assert "branch-sweep --clean" in text
         assert "branch-keep a --reason" in text
         assert "branch-sweep deletes only what its proof shows loses nothing" in text
-        assert "the human deletes them themselves" in text
+        assert "branch-reject request" in text
         assert "your own assertion never counts" in text
 
     def test_a_merged_branch_with_a_worktree_is_routed_to_the_sweep_never_a_keep(
