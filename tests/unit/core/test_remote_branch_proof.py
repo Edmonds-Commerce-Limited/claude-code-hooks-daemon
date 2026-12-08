@@ -220,6 +220,38 @@ class TestStaleTrackingDefaultIsNamed:
         assert "may have been merged there since" in problem
         assert "`git fetch origin`" in problem
 
+    def test_a_listing_that_used_the_chain_budget_skips_the_ancestry_probe(
+        self, repo: Path
+    ) -> None:
+        """No time left after the listing: fail closed to the neutral text, run no git probe."""
+        _pushed_branch(repo, "feat", merge=False)
+        old = _git(repo, "rev-parse", "refs/remotes/origin/main").strip()
+        _git(repo, "merge", "--no-ff", "-q", "-m", "Merge feat", "feat")
+        _git(repo, "push", "--quiet", "origin", "main")
+        _git(repo, "update-ref", "refs/remotes/origin/main", old)
+        ticks = iter([0.0, float(Timeout.CHAIN_DEADLINE_DEFAULT)])
+        proof = prove_remote_merged(
+            repo, "origin", ["feat"], "main", _CONFIG, clock=lambda: next(ticks)
+        )
+        problem = proof.problems["feat"]
+        assert "differs from your tracking ref" in problem
+        assert "moved ahead" not in problem
+
+    def test_the_ancestry_probe_never_outruns_the_budget_left(self, repo: Path) -> None:
+        """Each git call of the probe is bounded by what remains of the shared budget."""
+        seen: list[float] = []
+        real = remote_branch_proof.run_git
+
+        def spy(directory: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
+            seen.append(timeout)
+            return real(directory, *args, timeout=timeout)
+
+        sha = _git(repo, "rev-parse", "HEAD").strip()
+        with patch.object(remote_branch_proof, "run_git", spy):
+            assert remote_branch_proof._moved_ahead(repo, sha, sha, budget=1.5) is True
+        assert seen
+        assert all(timeout <= 1.5 for timeout in seen)
+
     def test_a_default_that_moved_backwards_never_claims_a_merge(self, repo: Path) -> None:
         """The tracking sha is not an ancestor of the live tip: say only that it differs."""
         _pushed_branch(repo, "feat", merge=False)

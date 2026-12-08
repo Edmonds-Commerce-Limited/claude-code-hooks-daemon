@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/changelog
-fetched_at: '2026-12-07T23:31:39.998224+00:00'
+fetched_at: '2026-12-08T13:45:07.479583+00:00'
 fidelity: converted
 source_sha256: eabfa510e8b7ab6ae7709c8e9194fb5e5ea60ba2809866228065ddba3d36b60c
 licence: unreviewed
-stale_after: '2027-03-07'
+stale_after: '2027-03-08'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 value_swaps:
 - kind: session-uuid

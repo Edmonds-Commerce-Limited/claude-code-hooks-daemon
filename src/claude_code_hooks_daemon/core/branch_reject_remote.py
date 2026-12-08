@@ -34,7 +34,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
@@ -330,7 +330,7 @@ def closed_pr(runner: GhRunner, repository: str, name: str, tip: str) -> int:
 
 
 #: Review threads asked for per PR. A page with more is unreadable, never partly read.
-REVIEW_THREAD_PAGE_LIMIT = 100
+REVIEW_THREAD_PAGE_LIMIT: Final[int] = 100
 _REVIEW_THREADS_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
     f"{{pullRequest(number:$number){{reviewThreads(first:{REVIEW_THREAD_PAGE_LIMIT})"
@@ -353,8 +353,13 @@ def open_review_threads(runner: GhRunner, repository: str, number: int) -> int:
     GraphQL error, a missing PR, a second page, a count that disagrees with the
     threads listed, or an untyped flag each raise RejectRefusedError: fail closed.
     """
-    host, owner, repo = repository.split("/", 2)
     unreadable = f"the review comments of pull request #{number} could not be read"
+    parts = repository.split("/")
+    if len(parts) != 3 or not all(parts):
+        raise RejectRefusedError(
+            f"{unreadable}: repository {repository!r} is not host/owner/name; nothing is removed"
+        )
+    host, owner, repo = parts
     args = ["api", "graphql", "--hostname", host, "-f", f"query={_REVIEW_THREADS_QUERY}"]
     args += ["-f", f"owner={owner}", "-f", f"name={repo}", "-F", f"number={number}"]
     try:
@@ -617,7 +622,7 @@ def delete_rejected_remote(
     )
 
 
-_HOUR_SECONDS = 3600.0
+_HOUR_SECONDS: Final[float] = 3600.0
 
 
 def remote_retirements(ledger_path: Path, *, now: float, hours: int) -> list[LedgerLine]:
@@ -634,10 +639,16 @@ def remote_retirements(ledger_path: Path, *, now: float, hours: int) -> list[Led
 
 def retirement_line(line: LedgerLine) -> str:
     """One daily-report line: branch, tip, verdict ids, reviewers and bundle."""
-    reviewers = ", ".join(
-        f"{agent} ({model})"
-        for agent, model in zip(line.reviewer_agent_ids, line.reviewer_models, strict=False)
-    )
+    ids, models = line.reviewer_agent_ids, line.reviewer_models
+    shared = min(len(ids), len(models))
+    parts = [
+        f"{agent} ({model})" for agent, model in zip(ids[:shared], models[:shared], strict=True)
+    ]
+    parts += [f"{agent} (model unrecorded)" for agent in ids[shared:]]
+    parts += [f"(reviewer id unrecorded) ({model})" for model in models[shared:]]
+    reviewers = ", ".join(parts)
+    if len(ids) != len(models):
+        reviewers += f" [MISMATCH: {len(ids)} reviewer ids but {len(models)} models]"
     return (
         f"RETIRED {line.remote}/{line.branch} at {line.tip[:12]}: verdict "
         f"{', '.join(line.verdict_ids)}; reviewer {reviewers}; bundle {line.bundle_path}"

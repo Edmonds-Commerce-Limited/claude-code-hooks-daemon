@@ -210,6 +210,18 @@ class TestOpenReviewComments:
         assert "name=widgets" in call
         assert f"number={PR}" in call
 
+    @pytest.mark.parametrize(
+        "repository",
+        ["", "acme/widgets", "github.com/acme", "github.com//widgets", "github.com/acme/a/b"],
+    )
+    def test_a_malformed_repository_refuses_instead_of_raising_value_error(
+        self, repository: str
+    ) -> None:
+        gh = FakeGh([])
+        with pytest.raises(RejectRefusedError, match="host/owner/name"):
+            remote_route.open_review_threads(gh, repository, PR)
+        assert gh.calls == []
+
     def test_no_pull_request_asks_nothing(self) -> None:
         gh = FakeGh([])
         remote_route.refuse_open_review_comments(gh, SLUG, "novel", [])
@@ -531,6 +543,26 @@ class TestDailyReport:
         append_ledger(ledger, base)
         append_ledger(ledger, replace(base, remote=REMOTE, removed_at=NOW - 48 * HOUR))
         assert remote_route.remote_retirements(ledger, now=NOW + HOUR, hours=24) == []
+
+    def test_a_reviewer_model_count_mismatch_is_printed_not_dropped(self) -> None:
+        line = LedgerLine(
+            branch="x",
+            tip="1" * 40,
+            default_sha="2" * 40,
+            verdict_ids=(new_id(),),
+            reviewer_agent_ids=("r1", "r2"),
+            reviewer_models=(OPUS,),
+            reply_sha256s=("a" * 64,),
+            bundle_path="/m/x.bundle",
+            bundle_sha256="c" * 64,
+            restore_commands=("git branch x " + "1" * 40,),
+            removed_at=NOW,
+            remote=REMOTE,
+        )
+        text = remote_route.retirement_line(line)
+        assert "r1" in text
+        assert "r2" in text
+        assert "2 reviewer ids but 1 models" in text
 
     def test_a_missing_ledger_lists_nothing(self, tmp_path: Path) -> None:
         assert remote_route.remote_retirements(tmp_path / "none", now=NOW, hours=24) == []

@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/scheduled-tasks.md
-fetched_at: '2026-12-07T23:31:57.914855+00:00'
+fetched_at: '2026-12-08T13:45:25.960435+00:00'
 fidelity: converted
 source_sha256: d78450ac2ca6c93022f539288d6ded9bc90f412a91400d35fee951b0a88a3249
 licence: unreviewed
-stale_after: '2027-03-07'
+stale_after: '2027-03-08'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
