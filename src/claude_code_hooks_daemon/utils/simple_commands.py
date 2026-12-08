@@ -144,6 +144,33 @@ def unquote(word: str) -> str:
     return "".join(out)
 
 
+def has_unquoted_glob(word: str) -> bool:
+    """Does the shell-spelled ``word`` hold a glob character outside quotes and
+    backslash escapes, one the shell may expand? ``'.x*'`` does not; ``.x*`` does."""
+    return any(char in _GLOB_CHARS for char in _unquoted_text(word))
+
+
+def _unquoted_text(word: str) -> str:
+    """``word`` with quoted spans and escaped characters removed."""
+    out: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(word):
+        char = word[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        else:
+            out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def _basename(word: str) -> str:
     return unquote(word).rsplit("/", 1)[-1]
 
@@ -173,9 +200,9 @@ class SimpleCommand:
         return text_from(self.words, 0)
 
     @property
-    def file_operands(self) -> tuple[str, ...]:
-        """``operands`` without redirections and their targets."""
-        kept: list[str] = []
+    def file_operand_words(self) -> tuple[tuple[str, str], ...]:
+        """``(operand, word as written)`` pairs, without redirections and their targets."""
+        kept: list[tuple[str, str]] = []
         skip_next = False
         for operand, raw in zip(self.operands, self.words[1:], strict=True):
             if skip_next:
@@ -183,8 +210,13 @@ class SimpleCommand:
             elif _REDIRECT_OPERATOR.match(raw):
                 skip_next = True
             elif not _REDIRECT_GLUED.match(raw):
-                kept.append(operand)
+                kept.append((operand, raw))
         return tuple(kept)
+
+    @property
+    def file_operands(self) -> tuple[str, ...]:
+        """``operands`` without redirections and their targets."""
+        return tuple(operand for operand, _raw in self.file_operand_words)
 
 
 def text_from(words: tuple[str, ...], start: int) -> str:

@@ -52,6 +52,7 @@ from claude_code_hooks_daemon.utils.simple_commands import (
     SimpleCommand,
     brace_variants,
     git_subcommand,
+    has_unquoted_glob,
     nested_command_strings,
     simple_commands,
     text_from,
@@ -374,8 +375,14 @@ _FILE_TOOL_TARGET_KEYS: Final[dict[str, str]] = {
 PATHS_OPTION: Final[str] = "paths"
 
 _RECURSIVE: Final[str] = "**"
-_WILDCARDS: Final[re.Pattern[str]] = re.compile(r"[*?\[]")
+#: A shell wildcard: `*`, `?`, or a bracket class. A `[` with no closing `]` is a
+#: literal character in bash, so it is not one.
+_WILDCARDS: Final[re.Pattern[str]] = re.compile(r"[*?]|\[(?:\][^\]]*\]|[^\]]+\])")
 _EXPANSION_CHARS: Final[str] = "$`"
+#: Verbs that never glob an operand themselves: a wildcard the shell left quoted
+#: reaches them as text (a jq program, a message), so it names no file. Every
+#: other verb (git, tar, unzip, rsync, find, interpreters) may expand it.
+_NON_GLOBBING_VERBS: Final[frozenset[str]] = frozenset({"gh", "jq", "echo", "printf", "curl"})
 
 #: A command that builds a path from a substitution the scan reads as separate
 #: words. Such a path is judged by its file name as well.
@@ -568,7 +575,12 @@ def _segment_could_match(token: str, listed: str) -> bool:
         return fnmatch.fnmatchcase(listed, token)
     if listed_wild and not token_wild:
         return fnmatch.fnmatchcase(token, listed)
-    return True
+    # Both are patterns: two names can only be shared when the text before each
+    # one's first wildcard agrees.
+    token_prefix = _WILDCARDS.split(token, maxsplit=1)[0]
+    listed_prefix = _WILDCARDS.split(listed, maxsplit=1)[0]
+    shorter, longer = sorted((token_prefix, listed_prefix), key=len)
+    return longer.startswith(shorter)
 
 
 def _could_match(token: Sequence[str], listed: Sequence[str]) -> bool:
@@ -1427,7 +1439,7 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         if command.verb in READ_FILE_OPTION_VERBS:
             read_options = read_options | READ_FILE_OPTIONS
         skip_value = False
-        for operand in command.file_operands:
+        for operand, raw in command.file_operand_words:
             if skip_value:
                 skip_value = False
                 continue
@@ -1435,7 +1447,16 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             if option in read_options:
                 skip_value = not equals
                 continue
-            glob = self._operand_naming(operand, roots, base, untrusted, parent=True)
+            glob = self._operand_naming(
+                operand,
+                roots,
+                base,
+                untrusted,
+                parent=True,
+                # The shell never expands a quoted wildcard, but a verb that globs
+                # its own operands does: only a verb known not to may take it literally.
+                literal=command.verb in _NON_GLOBBING_VERBS and not has_unquoted_glob(raw),
+            )
             if glob is not None:
                 return glob
         # A verb the scan knows, run by a command this handler does not: the
@@ -1453,10 +1474,14 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         untrusted: bool,
         *,
         parent: bool = False,
+        literal: bool = False,
     ) -> str | None:
         """The glob an operand of an unrecognised command names: the file itself, a
         wildcard that could expand to it, ``--option=VALUE`` or ``HOST:PATH`` naming
-        it, and with ``parent`` the directory that holds it (a destination)."""
+        it, and with ``parent`` the directory that holds it (a destination).
+
+        With ``literal`` the operand's wildcard characters were quoted, so they
+        stand for themselves and the operand is judged as the path it spells."""
         candidates = [operand]
         if "=" in operand:
             candidates.append(operand.partition("=")[2])
@@ -1465,7 +1490,8 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         for candidate in candidates:
             if not candidate:
                 continue
-            if _WILDCARDS.search(candidate) or any(char in candidate for char in _EXPANSION_CHARS):
+            wild = not literal and _WILDCARDS.search(candidate) is not None
+            if wild or any(char in candidate for char in _EXPANSION_CHARS):
                 glob = self._token_naming(candidate, roots, [base])
             else:
                 path = str(Path(base) / candidate)
