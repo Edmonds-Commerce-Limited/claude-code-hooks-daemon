@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -125,20 +125,46 @@ def _pr(
     }
 
 
+def review_threads(
+    *resolved: bool, total: int | None = None, more: bool = False
+) -> dict[str, object]:
+    """A ``gh api graphql`` answer listing one review thread per ``resolved`` flag."""
+    nodes = [{"isResolved": flag} for flag in resolved]
+    threads = {
+        "totalCount": len(nodes) if total is None else total,
+        "pageInfo": {"hasNextPage": more},
+        "nodes": nodes,
+    }
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": threads}}}}
+
+
 class FakeGh:
     """Answers ``gh pr list --head`` with ``payload`` and ``--base`` with ``based``.
 
-    Each is JSON-encoded unless already a str, and raised when an exception.
+    A ``gh api graphql`` review-thread query (Plan 00637) is answered from
+    ``threads`` by the queried PR number, and with no threads when the number is
+    absent. Each answer is JSON-encoded unless already a str, and raised when an
+    exception.
     """
 
-    def __init__(self, payload: object, based: object = ()) -> None:
+    def __init__(
+        self,
+        payload: object,
+        based: object = (),
+        threads: Mapping[int, object] | None = None,
+    ) -> None:
         self.payload = payload
         self.based: object = list(based) if isinstance(based, tuple) else based
+        self.threads: dict[int, object] = dict(threads or {})
         self.calls: list[list[str]] = []
 
     def __call__(self, args: Sequence[str]) -> str:
         self.calls.append(list(args))
-        answer = self.based if "--base" in args else self.payload
+        if list(args[:2]) == ["api", "graphql"]:
+            number = int(args[args.index("-F") + 1].removeprefix("number="))
+            answer = self.threads.get(number, review_threads())
+        else:
+            answer = self.based if "--base" in args else self.payload
         if isinstance(answer, Exception):
             raise answer
         return answer if isinstance(answer, str) else json.dumps(answer)
@@ -403,7 +429,14 @@ class TestRepositorySlug:
     ) -> None:
         gh = _closed(work)
         remote_route.check_subject(work, branches, "main", "novel", gh)
-        assert gh.calls and all(call[call.index("-R") + 1] == SLUG for call in gh.calls)
+        host, owner, repo = SLUG.split("/")
+        graphql = [call for call in gh.calls if call[:2] == ["api", "graphql"]]
+        listed = [call for call in gh.calls if call[:2] != ["api", "graphql"]]
+        assert listed and all(call[call.index("-R") + 1] == SLUG for call in listed)
+        assert graphql, "the review threads are read too (Plan 00637)"
+        for call in graphql:
+            assert call[call.index("--hostname") + 1] == host
+            assert f"owner={owner}" in call and f"name={repo}" in call
 
     def test_a_remote_with_two_configured_urls_is_refused(
         self, work: Path, branches: BranchesConfig

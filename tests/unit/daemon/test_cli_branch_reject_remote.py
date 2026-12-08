@@ -236,9 +236,11 @@ def test_an_expired_verdict_is_refused_by_the_cli(
         name: str,
         route: RejectRoute,
         runner: GhRunner,
+        *,
+        coordinator: bool = False,
     ) -> RemoteRemoval:
         moved = replace(route, now=route.now + lifetime + HOUR)
-        return real(repo, branches, default, name, moved, runner)
+        return real(repo, branches, default, name, moved, runner, coordinator=coordinator)
 
     monkeypatch.setattr(branch_reject_remote, "delete_rejected_remote", later)
     code, _, err = _delete(project, capsys)
