@@ -12,6 +12,7 @@ file named like a protected one, and a link to it.
 """
 
 import os
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -388,3 +389,70 @@ class TestAnAssigningExpansionEarnsNoExemption:
     @pytest.mark.parametrize("operand", ['"$HOME/lnk"', '"${HOME}/lnk"', "$HOME/lnk", "a=b/lnk"])
     def test_a_plain_variable_operand_stays_allowed(self, project: Path, operand: str) -> None:
         assert _bash(project, f"[ -f {operand} ] && echo ok") is Decision.ALLOW
+
+
+#: Expansions whose name is a positional or special parameter, or an array element.
+_POSITIONAL_AND_ARRAY_BINDINGS = (
+    f'F="${{1:-{_N}}}"; cat "$F"',
+    f'cat "${{1:-{_N}}}"',
+    f'cat "${{@:-{_N}}}"',
+    f'cat "${{*:-{_N}}}"',
+    f': "${{1:={_N}}}"; cat "$1"',
+    f'[ -f "${{1:={_N}}}" ] && cat "$1"',
+    f'cat "${{A[0]:-{_N}}}"',
+    f'echo "${{A[0]:={_N}}}"; cat "${{A[0]}}"',
+)
+#: A default word the shell joins from quoted pieces and a backslash.
+_QUOTED_DEFAULT_WORDS = (
+    "cat ${F:-'secret'link}",
+    'cat ${F:-"secret"link}',
+    "cat ${F:-secret''link}",
+    "cat ${F:-secret\\link}",
+    "cat ${F:-$'secret'link}",
+)
+
+
+class TestAnExpansionNameIsAnyParameter:
+    """Positional, special and array-element names carry a word like any other."""
+
+    @pytest.mark.parametrize("command", _POSITIONAL_AND_ARRAY_BINDINGS)
+    def test_the_word_is_read(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _QUOTED_DEFAULT_WORDS)
+    def test_a_quote_joined_word_is_read(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'echo "${F:-README.md}"',
+            'echo "${HOME:-/tmp}/x"',
+            'echo "${1:-README.md}" "${A[0]:-x}"',
+            '[ -f "${CONF:-conf/marker.cfg}" ] && echo ok',
+        ],
+    )
+    def test_a_harmless_word_stays_allowed(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.ALLOW
+
+
+class TestTheScannersRunInLinearTime:
+    """The guard judges every Bash command, so a hostile one must not stall it."""
+
+    def test_a_failing_file_test_operand_decides_quickly(self) -> None:
+        operand = "$AAAAAA" * 30 + "*"
+        started = time.perf_counter()
+        assert sfm._FILE_TEST_OPERAND.fullmatch(operand) is None
+        assert time.perf_counter() - started < 0.5
+
+    def test_a_long_run_of_unclosed_expansions_decides_quickly(self) -> None:
+        command = "${a=" * 20000
+        started = time.perf_counter()
+        sfm._tokenise_with_offsets(command)
+        assert time.perf_counter() - started < 1.0
+
+    def test_a_long_run_of_unclosed_array_expansions_decides_quickly(self) -> None:
+        command = "${a[" * 20000
+        started = time.perf_counter()
+        sfm._tokenise_with_offsets(command)
+        assert time.perf_counter() - started < 1.0

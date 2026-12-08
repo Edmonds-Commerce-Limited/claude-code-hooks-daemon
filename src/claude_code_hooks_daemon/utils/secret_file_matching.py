@@ -22,6 +22,7 @@ scripts that open the file internally are NOT detectable at command-text
 level — see the plan's RESEARCH-read-routes.md class-(d) rows.
 """
 
+import bisect
 import contextlib
 import contextvars
 import errno
@@ -707,23 +708,41 @@ def path_mention_words(text: str) -> list[str]:
 def _tokenise_with_offsets(command: str) -> list[tuple[str, int]]:
     """:func:`_tokenise`'s tokens, each with its offset in ``command``."""
     tokens = [(match.group(), match.start()) for match in _TOKEN_PATTERN.finditer(command)]
-    for expansion in _VALUE_EXPANSION.finditer(command):
+    for word, base in _expansion_words(command):
         # The word of ``${NAME:=word}`` / ``${NAME:-word}`` ends at the closing brace, which a
-        # token would otherwise carry (``secretlink}``): it is read, or bound, as ``word``.
-        base = expansion.start(1)
-        tokens.extend(
-            (match.group(), base + match.start())
-            for match in _TOKEN_PATTERN.finditer(expansion.group(1))
-        )
+        # token would otherwise carry (``secretlink}``): it is read, or bound, as ``word``. It is
+        # judged as written and as the shell joins its quotes and escapes (``sec''ret``).
+        for spelling in (word, shell_expansion.normalise_word(word)):
+            tokens.extend(
+                (match.group(), base + match.start()) for match in _TOKEN_PATTERN.finditer(spelling)
+            )
     return sorted(tokens, key=lambda item: item[1])
+
+
+def _expansion_words(command: str) -> Iterator[tuple[str, int]]:
+    """Each ``(word, offset)`` of a ``${NAME:=word}``-style expansion in ``command``.
+
+    Linear: the head is a bounded pattern and the closing brace is found by bisecting
+    the positions of every ``}``, so an unclosed run of heads rescans nothing.
+    """
+    closers = [match.start() for match in _CLOSING_BRACE.finditer(command)]
+    for head in _EXPANSION_HEAD.finditer(command):
+        index = bisect.bisect_left(closers, head.end())
+        if index == len(closers):
+            return
+        yield command[head.end() : closers[index]], head.end()
 
 
 _TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(
     "[^" + re.escape(_TOKEN_DELIMITERS.replace("\n", "")) + "\\n]+"
 )
-#: A parameter expansion carrying a word: ``${NAME:=word}``, ``${NAME=word}``, ``${NAME:-word}``,
-#: ``${NAME-word}``, ``${NAME:+word}``, ``${NAME+word}``; group 1 is the word.
-_VALUE_EXPANSION: Final[re.Pattern[str]] = re.compile(r"\$\{[A-Za-z_]\w*:?[-=+]([^}]*)\}")
+_CLOSING_BRACE: Final[re.Pattern[str]] = re.compile(r"\}")
+#: The head of a parameter expansion carrying a word: ``${NAME:=``, ``${NAME=``, ``${NAME:-``,
+#: ``${NAME-``, ``${NAME:+``, ``${NAME+``. NAME is a variable, a positional parameter or a special
+#: one, optionally subscripted (``${A[0]:-``); the word follows up to the closing brace.
+_EXPANSION_HEAD: Final[re.Pattern[str]] = re.compile(
+    r"\$\{(?:[A-Za-z_]\w*|\d+|[@*#?$!-])(?:\[[^\]}]{0,64}\])?:?[-=+]"
+)
 #: The characters bash expands a word's pathname by.
 _GLOB_CHARACTERS: Final[frozenset[str]] = frozenset("*?[")
 
@@ -7014,9 +7033,10 @@ _WHITESPACE_WORD: Final[re.Pattern[str]] = re.compile(r"\S+")
 #: A file-test operand the shell passes through unchanged: plain path characters, optionally
 #: quoted, and only simple ``$NAME`` / ``${NAME}`` expansions. No substitution, glob or redirect
 #: character, and no other brace form: ``${F:=name}`` and ``${F=name}`` ASSIGN a variable, so a
-#: later ``cat "$F"`` reads the tested name without naming it.
+#: later ``cat "$F"`` reads the tested name without naming it. Every quantifier is possessive, so
+#: the overlap of ``\w`` between the alternatives cannot be re-split and a failing match is linear.
 _FILE_TEST_OPERAND: Final[re.Pattern[str]] = re.compile(
-    r"""(["']?)(?:[\w./+@%,:=-]|\$\w+|\$\{\w+\})+\1"""
+    r"""(["']?)(?:[\w./+@%,:=-]++|\$\w++|\$\{\w++\})++\1"""
 )
 
 
