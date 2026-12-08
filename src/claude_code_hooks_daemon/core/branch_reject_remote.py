@@ -16,8 +16,15 @@ AND at delete time:
 - the branch is not merged (the existing proven route deletes that) and no worktree
   has a local branch of that name checked out.
 
-Every unreadable fact refuses. The delete is a ``--force-with-lease`` push on the
-approved tip, made only after the ledger line and the single-use claim are written.
+- no pull request of the branch, in any state, has an unresolved review thread
+  (owner ruling Q17, Plan 00637), read through ``gh api graphql``.
+
+A declared coordinator seat (Plan 00631 probe, :func:`coordinator_seat`) may also
+retire a branch no closed pull request carries at its tip: one with no pull request
+at all, or with commits pushed after its pull request closed (Plan 00637). Every
+other precondition, the verdict and the bundle are the same. Every unreadable fact
+refuses. The delete is a ``--force-with-lease`` push on the approved tip, made only
+after the ledger line and the single-use claim are written.
 """
 
 from __future__ import annotations
@@ -33,11 +40,13 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.branch_reject import (
     IssuedRequest,
+    LedgerLine,
     RejectError,
     RejectRefusedError,
     RejectRoute,
     approve_removal,
     issue_requests,
+    read_ledger,
     record_git_refusal,
     record_removal,
     restore_commands,
@@ -55,6 +64,12 @@ from claude_code_hooks_daemon.utils.github_ssh_alias import (
     GITHUB_SSH_OVER_HTTPS_HOST,
     GITHUB_SSH_OVER_HTTPS_PORT,
     resolve_ssh_host_alias,
+)
+from claude_code_hooks_daemon.utils.teamchat_seat import (
+    ROLE_COORDINATOR,
+    SeatContext,
+    SessionSignals,
+    probe_seat_context,
 )
 
 #: ``gh pr list`` page size. A FULL page is unreadable: a PR past it could be open.
@@ -89,8 +104,32 @@ def pr_runner(repo: Path) -> GhRunner:
     return make_gh_runner(cwd=repo)
 
 
+def probe_seat(environ: Mapping[str, str], *, detection_enabled: bool) -> SeatContext:
+    """The teamchat seat of the session whose environment is ``environ`` (Plan 00631).
+
+    The CLI passes its own environment: the session the command is typed in. Tests
+    replace this function, never the kit. Never raises.
+    """
+    return probe_seat_context(
+        SessionSignals.from_environ(environ), detection_enabled=detection_enabled
+    )
+
+
+def coordinator_seat(context: SeatContext) -> bool:
+    """Whether the seat is a DECLARED coordinator in some held team (Plan 00637).
+
+    A worker, an unreadable role, a coordinator duty alone, no team and an
+    unresolved probe are all False: the coordinator-only retire fails closed.
+    """
+    return any(
+        context.role_for_team(team).holds_role(ROLE_COORDINATOR) for team in context.teams_held()
+    )
+
+
 @dataclass(frozen=True)
-class _Pr:
+class BranchPr:
+    """One same-repository pull request whose head branch is the subject."""
+
     number: int
     state: str
     head: str
@@ -98,7 +137,16 @@ class _Pr:
     cross: bool
 
 
-def _parse_prs(raw: str, name: str) -> list[_Pr]:
+def parse_branch_prs(raw: str, name: str) -> list[BranchPr]:
+    """The PRs of ``gh pr list --json`` headed by ``name`` from this repository.
+
+    A PR from a fork (``isCrossRepository``) or with another head name is not this
+    branch's. Raises RejectRefusedError on any malformed or page-filling answer.
+    """
+    return [pr for pr in _parse_prs(raw, name) if pr.head == name and not pr.cross]
+
+
+def _parse_prs(raw: str, name: str) -> list[BranchPr]:
     """Every PR record of the answer; raises RejectRefusedError on any malformed one."""
     unreadable = f"the pull request state of `{name}` could not be read"
     try:
@@ -109,7 +157,7 @@ def _parse_prs(raw: str, name: str) -> list[_Pr]:
         raise RejectRefusedError(f"{unreadable}: gh did not answer a list")
     if len(data) >= PR_PAGE_LIMIT:
         raise RejectRefusedError(f"{unreadable}: {len(data)} pull requests fill a page")
-    prs: list[_Pr] = []
+    prs: list[BranchPr] = []
     for record in data:
         if not isinstance(record, Mapping):
             raise RejectRefusedError(f"{unreadable}: a record is not an object")
@@ -124,7 +172,7 @@ def _parse_prs(raw: str, name: str) -> list[_Pr]:
         ):
             raise RejectRefusedError(f"{unreadable}: a record lacks a typed field")
         state, head, oid = (str(value) for value in fields)
-        prs.append(_Pr(number=number, state=state, head=head, oid=oid, cross=cross))
+        prs.append(BranchPr(number=number, state=state, head=head, oid=oid, cross=cross))
     return prs
 
 
@@ -215,13 +263,11 @@ def refuse_open_base_prs(runner: GhRunner, repository: str, name: str) -> None:
         )
 
 
-def closed_pr(runner: GhRunner, repository: str, name: str, tip: str) -> int:
-    """The number of a CLOSED-unmerged pull request of ``name`` whose head is ``tip``.
+def branch_prs(runner: GhRunner, repository: str, name: str) -> list[BranchPr]:
+    """Every same-repository pull request headed by ``name``, in any state.
 
     Asked of ``repository`` (``gh -R``), never of whatever gh would pick. Raises
-    RejectRefusedError unless gh answers, every same-repository PR headed by ``name``
-    is closed unmerged, and one of them has ``tip`` as its head commit. A PR from a
-    fork (``isCrossRepository``) or with another head name is not this branch's.
+    RejectRefusedError when gh does not answer, or answers anything malformed.
     """
     args = ["pr", "list", "-R", repository, "--head", name, "--state", "all"]
     args += ["--json", _PR_FIELDS]
@@ -232,12 +278,17 @@ def closed_pr(runner: GhRunner, repository: str, name: str, tip: str) -> int:
             f"the pull request state of `{name}` could not be read ({exc}); nothing is "
             "removed while it is unknown"
         ) from exc
-    prs = [pr for pr in _parse_prs(raw, name) if pr.head == name and not pr.cross]
-    if not prs:
-        raise RejectRefusedError(
-            f"no pull request of this repository has `{name}` as its head; only work a "
-            "closed, unmerged pull request carried takes this route"
-        )
+    return parse_branch_prs(raw, name)
+
+
+def retire_pr(prs: list[BranchPr], name: str, tip: str, *, coordinator: bool) -> int | None:
+    """The closed-unmerged PR of ``name`` headed at ``tip``; None on the coordinator retire.
+
+    Every seat is refused while any PR of the branch is open, merged or in an unknown
+    state. With a closed PR whose head is ``tip`` its number is returned. Otherwise
+    (no PR at all, or commits pushed after the PR closed) only a coordinator seat
+    proceeds (Plan 00637, owner ruling Q17), answered None; any other seat is refused.
+    """
     for pr in prs:
         if pr.state not in _STATES:
             raise RejectRefusedError(f"pull request #{pr.number} has an unknown state {pr.state!r}")
@@ -249,12 +300,107 @@ def closed_pr(runner: GhRunner, repository: str, name: str, tip: str) -> int:
                 f"(hooks-daemon delete-branch --remote-only {name})"
             )
     matching = [pr.number for pr in prs if pr.oid == tip]
-    if not matching:
+    if matching:
+        return max(matching)
+    if coordinator:
+        return None
+    if not prs:
         raise RejectRefusedError(
-            f"no closed pull request of `{name}` has the remote tip {tip[:12]} as its head "
-            "commit; commits pushed after it closed were never judged"
+            f"no pull request of this repository has `{name}` as its head; only work a "
+            "closed, unmerged pull request carried takes this route, unless the session "
+            "is a declared coordinator seat"
         )
-    return max(matching)
+    raise RejectRefusedError(
+        f"no closed pull request of `{name}` has the remote tip {tip[:12]} as its head "
+        "commit; commits pushed after it closed were never judged (only a declared "
+        "coordinator seat may retire it)"
+    )
+
+
+def closed_pr(runner: GhRunner, repository: str, name: str, tip: str) -> int:
+    """The number of a CLOSED-unmerged pull request of ``name`` whose head is ``tip``.
+
+    Raises RejectRefusedError unless gh answers, every same-repository PR headed by
+    ``name`` is closed unmerged, and one of them has ``tip`` as its head commit.
+    """
+    number = retire_pr(branch_prs(runner, repository, name), name, tip, coordinator=False)
+    if number is None:
+        raise RejectError("retire_pr answered no pull request for a non-coordinator seat")
+    return number
+
+
+#: Review threads asked for per PR. A page with more is unreadable, never partly read.
+REVIEW_THREAD_PAGE_LIMIT = 100
+_REVIEW_THREADS_QUERY = (
+    "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+    f"{{pullRequest(number:$number){{reviewThreads(first:{REVIEW_THREAD_PAGE_LIMIT})"
+    "{totalCount pageInfo{hasNextPage} nodes{isResolved}}}}}"
+)
+
+
+def _mapping_at(data: object, *keys: str) -> Mapping[str, Any] | None:
+    for key in keys:
+        if not isinstance(data, Mapping):
+            return None
+        data = data.get(key)
+    return data if isinstance(data, Mapping) else None
+
+
+def open_review_threads(runner: GhRunner, repository: str, number: int) -> int:
+    """How many review threads of PR ``number`` are unresolved; raises when unreadable.
+
+    Read through ``gh api graphql`` on the repository's own host. A gh failure, a
+    GraphQL error, a missing PR, a second page, a count that disagrees with the
+    threads listed, or an untyped flag each raise RejectRefusedError: fail closed.
+    """
+    host, owner, repo = repository.split("/", 2)
+    unreadable = f"the review comments of pull request #{number} could not be read"
+    args = ["api", "graphql", "--hostname", host, "-f", f"query={_REVIEW_THREADS_QUERY}"]
+    args += ["-f", f"owner={owner}", "-f", f"name={repo}", "-F", f"number={number}"]
+    try:
+        data: Any = json.loads(runner(args))
+    except GhError as exc:
+        raise RejectRefusedError(f"{unreadable} ({exc}); nothing is removed") from exc
+    except ValueError as exc:
+        raise RejectRefusedError(f"{unreadable}: gh did not answer JSON ({exc})") from exc
+    if not isinstance(data, Mapping) or data.get("errors"):
+        raise RejectRefusedError(f"{unreadable}: gh answered an error or no object")
+    threads = _mapping_at(data, "data", "repository", "pullRequest", "reviewThreads")
+    page = _mapping_at(threads, "pageInfo")
+    if threads is None or page is None:
+        raise RejectRefusedError(f"{unreadable}: the answer names no review threads")
+    total, nodes, more = threads.get("totalCount"), threads.get("nodes"), page.get("hasNextPage")
+    if (
+        more is not False
+        or not isinstance(total, int)
+        or isinstance(total, bool)
+        or not isinstance(nodes, list)
+        or len(nodes) != total
+        or not all(isinstance(node, Mapping) for node in nodes)
+    ):
+        raise RejectRefusedError(f"{unreadable}: the thread list is partial or malformed")
+    flags = [node.get("isResolved") for node in nodes]
+    if not all(isinstance(flag, bool) for flag in flags):
+        raise RejectRefusedError(f"{unreadable}: a thread lacks a typed resolved flag")
+    return sum(1 for flag in flags if flag is False)
+
+
+def refuse_open_review_comments(
+    runner: GhRunner, repository: str, name: str, prs: list[BranchPr]
+) -> None:
+    """Refuse when any PR of ``name``, in any state, has an unresolved review thread.
+
+    The owner ruling (Q17): a branch with open review comments is never deleted.
+    Every PR is asked, and any unreadable answer refuses (:func:`open_review_threads`).
+    """
+    for pr in prs:
+        unresolved = open_review_threads(runner, repository, pr.number)
+        if unresolved:
+            raise RejectRefusedError(
+                f"pull request #{pr.number} for `{name}` has {unresolved} open review "
+                "comment thread(s); a branch with open review comments is never deleted. "
+                "Resolve them on the pull request first"
+            )
 
 
 @dataclass(frozen=True)
@@ -267,7 +413,8 @@ class RemoteSubject:
     default: str
     default_ref: str
     default_sha: str
-    pr_number: int
+    #: The closed PR headed at the tip; None on a coordinator retire (Plan 00637).
+    pr_number: int | None
     top: Path
     #: ``host/owner/repo``: the repository every gh call of the route names (``-R``).
     repository: str
@@ -305,11 +452,21 @@ def _worktree_problem(top: Path, name: str) -> str | None:
 
 
 def check_subject(
-    repo: Path, branches: BranchesConfig, default: str, name: str, runner: GhRunner
+    repo: Path,
+    branches: BranchesConfig,
+    default: str,
+    name: str,
+    runner: GhRunner,
+    *,
+    coordinator: bool = False,
 ) -> RemoteSubject:
     """Every precondition of the remote route, read NOW; raises on the first refusal.
 
-    RejectRefusedError for a refusal, RejectError for a git fact that cannot be read.
+    ``coordinator`` is whether the session is a declared coordinator seat
+    (:func:`coordinator_seat`); only that seat may retire a branch no closed pull
+    request carries at its tip (:func:`retire_pr`). Every seat is refused while any
+    PR of the branch has an open review comment. RejectRefusedError for a refusal,
+    RejectError for a git fact that cannot be read.
     """
     remote = branches.remote
     if name.startswith("-"):
@@ -349,7 +506,9 @@ def check_subject(
     live = live_refs_problem(top, remote, {name: tip, default: default_sha})
     if live is not None:
         raise RejectRefusedError(live)
-    pr_number = closed_pr(runner, repository, name, tip)
+    prs = branch_prs(runner, repository, name)
+    pr_number = retire_pr(prs, name, tip, coordinator=coordinator)
+    refuse_open_review_comments(runner, repository, name, prs)
     refuse_open_base_prs(runner, repository, name)
     return RemoteSubject(
         remote=remote,
@@ -371,12 +530,19 @@ def issue_remote_requests(
     name: str,
     route: RejectRoute,
     runner: GhRunner,
+    *,
+    coordinator: bool = False,
 ) -> tuple[RemoteSubject, list[IssuedRequest]]:
     """Check the subject, then admit a remote-scope review and store its requests."""
-    subject = check_subject(repo, branches, default, name, runner)
+    subject = check_subject(repo, branches, default, name, runner, coordinator=coordinator)
     scoped = replace(route, default_ref=subject.default_ref)
     issued = issue_requests(
-        subject.top, name, scoped, remote=subject.remote, pr_number=subject.pr_number
+        subject.top,
+        name,
+        scoped,
+        remote=subject.remote,
+        pr_number=subject.pr_number,
+        retire=subject.pr_number is None,
     )
     if issued[0].request.tip != subject.tip:
         raise RejectError(f"`{subject.remote}/{name}` moved while it was reviewed; run again")
@@ -390,7 +556,7 @@ class RemoteRemoval:
     remote: str
     name: str
     tip: str
-    pr_number: int
+    pr_number: int | None
     bundle: Path
     restore: tuple[str, str]
 
@@ -402,16 +568,19 @@ def delete_rejected_remote(
     name: str,
     route: RejectRoute,
     runner: GhRunner,
+    *,
+    coordinator: bool = False,
 ) -> RemoteRemoval:
     """Re-check everything, then delete ``<remote>/<name>`` under a lease on the judged tip.
 
-    In order: :func:`check_subject` (the PR state and the live tips re-read now);
+    In order: :func:`check_subject` (the PR state, the open review comments, the
+    seat and the live tips, re-read now);
     :func:`approve_removal` with verdicts of exactly this remote scope and tip (which
     writes and verifies the bundle); :func:`record_removal` (the ledger line and the
     exclusive single-use claim, before git); then the leased push. A git refusal is
     recorded with :func:`record_git_refusal` and raised as RejectRefusedError.
     """
-    subject = check_subject(repo, branches, default, name, runner)
+    subject = check_subject(repo, branches, default, name, runner, coordinator=coordinator)
     scoped = replace(route, default_ref=subject.default_ref)
     approval = approve_removal(
         subject.top,
@@ -448,16 +617,54 @@ def delete_rejected_remote(
     )
 
 
+_HOUR_SECONDS = 3600.0
+
+
+def remote_retirements(ledger_path: Path, *, now: float, hours: int) -> list[LedgerLine]:
+    """Every REMOTE removal in the last ``hours`` that git did not refuse (Plan 00637).
+
+    The daily report's source: read from the ledger with :func:`read_ledger`, so a
+    git-refused attempt is not listed and a damaged ledger raises RejectError.
+    """
+    since = now - hours * _HOUR_SECONDS
+    return [
+        line for line in read_ledger(ledger_path) if line.remote and since <= line.removed_at <= now
+    ]
+
+
+def retirement_line(line: LedgerLine) -> str:
+    """One daily-report line: branch, tip, verdict ids, reviewers and bundle."""
+    reviewers = ", ".join(
+        f"{agent} ({model})"
+        for agent, model in zip(line.reviewer_agent_ids, line.reviewer_models, strict=False)
+    )
+    return (
+        f"RETIRED {line.remote}/{line.branch} at {line.tip[:12]}: verdict "
+        f"{', '.join(line.verdict_ids)}; reviewer {reviewers}; bundle {line.bundle_path}"
+    )
+
+
 __all__ = [
     "PR_PAGE_LIMIT",
+    "REVIEW_THREAD_PAGE_LIMIT",
+    "BranchPr",
     "RemoteRemoval",
     "RemoteSubject",
+    "branch_prs",
     "check_subject",
     "closed_pr",
     "configured_repository",
+    "coordinator_seat",
     "delete_rejected_remote",
     "issue_remote_requests",
+    "open_review_threads",
+    "parse_branch_prs",
     "pr_runner",
+    "probe_seat",
     "refuse_open_base_prs",
+    "refuse_open_review_comments",
+    "remote_retirements",
     "repository_slug",
+    "retire_pr",
+    "retirement_line",
 ]

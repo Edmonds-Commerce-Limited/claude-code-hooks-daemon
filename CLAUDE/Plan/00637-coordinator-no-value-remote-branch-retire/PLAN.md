@@ -1,6 +1,6 @@
 # Plan 00637: coordinator no-value remote branch retire
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-11-23
 **Owner**: joseph
 **Priority**: Medium
@@ -41,7 +41,8 @@ and what is new.
 
 ### Phase 1: RED
 
-- [ ] ⬜ **Task 1.1**: Fixtures: a coordinator seat with a reviewer `no-value`
+- [x] ✅ **Task 1.1**: Fixtures (`tests/unit/core/test_branch_reject_retire.py`,
+  `tests/unit/daemon/test_cli_branch_reject_retire.py`): a coordinator seat with a reviewer `no-value`
   verdict, a verified bundle and no review comments retires the remote branch;
   no verdict, a `keep` verdict, an expired or reused verdict, a worker or
   unknown role, a branch with an open review comment (any PR, any thread), an
@@ -51,22 +52,30 @@ and what is new.
 
 ### Phase 2: Route
 
-- [ ] ⬜ **Task 2.1**: `branch-reject request` accepts a remote-only branch
+- [x] ✅ **Task 2.1**: `branch-reject request` accepts a remote-only branch
   (fetch the tip; same inventory and prompt); the verdict, bundle and
-  single-use state are unchanged. Targeted QA green.
-- [ ] ⬜ **Task 2.2**: Open-review-comments check (`gh`, fail closed) run at
-  request time AND again at delete time. Targeted QA green.
-- [ ] ⬜ **Task 2.3**: Coordinator gate (`role == coordinator` in a held team)
-  on the remote variant; delete under a lease on the reviewed tip.
-- [ ] ⬜ **Task 2.4**: Remote retires count against the existing removal-rate
+  single-use state are unchanged. Targeted QA green. Built on the N763
+  `--remote-only` route (`core/branch_reject_remote.py`); a coordinator seat
+  is admitted where no closed PR carries the tip (no PR, or commits pushed
+  after it closed). An open, merged or unknown-state PR still refuses.
+- [x] ✅ **Task 2.2**: Open-review-comments check (`gh`, fail closed) run at
+  request time AND again at delete time. Targeted QA green. Unresolved
+  review threads of every same-repository PR of the branch, any state, via
+  `gh api graphql`; applies to every seat, not only coordinators.
+- [x] ✅ **Task 2.3**: Coordinator gate (`role == coordinator` in a held team)
+  on the remote variant; delete under a lease on the reviewed tip. The CLI
+  probes its own environment's seat at request AND delete time.
+- [x] ✅ **Task 2.4**: Remote retires count against the existing removal-rate
   window. DECIDED: ONE shared window with local removals, not a second
   (coordinator agreed; DESIGN.md section 21). Red first: a local removal plus
   a remote retire past the shared limit refuses the second.
 
 ### Phase 3: Record and report
 
-- [ ] ⬜ **Task 3.1**: Ledger line (`remote: true`, verdict id, reviewer, tip,
-  bundle) and a daily-report line listing each retired branch; `branch-reject digest` shows them. Live check in a coordinator seat.
+- [ ] 🔄 **Task 3.1**: Ledger line (`remote: true`, verdict id, reviewer, tip,
+  bundle) and a daily-report line listing each retired branch; `branch-reject digest` shows them. Live check in a coordinator seat. Built: the ledger
+  line carries the remote name (N763 schema), `branch-reject report [--hours N]` prints one line per retired remote branch, and the digest lists
+  it as `(remote)`. Open: the live check in a real coordinator seat.
 
 ## Dependencies
 
@@ -76,10 +85,12 @@ and what is new.
 
 ## Success Criteria
 
-- [ ] No remote retire without a reviewer verdict, bundle, ledger line and
+- [x] No remote retire without a reviewer verdict, bundle, ledger line and
   report line; none with an open review comment or an unreadable `gh`.
-- [ ] The three guards' existing tests pass unchanged.
-- [ ] Release-bound items recorded in the pending-release holding area.
+- [x] The three guards' existing tests pass unchanged.
+- [x] Release-bound items recorded in the pending-release holding area
+  (`CLAUDE/UPGRADES/UNRELEASED/release-notes/002-coordinator-remote-branch-retire.md`;
+  no config key added).
 
 ## Delivery & Milestones
 

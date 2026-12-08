@@ -1,0 +1,7 @@
+## 12:49 · action · —
+
+Built Phases 1-3 on the existing N763 remote route (`core/branch_reject_remote.py`), which already had the remote request, verdict, bundle, ledger `remote` field, shared rate window and leased push. Added: coordinator seat admission via `probe_seat`/`coordinator_seat` (declared `coordinator` role in a held team; worker, unknown role, duty-only, absent and unresolved all refuse) for a branch no closed PR carries at its tip; the unresolved-review-thread refusal (`gh api graphql`, every same-repo PR of the branch, any state, fail closed on gh error, GraphQL error, missing PR, second page, count mismatch or an untyped flag) for every seat at request and delete time; `branch-reject report [--hours N]`.
+
+Interpretation choices: an OPEN PR still refuses a coordinator (deleting its head closes the PR); a branch with no PR at all is retirable by a coordinator (the owner ruling names no PR requirement), and "missing PR lookup" is read as gh failing to answer, which refuses. The CLI seat probe reads the command's own environment, so a sub-agent of a coordinator seat inherits the seat; the reviewer verdict, not the seat, remains the evidence.
+
+Guards: `git push --delete`/`:branch` of the same branch still gets R-GIT-PUSH-DELETE-REMOTE and the leased spelling R-GIT-PUSH-FORCE, with a valid verdict on disk. Existing destructive-git and dispatch-gate handler tests: 1841 passed. Open: live check in a real coordinator seat.

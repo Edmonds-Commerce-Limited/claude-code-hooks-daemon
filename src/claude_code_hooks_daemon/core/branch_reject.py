@@ -1688,6 +1688,7 @@ def compose_prompt(
     keep_reasons: Sequence[str],
     remote: str = "",
     pr_number: int | None = None,
+    retire: bool = False,
 ) -> str:
     """The exact review prompt; raises RejectRefusedError on any unquotable text.
 
@@ -1695,18 +1696,22 @@ def compose_prompt(
     Deterministic and without a trailing newline, so its sha256 is a stable identity.
     A remote-scope prompt (``remote`` set) names the tracking ref and the closed pull
     request by NUMBER only (its title is caller text), and raises RejectError without
-    one; a local prompt is unchanged by both parameters.
+    one unless ``retire`` (the coordinator retire of Plan 00637, where no closed pull
+    request carries the tip); a local prompt is unchanged by these parameters.
     """
     _check_quotable("branch", branch)
-    if remote and pr_number is None:
+    if remote and pr_number is None and not retire:
         raise RejectError("a remote-scope review prompt needs the closed pull request's number")
     described = f"branch `{branch}`"
     route_lines: list[str] = []
     if remote:
-        described = (
-            f"remote branch `{remote}/{branch}` (ref `{subject_ref(branch, remote)}`), whose "
-            f"pull request #{pr_number} was closed without being merged,"
+        ref = subject_ref(branch, remote)
+        carried = (
+            f"whose pull request #{pr_number} was closed without being merged,"
+            if pr_number is not None
+            else "which no closed pull request carries at this tip,"
         )
+        described = f"remote branch `{remote}/{branch}` (ref `{ref}`), {carried}"
         route_lines = [
             "",
             "The whole unmerged change, read-only: "
@@ -1799,6 +1804,7 @@ def issue_requests(
     *,
     remote: str = "",
     pr_number: int | None = None,
+    retire: bool = False,
 ) -> list[IssuedRequest]:
     """Admit a review of ``branch`` and store one request per reviewer required.
 
@@ -1846,6 +1852,7 @@ def issue_requests(
             keep_reasons=keep_reasons,
             remote=remote,
             pr_number=pr_number,
+            retire=retire,
         )
         request = RejectRequest(
             nonce=nonce,

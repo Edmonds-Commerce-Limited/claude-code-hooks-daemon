@@ -8522,10 +8522,38 @@ def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -
     )
 
 
+def _coordinator_retire_seat(repo: Path) -> bool:
+    """Whether this command runs in a declared coordinator seat (Plan 00637).
+
+    Probes the teamchat seat of the session the command is typed in (its own
+    environment, Plan 00631), honouring the ``team_seat`` block's ``detection``. A
+    malformed block is reported and counts as no coordinator: the retire fails closed.
+    """
+    from claude_code_hooks_daemon.core import branch_reject_remote
+    from claude_code_hooks_daemon.daemon.team_seat_cli import load_team_seat_config
+
+    try:
+        config = load_team_seat_config(repo)
+    except ValueError as exc:
+        print(
+            f"NOTE: the team_seat config cannot be read ({exc}); the coordinator retire "
+            "is unavailable",
+            file=sys.stderr,
+        )
+        return False
+    context = branch_reject_remote.probe_seat(
+        os.environ, detection_enabled=config.detection_enabled
+    )
+    return branch_reject_remote.coordinator_seat(context)
+
+
 def _branch_reject_request_remote(
     args: argparse.Namespace, repo: Path, branches: BranchesConfig, name: str
 ) -> int:
-    """``branch-reject request <name> --remote-only``: review a closed-PR remote branch.
+    """``branch-reject request <name> --remote-only``: review an unmerged remote branch.
+
+    A closed-unmerged PR at the remote tip admits any seat; a declared coordinator
+    seat may also retire a branch no closed PR carries at its tip (Plan 00637).
 
     Returns:
         0 when the requests are stored, 1 when the branch or the route refuses, 2 when
@@ -8552,7 +8580,13 @@ def _branch_reject_request_remote(
     label = f"{branches.remote}/{name}"
     try:
         subject, issued = branch_reject_remote.issue_remote_requests(
-            repo, branches, default, name, route, branch_reject_remote.pr_runner(repo)
+            repo,
+            branches,
+            default,
+            name,
+            route,
+            branch_reject_remote.pr_runner(repo),
+            coordinator=_coordinator_retire_seat(repo),
         )
     except branch_reject.RejectRefusedError as exc:
         print(f"REFUSED: {label}: {exc}", file=sys.stderr)
@@ -8565,6 +8599,7 @@ def _branch_reject_request_remote(
             "branch": name,
             "remote": subject.remote,
             "pr_number": subject.pr_number,
+            "coordinator_retire": subject.pr_number is None,
             "tip": subject.tip,
             "reviewer_type": branch_reject_markers.REVIEWER_AGENT_TYPE,
             "reviewers_required": len(issued),
@@ -8579,7 +8614,13 @@ def _branch_reject_request_remote(
         }
         print(json.dumps(payload, indent=2))
     else:
-        print(f"Remote copy {label}: pull request #{subject.pr_number} closed unmerged.")
+        if subject.pr_number is None:
+            print(
+                f"Remote copy {label}: no closed pull request at its tip; coordinator "
+                "retire (Plan 00637)."
+            )
+        else:
+            print(f"Remote copy {label}: pull request #{subject.pr_number} closed unmerged.")
         _print_review_prompts(issued)
         print(f"Then run: hooks-daemon delete-branch --remote-only {name}")
     return 0
@@ -8668,6 +8709,38 @@ def cmd_branch_reject_digest(args: argparse.Namespace) -> int:
         print(f"ERROR: the branch-reject digest cannot be read: {exc}", file=sys.stderr)
         return 2
     print(rendered)
+    return 0
+
+
+def cmd_branch_reject_report(args: argparse.Namespace) -> int:
+    """The daily-report lines: each remote branch the route retired (Plan 00637 Task 3.1).
+
+    One line per REMOTE removal in the last ``--hours`` that git did not refuse:
+    branch, tip, verdict ids, reviewers and bundle, read from the ledger. It writes
+    nothing and gates nothing.
+
+    Returns:
+        0 on success; 2 when the ledger cannot be read.
+    """
+    from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
+
+    repo = get_project_path(getattr(args, "project_root", None))
+    config = _branches_config(repo).reject
+    hours: int = args.hours
+    try:
+        lines = branch_reject_remote.remote_retirements(
+            repo / config.ledger_path, now=time.time(), hours=hours
+        )
+    except branch_reject.RejectError as exc:
+        print(f"ERROR: the branch-removal ledger cannot be read: {exc}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        print(json.dumps({"hours": hours, "retired": [line.to_dict() for line in lines]}, indent=2))
+        return 0
+    if not lines:
+        print(f"No remote branch retired in the last {hours} hour(s).")
+    for line in lines:
+        print(branch_reject_remote.retirement_line(line))
     return 0
 
 
@@ -8884,9 +8957,14 @@ def _delete_remote_branches(
     for line in branch_cleanup.render(report):
         print(line)
     for removal in removed.values():
+        carried = (
+            "coordinator retire, no closed pull request at its tip"
+            if removal.pr_number is None
+            else f"pull request #{removal.pr_number} closed unmerged"
+        )
         print(
             f"Deleted remote branch {removal.remote}/{removal.name} at {removal.tip[:12]} "
-            f"(no-value verdict; pull request #{removal.pr_number} closed unmerged)"
+            f"(no-value verdict; {carried})"
         )
         print(f"      recovery bundle: {removal.bundle}")
         _print_restore_lines(removal.restore, file=sys.stdout)
@@ -8896,7 +8974,8 @@ def _delete_remote_branches(
         print(
             "\nA remote branch the proof does not accept is deleted by this command only "
             "through the no-value route: its pull request closed unmerged at the remote "
-            "tip, an independent reviewer's verdict for exactly that tip (`hooks-daemon "
+            "tip (or, in a declared coordinator seat, no closed pull request and no open "
+            "review comment), an independent reviewer's verdict for exactly that tip (`hooks-daemon "
             "branch-reject request <name> --remote-only`) and a recovery bundle the guard "
             "writes. Otherwise finish the work (merge it) or ask the human who owns the "
             "branch to decide.",
@@ -8935,6 +9014,7 @@ def _delete_rejected_remotes(
     removed: dict[str, RemoteRemoval] = {}
     refused: list[str] = []
     route, unavailable = reject_route
+    coordinator = bool(names) and route is not None and _coordinator_retire_seat(repo)
     for name in names:
         label = f"{branches.remote}/{name}"
         if route is None:
@@ -8942,7 +9022,13 @@ def _delete_rejected_remotes(
             continue
         try:
             removed[name] = branch_reject_remote.delete_rejected_remote(
-                repo, branches, default, name, route, branch_reject_remote.pr_runner(repo)
+                repo,
+                branches,
+                default,
+                name,
+                route,
+                branch_reject_remote.pr_runner(repo),
+                coordinator=coordinator,
             )
         except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
             refused.append(f"{label}: nothing deleted; the no-value route refused: {exc}")
@@ -15821,6 +15907,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format: text (default) or json",
     )
     parser_reject_digest.set_defaults(func=cmd_branch_reject_digest)
+    parser_reject_report = reject_sub.add_parser(
+        "report",
+        help="The daily-report lines: each remote branch the no-value route retired "
+        "(branch, tip, verdict, reviewer, bundle); writes nothing",
+    )
+    parser_reject_report.add_argument(
+        "--hours",
+        type=int,
+        default=24,
+        help="How far back to list retirements, in hours (default 24)",
+    )
+    parser_reject_report.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format: text (default) or json",
+    )
+    parser_reject_report.set_defaults(func=cmd_branch_reject_report)
 
     # branch-sweep command (Plan 00558 Task 2.2)
     from claude_code_hooks_daemon.core.branch_cleanup import BULK_BATCH_SIZE
