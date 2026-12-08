@@ -279,7 +279,7 @@ class TestAdmissionRaisesTheBar:
         self, repo: Path, config: BranchRejectConfig
     ) -> None:
         inventory = compute_inventory(repo, "feat", "main")
-        with pytest.raises(RejectRefusedError, match="a human must decide"):
+        with pytest.raises(RejectRefusedError, match="park it with a reason"):
             admit_request(
                 "feat",
                 _tip(repo),
@@ -316,7 +316,7 @@ class TestIssueRequests:
                 nonce=second[0].request.nonce, session_id="s1", tool_use_id="t2", agent_id="a2"
             )
         )
-        with pytest.raises(RejectRefusedError, match="a human must decide"):
+        with pytest.raises(RejectRefusedError, match="park it with a reason"):
             issue_requests(repo, "feat", route)
 
     def test_a_dispatch_with_no_stop_raises_the_bar(
@@ -353,7 +353,7 @@ class TestApproval:
         _dispatched(repo, store)
         _dispatched(repo, store)
         route = _route(repo, store, config)
-        with pytest.raises(RejectRefusedError, match="a human must decide"):
+        with pytest.raises(RejectRefusedError, match="park it with a reason"):
             branch_reject.approve_removal(
                 repo, "feat", _tip(repo), route, default_ref="main", write=False
             )

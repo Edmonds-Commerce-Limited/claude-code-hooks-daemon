@@ -271,7 +271,7 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
         """Advise on local branches whose upstream was deleted — never auto-delete.
 
         The daemon has NOT pruned or deleted anything. It classifies each gone
-        branch merged (safe to remove) vs not-merged (needs human confirmation)
+        branch merged (safe to remove) vs not-merged (needs a reviewer's verdict)
         and hands the agent an explicit, checked cleanup path.
         """
         lines = [
@@ -288,16 +288,16 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             else:
                 lines.append(
                     f"  {_UNMERGED_MARK} {gone.name} (was {gone.upstream}) — has commit(s) NOT "
-                    "on the default branch; deleting it loses that work. Do NOT delete without "
-                    "confirming with the human first."
+                    "on the default branch; deleting it loses that work. Do NOT delete it; "
+                    "finish the work, or send it through `hooks-daemon branch-reject request <name>`."
                 )
         lines += [
             "",
             "After double-checking the above you MAY tidy up: run `git fetch --prune` (or "
             "`git remote prune origin`) to drop the stale remote-tracking refs — that is safe, "
             "it only touches `origin/*` cache refs. Then `git branch -d <name>` each merged "
-            f"({_MERGED_MARK}) branch; for any {_UNMERGED_MARK} branch, ask the human before "
-            "removing it. Never use `git branch -D` (force-delete) to bypass the safety check.",
+            f"({_MERGED_MARK}) branch; for any {_UNMERGED_MARK} branch, send it through "
+            "`hooks-daemon branch-reject request <name>` instead of removing it. Never use `git branch -D` (force-delete) to bypass the safety check.",
         ]
         return lines
 
@@ -328,8 +328,8 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             "yourself before merging.\n\n"
             "**If local branches track a remote branch that was deleted**, it lists them "
             "(marked merged = safe vs not-merged = has unique commits) and asks you to clean "
-            "up AFTER checking: `git branch -d <name>` for merged branches, ask the human for "
-            "the rest, and optionally `git fetch --prune` the stale remote-tracking refs. The "
+            "up AFTER checking: `git branch -d <name>` for merged branches, send the rest "
+            "through `branch-reject request <name>`, and optionally `git fetch --prune` the stale remote-tracking refs. The "
             "daemon never prunes or deletes a branch itself; never use `git branch -D`.\n\n"
             "It is silent when up to date with no gone branches, not in a git repo, on a "
             "detached HEAD, or without an upstream. Configure via "

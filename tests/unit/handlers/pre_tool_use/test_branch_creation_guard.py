@@ -306,7 +306,7 @@ def test_rule_fixes_and_guidance_never_offer_an_unproven_delete(
     by_id = {rule.rule_id: rule for rule in handler.get_rules()}
     for rule_id in ("R-BRANCH-WIP-CAP", "R-BRANCH-DORMANT", "R-BRANCH-PARKED-POOL"):
         assert POOL_DELETE_CONDITION in by_id[rule_id].fix
-    assert "the human deletes them themselves" in by_id["R-BRANCH-MERGED-POOL"].fix
+    assert "branch-reject request" in by_id["R-BRANCH-MERGED-POOL"].fix
     assert "your own assertion never counts" in by_id["R-BRANCH-MERGED-POOL"].fix
     assert "short, bounded" in guidance
 

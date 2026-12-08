@@ -8898,7 +8898,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
                 "this command only through the no-value route: an independent "
                 "reviewer's verdict (`hooks-daemon branch-reject request <name>`) and "
                 "a recovery bundle the guard writes and verifies. Otherwise finish "
-                "the work (merge it) or ask the human who owns the branch to decide.",
+                "the work (merge it) or park it with a reason.",
                 file=sys.stderr,
             )
             if route_unavailable:
@@ -8977,8 +8977,7 @@ def _delete_remote_branches(
             "tip (or, in a declared coordinator seat, no closed pull request and no open "
             "review comment), an independent reviewer's verdict for exactly that tip (`hooks-daemon "
             "branch-reject request <name> --remote-only`) and a recovery bundle the guard "
-            "writes. Otherwise finish the work (merge it) or ask the human who owns the "
-            "branch to decide.",
+            "writes. Otherwise finish the work (merge it) or park it with a reason.",
             file=sys.stderr,
         )
         return 1

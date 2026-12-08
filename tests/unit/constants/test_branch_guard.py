@@ -16,7 +16,7 @@ def test_the_principle_names_an_ignored_copy_as_lost_work() -> None:
 
 
 def test_the_principle_says_to_ask_a_human_rather_than_lose_work() -> None:
-    assert "stop and ask a human" in BRANCH_LIMIT_PRINCIPLE
+    assert "no person is asked" in BRANCH_LIMIT_PRINCIPLE
 
 
 def test_the_principle_says_parking_is_a_short_bounded_pause() -> None:
@@ -25,13 +25,13 @@ def test_the_principle_says_parking_is_a_short_bounded_pause() -> None:
 
 def test_the_principle_accepts_only_machine_proof_or_a_human_for_a_delete() -> None:
     assert "the guard proves by machine that nothing is lost" in BRANCH_LIMIT_PRINCIPLE
-    assert "a human confirmed it" in BRANCH_LIMIT_PRINCIPLE
+    assert "an independent reviewer's verdict" in BRANCH_LIMIT_PRINCIPLE
     assert "never counts" in BRANCH_LIMIT_PRINCIPLE
 
 
 def test_the_pool_delete_condition_is_machine_proof_or_the_human_deleting() -> None:
     assert "the guard proves nothing is lost" in POOL_DELETE_CONDITION
-    assert "the human deletes it themselves" in POOL_DELETE_CONDITION
+    assert "an independent reviewer's verdict" in POOL_DELETE_CONDITION
     assert "your own assertion never counts" in POOL_DELETE_CONDITION
     assert "\n" not in POOL_DELETE_CONDITION
 

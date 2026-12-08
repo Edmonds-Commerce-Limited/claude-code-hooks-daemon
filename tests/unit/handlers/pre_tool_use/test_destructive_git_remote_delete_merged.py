@@ -91,7 +91,8 @@ def test_deleting_an_unmerged_remote_branch_is_denied_and_says_so(
     assert "unmerged" in result.reason
     assert "not merged" in result.reason
     assert "may be deleted" in result.reason
-    assert "ask the human" in result.reason.lower()
+    assert "branch-reject request" in result.reason
+    assert "ask the human" not in result.reason.lower()
 
 
 @pytest.mark.parametrize(

@@ -108,12 +108,13 @@ def test_prune_and_mirror_neighbours_stay_allowed(
     assert handler.matches(_bash(command)) is False
 
 
-def test_the_denial_says_a_human_runs_it_and_offers_no_hatch(
+def test_the_denial_points_at_the_verdict_route_and_offers_no_hatch(
     handler: DestructiveGitHandler,
 ) -> None:
     reason = handler.handle(_bash("git push origin --delete feature")).reason
     assert reason is not None
-    assert "ask the human" in reason.lower()
+    assert "branch-reject request" in reason
+    assert "ask the human" not in reason.lower()
     assert "MUST_" not in reason
 
 
@@ -150,7 +151,8 @@ def test_ordinary_neighbours_and_prose_are_allowed(
     assert handler.matches(_bash(command)) is False
 
 
-def test_the_rule_is_declared_and_points_at_the_human(handler: DestructiveGitHandler) -> None:
+def test_the_rule_is_declared_and_points_at_the_verdict_route(handler: DestructiveGitHandler) -> None:
     rule = {r.rule_id: r for r in handler.get_rules()}[RuleID.GIT_PUSH_DELETE_REMOTE]
     assert "git push" in rule.blocked
-    assert "human" in rule.fix.lower()
+    assert "branch-reject request" in rule.fix
+    assert "human" not in rule.fix.lower()

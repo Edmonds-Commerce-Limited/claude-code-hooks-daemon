@@ -55,11 +55,11 @@ def _no_remote_proof(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_cleanup_after_merge_gives_owner_only_remote_wording(repo: Path) -> None:
     report = cleanup_after_merge(repo, ["feat"], config=_CONFIG, target="main", mode="act")
     assert report.deleted == ("feat",)
-    assert any("origin/feat is for the owner" in c for c in report.commands)
+    assert any("origin/feat is not proven" in c for c in report.commands)
     assert not any(c.startswith("git push origin --delete") for c in report.commands)
 
 
 def test_delete_if_merged_gives_owner_only_remote_wording(repo: Path) -> None:
     report = delete_if_merged(repo, "feat", config=_CONFIG, default="main")
     assert report.deleted == ("feat",)
-    assert any("origin/feat is for the owner" in c for c in report.commands)
+    assert any("origin/feat is not proven" in c for c in report.commands)

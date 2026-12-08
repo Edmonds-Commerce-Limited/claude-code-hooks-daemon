@@ -1232,8 +1232,8 @@ def admit_request(
     if unresolved_attempts >= MAX_UNRESOLVED_REVIEWS:
         raise RejectRefusedError(
             f"the route is closed for this work: {unresolved_attempts} reviews of it ended "
-            "with no verdict (failed, killed, withdrawn or still running); a human must "
-            "decide what happens to it"
+            "with no verdict (failed, killed, withdrawn or still running); finish the work "
+            "(merge it) or park it with a reason"
         )
     needed = 2 if related else 1
     by_rate = reviewers_for_rate(removals_in_window_count, config)
