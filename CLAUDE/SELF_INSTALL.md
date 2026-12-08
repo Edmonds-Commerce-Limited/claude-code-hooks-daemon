@@ -206,6 +206,29 @@ and `plansDirectory` (this repository's own plan directory).
 `tests/unit/install/test_shipped_settings_carry_no_dogfood_keys.py` fails
 when any of the three reaches a client by any install or upgrade route.
 
+### Code Mode (Dogfooded Here)
+
+This repository runs Claude Code's Code Mode in every ccy session. The tracked
+`.claude/ccy/ccy.env` sets `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` to `1` as a
+default, so the setting reaches this repo's sessions and no client's. It takes
+effect at the next session launch, never in a running session.
+
+- **Off for one session**: set `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` on the
+  host before launching; a host value overrides the file's default. Keep it
+  at `1` to resume (`--resume`, `--continue`) a session that was started in
+  Code Mode: Claude Code refuses that resume while Code Mode is off.
+- **Off for the repo**: remove the `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` line
+  from `.claude/ccy/ccy.env`.
+
+The daemon's guards register their decision hooks (`PreToolUse` and
+`PermissionRequest`) with `"onFailure": "block"` whenever the installed Claude
+Code honours that field, so a forwarder crash refuses a script's tool call
+instead of letting it through. The agents that run long multi-step Bash and
+search work (`python-developer`, `qa-fixer`, `release-agent`,
+`transcript-inspector`) list `REPL` in their `tools:` so they run inside Code
+Mode. The reviewers and the QA runners keep their narrow lists. Background:
+Plan 00650.
+
 ### Source Code
 
 Daemon imports from workspace source:
