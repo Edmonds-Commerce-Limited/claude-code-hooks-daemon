@@ -411,6 +411,34 @@ class TestOneDeciderPerTip:
         report = delete_branches(repo, ["feat"], protected_ref="main", reject_route=route)
         assert report.deleted == ()
 
+    def test_a_withdrawal_is_recorded_before_the_verdict_is_removed(
+        self,
+        repo: Path,
+        store: RejectStore,
+        config: BranchRejectConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _keep(repo, store)
+        route = _route(repo, store, config)
+        (first,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        assert (
+            _stop_reviewer(store, first.request, first.prompt, DECISION_COMPLETE) == STOP_RECORDED
+        )
+
+        def crash(_verdict_id: str) -> bool:
+            raise branch_reject.RejectError("simulated crash while removing the verdict")
+
+        monkeypatch.setattr(store, "withdraw_verdict", crash)
+        with pytest.raises(branch_reject.RejectError, match="simulated crash"):
+            _stop_reviewer(store, first.request, first.prompt, DECISION_COMPLETE)
+        # The crash left the verdict on file, but the withdrawal is already recorded,
+        # so vote 3 is closed and no new decider can re-roll it.
+        assert [(f.nonce, f.reason) for f in store.failures()] == [
+            (first.request.nonce, FAILURE_WITHDRAWN_VERDICT)
+        ]
+        with pytest.raises(RejectRefusedError, match="final|withdrawn"):
+            issue_requests(repo, "feat", route, reasons=REASONS)
+
 
 def _stop_reviewer(store: RejectStore, request: RejectRequest, prompt: str, decision: str) -> str:
     """Dispatch (once) and stop the request's agent with the decision; the stop outcome."""

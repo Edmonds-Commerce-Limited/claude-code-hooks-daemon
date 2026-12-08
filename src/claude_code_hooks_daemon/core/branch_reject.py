@@ -1883,9 +1883,15 @@ def _record_failure(store: RejectStore, request: RejectRequest, reason: str, *, 
 
 
 def _withdraw(store: RejectStore, request: RejectRequest, *, now: float) -> str:
-    """Withdraw the nonce's verdict; a verdict actually removed is recorded as evidence."""
-    if store.withdraw_verdict(request.nonce):
+    """Withdraw the nonce's verdict; a verdict on file is recorded as withdrawn first.
+
+    The withdrawal is recorded BEFORE the verdict is removed: a crash between the two
+    steps then leaves vote 3 closed on the tip, never a missing verdict with no record,
+    which would let a new decider be requested.
+    """
+    if store.read_verdict(request.nonce) is not None:
         _record_failure(store, request, FAILURE_WITHDRAWN_VERDICT, now=now)
+    store.withdraw_verdict(request.nonce)
     return STOP_WITHDRAWN
 
 
