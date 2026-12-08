@@ -64,6 +64,7 @@ Deliberately a classifier, not a shell parser. It reports; the handler decides.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -72,6 +73,7 @@ from typing import Final
 
 from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.command_evasion import normalise_line_continuations
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     END_OF_OPTIONS,
     FLAG_PREFIX,
@@ -79,6 +81,8 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     peel_command_wrappers,
     strip_quoted_heredoc_bodies,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ProbeKind(StrEnum):
@@ -1571,7 +1575,13 @@ class _GrepStage:
             regex = rf"(?<!\w)(?:{regex})(?!\w)"
         try:
             compiled = re.compile(regex, re.IGNORECASE if self.ignore_case else 0)
-        except re.error:
+        except re.error as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a grep pattern Python cannot compile is never credited with selecting or dropping a line, so the probe is judged as if this stage did not filter",
+                level=logging.DEBUG,
+            )
             return None
         found = compiled.fullmatch(line) if self.whole_line else compiled.search(line)
         return found is not None
