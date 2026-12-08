@@ -18,8 +18,12 @@ from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core import branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
     DECISION_COMPLETE,
+    DECISION_CONCEDE,
     DECISION_KEEP,
     DECISION_REMOVE,
+    FAILURE_WITHDRAWN_VERDICT,
+    STOP_RECORDED,
+    STOP_WITHDRAWN,
     VOTE_DECIDE,
     VOTE_DEFEND,
     DispatchCall,
@@ -63,6 +67,7 @@ from tests.unit.core.test_branch_reject import (
     repo,
     store,
 )
+from tests.unit.core.test_branch_reject_recorder import _reply as _verdict_reply
 
 __all__ = ["config", "repo", "store"]
 
@@ -378,6 +383,82 @@ class TestOneDeciderPerTip:
         assert "already dispatched" in problems
         assert "request` again" not in problems
         assert "one decider per tip" in problems
+
+    @pytest.mark.parametrize("decision", [DECISION_COMPLETE, DECISION_REMOVE])
+    def test_a_withdrawn_decision_closes_vote_three_on_the_tip(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig, decision: str
+    ) -> None:
+        keep = _keep(repo, store)
+        route = _route(repo, store, config)
+        (first,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        assert first.request.vote == VOTE_DECIDE
+        assert _stop_reviewer(store, first.request, first.prompt, decision) == STOP_RECORDED
+        # Resumed and stopped again: the verdict is withdrawn, the decision stays final.
+        assert _stop_reviewer(store, first.request, first.prompt, decision) == STOP_WITHDRAWN
+        assert store.read_verdict(first.request.nonce) is None
+        assert [(f.nonce, f.reason) for f in store.failures()] == [
+            (first.request.nonce, FAILURE_WITHDRAWN_VERDICT)
+        ]
+        with pytest.raises(RejectRefusedError, match="withdrawn") as refused:
+            issue_requests(repo, "feat", route, reasons=REASONS)
+        assert "open work" in str(refused.value)
+        deciders = [r for r in store.requests() if r.vote == VOTE_DECIDE]
+        assert [r.nonce for r in deciders] == [first.request.nonce]
+        # Even a remove from a rival decider on file cannot reach a delete.
+        _decide(repo, store, keep, agent="decider2")
+        with pytest.raises(RejectRefusedError, match="withdrawn"):
+            _approve(repo, route)
+        report = delete_branches(repo, ["feat"], protected_ref="main", reject_route=route)
+        assert report.deleted == ()
+
+
+def _stop_reviewer(store: RejectStore, request: RejectRequest, prompt: str, decision: str) -> str:
+    """Dispatch (once) and stop the request's agent with the decision; the stop outcome."""
+    decider = request.vote == VOTE_DECIDE
+    agent_type = DECIDER_AGENT_TYPE if decider else REVIEWER_AGENT_TYPE
+    if store.read_dispatch(request.nonce) is None:
+        store.write_dispatch(DispatchRecord(request.nonce, "s2", "toolu_d", "agent"))
+    if decider:
+        reply = (
+            f"BRANCH-REJECT-DECISION nonce={request.nonce} tip={request.tip}\n"
+            f"reason {DECIDER_REASON}\ndecision {decision}\nEND-BRANCH-REJECT-DECISION"
+        )
+    else:
+        reply = _verdict_reply(request, decision=decision)
+    stop = ReviewStop("s2", "agent", agent_type, agent_type, "toolu_d", False, reply)
+    facts = TranscriptFacts(prompt, 1, (OPUS,), False, reply, False)
+    return record_review_stop(store, stop, facts, now=NOW)
+
+
+class TestAWithdrawnDefence:
+    """A vote-2 verdict withdrawn by a resumed defender counts as keep, never a re-roll."""
+
+    def test_a_withdrawn_concession_sends_the_tip_to_vote_three(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        route = _route(repo, store, config)
+        (defence,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        assert defence.request.vote == VOTE_DEFEND
+        request, prompt = defence.request, defence.prompt
+        assert _stop_reviewer(store, request, prompt, DECISION_CONCEDE) == STOP_RECORDED
+        assert _stop_reviewer(store, request, prompt, DECISION_CONCEDE) == STOP_WITHDRAWN
+        (issued,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        assert issued.request.vote == VOTE_DECIDE
+        assert "withdrawn" in issued.prompt
+
+    def test_a_concession_beside_a_withdrawn_defence_does_not_delete(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        route = _route(repo, store, config)
+        (defence,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        request, prompt = defence.request, defence.prompt
+        assert _stop_reviewer(store, request, prompt, DECISION_CONCEDE) == STOP_RECORDED
+        assert _stop_reviewer(store, request, prompt, DECISION_CONCEDE) == STOP_WITHDRAWN
+        _issue(repo, store, reviewer=_reviewer("defender2"))
+        with pytest.raises(RejectRefusedError, match="vote 3"):
+            _approve(repo, route)
+        report = delete_branches(repo, ["feat"], protected_ref="main", reject_route=route)
+        assert report.deleted == ()
 
 
 def store_request(store: RejectStore, nonce: str) -> RejectRequest:

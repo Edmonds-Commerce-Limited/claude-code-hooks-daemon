@@ -602,6 +602,9 @@ class ConsumedRecord:
 FAILURE_DAMAGED_TRANSCRIPT = "damaged-transcript"
 FAILURE_REPLY_MISMATCH = "reply-mismatch"
 FAILURE_UNPARSEABLE_REPLY = "unparseable-reply"
+#: A verdict given and then withdrawn by a later stop of the same reviewer (it was
+#: resumed). Unlike the others it is final evidence: see withdrawn_requests().
+FAILURE_WITHDRAWN_VERDICT = "withdrawn-verdict"
 
 
 @dataclass(frozen=True)
@@ -800,13 +803,19 @@ class RejectStore:
         """Write the verdict only if none exists under its id; False when one does."""
         return self._create(_VERDICTS, verdict.verdict_id, verdict.to_dict())
 
-    def withdraw_verdict(self, verdict_id: str) -> None:
-        """Remove the verdict, if any. Raises RejectError when it cannot be removed."""
+    def withdraw_verdict(self, verdict_id: str) -> bool:
+        """Remove the verdict, if any; True when one was removed.
+
+        Raises RejectError when it cannot be removed.
+        """
         path = self._path(_VERDICTS, verdict_id)
         try:
-            path.unlink(missing_ok=True)
+            path.unlink()
+        except FileNotFoundError:
+            return False
         except OSError as exc:
             raise RejectError(f"could not withdraw {path}: {exc}") from exc
+        return True
 
     def mark_stop(self, nonce: str) -> bool:
         """Record that the nonce's reviewer stopped; True only for its FIRST stop."""
@@ -1341,6 +1350,42 @@ def live_decider_requests(store: RejectStore, tip: str, *, remote: str = "") -> 
     ]
 
 
+def withdrawn_requests(
+    store: RejectStore, tip: str, *, remote: str, vote: int
+) -> list[RejectRequest]:
+    """Requests of this vote on this tip and scope whose given verdict was withdrawn.
+
+    A withdrawal means the reviewer answered and was then resumed, so its last word is
+    unknown. It never reopens the vote: a withdrawn vote 3 closes vote 3 on the tip
+    (the decision is final, D4) and a withdrawn vote 2 counts as keep. The branch name
+    is not compared, as in :func:`live_decider_requests`. Raises RejectError when a
+    withdrawal names no request, or on any damaged record.
+    """
+    found: list[RejectRequest] = []
+    for record in store.failures():
+        if record.reason != FAILURE_WITHDRAWN_VERDICT or record.tip != tip:
+            continue
+        request = store.read_request(record.nonce)
+        if request is None:
+            raise RejectError(f"the withdrawn verdict {record.nonce[:12]} has no request")
+        if request.tip == tip and request.remote == remote and request.vote == vote:
+            found.append(request)
+    return found
+
+
+def _withdrawn_decision_refusal(store: RejectStore, tip: str, *, remote: str) -> str:
+    """Why vote 3 is closed on this tip by a withdrawn decision; empty when it is not."""
+    withdrawn = withdrawn_requests(store, tip, remote=remote, vote=VOTE_DECIDE)
+    if not withdrawn:
+        return ""
+    return (
+        f"vote 3 decided tip {tip[:12]} and its decision was withdrawn (request "
+        f"{withdrawn[0].nonce[:12]}: its decider was resumed and stopped again); a vote-3 "
+        "decision is final for its tip, so no decider runs again and no remove is accepted: "
+        "the branch stays open work: finish and merge it"
+    )
+
+
 def _pending_decider_refusal(store: RejectStore, tip: str, *, remote: str) -> str:
     """Why a new vote-3 request on this tip is refused; empty when none is pending."""
     pending = [
@@ -1386,8 +1431,9 @@ def plan_vote(
 
     A vote-3 decision on the tip is final, either way. Vote 3 is required after a vote-2
     keep, after a concession while ``decider_required`` names unresolved review threads
-    (D5), and once vote 2 has ended with no verdict ``MAX_UNRESOLVED_REVIEWS`` times, which
-    counts as keep (D6). Below that bound a failed vote is simply dispatched again. A
+    (D5), after a withdrawn vote-2 verdict, which counts as keep, and once vote 2 has
+    ended with no verdict ``MAX_UNRESOLVED_REVIEWS`` times, which also counts as keep (D6).
+    A withdrawn vote-3 decision closes vote 3 on the tip: it is final, never re-rolled. Below that bound a failed vote is simply dispatched again. A
     vote 3 that keeps failing leaves the branch as open work; no vote is routed to a
     human. Earlier keeps on other tips of the same work never close the route: they
     prime the defender (D7 replaces the old two-keep lock).
@@ -1403,6 +1449,9 @@ def plan_vote(
         raise RejectRefusedError(
             f"vote 3 already answered remove on tip {tip[:12]}; run delete-branch for it"
         )
+    closed = _withdrawn_decision_refusal(store, tip, remote=remote)
+    if closed:
+        raise RejectRefusedError(closed)
     pending = _pending_decider_refusal(store, tip, remote=remote)
     if pending:
         raise RejectRefusedError(pending)
@@ -1413,6 +1462,11 @@ def plan_vote(
         plan = VotePlan(VOTE_DECIDE, keeps[-1], decider_required)
     elif kept_on_tip:
         plan = VotePlan(VOTE_DECIDE, None, "vote 2 argued keep; its verdict is no longer on file")
+    elif withdrawn_requests(store, tip, remote=remote, vote=VOTE_DEFEND):
+        why = "a vote-2 verdict was withdrawn (its defender was resumed), which counts as keep"
+        plan = VotePlan(
+            VOTE_DECIDE, None, f"{why}; {decider_required}" if decider_required else why
+        )
     elif decider_required and defences:
         plan = VotePlan(VOTE_DECIDE, defences[-1], decider_required)
     else:
@@ -1828,6 +1882,13 @@ def _record_failure(store: RejectStore, request: RejectRequest, reason: str, *, 
     )
 
 
+def _withdraw(store: RejectStore, request: RejectRequest, *, now: float) -> str:
+    """Withdraw the nonce's verdict; a verdict actually removed is recorded as evidence."""
+    if store.withdraw_verdict(request.nonce):
+        _record_failure(store, request, FAILURE_WITHDRAWN_VERDICT, now=now)
+    return STOP_WITHDRAWN
+
+
 def record_review_stop(
     store: RejectStore, stop: ReviewStop, facts: TranscriptFacts, *, now: float
 ) -> str:
@@ -1836,7 +1897,8 @@ def record_review_stop(
     A verdict counts only from a clean, FINAL stop. The first stop of an identified
     reviewer takes an exclusive ``stops/<nonce>`` marker before anything else; any later
     stop, or one with ``stop_hook_active`` (a stop hook blocked an earlier one), withdraws
-    the nonce's verdict and writes nothing. The verdict id is the nonce, so a nonce has
+    the nonce's verdict and, when one was on file, records a ``withdrawn-verdict`` failure:
+    the withdrawal closes vote 3 on the tip and makes vote 2 count as keep. The verdict id is the nonce, so a nonce has
     at most one verdict. A keep record is never withdrawn: it only restricts. A first
     stop with a damaged transcript, a reply that differs from it, or an unparseable
     reply writes a ``failures/<nonce>`` record, which also only restricts.
@@ -1849,8 +1911,7 @@ def record_review_stop(
         return STOP_IGNORED
     first = store.mark_stop(request.nonce)
     if not first or stop.stop_hook_active:
-        store.withdraw_verdict(request.nonce)
-        return STOP_WITHDRAWN
+        return _withdraw(store, request, now=now)
     if facts.damaged or facts.last_assistant_text != stop.reply:
         reason = FAILURE_DAMAGED_TRANSCRIPT if facts.damaged else FAILURE_REPLY_MISMATCH
         _record_failure(store, request, reason, now=now)
@@ -1901,8 +1962,7 @@ def record_review_stop(
             )
         )
     if not store.create_verdict(verdict):
-        store.withdraw_verdict(request.nonce)
-        return STOP_WITHDRAWN
+        return _withdraw(store, request, now=now)
     return STOP_RECORDED
 
 
@@ -2668,13 +2728,18 @@ def _agreed_verdicts(
             "vote 3 answered complete for this tip; that decision is final: finish the work "
             "and merge it"
         )
+    closed = _withdrawn_decision_refusal(route.store, tip, remote=remote)
+    if closed:
+        raise RejectRefusedError(closed)
     if decided:
         valid, requests, problems = _validated(decided, repo, route, used, default_ref)
         if not valid:
             raise RejectRefusedError(_verdict_refusal(decided, problems))
         _check_sole_decider(route.store, valid[0], remote=remote)
         return valid[:1], requests[:1]
-    kept = any(k.tip == tip for k in route.store.keeps())
+    kept = any(k.tip == tip for k in route.store.keeps()) or bool(
+        withdrawn_requests(route.store, tip, remote=remote, vote=VOTE_DEFEND)
+    )
     if kept or any(
         v.overall != DECISION_CONCEDE or any(i.decision != DECISION_CONCEDE for i in v.items)
         for v in on_tip
