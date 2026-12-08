@@ -1,0 +1,150 @@
+# Plan 00652: hot path performance
+
+**Status**: In Progress
+**Created**: 2026-12-08
+**Owner**: dev
+**Priority**: High
+**Themes**: performance
+**Recommended Executor**: Sonnet (fixes, TDD), Opus (review of the guard changes)
+**Execution Strategy**: Sub-Agent Orchestration
+
+## Overview
+
+Every Claude Code tool call runs a PreToolUse and a PostToolUse hook: bash forwarder, Rust relay, the daemon's event
+socket, then the handler chain (97 PreToolUse and 22 PostToolUse handlers in this repository's config). The owner
+asked for a measured hot-path push. Phase 0 measured each layer against the running daemon before proposing
+anything; raw numbers, method and payloads are in [MEASUREMENTS.md](MEASUREMENTS.md).
+
+Prior work this does not redo: Plan 00154 (research, no Rust rewrite), 00155 and 00156 (per-Bash git fork cached, jq
+dropped, init.sh slimmed), 00290 (the relay), 00495 (start-up, sweeps off the chain, start-up budget, Rust helper
+assessment). Plan 00495's Rust verdict stands: every hot spot below is a Python or wiring fix, and none is policy
+that Rule 1 would forbid compiling anyway.
+
+**Headline**: on a typical Bash tool call the daemon spends about 136 ms (in process, host load 29) re-reading and
+re-validating the whole project YAML config, twice, to learn where the scratch directory is. That is about 85% of
+the Bash hot path and has nothing to do with the command being judged.
+
+## Phase 0 breakdown (measured)
+
+Host load average 29 to 45 on 16 cores throughout; compare rows, not absolutes. p50 ms.
+
+| Layer                                                   | Bash pre | Bash post | Edit    | Write 4 KB | Read |
+| ------------------------------------------------------- | -------- | --------- | ------- | ---------- | ---- |
+| Whole hook as Claude Code runs it (forwarder and relay) | 168      | 146       | 35      | 96         | 25   |
+| Forwarder floor (bash start, relay block, exec)         | 11       | 13        | 10      | 12         | 12   |
+| Daemon over the socket (no forwarder)                   | 162      | 119       | 21      | 83         | 9.5  |
+| `process_request` in process                            | 86       | 74        | 12      | 52         | 4.3  |
+| of which the handlers                                   | 82       | 71        | 8.1     | 48         | 1.9  |
+| of which the slowest handler                            | 68 (1)   | 68 (2)    | 3.4 (3) | 40 (3)     | 0.45 |
+
+(1) `scratch-cap-guard`, (2) `scratch-inventory-refresher`, (3) `block-secret-file-read`. The Python transport
+fallback (`--no-relay`) costs 340 to 480 ms per hook on this host; it only runs when the relay is missing.
+
+## Hot spots, ranked by expected saving per tool call
+
+| #   | Hot spot                                                                                                                                                                                                                   | Measured cost                                                                                     | Expected saving                                                |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| H1  | `utils/scratch_dir_creation.scratch_roots` calls `Config.load_or_default` (97 ms: YAML parse and full pydantic validation) from `scratch_cap_guard.matches` and `scratch_inventory_refresher.matches`, on every Bash event | 68 ms PreToolUse plus 68 ms PostToolUse per Bash call                                             | about 135 ms per Bash call (`load_config_cached` hit: 0.03 ms) |
+| H2  | `block-secret-file-read` scans Write and Edit content per token (`_token_mention_judged`, `first_matching_glob` per token), ledger N467                                                                                    | 14 to 16 ms per KB: 16 ms at 1 KB, 40 to 60 ms at 4 KB, 215 ms at 16 KB; Edit 3.4 ms; Bash 2.0 ms | 35 to 55 ms per 4 KB Write, more on larger writes              |
+| H3  | The bash forwarder runs before the relay on every hook event                                                                                                                                                               | 10 to 12 ms floor per event, two events per tool call                                             | up to about 20 ms per tool call                                |
+| H4  | Daemon-side request handling outside `process_request`: payload decoded, re-encoded and decoded again; the peer's `/proc/<pid>/environ` read twice (hostname, teamchat); executor hop                                      | about 5 ms per event (Read: 9.5 ms over the socket against 4.3 in process)                        | 2 to 3 ms per event                                            |
+| H5  | Each Bash handler re-parses the same command: per request 129 `split_unquoted_spans`, 57 `scan_heredocs`, 12 `command_position_view`, 6 `scan_bash_write_targets`                                                          | about 14 ms of Bash handler time outside H1                                                       | 4 to 8 ms per Bash call                                        |
+| H6  | `process_request` outside the handlers: `HookEvent` validate and dump, a fresh bounded-dispatch thread per chain, verdict-log append                                                                                       | 2.4 to 4 ms per event                                                                             | 1 to 2 ms per event                                            |
+| H7  | `HandlersConfig.validate_handler_dependencies` runs `_to_snake_case` (two `re.sub`) about 6,500 times per config load; 19.5% of all py-spy samples while H1 is live                                                        | about 65% of one 97 ms config load                                                                | daemon start CPU, and any per-event load H1 does not catch     |
+
+## Goals
+
+- A permanent, documented profiling entry point and a CI regression check, so the next hot-path regression is caught
+  by the project.
+- H1 to H6 fixed, each with a before and after measurement against the Phase 0 method.
+- No guard weakened: every fix keeps the handler's existing tests green and adds one that pins the speed-up.
+
+## Non-Goals
+
+- A Rust rewrite or Rust helper (Plan 00495, 00529 rulings stand).
+- Removing or disabling a handler to save time.
+- The Python transport fallback path (not on the hot path while the relay is installed).
+
+## Tools (owner steer: established tooling, not home-grown)
+
+- **hyperfine**: end-to-end forwarder latency per hook call, warm, many runs, with variance and JSON export for the
+  histogram. Not on PyPI (the PyPI `hyperfine` is an unrelated physics library), so Task 1.1 needs a provisioning
+  route the owner approves.
+- **py-spy**: sampling flame graphs with no code change and low overhead; `record --pid` on the running daemon where
+  `ptrace` is allowed, otherwise as the launcher of the in-process benchmark (this container denies `ptrace`).
+- **cProfile / pyinstrument**: single-request deep dive with call counts, where py-spy's sampling is too coarse
+  (cProfile found the per-request parse counts in H5).
+- **CI**: the existing `perf_sweep` marker and its "Performance sweeps" job, with a stored CPU-time baseline, rather
+  than pytest-benchmark: no new dependency, and Plan 00495 Task 3.1 proved the CPU-seconds-plus-retry pattern does
+  not flake on shared runners, where pytest-benchmark's wall-time comparison would.
+
+## Tasks
+
+### Phase 0: Measure
+
+- [x] ✅ **Task 0.1**: End-to-end per layer, in-process per handler, cProfile and py-spy, Write-size scaling. See
+  [MEASUREMENTS.md](MEASUREMENTS.md).
+
+### Phase 1: Permanent dogfood tooling
+
+- [ ] ⬜ **Task 1.1**: `scripts/perf/` entry point (documented in `CLAUDE/Performance/README.md`, section
+  "Reproduce"): a standard payload set (`scripts/perf/payloads/`: the seven in MEASUREMENTS.md), a hyperfine run of
+  each through `.claude/hooks/<event>` exporting JSON and a latency histogram, a py-spy flame graph of the
+  in-process benchmark (and `--pid` when `ptrace` allows), and a cProfile/pyinstrument deep dive of one request.
+  The in-process benchmark points the verdict log at a scratch path (MEASUREMENTS.md, "Side effect noticed").
+  py-spy and pyinstrument come from PyPI as a dev extra; hyperfine's route (crates.io `cargo install` into
+  `untracked/`, or a pinned release binary) is put to the owner, and the entry point falls back to a subprocess
+  timer without it. Acceptance: one command reproduces sections 1, 2 and 4 of MEASUREMENTS.md.
+- [ ] ⬜ **Task 1.2**: CI regression check: a `perf_sweep` test that runs the in-process benchmark on the standard
+  payloads with the shipped example config and compares per-payload and per-handler CPU time with a stored baseline
+  (`CLAUDE/Performance/hot-path-budget.json`), retrying a failing round once, as the start-up budget does.
+  Acceptance: passes on main, fails on a planted `Config.load_or_default` in a Bash handler's `matches()`.
+
+### Phase 2: Fix (TDD, one branch per hot spot, ranked order)
+
+Each acceptance is the Phase 0 method re-run on one host, baseline and fix interleaved, median.
+
+- [ ] ⬜ **Task 2.1 (H1)**: `scratch_roots` and `ScratchCapGuardHandler._caps` read through
+  `utils/config_cache.load_config_cached`; then sweep every other `Config.load*` reachable from a PreToolUse or
+  PostToolUse `matches()`/`handle()` (candidates: `secret_file_matching.py`, `secret_redaction.py`,
+  `session_action_items.py`) and add a test that fails if a full config load runs during a hot-path dispatch.
+  Acceptance: both scratch handlers under 0.5 ms on `bash`/`post_bash`; `bash` request p50 down by at least 60 ms
+  and `post_bash` by at least 60 ms in process; a config edit still takes effect on the next event.
+- [ ] ⬜ **Task 2.2 (H2, closes N467)**: cut the per-token work in the secret-file guard's content scan (one compiled
+  alternation of the protected globs instead of `first_matching_glob` per token; skip tokenising content that
+  cannot name a protected path). Acceptance: guard under 5 ms at 4 KB and under 20 ms at 16 KB; the guard's whole
+  test suite unchanged and green.
+- [ ] ⬜ **Task 2.3 (H3)**: measure with hyperfine whether pointing the hook command at the relay directly (socket
+  path fixed at install, the bash forwarder kept as `--fallback`) removes the forwarder floor; land it if it does and
+  every relay fallback and fail-closed test stays green. Acceptance: whole-hook p50 for `read` down by at least 8 ms.
+- [ ] ⬜ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read
+  the peer's environment once per connection. Acceptance: the socket-minus-in-process gap for `read` halved.
+- [ ] ⬜ **Task 2.5 (H5)**: memoise the pure shell-parsing helpers for one request (keyed by the command string), so
+  each distinct input is parsed once. Acceptance: per-request call counts from section 5 at most one per distinct
+  input; `bash` handler time outside H1 down by at least 30%.
+- [ ] ⬜ **Task 2.6 (H6, H7)**: reuse a dispatch thread instead of starting one per chain if the timeout contract
+  holds; cache `_to_snake_case`. Acceptance: `read` request p50 down by at least 1 ms; one config load at least 40%
+  cheaper.
+
+### Phase 3: Re-baseline
+
+- [ ] ⬜ **Task 3.1**: re-run Task 1.1 on main after Phase 2, record before and after in
+  `CLAUDE/Performance/BASELINE.md` and the README's measured results; refresh `hot-path-budget.json` from the new
+  numbers.
+
+## Success Criteria
+
+- [ ] A typical Bash tool call (pre plus post) spends under 25 ms in the daemon in process, from 160 ms in Phase 0.
+- [ ] A 4 KB Write's PreToolUse is under 15 ms in process, from 52 ms.
+- [ ] `scripts/perf/` reproduces MEASUREMENTS.md, and the `perf_sweep` check fails on a planted slowdown.
+- [ ] Every Phase 2 task has before and after numbers in this plan.
+- [ ] Client-visible changes have release notes in the pending-release holding area
+  (`CLAUDE/UPGRADES/UNRELEASED/release-notes/`).
+
+## Delivery & Milestones
+
+<!-- Curated milestones + delivery commit hashes only (git is the SSoT for
+     "when" — do not add dates). The blow-by-blow activity log lives in
+     JOURNAL/YYYY-MM-DD/<entry>.md — see CLAUDE/PlanJournalling.md. -->
+
+- Phase 0 measured and the plan filed.
