@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING
 from claude_code_hooks_daemon.core.project_layout import ProjectLayout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.realpath import realpath
+from claude_code_hooks_daemon.utils.regenerable_paths import composer_bin_dir
 from claude_code_hooks_daemon.utils.vendor_paths import VendorScope
 
 if TYPE_CHECKING:
@@ -67,6 +68,8 @@ def _manifest_in(directory: Path) -> tuple[Path | None, str, tuple[str, ...]]:
     for filename, kind, bin_dir_names in _MANIFEST_KINDS:
         candidate = directory / filename
         if candidate.is_file():
+            if kind == "php":
+                bin_dir_names = (composer_bin_dir(candidate.read_text(encoding="utf-8")),)
             return candidate, kind, bin_dir_names
     return None, _UNKNOWN_KIND, ()
 

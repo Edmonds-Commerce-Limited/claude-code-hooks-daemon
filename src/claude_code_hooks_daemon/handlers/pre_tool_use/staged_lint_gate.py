@@ -55,6 +55,7 @@ from claude_code_hooks_daemon.strategies.lint.common import (
     is_findings_exit,
     matches_skip_path,
     resolve_lint_executable,
+    resolve_wrapped_tool,
 )
 from claude_code_hooks_daemon.strategies.lint.module_context import (
     GoverningConfigError,
@@ -385,10 +386,12 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
             effective_path=module_context.effective_path,
         )
 
-        resolved = self._resolve_executable(parts[0], workspace.bin_dirs)
-        if resolved is None:
+        wrapped = resolve_wrapped_tool(
+            parts, lambda name: self._resolve_executable(name, workspace.bin_dirs)
+        )
+        if wrapped is None:
             return None  # tool not installed: never block on absence
-        parts[0] = resolved
+        parts = wrapped
 
         try:
             result: subprocess.CompletedProcess[str] | None = (

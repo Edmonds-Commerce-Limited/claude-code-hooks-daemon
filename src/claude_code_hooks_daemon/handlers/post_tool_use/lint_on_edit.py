@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.strategies.lint.common import (
     lint_tool_is_optional,
     matches_skip_path,
     resolve_lint_executable,
+    resolve_wrapped_tool,
 )
 from claude_code_hooks_daemon.strategies.lint.module_context import (
     GoverningConfigError,
@@ -436,8 +437,11 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
         # is this handler's job to find that name in the project venv or on
         # PATH. Without this the guard is inert wherever tooling lives in a
         # venv, which is the normal case for a Python project.
-        resolved = self._resolve_executable(command_parts[0], workspace.bin_dirs)
-        if resolved is None:
+        # Looks through a leading `env NAME=VALUE` to the real tool (#526).
+        wrapped = resolve_wrapped_tool(
+            command_parts, lambda name: self._resolve_executable(name, workspace.bin_dirs)
+        )
+        if wrapped is None:
             if lint_tool_is_optional(strategy):
                 # An optional linter most projects never adopt: an "install
                 # it" line on every edit of its files would be noise (Plan 00621).
@@ -452,7 +456,7 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                     f"Install it to enable lint checking."
                 ],
             )
-        command_parts[0] = resolved
+        command_parts = wrapped
         timeout_seconds = self._timeout_for(language_name)
 
         try:

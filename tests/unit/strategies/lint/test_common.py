@@ -2,6 +2,7 @@
 
 import stat
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from claude_code_hooks_daemon.strategies.lint.common import (
     lint_output_dir,
     matches_skip_path,
     resolve_lint_executable,
+    resolve_wrapped_tool,
 )
 
 
@@ -58,6 +60,39 @@ class TestResolveLintExecutable:
 
     def test_absent_tool_is_none(self, tmp_path: Path) -> None:
         assert resolve_lint_executable("n538-no-such-linter-xyzzy", (tmp_path,)) is None
+
+
+class TestResolveWrappedTool:
+    """A leading ``env [NAME=VALUE ...]`` is looked through to the real tool."""
+
+    @staticmethod
+    def _resolver(bin_dir: Path) -> Callable[[str], str | None]:
+        return lambda name: resolve_lint_executable(name, (bin_dir,))
+
+    def test_bare_command_is_unchanged(self, tmp_path: Path) -> None:
+        tool = _make_tool(tmp_path / "bin", "n526-tool")
+        resolved = resolve_wrapped_tool(["n526-tool", "x"], self._resolver(tmp_path / "bin"))
+        assert resolved == [str(tool), "x"]
+
+    def test_env_prefixed_tool_resolves_from_bin_dir(self, tmp_path: Path) -> None:
+        tool = _make_tool(tmp_path / "bin", "n526-tool")
+        parts = ["env", "A=1", "B=2", "n526-tool", "-p", "f.php"]
+        resolved = resolve_wrapped_tool(parts, self._resolver(tmp_path / "bin"))
+        assert resolved is not None
+        assert resolved[1:] == ["A=1", "B=2", str(tool), "-p", "f.php"]
+        assert Path(resolved[0]).name == "env"
+
+    def test_env_with_absent_tool_is_none(self, tmp_path: Path) -> None:
+        parts = ["env", "A=1", "n526-nope-xyzzy"]
+        assert resolve_wrapped_tool(parts, self._resolver(tmp_path)) is None
+
+    def test_env_alone_is_returned_resolved(self, tmp_path: Path) -> None:
+        resolved = resolve_wrapped_tool(["env"], self._resolver(tmp_path))
+        assert resolved is not None
+        assert Path(resolved[0]).name == "env"
+
+    def test_absent_bare_tool_is_none(self, tmp_path: Path) -> None:
+        assert resolve_wrapped_tool(["n526-nope-xyzzy"], self._resolver(tmp_path)) is None
 
 
 class TestCommonSkipPaths:

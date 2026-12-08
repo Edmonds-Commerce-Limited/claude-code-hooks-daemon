@@ -3,6 +3,7 @@
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Final
@@ -75,6 +76,47 @@ def resolve_lint_executable(executable: str, bin_dirs: tuple[Path, ...]) -> str 
         if candidate.is_file():
             return str(candidate)
     return shutil.which(executable)
+
+
+def resolve_wrapped_tool(
+    parts: list[str], resolve: Callable[[str], str | None]
+) -> list[str] | None:
+    """Resolve a lint argv's real tool, looking through a leading ``env`` wrapper.
+
+    ``env [NAME=VALUE ...] tool args`` makes ``env`` the command's first
+    element, so resolving only that element leaves ``tool`` to ``PATH``, which
+    never holds a workspace tool directory such as Composer's ``bin-dir``. The
+    wrapper itself and the tool behind it are each rewritten to the absolute
+    path :func:`resolve_lint_executable` finds; a bare command is resolved the
+    same way and is otherwise unchanged.
+
+    Args:
+        parts: The argv built from the lint command template.
+        resolve: The gate's own executable resolver (name -> absolute path or
+            None), normally :func:`resolve_lint_executable` bound to the
+            file's workspace ``bin_dirs``.
+
+    Returns:
+        A new argv with absolute executables, or None when the command's
+        executable or the tool behind an ``env`` wrapper is not found (an
+        absent tool means "not checked", never a failure).
+    """
+    resolved_head = resolve(parts[0])
+    if resolved_head is None:
+        return None
+    result = [resolved_head, *parts[1:]]
+    if Path(parts[0]).name != "env":
+        return result
+    index = 1
+    while index < len(result) and "=" in result[index] and not result[index].startswith("-"):
+        index += 1
+    if index >= len(result):
+        return result
+    resolved_tool = resolve(result[index])
+    if resolved_tool is None:
+        return None
+    result[index] = resolved_tool
+    return result
 
 
 def is_findings_exit(strategy: object, returncode: int) -> bool:
