@@ -192,6 +192,18 @@ class TestTreeModeUnchanged:
         assert not (repo / "untracked" / "plan-meta").exists()
         assert "plans branch" not in result.stderr
 
+    def test_a_tree_project_never_starts_the_cli(self, tmp_path: Path) -> None:
+        marker = tmp_path / "cli-was-run"
+        spy = tmp_path / "spy-cli"
+        spy.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+        spy.chmod(0o755)
+        repo = _make_repo(tmp_path / "tree", "tree")
+
+        result = _mkplan(repo, spy, "plain")
+
+        assert result.returncode == 0, result.stderr
+        assert not marker.exists()
+
     def test_a_broken_cli_does_not_stop_a_tree_project(self, tmp_path: Path) -> None:
         broken = tmp_path / "broken-cli"
         broken.write_text("#!/bin/sh\nexit 1\n")
