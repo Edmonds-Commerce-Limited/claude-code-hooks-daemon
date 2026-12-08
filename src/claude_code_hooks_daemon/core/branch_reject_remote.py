@@ -360,7 +360,7 @@ def open_review_threads(runner: GhRunner, repository: str, number: int) -> int:
             f"{unreadable}: repository {repository!r} is not host/owner/name; nothing is removed"
         )
     host, owner, repo = parts
-    args =["api", "graphql", "--hostname", host, "-f", f"query={_REVIEW_THREADS_QUERY}"]
+    args = ["api", "graphql", "--hostname", host, "-f", f"query={_REVIEW_THREADS_QUERY}"]
     args += ["-f", f"owner={owner}", "-f", f"name={repo}", "-F", f"number={number}"]
     try:
         data: Any = json.loads(runner(args))
@@ -639,10 +639,16 @@ def remote_retirements(ledger_path: Path, *, now: float, hours: int) -> list[Led
 
 def retirement_line(line: LedgerLine) -> str:
     """One daily-report line: branch, tip, verdict ids, reviewers and bundle."""
-    reviewers = ", ".join(
-        f"{agent} ({model})"
-        for agent, model in zip(line.reviewer_agent_ids, line.reviewer_models, strict=False)
-    )
+    ids, models = line.reviewer_agent_ids, line.reviewer_models
+    shared = min(len(ids), len(models))
+    parts = [
+        f"{agent} ({model})" for agent, model in zip(ids[:shared], models[:shared], strict=True)
+    ]
+    parts += [f"{agent} (model unrecorded)" for agent in ids[shared:]]
+    parts += [f"(reviewer id unrecorded) ({model})" for model in models[shared:]]
+    reviewers = ", ".join(parts)
+    if len(ids) != len(models):
+        reviewers += f" [MISMATCH: {len(ids)} reviewer ids but {len(models)} models]"
     return (
         f"RETIRED {line.remote}/{line.branch} at {line.tip[:12]}: verdict "
         f"{', '.join(line.verdict_ids)}; reviewer {reviewers}; bundle {line.bundle_path}"
