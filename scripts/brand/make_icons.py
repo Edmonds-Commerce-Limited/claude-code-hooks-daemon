@@ -13,8 +13,11 @@ colour formatter are pure, so the unit tests run without Pillow installed.
 from __future__ import annotations
 
 import argparse
+import importlib
 import sys
+from collections import Counter
 from pathlib import Path
+from types import ModuleType
 
 BRAND_DIR = Path(__file__).resolve().parents[2] / "assets" / "brand"
 MASTER_NAME = "logo.png"
@@ -41,16 +44,24 @@ def hex_colour(rgb: tuple[int, int, int]) -> str:
     return f"#{red:02x}{green:02x}{blue:02x}"
 
 
+def _pillow_image() -> ModuleType:
+    """Load ``PIL.Image`` at run time.
+
+    Pillow is not a project dependency (CI and the type checker run without
+    it), so it is imported by name only when an icon is actually built.
+    """
+    return importlib.import_module("PIL.Image")
+
+
 def generate(brand_dir: Path) -> list[Path]:
     """Resize the master into every target size (LANCZOS) and return the paths."""
-    from PIL import Image
-
+    image = _pillow_image()
     written: list[Path] = []
-    with Image.open(brand_dir / MASTER_NAME) as master:
+    with image.open(brand_dir / MASTER_NAME) as master:
         rgba = master.convert("RGBA")
         for name, size in icon_targets():
             out = brand_dir / name
-            rgba.resize((size, size), Image.Resampling.LANCZOS).save(out, optimize=True)
+            rgba.resize((size, size), image.Resampling.LANCZOS).save(out, optimize=True)
             written.append(out)
     return written
 
@@ -61,18 +72,15 @@ def palette(brand_dir: Path) -> list[tuple[int, str]]:
     Fully transparent pixels are skipped: the master's background is alpha 0
     and the RGB stored beneath it is never seen.
     """
-    from collections import Counter
-
-    from PIL import Image
-
-    with Image.open(brand_dir / MASTER_NAME) as master:
-        pixels = master.convert("RGBA").get_flattened_data()
+    image = _pillow_image()
+    with image.open(brand_dir / MASTER_NAME) as master:
+        pixels = list(master.convert("RGBA").getdata())
     counts = Counter((r, g, b) for r, g, b, a in pixels if a == 255)
     return [(n, hex_colour(rgb)) for rgb, n in counts.most_common(PALETTE_COLOURS)]
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description="Generate the web-size brand icons.")
     parser.add_argument("--palette", action="store_true", help="print dominant colours")
     parser.add_argument("--brand-dir", type=Path, default=BRAND_DIR)
     args = parser.parse_args(argv)
