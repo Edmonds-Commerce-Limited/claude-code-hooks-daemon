@@ -34,7 +34,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
@@ -330,7 +330,7 @@ def closed_pr(runner: GhRunner, repository: str, name: str, tip: str) -> int:
 
 
 #: Review threads asked for per PR. A page with more is unreadable, never partly read.
-REVIEW_THREAD_PAGE_LIMIT = 100
+REVIEW_THREAD_PAGE_LIMIT: Final[int] = 100
 _REVIEW_THREADS_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
     f"{{pullRequest(number:$number){{reviewThreads(first:{REVIEW_THREAD_PAGE_LIMIT})"
@@ -617,7 +617,7 @@ def delete_rejected_remote(
     )
 
 
-_HOUR_SECONDS = 3600.0
+_HOUR_SECONDS: Final[float] = 3600.0
 
 
 def remote_retirements(ledger_path: Path, *, now: float, hours: int) -> list[LedgerLine]:

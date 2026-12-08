@@ -1389,7 +1389,9 @@ def strip_message_bodies(command: str) -> str:
 #: quotes expands, and `&&` proves the `cd` is a complete command of its own.
 #: Only spaces and tabs may separate the words: a newline ends the `cd`, and
 #: bash would then run the quoted word as a command name.
-_LEADING_CD_OPERAND_PATTERN = re.compile(r"\A([ \t]*cd[ \t]+)'[^']*'(?=[ \t]*&&)")
+_LEADING_CD_OPERAND_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\A([ \t]*cd[ \t]+)'[^']*'(?=[ \t]*&&)"
+)
 
 
 def blank_leading_cd_operand(command: str) -> str:
