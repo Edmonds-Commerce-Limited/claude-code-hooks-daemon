@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.core.worktree_side import is_meta_branch
 from claude_code_hooks_daemon.plan_qa.model import PlanDoc, PlanStatus
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, strip_branch_ref
 
@@ -260,6 +261,11 @@ class _GitReads:
         return found
 
     @property
+    def repo_root(self) -> Path:
+        """The checkout every read runs in."""
+        return self._repo_root
+
+    @property
     def problem(self) -> str:
         """Every failed read, or "" when all of them succeeded."""
         return "; ".join(self._failures)
@@ -279,7 +285,7 @@ def _branches_ahead(reads: _GitReads) -> tuple[BranchAhead, ...]:
     found: list[BranchAhead] = []
     for refname in refnames:
         name = strip_branch_ref(refname.strip())
-        if name == _MAIN_BRANCH:
+        if name == _MAIN_BRANCH or is_meta_branch(reads.repo_root, name):
             continue
         count_lines = reads.lines(
             "rev-list",

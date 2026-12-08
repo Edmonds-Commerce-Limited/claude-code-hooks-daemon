@@ -40,6 +40,11 @@ from claude_code_hooks_daemon.core.force_removal import (
     uncontained_tips,
 )
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
+from claude_code_hooks_daemon.core.meta_worktree_raw_git import (
+    PLANS_COMMIT_COMMAND,
+    PLANS_PUSH_COMMAND,
+    meta_worktree_raw_git_denial,
+)
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     LITERAL_BRANCH_NAME,
@@ -2674,6 +2679,14 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
         "Commit or push the work on the lane's branch, then remove it; or ask a human",
     ),
     (
+        RuleID.GIT_META_WORKTREE_RAW,
+        "a raw `git commit`, `git merge` or `git push` run in the plans meta worktree "
+        "(`plan_workflow.storage` hybrid)",
+        "Plan history there is recorded and published only through the plan gates, which a "
+        "raw git command skips",
+        f"Run `{PLANS_COMMIT_COMMAND}` or `{PLANS_PUSH_COMMAND}`",
+    ),
+    (
         RuleID.GIT_DESTRUCTIVE_UNREADABLE,
         "a git command that may destroy changes and cannot be read in full",
         "Fail closed: a command this handler cannot parse might be any of the rules above",
@@ -2955,8 +2968,26 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             return True
         if names_worktree_prune_or_remove(command):
             return True
+        if self._meta_raw_note(command, hook_input) is not None:
+            return True
         # An `rm -r` of a worktree matches no git pattern; only its evacuation makes it ours.
         return self._evacuation(command, hook_input) is not None
+
+    def _meta_raw_note(self, command: str, hook_input: dict[str, Any]) -> str | None:
+        """Why a raw commit/merge/push would run in the plans meta worktree, else None."""
+        cwd: Path | None = None
+        try:
+            cwd = self._cwd(hook_input)
+        except RuntimeError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="with no starting directory the meta worktree cannot be placed; "
+                "the destructive patterns and their own fail-closed checks still apply",
+            )
+        if cwd is None:
+            return None
+        return meta_worktree_raw_git_denial(command, cwd)
 
     def _worktree_side_note(self, command: str, hook_input: dict[str, Any]) -> str | None:
         """Why the command's prune or removal would delete the other side's worktrees, else None."""
@@ -3044,6 +3075,10 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         command = get_bash_command(hook_input)
         if not command:
             return GatingResult(decision=Decision.ALLOW)
+
+        meta_note = self._meta_raw_note(command, hook_input)
+        if meta_note is not None:
+            return self._deny(RuleID.GIT_META_WORKTREE_RAW, meta_note, hook_input)
 
         # The other side's worktree records are judged before any lossless allowance: a
         # prune or removal that loses nothing to this side's git has still deleted work
@@ -3229,6 +3264,10 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "EARLIER command of the same turn (the `evacuation_recorder` remembers it; the main "
             "thread's turn ends at your next prompt, a sub-agent's is its lifetime). "
             "`branches.evacuation.mode`: block, warn, off |\n"
+            "| raw `git commit` / `git merge` / `git push` in the plans meta worktree "
+            "| denied (R-GIT-META-WORKTREE-RAW) when `plan_workflow.storage` is hybrid, whether the "
+            "directory is the session's, a `cd` target or `git -C`: use `plans commit` / "
+            "`plans push` |\n"
             "| `git commit --amend` | Rewrites the previous commit — create a new commit instead |\n"
             "| `git checkout -f` / `git switch -f` / `git switch --discard-changes` "
             "| Discards every uncommitted change, naming no file |\n"

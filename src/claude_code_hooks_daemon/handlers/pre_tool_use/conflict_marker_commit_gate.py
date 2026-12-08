@@ -516,6 +516,30 @@ def _findings_block(findings: list[_Finding]) -> str:
     return "\n".join(rows)
 
 
+class ConflictScanError(Exception):
+    """The staged tree could not be read, so it was not checked for conflict markers."""
+
+
+def staged_marker_report(root: Path) -> str | None:
+    """The ``file:line`` report of conflict markers on lines the index in ``root`` adds.
+
+    The check the ``plans`` verbs call before a commit on the meta branch, whose
+    commits never pass through this handler's PreToolUse hook. ``None`` when clean.
+
+    Raises:
+        ConflictScanError: git could not answer, so nothing can be said.
+    """
+    try:
+        findings, problems = _findings(
+            root, root, _Source(working_tree=False), lambda _root, _path: False
+        )
+    except _UnreadableTree as exc:
+        raise ConflictScanError(str(exc)) from exc
+    if problems:
+        raise ConflictScanError("; ".join(str(problem) for problem in problems))
+    return _findings_block(findings) if findings else None
+
+
 _EXAMPLE_ADVICE: Final[str] = (
     "Writing a DOCUMENTED example rather than a leftover conflict? A marker is "
     "judged inside a fenced code block too, because a real conflict can land "

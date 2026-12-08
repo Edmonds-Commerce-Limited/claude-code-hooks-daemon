@@ -41,6 +41,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from claude_code_hooks_daemon.constants.layout import CORE_VENDORED_BUILD_DIR_NAMES
@@ -254,6 +255,10 @@ class ProjectLayout:
     #: The one declaration both lint gates read through ``module_context``.
     #: ``hash=False``: a dict is unhashable and nothing hashes a layout by it.
     ansible_configs: dict[str, str] = field(default_factory=dict, hash=False)
+    #: Repo-relative path of the plans meta worktree (Plan 00649), or "" in
+    #: ``tree`` storage where no such worktree exists. Defaulted and last for
+    #: the same additive reason as the axes above.
+    meta_worktree: str = ""
 
     def is_source_path(self, rel_path: str) -> bool:
         """True when ``rel_path`` has a declared/built-in source dir component."""
@@ -303,9 +308,32 @@ class ProjectLayout:
         """
         return _is_under(rel_path, self.remote_docs_dir)
 
-    def is_plan_path(self, rel_path: str) -> bool:
-        """True when ``rel_path`` is under the configured plan directory."""
-        return _is_under(rel_path, self.plan_dir)
+    def is_plan_path(self, rel_path: str, project_root: Path | None = None) -> bool:
+        """True when ``rel_path`` is under the configured plan directory.
+
+        With ``project_root`` and a meta worktree configured (hybrid storage),
+        a path whose realpath lies inside the meta worktree is a plan path too.
+        """
+        if _is_under(rel_path, self.plan_dir):
+            return True
+        if project_root is None:
+            return False
+        return self.logical_plan_path(project_root / rel_path, project_root) is not None
+
+    def logical_plan_path(self, path: Path, project_root: Path) -> str | None:
+        """Map a path resolving into the meta worktree to its logical plan path.
+
+        Returns the ``<plan_dir>/<folder>/...`` path the meta worktree file is
+        mounted at, or None when storage is ``tree`` or the realpath is not
+        inside the meta worktree.
+        """
+        if not self.meta_worktree:
+            return None
+        worktree = (project_root / self.meta_worktree).resolve()
+        resolved = path.resolve()
+        if not resolved.is_relative_to(worktree) or resolved == worktree:
+            return None
+        return f"{self.plan_dir.strip('/')}/{resolved.relative_to(worktree).as_posix()}"
 
     @classmethod
     def built_in_default(cls) -> ProjectLayout:
@@ -364,6 +392,7 @@ class ProjectLayout:
             plan_archive_dirs=doc_axes.plan_archive_dirs,
             workflow_docs=doc_axes.workflow_docs,
             ansible_configs=dict(layout_config.ansible_configs) if layout_config else {},
+            meta_worktree=doc_axes.meta_worktree,
         )
 
     @classmethod
@@ -395,6 +424,9 @@ class ProjectLayout:
             plan_archive_dirs=archive_dirs,
             workflow_docs=config.plan_workflow.workflow_docs,
             ansible_configs=dict(config.layout.ansible_configs),
+            meta_worktree=(
+                "" if config.plan_workflow.storage == "tree" else config.plan_workflow.meta_worktree
+            ),
         )
 
 

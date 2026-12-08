@@ -76,6 +76,7 @@ from claude_code_hooks_daemon.utils.commit_location import commit_runs_in_foreig
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import read_commit_form
 from claude_code_hooks_daemon.utils.git_facts import commit_facts
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.path_predicates import path_exists
 from claude_code_hooks_daemon.utils.shell_segmentation import split_unquoted
@@ -558,3 +559,28 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 requires_main_thread=False,
             ),
         ]
+
+
+def staged_lint_report(root: Path, *, max_files: int = _DEFAULT_MAX_FILES) -> str | None:
+    """The per-file findings of the cheap syntax check over the index in ``root``.
+
+    The check the ``plans`` verbs call before a commit on the meta branch, whose
+    commits never pass through this handler's PreToolUse hook. ``None`` when
+    every staged lintable file passes or when more than ``max_files`` are
+    staged (the handler's own stand-down).
+
+    Raises:
+        RuntimeError: git could not list the staged files, so nothing was judged.
+    """
+    listed = run_git(
+        root, "diff", "--cached", "--name-only", f"--diff-filter={_RECORDED_STATUSES}", "-z"
+    )
+    if listed.returncode != 0:
+        raise RuntimeError(f"git diff --cached failed: {listed.stderr.strip()}")
+    recorded = [entry for entry in listed.stdout.split("\0") if entry]
+    handler = StagedLintGateHandler()
+    lintable = handler._lintable_files(root, recorded)
+    if not lintable or len(lintable) > max_files:
+        return None
+    failures = handler._check_all(lintable)
+    return handler._findings_block(failures) if failures else None
