@@ -84,26 +84,71 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
         r"\brate\s+limit",
     ]
 
-    #: Second, minute and hour figures: the only durations a parameter word can excuse.
-    _SHORT_DURATION_RE: ClassVar[re.Pattern[str]] = re.compile(
-        r"\b\d+(?:-\d+)?\s*(?:h|hrs?|hours?|mins?|minutes?|s|secs?|seconds?)\b", re.IGNORECASE
+    #: Unit alternation shared by the extra estimate patterns (abbreviations included).
+    _UNIT: ClassVar[str] = (
+        r"(?:h|hrs?|hours?|m|mins?|minutes?|d|days?|w|wks?|weeks?|months?|sprints?)"
     )
-    #: Day-scale or longer figures and effort units: never excused by a parameter word.
+    #: Number or range, optionally fractional ("4", "2-3", "1.5").
+    _NUM: ClassVar[str] = r"\d+(?:\.\d+)?(?:-\d+)?"
+
+    #: Estimate shapes the legacy patterns miss ("~4h", "ETA 2 weeks", "allow 30 minutes").
+    #: Matching one also withdraws the line-wide technical-term exemption.
+    EXTRA_ESTIMATE_PATTERNS: ClassVar[list[str]] = [
+        rf"\b(?:ETA|duration|effort|estimates?|estimated)\b\s*[:=-]?\s*(?:about\s+|~\s*)?{_NUM}\s*{_UNIT}\b",
+        rf"~\s*{_NUM}\s*{_UNIT}\b",
+        rf"\b(?:allow|budget|reserve|set\s+aside|plan\s+for|expect|give\s+(?:it|this)|spend)\b[^\n.;]{{0,20}}?\b{_NUM}\s*{_UNIT}\b",
+        rf"\btakes?\s+(?:\w+\s+){{0,3}}?~?{_NUM}\s*{_UNIT}\b",
+        rf"\b{_NUM}\s*{_UNIT}\s+(?:of\s+)?(?:work|effort|dev\w*|implementation|review|testing|engineering|coding|time)\b",
+        rf"\b(?:done|finished|complete|completed|ready|delivered|shipped)\s+(?:in|within)\s+(?:about\s+|~\s*)?{_NUM}\s*{_UNIT}\b",
+        rf"\bfor\s+(?:this|the|each|that|a)\s+(?:task|phase|step|work|ticket|story|milestone|review|job|piece|change)\b[^\n]*?\b{_NUM}\s*{_UNIT}\b",
+        rf"\b{_NUM}\s*{_UNIT}\b[^\n]*?\bfor\s+(?:this|the|each|that|a)\s+(?:task|phase|step|work|ticket|story|milestone|review|job|piece|change)\b",
+        r"\b\d+(?:\.\d+)?\s*(?:person|man)-(?:days?|hours?|weeks?)\b",
+        rf"\b(?:work|tasks?|phase|step|time|cost)\s*[:=-]\s*(?:about\s+|~\s*)?{_NUM}\s*{_UNIT}\b",
+    ]
+
+    #: Second, minute and hour figures: the only durations a parameter statement can excuse.
+    _SHORT_DURATION_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"\b\d+(?:-\d+)?\s*(?:h|hrs?|hours?|mins?|minutes?|s|secs?|seconds?|ms)\b", re.IGNORECASE
+    )
+    #: Day-scale or longer figures and effort units: never excused by a parameter statement.
     _LONG_DURATION_RE: ClassVar[re.Pattern[str]] = re.compile(
         r"\b\d+(?:-\d+)?\s*(?:d|days?|wks?|weeks?|months?|years?|"
-        r"(?:person|man)-days?|sprints?|story\s+points?)\b",
+        r"(?:person|man)-(?:days?|hours?|weeks?)|sprints?|story\s+points?)\b",
         re.IGNORECASE,
     )
-    #: Words that make a short duration an effort or schedule statement.
+    #: Words that make a duration an effort or schedule statement (fail closed).
     _EFFORT_RE: ClassVar[re.Pattern[str]] = re.compile(
-        r"\b(?:takes?|estimat\w*|effort|ETA|deadline|due|sprint|work|implement\w*|develop\w*|"
-        r"phase\s+\d+|total|overall|combined)\b",
+        r"\b(?:takes?|taking|needs?|requires?|estimat\w*|effort|ETA|deadline|due|sprint|work|"
+        r"implement\w*|develop\w*|phase\s+\d+|total|overall|combined|allow|budget|spend|"
+        r"for\s+(?:this|the|each|that|a)\s+(?:task|phase|step|ticket|story|milestone|review|job|"
+        r"piece|change))\b",
         re.IGNORECASE,
     )
-    #: Words that make a short duration a behaviour parameter of the thing being built.
-    _PARAMETER_RE: ClassVar[re.Pattern[str]] = re.compile(
-        r"\b(?:cooldowns?|windows?|intervals?|TTL|backoff|jitter|timeouts?|debounce|grace|"
-        r"expiry|period)\b",
+    _SHORT_UNIT: ClassVar[str] = r"(?:ms|s|secs?|seconds?|mins?|minutes?|hrs?|hours?|h)"
+    _PARAM_NOUN: ClassVar[str] = (
+        r"(?:TTL|time-to-live|timeouts?|cooldowns?|intervals?|backoff|debounce|jitter|delay|"
+        r"expiry|grace\s+period|window|max[_ -]?age|lease|heartbeat)"
+    )
+    _PARAM_VERB: ClassVar[str] = (
+        r"(?:expires?|retr(?:y|ies)|polls?|refreshe?s?|sleeps?|debounces?|rotates?|"
+        r"re-?checks?|flush(?:es)?|times?\s+out|evicts?)"
+    )
+    _PARAM_FIGURE: ClassVar[str] = rf"(?:(?:about|around|roughly|approximately)\s+|~\s*)?\d+(?:\.\d+)?\s*-?\s*{_SHORT_UNIT}\b"
+    #: A short duration that states a behaviour parameter by ADJACENCY: parameter noun then the
+    #: figure ("TTL 24 hours", "cooldown of about 8 minutes"), the figure then the noun
+    #: ("a 5 minute timeout", "8 minutes of cooldown"), or a parameter verb then after/every.
+    #: Arbitrary words between noun and figure are not allowed ("timeout for this task: 2 days").
+    _PARAM_SPAN_RE: ClassVar[re.Pattern[str]] = re.compile(
+        rf"\b{_PARAM_NOUN}\b(?:\s*[:=]|\s+(?:is|are|of|set\s+to|defaults?\s+to|to|at))*\s*{_PARAM_FIGURE}"
+        rf"|\b\d+(?:\.\d+)?\s*-?\s*{_SHORT_UNIT}\s*(?:of\s+)?{_PARAM_NOUN}\b"
+        rf"|\b{_PARAM_VERB}\b(?:\s+\w+){{0,2}}?\s+(?:after|every|each|within)\s+{_PARAM_FIGURE}",
+        re.IGNORECASE,
+    )
+    #: Inline code span that is a config assignment (`max_age_days: 30`), unless its key is
+    #: itself an effort or schedule word.
+    _CONFIG_SPAN_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"`(?![^`]*\b(?:estimat\w*|effort|eta|deadline|due|completion|takes?|work)\b\s*[:=])"
+        r"[A-Za-z_][\w.-]*\s*[:=][^`\n]*`",
         re.IGNORECASE,
     )
     _CLAUSE_BOUNDARY_RE: ClassVar[re.Pattern[str]] = re.compile(r"[;,]|\.\s")
@@ -178,40 +223,65 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
             True when at least one line contains a blocked estimate pattern and
             no technical-term exemption on that same line; False otherwise.
         """
-        for line in content.splitlines():
+        for raw_line in content.splitlines():
+            line = self._CONFIG_SPAN_RE.sub(" ", raw_line)
             if not self._line_has_estimate(line):
                 continue
-            if self._line_has_technical_term(line):
+            if self._technical_term_exempts(line):
                 continue
             if not self._all_durations_are_parameters(line):
                 return True
         return False
 
+    def _technical_term_exempts(self, line: str) -> bool:
+        """Return True when a technical term legitimately excuses the whole line.
+
+        The legacy line-wide exemption is withdrawn once the line carries an effort
+        word or an extra estimate shape, so a parameter word cannot launder
+        "timeout for this task: 2 days".
+        """
+        if not self._line_has_technical_term(line):
+            return False
+        if self._EFFORT_RE.search(line):
+            return False
+        return not self._line_has_extra_estimate(line)
+
     def _all_durations_are_parameters(self, line: str) -> bool:
         """Return True when every duration on the line states a behaviour parameter.
 
-        Only second, minute and hour figures can be a parameter: a clause with
-        a day, week, month, year or sprint figure always counts as an estimate.
-        A short-unit clause is a parameter when it carries a parameter word and
-        no effort word. A table row, a heading, or a line with no duration at
-        all (a bare date) is never exempt. The line is split into clauses once.
+        A duration is a parameter only when a parameter span (see ``_PARAM_SPAN_RE``)
+        covers it, its clause has no effort word, and nothing else in the clause is
+        a duration. Day-scale figures are never covered. A table row, a heading, or
+        a line with no covered duration (a bare date) is never exempt. The line is
+        split into clauses once.
         """
         if line.lstrip().startswith(("|", "#")):
             return False
         found_parameter = False
         for clause in self._CLAUSE_BOUNDARY_RE.split(line):
-            if self._LONG_DURATION_RE.search(clause):
+            remainder = self._PARAM_SPAN_RE.sub(" ", clause)
+            if self._LONG_DURATION_RE.search(remainder) or self._SHORT_DURATION_RE.search(
+                remainder
+            ):
                 return False
-            if not self._SHORT_DURATION_RE.search(clause):
-                continue
-            if self._EFFORT_RE.search(clause) or not self._PARAMETER_RE.search(clause):
-                return False
-            found_parameter = True
+            if remainder != clause:
+                if self._EFFORT_RE.search(clause):
+                    return False
+                found_parameter = True
         return found_parameter
 
     def _line_has_estimate(self, line: str) -> bool:
         """Return True if the line matches any blocked estimate pattern."""
-        return any(re.search(pattern, line, re.IGNORECASE) for pattern in self.ESTIMATE_PATTERNS)
+        return any(
+            re.search(pattern, line, re.IGNORECASE)
+            for pattern in (*self.ESTIMATE_PATTERNS, *self.EXTRA_ESTIMATE_PATTERNS)
+        )
+
+    def _line_has_extra_estimate(self, line: str) -> bool:
+        """Return True if the line matches an extra (non-legacy) estimate shape."""
+        return any(
+            re.search(pattern, line, re.IGNORECASE) for pattern in self.EXTRA_ESTIMATE_PATTERNS
+        )
 
     def _line_has_technical_term(self, line: str) -> bool:
         """Return True if the line contains a technical-term exemption."""
@@ -266,9 +336,10 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
             "`Completion: 2026-06-30`\n"
             "- `ETA:`, `timeline:`, `deadline:`, `due date:` lines\n\n"
             "**Instead:** break work into concrete tasks and implementation steps, and "
-            "let the user decide scheduling. Technical durations that describe a feature "
-            "(cache TTL, session timeout, retention window) are allowed — only work/effort "
-            "estimates are blocked."
+            "let the user decide scheduling. A duration that states a behaviour parameter "
+            "(`cache TTL 24 hours`, `retry every 30 seconds`, `a 5 minute timeout`, an inline "
+            "`max_age_days: 30` config key) is allowed; any duration next to an effort word, "
+            "or a day-scale figure not tied to a parameter noun, is blocked."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
