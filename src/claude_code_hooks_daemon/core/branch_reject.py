@@ -1738,7 +1738,7 @@ def compose_prompt(
             "",
             "The whole unmerged change, read-only: "
             f"`git log --patch {default_sha}..{tip}`. Removing this work deletes the "
-            "remote branch; only the recovery bundle the guard writes keeps it.",
+            "remote branch, and the daemon keeps no copy of it.",
         ]
     for sha, subject in commits:
         _check_quotable("commit subject", subject)
