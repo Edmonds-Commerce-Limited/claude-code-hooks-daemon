@@ -4913,20 +4913,32 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         nothing was written and a human needs to look. Never 1 for an
         escalation: the calling scripts treat 1 as abort.
     """
+    from claude_code_hooks_daemon.handlers.session_start.contract_staleness import (
+        ContractStalenessHandler,
+    )
     from claude_code_hooks_daemon.install.settings_merge import (
         ESCALATION_EXIT_CODE,
         MergeStatus,
         run_settings_merge,
     )
+    from claude_code_hooks_daemon.utils.hook_registration import supports_on_failure
 
     old_default = getattr(args, "old_default", None)
     switch = read_permission_surface_setting(Path(args.client))
+    # Plan 00650: `onFailure` is written only for a Claude Code KNOWN to honour
+    # it. The probe is the one contract_staleness uses (`claude --version`,
+    # cached for a day); an unknown version omits the field. Tests inject
+    # `installed_version_reader`, as `docs-qa --footprint` does.
+    reader = getattr(args, "installed_version_reader", None)
+    if reader is None:
+        reader = ContractStalenessHandler().installed_version_reader
     outcome = run_settings_merge(
         Path(args.client),
         Path(args.new_default),
         Path(old_default) if old_default else None,
         omit_permission_surface=switch is SwitchSetting.ON,
         restore_permission_surface=switch is SwitchSetting.OFF,
+        on_failure_supported=supports_on_failure(reader()),
     )
 
     if outcome.escalated:

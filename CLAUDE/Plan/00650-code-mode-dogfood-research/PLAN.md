@@ -66,11 +66,17 @@ Mode on for this repo's own sessions and proves the guards hold there.
   cannot start: a human runs `! bin/hooks-daemon repair` in the prompt; Task 1.2
   must confirm that a `!` command bypasses tool hooks in Code Mode, and the
   recovery line goes into the forwarder's failure message
-- [x] ✅ **Task 2.2**: Emit the chosen `onFailure` from `canonical_hook_entry()`
+- [ ] 🔄 **Task 2.2**: Emit the chosen `onFailure` from `canonical_hook_entry()`
   and reconcile existing installs through the settings merge and
-  `validate_settings_hooks` (also `install.py` and the `install_version.sh`
-  fallback; tracked `.claude/settings.json` regenerated with `settings-merge`;
-  callout `CLAUDE/UPGRADES/UNRELEASED/release-notes/001-decision-hooks-fail-closed.md`)
+  `validate_settings_hooks`. Done: emitted only when `claude --version` is known
+  to be at least `MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE` (2.1.295); the
+  `settings-merge` CLI probes it; callout
+  `CLAUDE/UPGRADES/UNRELEASED/release-notes/001-decision-hooks-fail-closed.md`.
+  Open: the tracked `.claude/settings.json` is both the verbatim client template
+  and this repo's live file, so it stays version-blind. A fresh install, an
+  upgrade whose file already matches the shipped one, and this repo itself
+  never get the field. That needs a version-aware writer at session start
+  (coordinator decision)
 - [ ] ⬜ **Task 2.3**: Extend Bash-only search guards to `Grep|Glob`
   (`root_recursion_guard`, `flaggable_content_channel_guard`; review
   `secret_file_guard` for `Glob`)

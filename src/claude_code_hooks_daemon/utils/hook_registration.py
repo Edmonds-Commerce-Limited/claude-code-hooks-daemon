@@ -77,7 +77,10 @@ def expected_hook_events(*, omit_permission_surface: bool = False) -> dict[str, 
 
 
 def validate_settings_hooks(
-    settings: Mapping[str, object], *, omit_permission_surface: bool = False
+    settings: Mapping[str, object],
+    *,
+    omit_permission_surface: bool = False,
+    on_failure_supported: bool = False,
 ) -> list[str]:
     """Check that settings dict contains all expected hook event registrations.
 
@@ -85,11 +88,14 @@ def validate_settings_hooks(
         settings: Parsed contents of settings.json
         omit_permission_surface: The project opted out of the PermissionRequest
             forwarder (``daemon.omit_permission_surface``), so it is not required.
+        on_failure_supported: The installed Claude Code is known to honour
+            ``onFailure``. Only then is the decision hooks' failure policy
+            checked; on an older or unknown version a missing field is correct.
 
-    Also checks the failure policy of the decision-hook forwarders: each must
-    carry ``"onFailure": "block"`` (see ``canonical_hook_entry``). A missing or
-    different value is reported, never rewritten here; the settings merge run by
-    every upgrade rebuilds the forwarder from the canonical entry.
+    With ``on_failure_supported``, each decision-hook forwarder must carry
+    ``"onFailure": "block"`` (see ``canonical_hook_entry``). A missing or
+    different value is reported, never rewritten here; the settings merge
+    rebuilds the forwarder from the canonical entry.
 
     Returns:
         List of issue descriptions (empty means all hooks are present and the
@@ -106,7 +112,7 @@ def validate_settings_hooks(
             issues.append(f"Missing hook registration for {json_key} in settings.json")
             continue
         bash_key = expected[json_key]
-        if bash_key in _BASH_KEYS_FAILING_CLOSED:
+        if on_failure_supported and bash_key in _BASH_KEYS_FAILING_CLOSED:
             issues.extend(_on_failure_issues(json_key, bash_key, hooks[json_key]))
     return issues
 
@@ -425,14 +431,42 @@ _BASH_KEYS_WITH_TIMEOUT = frozenset({EventID.PRE_TOOL_USE.bash_key, EventID.POST
 # when a hook fails"; v2.1.295+).
 ON_FAILURE_KEY = "onFailure"
 ON_FAILURE_BLOCK = "block"
+# The first Claude Code that honours `onFailure` on command hooks: vendored
+# remote-docs/code.claude.com/docs/en/hooks.md L487 ("Requires Claude Code
+# v2.1.295 or later") and L973. Settings validation rejects invalid fields
+# (changelog v1.0.82), so an older client may refuse the WHOLE file and lose
+# every hook; the field is therefore emitted only for a version known to be at
+# least this one.
+MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE = "2.1.295"
 # The two DECISION hooks fail closed: a guard daemon whose forwarder crashes
 # must refuse the call, not wave it through. Every other event keeps Claude
 # Code's default, because a failed advisory hook should not stop the session
-# (Plan 00650 Task 2.1). Kept in lockstep with install.py's
-# ``_HOOKS_FAILING_CLOSED`` by a drift test.
+# (Plan 00650 Task 2.1).
 _BASH_KEYS_FAILING_CLOSED = frozenset(
     {EventID.PRE_TOOL_USE.bash_key, EventID.PERMISSION_REQUEST.bash_key}
 )
+_SEMVER_PARTS = 3
+
+
+def _semver(version: str | None) -> tuple[int, ...] | None:
+    """``major.minor.patch`` as a tuple, or None when it is not exactly that."""
+    if not version:
+        return None
+    parts = version.split(".")
+    if len(parts) != _SEMVER_PARTS or not all(p.isascii() and p.isdigit() for p in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def supports_on_failure(claude_code_version: str | None) -> bool:
+    """Whether a Claude Code at ``claude_code_version`` is KNOWN to honour onFailure.
+
+    An unknown or unparseable version is not: omitting the field fails open
+    exactly as every release before it did, which is never worse than that.
+    """
+    installed = _semver(claude_code_version)
+    minimum = _semver(MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE)
+    return installed is not None and minimum is not None and installed >= minimum
 
 
 @dataclass(frozen=True)
@@ -449,12 +483,19 @@ class ReconcileResult:
     events_added: list[str] = field(default_factory=list)
 
 
-def canonical_hook_entry(bash_key: str) -> dict[str, Any]:
+def canonical_hook_entry(bash_key: str, *, on_failure_supported: bool = False) -> dict[str, Any]:
     """The one INNER-hook dict every source must emit for a forwarder.
 
     Public because the settings merge (Plan 00176) REBUILDS a stale entry rather
     than merely detecting it, and a rebuilt entry has to be indistinguishable
     from a freshly installed one by construction rather than by review.
+
+    Args:
+        bash_key: The forwarder's kebab-case name.
+        on_failure_supported: The installed Claude Code is known to honour
+            ``onFailure`` (see :func:`supports_on_failure`). Only then do the
+            decision hooks carry ``"onFailure": "block"``; the default is the
+            version-blind entry every version accepts.
     """
     command: dict[str, Any] = {
         "type": _HOOK_COMMAND_TYPE,
@@ -462,14 +503,16 @@ def canonical_hook_entry(bash_key: str) -> dict[str, Any]:
     }
     if bash_key in _BASH_KEYS_WITH_TIMEOUT:
         command["timeout"] = _DEFAULT_HOOK_TIMEOUT_SECONDS
-    if bash_key in _BASH_KEYS_FAILING_CLOSED:
+    if on_failure_supported and bash_key in _BASH_KEYS_FAILING_CLOSED:
         command[ON_FAILURE_KEY] = ON_FAILURE_BLOCK
     return command
 
 
-def build_hook_registration(bash_key: str) -> list[dict[str, Any]]:
+def build_hook_registration(
+    bash_key: str, *, on_failure_supported: bool = False
+) -> list[dict[str, Any]]:
     """Build the settings.json ``hooks[event]`` value for a single forwarder."""
-    return [{"hooks": [canonical_hook_entry(bash_key)]}]
+    return [{"hooks": [canonical_hook_entry(bash_key, on_failure_supported=on_failure_supported)]}]
 
 
 def reconcile_settings_hooks(

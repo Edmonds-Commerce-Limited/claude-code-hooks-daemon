@@ -1,15 +1,21 @@
-# Callout: PreToolUse and PermissionRequest hooks now fail closed
+# Callout: PreToolUse and PermissionRequest hooks fail closed on Claude Code 2.1.295+
 
 **Plan**: 00650
 **Audience**: client projects
 
-The daemon now registers its PreToolUse and PermissionRequest forwarders in
-`.claude/settings.json` with `"onFailure": "block"`, so a forwarder that cannot
-start, crashes, times out or prints invalid JSON refuses the tool call instead
-of letting it through. This matters most in Claude Code's Code Mode, where since
-v2.1.329 a failed PreToolUse hook otherwise lets a script's call go ahead. The
-upgrade's settings merge adds the field to an existing install, and
-`hook_registration_checker` reports a forwarder that lacks it. Claude Code
-honours the field from v2.1.295. If the forwarder itself is broken, every tool
-call is now refused, so run `bin/hooks-daemon repair` from a terminal outside
-Claude Code to restore it.
+When the upgrade's settings merge finds Claude Code v2.1.295 or later
+(`claude --version`), it registers the PreToolUse and PermissionRequest
+forwarders with `"onFailure": "block"`. On an older or unreadable version the
+field is left out, because an older Claude Code may reject the whole settings
+file over an unknown field. With it, a forwarder that crashes, cannot start,
+times out or prints invalid JSON refuses the tool call instead of letting it
+through. This matters most in Code Mode, where since v2.1.329 a failed
+PreToolUse hook otherwise lets a script's call go ahead. A crashing
+PermissionRequest forwarder now denies the request without asking, where it used
+to fall back to the permission prompt.
+
+Only a crashing or missing forwarder locks the session. A daemon that is down,
+restarting or mid-upgrade still gets an answer from the forwarder, exactly as
+before. It is not documented whether `!` shell mode skips PreToolUse, so recover
+from a terminal outside Claude Code: `.claude/hooks-daemon/bin/hooks-daemon repair-install`
+redeploys the forwarders and `.claude/init.sh`.

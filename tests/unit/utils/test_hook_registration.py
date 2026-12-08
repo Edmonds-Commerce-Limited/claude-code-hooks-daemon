@@ -7,6 +7,7 @@ import pytest
 from claude_code_hooks_daemon.constants.events import EventID, EventIDMeta
 from claude_code_hooks_daemon.utils.hook_registration import (
     HOOK_EVENTS_IN_SETTINGS,
+    MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE,
     ON_FAILURE_BLOCK,
     ON_FAILURE_KEY,
     ReconcileResult,
@@ -15,6 +16,7 @@ from claude_code_hooks_daemon.utils.hook_registration import (
     detect_legacy_hook_commands,
     detect_local_hooks_misplacement,
     reconcile_settings_hooks,
+    supports_on_failure,
     validate_hook_commands,
     validate_settings_hooks,
 )
@@ -29,7 +31,7 @@ def _all_event_ids() -> list[EventIDMeta]:
     ]
 
 
-def _build_settings_with_all_hooks() -> dict:
+def _build_settings_with_all_hooks(*, on_failure_supported: bool = False) -> dict:
     """Build a settings dict with all expected hooks registered."""
     hooks: dict = {}
     for event_id in _all_event_ids():
@@ -41,7 +43,15 @@ def _build_settings_with_all_hooks() -> dict:
         # The canonical shape the daemon actually emits. This helper used to
         # build the BARE form, so every test asserting "no issues" was asserting
         # it against a settings.json shaped like the defect (Plan 00102 Phase 6).
-        hooks[json_key] = [{"hooks": [canonical_hook_entry(event_id.bash_key)]}]
+        hooks[json_key] = [
+            {
+                "hooks": [
+                    canonical_hook_entry(
+                        event_id.bash_key, on_failure_supported=on_failure_supported
+                    )
+                ]
+            }
+        ]
     return {"hooks": hooks}
 
 
@@ -63,14 +73,21 @@ class TestCanonicalHookEntryOnFailure:
     """
 
     @pytest.mark.parametrize("event", _FAIL_CLOSED_EVENTS, ids=lambda e: e.json_key)
-    def test_decision_hooks_carry_on_failure_block(self, event: EventIDMeta) -> None:
-        entry = canonical_hook_entry(event.bash_key)
+    def test_decision_hooks_carry_on_failure_block_when_supported(self, event: EventIDMeta) -> None:
+        entry = canonical_hook_entry(event.bash_key, on_failure_supported=True)
         assert entry[ON_FAILURE_KEY] == ON_FAILURE_BLOCK
         assert ON_FAILURE_KEY == "onFailure"
         assert ON_FAILURE_BLOCK == "block"
 
+    @pytest.mark.parametrize("event", _FAIL_CLOSED_EVENTS, ids=lambda e: e.json_key)
+    def test_the_field_is_omitted_by_default(self, event: EventIDMeta) -> None:
+        # Unknown Claude Code version: the entry is exactly what every release
+        # before the field emitted, so it fails open as before and can never
+        # be the unknown field an older Claude Code rejects.
+        assert ON_FAILURE_KEY not in canonical_hook_entry(event.bash_key)
+
     def test_pre_tool_use_entry_is_exactly_the_canonical_shape(self) -> None:
-        assert canonical_hook_entry(EventID.PRE_TOOL_USE.bash_key) == {
+        assert canonical_hook_entry(EventID.PRE_TOOL_USE.bash_key, on_failure_supported=True) == {
             "type": "command",
             "command": 'bash "$CLAUDE_PROJECT_DIR"/.claude/hooks/pre-tool-use',
             "timeout": 60,
@@ -78,13 +95,15 @@ class TestCanonicalHookEntryOnFailure:
         }
 
     def test_permission_request_entry_is_exactly_the_canonical_shape(self) -> None:
-        assert canonical_hook_entry(EventID.PERMISSION_REQUEST.bash_key) == {
+        entry = canonical_hook_entry(EventID.PERMISSION_REQUEST.bash_key, on_failure_supported=True)
+        assert entry == {
             "type": "command",
             "command": 'bash "$CLAUDE_PROJECT_DIR"/.claude/hooks/permission-request',
             "onFailure": "block",
         }
 
-    def test_every_other_event_is_unchanged(self) -> None:
+    @pytest.mark.parametrize("supported", [True, False])
+    def test_every_other_event_is_unchanged(self, supported: bool) -> None:
         fail_closed = {event.bash_key for event in _FAIL_CLOSED_EVENTS}
         for json_key, bash_key in HOOK_EVENTS_IN_SETTINGS.items():
             if bash_key in fail_closed:
@@ -95,7 +114,27 @@ class TestCanonicalHookEntryOnFailure:
             }
             if json_key == "PostToolUse":
                 expected["timeout"] = 60
-            assert canonical_hook_entry(bash_key) == expected, json_key
+            actual = canonical_hook_entry(bash_key, on_failure_supported=supported)
+            assert actual == expected, json_key
+
+
+class TestOnFailureSupported:
+    """The version gate: only a Claude Code KNOWN to honour the field gets it."""
+
+    def test_the_minimum_is_the_documented_version(self) -> None:
+        assert MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE == "2.1.295"
+
+    @pytest.mark.parametrize("version", ["2.1.295", "2.1.337", "2.2.0", "3.0.0"])
+    def test_a_known_new_version_is_supported(self, version: str) -> None:
+        assert supports_on_failure(version) is True
+
+    @pytest.mark.parametrize("version", ["2.1.294", "2.0.999", "1.0.82"])
+    def test_a_known_old_version_is_not(self, version: str) -> None:
+        assert supports_on_failure(version) is False
+
+    @pytest.mark.parametrize("version", [None, "", "unknown", "2.1", "2.1.x", "v2.1.300"])
+    def test_an_unknown_version_is_not(self, version: str | None) -> None:
+        assert supports_on_failure(version) is False
 
 
 class TestValidateSettingsHooksOnFailure:
@@ -103,50 +142,59 @@ class TestValidateSettingsHooksOnFailure:
 
     @pytest.mark.parametrize("event", _FAIL_CLOSED_EVENTS, ids=lambda e: e.json_key)
     def test_a_forwarder_missing_on_failure_is_reported(self, event: EventIDMeta) -> None:
-        settings = _build_settings_with_all_hooks()
+        settings = _build_settings_with_all_hooks(on_failure_supported=True)
         del _forwarder(settings, event.json_key)[ON_FAILURE_KEY]
-        issues = validate_settings_hooks(settings)
+        issues = validate_settings_hooks(settings, on_failure_supported=True)
         assert len(issues) == 1, issues
         assert event.json_key in issues[0]
         assert "onFailure" in issues[0]
 
     @pytest.mark.parametrize("event", _FAIL_CLOSED_EVENTS, ids=lambda e: e.json_key)
     def test_a_forwarder_with_a_different_value_is_reported(self, event: EventIDMeta) -> None:
-        settings = _build_settings_with_all_hooks()
+        settings = _build_settings_with_all_hooks(on_failure_supported=True)
         _forwarder(settings, event.json_key)[ON_FAILURE_KEY] = "continue"
-        issues = validate_settings_hooks(settings)
+        issues = validate_settings_hooks(settings, on_failure_supported=True)
         assert len(issues) == 1, issues
         assert event.json_key in issues[0]
         assert "'continue'" in issues[0]
 
-    def test_a_client_hook_beside_the_forwarder_is_not_required_to_block(self) -> None:
+    def test_a_missing_field_is_not_reported_on_an_old_or_unknown_version(self) -> None:
         settings = _build_settings_with_all_hooks()
+        assert ON_FAILURE_KEY not in _forwarder(settings, "PreToolUse")
+        assert validate_settings_hooks(settings) == []
+        assert validate_settings_hooks(settings, on_failure_supported=False) == []
+
+    def test_a_client_hook_beside_the_forwarder_is_not_required_to_block(self) -> None:
+        settings = _build_settings_with_all_hooks(on_failure_supported=True)
         settings["hooks"]["PreToolUse"].append(
             {"hooks": [{"type": "command", "command": "./ci/extra-gate.sh"}]}
         )
-        assert validate_settings_hooks(settings) == []
+        assert validate_settings_hooks(settings, on_failure_supported=True) == []
 
     def test_other_events_without_on_failure_are_not_reported(self) -> None:
-        settings = _build_settings_with_all_hooks()
+        settings = _build_settings_with_all_hooks(on_failure_supported=True)
         assert ON_FAILURE_KEY not in _forwarder(settings, "PostToolUse")
         assert ON_FAILURE_KEY not in _forwarder(settings, "Stop")
-        assert validate_settings_hooks(settings) == []
+        assert validate_settings_hooks(settings, on_failure_supported=True) == []
 
     def test_an_omitted_permission_surface_is_not_reported(self) -> None:
-        settings = _build_settings_with_all_hooks()
+        settings = _build_settings_with_all_hooks(on_failure_supported=True)
         del settings["hooks"]["PermissionRequest"]
-        assert validate_settings_hooks(settings, omit_permission_surface=True) == []
+        issues = validate_settings_hooks(
+            settings, omit_permission_surface=True, on_failure_supported=True
+        )
+        assert issues == []
 
     def test_an_event_with_no_forwarder_is_left_to_validate_hook_commands(self) -> None:
-        settings = _build_settings_with_all_hooks()
+        settings = _build_settings_with_all_hooks(on_failure_supported=True)
         settings["hooks"]["PreToolUse"] = [{"hooks": [{"type": "prompt", "prompt": "x"}]}]
-        assert validate_settings_hooks(settings) == []
+        assert validate_settings_hooks(settings, on_failure_supported=True) == []
 
     def test_malformed_event_arrays_do_not_raise(self) -> None:
-        settings = _build_settings_with_all_hooks()
+        settings = _build_settings_with_all_hooks(on_failure_supported=True)
         settings["hooks"]["PreToolUse"] = "broken"
         settings["hooks"]["PermissionRequest"] = ["not-a-dict", {"hooks": "nope"}, {"hooks": [1]}]
-        assert validate_settings_hooks(settings) == []
+        assert validate_settings_hooks(settings, on_failure_supported=True) == []
 
 
 class TestHookEventsConstant:

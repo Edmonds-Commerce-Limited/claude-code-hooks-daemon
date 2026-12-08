@@ -123,8 +123,7 @@ generate_settings_json() {
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/pre-tool-use",
-            "timeout": 60,
-            "onFailure": "block"
+            "timeout": 60
           }
         ]
       }
@@ -165,8 +164,7 @@ generate_settings_json() {
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/permission-request",
-            "onFailure": "block"
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/permission-request"
           }
         ]
       }

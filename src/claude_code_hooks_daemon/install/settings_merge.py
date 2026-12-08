@@ -125,6 +125,7 @@ def merge_settings(
     *,
     omit_permission_surface: bool = False,
     restore_permission_surface: bool = False,
+    on_failure_supported: bool = False,
 ) -> tuple[dict[str, Any], MergeReport]:
     """Merge the daemon's shipped settings into a client's, preserving theirs.
 
@@ -147,6 +148,10 @@ def merge_settings(
             ``false``, so daemon deny rules missing from an existing
             ``permissions`` block are put back. Off by default: a project that
             never set the switch merges exactly as it did before it existed.
+        on_failure_supported: the installed Claude Code is known to honour
+            ``onFailure`` (Plan 00650), so the decision-hook forwarders are
+            rebuilt with ``"onFailure": "block"``. Off, they are rebuilt without
+            it, which is what every earlier release wrote.
 
     Returns:
         ``(merged, report)``. ``merged`` is a deep copy of ``client`` with the
@@ -155,7 +160,9 @@ def merge_settings(
     merged = copy.deepcopy(dict(client))
 
     hooks, hooks_added, hooks_refreshed = _merge_hooks(
-        merged.get(_HOOKS_KEY), omit_permission_surface=omit_permission_surface
+        merged.get(_HOOKS_KEY),
+        omit_permission_surface=omit_permission_surface,
+        on_failure_supported=on_failure_supported,
     )
     merged[_HOOKS_KEY] = hooks
 
@@ -251,7 +258,7 @@ def _validate_daemon_forwarders(
 
 
 def _merge_hooks(
-    existing: Any, *, omit_permission_surface: bool = False
+    existing: Any, *, omit_permission_surface: bool = False, on_failure_supported: bool = False
 ) -> tuple[dict[str, Any], tuple[str, ...], tuple[str, ...]]:
     """Complete and repair the wired forwarders, leaving client hooks alone."""
     hooks: dict[str, Any] = copy.deepcopy(existing) if isinstance(existing, dict) else {}
@@ -263,23 +270,29 @@ def _merge_hooks(
         bash_key = expected[json_key]
         entries = hooks.get(json_key)
         if not isinstance(entries, list):
-            hooks[json_key] = build_hook_registration(bash_key)
+            hooks[json_key] = build_hook_registration(
+                bash_key, on_failure_supported=on_failure_supported
+            )
             added.append(json_key)
             continue
-        hooks[json_key], changed = _refresh_event(entries, bash_key)
+        hooks[json_key], changed = _refresh_event(
+            entries, bash_key, on_failure_supported=on_failure_supported
+        )
         if changed:
             refreshed.append(json_key)
     return hooks, tuple(added), tuple(refreshed)
 
 
-def _refresh_event(entries: list[Any], bash_key: str) -> tuple[list[Any], bool]:
+def _refresh_event(
+    entries: list[Any], bash_key: str, *, on_failure_supported: bool = False
+) -> tuple[list[Any], bool]:
     """Rebuild this event's forwarder in place; append it if it is missing.
 
     A forwarder is identified by its COMMAND, not by its position: an array
     index is not identity, so reordering a client's hooks must not change which
     entry is treated as ours.
     """
-    canonical = canonical_hook_entry(bash_key)
+    canonical = canonical_hook_entry(bash_key, on_failure_supported=on_failure_supported)
     new_entries: list[Any] = []
     found = False
     changed = False
@@ -306,7 +319,9 @@ def _refresh_event(entries: list[Any], bash_key: str) -> tuple[list[Any], bool]:
         # The event key existing is not the same as our forwarder existing: a
         # client array holding only their own hook would otherwise leave the
         # event unwired while looking present.
-        new_entries.extend(build_hook_registration(bash_key))
+        new_entries.extend(
+            build_hook_registration(bash_key, on_failure_supported=on_failure_supported)
+        )
         changed = True
     return new_entries, changed
 
@@ -473,6 +488,7 @@ def run_settings_merge(
     *,
     omit_permission_surface: bool = False,
     restore_permission_surface: bool = False,
+    on_failure_supported: bool = False,
 ) -> MergeOutcome:
     """Merge the shipped settings into the client's file on disk.
 
@@ -486,6 +502,7 @@ def run_settings_merge(
             settings permanently.
         omit_permission_surface: ``daemon.omit_permission_surface`` is on; see
             :func:`merge_settings`.
+        on_failure_supported: see :func:`merge_settings`.
 
     Returns:
         A ``MergeOutcome``. On ``ESCALATED`` nothing was written to
@@ -534,10 +551,13 @@ def run_settings_merge(
         old_default,
         omit_permission_surface=omit_permission_surface,
         restore_permission_surface=restore_permission_surface,
+        on_failure_supported=on_failure_supported,
     )
 
     problems = validate_settings_hooks(
-        merged, omit_permission_surface=omit_permission_surface
+        merged,
+        omit_permission_surface=omit_permission_surface,
+        on_failure_supported=on_failure_supported,
     ) + _validate_daemon_forwarders(merged, omit_permission_surface=omit_permission_surface)
     if problems:
         return _escalate(
@@ -564,6 +584,7 @@ def run_settings_merge(
             old_default,
             omit_permission_surface=omit_permission_surface,
             restore_permission_surface=restore_permission_surface,
+            on_failure_supported=on_failure_supported,
         )
 
     _write_atomically(client_path, _serialise(merged))

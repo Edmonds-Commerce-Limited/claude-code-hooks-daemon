@@ -2,20 +2,25 @@
 
 The decision hooks (PreToolUse, PermissionRequest) are registered with
 ``"onFailure": "block"`` so a forwarder crash refuses the call instead of
-letting it through. An install made before that change has the entry without
-the field; the merge must upgrade it. The merge's ownership rule (MERGE-SPEC,
-Plan 00176) makes the daemon forwarder daemon-owned and REBUILT from
-``canonical_hook_entry``, so a different value is overwritten and reported in
+letting it through, but ONLY when the installed Claude Code is known to honour
+the field: an older one may reject an unknown field and with it the whole
+settings file. The merge's ownership rule (MERGE-SPEC, Plan 00176) makes the
+daemon forwarder daemon-owned and REBUILT from ``canonical_hook_entry``, so the
+field follows the version gate in both directions and a change is reported in
 ``hooks_refreshed`` exactly as any other stale canonical field is.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from claude_code_hooks_daemon.constants.events import EventID
+from claude_code_hooks_daemon.daemon.cli import cmd_settings_merge
 from claude_code_hooks_daemon.install.settings_merge import (
     MergeStatus,
     merge_settings,
@@ -48,42 +53,40 @@ def _forwarder(settings: dict[str, Any], json_key: str) -> dict[str, Any]:
     return inner
 
 
-class TestAnOldInstallIsUpgraded:
+class TestAnOldInstallOnASupportedVersion:
     def test_both_decision_hooks_gain_on_failure_block(self) -> None:
-        merged, _ = merge_settings(_old_install(), _old_install())
+        merged, _ = merge_settings(_old_install(), _old_install(), on_failure_supported=True)
         for json_key in _FAIL_CLOSED:
             assert _forwarder(merged, json_key)[ON_FAILURE_KEY] == "block", json_key
 
     def test_the_upgrade_is_reported_as_a_refresh_of_exactly_those_events(self) -> None:
-        _, report = merge_settings(_old_install(), _old_install())
+        _, report = merge_settings(_old_install(), _old_install(), on_failure_supported=True)
         assert set(report.hooks_refreshed) == _FAIL_CLOSED
         assert report.changed is True
 
     def test_every_other_event_is_left_byte_identical(self) -> None:
         old = _old_install()
-        merged, _ = merge_settings(old, old)
+        merged, _ = merge_settings(old, old, on_failure_supported=True)
         for json_key in HOOK_EVENTS_IN_SETTINGS:
             if json_key in _FAIL_CLOSED:
                 continue
             assert merged["hooks"][json_key] == old["hooks"][json_key], json_key
 
     def test_the_merged_document_validates(self) -> None:
-        merged, _ = merge_settings(_old_install(), _old_install())
-        assert validate_settings_hooks(merged) == []
+        merged, _ = merge_settings(_old_install(), _old_install(), on_failure_supported=True)
+        assert validate_settings_hooks(merged, on_failure_supported=True) == []
 
     def test_a_merged_document_merges_again_with_no_change(self) -> None:
-        merged, _ = merge_settings(_old_install(), _old_install())
-        _, report = merge_settings(merged, merged)
+        merged, _ = merge_settings(_old_install(), _old_install(), on_failure_supported=True)
+        _, report = merge_settings(merged, merged, on_failure_supported=True)
         assert report.changed is False
 
-
-class TestADifferentValueFollowsTheOwnershipRule:
     def test_continue_is_rebuilt_to_block_and_reported(self) -> None:
         client = _old_install()
         _forwarder(client, "PreToolUse")[ON_FAILURE_KEY] = "continue"
-        merged, report = merge_settings(client, client)
+        merged, report = merge_settings(client, client, on_failure_supported=True)
         assert _forwarder(merged, "PreToolUse") == canonical_hook_entry(
-            EventID.PRE_TOOL_USE.bash_key
+            EventID.PRE_TOOL_USE.bash_key, on_failure_supported=True
         )
         assert "PreToolUse" in report.hooks_refreshed
 
@@ -91,17 +94,52 @@ class TestADifferentValueFollowsTheOwnershipRule:
         client = _old_install()
         own = {"type": "command", "command": "./ci/extra-gate.sh"}
         client["hooks"]["PreToolUse"].append({"hooks": [own]})
-        merged, _ = merge_settings(client, client)
+        merged, _ = merge_settings(client, client, on_failure_supported=True)
         assert merged["hooks"]["PreToolUse"][1] == {"hooks": [own]}
 
 
+class TestAnOldOrUnknownVersion:
+    def test_an_old_install_is_left_exactly_as_it_was(self) -> None:
+        old = _old_install()
+        merged, report = merge_settings(old, old)
+        assert merged == old
+        assert report.changed is False
+
+    def test_the_merged_document_validates_without_the_field(self) -> None:
+        merged, _ = merge_settings(_old_install(), _old_install())
+        assert validate_settings_hooks(merged) == []
+
+
 class TestOnDisk:
-    def test_run_settings_merge_writes_the_upgraded_file(self, tmp_path: Path) -> None:
+    def _paths(self, tmp_path: Path) -> tuple[Path, Path]:
         client_path = tmp_path / "settings.json"
         default_path = tmp_path / "default.json"
         client_path.write_text(json.dumps(_old_install()), encoding="utf-8")
         default_path.write_text(json.dumps(_old_install()), encoding="utf-8")
-        outcome = run_settings_merge(client_path, default_path)
+        return client_path, default_path
+
+    def test_run_settings_merge_writes_the_upgraded_file(self, tmp_path: Path) -> None:
+        client_path, default_path = self._paths(tmp_path)
+        outcome = run_settings_merge(client_path, default_path, on_failure_supported=True)
         assert outcome.status is MergeStatus.MERGED
         written = json.loads(client_path.read_text(encoding="utf-8"))
         assert _forwarder(written, "PermissionRequest")[ON_FAILURE_KEY] == "block"
+
+    @pytest.mark.parametrize(
+        ("version", "expect_field"),
+        [("2.1.337", True), ("2.1.294", False), (None, False)],
+    )
+    def test_the_cli_gates_on_the_installed_claude_code_version(
+        self, tmp_path: Path, version: str | None, expect_field: bool
+    ) -> None:
+        client_path, default_path = self._paths(tmp_path)
+        args = argparse.Namespace(
+            client=str(client_path),
+            new_default=str(default_path),
+            old_default=None,
+            installed_version_reader=lambda: version,
+        )
+        assert cmd_settings_merge(args) == 0
+        written = json.loads(client_path.read_text(encoding="utf-8"))
+        for json_key in _FAIL_CLOSED:
+            assert (ON_FAILURE_KEY in _forwarder(written, json_key)) is expect_field
