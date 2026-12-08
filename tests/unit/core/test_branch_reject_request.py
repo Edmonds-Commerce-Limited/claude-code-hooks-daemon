@@ -19,8 +19,6 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core.branch_reject import (
     MAX_REASONS_CHARS,
-    PROMPT_MARKER,
-    REVIEWER_AGENT_TYPE,
     KeepRecord,
     LedgerLine,
     RejectError,
@@ -32,6 +30,10 @@ from claude_code_hooks_daemon.core.branch_reject import (
     compose_prompt,
     issue_requests,
     new_id,
+)
+from claude_code_hooks_daemon.core.branch_reject_markers import (
+    PROMPT_MARKER,
+    REVIEWER_AGENT_TYPE,
     prompt_nonce,
 )
 
@@ -291,7 +293,7 @@ class TestRequesterReasons:
         assert f"gave these reasons: {REASONS}" in item.prompt
         assert "DEFENDER" in item.prompt
         assert "concede|keep" in item.prompt
-        assert "concede" not in item.prompt
+        assert "no-value" not in item.prompt
 
     def test_a_prompt_cannot_be_composed_without_reasons(self) -> None:
         with pytest.raises(RejectRefusedError, match="--reasons"):

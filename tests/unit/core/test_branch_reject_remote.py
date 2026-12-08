@@ -798,6 +798,85 @@ class TestDelete:
         assert isinstance(line, LedgerLine) and line.tip == judged
         assert isinstance(refusal, LedgerRefusal) and refusal.remote == REMOTE
 
+    def test_a_raced_tip_closes_and_comments_on_no_pull_request(
+        self,
+        origin_and_clone: tuple[Path, Path],
+        branches: BranchesConfig,
+        route: RejectRoute,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        origin, work = origin_and_clone
+        _issue(work, branches, route, _closed(work))
+        other = tmp_path / "racer2"
+        run_git(tmp_path, "clone", "-q", str(origin), str(other))
+        run_git(other, "config", "user.email", "t@example.invalid")
+        run_git(other, "config", "user.name", "Tester")
+        run_git(other, "checkout", "-q", "novel")
+        run_git(other, "commit", "-q", "--allow-empty", "-m", "raced in")
+        real = record_removal
+
+        def push_then_record(approval: RemovalApproval, scoped: RejectRoute) -> LedgerLine:
+            run_git(other, "push", "-q", "origin", "novel")
+            return real(approval, scoped)
+
+        monkeypatch.setattr(remote_route, "record_removal", push_then_record)
+        gh = FakeGh([_pr("OPEN", oid=_tip(work))])
+        with pytest.raises(RejectRefusedError, match="ledger records the refusal") as info:
+            remote_route.delete_rejected_remote(work, branches, "main", "novel", route, gh)
+        assert str(info.value).strip()
+        assert [c for c in gh.calls if c[:2] == ["pr", "close"]] == []
+
+    def test_open_prs_are_re_listed_after_the_delete_and_closed_best_effort(
+        self, work: Path, branches: BranchesConfig, route: RejectRoute
+    ) -> None:
+        tip = _tip(work)
+        _issue(work, branches, route, _closed(work))
+
+        class Late(FakeGh):
+            """Lists the PRs closed during the checks, open once the branch is gone."""
+
+            def __call__(self, args: Sequence[str]) -> str:
+                if list(args[:2]) == ["pr", "close"] and args[2] == "7":
+                    raise GhError("gh: forbidden")
+                if list(args[:2]) == ["pr", "list"] and "refs/heads/novel" not in _heads(work):
+                    self.payload = [
+                        {**_pr("OPEN", oid=tip), "number": 7},
+                        {**_pr("OPEN", oid=tip), "number": 8},
+                    ]
+                return super().__call__(args)
+
+        gh = Late([_pr(oid=tip)])
+        removal = remote_route.delete_rejected_remote(work, branches, "main", "novel", route, gh)
+        assert removal.closed_prs == (8,)
+        assert len(removal.pr_failures) == 1 and "#7" in removal.pr_failures[0]
+
+    def test_an_unlistable_pr_state_after_the_delete_is_reported_not_raised(
+        self, work: Path, branches: BranchesConfig, route: RejectRoute
+    ) -> None:
+        tip = _tip(work)
+        _issue(work, branches, route, _closed(work))
+
+        class Offline(FakeGh):
+            def __call__(self, args: Sequence[str]) -> str:
+                if list(args[:2]) == ["pr", "list"] and "refs/heads/novel" not in _heads(work):
+                    raise GhError("offline")
+                return super().__call__(args)
+
+        removal = remote_route.delete_rejected_remote(
+            work, branches, "main", "novel", route, Offline([_pr(oid=tip)])
+        )
+        assert "refs/heads/novel" not in _heads(work)
+        assert "could not be listed" in removal.pr_failures[0]
+
+    @pytest.mark.parametrize("reasons", ["ping @octocat now", "tick ``` @octocat ````"])
+    def test_requester_reasons_are_fenced_so_a_mention_does_not_ping(self, reasons: str) -> None:
+        fenced = remote_route._fenced(reasons)
+        fence = fenced.split("\n", 1)[0]
+        assert set(fence) == {"`"} and len(fence) >= 3
+        assert fenced == f"{fence}\n{reasons}\n{fence}"
+        assert fence not in reasons
+
     def test_a_used_verdict_is_refused_the_second_time(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:

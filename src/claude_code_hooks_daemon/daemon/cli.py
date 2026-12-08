@@ -8945,6 +8945,11 @@ def _delete_remote_branches(
             f"(no-value verdict; {carried})"
         )
         print(f"      requester's reasons: {removal.reasons or '(none recorded)'}")
+        if removal.closed_prs:
+            closed = ", ".join(f"#{n}" for n in removal.closed_prs)
+            print(f"      open pull request(s) closed with the votes: {closed}")
+        for failure in removal.pr_failures:
+            print(f"      WARNING: {failure}; close it by hand")
         _print_restore_lines(
             (
                 f"git push {shlex.quote(removal.remote)} "

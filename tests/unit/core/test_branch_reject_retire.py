@@ -440,6 +440,7 @@ class TestRetire:
         assert REASONS in comment
         assert verdict.reviewer.agent_id in comment
         assert "conceded" in comment
+        assert "```" in comment
         assert "refs/heads/novel" not in _heads(work)
 
     def test_a_merged_pr_at_another_head_does_not_stop_a_concession(
@@ -450,7 +451,7 @@ class TestRetire:
         _retire(work, branches, route, merged)
         assert "refs/heads/novel" not in _heads(work)
 
-    def test_a_failed_pr_close_deletes_nothing_and_records_the_refusal(
+    def test_a_failed_pr_close_is_reported_after_the_branch_is_deleted(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         class ClosingFails(FakeGh):
@@ -461,9 +462,10 @@ class TestRetire:
 
         failing = ClosingFails([_pr("OPEN", oid="b" * 40)])
         _issue(work, branches, route, failing)
-        with pytest.raises(RejectRefusedError, match="could not be closed"):
-            _retire(work, branches, route, failing)
-        assert "refs/heads/novel" in _heads(work)
+        removal = _retire(work, branches, route, failing)
+        assert "refs/heads/novel" not in _heads(work)
+        assert removal.closed_prs == ()
+        assert any("#" in f and "forbidden" in f for f in removal.pr_failures)
 
     def test_a_keep_by_the_defender_deletes_nothing_on_any_seat(
         self, work: Path, branches: BranchesConfig, route: RejectRoute

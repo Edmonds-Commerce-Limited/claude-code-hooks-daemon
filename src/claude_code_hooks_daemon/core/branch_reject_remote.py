@@ -269,17 +269,31 @@ def open_pr_numbers(prs: list[BranchPr]) -> tuple[int, ...]:
     return tuple(sorted(pr.number for pr in prs if pr.state == _STATE_OPEN))
 
 
+@dataclass(frozen=True)
+class PrCloseOutcome:
+    """Which pull requests a best-effort close closed, and why the others were not."""
+
+    closed: tuple[int, ...] = ()
+    failures: tuple[str, ...] = ()
+
+
 def close_open_prs(
     runner: GhRunner, repository: str, numbers: tuple[int, ...], comment: str
-) -> None:
-    """Close each pull request with ``comment``; raises RejectRefusedError if gh refuses."""
+) -> PrCloseOutcome:
+    """Close each pull request with ``comment``, whatever happens to the others.
+
+    A gh refusal on one number is recorded in the outcome and the rest are still tried.
+    """
+    closed: list[int] = []
+    failures: list[str] = []
     for number in numbers:
         try:
             runner(["pr", "close", str(number), "-R", repository, "--comment", comment])
         except GhError as exc:
-            raise RejectRefusedError(
-                f"pull request #{number} could not be closed ({exc}); the branch is not deleted"
-            ) from exc
+            failures.append(f"pull request #{number} could not be closed ({exc})")
+        else:
+            closed.append(number)
+    return PrCloseOutcome(closed=tuple(closed), failures=tuple(failures))
 
 
 #: Review threads asked for per PR. A page with more is unreadable, never partly read.
@@ -518,6 +532,15 @@ class RemoteRemoval:
     tip: str
     pr_number: int | None
     reasons: str
+    closed_prs: tuple[int, ...] = ()
+    pr_failures: tuple[str, ...] = ()
+
+
+def _fenced(text: str) -> str:
+    """``text`` in a code fence no backtick run inside it can end, so `@name` never pings."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{text}\n{fence}"
 
 
 def _votes_comment(approval: RemovalApproval) -> str:
@@ -527,9 +550,23 @@ def _votes_comment(approval: RemovalApproval) -> str:
     )
     return (
         f"Closed by the hooks daemon: branch `{approval.branch}` at {approval.tip[:12]} "
-        f"was removed by vote. Requester's reasons: {approval.reasons}. The defender "
-        f"({voters}) conceded it could make no case for keeping the work."
+        f"was removed by vote. The defender ({voters}) conceded it could make no case "
+        f"for keeping the work. Requester's reasons:\n\n{_fenced(approval.reasons)}"
     )
+
+
+def _close_prs_after_delete(
+    runner: GhRunner, subject: RemoteSubject, approval: RemovalApproval
+) -> PrCloseOutcome:
+    """Re-list the open pull requests NOW, then close them; never raises.
+
+    The branch is already gone, so a gh failure is reported, not refused.
+    """
+    try:
+        numbers = open_pr_numbers(branch_prs(runner, subject.repository, subject.name))
+    except RejectRefusedError as exc:
+        return PrCloseOutcome(failures=(f"open pull requests could not be listed: {exc}",))
+    return close_open_prs(runner, subject.repository, numbers, _votes_comment(approval))
 
 
 def delete_rejected_remote(
@@ -547,7 +584,9 @@ def delete_rejected_remote(
     :func:`approve_removal` with verdicts of exactly this remote scope and tip;
     :func:`record_removal` (the ledger line and the
     exclusive single-use claim, before git); then the leased push. A git refusal is
-    recorded with :func:`record_git_refusal` and raised as RejectRefusedError.
+    recorded with :func:`record_git_refusal` and raised as RejectRefusedError, with no
+    pull request touched. Only after the delete are the open pull requests re-listed
+    and closed, best effort; RemoteRemoval reports the closed and the failed ones.
     """
     subject = check_subject(repo, branches, default, name, runner)
     scoped = replace(route, default_ref=subject.default_ref)
@@ -560,11 +599,6 @@ def delete_rejected_remote(
         remote=subject.remote,
     )
     line = record_removal(approval, scoped)
-    try:
-        close_open_prs(runner, subject.repository, subject.open_prs, _votes_comment(approval))
-    except RejectRefusedError as exc:
-        record_git_refusal(line, str(exc), scoped)
-        raise
     gone, refusals = branch_cleanup.push_leased_deletes(
         subject.top, subject.remote, {name: approval.tip}
     )
@@ -578,12 +612,15 @@ def delete_rejected_remote(
                 f"ledger {route.ledger_path} wrongly records this branch as removed"
             ) from exc
         raise RejectRefusedError(f"{detail}; the ledger records the refusal")
+    outcome = _close_prs_after_delete(runner, subject, approval)
     return RemoteRemoval(
         remote=subject.remote,
         name=name,
         tip=approval.tip,
         pr_number=subject.pr_number,
         reasons=approval.reasons,
+        closed_prs=outcome.closed,
+        pr_failures=outcome.failures,
     )
 
 
@@ -624,6 +661,7 @@ __all__ = [
     "PR_PAGE_LIMIT",
     "REVIEW_THREAD_PAGE_LIMIT",
     "BranchPr",
+    "PrCloseOutcome",
     "RemoteRemoval",
     "RemoteSubject",
     "branch_prs",
