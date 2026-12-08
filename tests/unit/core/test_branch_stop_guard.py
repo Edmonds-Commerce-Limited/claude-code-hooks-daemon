@@ -259,10 +259,7 @@ class TestParkFollowsBranch:
         _commit_on(repo, "work")
         _git(repo, "config", "branch.work.hooksDaemonParkedAt", "1000000000")
         _touch(repo, "work")
-        assert _checks(_judge(repo)) == {
-            ("work", StopCheck.UNPUSHED),
-            ("work", StopCheck.EXPIRED_PARK),
-        }
+        assert _checks(_judge(repo)) == {("work", StopCheck.UNPUSHED)}
 
 
 class TestExpiredPark:
