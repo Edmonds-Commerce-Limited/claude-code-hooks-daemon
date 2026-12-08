@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 import pytest
+from tests.load_scaling import scaled_seconds
 
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision
@@ -910,4 +911,4 @@ class TestBehaviourParameterDurations:
         line = "a cooldown needs about 3 minutes, " + "cooldown 5 minutes, " * 10000
         start = time.perf_counter()
         handler.matches(_write(line))
-        assert time.perf_counter() - start < 1.0
+        assert time.perf_counter() - start < scaled_seconds(1.0)
