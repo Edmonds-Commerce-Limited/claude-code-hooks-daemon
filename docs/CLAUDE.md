@@ -14,5 +14,6 @@
 | Claude Code plugins beside the daemon | `docs/guides/CLAUDE_CODE_PLUGINS.md`    |
 | Subagent model tiers (human guide)    | `docs/guides/SUBAGENT_MODEL_TIERS.md`   |
 | Session-state JSON contract, schemas  | `docs/guides/SESSION_STATE_CONTRACT.md` |
+| Logo, palette, brand usage rules      | `docs/brand/README.md`                  |
 
 **When adding new content**: put it in the canonical file and add a link from any other file that needs to mention it. Do not copy-paste the content.
