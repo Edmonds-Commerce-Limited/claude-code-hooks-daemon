@@ -16,13 +16,14 @@ from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core import branch_stop_guard as stop_guard_module
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 from claude_code_hooks_daemon.core.branch_keep import keep_branch
-from claude_code_hooks_daemon.core.branch_park import park_branch
+from claude_code_hooks_daemon.core.branch_park import park_branch, park_history_for
 from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY, touched_by_session
 from claude_code_hooks_daemon.core.branch_stop_guard import (
     StopCheck,
     StopJudgement,
     judge_stop,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from tests.support.git_fixtures import age_branch_reflog
 
 SESSION = "sess-1"
@@ -262,6 +263,43 @@ class TestParkFollowsBranch:
         assert _checks(_judge(repo)) == {("work", StopCheck.UNPUSHED)}
 
 
+class TestExpiredPark:
+    """Plan 00637 D9: an expired park holds the owner's stop and is only named to others."""
+
+    @staticmethod
+    def _expired(repo: Path) -> None:
+        _branch(repo, "work")
+        _park(repo, "work")
+        history = park_history_for(repo, "work")
+        assert history is not None
+        _git(repo, "config", f"hooksdaemon.park-{history.first_tip}.firstat", "1000000000")
+
+    def test_the_session_that_touched_it_is_blocked(self, repo: Path) -> None:
+        self._expired(repo)
+        _touch(repo, "work")
+        found = [f for f in _judge(repo).findings if f.check == StopCheck.EXPIRED_PARK]
+        assert [(f.branch, f.advisory) for f in found] == [("work", False)]
+
+    def test_both_routes_are_named(self, repo: Path) -> None:
+        self._expired(repo)
+        _touch(repo, "work")
+        (finding,) = [f for f in _judge(repo).findings if f.check == StopCheck.EXPIRED_PARK]
+        assert any("branch-reject" in command for command in finding.commands)
+        assert any("resume" in command for command in finding.commands)
+        assert "complete" in finding.note
+
+    def test_another_session_is_told_but_not_blocked(self, repo: Path) -> None:
+        self._expired(repo)
+        found = [f for f in _judge(repo).findings if f.check == StopCheck.EXPIRED_PARK]
+        assert [(f.branch, f.advisory) for f in found] == [("work", True)]
+
+    def test_an_unexpired_park_raises_nothing(self, repo: Path) -> None:
+        _branch(repo, "work")
+        _park(repo, "work")
+        _touch(repo, "work")
+        assert _judge(repo).findings == ()
+
+
 class TestMerged:
     def test_branch_only_fast_forwarded_is_not_merged_work(
         self, repo: Path, tmp_path: Path
@@ -359,7 +397,7 @@ class TestMerged:
         _touch(repo, "work", AGENT)
         cfg = BranchesConfig()
         inventory = build_inventory(repo, cfg)
-        real_run_git = stop_guard_module.run_git
+        real_run_git = run_git
 
         def failing_worktree_list(cwd: Path, *args: str, **kwargs: Any) -> Any:
             if args[:2] == ("worktree", "list"):

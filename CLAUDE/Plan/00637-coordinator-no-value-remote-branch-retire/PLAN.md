@@ -153,7 +153,7 @@ session.
   `test_branch_reject_digest.py`, config model tests (key removed). Config
   change and upgrade note in the holding area. Acceptance: live
   `branch-reject report` line after a voted deletion, no bundle on disk.
-- [ ] ⬜ **Task 4.6** (D9): time-boxed parking. Park clock from the first
+- [x] ✅ **Task 4.6** (D9): time-boxed parking. Park clock from the first
   park of the same work; re-park past `branches.parked.max_age_days` refused;
   an expired park counts in the open pool; the stop guard blocks the owning
   or touching session on it (others are only told) and,
@@ -162,7 +162,7 @@ session.
   `test_branch_park_record.py`, sweep and stop-guard tests (the stop verdict
   is a block). Acceptance: live re-park of an expired park refused with both
   routes.
-- [ ] ⬜ **Task 4.7** (D10): BLOCKED state. `branch-block <branch> --on <ref>`
+- [x] ✅ **Task 4.7** (D10): BLOCKED state. `branch-block <branch> --on <ref>`
   (issue, PR, plan, branch; unresolvable refuses; a branch blocker that is
   parked or blocked refuses, so no cycles); own pool line; no park clock;
   returns to open work when the blocker resolves. Tests: the park record and
