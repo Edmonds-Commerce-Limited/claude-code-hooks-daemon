@@ -378,9 +378,7 @@ class TestATrailerCommitParkKeepsTheClock:
     """A park that writes a trailer commit keeps the first park's clock (ported from Task 4.9)."""
 
     def _park_with_commit(self, repo: Path, reason: str) -> None:
-        park_branch(
-            repo, "work", reason=reason, remote="origin", push=False, max_age_days=_MAX_AGE
-        )
+        park_branch(repo, "work", reason=reason, remote="origin", push=False, max_age_days=_MAX_AGE)
 
     def test_a_trailer_re_park_with_a_new_reason_keeps_the_first_park_time(
         self, repo: Path
