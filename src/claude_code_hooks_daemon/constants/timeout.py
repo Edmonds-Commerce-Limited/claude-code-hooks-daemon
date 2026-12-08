@@ -388,6 +388,12 @@ class Timeout:
     # would time out on ordinary latency; bounded so a dead remote cannot hang
     # the CLI. A timeout is reported and never counts as proof.
     GIT_LS_REMOTE = 30
+    # Issue #485: the remote-delete proof's one shared `git ls-remote` (branch tips,
+    # the refs that proved them, and the default when a branch was judged unmerged)
+    # runs on the GIT_CONTEXT base scaled by host load, bounded by this ceiling so
+    # it stays well inside the guard path's CHAIN_DEADLINE_DEFAULT. A timeout is a
+    # failure: it confirms nothing, and an unmerged branch then gets the last-fetch caveat.
+    GIT_REMOTE_PROOF_LISTING_MAX = 10
     # 300 seconds (`git worktree remove` from `worktree-reap --reap`). Unlike
     # the metadata calls GIT_CONTEXT is sized for, this DELETES the whole tree,
     # and an agent worktree carries its own venv, so the runtime scales with the
