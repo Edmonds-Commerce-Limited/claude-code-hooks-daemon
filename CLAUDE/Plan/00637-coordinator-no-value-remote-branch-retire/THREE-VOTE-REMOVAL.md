@@ -32,6 +32,8 @@ is BLOCKED, naming the blocker, which is not parking.
   unmoved park past `branches.parked.max_age_days` is STALE but a re-park with
   a NEW reason renews it without limit (`_refuse_same_reason` only refuses the
   same reason).
+- `admit_request` also closes the route after two keep verdicts for the same
+  work (`len(related) >= 2`), with no exit.
 - Human-directed text: `admit_request` ("a human must decide"),
   `branch_creation_guard` and `core/branch_creation.py` ("the human deletes
   them themselves", "a human confirmed it").
@@ -71,33 +73,47 @@ the tip, and final for that tip. Rationale: the owner's "third and final vote".
 Finality stops re-rolling the vote until a desired answer appears, which the
 existing "a keep is final for that tip" rule already guards.
 
-**D5. Vote 3 also runs when the stakes rise.** Vote 3 is required even on a
-concession when (a) the removal rate is past `two_reviewer_after`, or (b) the
-branch has unresolved review threads. The threads are quoted to votes 2 and 3
-as evidence instead of refusing outright. Rationale: keeps the existing rate
-escalation's intent (more scrutiny when many removals happen) inside the vote
-structure; and the Q66 (a) "never with open review comments" refusal had no exit
-but a human resolving the threads, which the owner has now ruled unworkable.
-`refuse_after` stays as a pacing brake: it refuses for now and names when the
-window reopens, never asking a human.
+**D5. Unresolved review threads force vote 3.** A branch with unresolved PR
+review threads goes to the vote instead of being refused; the threads are
+quoted to votes 2 and 3 as evidence, and vote 3 is required even on a
+concession. Owner ruling (JOURNAL 2026-12-08 154411Z, "YES clean up dont leave
+landmines"). The rate window stays a pacing brake only: past `refuse_after` a
+deletion both votes agreed on is DEFERRED, never refused and never routed to a
+human, and the message names when the window reopens; the agreed verdict stays
+valid for that tip until then. `two_reviewer_after` no longer adds a vote: the
+owner's rule is that agreement deletes with no further step. Designer choice,
+for the owner to overturn: keeping the pacing brake at all.
 
 **D6. Unresolved reviews never escalate to a human.** A vote that ends with no
-verdict (failed, killed, withdrawn) is re-dispatched; past
-`MAX_UNRESOLVED_REVIEWS` the decider is dispatched on what exists. Rationale:
-"a human must decide what happens to it" is exactly the copy-paste duty the
-owner removed.
+verdict (failed, killed, withdrawn) is re-dispatched by the requesting thread
+(the daemon cannot dispatch agents; `branch-reject status` tells the thread
+what to dispatch next). Past `MAX_UNRESOLVED_REVIEWS` for a vote, the next
+vote is dispatched on what exists (a vote 2 with no answer counts as keep, so
+vote 3 runs); vote 3 failing `MAX_UNRESOLVED_REVIEWS` times leaves the branch
+in the open pool as unfinished work, named by the creation guard, never asked
+of a human. Rationale: "a human must decide what happens to it" is exactly the
+copy-paste duty the owner removed.
 
-**D7. KEEP creates tracked completion work.** A vote-2 keep that vote 3
-upholds (or a vote-3 `complete`) writes a completion record on the branch
-(`branch-keep` machinery, with the date rule of Plan 00641) that must cite a
-plan task or a GitHub issue; until the citation exists the creation guard names
-the branch as "kept, no completion work" and counts it against the open pool.
-The record ends when the branch merges. Expiry of its date does NOT reopen the
-vote for the same tip: it surfaces the branch as overdue completion in the
-sweep and the creation guard. Rationale: "keep does not mean leave it hanging
-around ... anything with value must be COMPLETED". The requesting thread files
-the work, not the daemon, because only the thread knows where the work belongs
-and the issue-filing guards apply to it.
+**D7. KEEP creates tracked completion work that must end.** Only a vote-3
+`complete` writes a completion record (a vote-2 keep is not final; it only
+triggers vote 3). The record uses the `branch-keep` machinery with the date
+rule of Plan 00641 and must cite a plan task or a GitHub issue; until the
+citation exists the creation guard names the branch as "kept, no completion
+work". A kept branch counts in the open pool throughout. The record ends when
+the branch merges. When its date passes with no new commit on the branch since
+the vote, the tip-bound finality of D4 lapses: the branch goes back to the vote
+with the overdue record quoted as evidence (vote 2 primed with "kept on
+<date>, not completed"). A branch that moved is still being worked; its record
+can be extended once by the Plan 00641 rule, after which the same lapse
+applies. Rationale: "keep does not mean leave it hanging around ... MUST be
+either COMPLETED or REMOVED". The requesting thread files the work, not the
+daemon, because only the thread knows where the work belongs and the
+issue-filing guards apply to it.
+
+The existing `admit_request` rule "two keep verdicts close the route for this
+work" is removed: under three votes it is a permanent removal lock with no
+exit, the landmine the owner ruled out. Finality per tip (D4) and the lapse
+above replace it.
 
 **D8. No recovery bundles.** `write_bundle`, `bundle_problems`,
 `restore_commands`, the bundle field of the ledger and the `bundle_dir` config
@@ -117,17 +133,21 @@ the daemon stops reading them.
 FIRST park of the same work (the existing `same_work` relation: name, tip or a
 shared unique commit), not from the latest park. A re-park with a new reason
 is allowed only while that total is inside `branches.parked.max_age_days`.
-Past it, `branch-park` refuses and every surface (sweep, creation guard, stop
-guard) names exactly two routes: resume and complete it, or
-`branch-reject request`. Rationale: "when this time limit runs out the work
-MUST be either COMPLETED or REMOVED"; today's new-reason renewal is an
-unbounded silent re-park.
+Past it, `branch-park` refuses, the branch counts in the open pool (not the
+parked pool), and the sweep, creation guard and stop guard name exactly two
+routes: resume and complete it, or `branch-reject request`. The stop guard
+BLOCKS a stop that leaves an expired park unaddressed, as it does for other
+unfinished branch work; the creation guard counts it toward the cap. Rationale:
+"when this time limit runs out the work MUST be either COMPLETED or REMOVED";
+today's new-reason renewal is an unbounded silent re-park.
 
 **D10. BLOCKED is a separate state that names its blocker.** `branch-block <branch> --on <ref>` records a blocker that the daemon can resolve: a GitHub
 issue or PR, a plan number, or another branch. A free-text or unresolvable
 blocker refuses. A blocked branch has its own pool line, does not run the park
 clock, and returns to open work (with the park clock where it left off) when
-the blocker resolves (issue/PR closed, plan terminal, branch merged). Rationale:
+the blocker resolves (issue/PR closed, plan terminal, branch merged). A branch
+blocker must itself be open work (not parked, not blocked), so no chain or
+cycle of blocks escapes the park clock. Rationale:
 "if the work is genuinely on stop or blocked then that is a separate
 situation". Requiring a checkable blocker stops BLOCKED becoming parking with a
 different label.
