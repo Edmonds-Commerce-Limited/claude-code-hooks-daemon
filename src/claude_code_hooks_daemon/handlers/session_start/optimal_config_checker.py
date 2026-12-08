@@ -296,8 +296,9 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
             "name": _CODE_MODE_CHECK_NAME,
             "passed": True,
             "current": f"On ({_CODE_MODE_ENV_VAR}=1)" if enabled else "Off (experimental opt-in)",
+            "info": True,
             "why": _CODE_MODE_CHECK_WHY,
-            "fix": f'To try it: export {_CODE_MODE_ENV_VAR}="1"',
+            "fix": "" if enabled else f'To try it: export {_CODE_MODE_ENV_VAR}="1"',
             "where": "~/.bashrc, ~/.zshrc, or settings.json env section",
             "docs": DOCS_URL,
         }

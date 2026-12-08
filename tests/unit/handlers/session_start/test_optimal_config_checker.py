@@ -130,20 +130,26 @@ class TestCodeModeCheck:
         """CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 reports Code Mode as on."""
         check = self._code_mode(handler, {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"})
         assert check["passed"] is True
-        assert "on" in check["current"].lower()
+        assert check["current"].startswith("On")
+        assert "off" not in check["current"].lower()
         assert "warn" not in check
+        assert check["info"] is True
+        assert check["fix"] == ""
 
     def test_unset_is_informational_only(self, handler: Any) -> None:
         """Off is not a misconfiguration: it passes and carries no warn flag."""
         check = self._code_mode(handler, {})
         assert check["passed"] is True
         assert "warn" not in check
+        assert check["info"] is True
         assert "off" in check["current"].lower()
+        assert "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" in check["fix"]
 
     def test_zero_is_informational_only(self, handler: Any) -> None:
         """A value other than 1 is off, and still passes."""
         check = self._code_mode(handler, {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "0"})
         assert check["passed"] is True
+        assert "warn" not in check
         assert "off" in check["current"].lower()
 
 
