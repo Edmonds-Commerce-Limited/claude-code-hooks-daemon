@@ -129,7 +129,8 @@ class TestPlansVerbs:
         self, hybrid: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         assert _plans(hybrid, "query", field="worktree") == 0
-        assert capsys.readouterr().out.strip() == str(hybrid / "untracked" / "plan-meta")
+        resolved = (hybrid / "untracked" / "plan-meta").resolve()
+        assert capsys.readouterr().out.strip() == str(resolved)
 
     def test_query_storage_in_tree_mode(
         self, tree: Path, capsys: pytest.CaptureFixture[str]

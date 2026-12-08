@@ -23,7 +23,7 @@ from claude_code_hooks_daemon.plans_meta import (
     push_plans,
 )
 
-_QUERY_FIELDS = ("storage", "worktree", "highest")
+_QUERY_FIELDS = ("storage", "worktree", "highest", "branch")
 
 
 def _resolve_root(args: argparse.Namespace) -> Path | None:
@@ -58,7 +58,9 @@ def _query(meta: PlansMeta, field: str) -> int:
     if field == "storage":
         print(meta.storage)
     elif field == "worktree":
-        print(meta.worktree)
+        print(meta.worktree.resolve())
+    elif field == "branch":
+        print(meta.branch)
     else:
         print(meta_highest_number(meta))
     return 0
@@ -124,4 +126,7 @@ def register_plans_parser(subparsers: _SubParsersAction[argparse.ArgumentParser]
             default=argparse.SUPPRESS,
             help="Project root override (default: auto-detected)",
         )
-    parser.set_defaults(func=cmd_plans, project_root=None)
+    # No project_root default here: the CLI's global --project-root (which the
+    # bin/hooks-daemon wrapper always passes) supplies it, and a default set on
+    # this subparser would overwrite that value.
+    parser.set_defaults(func=cmd_plans)
