@@ -45,6 +45,7 @@ from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_do
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     SEE_SUBMODULES,
+    load_meta_worktree_spec,
     parse_worktree_porcelain,
     run_git,
 )
@@ -76,6 +77,7 @@ class StopCheck(StrEnum):
     MERGED = "merged but not deleted"
     DORMANT = "dormant past the block stage"
     OVER_CAP = "open pool over cap"
+    META_UNCOMMITTED = "uncommitted plan work in the meta worktree"
 
 
 @dataclass(frozen=True)
@@ -385,12 +387,39 @@ def judge_stop(
         )
         findings.extend(found)
         incomplete = incomplete or not finished
+    findings.extend(_meta_findings(repo, clock))
     return StopJudgement(
         tuple(findings),
         tips,
         incomplete,
         own=frozenset(own),
         touched_by={name: frozenset(touches[name]) for name in tips},
+    )
+
+
+def _meta_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
+    """Uncommitted plan work in the meta worktree, as an advisory pointing at ``plans commit``.
+
+    The meta branch is never judged like a work branch (no push or park is asked for);
+    this is its one check. Nothing in ``tree`` storage, with no worktree on disk, or
+    when git cannot answer inside the budget.
+    """
+    main = budget.main_worktree()
+    spec = load_meta_worktree_spec(main if main is not None else repo)
+    if spec is None or not spec.worktree.is_dir():
+        return ()
+    result = budget.git(spec.worktree, "status", "--porcelain")
+    if result is None or result.returncode != 0 or not result.stdout.strip():
+        return ()
+    return (
+        StopFinding(
+            branch=spec.branch,
+            check=StopCheck.META_UNCOMMITTED,
+            tip="",
+            commands=(f"{daemon_cli_command_for_docs('plans', 'commit')} <paths> -m <message>",),
+            advisory=True,
+            worktree=spec.worktree,
+        ),
     )
 
 

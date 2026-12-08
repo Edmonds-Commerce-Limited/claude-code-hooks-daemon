@@ -21,12 +21,17 @@ reintroduced one layer up. The filesystem cannot have that gap.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
+
+logger = logging.getLogger(__name__)
 
 _PLAN_DOCUMENT: Final[str] = "PLAN.md"
 
@@ -56,6 +61,9 @@ class PlanMatch:
     path: str
     title: str | None
     status: str | None
+    # Which store holds the plan: "tree" (tracked in the code tree) or "plans"
+    # (the meta branch, Plan 00649). Shown only when hybrid storage is on.
+    store: str = "tree"
 
 
 def _read_header(plan_document: Path) -> str:
@@ -147,5 +155,53 @@ def find_plans(
             )
         )
 
+    matches.sort(key=lambda match: (match.number, match.path))
+    return matches
+
+
+def find_plans_in_ref(
+    repo: Path, ref: str, query: str, *, search_body: bool = False, store: str
+) -> list[PlanMatch]:
+    """Like :func:`find_plans`, reading a git ref instead of a directory.
+
+    Used when the meta worktree is not mounted (a fresh clone, CI): only the
+    fetched branch is needed. Paths are relative to the ref's root.
+    """
+    listing = run_git(repo, "ls-tree", "-r", "--name-only", ref, timeout=Timeout.GIT_WORKTREE)
+    if listing.returncode != 0:
+        logger.warning("cannot list plans in %s: %s", ref, listing.stderr.strip())
+        return []
+    needle = " ".join(query.split()).lower()
+    numeric = int(needle) if needle.isdigit() else None
+    matches: list[PlanMatch] = []
+    for path in listing.stdout.splitlines():
+        folder, _, leaf = path.rpartition("/")
+        if leaf != _PLAN_DOCUMENT:
+            continue
+        folder_name = folder.rpartition("/")[2]
+        number_match = _PLAN_FOLDER.match(folder_name)
+        if number_match is None:
+            continue
+        number = int(number_match.group(1))
+        shown = run_git(repo, "show", f"{ref}:{path}", timeout=Timeout.GIT_WORKTREE)
+        if shown.returncode != 0:
+            logger.warning("cannot read %s:%s: %s", ref, path, shown.stderr.strip())
+        text = shown.stdout if shown.returncode == 0 else ""
+        header = text[:_HEADER_BYTES]
+        title = _first_group(_TITLE_LINE, header)
+        haystack = f"{folder_name} {title or ''}".lower()
+        if search_body and needle:
+            haystack = f"{haystack}\n{' '.join(text[:_BODY_BYTES].split()).lower()}"
+        if needle and numeric != number and needle not in haystack:
+            continue
+        matches.append(
+            PlanMatch(
+                number=number,
+                path=folder,
+                title=title,
+                status=_first_group(_STATUS_LINE, header),
+                store=store,
+            )
+        )
     matches.sort(key=lambda match: (match.number, match.path))
     return matches

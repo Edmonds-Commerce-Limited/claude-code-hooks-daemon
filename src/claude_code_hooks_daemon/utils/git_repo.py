@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Final, Protocol, TypeVar
+from typing import TYPE_CHECKING, Final, Protocol, TypeVar
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -50,6 +50,9 @@ from claude_code_hooks_daemon.utils.secret_file_matching import (
     path_is_protected,
     resolve_configured_patterns,
 )
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
 
 logger = logging.getLogger(__name__)
 
@@ -888,6 +891,80 @@ def is_worktree_of_repo(checkout: Path, project_root: Path) -> bool:
         return False
     checkout_common = _common_git_dir(checkout)
     return checkout_common is not None and checkout_common == _common_git_dir(project_root)
+
+
+@dataclass(frozen=True)
+class MetaWorktreeSpec:
+    """The configured meta branch and where its shared worktree sits (Plan 00649)."""
+
+    branch: str
+    worktree: Path
+
+
+def meta_worktree_spec_from_config(
+    main_checkout: Path, config: PlanWorkflowConfig
+) -> MetaWorktreeSpec | None:
+    """The meta worktree a loaded ``plan_workflow`` config names, or None in ``tree`` storage."""
+    if config.storage == "tree":
+        return None
+    return MetaWorktreeSpec(
+        branch=config.meta_branch, worktree=main_checkout / config.meta_worktree
+    )
+
+
+def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
+    """The meta worktree ``main_checkout``'s config names, or None in ``tree`` storage."""
+    # Imported here: config imports this module's neighbours, so a top-level import cycles.
+    from claude_code_hooks_daemon.config.models import Config
+
+    config = Config.load_or_default(Config.project_config_path(main_checkout))
+    return meta_worktree_spec_from_config(main_checkout, config.plan_workflow)
+
+
+def meta_worktree_for_checkout(checkout: Path) -> Path | None:
+    """The resolved meta worktree of the repository ``checkout`` belongs to, else None.
+
+    ``checkout`` may be the main checkout or any linked worktree; the config is read
+    from the main checkout, where the meta worktree sits. None in ``tree`` storage,
+    outside a repository, or when the main checkout cannot be placed.
+    """
+    spec = _meta_spec_for_checkout(checkout)
+    return spec.worktree.resolve() if spec is not None else None
+
+
+def meta_branch_for_checkout(checkout: Path) -> str | None:
+    """The configured meta branch of the repository ``checkout`` belongs to, else None.
+
+    None in ``tree`` storage or outside a repository, so every caller's default
+    behaviour is untouched.
+    """
+    spec = _meta_spec_for_checkout(checkout)
+    return spec.branch if spec is not None else None
+
+
+def _meta_spec_for_checkout(checkout: Path) -> MetaWorktreeSpec | None:
+    """The meta worktree spec of the repository ``checkout`` belongs to, else None.
+
+    The meta worktree sits under the MAIN checkout, so that is found through the
+    common git directory (a path read, never a subprocess) and its config is the
+    one consulted.
+    """
+    common = _common_git_dir(checkout)
+    if common is None or common.name != _GIT_DIR_ENTRY:
+        return None
+    return load_meta_worktree_spec(common.parent)
+
+
+def is_meta_worktree(path: Path, branch: str | None, spec: MetaWorktreeSpec | None) -> bool:
+    """Whether a worktree is the plans meta worktree, which no tooling may reap or prune.
+
+    True for the configured meta worktree path, or any worktree that has the
+    configured meta branch checked out. Always False when ``spec`` is None
+    (``tree`` storage), so the default behaviour is untouched.
+    """
+    if spec is None:
+        return False
+    return path == spec.worktree or (branch is not None and branch == spec.branch)
 
 
 def git_output(cwd: Path, *args: str) -> str | None:

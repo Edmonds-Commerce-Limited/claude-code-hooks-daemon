@@ -32,6 +32,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from claude_code_hooks_daemon.utils.git_repo import meta_worktree_for_checkout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 
@@ -107,9 +108,17 @@ def contained_authored_path(
     # resolved candidate against an unresolved base would refuse every file in
     # such a checkout. `strict=False` keeps a not-yet-existing target
     # answerable: it resolves the parts that do exist.
-    if not path_is_relative_to(candidate.resolve(strict=False), boundary.resolve(strict=False)):
-        return None
-    return candidate
+    real = candidate.resolve(strict=False)
+    if path_is_relative_to(real, boundary.resolve(strict=False)):
+        return candidate
+    # Hybrid plan storage (Plan 00649): a mounted plan folder is a link into the
+    # meta worktree, which sits under the MAIN checkout and so outside this one
+    # (and outside every linked worktree). It is the one second allowed root;
+    # `tree` storage has none, so containment there is exactly as above.
+    meta = meta_worktree_for_checkout(boundary)
+    if meta is not None and path_is_relative_to(real, meta):
+        return candidate
+    return None
 
 
 def authored_path_exists(base: Path, target: str) -> bool:
