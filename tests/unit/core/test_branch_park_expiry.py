@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.config.models import BranchesConfig, BranchParkedConfig
 from claude_code_hooks_daemon.core.branch_creation import creation_report, read_pools
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchState,
@@ -126,7 +126,7 @@ class TestInventory:
 
     def test_parked_mode_off_leaves_the_old_rule(self, repo: Path) -> None:
         _park(repo, expired=True)
-        config = BranchesConfig(default="main", parked={"mode": "off"})
+        config = BranchesConfig(default="main", parked=BranchParkedConfig(mode="off"))
         assert build_inventory(repo, config).records["work"].expired_park is False
 
 
