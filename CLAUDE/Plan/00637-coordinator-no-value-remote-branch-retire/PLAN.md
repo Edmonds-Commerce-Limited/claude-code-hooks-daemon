@@ -158,7 +158,7 @@ session.
   `test_branch_park_record.py`, sweep and stop-guard tests (the stop verdict
   is a block). Acceptance: live re-park of an expired park refused with both
   routes.
-- [ ] ⬜ **Task 4.7** (D10): BLOCKED state. `branch-block <branch> --on <ref>`
+- [x] ✅ **Task 4.7** (D10): BLOCKED state. `branch-block <branch> --on <ref>`
   (issue, PR, plan, branch; unresolvable refuses; a branch blocker that is
   parked or blocked refuses, so no cycles); own pool line; no park clock;
   returns to open work when the blocker resolves. Tests: new

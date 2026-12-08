@@ -25,7 +25,11 @@ from claude_code_hooks_daemon.utils.git_config_write import (
     run_git_config_write,
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
-from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
+from claude_code_hooks_daemon.utils.github_issue_validity import (
+    GhError,
+    GhRunner,
+    make_gh_runner,
+)
 
 _ON_KEY = "hooksDaemonBlockedOn"
 _AT_KEY = "hooksDaemonBlockedAt"
@@ -81,6 +85,33 @@ class Lookups:
     gh: GhRunner
     plan_status: Callable[[int], str | None]
     default_ref: str
+
+
+def _plan_status_reader(repo: Path) -> Callable[[int], str | None]:
+    """Reads a plan's status text from the project's plan directory; None when no such plan."""
+
+    def read(number: int) -> str | None:
+        from claude_code_hooks_daemon.config.models import Config
+        from claude_code_hooks_daemon.plan_finder import find_plans
+
+        plan_dir = Config.load_or_default(Config.project_config_path(repo)).plan_workflow.directory
+        for match in find_plans(repo, plan_dir, ""):
+            if match.number == number:
+                # A plan archived under Completed/ is terminal whatever its header says.
+                archived = "Completed" in Path(match.path).parts
+                return "Complete" if archived else (match.status or "?")
+        return None
+
+    return read
+
+
+def default_lookups(repo: Path, default_ref: str) -> Lookups:
+    """The real lookups: ``gh`` bounded by its lookup timeout, the project's plan tree."""
+    return Lookups(
+        gh=make_gh_runner(cwd=repo),
+        plan_status=_plan_status_reader(repo),
+        default_ref=default_ref,
+    )
 
 
 def parse_blocker(text: str) -> Blocker:
@@ -248,7 +279,5 @@ def blocker_resolved(repo: Path, record: BlockRecord, lookups: Lookups) -> bool:
     tip = run_git(repo, "rev-parse", "--verify", "--quiet", f"{_HEADS}{rest}^{{commit}}")
     if tip.returncode != 0:
         return True
-    merged = run_git(
-        repo, "merge-base", "--is-ancestor", tip.stdout.strip(), lookups.default_ref
-    )
+    merged = run_git(repo, "merge-base", "--is-ancestor", tip.stdout.strip(), lookups.default_ref)
     return merged.returncode == 0

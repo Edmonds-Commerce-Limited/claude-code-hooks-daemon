@@ -33,6 +33,11 @@ from claude_code_hooks_daemon.constants.branch_guard import (
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.branch_block import (
+    blocker_resolved,
+    default_lookups,
+    read_block_records,
+)
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
     DormancyStage,
@@ -1008,14 +1013,36 @@ def _duplicates(new_name: str, groups: list[_Work], remote: str) -> list[_Work]:
 # --- the verdict ----------------------------------------------------------------------
 
 
+def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
+    """Branches blocked on a blocker that has not resolved: in no capped pool (Plan 00637 D10).
+
+    A blocker that cannot be read counts as resolved, so the branch stays counted as open.
+    """
+    records = read_block_records(repo)
+    if not records:
+        return frozenset()
+    lookups = default_lookups(repo, default or "HEAD")
+    return frozenset(
+        name for name, record in records.items() if not blocker_resolved(repo, record, lookups)
+    )
+
+
 def _pool_groups(
     repo: Path, config: BranchesConfig, refs: list[_Ref], default: str | None, labels: Labels
 ) -> list[_Work]:
     """Every connected piece of work with its pool: the one builder verdict and report use."""
+    blocked = _standing_blocks(repo, default)
     work_refs = _with_standing_parks(
         repo,
         config,
-        _owned_refs(repo, [ref for ref in refs if is_work_branch(ref.name, config, default)]),
+        _owned_refs(
+            repo,
+            [
+                ref
+                for ref in refs
+                if is_work_branch(ref.name, config, default) and ref.name not in blocked
+            ],
+        ),
     )
     merged = _merged_refnames(repo, config, refs, default)
     carried = _carried_refnames(repo, config, work_refs, refs, default, merged)

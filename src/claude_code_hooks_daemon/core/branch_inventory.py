@@ -53,6 +53,12 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from claude_code_hooks_daemon.config.models import DEFAULT_STACK_MAX_DEPTH, BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.branch_block import (
+    BlockRecord,
+    blocker_resolved,
+    default_lookups,
+    read_block_records,
+)
 from claude_code_hooks_daemon.core.branch_keep import read_branch_keeps
 from claude_code_hooks_daemon.core.branch_park import (
     ParkRecord,
@@ -177,6 +183,9 @@ class BranchState(StrEnum):
     #: ``prove_content`` (``branch-sweep --clean``); every other pass calls it LIVE.
     CONTENT_PRESERVED = "content-preserved"
     PARKED = "parked"
+    #: Waiting on a blocker the daemon can check (``branch-block``, Plan 00637 D10): in no
+    #: capped pool, no park clock, own line in the report; open work again once it resolves.
+    BLOCKED = "blocked"
     DORMANT = "dormant"
     LIVE = "live"
     UNCLASSIFIED = "not yet classified"
@@ -313,6 +322,8 @@ class BranchRecord:
     #: The branch's work was parked past ``parked.max_age_days`` in total (Plan 00637 D9):
     #: it counts as open work, and only resuming it or a branch-reject request ends it.
     expired_park: bool = False
+    #: The blocker a ``BLOCKED`` branch waits on (``issue:5``, ``plan:637``, ``branch:dep``).
+    blocked_on: str | None = None
 
     @property
     def cleanup_state(self) -> BranchState:
@@ -968,6 +979,7 @@ class _Pass:
         #: Why a (tip, target sha) pair went unmeasured this pass: the budget, or a git failure.
         self.unmeasured: dict[tuple[str, str], str] = {}
         self._park_records: dict[str, ParkRecord] | None = None
+        self._block_records: dict[str, BlockRecord] | None = None
         self._common_dir: Path | None = None
         self._reflogs: _ReflogRead | None = None
         self._common_dir_known = False
@@ -998,6 +1010,20 @@ class _Pass:
         if self._park_records is None:
             self._park_records = read_park_records(self.repo)
         return self._park_records
+
+    def standing_block(self, name: str, default: str | None) -> str | None:
+        """The blocker ``name`` still waits on, or None when it is not blocked or it resolved.
+
+        The records are read once per pass; a blocker is looked up only for a blocked
+        branch, and an unreadable lookup reads as resolved (the branch stays open work).
+        """
+        if self._block_records is None:
+            self._block_records = read_block_records(self.repo)
+        record = self._block_records.get(name)
+        if record is None:
+            return None
+        lookups = default_lookups(self.repo, default or "HEAD")
+        return None if blocker_resolved(self.repo, record, lookups) else record.blocker
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         """Whether ``ancestor`` is in ``descendant``'s history; False when git cannot say."""
@@ -1377,6 +1403,11 @@ def _classify(
     if verdict.unstarted:
         # Its tip is the default's, so the tip's age says nothing about the branch.
         return BranchRecord(state=BranchState.LIVE, reason=verdict.reason, **fixed, **facts, **own)
+    waiting_on = run.standing_block(name, context.default)
+    if waiting_on is not None:
+        return BranchRecord(
+            state=BranchState.BLOCKED, blocked_on=waiting_on, **fixed, **facts, **own
+        )
     expired = _park_clock_expired(run, name, context.moment)
     if expired:
         # Past the total parked time the work is open: the parked pool is a short pause.
