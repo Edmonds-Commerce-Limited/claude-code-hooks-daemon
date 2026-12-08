@@ -11,6 +11,7 @@ import logging
 import os
 import subprocess
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -379,6 +380,37 @@ class TestPush:
         _git(remote_project, "push", "--quiet", "origin", f"{stranger}:refs/heads/plans")
         with pytest.raises(PlansError, match="unrelated histor"):
             push_plans(meta)
+
+    def test_old_git_without_merge_tree_write_tree_fails_fast(
+        self, remote_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first = _meta_for(remote_project)
+        mount(first)
+        push_plans(first)
+        clone = _second_clone(remote_project, tmp_path)
+        second = _meta_for(clone)
+        mount(second)
+        _new_plan(first, "00002-from-a")
+        commit_plans(first, [first.worktree / "00002-from-a"], "Plan 00002: a")
+        _new_plan(second, "00003-from-b")
+        commit_plans(second, [second.worktree / "00003-from-b"], "Plan 00003: b")
+        push_plans(first)
+        head = _git(second.worktree, "rev-parse", "HEAD").stdout
+        real_run_git = plans_meta.run_git
+
+        def old_git(
+            cwd: Path, *args: str, timeout: float = 60, env: Mapping[str, str] | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            if "merge-tree" in args:
+                return subprocess.CompletedProcess(
+                    args, 129, "", "error: unknown option `write-tree'"
+                )
+            return real_run_git(cwd, *args, timeout=timeout, env=env)
+
+        monkeypatch.setattr(plans_meta, "run_git", old_git)
+        with pytest.raises(PlansError, match="2.38"):
+            push_plans(second)
+        assert _git(second.worktree, "rev-parse", "HEAD").stdout == head
 
     def test_conflict_aborts_leaving_the_worktree_untouched(
         self, remote_project: Path, tmp_path: Path
