@@ -33,6 +33,19 @@ class TestStorageValidation:
         with pytest.raises(ValidationError):
             PlanWorkflowConfig.model_validate({"meta_worktree": "/abs/path"})
 
+    @pytest.mark.parametrize(
+        "value",
+        [".", "src", "./", "untracked", "untracked/", "untracked/../src", "CLAUDE/plan-meta"],
+    )
+    def test_meta_worktree_must_be_subdirectory_of_untracked(self, value: str) -> None:
+        with pytest.raises(ValidationError):
+            PlanWorkflowConfig.model_validate({"meta_worktree": value})
+
+    @pytest.mark.parametrize("value", ["untracked/plan-meta", "./untracked/x/y"])
+    def test_meta_worktree_accepts_untracked_subdirectory(self, value: str) -> None:
+        config = PlanWorkflowConfig.model_validate({"meta_worktree": value})
+        assert config.meta_worktree.startswith("untracked/")
+
     def test_meta_branch_must_not_be_empty(self) -> None:
         with pytest.raises(ValidationError):
             PlanWorkflowConfig.model_validate({"meta_branch": ""})
