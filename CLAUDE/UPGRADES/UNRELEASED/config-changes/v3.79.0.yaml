@@ -1,0 +1,18 @@
+# Drafted by Plan 00637 Phase 4 (branches.reject.bundle_dir removed; recovery bundles are gone).
+version: "3.79.0"
+date: "UNRELEASED"
+
+breaking: true
+
+config_changes:
+  removed:
+    - key: branches.reject.bundle_dir
+      description: >-
+        The no-value branch removal route no longer writes a recovery bundle, so
+        the bundle directory is gone (Plan 00637 Phase 4, decision D8). The
+        branches.reject block rejects unknown keys, so a config that still sets
+        bundle_dir fails to load until the key is deleted.
+      migration_note: >-
+        Delete bundle_dir from branches.reject in .claude/hooks-daemon.yaml.
+        Bundles already written under untracked/branch-rejects are no longer
+        read and can be deleted.

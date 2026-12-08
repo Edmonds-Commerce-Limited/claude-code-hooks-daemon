@@ -45,7 +45,7 @@ from claude_code_hooks_daemon.utils.teamchat_seat import (
     TeamSeat,
 )
 from tests.support.git_fixtures import run_git
-from tests.unit.core.test_branch_reject import HOUR, NOW, OPUS, _items, _reviewer
+from tests.unit.core.test_branch_reject import HOUR, NOW, OPUS, REASONS, _items, _reviewer
 from tests.unit.core.test_branch_reject_remote import (
     PR,
     REMOTE,
@@ -86,7 +86,7 @@ def _issue(
 ) -> Verdict:
     """A coordinator's remote review: request, bound dispatch and a recorded verdict."""
     _subject, issued = remote_route.issue_remote_requests(
-        work, branches, "main", "novel", route, gh, coordinator=True
+        work, branches, "main", "novel", route, gh, reasons=REASONS, coordinator=True
     )
     (item,) = issued
     request = item.request
@@ -292,7 +292,7 @@ class TestRequest:
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         subject, issued = remote_route.issue_remote_requests(
-            work, branches, "main", "novel", route, NO_PR, coordinator=True
+            work, branches, "main", "novel", route, NO_PR, reasons=REASONS, coordinator=True
         )
         assert subject.pr_number is None
         (item,) = issued
@@ -306,7 +306,9 @@ class TestRequest:
         self, work: Path, branches: BranchesConfig, route: RejectRoute, gh: FakeGh
     ) -> None:
         with pytest.raises(RejectRefusedError):
-            remote_route.issue_remote_requests(work, branches, "main", "novel", route, gh)
+            remote_route.issue_remote_requests(
+                work, branches, "main", "novel", route, gh, reasons=REASONS
+            )
         assert not (route.store.root / "requests").exists()
 
     def test_an_open_review_comment_refuses_the_request(
@@ -315,7 +317,7 @@ class TestRequest:
         gh = FakeGh([_pr(oid="b" * 40)], threads={PR: review_threads(False)})
         with pytest.raises(RejectRefusedError, match="open review comment"):
             remote_route.issue_remote_requests(
-                work, branches, "main", "novel", route, gh, coordinator=True
+                work, branches, "main", "novel", route, gh, reasons=REASONS, coordinator=True
             )
         assert not (route.store.root / "requests").exists()
 
@@ -324,14 +326,23 @@ class TestRequest:
     ) -> None:
         gh = FakeGh([_pr(oid=_tip(work))], threads={PR: review_threads(False)})
         with pytest.raises(RejectRefusedError, match="open review comment"):
-            remote_route.issue_remote_requests(work, branches, "main", "novel", route, gh)
+            remote_route.issue_remote_requests(
+                work, branches, "main", "novel", route, gh, reasons=REASONS
+            )
 
     def test_an_unreadable_pr_lookup_refuses(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         with pytest.raises(RejectRefusedError, match="could not be read"):
             remote_route.issue_remote_requests(
-                work, branches, "main", "novel", route, FakeGh(GhError("x")), coordinator=True
+                work,
+                branches,
+                "main",
+                "novel",
+                route,
+                FakeGh(GhError("x")),
+                reasons=REASONS,
+                coordinator=True,
             )
 
     def test_the_removal_window_is_shared_with_local_removals(
@@ -349,15 +360,12 @@ class TestRequest:
                 reviewer_agent_ids=("r0",),
                 reviewer_models=(OPUS,),
                 reply_sha256s=("a" * 64,),
-                bundle_path="/m/x.bundle",
-                bundle_sha256="c" * 64,
-                restore_commands=("git branch local-scratch " + "1" * 40,),
                 removed_at=NOW - HOUR,
             ),
         )
         with pytest.raises(RejectRefusedError, match="removal rate"):
             remote_route.issue_remote_requests(
-                work, branches, "main", "novel", tight, NO_PR, coordinator=True
+                work, branches, "main", "novel", tight, NO_PR, reasons=REASONS, coordinator=True
             )
 
 
@@ -370,11 +378,11 @@ class TestRetire:
         removal = _retire(work, branches, route, NO_PR)
         assert "refs/heads/novel" not in _heads(work)
         assert (removal.tip, removal.pr_number) == (tip, None)
-        assert removal.bundle.is_file()
+        assert removal.reasons == REASONS
         (line,) = read_ledger(route.ledger_path)
         assert (line.branch, line.remote, line.tip) == ("novel", REMOTE, tip)
         assert line.verdict_ids == (verdict.verdict_id,)
-        assert line.bundle_path == str(removal.bundle)
+        assert line.reasons == REASONS
 
     def test_a_closed_pr_at_another_head_is_retired_by_a_coordinator(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
@@ -523,7 +531,8 @@ class TestDailyReport:
         assert tip[:12] in text
         assert verdict.verdict_id in text
         assert verdict.reviewer.agent_id in text
-        assert str(line.bundle_path) in text
+        assert f"reasons: {REASONS}" in text
+        assert "bundle" not in text
 
     def test_local_old_and_refused_lines_are_not_listed(self, tmp_path: Path) -> None:
         ledger = tmp_path / "ledger.jsonl"
@@ -535,9 +544,6 @@ class TestDailyReport:
             reviewer_agent_ids=("r1",),
             reviewer_models=(OPUS,),
             reply_sha256s=("a" * 64,),
-            bundle_path="/m/x.bundle",
-            bundle_sha256="c" * 64,
-            restore_commands=("git branch x " + "1" * 40,),
             removed_at=NOW,
         )
         append_ledger(ledger, base)
@@ -553,9 +559,6 @@ class TestDailyReport:
             reviewer_agent_ids=("r1", "r2"),
             reviewer_models=(OPUS,),
             reply_sha256s=("a" * 64,),
-            bundle_path="/m/x.bundle",
-            bundle_sha256="c" * 64,
-            restore_commands=("git branch x " + "1" * 40,),
             removed_at=NOW,
             remote=REMOTE,
         )

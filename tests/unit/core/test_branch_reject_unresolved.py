@@ -301,14 +301,14 @@ class TestIssueRequests:
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         route = _route(repo, store, config)
-        (first,) = issue_requests(repo, "feat", route)
+        (first,) = issue_requests(repo, "feat", route, reasons="superseded by the merged rewrite")
         store.write_dispatch(
             DispatchRecord(
                 nonce=first.request.nonce, session_id="s1", tool_use_id="t1", agent_id="a1"
             )
         )
         store.write_failure(_failure(first.request))
-        second = issue_requests(repo, "feat", route)
+        second = issue_requests(repo, "feat", route, reasons="superseded by the merged rewrite")
         assert len(second) == 2
         assert {item.request.reviewers_required for item in second} == {2}
         store.write_dispatch(
@@ -317,14 +317,17 @@ class TestIssueRequests:
             )
         )
         with pytest.raises(RejectRefusedError, match="a human must decide"):
-            issue_requests(repo, "feat", route)
+            issue_requests(repo, "feat", route, reasons="superseded by the merged rewrite")
 
     def test_a_dispatch_with_no_stop_raises_the_bar(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         _dispatched(repo, store)
         route = _route(repo, store, config)
-        assert len(issue_requests(repo, "feat", route)) == 2
+        assert (
+            len(issue_requests(repo, "feat", route, reasons="superseded by the merged rewrite"))
+            == 2
+        )
 
 
 class TestApproval:
@@ -354,7 +357,5 @@ class TestApproval:
         _dispatched(repo, store)
         route = _route(repo, store, config)
         with pytest.raises(RejectRefusedError, match="a human must decide"):
-            branch_reject.approve_removal(
-                repo, "feat", _tip(repo), route, default_ref="main", write=False
-            )
+            branch_reject.approve_removal(repo, "feat", _tip(repo), route, default_ref="main")
         assert not _delete(repo, route)

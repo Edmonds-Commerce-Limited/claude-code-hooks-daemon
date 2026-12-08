@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from claude_code_hooks_daemon.config.models import Config, PlanWorkflowConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.plan_qa.model import PLAN_DOC_FILENAME
 from claude_code_hooks_daemon.utils.git_repo import GitRepo, read_blobs, run_git
@@ -138,7 +139,7 @@ def highest_plan_number(plan_folder: Path) -> int:
     return highest_number
 
 
-def _default_remote(repo_root: Path) -> str | None:
+def default_remote(repo_root: Path) -> str | None:
     """``origin`` when configured, else the first configured remote, else ``None``."""
     result = run_git(repo_root, "remote")
     if result.returncode != 0:
@@ -149,7 +150,7 @@ def _default_remote(repo_root: Path) -> str | None:
     return "origin" if "origin" in remotes else remotes[0]
 
 
-def _highest_plan_number_in_names(names: str) -> int:
+def highest_plan_number_in_names(names: str) -> int:
     """Highest ``NNNNN-name`` plan number among the basenames in ``names``."""
     highest = 0
     for line in names.splitlines():
@@ -205,7 +206,7 @@ def remote_highest_plan_number(
     when there is no remote, the fetch failed or timed out, any ref listing
     failed, or ``repo_root`` is not a git repository.
     """
-    remote = _default_remote(repo_root)
+    remote = default_remote(repo_root)
     if remote is None:
         return _unchecked("no git remote is configured")
     if fetch:
@@ -256,7 +257,7 @@ def remote_highest_plan_number(
     for sha, body in objects.items():
         if sha in trees:
             continue  # a whole branch tree, requested only to prove it exists
-        highest = max(highest, _highest_plan_number_in_names("\n".join(_tree_entry_names(body))))
+        highest = max(highest, highest_plan_number_in_names("\n".join(_tree_entry_names(body))))
     return RemoteScan(highest)
 
 
@@ -329,6 +330,28 @@ def write_plan_counter(repo_root: Path, value: int) -> None:
     )
 
 
+def _meta_branch_highest(
+    repo_root: Path, plan_workflow: PlanWorkflowConfig
+) -> tuple[int, str | None]:
+    """Highest plan number on the meta branch (0 in tree mode), plus a notice.
+
+    ``plan_workflow`` is the caller's already-loaded config section, so the
+    config file is read once per allocation. A layout the plans branch cannot be
+    resolved from (a bad ``meta_branch``, no git repository) yields zero and a
+    notice saying so: the allocation still answers, and the caller shows why the
+    plans branch was not counted.
+    """
+    # Imported here: plans_meta imports this module for its numbering helpers.
+    from claude_code_hooks_daemon.plans_meta import PlansError, PlansMeta, meta_highest_number
+
+    try:
+        return meta_highest_number(PlansMeta.from_config(repo_root, plan_workflow)), None
+    except PlansError as error:
+        notice = f"the plans branch was not counted towards the next plan number: {error}"
+        logger.warning(notice)
+        return 0, notice
+
+
 def next_plan_number_for_target(
     target_path: Path,
     plan_subdir: str,
@@ -388,12 +411,15 @@ def next_plan_number_with_notice(
     if counter is None:
         # Bootstrap: no counter yet — seed it from the filesystem high-water mark.
         write_plan_counter(repo_root, disk)
-    highest = max(counter or 0, disk)
-    notice: str | None = None
+    # Plan 00649: with hybrid storage the new plans live on the meta branch, a
+    # second store this directory scan cannot see (zero in tree mode).
+    plan_workflow = Config.load_or_default(Config.project_config_path(repo_root)).plan_workflow
+    meta_highest, notice = _meta_branch_highest(repo_root, plan_workflow)
+    highest = max(counter or 0, disk, meta_highest)
     if include_remote:
         scan = remote_highest_plan_number(repo_root, plan_subdir)
         if scan.highest is None:
-            notice = scan.notice
+            notice = scan.notice if notice is None else f"{notice}; {scan.notice}"
         else:
             highest = max(highest, scan.highest)
     return f"{highest + 1:0{PLAN_NUMBER_WIDTH}d}", notice

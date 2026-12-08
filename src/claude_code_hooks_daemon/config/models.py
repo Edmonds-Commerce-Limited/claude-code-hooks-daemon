@@ -1092,11 +1092,46 @@ class PlanWorkflowConfig(BaseModel):
         description="Path to workflow documentation file",
     )
 
+    # Plan 00649: where NEW plans live. "tree" (default) keeps every plan in the
+    # code tree, exactly as before. "hybrid" keeps existing plans in the tree and
+    # creates new ones on the orphan `meta_branch`, mounted per folder. "meta_branch"
+    # is the whole-directory mount; it is accepted here but no verb implements it yet.
+    storage: Literal["tree", "hybrid", "meta_branch"] = Field(
+        default="tree",
+        description="Where new plans are stored: tree (default), hybrid or meta_branch",
+    )
+    meta_branch: str = Field(
+        default="plans",
+        min_length=1,
+        description="Name of the orphan branch that holds plans outside the code tree",
+    )
+    meta_worktree: str = Field(
+        default="untracked/plan-meta",
+        description="Repo-relative path of the shared worktree of the meta branch",
+    )
+
     @field_validator("directory", "workflow_docs")
     @classmethod
     def validate_paths_are_repo_relative(cls, value: str) -> str:
         """Plan directory / workflow docs are repository-relative (Plan 00303)."""
         return _repo_relative_path(value, "plan_workflow path")
+
+    @field_validator("meta_worktree")
+    @classmethod
+    def validate_meta_worktree_is_untracked_subdirectory(cls, value: str) -> str:
+        """The meta worktree is a proper subdirectory of ``untracked/`` (Plan 00649).
+
+        It is a git worktree checkout; ``.``, ``src`` or any tracked directory
+        would nest a second checkout inside the code tree.
+        """
+        normalised = _repo_relative_path(value, "plan_workflow.meta_worktree")
+        parts = normalised.split("/")
+        if parts[0] != "untracked" or len(parts) < 2 or ".." in parts:
+            raise ValueError(
+                f"plan_workflow.meta_worktree must be a subdirectory of 'untracked/', "
+                f"got {value!r}"
+            )
+        return normalised
 
     enforce_claude_code_sync: bool = Field(
         default=False,
@@ -2564,9 +2599,9 @@ class BranchRejectConfig(BaseModel):
     With ``n`` removals already in the window, the next needs two reviewers when
     ``n >= two_reviewer_after`` and is refused when ``n >= refuse_after``.
     ``ledger_path`` (the human-readable record) is relative to the checkout the
-    delete runs in; ``bundle_dir`` and ``state_dir`` are relative to the MAIN
-    checkout, so a removed linked worktree never takes a bundle or a verdict with
-    it, and single use and the rate (kept in ``state_dir``) hold across worktrees.
+    delete runs in; ``state_dir`` is relative to the MAIN checkout, so a removed
+    linked worktree never takes a verdict with it, and single use and the rate
+    (kept in ``state_dir``) hold across worktrees. No recovery copy is written.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2584,10 +2619,9 @@ class BranchRejectConfig(BaseModel):
         default=10, description="Removals in the window after which the route refuses"
     )
     ledger_path: str = Field(default=".claude/branch-removals.jsonl")
-    bundle_dir: str = Field(default="untracked/branch-rejects")
     state_dir: str = Field(default="untracked/branch-reject-state")
 
-    @field_validator("ledger_path", "bundle_dir", "state_dir")
+    @field_validator("ledger_path", "state_dir")
     @classmethod
     def _relative_inside_repo(cls, value: str) -> str:
         normalised = _normalise_repo_relative_path(value, "branches.reject path")
@@ -4173,6 +4207,21 @@ class Config(BaseModel):
         """Hand the retired ``max_open_branches`` to ``branches`` for as long as it is read."""
         legacy = handler_options(self.handlers.session_start.get("branch_sweep"))
         self.branches.adopt_legacy_wip_cap(legacy.get("max_open_branches"))
+        return self
+
+    @model_validator(mode="after")
+    def exempt_the_plans_meta_branch(self) -> Self:
+        """Keep the plans meta branch out of every branch sweep, pool and delete (Plan 00649).
+
+        Outside ``tree`` storage the meta branch is permanent plan state, so it joins
+        ``branches.exempt``, the one list each branch consumer already reads.
+        """
+        plan_workflow = self.plan_workflow
+        if (
+            plan_workflow.storage != "tree"
+            and plan_workflow.meta_branch not in self.branches.exempt
+        ):
+            self.branches.exempt.append(plan_workflow.meta_branch)
         return self
 
     @model_validator(mode="after")

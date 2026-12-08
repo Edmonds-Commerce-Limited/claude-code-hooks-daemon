@@ -50,14 +50,21 @@ Mode on for this repo's own sessions and proves the guards hold there.
 
 - [x] ✅ **Task 1.1**: Collect the documented facts with sources into
   [RESEARCH-code-mode.md](RESEARCH-code-mode.md)
-- [ ] ⬜ **Task 1.2**: Live measurement in a Code Mode session on the installed
+- [x] ✅ **Task 1.2**: Live measurement in a Code Mode session on the installed
   Claude Code: capture `REPL` PreToolUse and PostToolUse payloads, check whether
   PostToolUse and PermissionRequest fire per inner call, and record the
-  transcript JSONL shape of a script with several calls
-- [ ] ⬜ **Task 1.3**: Add the captured `REPL` shapes to
+  transcript JSONL shape of a script with several calls. Done for everything
+  this bypassPermissions session can show (RESEARCH 3.1); the three items it
+  cannot show moved to Task 1.5
+- [x] ✅ **Task 1.3**: Add the captured `REPL` shapes to
   `contracts/claude-code-hooks/` and a `REPL` constant to `ToolName`
 - [x] ✅ **Task 1.4**: Vendor the Code Mode, env-vars, permissions and
   permission-modes pages into `remote-docs/` (PR #505)
+- [ ] ⬜ **Task 1.5**: Measure what Task 1.2 could not: (a) PermissionRequest
+  per inner call, in a session whose permission mode asks; (b) whether a timed
+  out PreToolUse refuses the call in Code Mode (overlaps Task 4.2); (c) whether
+  a `!` command in the prompt bypasses tool hooks (needs a human: the owner was
+  asked on 2026-12-08 to type `! sed -n 1p README.md`)
 
 ### Phase 2: Guard-gap fixes (TDD, before enabling)
 
@@ -94,6 +101,10 @@ Mode on for this repo's own sessions and proves the guards hold there.
 - [x] ✅ **Task 2.6**: Add a Code Mode line to `optimal_config_checker` beside the
   agent-teams check. Informational only: it never counts in the `cli check`
   score (PR #503)
+- [ ] ⬜ **Task 2.7**: The Task 2.6 line reports "Code Mode: On" from the env var
+  alone; a resumed non-Code-Mode session showed it while no `REPL` tool was
+  offered (journal 2026-12-08 finding). Report the env var as "requested" and
+  say only the session itself can confirm the tool is offered
 
 ### Phase 3: Enable for this repo
 
@@ -119,7 +130,8 @@ Mode on for this repo's own sessions and proves the guards hold there.
 ### Phase 4: Acceptance
 
 - [ ] ⬜ **Task 4.1**: Run the acceptance-test playbook inside Code Mode, with
-  the blocked calls made from scripts
+  the blocked calls made from scripts. A first probe set of ten guards passed
+  on 2026-12-08 (RESEARCH 3.2); the full playbook is still to run
 - [ ] ⬜ **Task 4.2**: Fault injection: forwarder crash and forwarder timeout
   must refuse a script's call
 - [x] ✅ **Task 4.3**: Record the release consequences under

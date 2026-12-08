@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.unit.core.test_branch_reject import _ledger_line, _tip, config, repo
+from tests.unit.core.test_branch_reject import REASONS, _ledger_line, _tip, config, repo
 
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core.branch_reject import (
@@ -83,7 +83,7 @@ class TestListing:
         assert data["removals_in_window"] == 0
         assert data["reviewers_next"] == 1
 
-    def test_a_removal_is_listed_with_its_restore_lines(
+    def test_a_removal_is_listed_with_the_requesters_reasons(
         self, project: Path, ledger: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         append_ledger(ledger, _ledger_line(branch="gone"))
@@ -92,7 +92,9 @@ class TestListing:
         (removal,) = json.loads(out)["removals"]
         assert removal["branch"] == "gone"
         assert removal["still_present_at_tip"] is False
-        assert removal["restore_commands"]
+        assert "restore_commands" not in removal
+        assert "bundle_path" not in removal
+        assert removal["reasons"] == REASONS
 
     def test_a_branch_still_at_its_recorded_tip_is_flagged(
         self, project: Path, ledger: Path, capsys: pytest.CaptureFixture[str]
