@@ -26,3 +26,10 @@ restarting or mid-upgrade still gets an answer from the forwarder, exactly as
 before. It is not documented whether `!` shell mode skips PreToolUse, so recover
 from a terminal outside Claude Code: `.claude/hooks-daemon/bin/hooks-daemon repair-install`
 redeploys the forwarders and `.claude/init.sh`.
+
+The shipped template is now `.claude/settings.template.json` (the installers and
+the upgrade baseline read it; an older checkout's `.claude/settings.json` is
+still accepted as the baseline). It never carries `onFailure`; the field reaches
+a project only through the version-gated settings merge. In the daemon's own
+repository `.claude/settings.json` is that merge's committed result, refreshed
+by `scripts/bootstrap-self-install.sh`.

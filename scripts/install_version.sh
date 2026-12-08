@@ -68,13 +68,13 @@ source "$INSTALL_LIB_DIR/expected_version.sh"
 #
 # generate_settings_json() - Generate settings.json from scratch
 #
-# Fallback for when the daemon repo doesn't include a settings.json file.
-# Every current daemon version ships .claude/settings.json, so real installs
-# take the copy path above (SETTINGS_JSON_SOURCE) and this fallback is only
-# reached for pre-settings.json daemon versions. It is therefore best-effort:
-# it registers the long-standing core hooks and is NOT kept in lockstep with the
-# full Plan 00170 wired set (the authoritative source is the daemon's own
-# .claude/settings.json, which the copy path deploys). See _DAEMON_FORWARDER_HOOKS
+# Fallback for when the daemon repo doesn't include a settings template.
+# Every current daemon version ships .claude/settings.template.json, so real
+# installs take the copy path above (SETTINGS_JSON_SOURCE) and this fallback is
+# only reached for daemon versions that ship no template. It is therefore
+# best-effort: it registers the long-standing core hooks and is NOT kept in
+# lockstep with the full Plan 00170 wired set (the authoritative source is the
+# daemon's own .claude/settings.template.json, which the copy path deploys). See _DAEMON_FORWARDER_HOOKS
 # in install.py for the SSoT.
 #
 # Args:
@@ -305,7 +305,7 @@ cd "$PROJECT_ROOT"
 # Derived paths — VENV_PYTHON populated after ensure_venv returns the real path
 VENV_PYTHON=""
 EXAMPLE_CONFIG="$DAEMON_DIR/.claude/hooks-daemon.yaml.example"
-SETTINGS_JSON_SOURCE="$DAEMON_DIR/.claude/settings.json"
+SETTINGS_JSON_SOURCE="$DAEMON_DIR/.claude/settings.template.json"
 
 # ============================================================
 # Step 1: Safety checks

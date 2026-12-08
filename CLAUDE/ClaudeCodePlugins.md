@@ -55,9 +55,9 @@ Choose `local` to try a plugin without committing anyone else to it, and
 `user` for a plugin you want in every project.
 
 **This repository enables its own dogfood plugins at local scope.** Its
-`.claude/settings.json` is the template the daemon's installer and upgrader
-deliver to client projects, so a plugin enabled there would be enabled in
-every client.
+`.claude/settings.template.json` is the template the daemon's installer and
+upgrader deliver to client projects (the live `.claude/settings.json` is derived
+from it), so a plugin enabled in either would be enabled in every client.
 
 ## The trust gate
 

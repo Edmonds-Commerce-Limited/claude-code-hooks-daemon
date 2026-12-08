@@ -855,7 +855,7 @@ _record_tracking() {
 _read_installed_version
 
 EXAMPLE_CONFIG="$DAEMON_DIR/.claude/hooks-daemon.yaml.example"
-SETTINGS_JSON_SOURCE="$DAEMON_DIR/.claude/settings.json"
+SETTINGS_JSON_SOURCE="$DAEMON_DIR/.claude/settings.template.json"
 TARGET_CONFIG="$PROJECT_ROOT/.claude/hooks-daemon.yaml"
 
 # Rollback state
