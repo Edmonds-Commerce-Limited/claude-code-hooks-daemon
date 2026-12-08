@@ -23,8 +23,10 @@ full picture on demand:
   and a docs link. Covers:
   - Agent Teams (`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`)
   - Code Mode (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE`) — `[INFO]` only: reports
-    requested or not requested (only the session confirms a REPL tool), is left out of the N/M optimal count, and shows a "to try it"
-    hint when not requested. An experimental opt-in, never a misconfiguration.
+    requested or not requested (only the session itself can confirm a REPL
+    tool is offered), is left out of the N/M optimal count, and shows a "to try
+    it" hint when not requested. An experimental opt-in, never a
+    misconfiguration.
   - Effort Source — `[WARN]` when `CLAUDE_CODE_EFFORT_LEVEL`, or a top-level
     `effortLevel` in the project or local settings file, pins one level on
     every model and overrides the per-model `modelSettings` levels. It never

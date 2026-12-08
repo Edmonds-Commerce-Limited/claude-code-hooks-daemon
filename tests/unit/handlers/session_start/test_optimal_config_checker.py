@@ -127,7 +127,7 @@ class TestCodeModeCheck:
         return found[0]
 
     def test_enabled_reports_on(self, handler: Any) -> None:
-        """CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 reports Code Mode as on."""
+        """CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 reports Code Mode as requested."""
         check = self._code_mode(handler, {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"})
         assert check["passed"] is True
         assert check["current"].startswith("requested (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1)")
