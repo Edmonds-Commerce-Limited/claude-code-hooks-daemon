@@ -8415,9 +8415,10 @@ def _print_review_prompts(issued: "Sequence[IssuedRequest]") -> None:
     print(
         "Dispatch each prompt below to its own fresh agent of that type (not a fork, not "
         "resumed), byte for byte: the text strictly between the BEGIN and END lines, with "
-        "no trailing newline. Then run delete-branch once every agent has replied. If a "
-        "vote ends with no verdict, or vote 2 argues keep, run this request again for the "
-        "next prompt."
+        "no trailing newline. Then run delete-branch once every agent has replied. If vote "
+        "2 ends with no verdict or argues keep, run this request again for the next prompt. "
+        "Vote 3 is one decider per tip: do not request again while its prompt is "
+        "undispatched or its decider is running; a new request is refused until it stops."
     )
     for index, item in enumerate(issued, start=1):
         print(f"----- BEGIN PROMPT {index} of {total} -----")

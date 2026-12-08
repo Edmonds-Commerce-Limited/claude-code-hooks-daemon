@@ -9,6 +9,7 @@ defers a deletion the votes agreed on.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -72,7 +73,11 @@ def _route(
     repo: Path, store: RejectStore, config: BranchRejectConfig, *, now: float = NOW
 ) -> RejectRoute:
     return RejectRoute(
-        store=store, ledger_path=repo / config.ledger_path, config=config, now=now, default_ref="main"
+        store=store,
+        ledger_path=repo / config.ledger_path,
+        config=config,
+        now=now,
+        default_ref="main",
     )
 
 
@@ -194,9 +199,7 @@ class TestParsing:
             "reason x\ndecision remove\ntrailing",
         ],
     )
-    def test_a_malformed_block_is_refused(
-        self, repo: Path, store: RejectStore, body: str
-    ) -> None:
+    def test_a_malformed_block_is_refused(self, repo: Path, store: RejectStore, body: str) -> None:
         request = _decide(repo, store, _keep(repo, store))
         stored = store.read_request(request.nonce)
         assert stored is not None
@@ -276,10 +279,111 @@ class TestIssuing:
             store.write_dispatch(
                 DispatchRecord(issued.request.nonce, "s1", f"toolu_{attempt}", f"lost{attempt}")
             )
+            # The decider stopped with no verdict: the attempt is over, not pending.
+            assert store.mark_stop(issued.request.nonce)
         with pytest.raises(RejectRefusedError) as refused:
             issue_requests(repo, "feat", route, reasons=REASONS)
         assert "open" in str(refused.value)
         assert "human" not in str(refused.value)
+
+
+class TestOneDeciderPerTip:
+    """A remove cannot be re-rolled: one vote-3 request may be live on a tip at a time."""
+
+    def test_a_second_decider_request_is_refused_while_the_first_is_undispatched(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        _keep(repo, store)
+        route = _route(repo, store, config)
+        (first,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        assert first.request.vote == VOTE_DECIDE
+        with pytest.raises(RejectRefusedError, match="pending") as refused:
+            issue_requests(repo, "feat", route, reasons=REASONS)
+        assert first.request.nonce[:12] in str(refused.value)
+        assert "not yet dispatched" in str(refused.value)
+        deciders = [r for r in store.requests() if r.vote == VOTE_DECIDE]
+        assert [r.nonce for r in deciders] == [first.request.nonce]
+
+    def test_a_second_decider_request_is_refused_while_the_first_decider_runs(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        _keep(repo, store)
+        route = _route(repo, store, config)
+        (first,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        store.write_dispatch(DispatchRecord(first.request.nonce, "s1", "toolu_d", "decider"))
+        with pytest.raises(RejectRefusedError, match="has not stopped") as refused:
+            issue_requests(repo, "feat", route, reasons=REASONS)
+        assert first.request.nonce[:12] in str(refused.value)
+
+    def test_a_decider_that_stopped_with_no_verdict_no_longer_blocks(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        _keep(repo, store)
+        route = _route(repo, store, config)
+        (first,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        store.write_dispatch(DispatchRecord(first.request.nonce, "s1", "toolu_d", "decider"))
+        assert store.mark_stop(first.request.nonce)
+        (second,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        assert second.request.vote == VOTE_DECIDE
+
+    def test_a_remove_is_refused_unless_it_is_the_only_decider_request(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        keep = _keep(repo, store)
+        decider = _decide(repo, store, keep)
+        rival = replace(store_request(store, decider.nonce), nonce=new_id())
+        store.write_request(rival)
+        route = _route(repo, store, config)
+        with pytest.raises(RejectRefusedError, match="one vote-3 request") as refused:
+            _approve(repo, route)
+        assert rival.nonce[:12] in str(refused.value)
+        report = delete_branches(repo, ["feat"], protected_ref="main", reject_route=route)
+        assert report.deleted == ()
+
+    def test_a_rival_decider_that_stopped_with_no_verdict_does_not_block_the_remove(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        keep = _keep(repo, store)
+        decider = _decide(repo, store, keep)
+        rival = replace(store_request(store, decider.nonce), nonce=new_id())
+        store.write_request(rival)
+        assert store.mark_stop(rival.nonce)
+        assert _approve(repo, _route(repo, store, config)).verdicts == (decider,)
+
+    def test_two_remove_verdicts_on_one_tip_refuse(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        keep = _keep(repo, store)
+        _decide(repo, store, keep)
+        _decide(repo, store, keep, agent="decider2")
+        with pytest.raises(RejectRefusedError, match="one vote-3 request"):
+            _approve(repo, _route(repo, store, config))
+
+    def test_a_redispatch_of_a_decider_nonce_does_not_invite_a_new_request(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        _keep(repo, store)
+        (issued,) = issue_requests(repo, "feat", _route(repo, store, config), reasons=REASONS)
+        store.write_dispatch(DispatchRecord(issued.request.nonce, "s1", "toolu_d", "decider"))
+        call = DispatchCall(
+            session_id="s1",
+            tool_use_id="toolu_e",
+            subagent_type=DECIDER_AGENT_TYPE,
+            prompt=issued.prompt,
+            predicted_family="opus",
+            resume=False,
+            definition_current=True,
+        )
+        problems = "; ".join(dispatch_problems(call, store))
+        assert "already dispatched" in problems
+        assert "request` again" not in problems
+        assert "one decider per tip" in problems
+
+
+def store_request(store: RejectStore, nonce: str) -> RejectRequest:
+    request = store.read_request(nonce)
+    assert request is not None
+    return request
 
 
 class TestTheDeciderRecords:
@@ -294,7 +398,9 @@ class TestTheDeciderRecords:
             f"BRANCH-REJECT-DECISION nonce={nonce} tip={issued.request.tip}\n"
             f"reason {DECIDER_REASON}\ndecision remove\nEND-BRANCH-REJECT-DECISION"
         )
-        stop = ReviewStop("s2", "decider", DECIDER_AGENT_TYPE, DECIDER_AGENT_TYPE, "toolu_d", False, reply)
+        stop = ReviewStop(
+            "s2", "decider", DECIDER_AGENT_TYPE, DECIDER_AGENT_TYPE, "toolu_d", False, reply
+        )
         facts = TranscriptFacts(issued.prompt, 1, (OPUS,), False, reply, False)
         assert record_review_stop(store, stop, facts, now=NOW) == branch_reject.STOP_RECORDED
         verdict = store.read_verdict(nonce)
@@ -312,7 +418,9 @@ class TestTheDeciderRecords:
         (issued,) = issue_requests(repo, "feat", _route(repo, store, config), reasons=REASONS)
         nonce = issued.request.nonce
         store.write_dispatch(DispatchRecord(nonce, "s2", "toolu_d", "decider"))
-        stop = ReviewStop("s2", "decider", REVIEWER_AGENT_TYPE, REVIEWER_AGENT_TYPE, "toolu_d", False, "x")
+        stop = ReviewStop(
+            "s2", "decider", REVIEWER_AGENT_TYPE, REVIEWER_AGENT_TYPE, "toolu_d", False, "x"
+        )
         facts = TranscriptFacts(issued.prompt, 1, (OPUS,), False, "x", False)
         assert record_review_stop(store, stop, facts, now=NOW) == branch_reject.STOP_IGNORED
 

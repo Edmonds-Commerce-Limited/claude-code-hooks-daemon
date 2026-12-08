@@ -720,6 +720,16 @@ class RejectStore:
         data = self._read(_REQUESTS, nonce)
         return None if data is None else RejectRequest.from_dict(data)
 
+    def requests(self) -> list[RejectRequest]:
+        """Every request; raises RejectError on damage or a misnamed file."""
+        records: list[RejectRequest] = []
+        for path, data in self._all_with_paths(_REQUESTS):
+            request = RejectRequest.from_dict(data)
+            if request.nonce != path.stem:
+                raise RejectError(f"the request file {path} is not named by its nonce")
+            records.append(request)
+        return records
+
     def write_dispatch(self, record: DispatchRecord) -> None:
         self._write(_DISPATCHES, record.nonce, record.to_dict())
 
@@ -801,6 +811,10 @@ class RejectStore:
     def mark_stop(self, nonce: str) -> bool:
         """Record that the nonce's reviewer stopped; True only for its FIRST stop."""
         return self._create(_STOPS, nonce, {"schema": SCHEMA_VERSION, "nonce": nonce})
+
+    def stopped(self, nonce: str) -> bool:
+        """Whether the nonce's reviewer has stopped (:meth:`mark_stop` ran for it)."""
+        return self._path(_STOPS, nonce).exists()
 
     def read_verdict(self, verdict_id: str) -> Verdict | None:
         data = self._read(_VERDICTS, verdict_id)
@@ -1307,6 +1321,47 @@ def unresolved_attempts(
     return unresolved
 
 
+def live_decider_requests(store: RejectStore, tip: str, *, remote: str = "") -> list[RejectRequest]:
+    """Vote-3 requests on this tip and scope that can still yield, or already hold, a verdict.
+
+    One decider decides a tip, so a second live one is a re-roll of the first. A request
+    is dead only once its decider has stopped and no verdict is on file under its nonce
+    (a failed reply, or a verdict withdrawn by a later stop): a stopped nonce can never
+    gain a verdict. An undispatched request and a decider still running are live, and so
+    is one that never stopped. The branch name is not compared, so a rename of the same
+    tip shares the one decider. Raises RejectError on any damaged record.
+    """
+    return [
+        request
+        for request in store.requests()
+        if request.vote == VOTE_DECIDE
+        and request.tip == tip
+        and request.remote == remote
+        and not (store.stopped(request.nonce) and store.read_verdict(request.nonce) is None)
+    ]
+
+
+def _pending_decider_refusal(store: RejectStore, tip: str, *, remote: str) -> str:
+    """Why a new vote-3 request on this tip is refused; empty when none is pending."""
+    pending = [
+        request
+        for request in live_decider_requests(store, tip, remote=remote)
+        if store.read_verdict(request.nonce) is None
+    ]
+    if not pending:
+        return ""
+    request = pending[0]
+    if store.read_dispatch(request.nonce) is None:
+        state = "is not yet dispatched: dispatch the prompt its request printed"
+    else:
+        state = "is dispatched and its decider has not stopped: wait for its decision"
+    return (
+        f"vote-3 request {request.nonce[:12]} on tip {tip[:12]} is still pending; it {state}, "
+        "then run delete-branch. One decider decides a tip, so no second vote-3 request is "
+        "issued while one is pending; if its prompt is lost, the branch stays open work"
+    )
+
+
 @dataclass(frozen=True)
 class VotePlan:
     """The vote a new request on one tip dispatches next (Plan 00637 D4-D6)."""
@@ -1348,6 +1403,9 @@ def plan_vote(
         raise RejectRefusedError(
             f"vote 3 already answered remove on tip {tip[:12]}; run delete-branch for it"
         )
+    pending = _pending_decider_refusal(store, tip, remote=remote)
+    if pending:
+        raise RejectRefusedError(pending)
     defences = sorted((v for v in on_tip if v.vote == VOTE_DEFEND), key=lambda v: v.issued_at)
     keeps = [v for v in defences if v.overall == DECISION_KEEP]
     kept_on_tip = any(k.tip == tip for k in store.keeps())
@@ -1362,7 +1420,9 @@ def plan_vote(
         if failed < MAX_UNRESOLVED_REVIEWS:
             return VotePlan(VOTE_DEFEND, None, decider_required)
         why = f"vote 2 ended with no verdict {failed} times"
-        plan = VotePlan(VOTE_DECIDE, None, f"{why}; {decider_required}" if decider_required else why)
+        plan = VotePlan(
+            VOTE_DECIDE, None, f"{why}; {decider_required}" if decider_required else why
+        )
     failed_decisions = unresolved_attempts(
         store, branch, tip, inventory, remote=remote, vote=VOTE_DECIDE
     )
@@ -1461,7 +1521,10 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
         request = store.read_request(nonce)
         dispatched = store.read_dispatch(nonce)
     except RejectError as exc:
-        return [*_call_problems(call, REVIEWER_AGENT_TYPE), f"the review state is unreadable: {exc}"]
+        return [
+            *_call_problems(call, REVIEWER_AGENT_TYPE),
+            f"the review state is unreadable: {exc}",
+        ]
     # The request's vote names the one agent type its prompt runs on (Plan 00637 D4).
     expected = REVIEWER_AGENT_TYPE if request is None else agent_type_for(request.vote)
     problems = _call_problems(call, expected)
@@ -1472,7 +1535,12 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
             "the prompt differs from the one the request printed; pass it byte for byte, "
             "with nothing added or removed"
         )
-    if dispatched is not None:
+    if dispatched is not None and request is not None and request.vote == VOTE_DECIDE:
+        problems.append(
+            f"nonce {nonce} is already dispatched; one decider per tip: wait for that "
+            "decider's decision, then run delete-branch"
+        )
+    elif dispatched is not None:
         problems.append(
             f"nonce {nonce} is already dispatched; run `branch-reject request` again for a "
             "fresh prompt"
@@ -2563,6 +2631,22 @@ def _validated(
     return valid, requests, problems
 
 
+def _check_sole_decider(store: RejectStore, verdict: Verdict, *, remote: str) -> None:
+    """Refuse a vote-3 ``remove`` unless its request is the tip's only live vote-3 request.
+
+    Two live deciders on one tip are a re-roll: the first ``remove`` would otherwise
+    pass before a rival's ``complete`` is on file. The tip stays open work instead.
+    """
+    live = live_decider_requests(store, verdict.tip, remote=remote)
+    rivals = [request.nonce[:12] for request in live if request.nonce != verdict.nonce]
+    if rivals or len(live) != 1:
+        raise RejectRefusedError(
+            f"vote 3 must be exactly one vote-3 request on tip {verdict.tip[:12]}, and "
+            f"{len(live)} are live (rivals: {', '.join(rivals) or 'none'}); more than one "
+            "decider on a tip cannot unlock a delete: the branch stays open work"
+        )
+
+
 def _agreed_verdicts(
     repo: Path,
     branch: str,
@@ -2588,6 +2672,7 @@ def _agreed_verdicts(
         valid, requests, problems = _validated(decided, repo, route, used, default_ref)
         if not valid:
             raise RejectRefusedError(_verdict_refusal(decided, problems))
+        _check_sole_decider(route.store, valid[0], remote=remote)
         return valid[:1], requests[:1]
     kept = any(k.tip == tip for k in route.store.keeps())
     if kept or any(
