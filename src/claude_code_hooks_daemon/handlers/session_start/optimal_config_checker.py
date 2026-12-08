@@ -46,7 +46,8 @@ _CODE_MODE_ENV_VAR = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 _CODE_MODE_CHECK_NAME = "Code Mode"
 _CODE_MODE_CHECK_WHY = (
     "Code Mode is an experimental opt-in. Off is not a problem and does not "
-    "count against your config."
+    "count against your config. The env var only requests it: the session "
+    "confirms it when a REPL tool is offered."
 )
 
 # ── Effort source check (Plan 00466 N47) ─────────────────────────────────────
@@ -290,12 +291,20 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
         }
 
     def _check_code_mode(self) -> dict[str, Any]:
-        """Report whether Code Mode is on. Informational: off still passes."""
+        """Report whether Code Mode was requested. Informational: off still passes.
+
+        The env var is a request only (a resumed session can ignore it), so the
+        wording never claims Code Mode is on; the session itself confirms it.
+        """
         enabled = os.environ.get(_CODE_MODE_ENV_VAR, "") == "1"
         return {
             "name": _CODE_MODE_CHECK_NAME,
             "passed": True,
-            "current": f"On ({_CODE_MODE_ENV_VAR}=1)" if enabled else "Off (experimental opt-in)",
+            "current": (
+                f"Requested ({_CODE_MODE_ENV_VAR}=1; active if a REPL tool is offered)"
+                if enabled
+                else "Off (experimental opt-in)"
+            ),
             "info": True,
             "why": _CODE_MODE_CHECK_WHY,
             "fix": "" if enabled else f'To try it: export {_CODE_MODE_ENV_VAR}="1"',

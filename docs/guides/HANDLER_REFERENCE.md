@@ -680,7 +680,7 @@ handlers:
 | **Event**      | PreToolUse                   |
 | **Scope**      | Main thread only             |
 
-**Description:** A foreground Bash call blocks the session: messages from the owner and from other agents wait until it ends. This guard denies a foreground call that looks long and gives the exact `run_in_background` form, with a pointer to the Monitor tool for waiting on a condition. Judgement is by command shape; nothing is measured. Ships **off**; enable it per project. While the usage spawn cutoff is active (`usage_spawn_cutoff`), it allows a long command in the foreground with an advisory naming the cutoff instead, because the cutoff refuses `run_in_background`.
+**Description:** A foreground Bash call blocks the session: messages from the owner and from other agents wait until it ends. This guard denies a foreground call that looks long and gives the exact `run_in_background` form, with a pointer to the Monitor tool for waiting on a condition. Judgement is by command shape; nothing is measured. Ships **off**; enable it per project. While the usage spawn cutoff is active (`usage_spawn_cutoff`), it allows a long command in the foreground with an advisory naming the cutoff instead, because the cutoff refuses `run_in_background`. **Code Mode:** a Bash call made from a REPL script (`tool_use_id` starting `repl_`) is never denied, because `tools.Bash` refuses `run_in_background`; it is allowed with an advisory to await the command with `.timeout(ms)`, so it moves to the background at the timeout. A permission-asking mode can still hold the call until its script ends (up to 600 s).
 
 **Denied** (main thread, foreground only):
 
@@ -691,7 +691,7 @@ handlers:
 
 **Advisory** — `R-LONG-RUNNING-NO-TIMEOUT`: a program on neither the slow nor the fast list, run with no timeout. Never a deny.
 
-**Never judged:** a call made with `run_in_background: true`; a command ending in a lone `&`; a `timeout` at or below the threshold (the short explicit bound); sub-agent Bash calls; short commands such as `git status`, `ls`, `cat`, `grep`, `git log`, a quick `gh` read; text bash treats as data (commit messages, `echo` arguments, heredoc bodies).
+**Never judged:** a call made with `run_in_background: true`; a command ending in a lone `&`; a `timeout` at or below the threshold (the short explicit bound); sub-agent Bash calls; short commands such as `git status`, `ls`, `cat`, `grep`, `git log`, a quick `gh` read; text bash treats as data (commit messages, `echo` arguments, heredoc bodies); a Code Mode REPL call is never denied (advisory only, see the description).
 
 **Opt out** for one call that must block, naming why: `MUST_RUN_FOREGROUND_BECAUSE="reason"; <command>`. A placeholder reason is not honoured.
 

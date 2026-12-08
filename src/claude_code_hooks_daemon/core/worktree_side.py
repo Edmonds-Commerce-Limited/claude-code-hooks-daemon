@@ -42,6 +42,9 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
+    is_meta_worktree,
+    load_meta_worktree_spec,
+    meta_branch_for_checkout,
     parse_worktree_porcelain,
     read_gitdir_value,
     run_git,
@@ -286,7 +289,44 @@ def classify_listing(
     if not records:
         return ()
     main_checkout = None if records[0].bare else records[0].path
+    if main_checkout is not None:
+        # The meta worktree is plan state, never work: every module that reaps, evacuates,
+        # prunes or judges a worktree reads this listing, so it is left out here once.
+        spec = load_meta_worktree_spec(main_checkout)
+        records = tuple(
+            record
+            for index, record in enumerate(records)
+            if index == 0 or not is_meta_worktree(record.path, record.branch, spec)
+        )
     return classify_worktree_records(records, main_checkout, common_git_dir)
+
+
+@dataclass(frozen=True)
+class MetaBranch:
+    """The plans meta branch of a repository, resolved once (``name`` None in ``tree`` storage).
+
+    A caller judging many branches resolves it once and passes it down, so the
+    config is parsed once rather than once per branch.
+    """
+
+    name: str | None
+
+    def is_branch(self, candidate: str) -> bool:
+        """Whether ``candidate`` is the meta branch."""
+        return self.name is not None and self.name == candidate
+
+
+def resolve_meta_branch(repo: Path) -> MetaBranch:
+    """The meta branch of the repository ``repo`` is any checkout of (one config read)."""
+    return MetaBranch(meta_branch_for_checkout(repo))
+
+
+def is_meta_branch(repo: Path, name: str) -> bool:
+    """Whether ``name`` is the plans meta branch of ``repo``, which no sweep may judge or delete.
+
+    Always False in ``tree`` storage. ``repo`` is any checkout of the repository.
+    """
+    return resolve_meta_branch(repo).is_branch(name)
 
 
 def mark_origin(worktree: Path, main_checkout: Path) -> None:

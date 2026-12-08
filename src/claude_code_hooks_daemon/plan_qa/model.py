@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.utils.authored_paths import (
     contained_authored_path,
 )
 from claude_code_hooks_daemon.utils.markdown_fences import lines_outside_fences
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 
 class PlanStatus(StrEnum):
@@ -761,6 +762,7 @@ class PlanTree:
         extra_root_files: Sequence[str] = (),
         journal_dir_name: str = DEFAULT_JOURNAL_DIR_NAME,
         view: TreeView = _DISK_VIEW,
+        skip_realpaths_under: Path | None = None,
     ) -> "PlanTree":
         """Scan ``root`` for plan folders, archive dirs, and stray files.
 
@@ -776,6 +778,11 @@ class PlanTree:
         ``view`` is where the tree is read from: the disk by default, or the
         index a commit will record (ledger 00474 N244).
 
+        ``skip_realpaths_under`` (Plan 00649, hybrid storage) leaves out every
+        root entry whose real path is inside that directory: a plan folder
+        mounted from the meta worktree is judged by plan QA on the meta side,
+        so the tree side must not read it as a folder with no index row.
+
         Raises:
             FileNotFoundError: when ``root`` is not a directory (FAIL FAST —
                 a missing plan dir is a structural finding the caller must
@@ -787,9 +794,12 @@ class PlanTree:
         accepted_root_files = _EXPECTED_ROOT_FILES | frozenset(extra_root_files)
         folders: list[PlanFolder] = []
         stray_files: list[Path] = []
+        skip_root = None if skip_realpaths_under is None else skip_realpaths_under.resolve()
 
         for entry in view.children(root):
             if entry.name.startswith(_HIDDEN_PREFIX):
+                continue
+            if skip_root is not None and path_is_relative_to(entry.resolve(), skip_root):
                 continue
             if not view.is_dir(entry):
                 if entry.name not in accepted_root_files:

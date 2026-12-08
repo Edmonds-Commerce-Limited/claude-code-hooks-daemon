@@ -28,6 +28,15 @@ anything the command-position view blanks as data (a commit message, an
 cutoff refuses ``run_in_background``, so a long command is allowed in the
 foreground with an advisory naming the cutoff instead of being sent there.
 
+**Code Mode is the exception.** A Bash call made from a Code Mode REPL script
+carries a ``tool_use_id`` starting ``repl_``. ``tools.Bash`` refuses
+``run_in_background`` there ("not available in the async REPL"), and an awaited
+command already moves to the background at its REPL timeout, so the deny's own
+fix cannot be followed. Such a call is never denied, in any mode and under the
+spawn cutoff too: it is allowed with an advisory to await the command with a
+``.timeout(ms)``. A permission-asking mode can still hold the REPL call until its
+script ends (up to 600 s), so the advice is not a promise that nothing waits.
+
 **It cannot loop on its own text.** The deny gives the same command back with
 ``run_in_background`` set, which is never judged, and recommends the Monitor
 tool for waiting on a condition. It never recommends a foreground ``timeout``
@@ -90,6 +99,10 @@ _OPTION_EXEMPT: Final = "exempt_patterns"
 _ESCAPE_HATCH: Final = "MUST_RUN_FOREGROUND_BECAUSE"
 
 _RUN_IN_BACKGROUND: Final = "run_in_background"
+
+#: Code Mode runs a Bash call from a REPL script; the harness gives that inner
+#: call a tool_use_id starting with this prefix (measured, Plan 00650).
+_REPL_TOOL_USE_ID_PREFIX: Final = "repl_"
 
 #: Why the playbook harness cannot drive this handler (scope=MAIN).
 _HARNESS_CANNOT_PRODUCE: Final = (
@@ -192,6 +205,12 @@ _DENYING_ORDER: Final[tuple[FindingKind, ...]] = (
     FindingKind.LONG_SLEEP,
     FindingKind.SLOW_COMMAND,
 )
+
+
+def _is_inner_repl_call(hook_input: Mapping[str, Any]) -> bool:
+    """True when the Bash call comes from a Code Mode REPL script."""
+    tool_use_id = hook_input.get(HookInputField.TOOL_USE_ID)
+    return isinstance(tool_use_id, str) and tool_use_id.startswith(_REPL_TOOL_USE_ID_PREFIX)
 
 
 def _is_string_list(value: object) -> bool:
@@ -339,6 +358,8 @@ class LongRunningCommandGuardHandler(PreToolUseHandlerBase):
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny (or advise on) a long foreground call; advise on an unbounded one."""
         findings = self._findings(hook_input)
+        if _is_inner_repl_call(hook_input):
+            return self._code_mode_advice(findings)
         command = get_bash_command(hook_input) or ""
         denying = [f for f in findings if f.kind in _DENYING_ORDER]
         if not denying:
@@ -354,6 +375,39 @@ class LongRunningCommandGuardHandler(PreToolUseHandlerBase):
                 guidance=message,
             )
         return GatingResult.deny(message)
+
+    @staticmethod
+    def _code_mode_advice(findings: tuple[Finding, ...]) -> GatingResult:
+        """Advise, never deny, on a long command run from a Code Mode REPL script.
+
+        ``tools.Bash`` refuses ``run_in_background`` there, and an awaited command
+        moves to the background at its REPL timeout, so the session is normally
+        not held. A permission-asking mode can still make the call wait for its
+        script (up to 600 s), so the text says "normally".
+        """
+        long_findings = [f for f in findings if f.kind in _DENYING_ORDER]
+        if long_findings:
+            seen = ", ".join(dict.fromkeys(f"{f.kind.value}: {f.subject}" for f in long_findings))
+            lead = f"This Code Mode REPL call looks long ({seen})."
+        elif findings:
+            programs = ", ".join(dict.fromkeys(f.subject for f in findings))
+            lead = (
+                f"This Code Mode REPL call runs `{programs}`, which is not known to be "
+                "fast, with no timeout."
+            )
+        else:
+            lead = "This Code Mode REPL call may run long."
+        return GatingResult(
+            decision=Decision.ALLOW,
+            context=[f"{_RULE_FOR_KIND[f.kind]}: {f.subject}" for f in findings],
+            guidance=(
+                f"{lead} `run_in_background` is not available inside the REPL; await the "
+                "command with a timeout, for example `.timeout(ms)` on the awaited `$` call, "
+                "and it moves to the background when the timeout passes, so the session is "
+                "normally not held. A permission-asking mode can still make the call wait "
+                "for its script, up to 600 s."
+            ),
+        )
 
     @staticmethod
     def _foreground_under_cutoff(denying: list[Finding], cutoff: SpawnCutoff) -> GatingResult:
@@ -435,6 +489,12 @@ class LongRunningCommandGuardHandler(PreToolUseHandlerBase):
             "`gh run watch`). The deny gives the exact `run_in_background` form. "
             "To wait for a condition, use the Monitor tool or start the waiter in the "
             "background.\n\n"
+            "**Code Mode exception**: a Bash call made from a REPL script (its tool_use_id "
+            "starts `repl_`) is never denied, because `tools.Bash` refuses "
+            "`run_in_background`. It gets an advisory to await the command with "
+            "`.timeout(ms)`, so it moves to the background at the timeout. A "
+            "permission-asking mode can still hold the call until its script ends "
+            "(up to 600 s).\n\n"
             "**Advisory**: a command not known to be fast and with no timeout; prefix "
             "`timeout 30` or background it. Short commands (`git status`, `ls`, `cat`, "
             "`grep`, a quick `gh` read) are never touched, and neither is a call already "

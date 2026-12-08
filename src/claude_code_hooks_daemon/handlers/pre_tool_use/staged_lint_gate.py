@@ -31,6 +31,7 @@ import logging
 import os
 import re
 import subprocess  # nosec B404 - subprocess used for lint validation only (trusted tools)
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -77,6 +78,7 @@ from claude_code_hooks_daemon.utils.commit_location import commit_runs_in_foreig
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import read_commit_form
 from claude_code_hooks_daemon.utils.git_facts import commit_facts
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.path_predicates import path_exists
 from claude_code_hooks_daemon.utils.shell_segmentation import split_unquoted
@@ -242,7 +244,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 INCOMPLETE_SIMULATION_REPHRASE,
             )
 
-        lintable = self._lintable_files(project_root, recorded)
+        lintable = self.lintable_files(project_root, recorded)
         if not lintable:
             return GatingResult(decision=Decision.ALLOW, context=[])
 
@@ -256,7 +258,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 ],
             )
 
-        failures = self._check_all(lintable)
+        failures = self.check_all(lintable)
         if not failures:
             return GatingResult(decision=Decision.ALLOW, context=[])
 
@@ -288,15 +290,15 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 tracker.mark_disclosed(transcript_path, RuleID.STAGED_LINT_FAILURE)
             prose = self._formatter.verbose(self._rule)
 
-        return f"{prose}\n\n{self._findings_block(failures)}"
+        return f"{prose}\n\n{self.findings_block(failures)}"
 
     @staticmethod
-    def _findings_block(failures: list[tuple[str, str]]) -> str:
+    def findings_block(failures: list[tuple[str, str]]) -> str:
         """Render the per-file findings list -- always present in full."""
         lines = [f"- {Path(path).name}: {_headline(diagnosis)}" for path, diagnosis in failures]
         return "\n".join(lines)
 
-    def _lintable_files(
+    def lintable_files(
         self, project_root: Path, recorded: list[str]
     ) -> list[tuple[str, LintStrategy]]:
         """Recorded Added/Copied/Modified files a registered strategy handles."""
@@ -334,7 +336,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
             return value
         return _DEFAULT_MAX_FILES
 
-    def _check_all(self, lintable: list[tuple[str, LintStrategy]]) -> list[tuple[str, str]]:
+    def check_all(self, lintable: list[tuple[str, LintStrategy]]) -> list[tuple[str, str]]:
         """Run the cheap syntax check on every file; return (path, diagnosis) failures."""
         failures: list[tuple[str, str]] = []
         for path, strategy in lintable:
@@ -561,3 +563,33 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 requires_main_thread=False,
             ),
         ]
+
+
+def staged_lint_report(root: Path, options: Mapping[str, Any]) -> str | None:
+    """The per-file findings of the cheap syntax check over the index in ``root``.
+
+    The check the ``plans`` verbs call before a commit on the meta branch, whose
+    commits never pass through this handler's PreToolUse hook. ``options`` are the
+    handler's configured options, applied as the registry would apply them.
+    ``None`` when every staged lintable file passes or when more than the
+    configured ``max_files`` are staged (the handler's own stand-down).
+
+    Raises:
+        RuntimeError: git could not list the staged files, so nothing was judged.
+    """
+    listed = run_git(
+        root, "diff", "--cached", "--name-only", f"--diff-filter={_RECORDED_STATUSES}", "-z"
+    )
+    if listed.returncode != 0:
+        raise RuntimeError(f"git diff --cached failed: {listed.stderr.strip()}")
+    recorded = [entry for entry in listed.stdout.split("\0") if entry]
+    # Imported here: the registry imports the handlers, this module among them.
+    from claude_code_hooks_daemon.handlers.registry import apply_handler_options
+
+    handler = StagedLintGateHandler()
+    apply_handler_options(handler, options)
+    lintable = handler.lintable_files(root, recorded)
+    if not lintable or len(lintable) > handler._max_files_option():
+        return None
+    failures = handler.check_all(lintable)
+    return handler.findings_block(failures) if failures else None

@@ -35,6 +35,8 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GitRepo,
     branch_ref,
+    is_meta_worktree,
+    meta_worktree_spec_from_config,
     parse_worktree_porcelain,
     run_git,
 )
@@ -146,6 +148,19 @@ def _load_config(main: Path) -> Config:
             f"the daemon config at {path} could not be loaded ({type(exc).__name__}), "
             "so the seed list cannot be read"
         ) from exc
+
+
+def _refuse_meta_worktree(worktree: Path, main: Path, config: Config) -> None:
+    """The plans meta worktree is plan state, not a code checkout: it is never seeded."""
+    branch = run_git(
+        worktree, "symbolic-ref", "--short", "-q", "HEAD", timeout=Timeout.GIT_WORKTREE
+    )
+    named = branch.stdout.strip() or None if branch.returncode == 0 else None
+    spec = meta_worktree_spec_from_config(main, config.plan_workflow)
+    if is_meta_worktree(worktree.resolve(), named, spec):
+        raise SeedApplyRefused(
+            "target worktree: that is the plans meta worktree, which is never seeded"
+        )
 
 
 def _seed_entries(config: Config) -> list[SeedEntry]:
@@ -348,6 +363,7 @@ def _seed_existing_worktree(worktree: Path, project_root: Path) -> list[Path]:
     main = _main_checkout_of(worktree)
     _refuse_another_project(main, project_root)
     config = _load_config(main)
+    _refuse_meta_worktree(worktree, main, config)
     entries = _seed_entries(config)
     if not entries:
         return []

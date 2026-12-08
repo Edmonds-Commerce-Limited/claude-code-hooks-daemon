@@ -93,7 +93,7 @@ from claude_code_hooks_daemon.utils.regenerable_paths import (
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 
 if TYPE_CHECKING:
-    from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree
+    from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree, MetaBranch
     from claude_code_hooks_daemon.core.worktree_verdict import WorktreeProof, WorktreeVerdict
 
 logger = logging.getLogger(__name__)
@@ -788,8 +788,12 @@ def _classify(
     line_targets: Sequence[str] | None = None,
     ignore_worktree: bool = False,
     content_tier: bool = False,
+    meta_branch: MetaBranch | None = None,
 ) -> BranchClassification:
-    """``classify_branch`` for cleanup; ``content_tier`` is True only from ``--clean``."""
+    """``classify_branch`` for cleanup; ``content_tier`` is True only from ``--clean``.
+
+    ``meta_branch`` is resolved once by a caller classifying many branches.
+    """
     return classify_branch(
         repo,
         name,
@@ -799,6 +803,7 @@ def _classify(
         content_tier=content_tier,
         line_names=lines,
         line_targets=line_targets,
+        meta_branch=meta_branch,
     )
 
 
@@ -937,6 +942,9 @@ def cleanup_after_merge(
             "delete-branch", shlex.quote(name), "--protected-ref", shlex.quote(target)
         )
 
+    from claude_code_hooks_daemon.core.worktree_side import resolve_meta_branch
+
+    meta_branch = resolve_meta_branch(repo)
     for name in names:
         refusal = policy_refusal(name, config, protected_default, refuse_lines=refuse_lines)
         if refusal is not None:
@@ -954,6 +962,7 @@ def cleanup_after_merge(
             lines=lines,
             line_targets=targets,
             ignore_worktree=held_by is not None,
+            meta_branch=meta_branch,
         )
         if verdict.refusal is not None:
             skipped.append(f"{name}: {verdict.detail}")
@@ -1208,8 +1217,10 @@ def clean_sweep(
     proven: list[str] = []
     skipped: list[str] = []
     commands: list[str] = []
+    from claude_code_hooks_daemon.core.worktree_side import resolve_meta_branch
     from claude_code_hooks_daemon.core.worktree_verdict import read_proof
 
+    meta_branch = resolve_meta_branch(repo)
     proofs: dict[str, WorktreeProof] = {}
     for name in candidates:
         if name in spared:
@@ -1248,6 +1259,7 @@ def clean_sweep(
             line_targets=line_targets,
             ignore_worktree=held_by is not None,
             content_tier=True,
+            meta_branch=meta_branch,
         )
         if not verdict.is_safe:
             skipped.append(f"{name}: {verdict.detail}")

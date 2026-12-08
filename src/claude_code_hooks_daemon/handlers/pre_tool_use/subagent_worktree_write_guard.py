@@ -94,6 +94,7 @@ from claude_code_hooks_daemon.utils.git_checkouts import (
     CheckoutUndecidableError,
     enclosing_checkout,
 )
+from claude_code_hooks_daemon.utils.git_repo import meta_worktree_for_checkout
 
 logger = logging.getLogger(__name__)
 
@@ -220,6 +221,14 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
             logger.debug("subagent_worktree_write_guard: no cwd in hook input; allowing")
             return None
         there = enclosing_checkout(Path(cwd) / target)
+        if (
+            there is not None
+            and there.linked
+            and meta_worktree_for_checkout(there.root) == there.root
+        ):
+            # The plans meta worktree is shared by design (Plan 00649): never a crossing,
+            # and never an agent's home, so a plan write must not bind the agent to it.
+            return None
         agent_id = hook_input.get(HookInputField.AGENT_ID)
         key = agent_id if isinstance(agent_id, str) and agent_id else None
         with self._lock:

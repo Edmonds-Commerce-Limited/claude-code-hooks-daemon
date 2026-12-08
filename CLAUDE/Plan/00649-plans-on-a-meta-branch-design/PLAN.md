@@ -57,8 +57,26 @@ The owner then asked to dogfood it directly in this repository: create the meta 
 
 The smallest build that gets new plans living on `plans` here, losslessly (DESIGN.md, Lossless dogfood). Everything switches on `plan_workflow.storage: hybrid`, with a tree-mode regression test beside each changed path. No real plan is created on `plans` until Tasks 2.1 and 2.2 are both merged.
 
-- [ ] ⬜ **Task 2.1**: Core. Run trial T18 first. Then: the `storage` config; `plans mount` (orphan branch by `commit-tree`, meta worktree, per-folder links, `info/exclude` lines, hooks); `plans commit` and `plans push` under one lock, with the out-of-tree merge; `mkplan.bash` creating new plans and journal entries on `plans`; plan numbering across both stores; `find-plan` searching both stores, labelled.
+- [x] ✅ **Task 2.1**: Core. Run trial T18 first. Then: the `storage` config; `plans mount` (orphan branch by `commit-tree`, meta worktree, per-folder links, `info/exclude` lines, hooks); `plans commit` and `plans push` under one lock, with the out-of-tree merge; `mkplan.bash` creating new plans and journal entries on `plans`; plan numbering across both stores; `find-plan` searching both stores, labelled.
+  - [x] T18 run and recorded in TRIALS.md (passed).
+  - [x] `plan_workflow.storage` (`tree` default, `hybrid`; `meta_branch` accepted but refused by the verbs), `meta_branch`, `meta_worktree`.
+  - [x] `plans mount`: orphan branch by `commit-tree` + `update-ref`, fetches an existing `origin/plans`, shared worktree, per-folder relative links computed per checkout, `info/exclude` lines, `post-checkout` hook (local, exits 0, chains an existing hook, left alone when the hooks directory is inside the work tree).
+  - [x] `plans commit` and `plans push` under one `flock`; `push` merges out of tree (`merge-tree --write-tree`, `commit-tree`, `merge --ff-only`), reports conflicts with nothing changed, retries on rejection.
+  - [x] `mkplan.bash` (template and deployed copy) creates plans and commits journal entries on `plans` when storage is hybrid; unchanged with storage `tree` or no daemon CLI.
+  - [x] Plan numbering across both stores (`mkplan.bash` and the daemon's `next_plan_number_with_notice`); `find-plan` searches both, labelled in hybrid only.
+  - Deferred to Task 2.2, none of it needed until storage is switched on: the commit gates' checks inside `commit`/`push` (so `plans commit` does not yet run the secret-word scan, conflict-marker, lint or plan QA checks); the raw-git deny in the meta worktree; the index re-sort after a merge and the niggle-number uniqueness check; the git older than 2.38 fallback (`push` fails fast with a clear message); journalling a plan that has been archived under `Completed/` on `plans`.
+  - Deferred to Task 2.4: the `commit-msg` hook and trailers.
 - [ ] ⬜ **Task 2.2**: Safety. The commit gates called by the verbs and the raw-git deny in the meta worktree (round-3 finding 1); plan QA on the meta side plus the tree-side skip of mounted folders, and the second allowed root in `contained_authored_path` (finding 3); `is_meta_worktree()` in every worktree-listing module that acts (finding 4); the realpath mapping in `ProjectLayout`, the two guard exemptions, and the stop-guard meta check.
+  - [x] `plans commit` runs the sensitive-content, conflict-marker, staged-lint and plan QA checks (`plans_gates.py`).
+  - [x] Raw `git commit`/`merge`/`push` denied inside the meta worktree (`R-GIT-META-WORKTREE-RAW`).
+  - [x] Plan QA on the meta side; the tree side skips mounted folders; `contained_authored_path` allows the meta worktree as a second root.
+  - [x] `is_meta_worktree()` in the worktree listing (reap, judge, prune, evacuate, seed, remove); the `plans` branch exempt from branch sweeps, the release slate and delete proofs.
+  - [x] `ProjectLayout` realpath mapping; `subagent_worktree_write_guard` and `project_containment` exemptions; the stop guard flags uncommitted plan work in the meta worktree.
+  - [x] `_meta_branch_highest` takes the loaded config; config-changes manifest for `plan_workflow.storage`.
+  - [x] `plans push` scans the outgoing commits for sensitive content and conflict markers, and refuses when the scan cannot run.
+  - [x] The git older than 2.38 fallback (`push` fails fast) has a test.
+  - [x] The stop guard also flags unpushed commits on `plans` (advisory, when a remote exists).
+  - [ ] Carried from Task 2.1, each larger than a small change: index re-sort after a merge (README row parsing and rewriting); niggle-number uniqueness across a merge (a ledger parser); journalling a plan archived under `Completed/` on `plans` (`mkplan.bash --journal` cannot see it, because the mount links only numbered folders). None weakens a safety gate; each shows up only after concurrent plan edits or an archive, so Task 2.5's dogfood decides their order.
 - [ ] ⬜ **Task 2.3**: Switch this repository on: `storage: hybrid`, `plans mount`, the pointer line in `CLAUDE/Plan/README.md`, push `plans`, and confirm `gh run list --branch plans` stays empty.
 - [ ] ⬜ **Task 2.4**: The commit link: `commit-msg` trailers with the stale `Plan-Commit` warning, the push-reachability check, and `plan-state`.
 - [ ] ⬜ **Task 2.5**: Run real new plans on it across several seats and sub-agents, and record what breaks.

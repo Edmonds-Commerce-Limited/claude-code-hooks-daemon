@@ -136,8 +136,8 @@ class TestTamperedVerdictFiles:
                 recorded_at=NOW - 60,
             )
         )
-        items = [{**item.to_dict(), "decision": "no-value"} for item in verdict.items]
-        _rewrite(store, verdict, items=items, overall="no-value")
+        items = [{**item.to_dict(), "decision": "concede"} for item in verdict.items]
+        _rewrite(store, verdict, items=items, overall="concede")
         route = _route(repo, store, config)
         _assert_untouched(repo, _delete(repo, route), route, tip)
 
@@ -151,8 +151,8 @@ class TestTamperedVerdictFiles:
         the ledger line that names the removal.
         """
         verdict = _issue(repo, store, decision="keep")
-        items = [{**item.to_dict(), "decision": "no-value"} for item in verdict.items]
-        _rewrite(store, verdict, items=items, overall="no-value")
+        items = [{**item.to_dict(), "decision": "concede"} for item in verdict.items]
+        _rewrite(store, verdict, items=items, overall="concede")
         route = _route(repo, store, config)
         report = _delete(repo, route)
         assert report.deleted == ("feat",)

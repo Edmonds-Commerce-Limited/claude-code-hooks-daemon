@@ -1,0 +1,25 @@
+# Drafted by Plan 00649 (plans on a meta branch).
+version: "3.78.0"
+date: "UNRELEASED"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: plan_workflow.storage
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (Plan 00649). Where NEW plans are stored. `tree` (the default)
+        keeps every plan in the code tree, exactly as before. `hybrid` keeps
+        existing plans in the tree and creates new ones on an orphan meta
+        branch (`plan_workflow.meta_branch`, default `plans`), mounted in a
+        shared worktree (`plan_workflow.meta_worktree`). Commit and push the
+        meta branch with `bin/hooks-daemon plans commit` and `plans push`;
+        raw git commit, merge or push inside the meta worktree is denied.
+      migration_note: >-
+        Nothing to do. Leave it at `tree` unless you want plans kept off your
+        code branches; switching to `hybrid` is opt-in.
+      example_yaml: |
+        plan_workflow:
+          storage: hybrid

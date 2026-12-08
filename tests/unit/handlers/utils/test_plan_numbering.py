@@ -9,6 +9,7 @@ from tests.support.git_fixtures import git_setup_timeout
 from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
     get_next_plan_number,
     next_plan_number_for_target,
+    next_plan_number_with_notice,
     read_plan_counter,
     record_new_plan_document,
     record_plan_allocation,
@@ -418,6 +419,27 @@ class TestNextPlanNumberForTarget:
         result = next_plan_number_for_target(target, "CLAUDE/Plan", repo)
 
         assert result == "00111"
+
+    def test_an_unusable_meta_branch_is_reported_in_the_notice(self, tmp_path: Path) -> None:
+        """A bad hybrid config cannot crash the allocation; the notice says why."""
+        repo = _git_init(tmp_path / "proj")
+        config = repo / ".claude" / "hooks-daemon.yaml"
+        config.parent.mkdir()
+        config.write_text(
+            'version: "2.0"\nplan_workflow:\n  storage: hybrid\n  meta_branch: "a..b"\n'
+        )
+        plan_dir = repo / "CLAUDE" / "Plan"
+        (plan_dir / "00004-x").mkdir(parents=True)
+        write_plan_counter(repo, 4)
+
+        number, notice = next_plan_number_with_notice(
+            plan_dir / "y" / "PLAN.md", "CLAUDE/Plan", repo, include_remote=False
+        )
+
+        assert number == "00005"
+        assert notice is not None
+        assert "meta_branch" in notice
+        assert "plans branch" in notice
 
     def test_counter_behind_disk_is_overtaken_by_the_disk(self, tmp_path: Path) -> None:
         """A second clone's counter can lag the plan folders on disk (N371).

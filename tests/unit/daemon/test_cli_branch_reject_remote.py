@@ -24,7 +24,7 @@ from tests.unit.core.test_branch_reject_remote import (
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_reject_remote
 from claude_code_hooks_daemon.core.branch_reject import (
-    DECISION_NO_VALUE,
+    DECISION_CONCEDE,
     DispatchRecord,
     RejectRoute,
     RejectStore,
@@ -108,8 +108,8 @@ def _verdict_for(store: RejectStore, nonce: str) -> None:
             tip=request.tip,
             default_sha=request.default_sha,
             inventory=request.inventory,
-            items=_items(request.inventory, DECISION_NO_VALUE),
-            overall=DECISION_NO_VALUE,
+            items=_items(request.inventory, DECISION_CONCEDE),
+            overall=DECISION_CONCEDE,
             issued_at=request.created_at,
             reviewer=reviewer,
             remote=request.remote,
@@ -159,17 +159,17 @@ def test_a_closed_pr_branch_gets_a_remote_scope_request(
     assert stored is not None and stored.remote == REMOTE
 
 
-def test_an_open_pr_is_refused_and_stores_nothing(
+def test_an_open_pr_is_named_and_the_request_is_stored(
     project: Path,
     store: RejectStore,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _gh(monkeypatch, FakeGh([_pr("OPEN", oid=_tip(project))]))
-    code, _, err = _request(project, capsys)
-    assert code == 1
-    assert "open" in err
-    assert not (store.root / "requests").exists()
+    code, out, err = _request(project, capsys)
+    assert code == 0, err
+    assert json.loads(out)["open_prs"] == [PR]
+    assert (store.root / "requests").exists()
 
 
 def test_the_local_request_points_a_remote_only_branch_at_the_flag(
@@ -261,11 +261,9 @@ def test_an_expired_verdict_is_refused_by_the_cli(
         name: str,
         route: RejectRoute,
         runner: GhRunner,
-        *,
-        coordinator: bool = False,
     ) -> RemoteRemoval:
         moved = replace(route, now=route.now + lifetime + HOUR)
-        return real(repo, branches, default, name, moved, runner, coordinator=coordinator)
+        return real(repo, branches, default, name, moved, runner)
 
     monkeypatch.setattr(branch_reject_remote, "delete_rejected_remote", later)
     code, _, err = _delete(project, capsys)

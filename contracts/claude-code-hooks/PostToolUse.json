@@ -50,5 +50,76 @@
     },
     "tool_use_id": "toolu_01ABC123...",
     "duration_ms": 12
+  },
+  "measured_tool_shapes": {
+    "REPL": {
+      "status": "MEASURED",
+      "claude_code_version": "2.1.337",
+      "source": "CLAUDE/Plan/00650-code-mode-dogfood-research/RESEARCH-code-mode.md section 3.1 (live capture, UUIDs replaced by placeholders)",
+      "optional_tool_response_fields": [
+        "toolsUsed",
+        "error",
+        "images",
+        "documents",
+        "imagePagesFailed",
+        "uncutOutputNote",
+        "refusedCalls"
+      ],
+      "notes": "Fires when the script ENDS (also when it was dispatched asynchronously). Measured tool_response keys: code, result, stdout, stderr, refusedCalls (refusedCalls appears only when an inner call was denied; its text is how a denial is visible here, because a denied inner call gets no PostToolUse and no PostToolUseFailure). Documented upstream but absent from the measured run: toolsUsed, error, images, documents, imagePagesFailed, uncutOutputNote.",
+      "input_example": {
+        "session_id": "00000000-0000-0000-0000-000000000000",
+        "transcript_path": "/home/user/.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",
+        "cwd": "/home/user/my-project",
+        "prompt_id": "11111111-1111-1111-1111-111111111111",
+        "permission_mode": "bypassPermissions",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "REPL",
+        "tool_input": {
+          "code": "// script: two Bash calls, one Read\nconst a = await $`echo hello`.text();\nconst b = await tools.Read({file_path: '/path/to/file.txt', limit: 2});\n({a, b})"
+        },
+        "tool_response": {
+          "code": "// script: two Bash calls, one Read\nconst a = await $`echo hello`.text();\nconst b = await tools.Read({file_path: '/path/to/file.txt', limit: 2});\n({a, b})",
+          "result": "a:\nhello\n\nb:\n{...}",
+          "stdout": "",
+          "stderr": "",
+          "refusedCalls": "Tool calls that were refused while this script ran:\n- \"Bash\", refused: \"Permission denied for Bash: BLOCKED [R-...]...\" (cut)"
+        },
+        "tool_use_id": "toolu_01ABC123...",
+        "duration_ms": 692
+      }
+    },
+    "REPL inner call": {
+      "status": "MEASURED",
+      "claude_code_version": "2.1.337",
+      "source": "CLAUDE/Plan/00650-code-mode-dogfood-research/RESEARCH-code-mode.md section 3.1 (live capture, UUIDs replaced by placeholders)",
+      "notes": "Fires for every inner call that ran, under the usual tool_name with that tool's usual tool_response shape, so handlers keyed on Bash, Write or Edit PostToolUse are not blind in Code Mode. tool_use_id has the repl_ prefix.",
+      "input_example": {
+        "session_id": "00000000-0000-0000-0000-000000000000",
+        "transcript_path": "/home/user/.claude/projects/.../00000000-0000-0000-0000-000000000000.jsonl",
+        "cwd": "/home/user/my-project",
+        "prompt_id": "11111111-1111-1111-1111-111111111111",
+        "permission_mode": "bypassPermissions",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo hello"
+        },
+        "tool_use_id": "repl_22222222-2222-2222-2222-222222222222",
+        "tool_response": {
+          "stdout": "hello",
+          "stderr": "",
+          "interrupted": false,
+          "isImage": false,
+          "noOutputExpected": false
+        },
+        "duration_ms": 15
+      }
+    }
   }
 }

@@ -82,6 +82,7 @@ def _request(root: Path) -> tuple[str, str]:
         commits=(("3" * 40, "add feature"),),
         paths=("src/feature.py",),
         keep_reasons=(),
+        reasons="superseded by the merged rewrite",
     )
     _store(root).write_request(
         RejectRequest(
@@ -357,7 +358,7 @@ class TestGuidance:
 
     def test_acceptance_probe_denies(self, handler: BranchRejectDispatchGateHandler) -> None:
         tests = handler.get_acceptance_tests()
-        assert [t.expected_decision for t in tests].count(Decision.DENY) == 1
+        assert [t.expected_decision for t in tests].count(Decision.DENY) == 2
 
     def test_acceptance_declares_a_near_miss_allow(
         self, handler: BranchRejectDispatchGateHandler

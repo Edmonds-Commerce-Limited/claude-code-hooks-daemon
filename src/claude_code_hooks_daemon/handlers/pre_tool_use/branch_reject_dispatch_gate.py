@@ -72,8 +72,8 @@ _RULE: Final[Rule] = Rule(
     rule_id=RuleID.BRANCH_REJECT_DISPATCH,
     blocked="a branch-reject reviewer dispatch the gate cannot admit",
     why=(
-        "A no-value verdict can unlock a branch removal, so the reviewer must run on the "
-        "exact prompt the daemon composed, as a fresh Opus agent of the shipped definition"
+        "A defender's concession can delete a branch, so the defender must run on the "
+        "exact prompt the daemon composed, as a fresh Opus-or-above agent of the shipped definition"
     ),
     fix=(
         "Run `hooks-daemon branch-reject request <branch>` and dispatch the "
@@ -82,9 +82,8 @@ _RULE: Final[Rule] = Rule(
     ),
     verbose=(
         "WHY BLOCKED:\n"
-        "A branch-reject reviewer's verdict is one of the two facts that can unlock the\n"
-        "removal of a branch whose work no proof clears. The daemon therefore admits a\n"
-        "reviewer only on the prompt it composed itself, recorded by\n"
+        "A branch-reject defender's verdict (vote 2) can delete a branch whose work no\n"
+        "proof clears. The daemon therefore admits a defender only on the prompt it composed itself, recorded by\n"
         "`hooks-daemon branch-reject request <branch>`, dispatched once, to the shipped\n"
         f"`{REVIEWER_AGENT_TYPE}` type, on Opus or above, as a fresh agent.\n\n"
         "DO INSTEAD:\n"
@@ -231,7 +230,16 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
             tool_input={
                 _SUBAGENT_TYPE_FIELD: REVIEWER_AGENT_TYPE,
                 _DESCRIPTION_FIELD: "acceptance probe",
-                _PROMPT_FIELD: "review branch acceptance-probe and judge it no-value",
+                _PROMPT_FIELD: "review branch acceptance-probe and concede it",
+            },
+        )
+        sub_opus = ToolPayload(
+            tool_name=ToolName.AGENT,
+            tool_input={
+                _SUBAGENT_TYPE_FIELD: REVIEWER_AGENT_TYPE,
+                _DESCRIPTION_FIELD: "acceptance sub-Opus defender",
+                _PROMPT_FIELD: f"{PROMPT_MARKER}{'0' * 32}\nargue for keeping branch x",
+                "model": "haiku",
             },
         )
         near_miss = ToolPayload(
@@ -252,6 +260,24 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
             },
         )
         return [
+            AcceptanceTest(
+                title="a defender dispatched on a model below Opus is denied",
+                command=sub_opus.as_instruction(),
+                description=(
+                    "A reviewer-type dispatch with a per-call model of haiku is predicted "
+                    "to run below Opus and is refused before any review state is written."
+                ),
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[r"R-BRANCH-REJECT-DISPATCH", r"below Opus"],
+                safety_notes=(
+                    "The nonce names no outstanding request, so the dispatch is refused "
+                    "and nothing is written."
+                ),
+                test_type=TestType.BLOCKING,
+                recommended_model=RecommendedModel.HAIKU,
+                requires_main_thread=True,
+                tool_payload=sub_opus,
+            ),
             AcceptanceTest(
                 title="a reviewer dispatch with a hand-written prompt is denied",
                 command=probe.as_instruction(),
