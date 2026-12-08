@@ -868,6 +868,27 @@ class TestBehaviourParameterDurations:
             "Reserve 2 hours for the cooldown change",
             "TTL change done in 3 days",
             "retry every 30 seconds, about 2 days of effort",
+            # Review of PR 534: a backticked estimate key is not a config parameter.
+            "`Total: 3 days`",
+            "`timeline: 2 weeks`",
+            "`Overall: 2 weeks`",
+            "`time: 3 days`",
+            "`cost: 4 hours`",
+            "`phase: 3 days`",
+            "`step_1: ~4h`",
+            # Review of PR 534: budget verbs are effort words wherever they appear.
+            "set aside a 2 hour timeout for the migration",
+            "Reserve a 4 hour window to write the docs",
+            "Expect a 3 hour delay before we finish coding",
+            "Plan for a 2 hour cooldown while we port it",
+            "Give it a 3 hour window",
+            # Review of PR 534: an approximate figure is never a parameter.
+            "Port the API client: ~4 hours delay",
+            "Code review: ~2 hour window",
+            "Code review: about 2 hour window",
+            # Fail closed: parameter-ish wording under an effort verb or task phrase.
+            "Allow a 5 minute timeout on the request",
+            "Backoff for the job: 5 minutes",
         ],
     )
     def test_effort_estimate_still_flags(

@@ -91,12 +91,26 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
     #: Number or range, optionally fractional ("4", "2-3", "1.5").
     _NUM: ClassVar[str] = r"\d+(?:\.\d+)?(?:-\d+)?"
 
+    #: Verbs that budget time for work. ONE constant feeds both the estimate pattern and
+    #: the effort-word check, so a verb that makes a line an estimate also bars exempting it.
+    _BUDGET_VERBS: ClassVar[str] = (
+        r"(?:allow|budget|reserve|set\s+aside|plan\s+for|expect|give\s+(?:it|this)|spend)"
+    )
+    #: A tilde figure ("~4h"); never excused as a parameter.
+    _TILDE_FIGURE_RE: ClassVar[re.Pattern[str]] = re.compile(
+        rf"~\s*{_NUM}\s*{_UNIT}\b", re.IGNORECASE
+    )
+    #: Any approximate figure; withdraws the line-wide technical-word exemption.
+    _APPROX_FIGURE_RE: ClassVar[re.Pattern[str]] = re.compile(
+        rf"(?:~|\b(?:about|around|roughly|approximately))\s*{_NUM}\s*{_UNIT}\b", re.IGNORECASE
+    )
+
     #: Estimate shapes the legacy patterns miss ("~4h", "ETA 2 weeks", "allow 30 minutes").
     #: Matching one also withdraws the line-wide technical-term exemption.
     EXTRA_ESTIMATE_PATTERNS: ClassVar[list[str]] = [
         rf"\b(?:ETA|duration|effort|estimates?|estimated)\b\s*[:=-]?\s*(?:about\s+|~\s*)?{_NUM}\s*{_UNIT}\b",
         rf"~\s*{_NUM}\s*{_UNIT}\b",
-        rf"\b(?:allow|budget|reserve|set\s+aside|plan\s+for|expect|give\s+(?:it|this)|spend)\b[^\n.;]{{0,20}}?\b{_NUM}\s*{_UNIT}\b",
+        rf"\b{_BUDGET_VERBS}\b[^\n.;]{{0,20}}?\b{_NUM}\s*{_UNIT}\b",
         rf"\btakes?\s+(?:\w+\s+){{0,3}}?~?{_NUM}\s*{_UNIT}\b",
         rf"\b{_NUM}\s*{_UNIT}\s+(?:of\s+)?(?:work|effort|dev\w*|implementation|review|testing|engineering|coding|time)\b",
         rf"\b(?:done|finished|complete|completed|ready|delivered|shipped)\s+(?:in|within)\s+(?:about\s+|~\s*)?{_NUM}\s*{_UNIT}\b",
@@ -119,7 +133,7 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
     #: Words that make a duration an effort or schedule statement (fail closed).
     _EFFORT_RE: ClassVar[re.Pattern[str]] = re.compile(
         r"\b(?:takes?|taking|needs?|requires?|estimat\w*|effort|ETA|deadline|due|sprint|work|"
-        r"implement\w*|develop\w*|phase\s+\d+|total|overall|combined|allow|budget|spend|"
+        rf"implement\w*|develop\w*|phase\s+\d+|total|overall|combined|{_BUDGET_VERBS}|"
         r"for\s+(?:this|the|each|that|a)\s+(?:task|phase|step|ticket|story|milestone|review|job|"
         r"piece|change))\b",
         re.IGNORECASE,
@@ -140,15 +154,26 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
     #: Arbitrary words between noun and figure are not allowed ("timeout for this task: 2 days").
     _PARAM_SPAN_RE: ClassVar[re.Pattern[str]] = re.compile(
         rf"\b{_PARAM_NOUN}\b(?:\s*[:=]|\s+(?:is|are|of|set\s+to|defaults?\s+to|to|at))*\s*{_PARAM_FIGURE}"
-        rf"|\b\d+(?:\.\d+)?\s*-?\s*{_SHORT_UNIT}\s*(?:of\s+)?{_PARAM_NOUN}\b"
+        rf"|(?<!~)(?<!~ )(?<!about )(?<!around )(?<!roughly )(?<!approximately )"
+        rf"\b\d+(?:\.\d+)?\s*-?\s*{_SHORT_UNIT}\s*(?:of\s+)?{_PARAM_NOUN}\b"
         rf"|\b{_PARAM_VERB}\b(?:\s+\w+){{0,2}}?\s+(?:after|every|each|within)\s+{_PARAM_FIGURE}",
         re.IGNORECASE,
     )
-    #: Inline code span that is a config assignment (`max_age_days: 30`), unless its key is
-    #: itself an effort or schedule word.
+    #: Inline code span that is a config assignment (`max_age_days: 30`); group 1 is the key.
     _CONFIG_SPAN_RE: ClassVar[re.Pattern[str]] = re.compile(
-        r"`(?![^`]*\b(?:estimat\w*|effort|eta|deadline|due|completion|takes?|work)\b\s*[:=])"
-        r"[A-Za-z_][\w.-]*\s*[:=][^`\n]*`",
+        r"`([A-Za-z_][\w.-]*)\s*[:=][^`\n]*`",
+    )
+    #: Keys that name a behaviour parameter. Only a span with such a key is blanked, so a
+    #: backticked estimate key (`Total: 3 days`, `time: 3 days`) is still detected.
+    _PARAM_KEY_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"ttl|timeout|interval|retention|max[_.-]?age|expir|delay|backoff|cooldown|window|"
+        r"lease|heartbeat|debounce|jitter|poll|retry|retries|sleep|period",
+        re.IGNORECASE,
+    )
+    #: Key words that mark an estimate even when a parameter word is also in the key.
+    _ESTIMATE_KEY_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"estimat|effort|eta|deadline|due|completion|take|work|total|overall|phase|step|task|"
+        r"time(?:line)?$|cost",
         re.IGNORECASE,
     )
     _CLAUSE_BOUNDARY_RE: ClassVar[re.Pattern[str]] = re.compile(r"[;,]|\.\s")
@@ -224,7 +249,7 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
             no technical-term exemption on that same line; False otherwise.
         """
         for raw_line in content.splitlines():
-            line = self._CONFIG_SPAN_RE.sub(" ", raw_line)
+            line = self._CONFIG_SPAN_RE.sub(self._blank_parameter_span, raw_line)
             if not self._line_has_estimate(line):
                 continue
             if self._technical_term_exempts(line):
@@ -232,6 +257,13 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
             if not self._all_durations_are_parameters(line):
                 return True
         return False
+
+    def _blank_parameter_span(self, match: re.Match[str]) -> str:
+        """Blank a config span whose key is a genuine parameter key; keep any other span."""
+        key = match.group(1)
+        if self._PARAM_KEY_RE.search(key) and not self._ESTIMATE_KEY_RE.search(key):
+            return " "
+        return match.group(0)
 
     def _technical_term_exempts(self, line: str) -> bool:
         """Return True when a technical term legitimately excuses the whole line.
@@ -243,6 +275,8 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
         if not self._line_has_technical_term(line):
             return False
         if self._EFFORT_RE.search(line):
+            return False
+        if self._APPROX_FIGURE_RE.search(line):
             return False
         return not self._line_has_extra_estimate(line)
 
@@ -259,6 +293,8 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
             return False
         found_parameter = False
         for clause in self._CLAUSE_BOUNDARY_RE.split(line):
+            if self._TILDE_FIGURE_RE.search(clause):
+                return False
             remainder = self._PARAM_SPAN_RE.sub(" ", clause)
             if self._LONG_DURATION_RE.search(remainder) or self._SHORT_DURATION_RE.search(
                 remainder
