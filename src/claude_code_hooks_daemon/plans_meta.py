@@ -35,7 +35,7 @@ from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
     highest_plan_number_in_names,
 )
 from claude_code_hooks_daemon.plan_finder import PlanMatch, find_plans, find_plans_in_ref
-from claude_code_hooks_daemon.plans_gates import GateDenied, run_commit_gates
+from claude_code_hooks_daemon.plans_gates import GateDenied, run_commit_gates, run_push_gates
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 
@@ -547,6 +547,21 @@ _MERGE_TREE_CONFLICT: Final[int] = 1
 _REJECTED_MARKERS: Final[tuple[str, ...]] = ("rejected", "fetch first", "non-fast-forward")
 
 
+def _gate_outgoing(meta: PlansMeta, remote: str) -> None:
+    """Refuse the push when the commits it would publish fail the gates, or they cannot run."""
+    ref = f"refs/remotes/{remote}/{meta.branch}"
+    known = run_git(meta.worktree, "rev-parse", "--verify", "--quiet", ref, timeout=_LOCAL_TIMEOUT)
+    base = ref if known.returncode == 0 else _empty_tree(meta)
+    try:
+        run_push_gates(meta.project_root, meta.worktree, base)
+    except GateDenied as denied:
+        raise PlansError(f"push refused, nothing pushed: {denied}") from denied
+
+
+def _empty_tree(meta: PlansMeta) -> str:
+    return _git(meta.worktree, "hash-object", "-t", "tree", os.devnull).strip()
+
+
 def push_plans(meta: PlansMeta) -> PushReport:
     """Merge the remote meta branch in (never rebase, T9), then push, under the plans lock.
 
@@ -574,6 +589,7 @@ def push_plans(meta: PlansMeta) -> PushReport:
                 merged = _merge_remote(meta, remote) or merged
                 if merged:
                     _sync_links(meta)
+            _gate_outgoing(meta, remote)
             pushed = run_git(
                 meta.worktree,
                 "push",

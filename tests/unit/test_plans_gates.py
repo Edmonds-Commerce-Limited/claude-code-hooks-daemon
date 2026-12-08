@@ -12,7 +12,13 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
-from claude_code_hooks_daemon.plans_meta import PlansError, PlansMeta, commit_plans, mount
+from claude_code_hooks_daemon.plans_meta import (
+    PlansError,
+    PlansMeta,
+    commit_plans,
+    mount,
+    push_plans,
+)
 
 _IDENTITY = ("user.email", "plans-tester@test.invalid"), ("user.name", "Plans Tester")
 _SECRET_TERM = "zebra-quokka-7731"
@@ -165,3 +171,47 @@ class TestPlanQaGate:
         path = _plan_file(meta, "# Plan 00002: new\n\n**Status**: Not Started\n")
         assert commit_plans(meta, [path], "add plan") is not None
         assert "plan QA" in capsys.readouterr().err
+
+
+class TestPushGate:
+    def _with_origin(self, meta: PlansMeta, tmp_path: Path) -> Path:
+        origin = tmp_path / "origin.git"
+        _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(origin))
+        _git(meta.project_root, "remote", "add", "origin", str(origin))
+        return origin
+
+    def _raw_commit(self, meta: PlansMeta, text: str) -> None:
+        path = _plan_file(meta, text)
+        _git(meta.worktree, "add", "--", str(path))
+        _git(meta.worktree, "commit", "--quiet", "-m", "raw commit")
+
+    def test_push_refuses_a_secret_that_bypassed_the_commit_gate(
+        self, meta: PlansMeta, tmp_path: Path
+    ) -> None:
+        origin = self._with_origin(meta, tmp_path)
+        _write_terms(meta.project_root)
+        self._raw_commit(meta, f"The value is {_SECRET_TERM}.\n")
+        with pytest.raises(PlansError) as raised:
+            push_plans(meta)
+        assert _SECRET_TERM not in str(raised.value)
+        assert "secret word list" in str(raised.value)
+        assert _git(origin, "branch", "--list", "plans").strip() == ""
+
+    def test_push_refuses_when_the_gate_cannot_run(
+        self, meta: PlansMeta, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        origin = self._with_origin(meta, tmp_path)
+
+        def broken(*_args: object, **_kwargs: object) -> list[str]:
+            raise RuntimeError("git diff failed")
+
+        monkeypatch.setattr("claude_code_hooks_daemon.plans_gates.scan_range_additions", broken)
+        with pytest.raises(PlansError, match="could not run"):
+            push_plans(meta)
+        assert _git(origin, "branch", "--list", "plans").strip() == ""
+
+    def test_a_clean_push_goes_through(self, meta: PlansMeta, tmp_path: Path) -> None:
+        origin = self._with_origin(meta, tmp_path)
+        self._raw_commit(meta, "# Plan 00002: new\n")
+        assert push_plans(meta).pushed is True
+        assert "plans" in _git(origin, "branch", "--list", "plans")

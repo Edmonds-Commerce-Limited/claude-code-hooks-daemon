@@ -24,6 +24,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.conflict_marker_commit_gate 
 from claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content import (
     configured_scanner,
     scan_index_additions,
+    scan_range_additions,
 )
 from claude_code_hooks_daemon.handlers.pre_tool_use.staged_lint_gate import staged_lint_report
 from claude_code_hooks_daemon.plan_qa.context import staged_context
@@ -85,6 +86,24 @@ def run_commit_gates(project_root: Path, worktree: Path, message: str) -> None:
         _warn(f"staged lint:\n{lint}")
 
     _run_plan_qa(config, worktree, message)
+
+
+def run_push_gates(project_root: Path, worktree: Path, base: str) -> None:
+    """Scan what ``base..HEAD`` of ``worktree`` would publish for sensitive content.
+
+    ``plans commit`` runs the gates, but a raw ``git commit`` in the meta worktree
+    or a merge from the remote does not; this is the last check before a push.
+
+    Raises:
+        GateDenied: A finding, or the scan could not run (nothing is pushed then).
+    """
+    try:
+        scanner = configured_scanner(project_root)
+        findings = scan_range_additions(worktree, scanner, base)
+    except (ImportError, RuntimeError, OSError, ValueError) as exc:
+        raise GateDenied(f"sensitive-content check could not run: {exc}") from exc
+    if findings:
+        raise GateDenied("sensitive content in unpushed commits: " + "; ".join(findings))
 
 
 def _run_plan_qa(config: Config, worktree: Path, message: str) -> None:
