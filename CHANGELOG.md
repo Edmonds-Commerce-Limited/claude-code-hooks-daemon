@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.78.0] - 2026-12-08
+
+_PreToolUse and PermissionRequest forwarders fail closed on Claude Code 2.1.295+ (Plan 00650), a coordinator seat can retire an unmerged remote branch judged no-value (Plan 00637), Bash guards share a word-roles model so quoted message data is not read as a path or command (Plan 00651), and several guard and upgrade fixes. No breaking changes, no removed handlers, no renamed config keys._
+
+### Added
+
+- The settings merge registers the PreToolUse and PermissionRequest forwarders with `"onFailure": "block"` when Claude Code is v2.1.295 or later; an older or unreadable version leaves the field out, and a known-older version has an existing one removed, with the merge saying so (Plan 00650).
+- The shipped settings template is now `.claude/settings.template.json`; it never carries `onFailure`. This repository's live `.claude/settings.json` is the merge's committed result (Plan 00650).
+- Code Mode enabled for this repository, the Code Mode and env-vars Claude Code docs vendored, and Code Mode state reported (informational) by `optimal_config_checker` and the CLI check (Plan 00650).
+- `word_roles`: the role of every word of a Bash command, so guards can tell quoted message data from paths and commands; `destructive_git` and `git_stash` opt in to teamchat message receivers (Plan 00651).
+- `hooks-daemon branch-reject request <name> --remote-only` and `hooks-daemon delete-branch --remote-only <name>`: a declared teamchat coordinator seat can retire an unmerged remote branch judged no-value, with a recovery bundle, ledger line and lease-guarded delete; `branch-reject report` prints one line per retired remote branch (Plan 00637).
+- `worktree-reap` accepts `--only` more than once.
+- The Grep and Glob tools are judged by the search guards (Plan 00650): `root_recursion_guard` denies a Grep or Glob rooted at a catastrophic root, and `flaggable_content_channel_guard` judges a Grep as the `rg` it runs (Glob lists names only and is not judged).
+
+### Changed
+
+- Performance: `scratch_roots` and `scratch_cap_guard` read config through `config_cache` instead of re-parsing the project YAML on every Bash event (about 70 ms each, pre and post); a config edit still takes effect on the next event (Plan 00652, #514).
+- Plan 00652 records the hot-path performance measurements and a ranked plan, and Plan 00649 records the Phase 1 design for plans on a meta branch (design only; nothing is switched on).
+- Every seat is refused a remote branch delete while any pull request of the branch has an unresolved review thread, and an unreadable `gh` answer refuses too (Plan 00637).
+- Remote delete denials scale the proof listing and name a stale tracking default.
+- `secret_file_guard`: teamchat, git and gh message text is not a path mention (Plan 00651).
+- LSP enforcement Grep probes are scoped to `src`.
+
+### Fixed
+
+- R-PGREP-SELF-MATCH: `ps` pipelines that cannot self-match are no longer denied; grep patterns are read as BRE unless `-E`/`egrep`/`-P`; an uncompilable pattern is surfaced at warning level (#483, #492).
+- Shell expansion: span nesting is bounded and fails closed; the secret guard denies spans nested past the scanner's bound (#479).
+- Upgrade: an early Layer 2 exit restores the clone, armed only on the daemon's own clean clone, and a `.git` file is accepted (#485, #491, #494).
+- `branch-keep` (#487): a keep applies only to the branch it names, not to every branch at the same tip; lifts are written as `Unkept-*` so older daemons err safe, and a legacy keep with no branch field still covers every branch at its tip.
+- QA checkers (sensitive-content and URL) skip binary files such as `logo.png` instead of failing on them; a text file that cannot be decoded is still reported (#519).
+- Code Mode `cd` prefix: a quoted `cd` directory is data and the operand is blanked only across spaces and tabs.
+- `word_roles`: `-m` and `-b` are messages only when truly options, and `--squash` takes no value only on `git merge`.
+- Settings merge: a verbatim or identical settings file passes through the gate, a crashed merge fails the install with its reason, an existing `onFailure` is kept when the Claude Code version is unknown, and `contract_staleness` options are applied.
+- Message sink: a wrapper named by path is not the wrapper.
+
 ## [3.77.1] - 2026-12-07
 
 _A human can start a release from teamchat (Plan 00643), the secret guard no longer refuses a script whose bootstrap only file-tests a protected path (#464), and a refused worktree-create seed is delivered as a readable denial (#462). New config key: `release_authorise.teams` (empty by default, so the route is off). No breaking changes, no removed handlers, no renamed config keys._
