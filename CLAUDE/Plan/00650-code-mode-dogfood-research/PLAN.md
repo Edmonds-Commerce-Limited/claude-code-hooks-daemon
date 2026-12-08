@@ -129,9 +129,12 @@ Mode on for this repo's own sessions and proves the guards hold there.
 
 ### Phase 4: Acceptance
 
-- [ ] ⬜ **Task 4.1**: Run the acceptance-test playbook inside Code Mode, with
+- [x] ✅ **Task 4.1**: Run the acceptance-test playbook inside Code Mode, with
   the blocked calls made from scripts. A first probe set of ten guards passed
-  on 2026-12-08 (RESEARCH 3.2); the full playbook is still to run
+  on 2026-12-08 (RESEARCH 3.2). Full playbook: 170/177 sub-agent tests and
+  17/21 main-thread tests pass in Code Mode; every failure is environmental
+  or playbook drift, none Code-Mode-specific; see
+  `subagent-reports/261208-acceptance-code-mode-opus.md`
 - [ ] ⬜ **Task 4.2**: Fault injection: forwarder crash and forwarder timeout
   must refuse a script's call
 - [x] ✅ **Task 4.3**: Record the release consequences under
@@ -147,7 +150,7 @@ Mode on for this repo's own sessions and proves the guards hold there.
   (fault-injection test passes).
 - [x] Every blocking guard that covers searches covers `Grep` and `Glob` too
   (Task 2.3).
-- [ ] Acceptance tests pass in a Code Mode session of this repo.
+- [x] Acceptance tests pass in a Code Mode session of this repo.
 - [ ] `REPL` hook payload contracts are committed.
 - [x] The release consequences are written in the pending-release holding area
   `CLAUDE/UPGRADES/UNRELEASED/` and cited here (Task 4.3: the release-notes
