@@ -115,9 +115,11 @@ class GitStashHandler(PreToolUseHandlerBase):
         #
         # The quoted pattern of another git command (`git log -S'git stash'`)
         # or of `awk` is data for that command and is blanked first.
-        if not any(
-            _creates_a_stash(segment) for segment in command_position_argument_segments(command)
-        ):
+        #
+        # A message piped to a bare teamchat message verb is posted, never run
+        # (Plan 00651 P1, GitHub #486), so it is blanked too.
+        segments = command_position_argument_segments(command, message_receivers=True)
+        if not any(_creates_a_stash(segment) for segment in segments):
             return False
 
         # Escape hatch: MUST_STASH_BECAUSE="non-empty reason" bypasses block

@@ -107,6 +107,32 @@ class TestCmdCheck:
         assert "[MISS]" not in out
         assert "fix-Effort Source" in out
 
+    def test_info_check_is_marked_info_and_left_out_of_the_count(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """An informational check is neither OK nor counted in N/M optimal."""
+        info = {**_check("Code Mode", True), "info": True}
+        checks = [_check("Agent Teams", True), _check("Max Output Tokens", False), info]
+        with self._enter(_patches(checks=checks)):
+            cmd_check(_args())
+        out = capsys.readouterr().out
+        assert "1/2 optimal" in out
+        assert "[INFO] Code Mode" in out
+        assert "[OK  ] Code Mode" not in out
+
+    def test_info_check_prints_its_fix_only_when_it_has_one(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Off Code Mode carries a fix hint; on carries none, so none prints."""
+        off = {**_check("Code Mode", True), "info": True, "fix": "fix-Code Mode"}
+        with self._enter(_patches(checks=[off])):
+            cmd_check(_args())
+        assert "Fix:   fix-Code Mode" in capsys.readouterr().out
+        on = {**_check("Code Mode", True), "info": True, "fix": ""}
+        with self._enter(_patches(checks=[on])):
+            cmd_check(_args())
+        assert "Fix:" not in capsys.readouterr().out
+
     def test_the_config_checks_are_given_the_project_root(self, tmp_path: Any) -> None:
         """Project and local settings files are read from the checked project."""
         patches = _patches()
