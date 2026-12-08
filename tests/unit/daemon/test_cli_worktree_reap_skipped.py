@@ -107,7 +107,7 @@ class TestSkippedMergedBranches:
         assert _reap(_args()) == 0
 
     def test_only_suppresses_the_skip_report(self, capsys: pytest.CaptureFixture[str]) -> None:
-        _reap(_args(only="nothing-by-this-name"))
+        _reap(_args(only=["nothing-by-this-name"]))
         assert "SKIPPED" not in capsys.readouterr().out
 
 
