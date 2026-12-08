@@ -1182,7 +1182,7 @@ def _rejected_voted(
     return replace(
         classification,
         tier=branch_reject.TIER_REJECTED_VOTED,
-        detail=f"judged no-value by {reviewers}; requester's reasons: {reasons}",
+        detail=f"conceded by the defender {reviewers}; requester's reasons: {reasons}",
     )
 
 

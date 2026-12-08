@@ -19,8 +19,6 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core.branch_reject import (
     MAX_REASONS_CHARS,
-    PROMPT_MARKER,
-    REVIEWER_AGENT_TYPE,
     KeepRecord,
     LedgerLine,
     RejectError,
@@ -32,6 +30,10 @@ from claude_code_hooks_daemon.core.branch_reject import (
     compose_prompt,
     issue_requests,
     new_id,
+)
+from claude_code_hooks_daemon.core.branch_reject_markers import (
+    PROMPT_MARKER,
+    REVIEWER_AGENT_TYPE,
     prompt_nonce,
 )
 
@@ -112,6 +114,7 @@ def _prompt(
     commits: Sequence[tuple[str, str]] = (("3" * 40, "add feature"),),
     paths: Sequence[str] = ("src/feature.py",),
     keep_reasons: Sequence[str] = (),
+    reasons: str = "superseded by the merged rewrite",
 ) -> str:
     return compose_prompt(
         nonce="0" * 32,
@@ -121,6 +124,7 @@ def _prompt(
         commits=commits,
         paths=paths,
         keep_reasons=keep_reasons,
+        reasons=reasons,
     )
 
 
@@ -282,11 +286,18 @@ class TestRequesterReasons:
             assert item.request.reasons == REASONS
             assert route.store.read_request(item.request.nonce) == item.request
 
-    def test_the_reasons_are_never_quoted_into_the_reviewer_prompt(
+    def test_the_defender_prompt_is_primed_with_the_reasons(
         self, repo: Path, route: RejectRoute
     ) -> None:
         (item,) = issue_requests(repo, "feat", route, reasons=REASONS)
-        assert REASONS not in item.prompt
+        assert f"gave these reasons: {REASONS}" in item.prompt
+        assert "DEFENDER" in item.prompt
+        assert "concede|keep" in item.prompt
+        assert "no-value" not in item.prompt
+
+    def test_a_prompt_cannot_be_composed_without_reasons(self) -> None:
+        with pytest.raises(RejectRefusedError, match="--reasons"):
+            _prompt(reasons="")
 
     @pytest.mark.parametrize("reasons", ["", "   ", "\n"])
     def test_empty_reasons_refuse_and_name_the_fix(

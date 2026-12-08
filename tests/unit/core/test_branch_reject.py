@@ -20,8 +20,8 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core.branch_reject import (
+    DECISION_CONCEDE,
     DECISION_KEEP,
-    DECISION_NO_VALUE,
     KIND_COMMIT,
     KIND_PATH,
     DispatchRecord,
@@ -140,7 +140,7 @@ def _reviewer(
     )
 
 
-def _items(inventory: Inventory, decision: str = DECISION_NO_VALUE) -> tuple[Item, ...]:
+def _items(inventory: Inventory, decision: str = DECISION_CONCEDE) -> tuple[Item, ...]:
     commits = tuple(
         Item(kind=KIND_COMMIT, ref=sha, decision=decision, reason="scratch", superseded_by=())
         for sha in inventory.commits
@@ -158,7 +158,7 @@ def _issue(
     *,
     branch: str = "feat",
     reviewer: Reviewer | None = None,
-    decision: str = DECISION_NO_VALUE,
+    decision: str = DECISION_CONCEDE,
     issued_at: float = NOW - HOUR,
 ) -> Verdict:
     """A request, its dispatch record and a verdict, as slice 2's writers would leave them."""
@@ -482,7 +482,7 @@ class TestVerdictTipAndInventory:
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         verdict = _issue(repo, store)
-        extra = Item(KIND_PATH, "src/ghost.py", DECISION_NO_VALUE, "x", ())
+        extra = Item(KIND_PATH, "src/ghost.py", DECISION_CONCEDE, "x", ())
         padded = replace(verdict, items=(*verdict.items, extra))
         assert any("inventory" in p for p in _problems(repo, store, padded, config))
 

@@ -10543,3 +10543,53 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. The workaround dropped the centring, so the README logo is left-aligned; a markdown file cannot centre an image on GitHub without that attribute.
 
 **Status**: ⬜ Open.
+
+### N910 — scratch-sweep-apply refuses on "walk deadline reached" while session-actions keeps flagging scratch_sweep
+
+**Source**: coordinator seat, 2026-12-08. Related: N777.
+
+**Evidence**: `housekeeping --run scratch-sweep-apply` refused three session directories with "classification is incomplete: walk deadline reached", so nothing was removed, while session-actions kept flagging [ACTION_REQUIRED] scratch_sweep. An earlier run the same session completed (removed 7). The completeness verifier and the walk deadline disagree, so the session cannot clear the item.
+
+**Severity**: MEDIUM. The action item can never clear and scratch grows.
+
+**Status**: ⬜ Open. Wanted: resume or widen the walk on a deadline refusal, or stop flagging the item when the refusal is the deadline.
+
+### N911 — PostToolUse after `git fetch && git merge --ff-only origin/main` exceeds its dispatch budget, dropping the post-merge advisories
+
+**Source**: coordinator seat, 2026-12-08. Related: N276, N289 (SessionStart equivalents).
+
+**Evidence**: after `git fetch && git merge --ff-only origin/main` in the main checkout, PostToolUse printed "Chain cut short: exceeded its dispatch budget", dropping merge-qa-report, daemon-sync-after-merge, cleanup-after-merge, branch-touch-recorder, evacuation-recorder, ci-state-reading and others. It happened on three successive post-merge pulls, so the post-merge advisories never arrive.
+
+**Severity**: MEDIUM. The advisories that matter after a merge are the ones lost.
+
+**Status**: ⬜ Open. Wanted: find the slow handler, run slow ones last (as N276 did for SessionStart) and keep the cheap handlers' output.
+
+### N912 — R-GIT-WORKTREE-REMOVE-FORCE refuses a non-force `git worktree remove` of a clean detached worktree
+
+**Source**: coordinator seat, 2026-12-08. Related: N721.
+
+**Evidence**: a non-force `git worktree remove` of a clean detached worktree (`untracked/scratch/<session>/basewt`) whose HEAD is an ancestor of a pushed branch tip was refused. The rule text says it blocks only "a HEAD no surviving ref holds", so this looks like a false positive, or the reason should name what blocked it.
+
+**Severity**: LOW. Needs a workaround; the deny is not explained.
+
+**Status**: ⬜ Open. Wanted: reproduce, then either allow it or name the blocking fact in the reason.
+
+### N913 — branch-sweep and `worktree-reap --only` key on different names for a hand-made worktree
+
+**Source**: coordinator seat, 2026-12-08. Related: N832.
+
+**Evidence**: branch-sweep says the hand-made worktree `.claude/worktrees/plan650-t12` (not `agent-*`) must go through `worktree-reap --reap --only plan650-t12`; `worktree-reap --only <branch name>` answers "no such agent worktree". The two commands key on different names (directory against branch).
+
+**Severity**: LOW. The printed route does not work as given.
+
+**Status**: ⬜ Open. Wanted: `--only` accepts either the directory or the branch name, or the sweep prints the form reap accepts.
+
+### N914 — R-SECRET-BASH-MENTION denies ordinary `git commit` and `gh pr view --jq` commands in Code Mode
+
+**Source**: coordinator seat, 2026-12-08. Cross-reference: Plan 00650 (Code Mode dogfood); N908.
+
+**Evidence**: denied with "this command moves to a directory the guard could not place" and "the scan ... stopped before it finished ... the command holds a recursive search or a glob". In Code Mode the harness prefixes `cd '<dir>' &&` when the shell cwd differs, and the `[]` of a jq filter count as globs.
+
+**Severity**: MEDIUM. Routine commands are denied in Code Mode.
+
+**Status**: ⬜ Open. Wanted: treat the harness's own `cd '<dir>'` prefix as placeable, and do not read jq brackets inside a quoted argument as a glob.

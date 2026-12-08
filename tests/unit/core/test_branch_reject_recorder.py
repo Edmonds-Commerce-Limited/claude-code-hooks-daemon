@@ -20,8 +20,8 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core.branch_reject import (
+    DECISION_CONCEDE,
     DECISION_KEEP,
-    DECISION_NO_VALUE,
     KIND_COMMIT,
     KIND_PATH,
     REVIEWER_AGENT_TYPE,
@@ -85,6 +85,7 @@ def _request(
         commits=tuple((sha, "subject") for sha in commits),
         paths=paths,
         keep_reasons=(),
+        reasons="superseded by the merged rewrite",
     )
     request = RejectRequest(
         nonce=nonce,
@@ -121,7 +122,7 @@ def _admit(store: RejectStore, prompt: str, *, bind: bool = True) -> None:
 def _reply(
     request: RejectRequest,
     *,
-    decision: str = DECISION_NO_VALUE,
+    decision: str = DECISION_CONCEDE,
     overall: str | None = None,
     suffix: str = "",
 ) -> str:
@@ -219,22 +220,22 @@ class TestParseVerdictReply:
     def test_a_canonical_reply_parses(self, store: RejectStore) -> None:
         request, _ = _request(store)
         items, overall = parse_verdict_reply(_reply(request), request)
-        assert overall == DECISION_NO_VALUE
+        assert overall == DECISION_CONCEDE
         assert [(i.kind, i.ref, i.decision) for i in items] == [
-            (KIND_COMMIT, SHA_A, DECISION_NO_VALUE),
-            (KIND_PATH, "src/feature.py", DECISION_NO_VALUE),
+            (KIND_COMMIT, SHA_A, DECISION_CONCEDE),
+            (KIND_PATH, "src/feature.py", DECISION_CONCEDE),
         ]
         assert all(i.reason for i in items)
 
     def test_citations_are_parsed_bracketed_or_not(self, store: RejectStore) -> None:
         request, _ = _request(store)
         reply = _reply(request).replace(
-            f"commit {SHA_A} no-value: scratch work",
-            f"commit {SHA_A} no-value: redone [superseded-by: commit:{SHA_B} path:docs/a.md]",
+            f"commit {SHA_A} concede: scratch work",
+            f"commit {SHA_A} concede: redone [superseded-by: commit:{SHA_B} path:docs/a.md]",
         )
         reply = reply.replace(
-            "path src/feature.py no-value: scratch file",
-            "path src/feature.py no-value: moved superseded-by: path:src/new.py",
+            "path src/feature.py concede: scratch file",
+            "path src/feature.py concede: moved superseded-by: path:src/new.py",
         )
         items, _ = parse_verdict_reply(reply, request)
         assert items[0].reason == "redone"
@@ -249,7 +250,7 @@ class TestParseVerdictReply:
 
     def test_any_keep_item_makes_the_overall_keep(self, store: RejectStore) -> None:
         request, _ = _request(store)
-        reply = _reply(request).replace("path src/feature.py no-value", "path src/feature.py keep")
+        reply = _reply(request).replace("path src/feature.py concede", "path src/feature.py keep")
         _, overall = parse_verdict_reply(reply, request)
         assert overall == DECISION_KEEP
 
@@ -280,14 +281,14 @@ class TestParseVerdictReply:
                 id="unknown-path",
             ),
             pytest.param(
-                lambda r, q: r.replace("no-value: scratch work", "maybe: x"), id="bad-word"
+                lambda r, q: r.replace("concede: scratch work", "maybe: x"), id="bad-word"
             ),
             pytest.param(
-                lambda r, q: r.replace("overall no-value\n", "overall no-value\nextra line\n"),
+                lambda r, q: r.replace("overall concede\n", "overall concede\nextra line\n"),
                 id="line-after-overall",
             ),
-            pytest.param(lambda r, q: r.replace("overall no-value\n", ""), id="no-overall"),
-            pytest.param(lambda r, q: r.replace("overall no-value", "overall maybe"), id="bad-all"),
+            pytest.param(lambda r, q: r.replace("overall concede\n", ""), id="no-overall"),
+            pytest.param(lambda r, q: r.replace("overall concede", "overall maybe"), id="bad-all"),
             pytest.param(
                 lambda r, q: r.replace("scratch work", f"x [superseded-by: sha:{SHA_B}]"),
                 id="bad-citation",
@@ -421,7 +422,7 @@ class TestRecordReviewStop:
         )
         assert verdict.inventory == request.inventory
         assert verdict.issued_at == NOW
-        assert verdict.overall == DECISION_NO_VALUE
+        assert verdict.overall == DECISION_CONCEDE
         reviewer = verdict.reviewer
         assert (reviewer.session_id, reviewer.agent_id) == (SESSION, AGENT)
         assert reviewer.models == (OPUS,)
@@ -445,7 +446,7 @@ class TestRecordReviewStop:
     def test_a_keep_writes_a_keep_record(self, tmp_path: Path, store: RejectStore) -> None:
         request, prompt = self._setup(tmp_path, store)
         reply = _reply(request).replace(
-            "path src/feature.py no-value: scratch file",
+            "path src/feature.py concede: scratch file",
             "path src/feature.py keep: the only copy of the parser",
         )
         record_review_stop(store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW)

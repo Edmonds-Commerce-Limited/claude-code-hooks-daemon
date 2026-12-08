@@ -38,6 +38,7 @@ class ToolName:
         - Questions: AskUserQuestion
         - Notebook: NotebookEdit
         - Session crons: CronDelete, CronList, CronCreate
+        - Code Mode: REPL
     """
 
     # Command execution
@@ -88,6 +89,11 @@ class ToolName:
     # Publishing (renders a local file to a page hosted outside the project)
     ARTIFACT = "Artifact"
 
+    # Code Mode (experimental): a script that calls other tools. PreToolUse for
+    # the script carries the JavaScript in tool_input.code; each call the script
+    # makes fires its own hooks under the usual tool name (Plan 00650).
+    REPL = "REPL"
+
     # Session crons. CronDelete was confirmed to reach PreToolUse in this
     # project's own verdict log rather than assumed from the tool's existence;
     # CronList and CronCreate are the other two the usage pause leaves open
@@ -133,6 +139,7 @@ ToolNameLiteral = Literal[
     "CronList",
     "CronCreate",
     "ToolSearch",
+    "REPL",
 ]
 
 

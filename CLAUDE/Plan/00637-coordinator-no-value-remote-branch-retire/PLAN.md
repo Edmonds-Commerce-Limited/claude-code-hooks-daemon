@@ -107,7 +107,7 @@ session.
   ledger. Tests: `tests/unit/core/test_branch_reject_request.py` (empty,
   control characters, over-long reasons refuse). Acceptance: a live request
   without reasons is refused with the fix.
-- [ ] ⬜ **Task 4.2** (D2, D3): vote 2. Defender prompt primed with vote 1's
+- [x] ✅ **Task 4.2** (D2, D3): vote 2. Defender prompt primed with vote 1's
   reasons; verdict `keep` (argument, items) or `concede`; Opus+ via the
   dispatch gate; the reviewer agent definition rewritten as the defender. A
   `concede` on the reviewed tip deletes on any seat, local and remote
