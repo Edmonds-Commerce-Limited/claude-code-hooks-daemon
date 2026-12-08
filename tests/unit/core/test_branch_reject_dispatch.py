@@ -49,6 +49,7 @@ def _request(store: RejectStore) -> tuple[RejectRequest, str]:
         commits=(("3" * 40, "add feature"),),
         paths=("src/feature.py",),
         keep_reasons=(),
+        reasons="superseded by the merged rewrite",
     )
     request = RejectRequest(
         nonce=nonce,
