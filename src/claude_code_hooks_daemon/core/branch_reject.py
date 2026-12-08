@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.core.branch_keep import (
     CompletionKeep,
     cite_completion,
     completion_due,
+    completion_ended,
     completion_lapsed,
     extend_completion,
 )
@@ -869,8 +870,28 @@ class RejectStore:
         """Write (or rewrite, on a citation or an extension) one completion record."""
         self._write(_COMPLETIONS, keep.verdict_id, {"schema": SCHEMA_VERSION, **keep.to_dict()})
 
+    def withdraw_completion(self, verdict_id: str) -> bool:
+        """Remove the completion record a withdrawn verdict wrote; True when one was removed.
+
+        Raises RejectError when it cannot be removed.
+        """
+        path = self._path(_COMPLETIONS, verdict_id)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise RejectError(f"could not withdraw {path}: {exc}") from exc
+        return True
+
     def completions(self) -> list[CompletionKeep]:
-        """Every completion record; raises RejectError on damage or a misnamed file."""
+        """Every standing completion record; raises RejectError on damage or a misnamed file.
+
+        A record whose verdict has a failure record on file is void: a failure is only
+        recorded for a nonce whose verdict does not stand (withdrawn, or never counted),
+        so a crash between recording a withdrawal and removing the record never leaves
+        a withdrawn complete holding the work.
+        """
         records: list[CompletionKeep] = []
         for path, data in self._all_with_paths(_COMPLETIONS):
             _schema(data)
@@ -880,6 +901,8 @@ class RejectStore:
                 raise RejectError(f"{path}: {exc}") from exc
             if record.verdict_id != path.stem:
                 raise RejectError(f"the completion record {path} is not named by its verdict id")
+            if self._path(_FAILURES, record.verdict_id).exists():
+                continue
             records.append(record)
         return records
 
@@ -1293,7 +1316,19 @@ def same_work(
     The one relation the keep history and the unresolved-attempt count both use, so a
     rename or an empty commit on top earns no fresh start (RULINGS.md Q5).
     """
-    return branch == other_branch or tip == other_tip or bool(set(commits) & set(other_commits))
+    return branch == other_branch or same_commits(tip, commits, other_tip, other_commits)
+
+
+def same_commits(
+    tip: str, commits: Iterable[str], other_tip: str, other_commits: Iterable[str]
+) -> bool:
+    """Whether two pieces of work share a tip or a unique commit, whatever their names.
+
+    The relation a completion record uses (D7): the record binds the WORK it was written
+    for, so a renamed or extended copy of that work is found and a name reused for
+    other work is not.
+    """
+    return tip == other_tip or bool(set(commits) & set(other_commits))
 
 
 def related_keeps(
@@ -1325,15 +1360,17 @@ def cite_command(branch: str) -> str:
 
 
 def related_completions(
-    store: RejectStore, branch: str, tip: str, commits: Iterable[str], *, remote: str
+    store: RejectStore, tip: str, commits: Iterable[str], *, remote: str
 ) -> list[CompletionKeep]:
-    """Completion records on the same WORK (:func:`same_work`) in this scope."""
+    """Completion records on the same WORK (:func:`same_commits`) in this scope.
+
+    Never matched by name: a name reused for other work is not the kept work.
+    """
     wanted = tuple(commits)
     return [
         keep
         for keep in store.completions()
-        if keep.remote == remote
-        and same_work(branch, tip, wanted, keep.branch, keep.tip, keep.commits)
+        if keep.remote == remote and same_commits(tip, wanted, keep.tip, keep.commits)
     ]
 
 
@@ -1355,7 +1392,6 @@ class VoteEpoch:
 
 def vote_epoch(
     store: RejectStore,
-    branch: str,
     tip: str,
     commits: Iterable[str],
     *,
@@ -1371,7 +1407,7 @@ def vote_epoch(
     finality lapses and the work returns to the vote with the overdue record as
     evidence. Raises RejectError on a damaged record.
     """
-    related = related_completions(store, branch, tip, commits, remote=remote)
+    related = related_completions(store, tip, commits, remote=remote)
     live = [keep for keep in related if not completion_lapsed(keep, now=now, max_age_days=days)]
     if live:
         keep = max(live, key=lambda candidate: candidate.recorded_at)
@@ -1397,26 +1433,50 @@ def vote_epoch(
     )
 
 
-def _named_completion(store: RejectStore, branch: str, *, remote: str) -> CompletionKeep:
-    named = [k for k in store.completions() if k.branch == branch and k.remote == remote]
+def _named_completion(
+    store: RejectStore, repo: Path, branch: str, *, remote: str, default_refs: Sequence[str]
+) -> CompletionKeep:
+    """The newest record of ``branch`` in this scope whose work has not ended.
+
+    A record of an earlier piece of work under the same name (merged, deleted, or the
+    name reused) is not this branch's completion work.
+    """
+    try:
+        named = [
+            keep
+            for keep in store.completions()
+            if keep.branch == branch
+            and keep.remote == remote
+            and not completion_ended(repo, keep, default_refs=default_refs)
+        ]
+    except BranchKeepError as exc:
+        raise RejectError(f"cannot tell whether {branch}'s kept work has ended: {exc}") from exc
     if not named:
         raise RejectRefusedError(
-            f"{branch} has no completion record: only a vote-3 `complete` keeps a branch "
-            "for completion"
+            f"{branch} has no standing completion record: only a vote-3 `complete` keeps a "
+            "branch for completion, and that keep ends when its work merges or the branch "
+            "no longer holds it"
         )
     return max(named, key=lambda keep: keep.recorded_at)
 
 
 def cite_kept_branch(
-    store: RejectStore, branch: str, citation: str, *, remote: str = ""
+    store: RejectStore,
+    repo: Path,
+    branch: str,
+    citation: str,
+    *,
+    remote: str = "",
+    default_refs: Sequence[str],
 ) -> CompletionKeep:
     """Cite the plan task or issue that holds the newest completion work of ``branch``.
 
-    Raises RejectRefusedError when there is no record or the citation is not a plan
-    task or issue, and RejectError on a damaged store.
+    Raises RejectRefusedError when there is no standing record or the citation is not a
+    plan task or issue, and RejectError on a damaged store or an unanswered git read.
     """
+    keep = _named_completion(store, repo, branch, remote=remote, default_refs=default_refs)
     try:
-        cited = cite_completion(_named_completion(store, branch, remote=remote), citation)
+        cited = cite_completion(keep, citation)
     except BranchKeepError as exc:
         raise RejectRefusedError(str(exc)) from exc
     store.write_completion(cited)
@@ -1424,20 +1484,25 @@ def cite_kept_branch(
 
 
 def extend_kept_branch(
-    store: RejectStore, branch: str, reason: str, *, remote: str = "", now: float, days: int
+    store: RejectStore,
+    repo: Path,
+    branch: str,
+    reason: str,
+    *,
+    remote: str = "",
+    default_refs: Sequence[str],
+    now: float,
+    days: int,
 ) -> CompletionKeep:
     """Grant the one extension of the newest completion record of ``branch``.
 
-    Raises RejectRefusedError when there is no record, it was extended already, it is
-    overdue or the reason is unusable; RejectError on a damaged store.
+    Raises RejectRefusedError when there is no standing record, it was extended already,
+    it is overdue or the reason is unusable; RejectError on a damaged store or an
+    unanswered git read.
     """
+    keep = _named_completion(store, repo, branch, remote=remote, default_refs=default_refs)
     try:
-        extended = extend_completion(
-            _named_completion(store, branch, remote=remote),
-            reason=reason,
-            now=now,
-            max_age_days=days,
-        )
+        extended = extend_completion(keep, reason=reason, now=now, max_age_days=days)
     except BranchKeepError as exc:
         raise RejectRefusedError(str(exc)) from exc
     store.write_completion(extended)
@@ -1445,33 +1510,45 @@ def extend_kept_branch(
 
 
 def overdue_keep(
-    store: RejectStore, branch: str, *, remote: str = "", now: float, days: int
+    store: RejectStore,
+    repo: Path,
+    branch: str,
+    *,
+    default_refs: Sequence[str],
+    now: float,
+    days: int,
 ) -> CompletionKeep | None:
-    """The overdue completion record holding ``branch``, or None.
+    """The overdue completion record holding the local branch ``branch``, or None.
 
-    None when the branch's newest record is still live, or once a ``branch-reject
-    request`` on the same work was lodged after its date: the work is then in the vote,
-    which is one of the two ways an overdue keep is addressed (merging is the other, and
-    the caller judges that). Raises RejectError on a damaged store.
+    Every record naming ``branch`` counts, local or remote-only (``--remote-only``): the
+    local branch is held by any of them whose kept work it still carries
+    (:func:`completion_ended` judged on ``refs/heads/<branch>``). A record of earlier work
+    under the same name, merged or deleted, holds nothing.
+
+    None when the newest such record is still live, or once a ``branch-reject request``
+    on the same work (either scope) was lodged after its date: the work is then in the
+    vote, which is one of the two ways an overdue keep is addressed (merging is the
+    other). Raises RejectError on a damaged store or an unanswered git read.
     """
-    named = [k for k in store.completions() if k.branch == branch and k.remote == remote]
-    if not named:
+    local = f"refs/heads/{branch}"
+    try:
+        held = [
+            keep
+            for keep in store.completions()
+            if keep.branch == branch
+            and not completion_ended(repo, keep, default_refs=default_refs, ref=local)
+        ]
+    except BranchKeepError as exc:
+        raise RejectError(f"cannot tell whether {branch}'s kept work has ended: {exc}") from exc
+    if not held:
         return None
-    keep = max(named, key=lambda candidate: completion_due(candidate, max_age_days=days))
+    keep = max(held, key=lambda candidate: completion_due(candidate, max_age_days=days))
     if not completion_lapsed(keep, now=now, max_age_days=days):
         return None
     due = completion_due(keep, max_age_days=days)
     lodged = any(
         request.created_at >= due
-        and request.remote == remote
-        and same_work(
-            keep.branch,
-            keep.tip,
-            keep.commits,
-            request.branch,
-            request.tip,
-            request.inventory.commits,
-        )
+        and same_commits(keep.tip, keep.commits, request.tip, request.inventory.commits)
         for request in store.requests()
     )
     return None if lodged else keep
@@ -1657,7 +1734,6 @@ def plan_vote(
     """
     epoch = vote_epoch(
         store,
-        branch,
         tip,
         inventory.commits,
         remote=remote,
@@ -2159,6 +2235,9 @@ def _withdraw(store: RejectStore, request: RejectRequest, *, now: float) -> str:
     """
     if store.read_verdict(request.nonce) is not None:
         _record_failure(store, request, FAILURE_WITHDRAWN_VERDICT, now=now)
+    # A withdrawn complete leaves no completion work; the failure above already voids
+    # the record for every reader, so a crash here cannot leave it holding the work.
+    store.withdraw_completion(request.nonce)
     store.withdraw_verdict(request.nonce)
     return STOP_WITHDRAWN
 
@@ -3021,7 +3100,6 @@ def _agreed_verdicts(
     every = route.store.verdicts_for(branch, tip, remote=remote)
     epoch = vote_epoch(
         route.store,
-        branch,
         tip,
         {sha for verdict in every for sha in verdict.inventory.commits},
         remote=remote,

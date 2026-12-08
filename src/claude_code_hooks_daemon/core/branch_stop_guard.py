@@ -33,7 +33,11 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     Pool,
     pool_of,
 )
-from claude_code_hooks_daemon.core.branch_keep import CompletionKeep, completion_due
+from claude_code_hooks_daemon.core.branch_keep import (
+    CompletionKeep,
+    completion_default_refs,
+    completion_due,
+)
 from claude_code_hooks_daemon.core.branch_park import (
     BranchParkError,
     park_covers_tip,
@@ -296,12 +300,14 @@ def _handed_over_by_park(
 
 
 def _overdue_keeps(
-    repo: Path, config: BranchesConfig, names: set[str]
+    repo: Path, config: BranchesConfig, names: set[str], default: str | None
 ) -> dict[str, CompletionKeep]:
-    """The overdue completion keeps among ``names`` (Plan 00637 D7), read once per stop.
+    """The overdue completion keeps holding the local branches ``names`` (Plan 00637 D7).
 
-    A keep is overdue past its date until the branch merges or a ``branch-reject
-    request`` on the same work is lodged after that date (:func:`overdue_keep`).
+    A keep is overdue past its date until its work merges, the branch stops carrying it,
+    or a ``branch-reject request`` on the same work is lodged after that date. A local
+    or a ``--remote-only`` record holds the local branch alike when that branch carries
+    its work (:func:`overdue_keep`).
     """
     # Function-local: handler discovery must not load branch_reject (test_branch_reject_markers).
     from claude_code_hooks_daemon.core.branch_reject import (
@@ -318,13 +324,17 @@ def _overdue_keeps(
         store = RejectStore(main_checkout(repo) / config.reject.state_dir)
         now = time.time()
         days = completion_days(config)
-        found = {name: overdue_keep(store, name, now=now, days=days) for name in sorted(names)}
+        refs = completion_default_refs(default or "", config.remote)
+        found = {
+            name: overdue_keep(store, repo, name, default_refs=refs, now=now, days=days)
+            for name in sorted(names)
+        }
     except RejectError as exc:
         log_and_continue(
             logger,
             exc,
-            reason="branch_stop_guard: the completion records are unreadable, so no overdue "
-            "keep is judged; the stop is not held on a damaged store",
+            reason="branch_stop_guard: the completion records or their branches are unreadable, "
+            "so no overdue keep is judged; the stop is not held on a damaged store",
         )
         return {}
     return {name: keep for name, keep in found.items() if keep is not None}
@@ -427,7 +437,7 @@ def judge_stop(
         )
         return StopJudgement((), {}, incomplete=True)
     own, owned = _scope(touches, agent_id)
-    overdue = _overdue_keeps(repo, config, own | owned)
+    overdue = _overdue_keeps(repo, config, own | owned, inventory.default_branch)
     clock = _Budget(budget, repo)
     findings: list[StopFinding] = []
     tips: dict[str, str] = {}

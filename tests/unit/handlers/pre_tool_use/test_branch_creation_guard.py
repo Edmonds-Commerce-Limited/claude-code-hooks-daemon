@@ -368,16 +368,24 @@ class TestSetupWorktreeScript:
         assert handler.matches(_bash(command, repo)) is False
 
 
-def _kept(repo: Path, name: str, *, citation: str = "", age_days: float = 1.0) -> None:
+def _kept(
+    repo: Path,
+    name: str,
+    *,
+    citation: str = "",
+    age_days: float = 1.0,
+    remote: str = "",
+    tip: str | None = None,
+) -> None:
     """A vote-3 ``complete`` on ``name``: its completion record (Plan 00637 D7)."""
-    tip = _git(repo, "rev-parse", f"refs/heads/{name}").strip()
+    tip = tip or _git(repo, "rev-parse", f"refs/heads/{name}").strip()
     RejectStore(main_checkout(repo) / BranchesConfig().reject.state_dir).write_completion(
         CompletionKeep(
             verdict_id=new_id(),
             branch=name,
             tip=tip,
             commits=(tip,),
-            remote="",
+            remote=remote,
             recorded_at=time.time() - age_days * 86_400.0,
             citation=citation,
         )
@@ -428,3 +436,48 @@ class TestKeptBranches:
         before = open_work_charge(repo, config)
         _kept(repo, "three")
         assert open_work_charge(repo, config) == before + 1
+
+    @pytest.mark.parametrize("merged", [True, False])
+    def test_a_reused_name_is_not_named_by_the_old_record(
+        self, handler: BranchCreationGuardHandler, repo: Path, merged: bool
+    ) -> None:
+        days = BranchesConfig().effective_pool_max_age("merged")
+        _kept(repo, "one", age_days=days + 1)
+        if merged:
+            _git(repo, "merge", "-q", "--no-ff", "--no-edit", "one")
+        _git(repo, "branch", "-q", "-D", "one")
+        tree = _git(repo, "rev-parse", "main^{tree}").strip()
+        new = _git(repo, "commit-tree", tree, "-p", "main", "-m", "new work, old name").strip()
+        _git(repo, "update-ref", "refs/heads/one", new)
+        result = handler.handle(_bash("git checkout -b fresh", repo))
+        assert result.reason is not None
+        assert "one: kept" not in result.reason
+
+    def test_a_reused_parked_name_is_not_counted_open_by_the_old_record(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        old = _git(repo, "rev-parse", "refs/heads/two").strip()
+        _git(repo, "branch", "-q", "-D", "two")
+        tree = _git(repo, "rev-parse", "main^{tree}").strip()
+        message = "park\n\nParked-Reason: waiting\nParked-By: t\n"
+        work = _git(repo, "commit-tree", tree, "-p", "main", "-m", "other work").strip()
+        parked = _git(repo, "commit-tree", tree, "-p", work, "-m", message).strip()
+        _git(repo, "update-ref", "refs/heads/two", parked)
+        config = handler._branches
+        before = open_work_charge(repo, config)
+        _kept(repo, "two", tip=old)
+        assert open_work_charge(repo, config) == before
+
+    def test_a_remote_only_keep_reads_its_remote_copy(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        days = BranchesConfig().effective_pool_max_age("merged")
+        _kept(repo, "one", citation="#12", age_days=days + 1, remote="origin")
+        result = handler.handle(_bash("git checkout -b fresh", repo))
+        assert result.reason is not None
+        assert "one: kept and overdue" not in result.reason
+        tip = _git(repo, "rev-parse", "refs/heads/one").strip()
+        _git(repo, "update-ref", "refs/remotes/origin/one", tip)
+        result = handler.handle(_bash("git checkout -b fresh", repo))
+        assert result.reason is not None
+        assert "one: kept and overdue" in result.reason

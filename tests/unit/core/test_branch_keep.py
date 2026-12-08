@@ -6,6 +6,7 @@ import calendar
 import re
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,9 @@ from claude_code_hooks_daemon.core.branch_keep import (
     Keep,
     KeepResult,
     cite_completion,
+    completion_default_refs,
     completion_due,
+    completion_ended,
     completion_state,
     extend_completion,
     fetch_keeps,
@@ -708,8 +711,17 @@ def feat(repo: Path) -> Path:
     return repo
 
 
-def _state(repo: Path, keep: CompletionKeep, now: float, days: int = 7) -> str:
-    return completion_state(repo, keep, default_ref="main", now=now, max_age_days=days)
+def _state(
+    repo: Path, keep: CompletionKeep, now: float, days: int = 7, *, ref: str | None = None
+) -> str:
+    return completion_state(
+        repo,
+        keep,
+        default_refs=completion_default_refs("main", "origin"),
+        now=now,
+        max_age_days=days,
+        ref=ref,
+    )
 
 
 class TestCompletionDate:
@@ -763,6 +775,60 @@ class TestCompletionDate:
         keep = _completion(feat)
         _git(feat, "branch", "-q", "-D", "feat")
         assert _state(feat, keep, KEPT_AT) == COMPLETION_ENDED
+
+
+def _reuse_name(repo: Path, *, merged: bool) -> None:
+    """End feat (merged, or deleted unmerged), then create a new feat holding new work."""
+    if merged:
+        _git(repo, "merge", "-q", "--no-ff", "--no-edit", "feat")
+    _git(repo, "branch", "-q", "-D", "feat")
+    _git(repo, "switch", "-q", "-c", "feat")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "different work under the old name")
+    _git(repo, "switch", "-q", "main")
+
+
+class TestCompletionIsBoundToTheWork:
+    """A record is the WORK it was written for, never the name: a reused name is new work."""
+
+    @pytest.mark.parametrize("merged", [True, False])
+    def test_a_reused_name_does_not_inherit_the_record(self, feat: Path, merged: bool) -> None:
+        keep = _completion(feat)
+        _reuse_name(feat, merged=merged)
+        assert _state(feat, keep, KEPT_AT) == COMPLETION_ENDED
+        assert _state(feat, keep, KEPT_AT + 30 * DAY) == COMPLETION_ENDED
+
+    def test_a_branch_moved_past_the_kept_work_still_carries_it(self, feat: Path) -> None:
+        keep = _completion(feat)
+        _git(feat, "switch", "-q", "feat")
+        _git(feat, "commit", "-q", "--allow-empty", "-m", "more")
+        _git(feat, "switch", "-q", "main")
+        assert _state(feat, keep, KEPT_AT) == COMPLETION_LIVE
+
+    def test_work_merged_on_the_remote_default_ends_it(self, feat: Path) -> None:
+        keep = _completion(feat)
+        # The local main is stale; the remote-tracking default already holds the work.
+        _git(feat, "update-ref", "refs/remotes/origin/main", keep.tip)
+        assert _state(feat, keep, KEPT_AT + 30 * DAY) == COMPLETION_ENDED
+
+    def test_a_kept_commit_this_repository_lacks_ends_it(self, feat: Path) -> None:
+        keep = _completion(feat, tip="f" * 40)
+        assert _state(feat, keep, KEPT_AT) == COMPLETION_ENDED
+
+    def test_a_remote_only_record_reads_its_remote_copy(self, feat: Path) -> None:
+        keep = replace(_completion(feat), remote="origin")
+        assert _state(feat, keep, KEPT_AT) == COMPLETION_ENDED
+        _git(feat, "update-ref", "refs/remotes/origin/feat", keep.tip)
+        assert _state(feat, keep, KEPT_AT) == COMPLETION_LIVE
+        # Judged against the local branch that carries the same work, it holds it too.
+        _git(feat, "update-ref", "-d", "refs/remotes/origin/feat")
+        assert _state(feat, keep, KEPT_AT, ref="refs/heads/feat") == COMPLETION_LIVE
+
+    def test_completion_ended_is_the_date_free_part_of_the_state(self, feat: Path) -> None:
+        keep = _completion(feat)
+        refs = completion_default_refs("main", "origin")
+        assert completion_ended(feat, keep, default_refs=refs) is False
+        _git(feat, "branch", "-q", "-D", "feat")
+        assert completion_ended(feat, keep, default_refs=refs) is True
 
 
 class TestCompletionCitation:

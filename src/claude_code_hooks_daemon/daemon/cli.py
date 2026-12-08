@@ -8709,6 +8709,16 @@ def _kept_branch_store(repo: Path, branches: BranchesConfig) -> "RejectStore":
     return branch_reject.RejectStore(branch_reject.main_checkout(repo) / branches.reject.state_dir)
 
 
+def _kept_branch_default_refs(repo: Path, branches: BranchesConfig) -> tuple[str, ...]:
+    """The refs a kept branch's work counts as merged into (none when no default resolves)."""
+    from claude_code_hooks_daemon.core.branch_keep import completion_default_refs
+    from claude_code_hooks_daemon.utils import git_sync
+
+    return completion_default_refs(
+        git_sync.resolve_default_branch(branches, repo) or "", branches.remote
+    )
+
+
 def cmd_branch_reject_cite(args: argparse.Namespace) -> int:
     """File a kept branch's completion work under a plan task or issue (Plan 00637 D7).
 
@@ -8726,7 +8736,12 @@ def cmd_branch_reject_cite(args: argparse.Namespace) -> int:
     remote = branches.remote if args.remote_only else ""
     try:
         cited = branch_reject.cite_kept_branch(
-            _kept_branch_store(repo, branches), args.branch, args.work, remote=remote
+            _kept_branch_store(repo, branches),
+            repo,
+            args.branch,
+            args.work,
+            remote=remote,
+            default_refs=_kept_branch_default_refs(repo, branches),
         )
     except branch_reject.RejectRefusedError as exc:
         print(f"REFUSED: {args.branch}: {exc}", file=sys.stderr)
@@ -8755,9 +8770,11 @@ def cmd_branch_reject_extend(args: argparse.Namespace) -> int:
     try:
         extended = branch_reject.extend_kept_branch(
             _kept_branch_store(repo, branches),
+            repo,
             args.branch,
             args.reason,
             remote=remote,
+            default_refs=_kept_branch_default_refs(repo, branches),
             now=time.time(),
             days=days,
         )

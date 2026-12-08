@@ -661,13 +661,19 @@ class TestCompletionFinality:
     (Plan 00637 Task 4.4, D7)."""
 
     @staticmethod
-    def _complete(repo: Path, store: RejectStore, config: BranchRejectConfig) -> RejectRequest:
+    def _complete_with_prompt(
+        repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> tuple[RejectRequest, str]:
         _keep(repo, store)
         (issued,) = issue_requests(repo, "feat", _route(repo, store, config), reasons=REASONS)
         assert _stop_reviewer(store, issued.request, issued.prompt, DECISION_COMPLETE) == (
             STOP_RECORDED
         )
-        return issued.request
+        return issued.request, issued.prompt
+
+    @classmethod
+    def _complete(cls, repo: Path, store: RejectStore, config: BranchRejectConfig) -> RejectRequest:
+        return cls._complete_with_prompt(repo, store, config)[0]
 
     def test_only_a_vote_three_complete_writes_the_record(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
@@ -741,3 +747,67 @@ class TestCompletionFinality:
         self._complete(repo, store, config)
         with pytest.raises(RejectRefusedError, match="final"):
             _approve(repo, _route(repo, store, config, now=NOW + DAY))
+
+    @pytest.mark.parametrize("merged", [True, False])
+    def test_a_reused_name_is_new_work_and_is_voted_on(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig, merged: bool
+    ) -> None:
+        self._complete(repo, store, config)
+        if merged:
+            _git(repo, "merge", "-q", "--no-ff", "--no-edit", "feat")
+        _git(repo, "branch", "-q", "-D", "feat")
+        _git(repo, "switch", "-q", "-c", "feat")
+        _commit(repo, "src/other.py", "z = 3\n", "unrelated work under the old name")
+        _git(repo, "switch", "-q", "main")
+        # Well inside the old record's date: only a name links the two, so it is no refusal.
+        (issued,) = issue_requests(
+            repo, "feat", _route(repo, store, config, now=NOW + DAY), reasons=REASONS
+        )
+        assert issued.request.vote == VOTE_DEFEND
+        assert "not completed" not in issued.prompt
+
+    def test_cite_and_extend_refuse_a_record_whose_work_ended(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        self._complete(repo, store, config)
+        refs = ("refs/heads/main",)
+        cited = branch_reject.cite_kept_branch(store, repo, "feat", "#12", default_refs=refs)
+        assert cited.citation == "#12"
+        _git(repo, "merge", "-q", "--no-ff", "--no-edit", "feat")
+        with pytest.raises(RejectRefusedError, match="no standing completion record"):
+            branch_reject.cite_kept_branch(store, repo, "feat", "#13", default_refs=refs)
+        with pytest.raises(RejectRefusedError, match="no standing completion record"):
+            branch_reject.extend_kept_branch(
+                store, repo, "feat", "more", default_refs=refs, now=NOW + DAY, days=7
+            )
+
+    def test_a_withdrawn_complete_leaves_no_completion_record(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        request, prompt = self._complete_with_prompt(repo, store, config)
+        # Resumed and stopped again: the complete is withdrawn.
+        assert _stop_reviewer(store, request, prompt, DECISION_COMPLETE) == STOP_WITHDRAWN
+        assert store.completions() == []
+        # Vote 3 stays closed on the tip: the withdrawal, not the record, closes it.
+        with pytest.raises(RejectRefusedError, match="withdrawn"):
+            issue_requests(
+                repo, "feat", _route(repo, store, config, now=NOW + DAY), reasons=REASONS
+            )
+
+    def test_a_crash_mid_withdrawal_still_voids_the_completion_record(
+        self,
+        repo: Path,
+        store: RejectStore,
+        config: BranchRejectConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        request, prompt = self._complete_with_prompt(repo, store, config)
+
+        def crash(_verdict_id: str) -> bool:
+            raise branch_reject.RejectError("simulated crash after the withdrawal was recorded")
+
+        monkeypatch.setattr(store, "withdraw_completion", crash)
+        with pytest.raises(branch_reject.RejectError, match="simulated crash"):
+            _stop_reviewer(store, request, prompt, DECISION_COMPLETE)
+        # The record file survived the crash, but its verdict is recorded as withdrawn.
+        assert store.completions() == []

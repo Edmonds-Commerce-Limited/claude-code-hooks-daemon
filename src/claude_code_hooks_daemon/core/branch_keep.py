@@ -51,7 +51,7 @@ import calendar
 import logging
 import re
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
@@ -456,7 +456,9 @@ def lift_keep(
 #
 # A vote-3 ``complete`` says the branch's work has value: finish and merge it. That keep
 # is tracked work that must end, so unlike a keep note it is keyed by the WORK, not the
-# tip (a moved tip does not lapse it, and an empty commit does not renew it). It uses
+# tip or the name: a branch moved forward still carries it (an empty commit does not
+# renew it), and it ends once that work merges or no branch of its name carries it, so
+# a name reused for other work never inherits it (:func:`completion_ended`). It uses
 # the keep date rule (Plan 00641): a keep lives ``branches.merged.max_age_days`` from the
 # day it was written, and one extension restarts that clock once. The record lives in
 # the branch-reject state store beside the verdict that wrote it.
@@ -548,36 +550,95 @@ def completion_lapsed(keep: CompletionKeep, *, now: float, max_age_days: int) ->
     return now >= completion_due(keep, max_age_days=max_age_days)
 
 
-def completion_state(
-    repo: Path, keep: CompletionKeep, *, default_ref: str, now: float, max_age_days: int
-) -> str:
-    """``ended`` once the branch is merged or gone, else ``live`` or ``overdue`` by date.
+def completion_default_refs(default: str, remote: str) -> tuple[str, ...]:
+    """The refs whose history means "merged": the local default and its remote copy.
 
-    The branch read is the record's scope: the local branch, or its remote copy.
-    Raises BranchKeepError when git cannot answer whether the branch is merged, so an
-    unanswered read never reads as "ended".
+    The remote copy counts because a merge made on the forge reaches the remote-tracking
+    ref before anyone fast-forwards the local default.
     """
-    ref = (
-        f"refs/remotes/{keep.remote}/{keep.branch}" if keep.remote else f"refs/heads/{keep.branch}"
+    if not default:
+        return ()
+    if not remote:
+        return (f"refs/heads/{default}",)
+    return (f"refs/heads/{default}", f"refs/remotes/{remote}/{default}")
+
+
+def completion_ref(keep: CompletionKeep) -> str:
+    """The ref of the record's own scope: the local branch, or its remote copy."""
+    if keep.remote:
+        return f"refs/remotes/{keep.remote}/{keep.branch}"
+    return f"refs/heads/{keep.branch}"
+
+
+def _commit_of(repo: Path, rev: str) -> str | None:
+    """The commit ``rev`` names, or None when it names none; BranchKeepError when git fails."""
+    result = run_git(
+        repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", timeout=Timeout.GIT_CONTEXT
     )
-    tip = run_git(
-        repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", timeout=Timeout.GIT_CONTEXT
+    if result.returncode == 0:
+        return result.stdout.strip()
+    if result.returncode == 1:
+        return None
+    raise BranchKeepError(f"cannot read {rev}: {result.stderr.strip()}")
+
+
+def _contains(repo: Path, ancestor: str, descendant: str) -> bool:
+    """Whether ``descendant``'s history holds ``ancestor``; BranchKeepError when git cannot say."""
+    result = run_git(
+        repo, "merge-base", "--is-ancestor", ancestor, descendant, timeout=Timeout.GIT_CONTEXT
     )
-    if tip.returncode == 1:
-        return COMPLETION_ENDED
-    if tip.returncode != 0:
-        raise BranchKeepError(f"cannot read {ref}: {tip.stderr.strip()}")
-    merged = run_git(
-        repo,
-        "merge-base",
-        "--is-ancestor",
-        tip.stdout.strip(),
-        default_ref,
-        timeout=Timeout.GIT_CONTEXT,
-    )
-    if merged.returncode not in (0, 1):
-        raise BranchKeepError(f"cannot tell whether {ref} is merged: {merged.stderr.strip()}")
-    if merged.returncode == 0:
+    if result.returncode not in (0, 1):
+        raise BranchKeepError(
+            f"cannot tell whether {descendant} holds {ancestor[:12]}: {result.stderr.strip()}"
+        )
+    return result.returncode == 0
+
+
+def completion_ended(
+    repo: Path, keep: CompletionKeep, *, default_refs: Sequence[str], ref: str | None = None
+) -> bool:
+    """Whether the kept WORK has ended: merged, or no longer carried by the branch.
+
+    A record is bound to the work it was written for (its tip), not to the branch name,
+    so a name reused for other work never inherits it. The work has ended when:
+
+    - its tip is in a default ref's history (merged; ancestry-preserving merges keep it);
+    - ``ref`` (default: the record's own scope) is gone (the branch was deleted);
+    - ``ref`` no longer holds the kept tip (the name now holds other work);
+    - this repository no longer has the kept commit at all.
+
+    A branch that only moved forward still holds the kept tip, so it stays live.
+    Raises BranchKeepError when git cannot answer, so an unanswered read never reads
+    as "ended".
+    """
+    kept = _commit_of(repo, keep.tip)
+    if kept is None:
+        return True
+    for default in default_refs:
+        target = _commit_of(repo, default)
+        if target is not None and _contains(repo, kept, target):
+            return True
+    branch_tip = _commit_of(repo, ref or completion_ref(keep))
+    if branch_tip is None:
+        return True
+    return not _contains(repo, kept, branch_tip)
+
+
+def completion_state(
+    repo: Path,
+    keep: CompletionKeep,
+    *,
+    default_refs: Sequence[str],
+    now: float,
+    max_age_days: int,
+    ref: str | None = None,
+) -> str:
+    """``ended`` once the kept work ended (:func:`completion_ended`), else ``live`` or ``overdue``.
+
+    ``ref`` is the branch the work is judged on; by default the record's own scope.
+    Raises BranchKeepError when git cannot answer.
+    """
+    if completion_ended(repo, keep, default_refs=default_refs, ref=ref):
         return COMPLETION_ENDED
     if completion_lapsed(keep, now=now, max_age_days=max_age_days):
         return COMPLETION_OVERDUE

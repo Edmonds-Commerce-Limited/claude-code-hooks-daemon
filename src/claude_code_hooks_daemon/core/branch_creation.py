@@ -49,6 +49,7 @@ from claude_code_hooks_daemon.core.branch_keep import (
     COMPLETION_OVERDUE,
     BranchKeepError,
     CompletionKeep,
+    completion_default_refs,
     completion_due,
     completion_state,
 )
@@ -1010,38 +1011,63 @@ def _date(timestamp: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(timestamp))
 
 
-def _kept_lines(
+@dataclass(frozen=True)
+class _KeptWork:
+    """A kept branch whose work has not ended: its newest standing record and state."""
+
+    keep: CompletionKeep
+    #: ``live`` or ``overdue``; empty when git could not answer (``error`` says why).
+    state: str
+    error: str = ""
+
+
+def _kept_work(
     repo: Path,
     keeps: list[CompletionKeep],
     default: str | None,
     config: BranchesConfig,
     now: float,
-) -> list[str]:
-    """One line per kept branch that needs action: uncited, or overdue (D7).
+) -> list[_KeptWork]:
+    """The kept branches still holding completion work (D7), newest record per scope.
 
-    Only the newest record of a branch speaks. A merged or deleted branch has ended
-    its keep and is not named.
+    A record whose work has ended (merged, deleted, or the name now holds other work:
+    :func:`completion_ended`) holds nothing, so a reused name is never named or counted
+    by an earlier keep. A record git cannot judge is kept, with the error, so an
+    unanswered read is reported rather than read as ended. With no default branch
+    nothing can be judged and nothing is returned.
     """
-    from claude_code_hooks_daemon.core.branch_reject import cite_command, completion_days
+    from claude_code_hooks_daemon.core.branch_reject import completion_days
 
     if default is None:
         return []
     days = completion_days(config)
-    newest: dict[tuple[str, str], CompletionKeep] = {}
+    refs = completion_default_refs(default, config.remote)
+    newest: dict[tuple[str, str], _KeptWork] = {}
     for keep in sorted(keeps, key=lambda candidate: candidate.recorded_at):
-        newest[(keep.branch, keep.remote)] = keep
-    lines: list[str] = []
-    for keep in newest.values():
         try:
-            state = completion_state(repo, keep, default_ref=default, now=now, max_age_days=days)
+            state = completion_state(repo, keep, default_refs=refs, now=now, max_age_days=days)
         except BranchKeepError as exc:
-            lines.append(f"  {keep.branch}: kept, but its state could not be read ({exc})")
+            newest[(keep.branch, keep.remote)] = _KeptWork(keep, "", str(exc))
+            continue
+        if state != COMPLETION_ENDED:
+            newest[(keep.branch, keep.remote)] = _KeptWork(keep, state)
+    return list(newest.values())
+
+
+def _kept_lines(kept: list[_KeptWork], config: BranchesConfig) -> list[str]:
+    """One line per kept branch that needs action: uncited, overdue, or unreadable (D7)."""
+    from claude_code_hooks_daemon.core.branch_reject import cite_command, completion_days
+
+    days = completion_days(config)
+    lines: list[str] = []
+    for work in kept:
+        keep = work.keep
+        if work.error:
+            lines.append(f"  {keep.branch}: kept, but its state could not be read ({work.error})")
             continue
         due = _date(completion_due(keep, max_age_days=days))
         kept_on = _date(keep.recorded_at)
-        if state == COMPLETION_ENDED:
-            continue
-        if state == COMPLETION_OVERDUE:
+        if work.state == COMPLETION_OVERDUE:
             request = daemon_cli_command_for_docs("branch-reject", "request", keep.branch)
             lines.append(
                 f"  {keep.branch}: kept and overdue (vote 3 kept it for completion on {kept_on}, "
@@ -1122,7 +1148,8 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     refs, default = read
     groups: dict[Pool, list[_Work]] = {pool: [] for pool in Pool}
     keeps, _ = _completion_keeps(repo, config)
-    kept = frozenset(keep.branch for keep in keeps)
+    kept_work = _kept_work(repo, keeps, default, config, time.time())
+    kept = frozenset(work.keep.branch for work in kept_work)
     for work in _pool_groups(repo, config, refs, default, labels or {}, kept):
         if work.pool is not None:
             groups[work.pool].append(work)
@@ -1198,14 +1225,15 @@ def creation_report(
         if not is_work_branch(new_name, config, default):
             return CreationReport()
     labels = labels or {}
+    moment = time.time() if now is None else now
     keeps, keeps_unread = _completion_keeps(repo, config)
+    kept_work = _kept_work(repo, keeps, default, config, moment)
     all_groups = _pool_groups(
-        repo, config, refs, default, labels, frozenset(keep.branch for keep in keeps)
+        repo, config, refs, default, labels, frozenset(work.keep.branch for work in kept_work)
     )
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)
     open_count = charge_streams(stacks, config.wip.stack_max_depth)
-    moment = time.time() if now is None else now
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
     duplicates = (
         _duplicates(new_name, all_groups, config.remote)
@@ -1223,7 +1251,7 @@ def creation_report(
     over_merged = config.merged.mode != "off" and (
         len(merged) >= config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)
     )
-    kept_lines = _kept_lines(repo, keeps, default, config, moment)
+    kept_lines = _kept_lines(kept_work, config)
     if keeps_unread:
         kept_lines.append(f"  completion records could not be read: {keeps_unread}")
     if not (
