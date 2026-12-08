@@ -45,6 +45,8 @@ class TestAWildcardThatNamesNoListedFileIsAllowed:
         "command",
         [
             "gh pr view 19 --json reviews --jq '.reviews[] | .state'",
+            "jq '.x[]' data.json",
+            "gh api x --jq '.x[]'",
             "foo '.x[]'",
             "foo '.x*'",
             'foo ".x?"',
@@ -67,6 +69,16 @@ class TestANamingOperandIsStillDenied:
             "foo '.env.prod.local'",
             "foo .env.prod.local",
             "cat > .env.prod.local",
+            # Tools that glob their own operands: a quoted wildcard still reaches the file.
+            "git checkout -- '.env.*'",
+            "git restore --source=HEAD '.env.*'",
+            "git clean -fdx -- '.env.*'",
+            "git stash push -- '.env.*'",
+            "unzip -o a.zip '.env.*'",
+            "tar -xf a.tar --wildcards '.env.*'",
+            "rsync -a --include='.env.*' src/ ./",
+            "python3 -c 'pass' '.env.*'",
+            "foo '.env.*'",
         ],
     )
     def test_denied(self, guard: WriteProtectedPathsHandler, tmp_path: Path, command: str) -> None:

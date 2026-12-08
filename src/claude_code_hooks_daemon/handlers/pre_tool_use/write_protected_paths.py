@@ -379,6 +379,10 @@ _RECURSIVE: Final[str] = "**"
 #: literal character in bash, so it is not one.
 _WILDCARDS: Final[re.Pattern[str]] = re.compile(r"[*?]|\[(?:\][^\]]*\]|[^\]]+\])")
 _EXPANSION_CHARS: Final[str] = "$`"
+#: Verbs that never glob an operand themselves: a wildcard the shell left quoted
+#: reaches them as text (a jq program, a message), so it names no file. Every
+#: other verb (git, tar, unzip, rsync, find, interpreters) may expand it.
+_NON_GLOBBING_VERBS: Final[frozenset[str]] = frozenset({"gh", "jq", "echo", "printf", "curl"})
 
 #: A command that builds a path from a substitution the scan reads as separate
 #: words. Such a path is judged by its file name as well.
@@ -1449,8 +1453,9 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 base,
                 untrusted,
                 parent=True,
-                # A quoted wildcard is never expanded: it names only what it spells.
-                literal=not has_unquoted_glob(raw),
+                # The shell never expands a quoted wildcard, but a verb that globs
+                # its own operands does: only a verb known not to may take it literally.
+                literal=command.verb in _NON_GLOBBING_VERBS and not has_unquoted_glob(raw),
             )
             if glob is not None:
                 return glob
