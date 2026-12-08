@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,13 @@ from claude_code_hooks_daemon.constants.branch_guard import (
     BRANCH_LIMIT_PRINCIPLE,
     POOL_DELETE_CONDITION,
 )
-from claude_code_hooks_daemon.core.branch_creation import LABELS_RELATIVE_PATH, write_labels
+from claude_code_hooks_daemon.core.branch_creation import (
+    LABELS_RELATIVE_PATH,
+    open_work_charge,
+    write_labels,
+)
+from claude_code_hooks_daemon.core.branch_keep import CompletionKeep
+from claude_code_hooks_daemon.core.branch_reject import RejectStore, main_checkout, new_id
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
@@ -359,3 +366,65 @@ class TestSetupWorktreeScript:
         self, handler: BranchCreationGuardHandler, repo: Path, command: str
     ) -> None:
         assert handler.matches(_bash(command, repo)) is False
+
+
+def _kept(repo: Path, name: str, *, citation: str = "", age_days: float = 1.0) -> None:
+    """A vote-3 ``complete`` on ``name``: its completion record (Plan 00637 D7)."""
+    tip = _git(repo, "rev-parse", f"refs/heads/{name}").strip()
+    RejectStore(main_checkout(repo) / BranchesConfig().reject.state_dir).write_completion(
+        CompletionKeep(
+            verdict_id=new_id(),
+            branch=name,
+            tip=tip,
+            commits=(tip,),
+            remote="",
+            recorded_at=time.time() - age_days * 86_400.0,
+            citation=citation,
+        )
+    )
+
+
+class TestKeptBranches:
+    """A KEEP is completion work: the guard names it until it is cited, and counts it open."""
+
+    def test_an_uncited_kept_branch_is_named(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        _kept(repo, "one")
+        result = handler.handle(_bash("git checkout -b fresh", repo))
+        assert result.reason is not None
+        assert "one: kept, no completion work" in result.reason
+        assert "branch-reject cite one" in result.reason
+        kept = [line for line in result.reason.splitlines() if "kept" in line.lower()]
+        assert kept and not any("human" in line for line in kept)
+
+    def test_a_cited_live_keep_is_not_named(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        _kept(repo, "one", citation="Plan 00637 Task 4.4")
+        result = handler.handle(_bash("git checkout -b fresh", repo))
+        assert result.reason is not None
+        assert "kept, no completion work" not in result.reason
+
+    def test_an_overdue_keep_is_named_with_both_routes(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        days = BranchesConfig().effective_pool_max_age("merged")
+        _kept(repo, "one", citation="#12", age_days=days + 1)
+        result = handler.handle(_bash("git checkout -b fresh", repo))
+        assert result.reason is not None
+        assert "one: kept and overdue" in result.reason
+        assert "branch-reject request one" in result.reason
+
+    def test_a_parked_kept_branch_counts_in_the_open_pool(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        tree = _git(repo, "rev-parse", "main^{tree}").strip()
+        message = "park\n\nParked-Reason: waiting\nParked-By: t\n"
+        work = _git(repo, "commit-tree", tree, "-p", "main", "-m", "kept work").strip()
+        parked = _git(repo, "commit-tree", tree, "-p", work, "-m", message).strip()
+        _git(repo, "update-ref", "refs/heads/three", parked)
+        config = handler._branches
+        before = open_work_charge(repo, config)
+        _kept(repo, "three")
+        assert open_work_charge(repo, config) == before + 1

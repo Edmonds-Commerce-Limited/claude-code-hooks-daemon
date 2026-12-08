@@ -248,12 +248,15 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "`branches.parked.max_age_days`), MERGED branches past `branches.merged.cap` "
             "(at either cap itself it only warns; or one unkept or kept past `branches.merged.max_age_days`). Each pool "
             "has `mode: block|warn|off`. Merge an open branch, or delete it only when the guard proves "
-            "nothing is lost or a human confirmed it; parking is a short, bounded "
+            "nothing is lost or the three votes agreed (`branch-reject request`); parking is a short, bounded "
             "pause. Clear a park with `branch-park <name> --clear` or re-park with a NEW reason; "
             "clear merged branches with `branch-sweep --clean` or keep one with "
             "`branch-keep <name> --reason ...`. `branch-preflight [name]` (read-only) lists "
             "every pool that blocks a creation right now with its exact fix; the deny "
-            "prints the same report. Bot-owned branches (`branches.bot_owned`) "
+            "prints the same report. A branch vote 3 kept (`complete`) is completion work: it "
+            "counts as open work, is named until its work is cited "
+            "(`branch-reject cite <name> --work 'Plan NNNNN Task X.Y'`), and is named again "
+            "once overdue. Bot-owned branches (`branches.bot_owned`) "
             "are in no pool. A name already in `refs/heads` is a "
             "reset, never a creation. A name close to an existing branch's draws a "
             "duplicate warning naming it; that never blocks. Advisory only: a branch named "
@@ -277,6 +280,45 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 expected_decision=Decision.ALLOW,
                 expected_message_patterns=[],
                 safety_notes="bash -n -c only parses the command, never executes it",
+                test_type=TestType.ADVISORY,
+                recommended_model=RecommendedModel.HAIKU,
+                requires_main_thread=False,
+            ),
+            AcceptanceTest(
+                title="an uncited kept branch is named at creation",
+                command="bash -n -c 'git switch -c acceptance-kept-new'",
+                dispatch_as_bash=True,
+                description=(
+                    "A branch vote 3 kept (a completion record) whose work is not yet cited "
+                    "to a plan task or issue is named as 'kept, no completion work' with the "
+                    "cite command (Plan 00637 D7). The decision follows the live pools; the "
+                    "kept line appears either way"
+                ),
+                expected_decision=Decision.ALLOW,
+                expected_message_patterns=[
+                    r"acceptance-kept-probe: kept, no completion work",
+                    r"branch-reject cite acceptance-kept-probe",
+                ],
+                safety_notes=(
+                    "bash -n -c only parses the command. Setup writes one scratch branch and "
+                    "one completion record; cleanup removes both"
+                ),
+                setup_commands=[
+                    "git branch acceptance-kept-probe "
+                    '"$(git commit-tree "HEAD^{tree}" -p HEAD -m acceptance-kept-probe)"',
+                    'd="$(git rev-parse --path-format=absolute --git-common-dir)/../'
+                    'untracked/branch-reject-state/completions" && mkdir -p "$d" && '
+                    'printf \'%s\' \'{"schema": 1, "verdict_id": "ace00000000000000000000000004a44", '
+                    '"branch": "acceptance-kept-probe", "tip": "", "commits": [], '
+                    '"remote": "", "recorded_at": '
+                    '\'"$(date +%s)"\', "citation": "", "extended_at": null, '
+                    '"extension_reason": ""}\' > "$d/ace00000000000000000000000004a44.json"',
+                ],
+                cleanup_commands=[
+                    'rm -f "$(git rev-parse --path-format=absolute --git-common-dir)/../'
+                    'untracked/branch-reject-state/completions/ace00000000000000000000000004a44.json"',
+                    "git update-ref -d refs/heads/acceptance-kept-probe",
+                ],
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,

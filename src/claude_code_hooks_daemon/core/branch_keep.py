@@ -52,7 +52,7 @@ import logging
 import re
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -450,3 +450,173 @@ def lift_keep(
     if read_keeps(repo, current, remote, branch=name):
         raise BranchKeepError(f"the branch is still kept after the lift ({_what_happened(result)})")
     return result
+
+
+# --- the completion record of a vote-3 ``complete`` (Plan 00637 Task 4.4, D7) ---------
+#
+# A vote-3 ``complete`` says the branch's work has value: finish and merge it. That keep
+# is tracked work that must end, so unlike a keep note it is keyed by the WORK, not the
+# tip (a moved tip does not lapse it, and an empty commit does not renew it). It uses
+# the keep date rule (Plan 00641): a keep lives ``branches.merged.max_age_days`` from the
+# day it was written, and one extension restarts that clock once. The record lives in
+# the branch-reject state store beside the verdict that wrote it.
+
+COMPLETION_LIVE: Final[str] = "live"
+COMPLETION_OVERDUE: Final[str] = "overdue"
+COMPLETION_ENDED: Final[str] = "ended"
+_SECONDS_PER_DAY: Final[float] = 86_400.0
+#: What a citation may name: a plan (optionally its task) or a GitHub issue.
+_CITATION: Final[re.Pattern[str]] = re.compile(
+    r"(?i:plan) \d{5}(?: (?i:task) \d+(?:\.\d+)*)?|(?:(?i:issue) )?#\d+"
+)
+
+
+@dataclass(frozen=True)
+class CompletionKeep:
+    """The completion work a vote-3 ``complete`` created for one branch.
+
+    ``commits`` are the branch's unique commits when it was kept, so a later request
+    on a renamed or extended copy of the same work finds this record.
+    """
+
+    verdict_id: str
+    branch: str
+    tip: str
+    commits: tuple[str, ...]
+    remote: str
+    recorded_at: float
+    #: The plan task or issue the completion work is filed under; empty until cited.
+    citation: str = ""
+    #: When the one extension was granted, and why; None while unextended.
+    extended_at: float | None = None
+    extension_reason: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "verdict_id": self.verdict_id,
+            "branch": self.branch,
+            "tip": self.tip,
+            "commits": list(self.commits),
+            "remote": self.remote,
+            "recorded_at": self.recorded_at,
+            "citation": self.citation,
+            "extended_at": self.extended_at,
+            "extension_reason": self.extension_reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> CompletionKeep:
+        """Parse a stored record; raises BranchKeepError on any malformed field."""
+
+        def text(key: str) -> str:
+            value = data.get(key)
+            if not isinstance(value, str):
+                raise BranchKeepError(f"completion record field {key!r} is not a string")
+            return value
+
+        def stamp(key: str) -> float:
+            value = data.get(key)
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                raise BranchKeepError(f"completion record field {key!r} is not a time")
+            return float(value)
+
+        commits = data.get("commits")
+        if not isinstance(commits, list) or not all(isinstance(c, str) for c in commits):
+            raise BranchKeepError("completion record field 'commits' is not a list of strings")
+        extended = None if data.get("extended_at") is None else stamp("extended_at")
+        return cls(
+            verdict_id=text("verdict_id"),
+            branch=text("branch"),
+            tip=text("tip"),
+            commits=tuple(commits),
+            remote=text("remote"),
+            recorded_at=stamp("recorded_at"),
+            citation=text("citation"),
+            extended_at=extended,
+            extension_reason=text("extension_reason"),
+        )
+
+
+def completion_due(keep: CompletionKeep, *, max_age_days: int) -> float:
+    """When the completion work is due: the keep age from the record, or from its extension."""
+    start = keep.recorded_at if keep.extended_at is None else keep.extended_at
+    return start + max_age_days * _SECONDS_PER_DAY
+
+
+def completion_lapsed(keep: CompletionKeep, *, now: float, max_age_days: int) -> bool:
+    """Whether the due date has passed; the tip is never consulted (D7: moved or not)."""
+    return now >= completion_due(keep, max_age_days=max_age_days)
+
+
+def completion_state(
+    repo: Path, keep: CompletionKeep, *, default_ref: str, now: float, max_age_days: int
+) -> str:
+    """``ended`` once the branch is merged or gone, else ``live`` or ``overdue`` by date.
+
+    The branch read is the record's scope: the local branch, or its remote copy.
+    Raises BranchKeepError when git cannot answer whether the branch is merged, so an
+    unanswered read never reads as "ended".
+    """
+    ref = (
+        f"refs/remotes/{keep.remote}/{keep.branch}" if keep.remote else f"refs/heads/{keep.branch}"
+    )
+    tip = run_git(
+        repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", timeout=Timeout.GIT_CONTEXT
+    )
+    if tip.returncode == 1:
+        return COMPLETION_ENDED
+    if tip.returncode != 0:
+        raise BranchKeepError(f"cannot read {ref}: {tip.stderr.strip()}")
+    merged = run_git(
+        repo,
+        "merge-base",
+        "--is-ancestor",
+        tip.stdout.strip(),
+        default_ref,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if merged.returncode not in (0, 1):
+        raise BranchKeepError(f"cannot tell whether {ref} is merged: {merged.stderr.strip()}")
+    if merged.returncode == 0:
+        return COMPLETION_ENDED
+    if completion_lapsed(keep, now=now, max_age_days=max_age_days):
+        return COMPLETION_OVERDUE
+    return COMPLETION_LIVE
+
+
+def cite_completion(keep: CompletionKeep, citation: str) -> CompletionKeep:
+    """The record citing ``citation``: ``Plan NNNNN [Task X.Y]`` or ``[issue ]#N``.
+
+    Raises:
+        BranchKeepError: The citation names neither a plan task nor an issue.
+    """
+    stripped = citation.strip()
+    if not _CITATION.fullmatch(stripped):
+        raise BranchKeepError(
+            f"a completion keep cites a plan task or a GitHub issue ('Plan 00637 Task 4.4', "
+            f"'#512'), got {citation!r}"
+        )
+    return replace(keep, citation=stripped)
+
+
+def extend_completion(
+    keep: CompletionKeep, *, reason: str, now: float, max_age_days: int
+) -> CompletionKeep:
+    """The record with its one extension: the date restarts from ``now``.
+
+    Raises:
+        BranchKeepError: No reason, already extended once, or already overdue (an
+            overdue keep has returned to the vote; it is finished or voted on).
+    """
+    stripped = _single_line(reason)
+    if keep.extended_at is not None:
+        raise BranchKeepError(
+            "a completion keep is extended once; it was extended already. Finish and merge "
+            "the work, or lodge a `branch-reject request`"
+        )
+    if completion_lapsed(keep, now=now, max_age_days=max_age_days):
+        raise BranchKeepError(
+            "this completion keep is overdue, so the branch has returned to the vote: finish "
+            "and merge it, or lodge a `branch-reject request`"
+        )
+    return replace(keep, extended_at=now, extension_reason=stripped)

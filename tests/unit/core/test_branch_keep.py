@@ -12,12 +12,20 @@ import pytest
 
 from claude_code_hooks_daemon.core import branch_keep
 from claude_code_hooks_daemon.core.branch_keep import (
+    COMPLETION_ENDED,
+    COMPLETION_LIVE,
+    COMPLETION_OVERDUE,
     KEEP_NOTES_REF,
     BranchKeepError,
     BranchKeepNotKept,
     BranchKeepSameReason,
+    CompletionKeep,
     Keep,
     KeepResult,
+    cite_completion,
+    completion_due,
+    completion_state,
+    extend_completion,
     fetch_keeps,
     keep_branch,
     keep_tracking_ref,
@@ -670,3 +678,105 @@ class TestForwardedAgentSocket:
             repo, [tip], branch="main", reason="r", remote="origin", user="Tess", now=1_800_000_000
         )
         forwarded_socket.assert_forwarded(seen)
+
+
+# --- the completion record of a vote-3 `complete` (Plan 00637 Task 4.4, D7) ----------
+
+DAY = 86_400.0
+KEPT_AT = 1_800_000_000.0
+
+
+def _completion(repo: Path, *, tip: str | None = None) -> CompletionKeep:
+    recorded = _git(repo, "rev-parse", "refs/heads/feat").strip()
+    tip = tip or recorded
+    return CompletionKeep(
+        verdict_id="d" * 32,
+        branch="feat",
+        tip=tip,
+        commits=(recorded,),
+        remote="",
+        recorded_at=KEPT_AT,
+    )
+
+
+@pytest.fixture
+def feat(repo: Path) -> Path:
+    """``feat`` holds one commit ``main`` does not."""
+    _git(repo, "switch", "-q", "-c", "feat")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "feature work")
+    _git(repo, "switch", "-q", "main")
+    return repo
+
+
+def _state(repo: Path, keep: CompletionKeep, now: float, days: int = 7) -> str:
+    return completion_state(repo, keep, default_ref="main", now=now, max_age_days=days)
+
+
+class TestCompletionDate:
+    def test_due_is_the_keep_age_from_the_record(self, feat: Path) -> None:
+        assert completion_due(_completion(feat), max_age_days=7) == KEPT_AT + 7 * DAY
+
+    def test_live_before_the_date_and_overdue_from_it(self, feat: Path) -> None:
+        keep = _completion(feat)
+        assert _state(feat, keep, KEPT_AT + 7 * DAY - 1) == COMPLETION_LIVE
+        assert _state(feat, keep, KEPT_AT + 7 * DAY) == COMPLETION_OVERDUE
+
+    def test_one_extension_moves_the_date_from_the_extension(self, feat: Path) -> None:
+        extended = extend_completion(
+            _completion(feat),
+            reason="review found a missing case",
+            now=KEPT_AT + DAY,
+            max_age_days=7,
+        )
+        assert completion_due(extended, max_age_days=7) == KEPT_AT + 8 * DAY
+        with pytest.raises(BranchKeepError, match="once"):
+            extend_completion(extended, reason="again", now=KEPT_AT + 2 * DAY, max_age_days=7)
+
+    def test_an_overdue_record_cannot_be_extended(self, feat: Path) -> None:
+        with pytest.raises(BranchKeepError, match="overdue"):
+            extend_completion(
+                _completion(feat), reason="late", now=KEPT_AT + 7 * DAY, max_age_days=7
+            )
+
+    def test_an_extension_needs_a_reason(self, feat: Path) -> None:
+        with pytest.raises(BranchKeepError, match="reason"):
+            extend_completion(_completion(feat), reason=" ", now=KEPT_AT, max_age_days=7)
+
+    @pytest.mark.parametrize("moved", [False, True])
+    def test_it_lapses_after_the_extension_moved_or_not(self, feat: Path, moved: bool) -> None:
+        keep = extend_completion(
+            _completion(feat), reason="one more pass", now=KEPT_AT + 6 * DAY, max_age_days=7
+        )
+        if moved:
+            _git(feat, "switch", "-q", "feat")
+            _git(feat, "commit", "-q", "--allow-empty", "-m", "an empty commit earns nothing")
+            _git(feat, "switch", "-q", "main")
+        due = KEPT_AT + 13 * DAY
+        assert _state(feat, keep, due - 1) == COMPLETION_LIVE
+        assert _state(feat, keep, due) == COMPLETION_OVERDUE
+
+    def test_the_record_ends_on_merge(self, feat: Path) -> None:
+        _git(feat, "merge", "-q", "--no-edit", "feat")
+        assert _state(feat, _completion(feat), KEPT_AT + 30 * DAY) == COMPLETION_ENDED
+
+    def test_the_record_ends_with_the_branch(self, feat: Path) -> None:
+        keep = _completion(feat)
+        _git(feat, "branch", "-q", "-D", "feat")
+        assert _state(feat, keep, KEPT_AT) == COMPLETION_ENDED
+
+
+class TestCompletionCitation:
+    @pytest.mark.parametrize("citation", ["Plan 00637 Task 4.4", "plan 00637", "#512", "issue #9"])
+    def test_a_plan_task_or_issue_is_accepted(self, feat: Path, citation: str) -> None:
+        assert cite_completion(_completion(feat), citation).citation == citation
+
+    @pytest.mark.parametrize("citation", ["", "later", "Plan 637", "#", "#12; rm -rf"])
+    def test_anything_else_is_refused(self, feat: Path, citation: str) -> None:
+        with pytest.raises(BranchKeepError, match="plan task or"):
+            cite_completion(_completion(feat), citation)
+
+    def test_the_record_round_trips(self, feat: Path) -> None:
+        keep = extend_completion(
+            cite_completion(_completion(feat), "#512"), reason="r", now=KEPT_AT, max_age_days=7
+        )
+        assert CompletionKeep.from_dict(keep.to_dict()) == keep

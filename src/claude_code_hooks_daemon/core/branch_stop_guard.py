@@ -33,6 +33,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     Pool,
     pool_of,
 )
+from claude_code_hooks_daemon.core.branch_keep import CompletionKeep, completion_due
 from claude_code_hooks_daemon.core.branch_park import (
     BranchParkError,
     park_covers_tip,
@@ -79,6 +80,7 @@ class StopCheck(StrEnum):
     OVER_CAP = "open pool over cap"
     META_UNCOMMITTED = "uncommitted plan work in the meta worktree"
     META_UNPUSHED = "unpushed commits on the meta branch"
+    OVERDUE_KEEP = "kept for completion and overdue"
 
 
 @dataclass(frozen=True)
@@ -293,6 +295,65 @@ def _handed_over_by_park(
     )
 
 
+def _overdue_keeps(
+    repo: Path, config: BranchesConfig, names: set[str]
+) -> dict[str, CompletionKeep]:
+    """The overdue completion keeps among ``names`` (Plan 00637 D7), read once per stop.
+
+    A keep is overdue past its date until the branch merges or a ``branch-reject
+    request`` on the same work is lodged after that date (:func:`overdue_keep`).
+    """
+    # Function-local: handler discovery must not load branch_reject (test_branch_reject_markers).
+    from claude_code_hooks_daemon.core.branch_reject import (
+        RejectError,
+        RejectStore,
+        completion_days,
+        main_checkout,
+        overdue_keep,
+    )
+
+    if not names:
+        return {}
+    try:
+        store = RejectStore(main_checkout(repo) / config.reject.state_dir)
+        now = time.time()
+        days = completion_days(config)
+        found = {name: overdue_keep(store, name, now=now, days=days) for name in sorted(names)}
+    except RejectError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch_stop_guard: the completion records are unreadable, so no overdue "
+            "keep is judged; the stop is not held on a damaged store",
+        )
+        return {}
+    return {name: keep for name, keep in found.items() if keep is not None}
+
+
+def _overdue_finding(
+    record: BranchRecord, keep: CompletionKeep, config: BranchesConfig
+) -> StopFinding:
+    """An overdue keep holds the stop until the work is merged or put to the vote."""
+    from claude_code_hooks_daemon.core.branch_reject import completion_days
+
+    due = time.strftime(
+        "%Y-%m-%d", time.gmtime(completion_due(keep, max_age_days=completion_days(config)))
+    )
+    name = shlex.quote(record.name)
+    request = daemon_cli_command_for_docs("branch-reject", "request", name)
+    cited = keep.citation or "no completion work cited"
+    return StopFinding(
+        record.name,
+        StopCheck.OVERDUE_KEEP,
+        record.local_tip or "",
+        (
+            f"finish the kept work and merge {record.name}",
+            f"or put it to the vote again: {request} --reasons '<why it should go>'",
+        ),
+        note=f"vote 3 kept it for completion ({cited}), due {due}",
+    )
+
+
 def _park_commands(record: BranchRecord) -> tuple[str, ...]:
     """Finish it, or park it with a reason; never a rename or someone else's branch."""
     return (
@@ -366,6 +427,7 @@ def judge_stop(
         )
         return StopJudgement((), {}, incomplete=True)
     own, owned = _scope(touches, agent_id)
+    overdue = _overdue_keeps(repo, config, own | owned)
     clock = _Budget(budget, repo)
     findings: list[StopFinding] = []
     tips: dict[str, str] = {}
@@ -385,6 +447,7 @@ def judge_stop(
             full=name in own,
             subagent=agent_id is not None,
             handoff=handoff,
+            overdue=overdue.get(name),
         )
         findings.extend(found)
         incomplete = incomplete or not finished
@@ -475,8 +538,13 @@ def _judge_branch(
     full: bool,
     subagent: bool,
     handoff: bool,
+    overdue: CompletionKeep | None = None,
 ) -> tuple[list[StopFinding], bool]:
-    """The findings on one branch, and whether every check could run."""
+    """The findings on one branch, and whether every check could run.
+
+    ``overdue`` is the branch's overdue completion keep: it holds the stop of the
+    session that owns or touched the branch, and of no other session.
+    """
     tip = record.local_tip or ""
     findings: list[StopFinding] = []
     finished = True
@@ -527,6 +595,8 @@ def _judge_branch(
                 )
             )
         return findings, finished
+    if overdue is not None:
+        findings.append(_overdue_finding(record, overdue, config))
     mode = config.stop_guard.unpushed_subagent if subagent and full else "block"
     if mode == "off" or _handed_over_by_park(repo, record, config, budget):
         return findings, finished
