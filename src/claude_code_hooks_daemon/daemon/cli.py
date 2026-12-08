@@ -4921,14 +4921,18 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         MergeStatus,
         run_settings_merge,
     )
-    from claude_code_hooks_daemon.utils.hook_registration import supports_on_failure
+    from claude_code_hooks_daemon.utils.hook_registration import (
+        MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE,
+        on_failure_support,
+    )
 
     old_default = getattr(args, "old_default", None)
     switch = read_permission_surface_setting(Path(args.client))
     # Plan 00650: `onFailure` is written only for a Claude Code KNOWN to honour
     # it. The probe is the one contract_staleness uses (`claude --version`,
-    # cached for a day); an unknown version omits the field. Tests inject
-    # `installed_version_reader`, as `docs-qa --footprint` does.
+    # cached for a day). An unknown version neither adds the field nor strips an
+    # existing one. Tests inject `installed_version_reader`, as
+    # `docs-qa --footprint` does.
     reader = getattr(args, "installed_version_reader", None)
     if reader is None:
         reader = ContractStalenessHandler().installed_version_reader
@@ -4938,7 +4942,7 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         Path(old_default) if old_default else None,
         omit_permission_surface=switch is SwitchSetting.ON,
         restore_permission_surface=switch is SwitchSetting.OFF,
-        on_failure_supported=supports_on_failure(reader()),
+        on_failure_supported=on_failure_support(reader()),
     )
 
     if outcome.escalated:
@@ -4964,6 +4968,12 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         ):
             if events:
                 print(f"settings.json: {label} {', '.join(events)}")
+        if report.on_failure_removed:
+            print(
+                f"settings.json: onFailure removed from {', '.join(report.on_failure_removed)} "
+                f"(installed Claude Code is older than {MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE}, "
+                "so these hooks no longer refuse a call when the forwarder fails)"
+            )
         for label, keys in (
             ("upgraded", report.defaults_upgraded),
             ("delivered", report.keys_delivered),

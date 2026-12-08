@@ -464,9 +464,22 @@ def supports_on_failure(claude_code_version: str | None) -> bool:
     An unknown or unparseable version is not: omitting the field fails open
     exactly as every release before it did, which is never worse than that.
     """
+    return on_failure_support(claude_code_version) is True
+
+
+def on_failure_support(claude_code_version: str | None) -> bool | None:
+    """Three-way answer: True (honours onFailure), False (known older), None (unknown).
+
+    The settings merge needs the third answer. With the version unknown it must
+    neither add the field nor strip one already there: stripping on a machine
+    where ``claude`` is merely off PATH (CI, a bare terminal) would turn a
+    fail-closed install back to fail-open with nothing said.
+    """
     installed = _semver(claude_code_version)
     minimum = _semver(MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE)
-    return installed is not None and minimum is not None and installed >= minimum
+    if installed is None or minimum is None:
+        return None
+    return installed >= minimum
 
 
 @dataclass(frozen=True)

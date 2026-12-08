@@ -98,16 +98,52 @@ class TestAnOldInstallOnASupportedVersion:
         assert merged["hooks"]["PreToolUse"][1] == {"hooks": [own]}
 
 
-class TestAnOldOrUnknownVersion:
+def _blocking_install() -> dict[str, Any]:
+    """An install a supported-version merge already gave the field."""
+    merged, _ = merge_settings(_old_install(), _old_install(), on_failure_supported=True)
+    return merged
+
+
+class TestAnUnknownVersion:
+    """No version read (CI, `claude` not on PATH): never add, never strip."""
+
     def test_an_old_install_is_left_exactly_as_it_was(self) -> None:
         old = _old_install()
-        merged, report = merge_settings(old, old)
+        merged, report = merge_settings(old, old, on_failure_supported=None)
         assert merged == old
         assert report.changed is False
 
+    def test_an_existing_block_is_kept(self) -> None:
+        current = _blocking_install()
+        merged, report = merge_settings(current, current, on_failure_supported=None)
+        for json_key in _FAIL_CLOSED:
+            assert _forwarder(merged, json_key)[ON_FAILURE_KEY] == "block", json_key
+        assert report.changed is False
+        assert report.on_failure_removed == ()
+
+    def test_unknown_is_the_default(self) -> None:
+        current = _blocking_install()
+        merged, _ = merge_settings(current, current)
+        assert _forwarder(merged, "PreToolUse")[ON_FAILURE_KEY] == "block"
+
     def test_the_merged_document_validates_without_the_field(self) -> None:
-        merged, _ = merge_settings(_old_install(), _old_install())
+        merged, _ = merge_settings(_old_install(), _old_install(), on_failure_supported=None)
         assert validate_settings_hooks(merged) == []
+
+
+class TestAKnownOldVersion:
+    def test_an_existing_block_is_removed_and_reported(self) -> None:
+        current = _blocking_install()
+        merged, report = merge_settings(current, current, on_failure_supported=False)
+        for json_key in _FAIL_CLOSED:
+            assert ON_FAILURE_KEY not in _forwarder(merged, json_key), json_key
+        assert set(report.on_failure_removed) == _FAIL_CLOSED
+        assert report.changed is True
+
+    def test_an_install_without_it_reports_nothing_removed(self) -> None:
+        _, report = merge_settings(_old_install(), _old_install(), on_failure_supported=False)
+        assert report.on_failure_removed == ()
+        assert report.changed is False
 
 
 class TestOnDisk:
@@ -133,6 +169,32 @@ class TestOnDisk:
         self, tmp_path: Path, version: str | None, expect_field: bool
     ) -> None:
         client_path, default_path = self._paths(tmp_path)
+        self._run_cli(client_path, default_path, version)
+        written = json.loads(client_path.read_text(encoding="utf-8"))
+        for json_key in _FAIL_CLOSED:
+            assert (ON_FAILURE_KEY in _forwarder(written, json_key)) is expect_field
+
+    @pytest.mark.parametrize(
+        ("version", "expect_field"),
+        [("2.1.337", True), ("2.1.294", False), (None, True)],
+    )
+    def test_the_cli_keeps_or_removes_an_existing_block(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        version: str | None,
+        expect_field: bool,
+    ) -> None:
+        client_path, default_path = self._paths(tmp_path)
+        client_path.write_text(json.dumps(_blocking_install()), encoding="utf-8")
+        self._run_cli(client_path, default_path, version)
+        written = json.loads(client_path.read_text(encoding="utf-8"))
+        for json_key in _FAIL_CLOSED:
+            assert (ON_FAILURE_KEY in _forwarder(written, json_key)) is expect_field
+        out = capsys.readouterr().out
+        assert ("onFailure removed" in out) is (not expect_field)
+
+    def _run_cli(self, client_path: Path, default_path: Path, version: str | None) -> None:
         args = argparse.Namespace(
             client=str(client_path),
             new_default=str(default_path),
@@ -140,6 +202,3 @@ class TestOnDisk:
             installed_version_reader=lambda: version,
         )
         assert cmd_settings_merge(args) == 0
-        written = json.loads(client_path.read_text(encoding="utf-8"))
-        for json_key in _FAIL_CLOSED:
-            assert (ON_FAILURE_KEY in _forwarder(written, json_key)) is expect_field
