@@ -78,7 +78,13 @@ def _gh(monkeypatch: pytest.MonkeyPatch, gh: FakeGh) -> None:
 
 
 def _request(project: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
-    args = argparse.Namespace(project_root=project, branch="novel", format="json", remote_only=True)
+    args = argparse.Namespace(
+        project_root=project,
+        branch="novel",
+        format="json",
+        remote_only=True,
+        reasons="superseded by the merged rewrite",
+    )
     code = cmd_branch_reject_request(args)
     out, err = capsys.readouterr()
     return code, out, err

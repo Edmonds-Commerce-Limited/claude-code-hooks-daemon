@@ -3,8 +3,8 @@
 A remote branch the remote-delete proof refuses (its work is found nowhere else) is
 otherwise deletable by no agent route. This module lets one go on the same two facts
 the local route rests on (:mod:`branch_reject`): an independent reviewer's no-value
-verdict for exactly the remote tip, and a recovery bundle the guard wrote and
-verified. It adds what only a remote copy needs, every one re-read at request time
+verdict for exactly the remote tip, bound to it; no recovery copy is kept (Plan 00637
+Phase 4, D8). It adds what only a remote copy needs, every one re-read at request time
 AND at delete time:
 
 - the branch's pull request was CLOSED without being merged, and its head commit is
@@ -22,7 +22,7 @@ AND at delete time:
 A declared coordinator seat (Plan 00631 probe, :func:`coordinator_seat`) may also
 retire a branch no closed pull request carries at its tip: one with no pull request
 at all, or with commits pushed after its pull request closed (Plan 00637). Every
-other precondition, the verdict and the bundle are the same. Every unreadable fact
+other precondition and the verdict are the same. Every unreadable fact
 refuses. The delete is a ``--force-with-lease`` push on the approved tip, made only
 after the ledger line and the single-use claim are written.
 """
@@ -49,7 +49,6 @@ from claude_code_hooks_daemon.core.branch_reject import (
     read_ledger,
     record_git_refusal,
     record_removal,
-    restore_commands,
     subject_ref,
 )
 from claude_code_hooks_daemon.core.remote_branch_proof import (
@@ -536,15 +535,19 @@ def issue_remote_requests(
     route: RejectRoute,
     runner: GhRunner,
     *,
+    reasons: str,
     coordinator: bool = False,
 ) -> tuple[RemoteSubject, list[IssuedRequest]]:
-    """Check the subject, then admit a remote-scope review and store its requests."""
+    """Check the subject, then admit a remote-scope review and store its requests.
+
+    ``reasons`` is the requester's vote 1 (:func:`branch_reject.clean_reasons`)."""
     subject = check_subject(repo, branches, default, name, runner, coordinator=coordinator)
     scoped = replace(route, default_ref=subject.default_ref)
     issued = issue_requests(
         subject.top,
         name,
         scoped,
+        reasons=reasons,
         remote=subject.remote,
         pr_number=subject.pr_number,
         retire=subject.pr_number is None,
@@ -556,14 +559,13 @@ def issue_remote_requests(
 
 @dataclass(frozen=True)
 class RemoteRemoval:
-    """A remote branch the route deleted, and the two lines that restore it."""
+    """A remote branch the route deleted, with the reasons its removal was voted on."""
 
     remote: str
     name: str
     tip: str
     pr_number: int | None
-    bundle: Path
-    restore: tuple[str, str]
+    reasons: str
 
 
 def delete_rejected_remote(
@@ -580,8 +582,8 @@ def delete_rejected_remote(
 
     In order: :func:`check_subject` (the PR state, the open review comments, the
     seat and the live tips, re-read now);
-    :func:`approve_removal` with verdicts of exactly this remote scope and tip (which
-    writes and verifies the bundle); :func:`record_removal` (the ledger line and the
+    :func:`approve_removal` with verdicts of exactly this remote scope and tip;
+    :func:`record_removal` (the ledger line and the
     exclusive single-use claim, before git); then the leased push. A git refusal is
     recorded with :func:`record_git_refusal` and raised as RejectRefusedError.
     """
@@ -593,12 +595,9 @@ def delete_rejected_remote(
         subject.tip,
         scoped,
         default_ref=subject.default_ref,
-        write=True,
         remote=subject.remote,
     )
-    if approval.bundle is None:
-        raise RejectError("the approval wrote no bundle")
-    line = record_removal(subject.top, approval, scoped)
+    line = record_removal(approval, scoped)
     gone, refusals = branch_cleanup.push_leased_deletes(
         subject.top, subject.remote, {name: approval.tip}
     )
@@ -617,8 +616,7 @@ def delete_rejected_remote(
         name=name,
         tip=approval.tip,
         pr_number=subject.pr_number,
-        bundle=approval.bundle.path,
-        restore=restore_commands(name, approval.tip, approval.bundle.path, remote=subject.remote),
+        reasons=approval.reasons,
     )
 
 
@@ -638,7 +636,7 @@ def remote_retirements(ledger_path: Path, *, now: float, hours: int) -> list[Led
 
 
 def retirement_line(line: LedgerLine) -> str:
-    """One daily-report line: branch, tip, verdict ids, reviewers and bundle."""
+    """One daily-report line: branch, tip, verdict ids, reviewers and the reasons."""
     ids, models = line.reviewer_agent_ids, line.reviewer_models
     shared = min(len(ids), len(models))
     parts = [
@@ -651,7 +649,7 @@ def retirement_line(line: LedgerLine) -> str:
         reviewers += f" [MISMATCH: {len(ids)} reviewer ids but {len(models)} models]"
     return (
         f"RETIRED {line.remote}/{line.branch} at {line.tip[:12]}: verdict "
-        f"{', '.join(line.verdict_ids)}; reviewer {reviewers}; bundle {line.bundle_path}"
+        f"{', '.join(line.verdict_ids)}; reviewer {reviewers}; reasons: {line.reasons or '(none recorded)'}"
     )
 
 

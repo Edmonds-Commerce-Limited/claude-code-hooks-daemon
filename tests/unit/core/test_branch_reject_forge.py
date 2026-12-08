@@ -13,8 +13,6 @@ so a change in that behaviour is seen.
 from __future__ import annotations
 
 import json
-import shlex
-import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -25,14 +23,12 @@ from claude_code_hooks_daemon.core.branch_reject import (
     RejectRoute,
     RejectStore,
     Verdict,
-    bundle_path_for,
     main_checkout,
     new_id,
     read_ledger,
 )
 from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport, delete_branches
 from tests.unit.core.test_branch_reject import (
-    _ENV,
     NOW,
     _git,
     _issue,
@@ -42,7 +38,7 @@ from tests.unit.core.test_branch_reject import (
     repo,
     store,
 )
-from tests.unit.core.test_branch_reject_delete import _assert_refused, _branch_exists, _route
+from tests.unit.core.test_branch_reject_delete import _assert_refused, _route
 
 __all__ = ["config", "repo", "store"]
 
@@ -151,8 +147,8 @@ class TestTamperedVerdictFiles:
         """RULINGS Q1: editing the verdict AND deleting the keep is forging the state.
 
         The guard does not re-read the reviewer's transcript at delete time, so the
-        edited judgement is not detected. What bounds it is the bundle: the branch is
-        restorable, and the ledger line names the removal.
+        edited judgement is not detected. What bounds it is the tip-bound delete and
+        the ledger line that names the removal.
         """
         verdict = _issue(repo, store, decision="keep")
         items = [{**item.to_dict(), "decision": "no-value"} for item in verdict.items]
@@ -161,7 +157,7 @@ class TestTamperedVerdictFiles:
         report = _delete(repo, route)
         assert report.deleted == ("feat",)
         assert len(read_ledger(route.ledger_path)) == 1
-        assert any(c.startswith("git fetch ") for c in report.restore_commands)
+        assert len(read_ledger(route.ledger_path)) == 1
 
 
 class TestSymlinks:
@@ -205,20 +201,6 @@ class TestSymlinks:
         verdict = _issue(repo, store)
         target = _verdict_path(store, verdict)
         (store.root / "verdicts" / f"{new_id()}.json").symlink_to(target)
-        route = _route(repo, store, config)
-        _assert_untouched(repo, _delete(repo, route), route, tip)
-
-    def test_a_planted_symlink_at_the_bundle_path_refuses(
-        self, repo: Path, store: RejectStore, config: BranchRejectConfig, tmp_path: Path
-    ) -> None:
-        """A planted bundle has no sidecar the guard wrote, whatever it points at."""
-        tip = _tip(repo)
-        _issue(repo, store)
-        planted = tmp_path / "planted.bundle"
-        _git(repo, "bundle", "create", str(planted), "refs/heads/feat", "^main")
-        path = bundle_path_for(repo, config, "feat", tip)
-        path.parent.mkdir(parents=True)
-        path.symlink_to(planted)
         route = _route(repo, store, config)
         _assert_untouched(repo, _delete(repo, route), route, tip)
 
@@ -297,102 +279,18 @@ class TestBoundToItsRequest:
         _assert_untouched(repo, _delete(repo, route), route, tip)
 
 
-class TestSlugCollision:
-    """``a/b`` and ``a-b`` at one tip share ``a-b-<tip12>.bundle``.
+class TestRemovalLeavesNoBundle:
+    """Plan 00637 Phase 4, D8: the daemon keeps no recovery copy of a removed branch."""
 
-    The second removal finds the first one's bundle at its path. That bundle lists
-    ``refs/heads/a/b``, never ``refs/heads/a-b``, so it is refused rather than reused:
-    the collision costs a refusal (fail closed), never a bundle that restores the
-    wrong branch.
-    """
-
-    def test_the_second_branch_is_refused_not_given_the_first_ones_bundle(
+    def test_a_voted_removal_writes_no_file_beside_the_state(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
-        _git(repo, "branch", "a/b", "feat")
-        _git(repo, "branch", "a-b", "feat")
-        tip = _tip(repo, "a-b")
-        assert bundle_path_for(repo, config, "a/b", tip) == bundle_path_for(
-            repo, config, "a-b", tip
-        )
-        _issue(repo, store, branch="a/b")
-        _issue(repo, store, branch="a-b")
-        route = _route(repo, store, config)
-        assert _delete(repo, route, "a/b").deleted == ("a/b",)
-        second = _delete(repo, route, "a-b")
-        assert second.refused is True
-        assert _tip(repo, "a-b") == tip
-        assert [line.branch for line in read_ledger(route.ledger_path)] == ["a/b"]
-
-
-class TestRestoreWhenTheBundleIsGone:
-    """RULINGS section 1: the guard proves the bundle at the delete, not afterwards."""
-
-    def _removed(
-        self, repo: Path, store: RejectStore, config: BranchRejectConfig
-    ) -> tuple[str, DeletionReport]:
         tip = _tip(repo)
         _issue(repo, store)
         report = _delete(repo, _route(repo, store, config))
         assert report.deleted == ("feat",)
-        return tip, report
-
-    def _run(self, repo: Path, command: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            shlex.split(command),
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            env={**_ENV, "HOME": str(repo)},
-            check=False,
-        )
-
-    def _fetch(self, report: DeletionReport) -> str:
-        return next(c for c in report.restore_commands if c.startswith("git fetch "))
-
-    def test_a_missing_bundle_fails_the_fetch_line_loudly(
-        self, repo: Path, store: RejectStore, config: BranchRejectConfig
-    ) -> None:
-        tip, report = self._removed(repo, store, config)
-        bundle_path_for(repo, config, "feat", tip).unlink()
-        assert self._run(repo, self._fetch(report)).returncode != 0
-        assert not _branch_exists(repo)
-
-    def test_a_bundle_with_a_corrupted_header_fails_the_fetch_line_loudly(
-        self, repo: Path, store: RejectStore, config: BranchRejectConfig
-    ) -> None:
-        tip, report = self._removed(repo, store, config)
-        path = bundle_path_for(repo, config, "feat", tip)
-        path.write_bytes(b"not a bundle\n" + path.read_bytes())
-        assert self._run(repo, self._fetch(report)).returncode != 0
-        assert not _branch_exists(repo)
-
-    def test_a_truncated_pack_restores_only_the_recorded_tip_from_local_objects(
-        self, repo: Path, store: RejectStore, config: BranchRejectConfig
-    ) -> None:
-        """While this clone still holds the commit, git needs nothing from the pack.
-
-        The fetch then succeeds and the branch is back at the recorded tip, never at
-        another commit. In a clone that has pruned the objects the same file fails.
-        """
-        tip, report = self._removed(repo, store, config)
-        path = bundle_path_for(repo, config, "feat", tip)
-        data = path.read_bytes()
-        path.write_bytes(data[: len(data) // 2])
-        result = self._run(repo, self._fetch(report))
-        if result.returncode == 0:
-            assert _tip(repo) == tip
-        else:
-            assert not _branch_exists(repo)
-
-    def test_the_branch_line_restores_while_git_still_holds_the_commit(
-        self, repo: Path, store: RejectStore, config: BranchRejectConfig
-    ) -> None:
-        tip, report = self._removed(repo, store, config)
-        bundle_path_for(repo, config, "feat", tip).unlink()
-        assert self._run(repo, f"git branch feat {tip}").returncode == 0
-        assert f"git branch feat {tip}" in report.restore_commands
-        assert _tip(repo) == tip
+        assert list(repo.rglob("*.bundle")) == []
+        assert report.restore_commands == (f"git branch feat {tip}",)
 
 
 def _checkout_route(checkout: Path, config: BranchRejectConfig) -> RejectRoute:
