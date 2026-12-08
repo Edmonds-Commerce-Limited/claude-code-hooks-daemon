@@ -943,6 +943,12 @@ def meta_branch_for_checkout(checkout: Path) -> str | None:
 
 
 def _meta_spec_for_checkout(checkout: Path) -> MetaWorktreeSpec | None:
+    """The meta worktree spec of the repository ``checkout`` belongs to, else None.
+
+    The meta worktree sits under the MAIN checkout, so that is found through the
+    common git directory (a path read, never a subprocess) and its config is the
+    one consulted.
+    """
     common = _common_git_dir(checkout)
     if common is None or common.name != _GIT_DIR_ENTRY:
         return None

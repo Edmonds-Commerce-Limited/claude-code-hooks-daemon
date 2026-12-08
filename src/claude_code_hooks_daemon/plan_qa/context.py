@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.plan_qa.tree_view import DiskTreeView, IndexTreeVi
 from claude_code_hooks_daemon.plan_qa.types import CheckContext, PlanDocSizeLimits
 from claude_code_hooks_daemon.utils.authored_paths import authored_path
 from claude_code_hooks_daemon.utils.git_facts import PathspecScope
+from claude_code_hooks_daemon.utils.git_repo import meta_worktree_for_checkout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 
 if TYPE_CHECKING:
@@ -221,12 +222,16 @@ def _tree_and_readme(
     )
     if view is None:
         view = DiskTreeView()
+    # Hybrid storage: plan QA for the mounted folders runs on the meta side, so
+    # the tree side leaves out every entry that is a link into the meta worktree.
+    meta = meta_worktree_for_checkout(project_root)
     tree = PlanTree.scan(
         plan_dir,
         completed_dir=policy.completed_dir,
         cancelled_dir=policy.cancelled_dir,
         extra_root_files=policy.extra_root_files,
         view=view,
+        skip_realpaths_under=meta,
     )
     readme_path = authored_path(plan_dir, README_FILENAME)
     readme = ReadmeIndex.parse(view.read_text(readme_path)) if view.is_file(readme_path) else None
