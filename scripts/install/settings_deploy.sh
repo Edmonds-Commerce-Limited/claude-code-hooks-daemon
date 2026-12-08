@@ -80,6 +80,8 @@ _sd_omit_permission_surface() {
 # template, would otherwise never meet that gate. With the template as its own
 # baseline the merge changes nothing but what the gate decides. Without an
 # interpreter the file stays version-blind, which every Claude Code accepts.
+# A merge that crashes fails the install on purpose: a daemon that can run but
+# cannot merge settings is broken, and saying so beats a silent version-blind file.
 #
 # Args:
 #   $1 - source: the template
