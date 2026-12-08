@@ -154,6 +154,10 @@ _HEAD_BLOB_PREFIX: Final[str] = "HEAD:"
 _REDIRECT_TRUNCATE: Final[str] = ">"
 _HEAD_RESTORE_WORD_COUNT: Final[int] = 5
 
+#: The one move allowed: `mv <src> <dst>`, three words, no flags (Plan 00650 Task 2.5c).
+_MV: Final[str] = "mv"
+_MOVE_WORD_COUNT: Final[int] = 3
+
 #: Shown in place of a number the command did not reveal.
 _PLAN_NUMBER_PLACEHOLDER: Final[str] = "<plan-number>"
 
@@ -437,6 +441,51 @@ class PlanJournalGuardHandler(PreToolUseHandlerBase):
             target.display,
         )
 
+    def _is_entry_move(self, command: str, cwd: str | None, plan_dir: str) -> bool:
+        """Whether `command` is exactly a plain `mv` of a stamped entry between checkouts.
+
+        Plan 00650 Task 2.5(c). An entry stamped by `mkplan.bash --journal` in
+        one checkout sometimes has to follow its work into another (main
+        checkout to worktree). A move writes no stamp and changes no byte, so it
+        cannot be the hand-typed entry this guard exists to stop. Allowed only
+        when every condition below holds, because each closes a way round:
+
+        - one `mv SRC DST`, no flags, no chaining (a chain could edit DST after);
+        - both are placed entry files (one folder below `JOURNAL/`), not legacy
+          day-files;
+        - the plan-relative path is the same, in two different checkouts, so the
+          move relocates an entry and invents none;
+        - SRC exists and DST does not, so nothing is overwritten;
+        - the committed (HEAD) tree of SRC's checkout does not hold SRC, so the
+          move deletes nothing git keeps.
+        """
+        lexer = linear_shlex.LinearShlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            words = list(lexer)
+        except ValueError:
+            return False
+        if len(words) != _MOVE_WORD_COUNT or words[0] != _MV:
+            return False
+        raw_source, raw_destination = words[1:]
+        if raw_source.startswith("-") or raw_destination.startswith("-"):
+            return False
+        if _needs_expansion(raw_source) or _needs_expansion(raw_destination):
+            return False
+        source = self._dayfile_target(raw_source, cwd, plan_dir)
+        destination = self._dayfile_target(raw_destination, cwd, plan_dir)
+        if source is None or destination is None:
+            return False
+        if source.display != destination.display or source.checkout == destination.checkout:
+            return False
+        if Path(source.display).parent.parent.name != DEFAULT_JOURNAL_DIR_NAME:
+            return False
+        if self._file_state(source.checkout / source.display) is not True:
+            return False
+        if self._file_state(destination.checkout / destination.display) is not False:
+            return False
+        return self._head_text(source) is None
+
     def _bash_target(self, hook_input: dict[str, Any], plan_dir: str) -> _JournalTarget | None:
         """The first day-file a Bash command would write into, else None."""
         command = get_bash_command(hook_input)
@@ -529,11 +578,13 @@ class PlanJournalGuardHandler(PreToolUseHandlerBase):
         if plan_dir is None:
             return None
         if tool_name == ToolName.BASH:
+            raw_cwd = hook_input.get(HookInputField.CWD)
+            cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else None
+            command = get_bash_command(hook_input) or ""
+            if _BASH_PREFILTER_RE.search(command) and self._is_entry_move(command, cwd, plan_dir):
+                return None
             target = self._bash_target(hook_input, plan_dir)
             if target is not None:
-                raw_cwd = hook_input.get(HookInputField.CWD)
-                cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else None
-                command = get_bash_command(hook_input) or ""
                 if self._is_head_restore(command, cwd, target, plan_dir):
                     return None
             else:
@@ -679,7 +730,9 @@ class PlanJournalGuardHandler(PreToolUseHandlerBase):
             "is still denied. A wrong entry is fixed by a new "
             "`correction` entry (`--ref HH:MM`), never by editing it.\n\n"
             "**Allowed**: the tool itself, `git` (moving a plan folder into "
-            "`Completed/`), reading a journal, an Edit that removes ONLY conflict-marker "
+            "`Completed/`), a plain `mv SRC DST` of an already-stamped, never-committed "
+            "entry file to the same plan-relative path in another checkout (no flags, "
+            "no chaining, DST absent), reading a journal, an Edit that removes ONLY conflict-marker "
             "lines, and an exact restore to the committed content — an Edit/Write whose "
             "result equals HEAD, or `git show HEAD:<path> > <path>` from the checkout "
             "root.\n\n"
