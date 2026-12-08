@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import IO, Any, Final
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.transcript_stream import ReverseLines
+from claude_code_hooks_daemon.utils.transcript_stream import ReverseLines, is_virtual_entry
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +157,7 @@ def real_assistant_usage(
     record: Mapping[str, Any],
 ) -> tuple[Mapping[str, Any], dict[str, Any]] | None:
     """``(message, usage)`` of a real (non-synthetic) assistant record, else None."""
-    if record.get("type") != "assistant":
+    if record.get("type") != "assistant" or is_virtual_entry(record):
         return None
     message = record.get("message")
     if not isinstance(message, dict) or message.get("model") == SYNTHETIC_MODEL:
@@ -170,6 +170,8 @@ def real_assistant_usage(
 
 def _is_conversational(record: Mapping[str, Any]) -> bool:
     """A user or real assistant record: the ones that say whether a turn is open."""
+    if is_virtual_entry(record):
+        return False
     kind = record.get("type")
     if kind == "user":
         return True
