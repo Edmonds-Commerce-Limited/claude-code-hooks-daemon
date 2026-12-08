@@ -93,8 +93,8 @@ class TestIncidentShape:
         """`pgrep` reports; it does not signal. Only `pkill` kills the caller."""
         assert probe.lethal is False
 
-    def test_safe_rewrite_is_the_bracket_trick(self, probe: ProcessProbe) -> None:
-        assert probe.safe_rewrite == 'pgrep -f "[r]un_02" >/dev/null'
+    def test_safe_rewrite_is_the_whole_command_bracket_tricked(self, probe: ProcessProbe) -> None:
+        assert probe.safe_rewrite == 'until ! pgrep -f "[r]un_02" >/dev/null; do sleep 30; done'
 
 
 class TestPgrepFullMatch:
@@ -181,11 +181,14 @@ class TestExternalCollateralMatch:
         assert probe.external_match == "pytest"
 
     def test_an_unbracketed_probe_reports_no_external_match(self) -> None:
-        """Fix the probe's own spelling first; external_match waits for a retry."""
+        """The probe's own spelling explains the match, so nothing else is named."""
         probe = _only('pgrep -f "pytest" || echo "no pytest"')
         assert probe.verdict is ProbeVerdict.SELF_MATCHING
         assert probe.external_match is None
-        assert probe.safe_rewrite == 'pgrep -f "[p]ytest"'
+
+    def test_no_rewrite_while_the_fallback_still_spells_the_pattern(self) -> None:
+        """PR #492 review: bracketing only the probe would still self-match via the echo."""
+        assert _only('pgrep -f "pytest" || echo "no pytest"').safe_rewrite is None
 
 
 class TestPgrepSafeForms:
@@ -579,6 +582,120 @@ class TestIssue491FaithfulRewrite:
         assert probe.safe_rewrite is None
 
 
+class TestPr492InvertedStagesNeverOverCredited:
+    """PR #492 review, finding 1: an exclusion only counts if it drops EVERY self line.
+
+    `ps` prints user/pid columns in front of a command, and the probing shell's
+    own `bash -c '<command>'` line holds the whole command. An anchored or
+    whole-line exclusion tested against the bare `grep myjob` text looked like
+    it dropped the positive grep's line; on the real output it drops neither.
+    """
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps aux | grep -v '^grep' | grep myjob",
+            "ps -eo args | grep -v '^grep' | grep myjob",
+            "ps aux | grep -E -v '^(grep|sed) ' | grep myjob",
+            "ps aux | grep -v -x 'grep myjob' | grep myjob",
+            "ps aux | grep -vx 'grep myjob' | grep myjob",
+            "ps -eo args | grep -v -x 'grep myjob' | grep myjob",
+            "ps aux | grep -v 'grep myjob$' | grep myjob",
+        ],
+    )
+    def test_an_anchored_or_whole_line_exclusion_does_not_exempt(self, command: str) -> None:
+        assert _ps_verdict(command) is ProbeVerdict.SELF_MATCHING
+
+    def test_the_shells_own_line_is_a_candidate_too(self) -> None:
+        """The pattern spelt elsewhere in the command reaches ps via `bash -c`."""
+        assert _ps_verdict("ps aux | grep '[m]yjob' || echo \"no myjob\"") is (
+            ProbeVerdict.SELF_MATCHING
+        )
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # The classic remedy: unanchored, so it drops every line holding
+            # `grep`, which the probing shell's line always does.
+            "ps aux | grep -v grep | grep myjob",
+            "ps aux | grep myjob | grep -v grep",
+            # Issue #491's own shape: no positive grep at all.
+            "ps aux | grep -v '^grep'",
+            "ps aux | grep -v -x 'grep myjob'",
+        ],
+    )
+    def test_the_sound_exemptions_still_hold(self, command: str) -> None:
+        assert _ps_verdict(command) is ProbeVerdict.SAFE
+
+    @pytest.mark.parametrize(
+        "command",
+        ["ps aux | grep --invert myjob", "ps aux | grep --inv myjob"],
+    )
+    def test_an_abbreviated_invert_match_is_inverted(self, command: str) -> None:
+        """GNU getopt accepts any unambiguous prefix of `--invert-match`."""
+        assert _ps_verdict(command) is ProbeVerdict.SAFE
+
+
+class TestPr492UnreadableExclusionsAreUnresolved:
+    """PR #492 review, finding 3: a pattern built by expansion must never cause a deny."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'ps aux | grep -v "$skip" | grep myjob',
+            "ps aux | grep -v $skip | grep myjob",
+            "ps aux | grep -v -f skip.txt | grep myjob",
+            "ps aux | grep myjob | grep -v -f skip.txt",
+        ],
+    )
+    def test_an_unreadable_exclusion_is_unresolved(self, command: str) -> None:
+        assert _ps_verdict(command) is ProbeVerdict.UNRESOLVED
+
+    def test_a_readable_exclusion_still_settles_it(self) -> None:
+        """A stage that certainly drops every self line wins over an unreadable one."""
+        assert _ps_verdict('ps aux | grep -v "$skip" | grep -v grep | grep myjob') is (
+            ProbeVerdict.SAFE
+        )
+
+
+class TestPr492WholeCommandRewrite:
+    """PR #492 review, finding 2: the rewrite is the WHOLE command, re-judged whole."""
+
+    def test_a_fallback_is_kept_in_the_rewrite(self) -> None:
+        assert _only("pgrep -f myjob && echo up").safe_rewrite == 'pgrep -f "[m]yjob" && echo up'
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'pgrep -f myjob || echo "no myjob"',
+            'ps aux | grep myjob || echo "no myjob"',
+        ],
+    )
+    def test_no_rewrite_when_other_text_still_spells_the_pattern(self, command: str) -> None:
+        probe = _only(command)
+        assert probe.is_self_matching
+        assert probe.safe_rewrite is None
+
+    def test_every_probe_in_the_command_is_bracketed(self) -> None:
+        probes = classify_process_probes("pgrep -f myjob; pkill -f myjob")
+        expected = 'pgrep -f "[m]yjob"; pkill -f "[m]yjob"'
+        assert [probe.safe_rewrite for probe in probes] == [expected, expected]
+
+    def test_a_probe_inside_a_single_quoted_script_is_bracketed_in_place(self) -> None:
+        assert _only("bash -c 'pgrep -f myjob'").safe_rewrite == "bash -c 'pgrep -f \"[m]yjob\"'"
+
+    def test_no_rewrite_when_the_quoting_cannot_be_kept(self) -> None:
+        """A single-quoted replacement cannot sit inside a single-quoted script."""
+        probe = _only("bash -c 'pgrep -f run!02'")
+        assert probe.is_self_matching
+        assert probe.safe_rewrite is None
+
+    def test_no_rewrite_when_one_probe_has_none(self) -> None:
+        """A partial rewrite would still self-match, so none is offered."""
+        probes = classify_process_probes("pgrep -f myjob; pgrep -f '.*other'")
+        assert all(probe.safe_rewrite is None for probe in probes)
+
+
 class TestWaitConstructs:
     """Where a probe sits decides whether a wrong answer becomes a hang."""
 
@@ -728,8 +845,10 @@ class TestIncidentCorpus:
 
     def test_the_reported_rewrite_is_the_one_offered(self) -> None:
         probe = _only('until ! pgrep -f "provision.bash target-host" >/dev/null; do sleep 20; done')
-        # Faithful: the probe as typed, its redirect included, pattern bracketed.
-        assert probe.safe_rewrite == 'pgrep -f "[p]rovision.bash target-host" >/dev/null'
+        # Faithful: the whole command as typed, only the pattern bracketed.
+        assert probe.safe_rewrite == (
+            'until ! pgrep -f "[p]rovision.bash target-host" >/dev/null; do sleep 20; done'
+        )
 
 
 class TestLivenessLoops:

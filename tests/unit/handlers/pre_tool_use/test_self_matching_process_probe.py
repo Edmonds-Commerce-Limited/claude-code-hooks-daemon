@@ -506,13 +506,58 @@ class TestIssue491:
             '| grep -v snapshot | grep "[r]un_02"'
         ) in result.reason
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps aux | grep -F run_02",
+            # PR #492 review: the fallback still spells the pattern, so the
+            # bracketed probe alone would be a wrong suggestion.
+            'pgrep -f myjob || echo "no myjob"',
+            'ps aux | grep myjob || echo "no myjob"',
+        ],
+    )
     def test_no_rewrite_is_offered_when_none_is_faithful(
-        self, handler: SelfMatchingProcessProbeHandler
+        self, handler: SelfMatchingProcessProbeHandler, command: str
     ) -> None:
-        result = handler.handle(_bash("ps aux | grep -F run_02"))
+        result = handler.handle(_bash(command))
         assert result.decision == Decision.DENY
         assert result.reason is not None
         assert "REWRITE THIS COMMAND AS" not in result.reason
+
+    def test_the_rewrite_is_the_whole_command(
+        self, handler: SelfMatchingProcessProbeHandler
+    ) -> None:
+        result = handler.handle(_bash("pgrep -f myjob && echo up"))
+        assert result.reason is not None
+        assert 'REWRITE THIS COMMAND AS: pgrep -f "[m]yjob" && echo up' in result.reason
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps aux | grep -v '^grep' | grep myjob",
+            "ps -eo args | grep -v '^grep' | grep myjob",
+            "ps aux | grep -E -v '^(grep|sed) ' | grep myjob",
+            "ps aux | grep -v -x 'grep myjob' | grep myjob",
+        ],
+    )
+    def test_an_exclusion_that_misses_a_self_line_is_denied(
+        self, handler: SelfMatchingProcessProbeHandler, command: str
+    ) -> None:
+        """PR #492 review: these self-match on real ps output, as main judged."""
+        assert handler.handle(_bash(command)).decision == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'ps aux | grep -v "$skip" | grep myjob',
+            "ps aux | grep -v -f skip.txt | grep myjob",
+        ],
+    )
+    def test_an_unreadable_exclusion_is_never_denied(
+        self, handler: SelfMatchingProcessProbeHandler, command: str
+    ) -> None:
+        """PR #492 review: an expansion must never cause a deny."""
+        assert handler.handle(_bash(command)).decision == Decision.ALLOW
 
 
 class TestDeclaredSurface:
