@@ -300,16 +300,25 @@ _NESTED_DOLLAR_OPENERS: Final[tuple[str, ...]] = ("${", "$(")
 #: Each level costs a few Python frames, so an unbounded run of openings
 #: (issue 479: `${a=x` repeated 500 times) reached Python's recursion
 #: limit, a ``RecursionError`` no caller reads as a resolution failure.
-#: Past this bound the span is unresolvable, which every caller fails
-#: closed on; no command a person writes nests anywhere near it.
+#: No command a person writes nests anywhere near it.
 _MAX_SPAN_NESTING_DEPTH: Final[int] = 64
 
 
+class SpanNestingTooDeepError(TooManyToEnumerateError):
+    """Spans nest past :data:`_MAX_SPAN_NESTING_DEPTH`. Deliberately not an
+    :class:`UnresolvableBraceQuotingError`: the scanners let one of those
+    end the scan where no group can follow, and the secret guard reads it
+    as a give-up and re-checks literal names only, which missed a
+    brace-spelled read beside the deep span (PR 482 review). Nothing
+    swallows this; the secret guard denies it as unresolved, and every
+    other caller fails closed on it as a cap."""
+
+
 def _check_span_depth(text: str, start: int, depth: int) -> None:
-    """Raise :class:`UnresolvableBraceQuotingError` when the span at
-    ``start`` sits ``depth`` spans deep, past :data:`_MAX_SPAN_NESTING_DEPTH`."""
+    """Raise :class:`SpanNestingTooDeepError` when the span at ``start``
+    sits ``depth`` spans deep, past :data:`_MAX_SPAN_NESTING_DEPTH`."""
     if depth >= _MAX_SPAN_NESTING_DEPTH:
-        raise UnresolvableBraceQuotingError(
+        raise SpanNestingTooDeepError(
             f"spans nest more than {_MAX_SPAN_NESTING_DEPTH} deep at {text[start : start + 80]!r}"
         )
 
@@ -327,8 +336,9 @@ def _quoted_span_end(
     substitution's body is appended to ``substitutions`` when given.
     Raises :class:`UnresolvableBraceQuotingError` where the extent depends
     on syntax this does not model (:func:`_parameter_end`,
-    :func:`_substitution_end`), or where the span sits ``depth`` spans deep
-    past :data:`_MAX_SPAN_NESTING_DEPTH`.
+    :func:`_substitution_end`). Raises :class:`SpanNestingTooDeepError`
+    where the span sits ``depth`` spans deep past
+    :data:`_MAX_SPAN_NESTING_DEPTH`.
     """
     n = len(text)
     ch = text[i]

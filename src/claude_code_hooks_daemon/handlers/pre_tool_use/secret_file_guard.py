@@ -1623,6 +1623,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         except ResolutionFailedError:
             logger.exception("secret_file_guard: placing the command's words raised; denying")
             return self._unresolved_finding(hook_input)
+        except shell_expansion.SpanNestingTooDeepError:
+            # Not a give-up: the literal re-check that follows one expands no
+            # brace, so a brace-spelled read beside the deep span passed
+            # (PR 482 review). Before TooManyToEnumerateError, its base.
+            logger.info("secret_file_guard: spans nest past the scanner's bound; denying")
+            return self._unresolved_finding(hook_input)
         except shell_expansion.UnresolvableBraceQuotingError as exc:
             logger.info("secret_file_guard: command not fully readable (%s)", type(exc).__name__)
             return self._gave_up_finding_or_advisory(hook_input, "the command could not be parsed")

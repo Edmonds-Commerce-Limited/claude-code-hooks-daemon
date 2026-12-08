@@ -464,6 +464,9 @@ class TestTheScannersRunInLinearTime:
         assert time.perf_counter() - started < scaled_seconds(1.0)
 
 
+#: The protected name with one letter spelled as a brace group.
+_BRACE_SPELLED_PROTECTED = _PROTECTED[:3] + "{" + _PROTECTED[3] + ",q}" + _PROTECTED[4:]
+
 #: Many expansion heads sharing ONE later closing brace: each head must not rescan the text.
 _SHARED_CLOSER_HEADS = 2000
 
@@ -480,10 +483,20 @@ class TestExpansionHeadsSharingOneCloserStayLinear:
         # Linear in the input: the old scan produced about n*n/2 tokens here.
         assert len(tokens) < 4 * len(command)
 
-    def test_the_guard_decides_a_shared_closer_command_quickly(self, project: Path) -> None:
-        command = "echo '" + "${a=x" * 500 + "}'"
+    @pytest.mark.parametrize(
+        ("heads", "decision"),
+        [(50, Decision.ALLOW), (500, Decision.DENY)],
+        ids=["within the span nesting bound", "past it"],
+    )
+    def test_the_guard_decides_a_shared_closer_command_quickly(
+        self, project: Path, heads: int, decision: Decision
+    ) -> None:
+        """The quoted word is re-read as a command once its quotes are
+        removed; past the span scanner's nesting bound that read is denied
+        as unresolved (issue 479, PR 482 review)."""
+        command = "echo '" + "${a=x" * heads + "}'"
         started = time.perf_counter()
-        assert _bash(project, command) is Decision.ALLOW
+        assert _bash(project, command) is decision
         assert time.perf_counter() - started < scaled_seconds(2.0)
 
     def test_deeply_nested_words_past_the_bound_fail_closed(self, project: Path) -> None:
@@ -493,19 +506,19 @@ class TestExpansionHeadsSharingOneCloserStayLinear:
         assert _bash(project, command) is Decision.DENY
         assert time.perf_counter() - started < scaled_seconds(2.0)
 
-    @pytest.mark.parametrize("opening", ["${a=x", '"${a=', "$("])
-    def test_a_deep_opening_run_is_judged_as_a_shallow_one(
+    # `$(` is left out: its nesting meets the older nested-command depth cap
+    # (`_MAX_NESTED_SHELL_DEPTH`) long before this bound.
+    @pytest.mark.parametrize("opening", ["${a=x", '"${a='])
+    def test_a_deep_opening_run_is_denied_not_allowed_on_an_error(
         self, project: Path, opening: str
     ) -> None:
         """Issue 479: the brace-word scan overflowed Python's recursion limit
         at about 500 openings, and the guard's catch-all allowed with an
-        advisory. Past the span scanner's depth bound the run is
-        unresolvable, so the guard judges it as it judges a shallow run."""
-        reads = "; cat README.md"
-        shallow = _bash(project, opening * 3 + reads)
+        advisory. Past the span scanner's depth bound the command is denied
+        as unresolved, whatever it reads."""
         started = time.perf_counter()
         with patch.object(guard_module.logger, "exception") as logged_an_error:
-            assert _bash(project, opening * 600 + reads) is shallow
+            assert _bash(project, opening * 600 + "; cat README.md") is Decision.DENY
         logged_an_error.assert_not_called()
         assert time.perf_counter() - started < scaled_seconds(2.0)
 
@@ -514,6 +527,31 @@ class TestExpansionHeadsSharingOneCloserStayLinear:
         self, project: Path, opening: str
     ) -> None:
         assert _bash(project, opening * 600 + "; cat " + _N) is Decision.DENY
+
+    @pytest.mark.parametrize("depth", [65, 100])
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            "echo {openings}{closers}; cat {braced}",
+            "echo {openings}$(cat {braced}){closers}",
+        ],
+        ids=["read after the deep span", "read in a substitution inside it"],
+    )
+    def test_a_brace_spelled_read_beside_a_span_past_the_bound_is_denied(
+        self, project: Path, shape: str, depth: int
+    ) -> None:
+        """PR 482 review: past the bound the scan gave up and only the literal
+        re-check ran, which expands no brace, so a brace-spelled read passed."""
+        command = shape.format(
+            openings="${a=x" * depth, closers="}" * depth, braced=_BRACE_SPELLED_PROTECTED
+        )
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("opening", ["${a=x", '"${a=', "$("])
+    def test_a_shallow_opening_run_with_an_ordinary_read_stays_allowed(
+        self, project: Path, opening: str
+    ) -> None:
+        assert _bash(project, opening * 3 + "; cat README.md") is Decision.ALLOW
 
     def test_the_bound_raises_an_incomplete_scan(self) -> None:
         depth = 1000
