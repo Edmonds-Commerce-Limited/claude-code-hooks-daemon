@@ -14,13 +14,14 @@ from unittest.mock import patch
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import remote_branch_proof
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     branch_name,
     named_ref_problem,
     prove_remote_merged,
 )
-from claude_code_hooks_daemon.utils import remote_refs
+from claude_code_hooks_daemon.utils import load_scaling, remote_refs
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test Author",
@@ -126,15 +127,20 @@ class TestProveRemoteMerged:
         # Plan 00571 Task 2.7: one ls-remote implementation (utils/remote_refs.py),
         # bounded to the judged names and run under the hook path's timeout.
         tip = _pushed_branch(repo, "feat", merge=True)
-        with patch.object(
-            remote_branch_proof, "list_remote_refs", wraps=remote_refs.list_remote_refs
-        ) as spy:
+        idle = (0.0, 0.0, 0.0)
+        with (
+            patch.object(load_scaling, "_load_averages", return_value=idle),
+            patch.object(
+                remote_branch_proof, "list_remote_refs", wraps=remote_refs.list_remote_refs
+            ) as spy,
+        ):
             proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
         assert proof.tips == {"feat": tip}
         assert spy.call_count == 1
         # The same one call confirms the remote default the proof read (Plan 00626).
         assert spy.call_args.kwargs["patterns"] == ("refs/heads/feat", "refs/heads/main")
-        assert spy.call_args.kwargs["timeout"] == remote_refs.Timeout.GIT_CONTEXT
+        # On an idle host the load-scaled budget is its GIT_CONTEXT floor.
+        assert spy.call_args.kwargs["timeout"] == Timeout.GIT_CONTEXT
 
     def test_a_failed_listing_proves_nothing(self, repo: Path) -> None:
         _pushed_branch(repo, "feat", merge=True)
@@ -186,17 +192,69 @@ class TestStaleTrackingDefaultIsNamed:
         _git(other, "merge", "--no-ff", "-q", "-m", f"Merge {name}", f"origin/{name}")
         _git(other, "push", "--quiet", "origin", "main")
 
-    def test_a_branch_merged_after_the_fetch_names_the_moved_default(
+    def test_a_branch_merged_after_the_fetch_names_the_differing_default(
         self, repo: Path, tmp_path: Path
     ) -> None:
+        """The remote's new tip is not in this clone, so ancestry is unknown: neutral text."""
         _pushed_branch(repo, "feat", merge=False)
         self._merge_on_the_remote(tmp_path, "feat")
         proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
         assert proof.tips == {}
         problem = proof.problems["feat"]
         assert "not merged" in problem
-        assert "has moved since the last fetch" in problem
+        assert "differs from your tracking ref" in problem
         assert "`git fetch origin`" in problem
+        assert "may have been merged" not in problem
+
+    def test_a_default_known_to_have_moved_ahead_says_it_may_be_merged(self, repo: Path) -> None:
+        """The live tip is a local descendant of the tracking sha: a merge since is possible."""
+        _pushed_branch(repo, "feat", merge=False)
+        old = _git(repo, "rev-parse", "refs/remotes/origin/main").strip()
+        _git(repo, "merge", "--no-ff", "-q", "-m", "Merge feat", "feat")
+        _git(repo, "push", "--quiet", "origin", "main")
+        _git(repo, "update-ref", "refs/remotes/origin/main", old)
+        proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
+        assert proof.tips == {}
+        problem = proof.problems["feat"]
+        assert "has moved ahead since the last fetch" in problem
+        assert "may have been merged there since" in problem
+        assert "`git fetch origin`" in problem
+
+    def test_a_default_that_moved_backwards_never_claims_a_merge(self, repo: Path) -> None:
+        """The tracking sha is not an ancestor of the live tip: say only that it differs."""
+        _pushed_branch(repo, "feat", merge=False)
+        _commit(repo, "local-only")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
+        proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
+        assert proof.tips == {}
+        problem = proof.problems["feat"]
+        assert "differs from your tracking ref" in problem
+        assert "`git fetch origin`" in problem
+        assert "may have been merged" not in problem
+        assert "moved ahead" not in problem
+
+    def test_a_remote_without_the_default_says_so(self, repo: Path, tmp_path: Path) -> None:
+        _pushed_branch(repo, "feat", merge=False)
+        _git(tmp_path / "remote.git", "update-ref", "-d", "refs/heads/main")
+        proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
+        assert proof.tips == {}
+        problem = proof.problems["feat"]
+        assert "not merged" in problem
+        assert "origin has no `main` branch now" in problem
+        assert "`git fetch origin`" in problem
+        assert "could not be read" not in problem
+
+    def test_the_shared_listing_budget_is_load_scaled_and_capped(self, repo: Path) -> None:
+        _pushed_branch(repo, "novel", merge=False)
+        loaded = (1000.0, 1000.0, 1000.0)
+        with (
+            patch.object(load_scaling, "_load_averages", return_value=loaded),
+            patch.object(
+                remote_branch_proof, "list_remote_refs", wraps=remote_refs.list_remote_refs
+            ) as spy,
+        ):
+            prove_remote_merged(repo, "origin", ["novel"], "main", _CONFIG)
+        assert spy.call_args.kwargs["timeout"] == Timeout.GIT_REMOTE_PROOF_LISTING_MAX
 
     def test_a_failed_live_check_adds_the_generic_caveat(self, repo: Path) -> None:
         _pushed_branch(repo, "novel", merge=False)
@@ -218,7 +276,7 @@ class TestStaleTrackingDefaultIsNamed:
         assert "not merged" in problem
         assert "fetch" not in problem
 
-    def test_an_integration_line_merged_after_the_fetch_names_the_moved_default(
+    def test_an_integration_line_merged_after_the_fetch_names_the_differing_default(
         self, repo: Path, tmp_path: Path
     ) -> None:
         _pushed_branch(repo, "release/1", merge=False)
@@ -227,7 +285,7 @@ class TestStaleTrackingDefaultIsNamed:
         assert proof.tips == {}
         problem = proof.problems["release/1"]
         assert "integration line not yet merged" in problem
-        assert "has moved since the last fetch" in problem
+        assert "differs from your tracking ref" in problem
 
     def test_proven_and_unproven_names_share_one_live_listing(self, repo: Path) -> None:
         tip = _pushed_branch(repo, "feat", merge=True)

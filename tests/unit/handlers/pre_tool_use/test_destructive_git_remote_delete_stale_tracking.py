@@ -89,7 +89,7 @@ def test_a_branch_merged_on_the_remote_since_the_fetch_is_denied_with_the_fetch_
     assert RuleID.GIT_PUSH_DELETE_REMOTE in (result.reason or "")
     problems = _problems(result.reason)
     assert "`feature` is not merged into `main`" in problems
-    assert "has moved since the last fetch" in problems
+    assert "differs from your tracking ref" in problems
     assert "`git fetch origin`" in problems
 
 
@@ -103,7 +103,7 @@ def test_a_failed_live_check_is_denied_with_the_generic_caveat(
     problems = _problems(result.reason)
     assert "as of the last fetch" in problems
     assert "`git fetch origin`" in problems
-    assert "has moved" not in problems
+    assert "differs from your tracking ref" not in problems
 
 
 def test_a_genuinely_unmerged_branch_gets_no_misleading_fetch_hint(clone: Path) -> None:

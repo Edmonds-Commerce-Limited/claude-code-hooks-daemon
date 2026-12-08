@@ -38,8 +38,9 @@ equal to its tracking tip, and the proving target's (the default, or the line th
 proved ancestry) equal to the tracking sha the proof read. Every failure, timeout and
 mismatch is a reason, never a pass. A branch judged unmerged stays refused, but the
 same listing reads the remote default's live tip so its reason can say the tracking
-default is stale (or could not be checked) and offer ``git fetch`` (issue #485). The listing is ``utils/remote_refs.py``'s, the
-same one ``branch-sweep`` and ``delete-branch`` use, bounded to the named branches.
+default is stale (or could not be checked) and offer ``git fetch`` (issue #485). The
+listing is ``utils/remote_refs.py``'s, the same one ``branch-sweep`` and
+``delete-branch`` use, bounded to the named branches.
 """
 
 from __future__ import annotations
@@ -77,6 +78,7 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, SEE_SUBMODULES, run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
+from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs
 
 logger = logging.getLogger(__name__)
@@ -912,10 +914,22 @@ def live_remote_tips(directory: Path, remote: str, names: list[str]) -> dict[str
     return live_remote_listing(directory, remote, names)[0]
 
 
+def proof_listing_timeout() -> float:
+    """The budget of the proof's shared ``git ls-remote``: ``GIT_CONTEXT`` scaled by load.
+
+    Bounded by ``Timeout.GIT_REMOTE_PROOF_LISTING_MAX``, so a slow or unreachable
+    remote on a loaded host still answers the guard well inside its chain deadline.
+    """
+    return scaled_timeout(Timeout.GIT_CONTEXT, Timeout.GIT_REMOTE_PROOF_LISTING_MAX)
+
+
 def live_remote_listing(
-    directory: Path, remote: str, names: list[str]
+    directory: Path, remote: str, names: list[str], *, timeout: float = Timeout.GIT_CONTEXT
 ) -> tuple[dict[str, str], list[str]]:
-    """:func:`live_remote_tips` plus the reason of each listing that failed."""
+    """:func:`live_remote_tips` plus the reason of each listing that failed.
+
+    ``timeout`` bounds each chunk's ``git ls-remote``; a timeout is a failure.
+    """
     tips: dict[str, str] = {}
     failures: list[str] = []
     for start in range(0, len(names), LS_REMOTE_CHUNK):
@@ -924,7 +938,7 @@ def live_remote_listing(
             directory,
             remote,
             patterns=tuple(f"{HEADS_PREFIX}{name}" for name in chunk),
-            timeout=Timeout.GIT_CONTEXT,
+            timeout=timeout,
         )
         if listing.failure is not None:
             failures.append(listing.failure)
@@ -980,33 +994,74 @@ def _live_tip_problems(
     return {**problems, **_push_url_problems(directory, remote, proof, live, set(problems))}
 
 
+def _moved_ahead(directory: Path, tracking_sha: str, live_sha: str) -> bool:
+    """Whether ``live_sha`` is a local commit that descends from ``tracking_sha``.
+
+    Read from the local object store only, never fetched: a live tip this clone has
+    not seen is not known to be ahead, so it is False, as is any git failure.
+    """
+    present = run_git(
+        directory, "cat-file", "-e", f"{live_sha}^{{commit}}", timeout=Timeout.GIT_CONTEXT
+    )
+    if present.returncode != 0:
+        return False
+    ancestry = run_git(
+        directory,
+        "merge-base",
+        "--is-ancestor",
+        tracking_sha,
+        live_sha,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    return ancestry.returncode == 0
+
+
 def _staleness_note(
-    remote: str, default: str, default_sha: str | None, live: dict[str, str], failures: list[str]
+    directory: Path,
+    remote: str,
+    default: str,
+    default_sha: str | None,
+    live: dict[str, str],
+    failures: list[str],
 ) -> str:
     """What an unproven branch's problem adds about the fetch its judgement rests on.
 
     The proof reads ``refs/remotes/<remote>/<default>``, which is only as fresh as the
     last fetch, so a branch merged on the remote since reads as unmerged (issue #485).
-    The remote default's live tip differing from the tracking sha says so outright; a
-    listing that failed, or that does not report the default, gets the generic caveat;
-    a live tip equal to the tracking sha adds nothing, as the judgement is current.
+    A listing that failed gets the generic last-fetch caveat; a listing that succeeded
+    without the default says the remote has no such branch now. A live tip that
+    differs from the tracking sha is called "moved ahead" (so a merge since is
+    possible) only when the local object store already shows it descends from the
+    tracking sha; otherwise the remote may have moved backwards or sideways, and the
+    note says only that it differs. A live tip equal to the tracking sha adds nothing.
     Text only: an unproven branch stays a problem whatever this says.
     """
     tracking = f"`{REMOTES_PREFIX}{remote}/{default}`"
     live_default = live.get(default)
-    if failures or live_default is None or default_sha is None:
+    if failures or default_sha is None:
         return (
             f" (judged from remote-tracking refs as of the last fetch: {remote}'s live "
             f"`{default}` could not be read{_listing_cause(failures)}; if it was merged on "
             f"{remote} since, run `git fetch {remote}` and retry)"
         )
-    if live_default != default_sha:
+    if live_default is None:
         return (
-            f" (but {remote}'s `{default}` has moved since the last fetch: {tracking} is at "
-            f"{default_sha[:12]}, {remote} holds {live_default[:12]}; it may have been merged "
-            f"there since, so run `git fetch {remote}` and retry)"
+            f" (judged against {tracking} as of the last fetch, but {remote} has no "
+            f"`{default}` branch now: run `git fetch {remote}` and check {remote}'s "
+            "default branch before retrying)"
         )
-    return ""
+    if live_default == default_sha:
+        return ""
+    shas = f"{tracking} is at {default_sha[:12]}, {remote} holds {live_default[:12]}"
+    if _moved_ahead(directory, default_sha, live_default):
+        return (
+            f" (but {remote}'s `{default}` has moved ahead since the last fetch: {shas}; it "
+            f"may have been merged there since, so run `git fetch {remote}` and retry)"
+        )
+    return (
+        f" (but {remote}'s `{default}` differs from your tracking ref: {shas}; this was "
+        f"judged from an out-of-date fetch, so run `git fetch {remote}` and retry)"
+    )
 
 
 def _other_push_urls(directory: Path, remote: str) -> list[str] | None:
@@ -1119,9 +1174,10 @@ def prove_remote_merged(
     Contacts the remote (``ls-remote``, one listing per chunk, never a fetch) for the
     names the local proof accepted and the refs that proved them, and for the default
     when a name was judged unmerged: an unmerged name's problem then says whether the
-    remote default has moved since the last fetch, or that it could not be read. That
-    note never changes the decision (issue #485). ``default`` must be the remote's own default (:func:`resolve_remote_default_branch`),
-    whoever resolved it: a caller that took a local ``main`` fallback is refused here,
+    remote default differs from the tracking default, or that it could not be read.
+    That note never changes the decision (issue #485). The listing's budget is
+    :func:`proof_listing_timeout`. ``default`` must be the remote's own default
+    (:func:`resolve_remote_default_branch`), whoever resolved it: a caller that took a local ``main`` fallback is refused here,
     so no remote-delete path can judge against a stale branch (Plan 00626).
     Every git call of the proof runs from the repository top level, resolved once, so
     a command typed in a subdirectory reads root-relative paths the way git printed them.
@@ -1159,10 +1215,14 @@ def prove_remote_merged(
     wanted = {*local.tips, *(line for anchor in local.anchors.values() for line in anchor)}
     if local.unmerged:
         wanted.add(default)
-    live, failures = live_remote_listing(directory, remote, sorted(wanted)) if wanted else ({}, [])
+    live, failures = (
+        live_remote_listing(directory, remote, sorted(wanted), timeout=proof_listing_timeout())
+        if wanted
+        else ({}, [])
+    )
     stale = _live_tip_problems(directory, remote, local, live, failures)
     note = (
-        _staleness_note(remote, default, local.default_sha, live, failures)
+        _staleness_note(directory, remote, default, local.default_sha, live, failures)
         if local.unmerged
         else ""
     )

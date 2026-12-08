@@ -90,7 +90,7 @@ def list_remote_refs(
     remote: str,
     *,
     patterns: tuple[str, ...] = (),
-    timeout: int = Timeout.GIT_LS_REMOTE,
+    timeout: float = Timeout.GIT_LS_REMOTE,
 ) -> RemoteRefs:
     """List ``remote`` with one bounded ``ls-remote``; a failure is returned, not raised.
 
