@@ -47,7 +47,8 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Collection, Mapping
+import time
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -994,15 +995,18 @@ def _live_tip_problems(
     return {**problems, **_push_url_problems(directory, remote, proof, live, set(problems))}
 
 
-def _moved_ahead(directory: Path, tracking_sha: str, live_sha: str) -> bool:
+def _moved_ahead(directory: Path, tracking_sha: str, live_sha: str, *, budget: float) -> bool:
     """Whether ``live_sha`` is a local commit that descends from ``tracking_sha``.
 
     Read from the local object store only, never fetched: a live tip this clone has
     not seen is not known to be ahead, so it is False, as is any git failure.
+    ``budget`` is the seconds the two git calls may use between them; none left
+    (``<= 0``) fails closed to False without running git.
     """
-    present = run_git(
-        directory, "cat-file", "-e", f"{live_sha}^{{commit}}", timeout=Timeout.GIT_CONTEXT
-    )
+    if budget <= 0:
+        return False
+    per_call = min(float(Timeout.GIT_CONTEXT), budget / 2)
+    present = run_git(directory, "cat-file", "-e", f"{live_sha}^{{commit}}", timeout=per_call)
     if present.returncode != 0:
         return False
     ancestry = run_git(
@@ -1011,7 +1015,7 @@ def _moved_ahead(directory: Path, tracking_sha: str, live_sha: str) -> bool:
         "--is-ancestor",
         tracking_sha,
         live_sha,
-        timeout=Timeout.GIT_CONTEXT,
+        timeout=per_call,
     )
     return ancestry.returncode == 0
 
@@ -1023,8 +1027,13 @@ def _staleness_note(
     default_sha: str | None,
     live: dict[str, str],
     failures: list[str],
+    *,
+    budget: float,
 ) -> str:
     """What an unproven branch's problem adds about the fetch its judgement rests on.
+
+    ``budget`` is the seconds of the guard's chain deadline still unspent after the
+    listing; the ancestry probe may use only that (see :func:`_moved_ahead`).
 
     The proof reads ``refs/remotes/<remote>/<default>``, which is only as fresh as the
     last fetch, so a branch merged on the remote since reads as unmerged (issue #485).
@@ -1053,7 +1062,7 @@ def _staleness_note(
     if live_default == default_sha:
         return ""
     shas = f"{tracking} is at {default_sha[:12]}, {remote} holds {live_default[:12]}"
-    if _moved_ahead(directory, default_sha, live_default):
+    if _moved_ahead(directory, default_sha, live_default, budget=budget):
         return (
             f" (but {remote}'s `{default}` has moved ahead since the last fetch: {shas}; it "
             f"may have been merged there since, so run `git fetch {remote}` and retry)"
@@ -1165,8 +1174,13 @@ def prove_remote_merged(
     default: str,
     branches: BranchesConfig,
     also_deleting: Collection[str] = (),
+    *,
+    clock: Callable[[], float] = time.monotonic,
 ) -> RemoteProof:
     """Prove each of ``names`` (bare branch names, already past :func:`named_ref_problem`).
+
+    ``clock`` times the listing so the note's ancestry probe gets only what remains of
+    ``Timeout.CHAIN_DEADLINE_DEFAULT``.
 
     ``also_deleting`` is every other branch the same command deletes; none may vouch
     for another's content (the surviving-content tier).
@@ -1215,14 +1229,18 @@ def prove_remote_merged(
     wanted = {*local.tips, *(line for anchor in local.anchors.values() for line in anchor)}
     if local.unmerged:
         wanted.add(default)
+    listing_started = clock()
     live, failures = (
         live_remote_listing(directory, remote, sorted(wanted), timeout=proof_listing_timeout())
         if wanted
         else ({}, [])
     )
+    budget_left = Timeout.CHAIN_DEADLINE_DEFAULT - (clock() - listing_started)
     stale = _live_tip_problems(directory, remote, local, live, failures)
     note = (
-        _staleness_note(directory, remote, default, local.default_sha, live, failures)
+        _staleness_note(
+            directory, remote, default, local.default_sha, live, failures, budget=budget_left
+        )
         if local.unmerged
         else ""
     )
