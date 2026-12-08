@@ -53,10 +53,11 @@ detect_project_root() {
         dir="$(dirname "$dir")"
     done
 
-    # Fallback signal: daemon repo exists but config missing (broken install)
+    # Fallback signal: daemon repo exists but config missing (broken install).
+    # `-e`, not `-d`: a worktree or submodule clone stores .git as a FILE.
     dir="$(pwd)"
     while [ "$dir" != "/" ]; do
-        if [ -d "$dir/.claude/hooks-daemon/.git" ]; then
+        if [ -e "$dir/.claude/hooks-daemon/.git" ]; then
             echo "$dir"
             return 0
         fi
@@ -80,7 +81,7 @@ detect_project_root_current_dir() {
     local pwd
     pwd="$(pwd)"
 
-    if [ -d ".claude" ] && [ -d ".git" ]; then
+    if [ -d ".claude" ] && [ -e ".git" ]; then
         echo "$pwd"
         return 0
     fi
@@ -94,7 +95,8 @@ detect_project_root_current_dir() {
 # Args:
 #   $1 - Project root path
 #   $2 - require_git (optional, default: true)
-#        If true, requires .git directory
+#        If true, requires .git (a directory, or the file a linked
+#        worktree or submodule has instead)
 #        If false, only requires .claude directory
 #
 # Returns:
@@ -123,11 +125,13 @@ Expected directory structure:
     fi
     print_verbose ".claude directory exists"
 
-    # Check for .git directory (if required)
+    # Check for .git (if required). `-e`, not `-d`: a linked worktree or a
+    # submodule stores .git as a FILE and is a valid repository root.
     if [ "$require_git" = "true" ]; then
-        if [ ! -d "$project_root/.git" ]; then
-            fail_fast "No .git directory found at: $project_root
-This script must be run from a git repository root.
+        if [ ! -e "$project_root/.git" ]; then
+            fail_fast "No .git found at: $project_root
+This script must be run from a git repository root (a clone, a linked
+worktree or a submodule).
 
 Expected directory structure:
   your-project/
@@ -135,7 +139,7 @@ Expected directory structure:
   ├── .git/
   └── ..."
         fi
-        print_verbose ".git directory exists"
+        print_verbose ".git exists"
     fi
 
     return 0

@@ -418,6 +418,9 @@ abort_before_deploy() {
     PATH="$(_gate_trusted_path)"
     local exit_code="$1"
     local reason="$2"
+    # This stop does its own restore and says so; the EXIT trap must not
+    # repeat it.
+    RESTORE_CHECKOUT_ON_EARLY_EXIT=false
     if [ "$UPGRADE_STARTED" = true ]; then
         print_error "Upgrade $reason. Rolling back to the pre-upgrade state; nothing new was deployed."
         exit "$exit_code"
@@ -860,6 +863,18 @@ SNAPSHOT_ID=""
 ROLLBACK_REF=""
 UPGRADE_STARTED=false
 
+# Layer 1 hard-resets the daemon dir onto the target BEFORE it runs this script,
+# so any failure from here until the first change (the venv build on the
+# idempotent path, UPGRADE_STARTED on the other) would leave the target's
+# source running on the installed version's venv. While this is true, the EXIT
+# trap puts the daemon dir back on the installed version (_restore_target), as
+# abort_before_deploy does for a gate stop (issue #483). A second pass runs
+# after a completed deploy, where the installed version already is the target.
+RESTORE_CHECKOUT_ON_EARLY_EXIT=true
+if [ -n "${HOOKS_DAEMON_UPGRADE_SECOND_PASS:-}" ]; then
+    RESTORE_CHECKOUT_ON_EARLY_EXIT=false
+fi
+
 # Self-replacement detection.
 #
 # Step 6 checks out the target version INTO THE DIRECTORY THIS SCRIPT LIVES IN.
@@ -900,6 +915,28 @@ _write_unattended_halt() {
     fi
 }
 
+# _restore_checkout_after_early_exit() - Put the daemon dir back on the
+# installed version after a failure before anything changed. Runs inside the
+# EXIT trap, so it reports instead of exiting.
+# shellcheck disable=SC2317  # Invoked indirectly by EXIT trap
+_restore_checkout_after_early_exit() {
+    local PATH
+    PATH="$(_gate_trusted_path)"
+    local restore_ref
+    restore_ref="$(_restore_target)"
+    if [ -z "$restore_ref" ]; then
+        print_warning "The upgrade stopped before anything was deployed, but the version this project had installed cannot be told (no venv stamp, no version in .claude/HOOKS-DAEMON.md, no ref from Layer 1), so the daemon dir was left where it is. If it is not on the release you had installed, put it back: git -C \"$DAEMON_DIR\" reset --hard <that release's tag>"
+        return 0
+    fi
+    if [ "$(git -C "$DAEMON_DIR" rev-parse "${restore_ref}^{commit}")" = "$(git -C "$DAEMON_DIR" rev-parse HEAD)" ]; then
+        print_info "The daemon dir is on the installed version ($restore_ref)."
+    elif git -C "$DAEMON_DIR" reset --hard --quiet "$restore_ref"; then
+        print_success "Upgrade stopped before anything was deployed; daemon dir restored to the installed version ($restore_ref)."
+    else
+        print_error "Upgrade stopped before anything was deployed, and the daemon dir could not be restored to $restore_ref (git's error is above). Restore it with: git -C \"$DAEMON_DIR\" reset --hard $restore_ref"
+    fi
+}
+
 # shellcheck disable=SC2317  # Invoked indirectly by EXIT trap
 cleanup_on_failure() {
     local exit_code=$?
@@ -911,6 +948,11 @@ cleanup_on_failure() {
     # cleanup_old_default_config declines a path it did not create, so this is
     # safe on the Layer 1 path where the baseline belongs to the caller.
     cleanup_old_default_config "${OLD_DEFAULT_CONFIG:-}"
+
+    if [ "$exit_code" -ne 0 ] && [ "$UPGRADE_STARTED" != true ] \
+        && [ "${RESTORE_CHECKOUT_ON_EARLY_EXIT:-false}" = true ]; then
+        _restore_checkout_after_early_exit
+    fi
 
     if [ "$exit_code" -ne 0 ] && [ "$UPGRADE_STARTED" = true ]; then
         echo ""
@@ -1088,6 +1130,10 @@ if [ "$ROLLBACK_REF" = "$TARGET_VERSION" ] || { [ -n "$TARGET_COMMIT" ] && [ "$T
     # runs now, before ensure_venv touches anything, so a stop leaves only the
     # checkout to restore.
     run_pre_deploy_phase
+
+    # From the venv build on, a failure no longer leaves only the checkout to
+    # undo, so the EXIT trap stops restoring it.
+    RESTORE_CHECKOUT_ON_EARLY_EXIT=false
 
     # Plan 00099: ensure_venv uses a fingerprint-keyed venv path so concurrent
     # environments (container vs host, different Pythons) don't clobber each
@@ -1288,8 +1334,11 @@ else
     print_warning "Could not create snapshot - upgrade will proceed without rollback capability"
 fi
 
-# Mark upgrade as started (enables rollback on failure)
+# Mark upgrade as started (enables rollback on failure). The snapshot rollback
+# owns every failure from here, including after a later step clears
+# UPGRADE_STARTED to keep the new code, so the early-exit restore is off for good.
 UPGRADE_STARTED=true
+RESTORE_CHECKOUT_ON_EARLY_EXIT=false
 
 # ============================================================
 # Step 4: Stop daemon

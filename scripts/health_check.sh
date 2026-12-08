@@ -148,7 +148,7 @@ fi
 # Check 4: Git remote validation (if applicable)
 #
 echo -n "4. Git remote check... "
-if [[ -d "$PROJECT_ROOT/.git" ]]; then
+if [[ -e "$PROJECT_ROOT/.git" ]]; then
     REMOTE_URL=$(git -C "$PROJECT_ROOT" remote get-url origin 2>/dev/null || echo "")
     REMOTE_URL_LOWER=$(echo "$REMOTE_URL" | tr '[:upper:]' '[:lower:]')
 
