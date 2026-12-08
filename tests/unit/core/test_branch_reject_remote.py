@@ -16,7 +16,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_reject_remote as remote_route
 from claude_code_hooks_daemon.core.branch_reject import (
-    DECISION_NO_VALUE,
+    DECISION_CONCEDE,
     DispatchRecord,
     LedgerLine,
     LedgerRefusal,
@@ -197,8 +197,8 @@ def _issue(
         tip=request.tip,
         default_sha=request.default_sha,
         inventory=request.inventory,
-        items=_items(request.inventory, DECISION_NO_VALUE),
-        overall=DECISION_NO_VALUE,
+        items=_items(request.inventory, DECISION_CONCEDE),
+        overall=DECISION_CONCEDE,
         issued_at=at,
         reviewer=reviewer,
         remote=request.remote,
@@ -207,14 +207,10 @@ def _issue(
     return verdict
 
 
-class TestClosedPr:
-    def test_a_closed_unmerged_pr_at_the_tip_is_accepted(self) -> None:
-        gh = FakeGh([_pr(oid="a" * 40)])
-        assert remote_route.closed_pr(gh, SLUG, "novel", "a" * 40) == PR
-
+class TestBranchPrs:
     def test_the_query_names_the_repository_the_head_and_every_state(self) -> None:
         gh = FakeGh([_pr(oid="a" * 40)])
-        remote_route.closed_pr(gh, SLUG, "novel", "a" * 40)
+        remote_route.branch_prs(gh, SLUG, "novel")
         (call,) = gh.calls
         assert call[:2] == ["pr", "list"]
         assert call[call.index("-R") + 1] == SLUG
@@ -222,33 +218,27 @@ class TestClosedPr:
         assert call[call.index("--state") + 1] == "all"
 
     @pytest.mark.parametrize(
-        ("payload", "needle"),
+        "payload",
         [
-            ([_pr("OPEN", oid="a" * 40)], "open"),
-            ([_pr("MERGED", oid="a" * 40)], "merged"),
-            ([_pr(oid="a" * 40), _pr("OPEN", oid="b" * 40, number=18)], "open"),
-            ([_pr("WEIRD", oid="a" * 40)], "state"),
-            ([], "no pull request"),
-            ([_pr(oid="b" * 40)], "head commit"),
-            ([_pr(oid="a" * 40, name="other")], "no pull request"),
-            ([_pr(oid="a" * 40, isCrossRepository=True)], "no pull request"),
-            ({"not": "a list"}, "could not be read"),
-            ("not json", "could not be read"),
-            ([["not", "an object"]], "could not be read"),
-            ([_pr(oid="a" * 40, number="17")], "could not be read"),
-            (GhError("gh: not logged in"), "could not be read"),
+            {"not": "a list"},
+            "not json",
+            [["not", "an object"]],
+            [_pr(oid="a" * 40, number="17")],
+            GhError("gh: not logged in"),
         ],
     )
-    def test_anything_but_a_closed_pr_at_the_tip_is_refused(
-        self, payload: object, needle: str
-    ) -> None:
-        with pytest.raises(RejectRefusedError, match=needle):
-            remote_route.closed_pr(FakeGh(payload), SLUG, "novel", "a" * 40)
+    def test_an_unreadable_answer_is_refused(self, payload: object) -> None:
+        with pytest.raises(RejectRefusedError, match="could not be read"):
+            remote_route.branch_prs(FakeGh(payload), SLUG, "novel")
 
     def test_a_full_page_is_unreadable(self) -> None:
         page = [_pr(oid="a" * 40, number=n) for n in range(remote_route.PR_PAGE_LIMIT)]
         with pytest.raises(RejectRefusedError, match="could not be read"):
-            remote_route.closed_pr(FakeGh(page), SLUG, "novel", "a" * 40)
+            remote_route.branch_prs(FakeGh(page), SLUG, "novel")
+
+    def test_a_fork_or_other_head_pr_is_not_the_branchs(self) -> None:
+        gh = FakeGh([_pr(oid="a" * 40, name="other"), _pr(oid="a" * 40, isCrossRepository=True)])
+        assert remote_route.branch_prs(gh, SLUG, "novel") == []
 
 
 class TestOpenBasePrs:
@@ -633,20 +623,20 @@ class TestRequest:
         assert f"pull request #{PR} was closed" in item.prompt
         assert route.store.read_request(item.request.nonce) == item.request
 
-    def test_an_open_pr_stores_nothing(
+    def test_an_open_pr_no_longer_refuses_the_request_and_is_named(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
-        with pytest.raises(RejectRefusedError):
-            remote_route.issue_remote_requests(
-                work,
-                branches,
-                "main",
-                "novel",
-                route,
-                FakeGh([_pr("OPEN", oid=_tip(work))]),
-                reasons=REASONS,
-            )
-        assert not (route.store.root / "requests").exists()
+        subject, issued = remote_route.issue_remote_requests(
+            work,
+            branches,
+            "main",
+            "novel",
+            route,
+            FakeGh([_pr("OPEN", oid=_tip(work))]),
+            reasons=REASONS,
+        )
+        assert subject.open_prs == (PR,)
+        assert len(issued) == 1
 
     def test_an_open_pr_based_on_the_branch_stores_nothing(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
@@ -742,14 +732,16 @@ class TestDelete:
             remote_route.delete_rejected_remote(work, branches, "main", "novel", route, moved)
         assert _tip(work) in _heads(work)
 
-    def test_a_pr_reopened_after_the_verdict_is_refused(
+    def test_a_pr_reopened_after_the_verdict_is_closed_with_the_votes_then_deleted(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         _issue(work, branches, route, _closed(work))
         reopened = FakeGh([_pr("OPEN", oid=_tip(work))])
-        with pytest.raises(RejectRefusedError, match="open"):
-            remote_route.delete_rejected_remote(work, branches, "main", "novel", route, reopened)
-        assert "refs/heads/novel" in _heads(work)
+        remote_route.delete_rejected_remote(work, branches, "main", "novel", route, reopened)
+        assert [c[:3] for c in reopened.calls if c[:2] == ["pr", "close"]] == [
+            ["pr", "close", str(PR)]
+        ]
+        assert "refs/heads/novel" not in _heads(work)
 
     def test_unreadable_pr_state_at_delete_time_is_refused(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
