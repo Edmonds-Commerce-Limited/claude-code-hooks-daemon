@@ -116,6 +116,7 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
         keep_branch(
             repo,
             [_git(repo, "rev-parse", f"refs/heads/{name}").strip()],
+            branch=name,
             reason="needed for the audit",
             remote="origin",
             user="Tess",

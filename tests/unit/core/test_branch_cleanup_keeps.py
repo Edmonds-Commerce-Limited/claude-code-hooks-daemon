@@ -79,10 +79,11 @@ def _merged(repo: Path, name: str, *, push: bool = False) -> str:
     return _git(repo, "rev-parse", f"refs/heads/{name}")
 
 
-def _keep(repo: Path, tip: str, *, age_days: int = 0) -> None:
+def _keep(repo: Path, tip: str, branch: str, *, age_days: int = 0) -> None:
     keep_branch(
         repo,
         [tip],
+        branch=branch,
         reason="needed for the audit",
         remote="origin",
         user="Tess",
@@ -101,7 +102,7 @@ def _remote_heads(bare: Path) -> set[str]:
 
 class TestLocalKeeps:
     def test_a_kept_branch_is_skipped_and_reported(self, repo: Path, tmp_path: Path) -> None:
-        _keep(repo, _merged(repo, "kept"))
+        _keep(repo, _merged(repo, "kept"), "kept")
         report = _sweep(repo, tmp_path, remote=False)
         assert report.deleted == ()
         assert "kept: kept: needed for the audit" in report.skipped
@@ -112,14 +113,14 @@ class TestLocalKeeps:
     ) -> None:
         # The inventory skips reading keep notes once sweep.budget_ms is spent; a bulk
         # clean is not a hook, so it must not run on that budget and delete a kept branch.
-        _keep(repo, _merged(repo, "kept"))
+        _keep(repo, _merged(repo, "kept"), "kept")
         starved = _CONFIG.model_copy(update={"sweep": BranchSweepConfig(budget_ms=0)})
         report = clean_sweep(repo, starved, dry_run=False, remote=False)
         assert report.deleted == ()
         assert _git(repo, "branch", "--list", "kept")
 
     def test_a_lapsed_keep_is_cleaned(self, repo: Path, tmp_path: Path) -> None:
-        _keep(repo, _merged(repo, "lapsed"), age_days=30)
+        _keep(repo, _merged(repo, "lapsed"), "lapsed", age_days=30)
         report = _sweep(repo, tmp_path, remote=False)
         assert report.deleted == ("lapsed",)
 
@@ -136,7 +137,7 @@ class TestLocalKeeps:
 
 class TestRemoteKeeps:
     def test_a_kept_remote_branch_is_skipped(self, repo: Path, bare: Path, tmp_path: Path) -> None:
-        _keep(repo, _merged(repo, "kept", push=True))
+        _keep(repo, _merged(repo, "kept", push=True), "kept")
         report = _sweep(repo, tmp_path, remote=True)
         assert report.deleted_remote == ()
         assert "kept" in _remote_heads(bare)
@@ -150,7 +151,7 @@ class TestRemoteKeeps:
         other = tmp_path / "other"
         _git(tmp_path, "clone", "-q", str(bare), str(other))
         _identify(other)
-        _keep(other, tip)
+        _keep(other, tip, "theirs")
         report = _sweep(repo, tmp_path, remote=True)
         assert report.deleted_remote == ()
         assert "theirs" in _remote_heads(bare)

@@ -12,6 +12,19 @@ A keep that no longer has a reason to stand is lifted by APPENDING a lift entry
 would not work, because the tracking ref still holds the keep and a union merge
 brings it back. Keeps and lifts are events; the newest by timestamp decides, and
 at equal timestamps the lift wins.
+
+A keep is keyed by branch name AND tip (issue #487): an entry names its branch
+(``Kept-Branch``/``Lifted-Branch``), and only the events naming a branch decide
+whether that branch is kept, so keeping or lifting one branch never keeps or lifts
+another that merely sits at the same commit. The tip still matters as DESIGN.md
+section 2 wants: a moved tip leaves the note behind, so the keep lapses, and a
+local branch and its remote copy share one keep because they share the name.
+Every write is an append, so a keep of one branch never overwrites another's.
+
+An entry with no branch field predates this and was written when the tip was the
+key, so it still covers every branch at its tip: a legacy keep keeps them all
+(until a branch's own lift, or a newer legacy lift), and a legacy lift lifts them
+all. Old and new entries parse side by side, so union-merged notes stay valid.
 """
 
 from __future__ import annotations
@@ -20,7 +33,7 @@ import calendar
 import logging
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -36,7 +49,7 @@ logger = logging.getLogger(__name__)
 KEEP_NOTES_REF: Final[str] = "refs/notes/hooks-daemon/keep"
 _TRACKING_ROOT: Final[str] = "refs/notes/hooks-daemon-remote"
 _ISO: Final[str] = "%Y-%m-%dT%H:%M:%SZ"
-_FIELD: Final[re.Pattern[str]] = re.compile(r"^(Kept|Lifted)-(Reason|By|At):[ \t]*(.*)$")
+_FIELD: Final[re.Pattern[str]] = re.compile(r"^(Kept|Lifted)-(Reason|Branch|By|At):[ \t]*(.*)$")
 
 
 class BranchKeepError(Exception):
@@ -53,7 +66,7 @@ class BranchKeepSameReason(BranchKeepError):
 
 
 class BranchKeepNotKept(BranchKeepError):
-    """None of the tips is kept, so there is no keep to lift."""
+    """The branch is kept at none of its tips, so there is no keep to lift."""
 
 
 @dataclass(frozen=True)
@@ -76,10 +89,19 @@ class KeepResult:
 
 @dataclass(frozen=True)
 class _Event:
-    """One entry of a note body: a keep (``keep`` set) or a lift (``keep`` None)."""
+    """One entry of a note body: a keep (``keep`` set) or a lift (``keep`` None).
+
+    ``branch`` is the branch the entry names; None for a legacy entry, which
+    covers every branch at its tip.
+    """
 
     at: int
     keep: Keep | None
+    branch: str | None
+
+    def covers(self, branch: str) -> bool:
+        """Whether this entry decides anything for ``branch``."""
+        return self.branch is None or self.branch == branch
 
 
 def keep_tracking_ref(remote: str) -> str:
@@ -124,7 +146,9 @@ def _events(body: str) -> list[_Event]:
         if not entry.get("Reason") or at is None:
             continue
         keep = Keep(entry["Reason"], entry.get("By", "unknown"), at)
-        events.append(_Event(at, keep if entry["kind"] == "Kept" else None))
+        events.append(
+            _Event(at, keep if entry["kind"] == "Kept" else None, entry.get("Branch") or None)
+        )
     return events
 
 
@@ -132,14 +156,21 @@ def _newest(events: Iterable[_Event]) -> _Event | None:
     return max(events, key=_order, default=None)
 
 
-def parse_keep_note(body: str) -> Keep | None:
-    """The standing keep of a note body; None when it holds none.
-
-    A body can hold several entries after ``notes merge -s union`` or a lift. The
-    newest event (by its timestamp) decides: a keep stands, a lift means unkept.
-    """
-    newest = _newest(_events(body))
+def _standing(events: Iterable[_Event], branch: str) -> Keep | None:
+    """The keep of ``branch`` among one tip's events: the newest event covering it decides."""
+    newest = _newest(event for event in events if event.covers(branch))
     return None if newest is None else newest.keep
+
+
+def parse_keep_note(body: str, branch: str) -> Keep | None:
+    """The standing keep of ``branch`` in a note body; None when it holds none.
+
+    A body can hold several entries after ``notes merge -s union``, a lift, or keeps
+    of several branches at one tip. Of the entries naming ``branch`` (and legacy
+    entries naming none), the newest (by its timestamp) decides: a keep stands, a
+    lift means unkept.
+    """
+    return _standing(_events(body), branch)
 
 
 def _kept_tips(repo: Path, ref: str) -> set[str]:
@@ -154,8 +185,8 @@ def _kept_tips(repo: Path, ref: str) -> set[str]:
     }
 
 
-def _newest_events(repo: Path, tips: Iterable[str], remote: str) -> dict[str, _Event]:
-    """The newest event (keep or lift) of each of ``tips`` across both refs (offline)."""
+def _tip_events(repo: Path, tips: Iterable[str], remote: str) -> dict[str, list[_Event]]:
+    """Every event (keep or lift, any branch) at each of ``tips`` across both refs (offline)."""
     wanted = set(tips)
     events: dict[str, list[_Event]] = {}
     for ref in (KEEP_NOTES_REF, keep_tracking_ref(remote)):
@@ -163,25 +194,50 @@ def _newest_events(repo: Path, tips: Iterable[str], remote: str) -> dict[str, _E
             shown = run_git(repo, "notes", f"--ref={ref}", "show", tip, timeout=Timeout.GIT_CONTEXT)
             if shown.returncode == 0:
                 events.setdefault(tip, []).extend(_events(shown.stdout))
-    newest: dict[str, _Event] = {}
-    for tip, tip_events in events.items():
-        latest = _newest(tip_events)
-        if latest is not None:
-            newest[tip] = latest
-    return newest
+    return events
 
 
-def read_keeps(repo: Path, tips: Iterable[str], remote: str) -> dict[str, Keep]:
-    """The standing keep of each of ``tips``, from the local and the tracking ref (offline).
+def _keeps_at(
+    events: Mapping[str, list[_Event]], tips: Iterable[str], branch: str
+) -> dict[str, Keep]:
+    """The standing keep of ``branch`` at each of ``tips`` that holds one."""
+    found: dict[str, Keep] = {}
+    for tip in tips:
+        keep = _standing(events.get(tip, ()), branch)
+        if keep is not None:
+            found[tip] = keep
+    return found
 
-    The newest event across both refs decides: a lift in either ref cancels an older
-    keep in the other, and a re-keep after a lift stands.
+
+def read_keeps(repo: Path, tips: Iterable[str], remote: str, *, branch: str) -> dict[str, Keep]:
+    """The standing keep of ``branch`` at each of ``tips``, from both refs (offline).
+
+    Only events naming ``branch`` (or a legacy event naming none) count, so a keep of
+    another branch at the same tip is not a keep of this one. The newest such event
+    across both refs decides: a lift in either ref cancels an older keep in the
+    other, and a re-keep after a lift stands.
     """
-    return {
-        tip: event.keep
-        for tip, event in _newest_events(repo, tips, remote).items()
-        if event.keep is not None
-    }
+    wanted = set(tips)
+    return _keeps_at(_tip_events(repo, wanted, remote), wanted, branch)
+
+
+def read_branch_keeps(
+    repo: Path, branch_tips: Mapping[str, Iterable[str]], remote: str
+) -> dict[str, Keep]:
+    """The standing keep of each branch in ``branch_tips`` (name to its tips), offline.
+
+    One notes read for all branches. A branch whose local and remote copies are kept
+    at different tips gets the newer keep; a branch kept at none is absent.
+    """
+    tips_of = {name: set(tips) for name, tips in branch_tips.items()}
+    events = _tip_events(repo, {tip for tips in tips_of.values() for tip in tips}, remote)
+    found: dict[str, Keep] = {}
+    for name, tips in tips_of.items():
+        held = _keeps_at(events, tips, name).values()
+        keep = max(held, key=lambda candidate: candidate.at, default=None)
+        if keep is not None:
+            found[name] = keep
+    return found
 
 
 def fetch_keeps(repo: Path, remote: str) -> str | None:
@@ -251,18 +307,39 @@ def _stamp(now: float, newest: _Event | None) -> str:
     return time.strftime(_ISO, time.gmtime(at))
 
 
-def _body(reason: str, user: str, stamp: str) -> str:
-    return f"Kept-Reason: {reason}\nKept-By: {user}\nKept-At: {stamp}\n"
+def _entry(kind: str, branch: str, reason: str, user: str, stamp: str) -> str:
+    """One note entry; ``Reason`` comes first because it opens an entry when parsed."""
+    return (
+        f"{kind}-Reason: {reason}\n{kind}-Branch: {branch}\n"
+        f"{kind}-By: {user}\n{kind}-At: {stamp}\n"
+    )
 
 
-def _lift_body(reason: str, user: str, stamp: str) -> str:
-    return f"Lifted-Reason: {reason}\nLifted-By: {user}\nLifted-At: {stamp}\n"
+def _validate_branch(branch: str) -> str:
+    """The branch name an entry records; it must be one non-empty token."""
+    stripped = branch.strip()
+    if not stripped or any(char.isspace() for char in stripped):
+        raise BranchKeepError(f"a keep needs the branch name it applies to, got {branch!r}")
+    return stripped
 
 
-def _write_note(repo: Path, tip: str, body: str, *, append: bool) -> None:
-    """Write (``add -f``) or append (``append``) ``body`` to the local note of ``tip``."""
-    args = ("append", "-m", body, tip) if append else ("add", "-f", "-m", body, tip)
-    written = run_git(repo, "notes", f"--ref={KEEP_NOTES_REF}", *args, timeout=Timeout.GIT_CONTEXT)
+def _newest_at(events: Mapping[str, list[_Event]], tip: str) -> _Event | None:
+    """The newest event at ``tip`` for ANY branch: a new entry is stamped after all of them."""
+    return _newest(events.get(tip, ()))
+
+
+def _write_note(repo: Path, tip: str, body: str) -> None:
+    """Append ``body`` to the local note of ``tip``; never replace, so other entries survive."""
+    written = run_git(
+        repo,
+        "notes",
+        f"--ref={KEEP_NOTES_REF}",
+        "append",
+        "-m",
+        body,
+        tip,
+        timeout=Timeout.GIT_CONTEXT,
+    )
     if written.returncode != 0:
         raise BranchKeepError(f"could not write the keep note: {written.stderr.strip()}")
 
@@ -275,28 +352,38 @@ def _single_line(reason: str) -> str:
 
 
 def keep_branch(
-    repo: Path, tips: Iterable[str], *, reason: str, remote: str, user: str, now: float
+    repo: Path,
+    tips: Iterable[str],
+    *,
+    branch: str,
+    reason: str,
+    remote: str,
+    user: str,
+    now: float,
 ) -> KeepResult:
-    """Keep every tip of one branch with ``reason`` and push the notes.
+    """Keep ``branch`` at every one of its ``tips`` with ``reason`` and push the notes.
+
+    The entry names ``branch``, so another branch at the same tip is not kept by it.
 
     Raises:
-        BranchKeepError: The reason is unusable or a note could not be written.
-        BranchKeepSameReason: Every tip is already kept with exactly this reason.
+        BranchKeepError: The reason or branch is unusable or a note could not be written.
+        BranchKeepSameReason: Every tip already keeps ``branch`` with exactly this reason.
     """
     stripped = _single_line(reason)
+    name = _validate_branch(branch)
     distinct = sorted(set(tips))
-    current = read_keeps(repo, distinct, remote)
+    events = _tip_events(repo, distinct, remote)
+    current = _keeps_at(events, distinct, name)
     if distinct and all(tip in current and current[tip].reason == stripped for tip in distinct):
         raise BranchKeepSameReason(
             "this branch is already kept with this reason; a re-keep needs a new reason "
             "(say why it is still needed), or delete the branch"
         )
-    newest = _newest_events(repo, distinct, remote)
     for tip in distinct:
-        body = _body(stripped, user, _stamp(now, newest.get(tip)))
-        _write_note(repo, tip, body, append=False)
+        stamp = _stamp(now, _newest_at(events, tip))
+        _write_note(repo, tip, _entry("Kept", name, stripped, user, stamp))
     result = _push_with_merge(repo, remote)
-    outcome = read_keeps(repo, distinct, remote)
+    outcome = read_keeps(repo, distinct, remote, branch=name)
     if any(tip not in outcome or outcome[tip].reason != stripped for tip in distinct):
         raise BranchKeepError(
             f"the branch does not read as kept after the keep ({_what_happened(result)})"
@@ -305,26 +392,36 @@ def keep_branch(
 
 
 def lift_keep(
-    repo: Path, tips: Iterable[str], *, reason: str, remote: str, user: str, now: float
+    repo: Path,
+    tips: Iterable[str],
+    *,
+    branch: str,
+    reason: str,
+    remote: str,
+    user: str,
+    now: float,
 ) -> KeepResult:
-    """Lift the keep on every kept tip of one branch and push the notes.
+    """Lift the keep of ``branch`` at every tip that keeps it and push the notes.
 
-    The lift is appended to the note body (the keep stays as history); the newest
-    event wins, so every clone that reads the notes sees the branch as unkept.
+    The lift is appended to the note body (the keep stays as history) and names
+    ``branch``; the newest event covering a branch wins, so every clone sees
+    ``branch`` as unkept while another branch's keep at the same tip stands.
 
     Raises:
-        BranchKeepError: The reason is unusable or a note could not be written.
-        BranchKeepNotKept: None of the tips is currently kept.
+        BranchKeepError: The reason or branch is unusable or a note could not be written.
+        BranchKeepNotKept: ``branch`` is kept at none of the tips.
     """
     stripped = _single_line(reason)
-    current = read_keeps(repo, tips, remote)
+    name = _validate_branch(branch)
+    distinct = set(tips)
+    events = _tip_events(repo, distinct, remote)
+    current = _keeps_at(events, distinct, name)
     if not current:
         raise BranchKeepNotKept("this branch is not kept, so there is no keep to lift")
-    newest = _newest_events(repo, current, remote)
     for tip in sorted(current):
-        body = _lift_body(stripped, user, _stamp(now, newest.get(tip)))
-        _write_note(repo, tip, body, append=True)
+        stamp = _stamp(now, _newest_at(events, tip))
+        _write_note(repo, tip, _entry("Lifted", name, stripped, user, stamp))
     result = _push_with_merge(repo, remote)
-    if read_keeps(repo, current, remote):
+    if read_keeps(repo, current, remote, branch=name):
         raise BranchKeepError(f"the branch is still kept after the lift ({_what_happened(result)})")
     return result

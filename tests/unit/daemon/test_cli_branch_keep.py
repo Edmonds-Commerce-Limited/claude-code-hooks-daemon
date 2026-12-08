@@ -105,29 +105,41 @@ def _stale_names(project: Path) -> set[str]:
     return {name for name, label in labels.items() if label.get("stale")}
 
 
-def test_keep_clears_the_stale_label_of_every_name_at_the_kept_tip(project: Path) -> None:
-    """Plan 00594: a keep is a note on the tip, so it keeps a same-tip sibling too;
-    the creation guard must stop calling that sibling stale."""
+def test_keep_clears_the_stale_label_of_the_named_branch_only(project: Path) -> None:
+    """Issue #487: a keep names its branch, so a same-tip sibling stays unkept and stale."""
     _git(project, "branch", "done-twin", "done")
     age_branch_reflog(project, "done-twin")
     _stale_labels(project, ["done", "done-twin"])
 
     assert _run(project, "done", "--reason", "audit") == 0
 
-    assert _stale_names(project) == set()
+    assert _stale_names(project) == {"done-twin"}
+
+
+def test_a_keep_does_not_keep_a_same_tip_sibling(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Issue #487: the note records the branch, and the sibling has no keep to lift."""
+    _git(project, "branch", "done-twin", "done")
+    age_branch_reflog(project, "done-twin")
+    assert _run(project, "done", "--reason", "audit") == 0
+    tip = _git(project, "rev-parse", "done")
+    body = _git(project, "notes", "--ref=refs/notes/hooks-daemon/keep", "show", tip)
+    assert "Kept-Branch: done" in body
+    capsys.readouterr()
+
+    assert _run(project, "done-twin", "--lift", "--reason", "x") == 2
 
 
 def test_a_same_reason_rekeep_still_clears_the_named_label(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The tip is kept, so the guard must agree even when the re-keep is refused."""
-    _git(project, "branch", "done-twin", "done")
-    age_branch_reflog(project, "done-twin")
+    """The branch is kept, so the guard must agree even when the re-keep is refused."""
     assert _run(project, "done", "--reason", "w") == 0
-    _stale_labels(project, ["done-twin"])
+    _stale_labels(project, ["done"])
     capsys.readouterr()
 
-    assert _run(project, "done-twin", "--reason", "w") == 2
+    assert _run(project, "done", "--reason", "w") == 2
 
     assert _stale_names(project) == set()
 

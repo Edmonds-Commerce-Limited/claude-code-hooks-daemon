@@ -296,6 +296,7 @@ class TestCleanSweep:
         keep_branch(
             held_no_worktree,
             [tip],
+            branch=_RC,
             reason="needed for the audit",
             remote="origin",
             user="t",

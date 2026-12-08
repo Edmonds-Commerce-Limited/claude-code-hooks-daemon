@@ -384,6 +384,7 @@ class TestMerged:
         keep_branch(
             repo,
             [_git(repo, "rev-parse", "work").strip()],
+            branch="work",
             reason="host shared checkout is on it",
             remote="origin",
             user="t",
@@ -411,6 +412,7 @@ class TestMerged:
         keep_branch(
             repo,
             [_git(repo, "rev-parse", "work").strip()],
+            branch="work",
             reason="kept for the test",
             remote="origin",
             user="t",
@@ -428,6 +430,7 @@ class TestMerged:
         keep_branch(
             repo,
             [_git(repo, "rev-parse", "work").strip()],
+            branch="work",
             reason="kept long ago",
             remote="origin",
             user="t",
