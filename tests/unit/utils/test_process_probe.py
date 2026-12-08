@@ -94,7 +94,7 @@ class TestIncidentShape:
         assert probe.lethal is False
 
     def test_safe_rewrite_is_the_bracket_trick(self, probe: ProcessProbe) -> None:
-        assert probe.safe_rewrite == 'pgrep -f "[r]un_02"'
+        assert probe.safe_rewrite == 'pgrep -f "[r]un_02" >/dev/null'
 
 
 class TestPgrepFullMatch:
@@ -380,6 +380,205 @@ class TestPidBasedProbes:
         assert classify_process_probes("kill -9 1234") == ()
 
 
+def _ps_verdict(command: str) -> ProbeVerdict:
+    """The verdict of the single `ps … | grep` probe in ``command``."""
+    ps_probes = [p for p in classify_process_probes(command) if p.kind is ProbeKind.PS_GREP]
+    assert len(ps_probes) == 1, f"expected one ps-grep probe in {command!r}, got {ps_probes!r}"
+    return ps_probes[0].verdict
+
+
+class TestIssue491InvertedGreps:
+    """Issue #491: an inverted grep EXCLUDES lines, so it cannot report a false 'found'.
+
+    Only a non-inverted grep can let the probing pipeline's own line through,
+    and then only if every other stage lets that same line through as well.
+    """
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # The reported command, both with the shell's session and a literal.
+            "ps -o pid,etimes,pcpu,args --forest -g $$ | cut -c1-400 | grep -v snapshot",
+            "ps -o pid,etimes,pcpu,args --forest -g 4242 | cut -c1-400 | grep -v snapshot",
+            "ps aux | grep -v run_02",
+            "ps aux | grep --invert-match run_02",
+            "ps aux | grep -iv run_02",
+            "ps aux | grep -vE 'run_0[0-9]'",
+            "ps aux | grep -v -i run_02",
+            "ps aux | grep -v snapshot | grep -v run_02",
+        ],
+    )
+    def test_an_inverted_only_pipeline_is_safe(self, command: str) -> None:
+        assert _ps_verdict(command) is ProbeVerdict.SAFE
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps aux | grep -v snapshot | grep run_02",
+            "ps aux | grep run_02 | grep -iv snapshot",
+            "ps -ef | grep -vE 'foo|bar' | grep -i run_02 | wc -l",
+        ],
+    )
+    def test_a_positive_grep_beside_an_inverted_one_is_still_judged(self, command: str) -> None:
+        probe = next(p for p in classify_process_probes(command) if p.kind is ProbeKind.PS_GREP)
+        assert probe.verdict is ProbeVerdict.SELF_MATCHING
+        assert probe.pattern == "run_02"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # The inverted stage drops the positive stage's own line: that line
+            # (`grep run_02`) contains `run`, and `grep`.
+            "ps aux | grep -v run | grep run_02",
+            "ps aux | grep -vi GREP | grep run_02",
+            "ps aux | grep -iv grep | grep run_02",
+        ],
+    )
+    def test_an_inverted_stage_that_drops_the_positive_line_is_safe(self, command: str) -> None:
+        assert _ps_verdict(command) is ProbeVerdict.SAFE
+
+
+class TestIssue491GrepOptions:
+    """grep's own option grammar decides which word is the pattern."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps aux | grep -m 1 run_02",
+            "ps aux | grep -A 2 run_02",
+            "ps aux | grep -e run_02",
+            "ps aux | grep --regexp run_02",
+            "ps aux | grep --regexp=run_02",
+            # `-s` and `-F` take no value in grep; pgrep's table said they did.
+            "ps aux | grep -s run_02",
+        ],
+    )
+    def test_the_pattern_is_found_past_value_taking_options(self, command: str) -> None:
+        probe = _only(command)
+        assert probe.pattern == "run_02"
+        assert probe.verdict is ProbeVerdict.SELF_MATCHING
+
+    def test_a_fixed_string_bracket_is_literal_so_it_still_self_matches(self) -> None:
+        """`grep -F '[r]un_02'` searches for the brackets, which its own line holds."""
+        assert _ps_verdict("ps aux | grep -F '[r]un_02'") is ProbeVerdict.SELF_MATCHING
+
+    def test_case_insensitive_matching_is_honoured(self) -> None:
+        assert _ps_verdict("ps aux | grep -i RUN_02") is ProbeVerdict.SELF_MATCHING
+
+    @pytest.mark.parametrize("command", ["ps --help all | grep -E -- '-g'", "ps -V | grep ng"])
+    def test_ps_that_lists_no_process_is_not_a_probe(self, command: str) -> None:
+        assert not [p for p in classify_process_probes(command) if p.is_self_matching]
+
+    def test_a_word_match_is_honoured(self) -> None:
+        assert _ps_verdict("ps aux | grep -w run_02") is ProbeVerdict.SELF_MATCHING
+
+    def test_an_uncompilable_pattern_falls_back_to_its_literal_text(self) -> None:
+        assert _ps_verdict("ps aux | grep -E 'run_02('") is ProbeVerdict.SELF_MATCHING
+
+    def test_an_expanded_positive_pattern_is_unresolved(self) -> None:
+        assert _ps_verdict('ps aux | grep "$name"') is ProbeVerdict.UNRESOLVED
+
+    def test_an_expanded_pattern_behind_grep_v_grep_is_safe(self) -> None:
+        assert _ps_verdict('ps aux | grep -v grep | grep "$name"') is ProbeVerdict.SAFE
+
+    def test_a_dangling_regexp_option_carries_no_pattern(self) -> None:
+        assert _ps_verdict("ps aux | grep -e") is ProbeVerdict.SAFE
+
+
+class TestIssue491SelectingPs:
+    """A `ps` selecting only by explicit process/session number cannot list this pipeline."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # The reported command.
+            "ps -o args= -p 4242 | grep -o -E 'gh run watch [0-9]+|cd [^ ]+'",
+            "ps -o args= --pid 4242 | grep run_02",
+            "ps -o args= --pid=4242 | grep run_02",
+            "ps -o args= -p4242 | grep run_02",
+            "ps -o args= -p 4242,4243 | grep run_02",
+            "ps -o args= -p '4242 4243' | grep run_02",
+            "ps -o args= -q 4242 | grep run_02",
+            "ps -o args= --quick-pid 4242 | grep run_02",
+            "ps -o pid,args --forest -g 4242 | grep run_02",
+            "ps -o pid,args -s 4242 | grep run_02",
+            "ps -o pid,args --sid 4242 | grep run_02",
+            "ps -fp 4242 | grep run_02",
+        ],
+    )
+    def test_selection_by_explicit_number_is_safe(self, command: str) -> None:
+        assert _ps_verdict(command) is ProbeVerdict.SAFE
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # `$$` IS the probing shell: `-p $$` lists its argv, which holds the
+            # pattern, and its session/process group holds the grep stage.
+            "ps -o args= -p $$ | grep run_02",
+            "ps -o pid,args -g $$ | grep run_02",
+            "ps -o pid,args -s $$ | grep run_02",
+            "ps -o pid,args -g $BASHPID | grep run_02",
+            # An expansion is not an explicit number: it could be `$$`.
+            'ps -o args= -p "$pid" | grep run_02',
+            # The probing shell's PARENT is a pre-existing, knowable process,
+            # so its children include the shell, whose argv holds the pattern.
+            "ps -o args= --ppid 4242 | grep run_02",
+            # `--group` and a non-numeric `-g` select by effective group.
+            "ps -o args= --group 1000 | grep run_02",
+            "ps -o args= -g wheel | grep run_02",
+            # Selection is additive: another selector widens it again.
+            "ps -o args= -e -p 4242 | grep run_02",
+            "ps aux -p 4242 | grep run_02",
+            "ps -o args= -N -p 4242 | grep run_02",
+            "ps -o args= -u root -p 4242 | grep run_02",
+        ],
+    )
+    def test_a_selection_that_can_include_this_pipeline_is_still_judged(self, command: str) -> None:
+        assert _ps_verdict(command) is ProbeVerdict.SELF_MATCHING
+
+
+class TestIssue491FaithfulRewrite:
+    """The rewrite keeps every flag and selection; only the pattern is bracketed."""
+
+    def test_inverted_stage_and_selection_survive(self) -> None:
+        command = "ps -o pid,args --forest -g $$ | grep -v snapshot | grep run_02"
+        assert _only(command).safe_rewrite == (
+            'ps -o pid,args --forest -g $$ | grep -v snapshot | grep "[r]un_02"'
+        )
+
+    def test_grep_flags_and_later_stages_survive(self) -> None:
+        assert _only("ps -ef | grep -i run_02 | wc -l").safe_rewrite == (
+            'ps -ef | grep -i "[r]un_02" | wc -l'
+        )
+
+    def test_a_regexp_option_value_is_bracketed_in_place(self) -> None:
+        assert _only("ps aux | grep -c -e run_02").safe_rewrite == (
+            'ps aux | grep -c -e "[r]un_02"'
+        )
+
+    def test_a_dollar_in_the_pattern_is_single_quoted(self) -> None:
+        """Double quotes would let bash expand `$02`; single quotes keep it literal."""
+        assert _only("ps aux | grep 'run$02'").safe_rewrite == "ps aux | grep '[r]un$02'"
+
+    def test_pgrep_flags_survive(self) -> None:
+        assert _only("pgrep -af 'provisioner'").safe_rewrite == 'pgrep -af "[p]rovisioner"'
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # The bracket trick is meaningless to a fixed-string search.
+            "ps aux | grep -F run_02",
+            # The pattern is glued to its option, so it cannot be replaced cleanly.
+            "ps aux | grep -erun_02",
+            "ps aux | grep --regexp=run_02",
+        ],
+    )
+    def test_no_rewrite_is_offered_when_none_is_faithful(self, command: str) -> None:
+        probe = _only(command)
+        assert probe.is_self_matching
+        assert probe.safe_rewrite is None
+
+
 class TestWaitConstructs:
     """Where a probe sits decides whether a wrong answer becomes a hang."""
 
@@ -529,7 +728,8 @@ class TestIncidentCorpus:
 
     def test_the_reported_rewrite_is_the_one_offered(self) -> None:
         probe = _only('until ! pgrep -f "provision.bash target-host" >/dev/null; do sleep 20; done')
-        assert probe.safe_rewrite == 'pgrep -f "[p]rovision.bash target-host"'
+        # Faithful: the probe as typed, its redirect included, pattern bracketed.
+        assert probe.safe_rewrite == 'pgrep -f "[p]rovision.bash target-host" >/dev/null'
 
 
 class TestLivenessLoops:

@@ -468,6 +468,53 @@ class TestAllows:
         assert not result.context
 
 
+class TestIssue491:
+    """The two reported commands cannot self-match, and the rewrite must keep their meaning."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps -o pid,etimes,pcpu,args --forest -g $$ | cut -c1-400 | grep -v snapshot",
+            "ps -o pid,etimes,pcpu,args --forest -g 4242 | cut -c1-400 | grep -v snapshot",
+            "ps -o args= -p 4242 | grep -o -E 'gh run watch [0-9]+|cd [^ ]+'",
+            "ps -o args= --pid 4242 | grep run_02",
+            "ps aux | grep -iv run_02",
+            "ps aux | grep --invert-match run_02",
+        ],
+    )
+    def test_the_reported_shapes_are_allowed_silently(
+        self, handler: SelfMatchingProcessProbeHandler, command: str
+    ) -> None:
+        assert handler.matches(_bash(command)) is False
+        assert handler.handle(_bash(command)).decision == Decision.ALLOW
+
+    def test_a_positive_grep_beside_an_inverted_one_is_still_denied(
+        self, handler: SelfMatchingProcessProbeHandler
+    ) -> None:
+        result = handler.handle(_bash("ps aux | grep -v snapshot | grep run_02"))
+        assert result.decision == Decision.DENY
+
+    def test_the_rewrite_keeps_the_inverted_stage_and_the_selection(
+        self, handler: SelfMatchingProcessProbeHandler
+    ) -> None:
+        command = "ps -o pid,args --forest -g $$ | cut -c1-400 | grep -v snapshot | grep run_02"
+        result = handler.handle(_bash(command))
+        assert result.decision == Decision.DENY
+        assert result.reason is not None
+        assert (
+            "REWRITE THIS COMMAND AS: ps -o pid,args --forest -g $$ | cut -c1-400 "
+            '| grep -v snapshot | grep "[r]un_02"'
+        ) in result.reason
+
+    def test_no_rewrite_is_offered_when_none_is_faithful(
+        self, handler: SelfMatchingProcessProbeHandler
+    ) -> None:
+        result = handler.handle(_bash("ps aux | grep -F run_02"))
+        assert result.decision == Decision.DENY
+        assert result.reason is not None
+        assert "REWRITE THIS COMMAND AS" not in result.reason
+
+
 class TestDeclaredSurface:
     def test_get_rules_declares_every_rule_id(
         self, handler: SelfMatchingProcessProbeHandler
