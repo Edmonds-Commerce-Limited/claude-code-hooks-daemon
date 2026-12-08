@@ -176,7 +176,7 @@ class TestStagedLintGate:
 
         handler = StagedLintGateHandler()
 
-        assert handler._lintable_files(tmp_path, ["UNREADABLE/src/module.py"]) == []
+        assert handler.lintable_files(tmp_path, ["UNREADABLE/src/module.py"]) == []
 
 
 class TestTddEnforcement:

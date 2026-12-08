@@ -242,7 +242,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 INCOMPLETE_SIMULATION_REPHRASE,
             )
 
-        lintable = self._lintable_files(project_root, recorded)
+        lintable = self.lintable_files(project_root, recorded)
         if not lintable:
             return GatingResult(decision=Decision.ALLOW, context=[])
 
@@ -256,7 +256,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 ],
             )
 
-        failures = self._check_all(lintable)
+        failures = self.check_all(lintable)
         if not failures:
             return GatingResult(decision=Decision.ALLOW, context=[])
 
@@ -288,15 +288,15 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 tracker.mark_disclosed(transcript_path, RuleID.STAGED_LINT_FAILURE)
             prose = self._formatter.verbose(self._rule)
 
-        return f"{prose}\n\n{self._findings_block(failures)}"
+        return f"{prose}\n\n{self.findings_block(failures)}"
 
     @staticmethod
-    def _findings_block(failures: list[tuple[str, str]]) -> str:
+    def findings_block(failures: list[tuple[str, str]]) -> str:
         """Render the per-file findings list -- always present in full."""
         lines = [f"- {Path(path).name}: {_headline(diagnosis)}" for path, diagnosis in failures]
         return "\n".join(lines)
 
-    def _lintable_files(
+    def lintable_files(
         self, project_root: Path, recorded: list[str]
     ) -> list[tuple[str, LintStrategy]]:
         """Recorded Added/Copied/Modified files a registered strategy handles."""
@@ -334,7 +334,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
             return value
         return _DEFAULT_MAX_FILES
 
-    def _check_all(self, lintable: list[tuple[str, LintStrategy]]) -> list[tuple[str, str]]:
+    def check_all(self, lintable: list[tuple[str, LintStrategy]]) -> list[tuple[str, str]]:
         """Run the cheap syntax check on every file; return (path, diagnosis) failures."""
         failures: list[tuple[str, str]] = []
         for path, strategy in lintable:
@@ -579,8 +579,8 @@ def staged_lint_report(root: Path, *, max_files: int = _DEFAULT_MAX_FILES) -> st
         raise RuntimeError(f"git diff --cached failed: {listed.stderr.strip()}")
     recorded = [entry for entry in listed.stdout.split("\0") if entry]
     handler = StagedLintGateHandler()
-    lintable = handler._lintable_files(root, recorded)
+    lintable = handler.lintable_files(root, recorded)
     if not lintable or len(lintable) > max_files:
         return None
-    failures = handler._check_all(lintable)
-    return handler._findings_block(failures) if failures else None
+    failures = handler.check_all(lintable)
+    return handler.findings_block(failures) if failures else None
