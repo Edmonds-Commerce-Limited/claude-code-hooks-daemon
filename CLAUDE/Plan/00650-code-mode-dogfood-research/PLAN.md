@@ -86,8 +86,11 @@ Mode on for this repo's own sessions and proves the guards hold there.
   Code Mode produces (`destructive_git`, `bash_safe_mode`, `pipe_blocker`,
   `sed_blocker`, `project_containment`); the quoted `cd` operand is blanked by
   `blank_leading_cd_operand` before the scans (PR #504)
-- [ ] ⬜ **Task 2.5**: Fix PostToolUse- and transcript-dependent handlers found
-  blind to inner calls by Task 1.2
+- [x] ✅ **Task 2.5**: Fix the handlers Task 1.2 found wrong in Code Mode: (a) the
+  R-LONG-RUNNING-TIMEOUT remedy (PR #545), (b) `orchestrator_simulate` keeps
+  counting a script's `write()`/`edit()` and says so in Code Mode terms, (c)
+  `plan_journal_guard` allows a plain `mv` of a stamped entry between checkouts,
+  (d) the transcript readers skip `isVirtual` inner-call entries
 - [x] ✅ **Task 2.6**: Add a Code Mode line to `optimal_config_checker` beside the
   agent-teams check. Informational only: it never counts in the `cli check`
   score (PR #503)
