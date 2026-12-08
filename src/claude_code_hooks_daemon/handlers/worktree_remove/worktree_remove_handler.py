@@ -60,6 +60,8 @@ from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
     branch_ref,
     git_deadline,
+    is_meta_worktree,
+    load_meta_worktree_spec,
     parse_worktree_porcelain,
     run_git,
 )
@@ -197,6 +199,9 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
         record = _linked_record(records, path)
         if record is None:
             logger.warning("worktree_remove: %s is not a linked worktree; it is left alone", path)
+            return
+        if is_meta_worktree(record.path, record.branch, load_meta_worktree_spec(records[0].path)):
+            logger.warning("worktree_remove: %s is the plans meta worktree; it is left alone", path)
             return
         slot = clock.timeout(branch_metadata_timeout(), "the loss check")
         # The status retry (60 s) must not outrun this slot of the event's handler budget.

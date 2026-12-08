@@ -42,6 +42,8 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
+    is_meta_worktree,
+    load_meta_worktree_spec,
     parse_worktree_porcelain,
     read_gitdir_value,
     run_git,
@@ -286,6 +288,15 @@ def classify_listing(
     if not records:
         return ()
     main_checkout = None if records[0].bare else records[0].path
+    if main_checkout is not None:
+        # The meta worktree is plan state, never work: every module that reaps, evacuates,
+        # prunes or judges a worktree reads this listing, so it is left out here once.
+        spec = load_meta_worktree_spec(main_checkout)
+        records = tuple(
+            record
+            for index, record in enumerate(records)
+            if index == 0 or not is_meta_worktree(record.path, record.branch, spec)
+        )
     return classify_worktree_records(records, main_checkout, common_git_dir)
 
 
