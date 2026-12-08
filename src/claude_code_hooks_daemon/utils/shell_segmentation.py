@@ -1387,7 +1387,9 @@ def strip_message_bodies(command: str) -> str:
 #: operand is a directory NAME, never a command, so words in it are data. Only a
 #: single-quoted operand directly followed by `&&` qualifies: nothing in single
 #: quotes expands, and `&&` proves the `cd` is a complete command of its own.
-_LEADING_CD_OPERAND_PATTERN = re.compile(r"\A(\s*cd\s+)'[^']*'(?=\s*&&)")
+#: Only spaces and tabs may separate the words: a newline ends the `cd`, and
+#: bash would then run the quoted word as a command name.
+_LEADING_CD_OPERAND_PATTERN = re.compile(r"\A([ \t]*cd[ \t]+)'[^']*'(?=[ \t]*&&)")
 
 
 def blank_leading_cd_operand(command: str) -> str:

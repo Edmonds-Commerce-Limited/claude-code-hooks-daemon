@@ -677,3 +677,16 @@ class TestCodeModeCdPrefix:
     ) -> None:
         prefixed = {"tool_name": "Bash", "tool_input": {"command": f"cd '{directory}' && ls"}}
         assert handler.matches(prefixed) is False
+
+    def test_a_blacklisted_name_in_the_directory_does_not_deny_an_unknown_pipe(
+        self, handler: PipeBlockerHandler
+    ) -> None:
+        """The anywhere-scan for an unplaced blacklisted word skips the cd operand."""
+        bare = {"tool_name": "Bash", "tool_input": {"command": "docker ps | tail -1"}}
+        prefixed = {
+            "tool_name": "Bash",
+            "tool_input": {"command": "cd '/r/pytest dir' && docker ps | tail -1"},
+        }
+        bare_result = handler.handle(bare)
+        assert bare_result.decision != "deny"
+        assert handler.handle(prefixed).decision == bare_result.decision

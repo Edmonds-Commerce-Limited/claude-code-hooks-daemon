@@ -1541,7 +1541,7 @@ class PipeBlockerHandler(
         # `scan_target` but still executes (Plan 00478 Task 2.2f). A body only
         # written to markdown or read as a git/gh message runs nowhere.
         unplaced = self._blacklisted_word_anywhere(scan_target) or self._blacklisted_word_anywhere(
-            strip_message_bodies(strip_unrun_heredoc_bodies(command))
+            strip_message_bodies(strip_unrun_heredoc_bodies(blank_leading_cd_operand(command)))
         )
         if unplaced is not None:
             rule_id, source_segment = judged[0]
