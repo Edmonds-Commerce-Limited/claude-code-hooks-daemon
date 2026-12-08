@@ -91,6 +91,35 @@ class TestResolveWrappedTool:
         assert resolved is not None
         assert Path(resolved[0]).name == "env"
 
+    @pytest.mark.parametrize(
+        "options",
+        [["-u", "FOO"], ["--unset", "FOO"], ["--unset=FOO"], ["-i"], ["--ignore-environment"], ["-0"]],
+    )
+    def test_env_options_are_skipped_to_reach_the_tool(
+        self, tmp_path: Path, options: list[str]
+    ) -> None:
+        tool = _make_tool(tmp_path / "bin", "n526-tool")
+        parts = ["env", *options, "A=1", "n526-tool", "f"]
+        resolved = resolve_wrapped_tool(parts, self._resolver(tmp_path / "bin"))
+        assert resolved is not None
+        assert resolved[-2:] == [str(tool), "f"]
+
+    def test_env_double_dash_ends_options(self, tmp_path: Path) -> None:
+        tool = _make_tool(tmp_path / "bin", "n526-tool")
+        resolved = resolve_wrapped_tool(["env", "--", "n526-tool"], self._resolver(tmp_path / "bin"))
+        assert resolved is not None
+        assert resolved[-1] == str(tool)
+
+    @pytest.mark.parametrize("options", [["-S", "n526-tool x"], ["-C", "/tmp"], ["--chdir=/tmp"]])
+    def test_env_unrecognised_option_leaves_argv_as_is(
+        self, tmp_path: Path, options: list[str]
+    ) -> None:
+        _make_tool(tmp_path / "bin", "n526-tool")
+        parts = ["env", *options, "n526-tool"]
+        resolved = resolve_wrapped_tool(parts, self._resolver(tmp_path / "bin"))
+        assert resolved is not None
+        assert resolved[1:] == parts[1:]
+
     def test_absent_bare_tool_is_none(self, tmp_path: Path) -> None:
         assert resolve_wrapped_tool(["n526-nope-xyzzy"], self._resolver(tmp_path)) is None
 

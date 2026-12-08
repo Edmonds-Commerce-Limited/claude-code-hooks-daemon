@@ -117,6 +117,70 @@ def _gate_executable(repo: Path) -> str:
     return str(run.call_args.args[0][0])
 
 
+class _EnvWrappedToolStrategy(PythonLintStrategy):
+    """A strategy whose command is an ``env``-wrapped bare tool (#526)."""
+
+    @property
+    def default_lint_command(self) -> str:
+        return f"env X=1 {_TOOL} {{file}}"
+
+
+@pytest.fixture()
+def php_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A declared PHP project whose Composer ``bin-dir`` is ``bin`` and not on PATH."""
+    root = (tmp_path / "repo").resolve()
+    (root / "svc").mkdir(parents=True)
+    (root / "svc" / "composer.json").write_text('{"config": {"bin-dir": "bin"}}')
+    (root / "svc" / "app.py").write_text("x = 1\n")
+    _make_tool(root / "svc" / "bin")
+    empty = (tmp_path / "empty-path").resolve()
+    empty.mkdir()
+    monkeypatch.setenv("PATH", f"{empty}:/usr/bin:/bin")
+    return root
+
+
+def _php_registry(repo: Path) -> ProjectRegistry:
+    return ProjectRegistry(
+        project_root=repo,
+        projects=(DeclaredProject(name="svc", root=repo / "svc"),),
+    )
+
+
+class TestEnvWrappedToolFromComposerBinDir:
+    def test_lint_on_edit_runs_the_tool_from_the_composer_bin_dir(self, php_repo: Path) -> None:
+        handler = LintOnEditHandler()
+        handler._project_registry = _php_registry(php_repo)
+        strategy = _EnvWrappedToolStrategy()
+        with (
+            patch(f"{_LINT_ON_EDIT}.resolve_project_root", return_value=str(php_repo)),
+            patch(f"{_LINT_ON_EDIT}.subprocess.run", return_value=_passed()) as run,
+        ):
+            handler._run_lint_command(
+                {},
+                strategy.default_lint_command,
+                str(php_repo / "svc" / "app.py"),
+                strategy.language_name,
+                strategy,
+            )
+        argv = run.call_args.args[0]
+        assert argv[1] == "X=1"
+        assert argv[2] == str(php_repo / "svc" / "bin" / _TOOL)
+
+    def test_staged_lint_gate_runs_the_tool_from_the_composer_bin_dir(
+        self, php_repo: Path
+    ) -> None:
+        handler = StagedLintGateHandler()
+        handler._project_registry = _php_registry(php_repo)
+        with (
+            patch(f"{_GATE}.resolve_project_root", return_value=str(php_repo)),
+            patch(f"{_GATE}.subprocess.run", return_value=_passed()) as run,
+        ):
+            handler._syntax_check(str(php_repo / "svc" / "app.py"), _EnvWrappedToolStrategy())
+        argv = run.call_args.args[0]
+        assert argv[1] == "X=1"
+        assert argv[2] == str(php_repo / "svc" / "bin" / _TOOL)
+
+
 class TestSubProjectLinterExecutable:
     def test_both_gates_launch_the_same_linter_binary_for_a_subproject_file(
         self, repo: Path

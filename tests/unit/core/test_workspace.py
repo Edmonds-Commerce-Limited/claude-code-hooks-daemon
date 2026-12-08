@@ -74,6 +74,14 @@ class TestManifestConventionAtADeclaredRoot:
 
         assert workspace.bin_dirs == (tmp_path / "vendor" / "bin",)
 
+    def test_php_manifest_not_utf8_falls_back_to_vendor_bin(self, tmp_path: Path) -> None:
+        (tmp_path / "composer.json").write_bytes(b"\xff\xfe\x00")
+
+        workspace = DeclaredProject(name="service", root=tmp_path).resolve()
+
+        assert workspace.kind == "php"
+        assert workspace.bin_dirs == (tmp_path / "vendor" / "bin",)
+
     def test_python_manifest_yields_both_venv_conventions(self, tmp_path: Path) -> None:
         (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
 

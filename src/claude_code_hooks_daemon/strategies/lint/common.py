@@ -78,6 +78,41 @@ def resolve_lint_executable(executable: str, bin_dirs: tuple[Path, ...]) -> str 
     return shutil.which(executable)
 
 
+#: ``env`` flags that take no value.
+_ENV_VALUELESS_FLAGS: Final[frozenset[str]] = frozenset(
+    {"-i", "-0", "-v", "--ignore-environment", "--null", "--debug"}
+)
+#: ``env`` flags whose value is the next argument.
+_ENV_VALUE_FLAGS: Final[frozenset[str]] = frozenset({"-u", "--unset"})
+
+
+def _env_tool_index(argv: list[str]) -> int | None:
+    """Index of the tool behind ``argv[0]`` (``env``), or None when it cannot be told.
+
+    Skips ``NAME=VALUE`` assignments, ``--`` and the options of
+    :data:`_ENV_VALUELESS_FLAGS` / :data:`_ENV_VALUE_FLAGS`. Any other option
+    (``-S``, ``-C DIR``, ...) changes how the rest is read, so the shape is
+    not guessed: None leaves the argv untouched.
+    """
+    index = 1
+    while index < len(argv):
+        word = argv[index]
+        if word == "--":
+            index += 1
+            break
+        if word in _ENV_VALUE_FLAGS:
+            index += 2
+        elif word in _ENV_VALUELESS_FLAGS or word.startswith("--unset="):
+            index += 1
+        elif word.startswith("-"):
+            return None
+        elif "=" in word:
+            index += 1
+        else:
+            break
+    return index if index < len(argv) else None
+
+
 def resolve_wrapped_tool(
     parts: list[str], resolve: Callable[[str], str | None]
 ) -> list[str] | None:
@@ -107,10 +142,8 @@ def resolve_wrapped_tool(
     result = [resolved_head, *parts[1:]]
     if Path(parts[0]).name != "env":
         return result
-    index = 1
-    while index < len(result) and "=" in result[index] and not result[index].startswith("-"):
-        index += 1
-    if index >= len(result):
+    index = _env_tool_index(result)
+    if index is None:
         return result
     resolved_tool = resolve(result[index])
     if resolved_tool is None:
