@@ -4900,6 +4900,26 @@ def cmd_config_merge(args: argparse.Namespace) -> int:
         return 1
 
 
+def _settings_merge_project_config(client_settings: Path) -> Config:
+    """The client project's config, for the options of the handlers the merge borrows.
+
+    ``client_settings`` is ``<project>/.claude/settings.json``. A config that
+    cannot be read gives the defaults: the merge runs mid-install, and a broken
+    config there must not stop the settings file being repaired.
+    """
+    try:
+        return _project_config(client_settings.parent.parent)
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="settings-merge reads the project config only for handler options; "
+            "it falls back to the defaults rather than fail an install",
+        )
+        config = Config()
+    return config
+
+
 def cmd_settings_merge(args: argparse.Namespace) -> int:
     """Merge the daemon's settings.json into a client's, preserving theirs.
 
@@ -4913,6 +4933,7 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         nothing was written and a human needs to look. Never 1 for an
         escalation: the calling scripts treat 1 as abort.
     """
+    from claude_code_hooks_daemon.handlers.registry import apply_handler_options
     from claude_code_hooks_daemon.handlers.session_start.contract_staleness import (
         ContractStalenessHandler,
     )
@@ -4935,7 +4956,16 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
     # `docs-qa --footprint` does.
     reader = getattr(args, "installed_version_reader", None)
     if reader is None:
-        reader = ContractStalenessHandler().installed_version_reader
+        staleness = ContractStalenessHandler()
+        apply_handler_options(
+            staleness,
+            handler_options(
+                _settings_merge_project_config(Path(args.client)).handlers.session_start.get(
+                    staleness.config_key
+                )
+            ),
+        )
+        reader = staleness.installed_version_reader
     outcome = run_settings_merge(
         Path(args.client),
         Path(args.new_default),

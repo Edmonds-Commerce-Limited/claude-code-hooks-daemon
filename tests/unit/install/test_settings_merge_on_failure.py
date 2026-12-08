@@ -214,6 +214,20 @@ class TestOnDisk:
         out = capsys.readouterr().out
         assert ("onFailure removed" in out) is (not expect_field)
 
+    def test_an_unreadable_project_config_falls_back_to_defaults(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from claude_code_hooks_daemon.config.models import Config
+        from claude_code_hooks_daemon.daemon.cli import _settings_merge_project_config
+
+        claude_dir = tmp_path / ".claude"
+        claude_dir.mkdir()
+        (claude_dir / "hooks-daemon.yaml").write_text("handlers: [unclosed\n", encoding="utf-8")
+        with caplog.at_level("WARNING"):
+            config = _settings_merge_project_config(claude_dir / "settings.json")
+        assert config == Config()
+        assert caplog.records
+
     def _run_cli(self, client_path: Path, default_path: Path, version: str | None) -> None:
         args = argparse.Namespace(
             client=str(client_path),
