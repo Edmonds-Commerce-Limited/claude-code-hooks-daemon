@@ -66,7 +66,7 @@ never cross-copying applies no matter which mechanism created the worktree.
 
 ### Branch Practice
 
-This is the one home for these three habits; other documents point here.
+This is the one home for these habits; other documents point here.
 
 - **Recovery copies are not branches.** The branch pools count only branches,
   so a rescue or backup kept as a branch is counted as open work. Keep a
@@ -81,6 +81,23 @@ This is the one home for these three habits; other documents point here.
 - **Reap an agent's worktree after the agent.** Once the agent's branch is
   pushed and its report is in, remove the worktree
   (`git worktree remove <path>`); the daemon's housekeeping lists stale ones.
+- **Every branch ends completed or removed.** Merged work is completed. Unmerged
+  work nothing else clears is removed by three votes, never by a human running
+  a pasted command: vote 1 is your reasons (`.claude/hooks-daemon/bin/hooks-daemon branch-reject request <branch> --reasons '<why>'`);
+  vote 2 is an Opus-or-above defender who argues for keeping it or concedes
+  (a concession deletes the branch, local and remote, on any seat); vote 3 is
+  an Opus-or-above decider, final, who answers `remove` or `complete` when the
+  defender argued keep or review threads are unresolved. No recovery bundle is
+  written: the ledger and the daily report line (branch, tip, each vote and
+  the reasons) are the record, so a removal is not undone. A tag is left in
+  place; the route never deletes one. A `complete` is a KEEP: finishing and
+  merging the work is tracked work (`.claude/hooks-daemon/bin/hooks-daemon branch-reject cite <branch> --work 'Plan NNNNN Task X.Y'`
+  or `--work '#N'`) that must end by its date, and past it the branch returns to the vote.
+- **Parking is time-boxed.** A park runs from the first park of the same work
+  and cannot be renewed past `branches.parked.max_age_days`; after that the
+  work is completed or put to the vote. A branch held up by something real is
+  blocked on a named blocker, which is not parking. Design and the decision
+  record: `CLAUDE/Plan/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.
 
 ### Hierarchical Structure
 
@@ -798,8 +815,8 @@ Never force-remove a teammate's worktree or force-delete its branch
 (`worktree remove --force`, `branch -D`): both lose unmerged or uncommitted
 work, and `destructive_git` denies them. A worktree the reaper keeps names
 its reason (unmerged, unpushed, dirty, live process). Push or merge that
-work first, or drop the branch through the no-value route
-(`branch-reject request <branch>`).
+work first, or put the branch to the three votes
+(`.claude/hooks-daemon/bin/hooks-daemon branch-reject request <branch> --reasons '<why>'`; see Branch Practice).
 
 ### Avoiding Conflicts Between Teammates
 

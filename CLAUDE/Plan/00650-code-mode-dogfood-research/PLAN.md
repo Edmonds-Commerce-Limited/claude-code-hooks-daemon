@@ -140,7 +140,9 @@ Mode on for this repo's own sessions and proves the guards hold there.
   must refuse a script's call. Attempt 2026-12-08 NOT MEASURED: the nested
   `claude -p` has no credentials in this container ("Not logged in"), so no
   tool call was made; rig and rerun recipe in
-  [RESEARCH-fault-injection.md](RESEARCH-fault-injection.md)
+  [RESEARCH-fault-injection.md](RESEARCH-fault-injection.md). Partial live
+  evidence exists (the timeout cell): journal entry
+  `JOURNAL/2026-12-08/221819Z-finding-d0cd80.md`
 - [x] ✅ **Task 4.3**: Record the release consequences under
   `CLAUDE/UPGRADES/UNRELEASED/`: the callout
   `release-notes/001-decision-hooks-fail-closed.md`. No config-changes

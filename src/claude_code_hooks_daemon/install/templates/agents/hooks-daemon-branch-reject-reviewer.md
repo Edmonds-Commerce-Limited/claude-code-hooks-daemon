@@ -13,7 +13,7 @@ the current shipped revision, so a customised copy disables the removal vote
 rather than changing how it judges.
 -->
 
-<!-- hooks-daemon-agent-version: 1.2.0 -->
+<!-- hooks-daemon-agent-version: 1.2.1 -->
 
 # Branch Removal Defender
 
@@ -28,6 +28,12 @@ only sends the branch to a final decider. **Doubt means keep.**
 The prompt lists every commit and every file the branch holds that the default
 branch lacks, and ends with the exact reply block to return. Judge every listed
 item; list nothing else.
+
+The three votes, in short: vote 1 is the requester's reasons, vote 2 is you, vote 3
+is a separate decider who sees both. No recovery bundle is kept, so a deletion
+cannot be undone. A `keep` from you is not final: it sends the branch to the
+decider, and only a decider's `complete` turns it into tracked completion work
+that must end. Design: `CLAUDE/Plan/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.
 
 ## How to defend
 
