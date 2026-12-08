@@ -539,7 +539,12 @@ class SelfMatchingProcessProbeHandler(PreToolUseHandlerBase):
             '- `kill -0 "$pid"` / `ps -o pid= -p "$pid"` with a REAL pid. `$!` '
             "after `setsid` is the wrapper's pid, not the job's.\n"
             "- `ps aux | grep foo | grep -v grep` — the filter excludes its own "
-            "line.\n\n"
+            "line.\n"
+            "- `ps … | grep -v foo` — an inverted grep only EXCLUDES lines, so "
+            "it cannot report a false match.\n"
+            "- `ps -o args= -p 4242 | grep …` — selecting by a literal pid "
+            "(`-p`, `-q`) or session (`-s`, numeric `-g`) never lists this "
+            "pipeline. `-g $$`, `--ppid` and an expanded `$pid` are still judged.\n\n"
             "**Also blocked — waiting on a WRAPPER's `$!`** "
             "(`R-WAIT-ON-WRAPPER-PID`). `setsid nohup ./job.bash &` makes `$!` "
             "the pid of `setsid`, which forks and whose parent exits at once, "
@@ -800,6 +805,45 @@ class SelfMatchingProcessProbeHandler(PreToolUseHandlerBase):
                     "`probe_demo_job` reads as a class/function name to "
                     "lsp_enforcement, which denies the first symbol-lookup grep "
                     "of a session and would fail this ALLOW case in a live run."
+                ),
+                test_type=TestType.ADVISORY,
+                recommended_model=RecommendedModel.HAIKU,
+                requires_main_thread=False,
+            ),
+            AcceptanceTest(
+                title="ps piped to an inverted grep is allowed",
+                command=(
+                    "ps -o pid,etimes,pcpu,args --forest -g $$ | cut -c1-400 "
+                    "| grep -v probe-demo-job"
+                ),
+                dispatch_as_bash=True,
+                description=(
+                    "Issue #491: `grep -v` EXCLUDES lines, so its own line in "
+                    "the ps output can only be dropped, never reported as found."
+                ),
+                expected_decision=Decision.ALLOW,
+                expected_message_patterns=[],
+                safety_notes=(
+                    "Read-only: lists this shell's own session and filters it. "
+                    "cut and grep are on pipe_blocker's cheap-filter whitelist."
+                ),
+                test_type=TestType.ADVISORY,
+                recommended_model=RecommendedModel.HAIKU,
+                requires_main_thread=False,
+            ),
+            AcceptanceTest(
+                title="ps selecting one pid, piped to grep, is allowed",
+                command="ps -o args= -p 1 | grep -o -E 'probe-demo-job [0-9]+'",
+                dispatch_as_bash=True,
+                description=(
+                    "Issue #491: `-p 1` lists one pre-existing process by "
+                    "number, so this pipeline's grep is never in the output."
+                ),
+                expected_decision=Decision.ALLOW,
+                expected_message_patterns=[],
+                safety_notes=(
+                    "Read-only. Exits 1 because pid 1's command line does not "
+                    "contain the pattern, which is the correct outcome."
                 ),
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
