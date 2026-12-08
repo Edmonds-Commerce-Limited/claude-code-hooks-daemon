@@ -123,6 +123,18 @@ def _plan_status_reader(repo: Path) -> Callable[[int], str | None]:
 #: network once per blocked branch each time. Only successful answers are kept.
 GH_CACHE_SECONDS = 60.0
 _GH_CACHE: dict[tuple[str, ...], tuple[float, str]] = {}
+#: The most answers kept; past it the oldest go, so a long-lived daemon never grows without bound.
+GH_CACHE_MAX_ENTRIES = 256
+
+
+def _evict_gh_cache(now: float) -> None:
+    """Drop every expired answer, then the oldest ones past ``GH_CACHE_MAX_ENTRIES``."""
+    for key in [k for k, (stamp, _a) in _GH_CACHE.items() if now - stamp >= GH_CACHE_SECONDS]:
+        del _GH_CACHE[key]
+    excess = len(_GH_CACHE) - GH_CACHE_MAX_ENTRIES
+    if excess > 0:
+        for key in sorted(_GH_CACHE, key=lambda k: _GH_CACHE[k][0])[:excess]:
+            del _GH_CACHE[key]
 
 
 def cached_gh(inner: GhRunner, scope: str = "") -> GhRunner:
@@ -130,11 +142,14 @@ def cached_gh(inner: GhRunner, scope: str = "") -> GhRunner:
 
     def run(args: Sequence[str]) -> str:
         key = (scope, *args)
+        now = time.monotonic()
+        _evict_gh_cache(now)
         hit = _GH_CACHE.get(key)
-        if hit is not None and time.monotonic() - hit[0] < GH_CACHE_SECONDS:
+        if hit is not None:
             return hit[1]
         answer = inner(args)
         _GH_CACHE[key] = (time.monotonic(), answer)
+        _evict_gh_cache(time.monotonic())
         return answer
 
     return run

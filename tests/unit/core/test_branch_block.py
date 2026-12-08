@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core import branch_block
 from claude_code_hooks_daemon.core.branch_block import (
     BranchBlockError,
     Lookups,
@@ -325,6 +326,20 @@ class TestGhCache:
         cached = default_lookups_gh_cache(gh, "ttl-test")
         assert [cached(["api", "repos/x/y/issues/5"]) for _ in range(3)] == ["open\n"] * 3
         assert len(gh.calls) == 1
+
+    def test_expired_entries_are_evicted_on_access(self) -> None:
+        stale = ("old-scope", "api", "x")
+        branch_block._GH_CACHE[stale] = (time.monotonic() - 2 * branch_block.GH_CACHE_SECONDS, "x")
+        cached = default_lookups_gh_cache(_Gh({"5": "open"}), "evict-test")
+        cached(["api", "repos/x/y/issues/5"])
+        assert stale not in branch_block._GH_CACHE
+
+    def test_the_cache_is_bounded(self) -> None:
+        gh = _Gh({str(n): "open" for n in range(branch_block.GH_CACHE_MAX_ENTRIES + 20)})
+        cached = default_lookups_gh_cache(gh, "bound-test")
+        for n in range(branch_block.GH_CACHE_MAX_ENTRIES + 20):
+            cached(["api", f"repos/x/y/issues/{n}"])
+        assert len(branch_block._GH_CACHE) <= branch_block.GH_CACHE_MAX_ENTRIES
 
     def test_a_failure_is_not_cached(self) -> None:
         gh = _Gh(broken=True)
