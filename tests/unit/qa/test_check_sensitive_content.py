@@ -586,17 +586,36 @@ class TestUnreadableFileIsReportedNotSilentlyDropped:
     def test_binary_file_is_reported_as_a_violation(self, tmp_path: Path) -> None:
         config = tmp_path / "hooks-daemon.yaml"
         _write_config(config)
-        (tmp_path / "blob.bin").write_bytes(b"\xff\xfe\x00\x01")
+        (tmp_path / "blob.bin").write_bytes(b"\xff\xfe\x01\x02")
 
         data = _run_checker(tmp_path, config)
 
         assert data["summary"]["passed"] is False
         assert any(v["rule"] == "unreadable-file" for v in data["violations"])
 
+    def test_png_like_binary_is_out_of_scope_not_a_violation(self, tmp_path: Path) -> None:
+        config = tmp_path / "hooks-daemon.yaml"
+        _write_config(config)
+        (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe")
+
+        data = _run_checker(tmp_path, config)
+
+        assert data["violations"] == []
+        assert data["summary"]["passed"] is True
+
+    def test_undecodable_text_file_is_still_reported(self, tmp_path: Path) -> None:
+        config = tmp_path / "hooks-daemon.yaml"
+        _write_config(config)
+        (tmp_path / "latin1.txt").write_bytes(b"caf\xe9\n")
+
+        data = _run_checker(tmp_path, config)
+
+        assert any(v["rule"] == "unreadable-file" for v in data["violations"])
+
     def test_unreadable_files_still_count_toward_files_scanned(self, tmp_path: Path) -> None:
         config = tmp_path / "hooks-daemon.yaml"
         _write_config(config)
-        (tmp_path / "blob.bin").write_bytes(b"\xff\xfe\x00\x01")
+        (tmp_path / "blob.bin").write_bytes(b"\xff\xfe\x01\x02")
 
         data = _run_checker(tmp_path, config)
 
@@ -607,7 +626,7 @@ class TestUnreadableFileIsReportedNotSilentlyDropped:
         terms_file.write_text("zzqx-nonsense-term\n")
         config = tmp_path / "hooks-daemon.yaml"
         _write_config(config, secret_word_list_path=terms_file.name)
-        (tmp_path / "zzqx-nonsense-term.bin").write_bytes(b"\xff\xfe\x00\x01")
+        (tmp_path / "zzqx-nonsense-term.bin").write_bytes(b"\xff\xfe\x01\x02")
 
         data = _run_checker(tmp_path, config)
 

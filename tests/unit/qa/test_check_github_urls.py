@@ -199,6 +199,14 @@ class TestWhereItLooks:
         assert len(unreadable) == 1
         assert "docs/logo.png" in unreadable[0]
 
+    def test_a_png_like_binary_is_out_of_scope_not_unreadable(self, tmp_path: Path) -> None:
+        """A binary file carries no URL to judge: it is skipped, never reported."""
+        (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe")
+        unreadable: list[str] = []
+
+        assert checker.find_violations(tmp_path, unreadable=unreadable) == []
+        assert unreadable == []
+
     def test_a_clean_readable_tree_reports_nothing_unreadable(self, tmp_path: Path) -> None:
         """The other half — otherwise the sink could be noise nobody can read."""
         _write(tmp_path, "docs/guide.md", "no urls here\n")
