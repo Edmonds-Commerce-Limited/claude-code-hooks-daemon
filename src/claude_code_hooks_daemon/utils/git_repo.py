@@ -928,7 +928,7 @@ def meta_worktree_for_checkout(checkout: Path) -> Path | None:
     from the main checkout, where the meta worktree sits. None in ``tree`` storage,
     outside a repository, or when the main checkout cannot be placed.
     """
-    spec = _meta_spec_for_checkout(checkout)
+    spec = meta_spec_for_checkout(checkout)
     return spec.worktree.resolve() if spec is not None else None
 
 
@@ -938,11 +938,11 @@ def meta_branch_for_checkout(checkout: Path) -> str | None:
     None in ``tree`` storage or outside a repository, so every caller's default
     behaviour is untouched.
     """
-    spec = _meta_spec_for_checkout(checkout)
+    spec = meta_spec_for_checkout(checkout)
     return spec.branch if spec is not None else None
 
 
-def _meta_spec_for_checkout(checkout: Path) -> MetaWorktreeSpec | None:
+def meta_spec_for_checkout(checkout: Path) -> MetaWorktreeSpec | None:
     """The meta worktree spec of the repository ``checkout`` belongs to, else None.
 
     The meta worktree sits under the MAIN checkout, so that is found through the

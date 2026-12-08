@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, Protocol
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_park import is_content_free, walk_park_range
-from claude_code_hooks_daemon.core.worktree_side import is_meta_branch
+from claude_code_hooks_daemon.core.worktree_side import MetaBranch, resolve_meta_branch
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -954,10 +954,13 @@ def classify_branch(
     line_names: Sequence[str] = (),
     line_targets: Sequence[str] | None = None,
     remote_listing: RemoteSource | None = None,
+    meta_branch: MetaBranch | None = None,
 ) -> BranchClassification:
     """Classify one branch, returning its tier or the reason it is refused.
 
     Args:
+        meta_branch: The plans meta branch, resolved once by a caller judging many
+            branches. None resolves it for this call.
         line_names: Globs naming integration lines. A branch matching one is proved
             merged against ``line_targets`` ONLY (the default branch; ``protected_ref``
             when None), never against another line, and is otherwise refused with
@@ -995,7 +998,9 @@ def classify_branch(
             refusal=REFUSAL_CURRENT_BRANCH,
             detail=_REFUSAL_DETAIL[REFUSAL_CURRENT_BRANCH],
         )
-    if matches_any_glob(name, protected_names) or is_meta_branch(repo, name):
+    if matches_any_glob(name, protected_names) or (
+        meta_branch or resolve_meta_branch(repo)
+    ).is_branch(name):
         return BranchClassification(
             name=name,
             refusal=REFUSAL_PROTECTED,
@@ -1392,6 +1397,7 @@ def delete_branches(
             outside the fetched refs. None makes no network call.
     """
     listing = LazyRemoteRefs(repo, remote) if remote is not None else None
+    meta_branch = resolve_meta_branch(repo)
 
     def classify(name: str, *, ignore_worktree: bool = False) -> BranchClassification:
         return classify_branch(
@@ -1405,6 +1411,7 @@ def delete_branches(
             line_names=line_names,
             line_targets=line_targets,
             remote_listing=listing,
+            meta_branch=meta_branch,
         )
 
     def explained(verdict: BranchClassification) -> BranchClassification:

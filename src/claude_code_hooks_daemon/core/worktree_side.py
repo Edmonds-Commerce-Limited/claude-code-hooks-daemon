@@ -301,12 +301,32 @@ def classify_listing(
     return classify_worktree_records(records, main_checkout, common_git_dir)
 
 
+@dataclass(frozen=True)
+class MetaBranch:
+    """The plans meta branch of a repository, resolved once (``name`` None in ``tree`` storage).
+
+    A caller judging many branches resolves it once and passes it down, so the
+    config is parsed once rather than once per branch.
+    """
+
+    name: str | None
+
+    def is_branch(self, candidate: str) -> bool:
+        """Whether ``candidate`` is the meta branch."""
+        return self.name is not None and self.name == candidate
+
+
+def resolve_meta_branch(repo: Path) -> MetaBranch:
+    """The meta branch of the repository ``repo`` is any checkout of (one config read)."""
+    return MetaBranch(meta_branch_for_checkout(repo))
+
+
 def is_meta_branch(repo: Path, name: str) -> bool:
     """Whether ``name`` is the plans meta branch of ``repo``, which no sweep may judge or delete.
 
     Always False in ``tree`` storage. ``repo`` is any checkout of the repository.
     """
-    return meta_branch_for_checkout(repo) == name
+    return resolve_meta_branch(repo).is_branch(name)
 
 
 def mark_origin(worktree: Path, main_checkout: Path) -> None:

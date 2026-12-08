@@ -1110,11 +1110,28 @@ class PlanWorkflowConfig(BaseModel):
         description="Repo-relative path of the shared worktree of the meta branch",
     )
 
-    @field_validator("directory", "workflow_docs", "meta_worktree")
+    @field_validator("directory", "workflow_docs")
     @classmethod
     def validate_paths_are_repo_relative(cls, value: str) -> str:
         """Plan directory / workflow docs are repository-relative (Plan 00303)."""
         return _repo_relative_path(value, "plan_workflow path")
+
+    @field_validator("meta_worktree")
+    @classmethod
+    def validate_meta_worktree_is_untracked_subdirectory(cls, value: str) -> str:
+        """The meta worktree is a proper subdirectory of ``untracked/`` (Plan 00649).
+
+        It is a git worktree checkout; ``.``, ``src`` or any tracked directory
+        would nest a second checkout inside the code tree.
+        """
+        normalised = _repo_relative_path(value, "plan_workflow.meta_worktree")
+        parts = normalised.split("/")
+        if parts[0] != "untracked" or len(parts) < 2 or ".." in parts:
+            raise ValueError(
+                f"plan_workflow.meta_worktree must be a subdirectory of 'untracked/', "
+                f"got {value!r}"
+            )
+        return normalised
 
     enforce_claude_code_sync: bool = Field(
         default=False,

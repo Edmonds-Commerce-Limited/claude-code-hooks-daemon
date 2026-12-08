@@ -41,7 +41,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
-from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from claude_code_hooks_daemon.constants.layout import CORE_VENDORED_BUILD_DIR_NAMES
@@ -308,32 +307,9 @@ class ProjectLayout:
         """
         return _is_under(rel_path, self.remote_docs_dir)
 
-    def is_plan_path(self, rel_path: str, project_root: Path | None = None) -> bool:
-        """True when ``rel_path`` is under the configured plan directory.
-
-        With ``project_root`` and a meta worktree configured (hybrid storage),
-        a path whose realpath lies inside the meta worktree is a plan path too.
-        """
-        if _is_under(rel_path, self.plan_dir):
-            return True
-        if project_root is None:
-            return False
-        return self.logical_plan_path(project_root / rel_path, project_root) is not None
-
-    def logical_plan_path(self, path: Path, project_root: Path) -> str | None:
-        """Map a path resolving into the meta worktree to its logical plan path.
-
-        Returns the ``<plan_dir>/<folder>/...`` path the meta worktree file is
-        mounted at, or None when storage is ``tree`` or the realpath is not
-        inside the meta worktree.
-        """
-        if not self.meta_worktree:
-            return None
-        worktree = (project_root / self.meta_worktree).resolve()
-        resolved = path.resolve()
-        if not resolved.is_relative_to(worktree) or resolved == worktree:
-            return None
-        return f"{self.plan_dir.strip('/')}/{resolved.relative_to(worktree).as_posix()}"
+    def is_plan_path(self, rel_path: str) -> bool:
+        """True when ``rel_path`` is under the configured plan directory."""
+        return _is_under(rel_path, self.plan_dir)
 
     @classmethod
     def built_in_default(cls) -> ProjectLayout:
