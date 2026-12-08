@@ -487,8 +487,16 @@ def _merged_distinct(repo: Path, name: str) -> str:
     return _git(repo, "rev-parse", name)
 
 
-def _keep(repo: Path, tip: str, *, days_ago: float, reason: str = "audit") -> None:
-    keep_branch(repo, [tip], reason=reason, remote="origin", user="t", now=NOW - days_ago * DAY)
+def _keep(repo: Path, tip: str, branch: str, *, days_ago: float, reason: str = "audit") -> None:
+    keep_branch(
+        repo,
+        [tip],
+        branch=branch,
+        reason=reason,
+        remote="origin",
+        user="t",
+        now=NOW - days_ago * DAY,
+    )
 
 
 class TestMergedPool:
@@ -498,24 +506,33 @@ class TestMergedPool:
         assert record.stale is True and record.kept_reason is None
 
     def test_kept_merged_inside_its_age_is_not_stale(self, repo: Path) -> None:
-        _keep(repo, _merged_distinct(repo, "done"), days_ago=2)
+        _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=2)
         record = build_inventory(repo, _config(), now=NOW).records["done"]
         assert record.stale is False
         assert record.kept_reason == "audit" and record.kept_by == "t"
         assert record.kept_at == NOW - 2 * DAY
 
+    def test_a_keep_covers_only_its_branch_not_one_at_the_same_tip(self, repo: Path) -> None:
+        tip = _merged_distinct(repo, "kept")
+        _git(repo, "branch", "twin", "kept")
+        age_branch_reflog(repo, "twin")
+        _keep(repo, tip, "kept", days_ago=2)
+        records = build_inventory(repo, _config(), now=NOW).records
+        assert records["kept"].kept_reason == "audit" and records["kept"].stale is False
+        assert records["twin"].kept_reason is None and records["twin"].stale is True
+
     def test_a_lapsed_keep_is_stale_again(self, repo: Path) -> None:
-        _keep(repo, _merged_distinct(repo, "done"), days_ago=31)
+        _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=31)
         record = build_inventory(repo, _config(), now=NOW).records["done"]
         assert record.stale is True and record.kept_reason == "audit"
 
     def test_a_keep_stamped_in_the_future_has_age_zero_and_is_not_stale(self, repo: Path) -> None:
-        _keep(repo, _merged_distinct(repo, "done"), days_ago=-400)
+        _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=-400)
         record = build_inventory(repo, _config(), now=NOW).records["done"]
         assert record.stale is False and record.kept_reason == "audit"
 
     def test_merged_max_age_override(self, repo: Path) -> None:
-        _keep(repo, _merged_distinct(repo, "done"), days_ago=6)
+        _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=6)
         config = _config(merged={"max_age_days": 5})
         assert build_inventory(repo, config, now=NOW).records["done"].stale is True
 
@@ -531,7 +548,7 @@ class TestMergedPool:
 
     def test_merged_exactly_at_cap_allows_with_a_warning(self, repo: Path) -> None:
         for name in ("a", "b"):
-            _keep(repo, _merged_distinct(repo, name), days_ago=1)
+            _keep(repo, _merged_distinct(repo, name), name, days_ago=1)
         verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
         assert verdict.decision == "warn"
         assert verdict.rule_id is None
@@ -539,7 +556,7 @@ class TestMergedPool:
 
     def test_merged_over_cap_heading_says_over(self, repo: Path) -> None:
         for name in ("a", "b", "c"):
-            _keep(repo, _merged_distinct(repo, name), days_ago=1)
+            _keep(repo, _merged_distinct(repo, name), name, days_ago=1)
         verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
         assert "are over the cap" in "\n".join(verdict.lines)
 
@@ -564,7 +581,7 @@ class TestMergedPool:
 
     def test_merged_over_cap_denies_with_its_own_rule_and_clean_line(self, repo: Path) -> None:
         for name in ("a", "b", "c"):
-            _keep(repo, _merged_distinct(repo, name), days_ago=1)
+            _keep(repo, _merged_distinct(repo, name), name, days_ago=1)
         verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
         assert verdict.decision == "deny"
         assert verdict.rule_id == RuleID.BRANCH_MERGED_POOL
@@ -683,14 +700,14 @@ class TestMergedPool:
         assert off.decision == "allow"
 
     def test_json_carries_kept_fields(self, repo: Path) -> None:
-        _keep(repo, _merged_distinct(repo, "done"), days_ago=2)
+        _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=2)
         document = report_json(build_inventory(repo, _config(), now=NOW), cap=10, config=_config())
         record = next(r for r in document["branches"] if r["name"] == "done")
         assert record["kept_reason"] == "audit" and record["stale"] is False
         assert record["kept_at"] == NOW - 2 * DAY
 
     def test_sweep_report_shows_kept_and_stale(self, repo: Path) -> None:
-        _keep(repo, _merged_distinct(repo, "kept1"), days_ago=2)
+        _keep(repo, _merged_distinct(repo, "kept1"), "kept1", days_ago=2)
         _merged_distinct(repo, "loose")
         inventory = build_inventory(repo, _config(), now=NOW)
         text = "\n".join(render_report(inventory, _config(), cap=10))
@@ -706,7 +723,7 @@ class TestMergedPool:
         assert "past branches.merged.max_age_days" not in text
 
     def test_sweep_names_a_lapsed_keep_with_its_age_limit(self, repo: Path) -> None:
-        _keep(repo, _merged_distinct(repo, "old"), days_ago=31)
+        _keep(repo, _merged_distinct(repo, "old"), "old", days_ago=31)
         text = "\n".join(
             render_report(build_inventory(repo, _config(), now=NOW), _config(), cap=10)
         )
@@ -724,7 +741,7 @@ class TestPoolPassHonoursTheBudget:
         _merged_distinct(repo, "done")
         calls: list[str] = []
         real_park_count = branch_inventory._park_count
-        real_read_keeps = branch_inventory.read_keeps
+        real_read_keeps = branch_inventory.read_branch_keeps
 
         def park_count(*args: Any, **kwargs: Any) -> int | None:
             calls.append("park_count")
@@ -735,7 +752,7 @@ class TestPoolPassHonoursTheBudget:
             return real_read_keeps(*args, **kwargs)
 
         monkeypatch.setattr(branch_inventory, "_park_count", park_count)
-        monkeypatch.setattr(branch_inventory, "read_keeps", read_keeps)
+        monkeypatch.setattr(branch_inventory, "read_branch_keeps", read_keeps)
         inventory = build_inventory(repo, _config(sweep={"budget_ms": 0}), now=NOW)
         assert calls == []
         assert inventory.records["held"].park_count is None

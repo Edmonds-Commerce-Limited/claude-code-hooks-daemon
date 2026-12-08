@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from claude_code_hooks_daemon.config.models import DEFAULT_STACK_MAX_DEPTH, BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core.branch_keep import read_keeps
+from claude_code_hooks_daemon.core.branch_keep import read_branch_keeps
 from claude_code_hooks_daemon.core.branch_park import (
     ParkRecord,
     park_covers_tip,
@@ -1615,13 +1615,19 @@ def _with_merged_pool(
     merged = {name: r for name, r in records.items() if pool_of(r.state) == Pool.MERGED}
     if not merged or not run.within_budget():
         return dict(records)
-    tips = {t for r in merged.values() for t in (r.local_tip, r.remote_tip) if t is not None}
-    keeps = read_keeps(run.repo, tips, config.remote)
+    # By name AND tip (issue #487): a keep of one branch never covers another at its tip.
+    keeps = read_branch_keeps(
+        run.repo,
+        {
+            name: [t for t in (r.local_tip, r.remote_tip) if t is not None]
+            for name, r in merged.items()
+        },
+        config.remote,
+    )
     max_age = config.effective_pool_max_age(Pool.MERGED)
     updated = dict(records)
     for name, record in merged.items():
-        held = [keeps[t] for t in (record.local_tip, record.remote_tip) if t in keeps]
-        keep = max(held, key=lambda candidate: candidate.at, default=None)
+        keep = keeps.get(name)
         if keep is not None:
             # A keep stamped by a fast clock counts as made now: its age is never negative.
             lapsed = max(0.0, moment - keep.at) / _SECONDS_PER_DAY >= max_age

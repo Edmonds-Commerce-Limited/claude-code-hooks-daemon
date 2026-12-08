@@ -8183,7 +8183,6 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.core.branch_creation import (
         LABELS_RELATIVE_PATH,
         clear_label_stale,
-        clear_label_stale_at_tips,
     )
     from claude_code_hooks_daemon.core.branch_keep import (
         BranchKeepError,
@@ -8220,6 +8219,7 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
             lifted = lift_keep(
                 repo,
                 tips,
+                branch=args.name,
                 reason=args.reason or "",
                 remote=branches.remote,
                 user=user or "unknown",
@@ -8240,23 +8240,24 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
         result = keep_branch(
             repo,
             tips,
+            branch=args.name,
             reason=args.reason or "",
             remote=branches.remote,
             user=user or "unknown",
             now=time.time(),
         )
     except BranchKeepSameReason as e:
-        # Already kept at this tip: the guard's snapshot must agree all the same.
+        # Already kept: the guard's snapshot must agree all the same. Only this
+        # branch's label: a keep never covers a same-tip sibling (issue #487).
         clear_label_stale(repo / LABELS_RELATIVE_PATH, args.name)
-        clear_label_stale_at_tips(repo / LABELS_RELATIVE_PATH, tips)
         print(f"ERROR: branch-keep: {e}", file=sys.stderr)
         return 2
     except BranchKeepError as e:
         print(f"ERROR: branch-keep: {e}", file=sys.stderr)
         return 1
     print(f"Kept {args.name}: {args.reason}")
+    print(f"The keep follows the name {args.name}: renaming the branch drops it.")
     clear_label_stale(repo / LABELS_RELATIVE_PATH, args.name)
-    clear_label_stale_at_tips(repo / LABELS_RELATIVE_PATH, tips)
     if not result.pushed:
         print(f"WARNING: the push failed ({result.push_error}); the local keep stands.")
         print(f"Retry: {result.retry_command}")
@@ -15988,7 +15989,9 @@ def build_parser() -> argparse.ArgumentParser:
     # branch-keep command (Plan 00571 Phase 3)
     parser_branch_keep = subparsers.add_parser(
         "branch-keep",
-        help="Keep a merged branch on purpose (a note on its tip, pushed); an unkept merged "
+        help="Keep a merged branch on purpose (a note on its tip naming the branch, pushed); "
+        "the keep follows the branch NAME, so a rename drops it and another branch at the same "
+        "commit is not kept. An unkept merged "
         "branch is stale, a keep lapses after branches.merged.max_age_days. --lift removes a "
         "keep that has no reason left to stand, so the branch is eligible for "
         "`branch-sweep --clean` again",
