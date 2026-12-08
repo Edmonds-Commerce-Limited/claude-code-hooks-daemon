@@ -76,6 +76,15 @@ UV_PROJECT_ENVIRONMENT="$VENV_DIR" uv sync --frozen --all-extras --python "$PYTH
 printf 'HOOKS_DAEMON_ROOT_DIR="%s"\n' "\$PROJECT_PATH" > .claude/hooks-daemon.env
 echo "Wrote .claude/hooks-daemon.env"
 
+# Plan 00650: the tracked .claude/settings.json is THIS repository's live file;
+# clients receive the version-blind .claude/settings.template.json. Applying the
+# template through the gated merge adds `onFailure: "block"` to the decision
+# hooks only when the installed Claude Code is known to honour it, and is a
+# no-op otherwise or when the file is already current.
+"$VENV_DIR/bin/python" -m claude_code_hooks_daemon.daemon.cli settings-merge \
+    --client .claude/settings.json --new-default .claude/settings.template.json \
+    --old-default .claude/settings.template.json
+
 ./bin/hooks-daemon restart
 ./bin/hooks-daemon status
 

@@ -64,7 +64,7 @@ def test_install_py_forwarder_hooks_match_catalogue() -> None:
 
 
 def test_tracked_settings_json_matches_catalogue() -> None:
-    settings = json.loads((_REPO_ROOT / ".claude" / "settings.json").read_text())
+    settings = json.loads((_REPO_ROOT / ".claude" / "settings.template.json").read_text())
     assert set(settings["hooks"].keys()) == _wired_json_keys_excluding_status_line()
 
 
@@ -114,7 +114,7 @@ def test_tracked_settings_json_forwarders_are_canonical() -> None:
     # version nobody has read, so every forwarder in it must be the version-blind
     # canonical entry: no `onFailure`, which an older Claude Code may reject
     # (Plan 00650 Task 2.2). Only the version-aware settings merge adds it.
-    settings = json.loads((_REPO_ROOT / ".claude" / "settings.json").read_text())
+    settings = json.loads((_REPO_ROOT / ".claude" / "settings.template.json").read_text())
     for json_key, bash_key in HOOK_EVENTS_IN_SETTINGS.items():
         assert _forwarders(settings, json_key, bash_key) == [canonical_hook_entry(bash_key)]
 

@@ -305,7 +305,7 @@ cd "$PROJECT_ROOT"
 # Derived paths — VENV_PYTHON populated after ensure_venv returns the real path
 VENV_PYTHON=""
 EXAMPLE_CONFIG="$DAEMON_DIR/.claude/hooks-daemon.yaml.example"
-SETTINGS_JSON_SOURCE="$DAEMON_DIR/.claude/settings.json"
+SETTINGS_JSON_SOURCE="$DAEMON_DIR/.claude/settings.template.json"
 
 # ============================================================
 # Step 1: Safety checks

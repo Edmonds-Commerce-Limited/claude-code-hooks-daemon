@@ -1274,7 +1274,13 @@ fi
 # default, so there is no `.example` to resolve — copying that file before the
 # checkout is the whole job. Without this the merge preserves every client value
 # and upgrades none, which is safe but never delivers a new recommendation.
-OLD_DEFAULT_SETTINGS_SOURCE="$DAEMON_DIR/.claude/settings.json"
+#
+# Plan 00650: the shipped default is `.claude/settings.template.json`; a checkout
+# from before that split shipped `.claude/settings.json` itself, so fall back.
+OLD_DEFAULT_SETTINGS_SOURCE="$DAEMON_DIR/.claude/settings.template.json"
+if [ ! -f "$OLD_DEFAULT_SETTINGS_SOURCE" ]; then
+    OLD_DEFAULT_SETTINGS_SOURCE="$DAEMON_DIR/.claude/settings.json"
+fi
 if [ -f "$OLD_DEFAULT_SETTINGS_SOURCE" ]; then
     HOOKS_DAEMON_OLD_DEFAULT_SETTINGS="$(mktemp "${TMPDIR:-/tmp}/hooks_daemon_from_settings_XXXXXX.json")"
     cp "$OLD_DEFAULT_SETTINGS_SOURCE" "$HOOKS_DAEMON_OLD_DEFAULT_SETTINGS"

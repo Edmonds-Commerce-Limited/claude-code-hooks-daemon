@@ -84,7 +84,9 @@ def test_fallback_refresh_interval_matches_the_shipped_default() -> None:
     while the session is idle, which is the defect Plan 00175 closed.
     """
     fallback = _fallback_settings()["statusLine"]
-    shipped = json.loads((_REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    shipped = json.loads(
+        (_REPO_ROOT / ".claude" / "settings.template.json").read_text(encoding="utf-8")
+    )
 
     assert fallback.get("refreshInterval") == RECOMMENDED_REFRESH_INTERVAL_S
     assert shipped["statusLine"]["refreshInterval"] == RECOMMENDED_REFRESH_INTERVAL_S
