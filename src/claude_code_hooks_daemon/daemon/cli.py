@@ -11938,18 +11938,22 @@ def cmd_worktree_reap(
             f"(not agent-* or WorktreeCreate-recorded); delete it with "
             f"`{branch_cleanup.sweep_clean_command()}`"
         )
-    if not states and not orphans:
+    if not states and not orphans and not only:
         print("No agent worktrees found.")
         return 0
 
+    unmatched = 0
     if only:
-        # Naming one narrows the TARGET; it never overrides the predicate, so a
-        # named worktree that is not reapable is still refused below.
-        states = tuple(state for state in states if state.name == only)
-        if not states:
-            # A typo that quietly does nothing reads exactly like success.
-            print(f"No agent worktree named {only!r}. Run without --only to list them.")
-            return 1
+        # Naming some narrows the TARGETS; it never overrides the predicate, so a
+        # named worktree that is not reapable is still refused below. A name that
+        # matches nothing is reported on its own and the others carry on.
+        listed = {state.name for state in states}
+        for name in dict.fromkeys(only):
+            if name not in listed:
+                # A typo that quietly does nothing reads exactly like success.
+                unmatched += 1
+                print(f"No agent worktree named {name!r}. Run without --only to list them.")
+        states = tuple(state for state in states if state.name in only)
 
     # A live agent's worktree and branch are never reaped: a `running` work-queue
     # record or a git lock marks them, whatever the predicate below says.
@@ -12159,7 +12163,7 @@ def cmd_worktree_reap(
             f"{len(orphans)} branch(es) have no worktree at all. "
             "Re-run with --reap-branches to delete the merged ones."
         )
-    return 1 if refused or unmerged else 0
+    return 1 if refused or unmerged or unmatched else 0
 
 
 def cmd_skill_scan(args: argparse.Namespace) -> int:
@@ -15294,8 +15298,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser_worktree_reap.add_argument(
         "--only",
         metavar="NAME",
+        action="append",
         default=None,
-        help="Act on this worktree alone (still subject to the same safety checks)",
+        help=(
+            "Act on this worktree alone (still subject to the same safety checks). "
+            "May be given more than once to act on several; each gets its own result "
+            "line, and a name matching no worktree is reported and makes the exit code "
+            "non-zero"
+        ),
     )
     # Separate from --reap on purpose (Plan 00352): someone with --reap in a
     # script agreed to remove worktrees and their attached branches, and must

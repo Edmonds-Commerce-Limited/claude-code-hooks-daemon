@@ -343,7 +343,7 @@ class TestActingOnOneWorktree:
     def test_only_the_named_worktree_is_removed(
         self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        _reap(_args(reap=True, only="agent-clean-1"), run_fn=git)
+        _reap(_args(reap=True, only=["agent-clean-1"]), run_fn=git)
         removed = [call for call in git.mutations if call[0] == "worktree"]
         assert len(removed) == 1
         assert "agent-clean-1" in removed[0][2]
@@ -352,14 +352,14 @@ class TestActingOnOneWorktree:
         self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """Naming one is a choice of TARGET, never an override of the check."""
-        _reap(_args(reap=True, only="agent-dirty-2"), run_fn=git)
+        _reap(_args(reap=True, only=["agent-dirty-2"]), run_fn=git)
         assert git.mutations == []
 
     def test_an_unknown_name_is_an_error_not_a_silent_no_op(
         self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A typo that quietly does nothing reads exactly like success."""
-        exit_code = _reap(_args(reap=True, only="agent-typo-9"), run_fn=git)
+        exit_code = _reap(_args(reap=True, only=["agent-typo-9"]), run_fn=git)
         assert exit_code != 0
         assert git.mutations == []
         assert "agent-typo-9" in capsys.readouterr().out
@@ -367,10 +367,81 @@ class TestActingOnOneWorktree:
     def test_the_report_narrows_too(
         self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        _reap(_args(only="agent-clean-1"), run_fn=git)
+        _reap(_args(only=["agent-clean-1"]), run_fn=git)
         out = capsys.readouterr().out
         assert "agent-clean-1" in out
         assert "agent-dirty-2" not in out
+
+
+_TWO_CLEAN_LISTING = """worktree /repo
+HEAD aaa
+branch refs/heads/main
+
+worktree /repo/.claude/worktrees/agent-clean-1
+HEAD bbb
+branch refs/heads/agent-clean-1
+
+worktree /repo/.claude/worktrees/agent-clean-2
+HEAD ccc
+branch refs/heads/agent-clean-2
+"""
+
+
+class TestRepeatedOnly:
+    """GitHub #494: a repeated `--only` once kept the last name and dropped the rest."""
+
+    def test_the_flag_is_repeatable_on_the_command_line(self) -> None:
+        from claude_code_hooks_daemon.daemon.cli import build_parser
+
+        parsed = build_parser().parse_args(["worktree-reap", "--only", "a", "--only", "b"])
+        assert parsed.only == ["a", "b"]
+
+    def test_the_help_says_the_flag_may_repeat(self) -> None:
+        from claude_code_hooks_daemon.daemon.cli import build_parser
+
+        parser = build_parser()
+        subparsers = next(
+            action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+        )
+        help_text = subparsers.choices["worktree-reap"].format_help()
+        assert "more than once" in " ".join(help_text.split())
+
+    def test_two_named_worktrees_are_both_reaped(self, capsys: pytest.CaptureFixture[str]) -> None:
+        fake = _FakeGit(_TWO_CLEAN_LISTING)
+        exit_code = _reap(_args(reap=True, only=["agent-clean-1", "agent-clean-2"]), run_fn=fake)
+        removed = [call for call in fake.mutations if call[0] == "worktree"]
+        assert len(removed) == 2
+        out = capsys.readouterr().out
+        assert out.count("REAPED") == 2
+        assert exit_code == 0
+
+    def test_a_valid_and_an_unknown_name_reap_the_valid_and_fail(
+        self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        exit_code = _reap(_args(reap=True, only=["agent-typo-9", "agent-clean-1"]), run_fn=git)
+        removed = [call for call in git.mutations if call[0] == "worktree"]
+        assert len(removed) == 1
+        assert "agent-clean-1" in removed[0][2]
+        out = capsys.readouterr().out
+        assert "agent-typo-9" in out
+        assert "REAPED" in out
+        assert exit_code != 0
+
+    def test_a_refused_name_among_reapable_ones_still_fails_the_run(
+        self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        exit_code = _reap(_args(reap=True, only=["agent-clean-1", "agent-dirty-2"]), run_fn=git)
+        assert len([call for call in git.mutations if call[0] == "worktree"]) == 1
+        assert "KEEP" in capsys.readouterr().out
+        assert exit_code != 0
+
+    def test_a_single_name_is_unchanged(self, capsys: pytest.CaptureFixture[str]) -> None:
+        fake = _FakeGit(_TWO_CLEAN_LISTING)
+        exit_code = _reap(_args(reap=True, only=["agent-clean-2"]), run_fn=fake)
+        removed = [call for call in fake.mutations if call[0] == "worktree"]
+        assert len(removed) == 1
+        assert "agent-clean-2" in removed[0][2]
+        assert exit_code == 0
 
 
 class TestTheExitCode:
