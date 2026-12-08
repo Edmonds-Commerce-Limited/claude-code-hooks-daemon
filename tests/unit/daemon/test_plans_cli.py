@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.daemon.cli import cmd_find_plan
 from claude_code_hooks_daemon.daemon.plans_cli import cmd_plans
 from claude_code_hooks_daemon.handlers.utils.plan_numbering import next_plan_number_with_notice
@@ -184,3 +185,20 @@ class TestNumberingAcrossStores:
             tree / "CLAUDE" / "Plan" / "00002-x", "CLAUDE/Plan", tree, include_remote=False
         )
         assert number == "00002"
+
+    def test_config_is_loaded_once_per_allocation(
+        self, hybrid: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _plans(hybrid, "mount")
+        calls: list[Path] = []
+        original = Config.load_or_default
+
+        def counting(path: Path) -> Config:
+            calls.append(path)
+            return original(path)
+
+        monkeypatch.setattr(Config, "load_or_default", staticmethod(counting))
+        next_plan_number_with_notice(
+            hybrid / "CLAUDE" / "Plan" / "00002-x", "CLAUDE/Plan", hybrid, include_remote=False
+        )
+        assert len(calls) == 1
