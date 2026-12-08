@@ -16,15 +16,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.unit.core.test_branch_reject import _git, _issue, _tip, config, repo
+from tests.unit.core.test_branch_reject import REASONS, _git, _issue, _tip, config, repo
 
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core import branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
-    TIER_REJECTED_BUNDLED,
+    TIER_REJECTED_VOTED,
     RejectError,
     RejectStore,
-    bundle_path_for,
     read_ledger,
 )
 from claude_code_hooks_daemon.daemon.cli import cmd_delete_branch
@@ -65,7 +64,7 @@ def _fresh_verdict(repo: Path, store: RejectStore) -> None:
 
 
 class TestTheRouteThroughTheCli:
-    def test_a_valid_verdict_deletes_and_prints_both_restore_lines(
+    def test_a_valid_verdict_deletes_and_prints_the_restore_line_and_reasons(
         self,
         project: Path,
         store: RejectStore,
@@ -76,15 +75,16 @@ class TestTheRouteThroughTheCli:
         _fresh_verdict(project, store)
         assert cmd_delete_branch(_args(project)) == 0
         out = capsys.readouterr().out
-        bundle = bundle_path_for(project, config, "feat", tip)
-        assert TIER_REJECTED_BUNDLED in out
-        assert f"git fetch {bundle}" in out
+        assert TIER_REJECTED_VOTED in out
+        assert REASONS in out
+        assert "bundle" not in out
         assert f"git branch feat {tip}" in out
         assert not _exists(project)
         (line,) = read_ledger(project / config.ledger_path)
         assert line.tip == tip
+        assert line.reasons == REASONS
 
-    def test_the_json_output_names_the_tier_and_the_bundle(
+    def test_the_json_output_names_the_tier_and_carries_no_bundle(
         self,
         project: Path,
         store: RejectStore,
@@ -96,10 +96,9 @@ class TestTheRouteThroughTheCli:
         assert cmd_delete_branch(_args(project, format="json")) == 0
         payload = json.loads(capsys.readouterr().out)
         (classification,) = payload["classifications"]
-        assert classification["tier"] == TIER_REJECTED_BUNDLED
-        bundle = str(bundle_path_for(project, config, "feat", tip))
-        assert classification["recovery_bundle"] == bundle
-        assert any(bundle in command for command in payload["restore"])
+        assert classification["tier"] == TIER_REJECTED_VOTED
+        assert "recovery_bundle" not in classification
+        assert payload["restore"] == [f"git branch feat {tip}"]
 
     def test_no_verdict_refuses_and_names_the_route(
         self,
@@ -121,12 +120,10 @@ class TestTheRouteThroughTheCli:
         config: BranchRejectConfig,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        tip = _tip(project)
         _fresh_verdict(project, store)
         assert cmd_delete_branch(_args(project, dry_run=True)) == 0
-        assert TIER_REJECTED_BUNDLED in capsys.readouterr().out
+        assert TIER_REJECTED_VOTED in capsys.readouterr().out
         assert _exists(project)
-        assert not bundle_path_for(project, config, "feat", tip).exists()
         assert read_ledger(project / config.ledger_path) == []
 
 

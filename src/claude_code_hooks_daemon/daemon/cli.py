@@ -35,6 +35,7 @@ import logging
 import math
 import os
 import platform
+import shlex
 import shutil
 import socket
 import subprocess  # nosec B404 - subprocess used for daemon management (systemctl) only
@@ -8894,8 +8895,8 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             print(
                 "\nA branch whose content cannot be proven recoverable is deleted by "
                 "this command only through the no-value route: an independent "
-                "reviewer's verdict (`hooks-daemon branch-reject request <name> "
-                "--reasons '<why>'`). Otherwise finish "
+                "reviewer's verdict (`hooks-daemon branch-reject request <name>`, "
+                "stating why it should go). Otherwise finish "
                 "the work (merge it) or ask the human who owns the branch to decide.",
                 file=sys.stderr,
             )
@@ -8965,6 +8966,13 @@ def _delete_remote_branches(
             f"(no-value verdict; {carried})"
         )
         print(f"      requester's reasons: {removal.reasons or '(none recorded)'}")
+        _print_restore_lines(
+            (
+                f"git push {shlex.quote(removal.remote)} "
+                f"{removal.tip}:{shlex.quote(f'refs/heads/{removal.name}')}",
+            ),
+            file=sys.stdout,
+        )
     for line in refused:
         print(f"Skipped {line}", file=sys.stderr)
     if report.skipped or refused:
