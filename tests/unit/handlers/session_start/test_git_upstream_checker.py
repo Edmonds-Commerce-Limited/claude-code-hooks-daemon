@@ -171,7 +171,7 @@ class TestGoneBranchAdvisory:
         assert "git branch -D" in text  # only in the "Never use" warning
         assert "Never use `git branch -D`" in text
 
-    def test_unmerged_gone_advises_ask_human(self) -> None:
+    def test_unmerged_gone_advises_branch_reject_request(self) -> None:
         with (
             patch(_ROOT, return_value=_FAKE_ROOT),
             patch(_FETCH, return_value=True),
@@ -182,7 +182,8 @@ class TestGoneBranchAdvisory:
         text = "\n".join(result.context)
         assert "wip" in text
         assert "Do NOT delete" in text
-        assert "human" in text
+        assert "branch-reject request" in text
+        assert "human" not in text
 
     def test_behind_and_gone_combine(self) -> None:
         with (

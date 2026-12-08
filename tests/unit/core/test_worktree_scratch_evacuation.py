@@ -298,9 +298,9 @@ class TestBlockers:
         rep = dataclasses.replace(report(root, row(name, Verdict.STUCK)), sessions=(sub,))
         assert gate(rep).blockers == ()
 
-    def test_the_session_blocker_names_the_human_step(self) -> None:
+    def test_the_session_blocker_names_the_next_step(self) -> None:
         text = SESSION_BLOCKER.format(name="s-x")
-        assert "by hand" in text
+        assert "tracked file" in text and "by hand" not in text
 
     def test_one_blocker_withholds_consent_for_all(self, root: Path) -> None:
         make(root, "a", "b")

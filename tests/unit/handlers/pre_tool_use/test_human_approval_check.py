@@ -212,6 +212,20 @@ class TestClassifyActs:
         assert classify_acts(command, Path(CWD)) == frozenset()
 
     @pytest.mark.parametrize(
+        "command",
+        [
+            "bin/hooks-daemon branch-reject request feature",
+            "bin/hooks-daemon branch-reject request feature --remote-only",
+            "bin/hooks-daemon branch-reject approve feature",
+            "bin/hooks-daemon delete-branch --remote-only feature",
+            "bin/hooks-daemon delete-branch feature",
+        ],
+    )
+    def test_a_voted_deletion_is_not_an_act_needing_approval(self, command: str) -> None:
+        """Plan 00637 D11: the voted route needs no cited human line (the guard decides)."""
+        assert ActClass.DELETE not in classify_acts(command, Path(CWD))
+
+    @pytest.mark.parametrize(
         ("command", "act"),
         [
             ("git -C /srv/repo push origin feature", ActClass.PUSH),

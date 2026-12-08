@@ -439,7 +439,7 @@ class TestCleanupAfterMerge:
         _merged(repo, "feat")
         _git(repo, "push", "--quiet", "origin", "feat")
         report = cleanup_after_merge(repo, ["feat"], config=_CONFIG, target="main", mode="act")
-        assert any("origin/feat is for the owner" in c for c in report.commands)
+        assert any("origin/feat is not proven" in c for c in report.commands)
         assert "feat" in _git(bare, "branch")
 
     def test_a_line_merged_into_another_line_is_refused(self, repo: Path) -> None:
@@ -675,7 +675,7 @@ class TestFailuresAndEdges:
         _git(repo, "fetch", "--quiet", "origin")
         advice = branch_cleanup.remote_delete_advice(repo, _CONFIG, "main", "feat")
         assert advice is not None
-        assert advice.startswith("remote delete of origin/feat is for the owner")
+        assert advice.startswith("remote delete of origin/feat is not proven")
         _git(repo, "push", "--quiet", "origin", "main")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
         assert f"{daemon_cli_command_for_docs('delete-branch', '--remote-only')} feat" in (
