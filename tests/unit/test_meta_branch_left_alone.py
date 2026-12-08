@@ -7,9 +7,11 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core import worktree_side
 from claude_code_hooks_daemon.core.release_slate import CiRunState, collect_slate
 from claude_code_hooks_daemon.core.worktree_side import is_meta_branch
 from claude_code_hooks_daemon.daemon.branch_safety import REFUSAL_PROTECTED, classify_branch
+from claude_code_hooks_daemon.utils.git_repo import meta_branch_for_checkout
 
 
 def git(cwd: Path, *args: str) -> None:
@@ -88,6 +90,44 @@ def _slate_branches(repo: Path) -> list[str]:
         ci_lookup=_green,
     )
     return [branch.name for branch in report.branches_ahead]
+
+
+def _count_meta_lookups(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Count how often the config is consulted for the meta branch."""
+    calls: list[Path] = []
+
+    def counting(checkout: Path) -> str | None:
+        calls.append(checkout)
+        return meta_branch_for_checkout(checkout)
+
+    monkeypatch.setattr(worktree_side, "meta_branch_for_checkout", counting)
+    return calls
+
+
+class TestMetaBranchResolvedOnce:
+    def test_slate_resolves_once_for_many_branches(
+        self, hybrid_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        git(hybrid_repo, "branch", "other")
+        _commit_on(hybrid_repo, "plans")
+        _commit_on(hybrid_repo, "feature")
+        _commit_on(hybrid_repo, "other")
+        calls = _count_meta_lookups(monkeypatch)
+        assert sorted(_slate_branches(hybrid_repo)) == ["feature", "other"]
+        assert len(calls) == 1
+
+    def test_classify_with_a_resolved_meta_branch_does_not_look_again(
+        self, hybrid_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        resolved = worktree_side.resolve_meta_branch(hybrid_repo)
+        calls = _count_meta_lookups(monkeypatch)
+        assert classify_branch(hybrid_repo, "plans", meta_branch=resolved).refusal == (
+            REFUSAL_PROTECTED
+        )
+        assert classify_branch(hybrid_repo, "feature", meta_branch=resolved).refusal != (
+            REFUSAL_PROTECTED
+        )
+        assert calls == []
 
 
 class TestReleaseSlate:

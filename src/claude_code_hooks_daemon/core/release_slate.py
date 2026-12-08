@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.core.worktree_side import is_meta_branch
+from claude_code_hooks_daemon.core.worktree_side import resolve_meta_branch
 from claude_code_hooks_daemon.plan_qa.model import PlanDoc, PlanStatus
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, strip_branch_ref
 
@@ -283,9 +283,10 @@ def _branches_ahead(reads: _GitReads) -> tuple[BranchAhead, ...]:
     # force-delete built from exactly that). Strip the prefix ourselves.
     refnames = reads.lines("for-each-ref", "--format=%(refname)", "refs/heads/")
     found: list[BranchAhead] = []
+    meta_branch = resolve_meta_branch(reads.repo_root)
     for refname in refnames:
         name = strip_branch_ref(refname.strip())
-        if name == _MAIN_BRANCH or is_meta_branch(reads.repo_root, name):
+        if name == _MAIN_BRANCH or meta_branch.is_branch(name):
             continue
         count_lines = reads.lines(
             "rev-list",
