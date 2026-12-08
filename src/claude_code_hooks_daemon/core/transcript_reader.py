@@ -33,6 +33,15 @@ _NEWLINE_BYTE = b"\n"
 _DEFAULT_TAIL_BYTES = 1_048_576
 
 
+def _raw_blocks(msg: "TranscriptMessage") -> list[dict[str, Any]]:
+    """The dict content blocks of an entry's message, as written in the transcript."""
+    raw_message = msg.raw.get("message", {})
+    content = raw_message.get("content") if isinstance(raw_message, dict) else None
+    if not isinstance(content, list):
+        return []
+    return [block for block in content if isinstance(block, dict)]
+
+
 @dataclass(frozen=True, slots=True)
 class ContentBlock:
     """A single content block from within a message.
@@ -833,6 +842,10 @@ class TranscriptReader:
     def _is_prompt(msg: TranscriptMessage) -> bool:
         """Whether an entry is a real prompt: a user message carrying text, not a tool result."""
         if msg.role not in ("user", "human") or msg.is_virtual:
+            return False
+        if any(block.get("type") == "tool_result" for block in _raw_blocks(msg)):
+            # A result with a text block beside it (hook context, a queued
+            # message) is still a result, not the start of a new turn.
             return False
         if msg.content.strip():
             return True

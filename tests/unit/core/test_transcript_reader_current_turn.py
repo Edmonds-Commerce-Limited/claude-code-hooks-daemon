@@ -85,6 +85,12 @@ class TestLastToolResultWasErrorIsCurrentTurnOnly:
         entries = [*OLD_ERROR_THEN_NEW_PROMPT[:3]]
         assert _load(tmp_path, entries).last_tool_result_was_error() is True
 
+    def test_an_error_result_sharing_an_entry_with_text_is_current(self, tmp_path: Path) -> None:
+        mixed = _result("t1", "Exit code 1", "u2", error=True)
+        mixed["message"]["content"].append({"type": "text", "text": "hook context"})
+        entries = [_prompt("go", "u1"), _tool_use("t1", "false", "a1"), mixed]
+        assert _load(tmp_path, entries).last_tool_result_was_error() is True
+
     def test_an_error_in_this_turn_before_a_later_ok_result_is_not_current(
         self, tmp_path: Path
     ) -> None:
