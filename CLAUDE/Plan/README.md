@@ -8,6 +8,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Now (in flight)
 
+- [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - In Progress (owner request: plans and journals on an orphan `plans` branch mounted at `CLAUDE/Plan`, linked to code commits by trailers, so plan-only commits run no code CI; Phase 1 design written (DESIGN.md, TRIALS.md, INVENTORY.md); next: the owner's review in the hooks-daemon question 3 thread, then the Phase 2 dogfood)
+
 - [00627: scratch management ttl and filing](00627-scratch-management-ttl-and-filing/PLAN.md) - In Progress (owner request: a 24-hour TTL per scratch entry, then filed, archived or kept only on machine proof; `scratch-sweep`, caps, per-session directories; Phases 1-5, 6.1, 6.2 and 7 on main at `e769e01f8`; open: Tasks 0.2, 0.3, 3.9, 6.3 (blocked on Plan 00623), Phase 8, owner call on the keep-marker guard and unparseable commands; takes over Plan 00560's sweep)
 
 - [00625: automatic upgrade standing approval and upgrade lock](00625-automatic-upgrade-standing-approval-and-upgrade-lock/PLAN.md) - In Progress (owner request: a `daemon-auto-upgrade` standing authorisation, off by default and rolled out one project at a time, `upgrade.sh --unattended` that only adds refusals and rolls back on a failed health check, and one cross-namespace-safe upgrade lock shared by upgrade and provision)
@@ -103,8 +105,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 - [00501: session modes](00501-session-modes/PLAN.md) - Blocked on the owner, Medium (#91; per-session modes: focus, BLOCKED, usage-paused; guards never gated) **Blocked on: Task 7.2 needs an owner-driven live acceptance session.**
 
 - [00484: DBF adoption and toolchain conformance](00484-dbf-adoption-and-toolchain-conformance/PLAN.md) - Blocked on the owner ([owner questions](00474-niggles-ledger-seventeen/OWNER-QUESTIONS-261011.md)) (owner ruling: fully adopt Defence Before Fix and link it, #65 and #67; assess the daemon as a DBF toolchain against TOOLING-SPEC and let DBF tools enumerate its defences) **Blocked on: the owner questions in Plan 00474's OWNER-QUESTIONS file.**
-
-- [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - Not Started, Medium (the owner's ask to design keeping plans and journals on a meta branch apart from the code, with tooling that links each code commit to its plan commit; dogfooded here first, then every plan migrated and CLAUDE/Plan mounted from it)
 
 - [00474: niggles ledger seventeen](00474-niggles-ledger-seventeen/PLAN.md) - Blocked on the owner ([owner questions](00474-niggles-ledger-seventeen/OWNER-QUESTIONS-261011.md)), the OPEN ledger for new niggles (00466 reached its PLAN.md size limit with N261; numbering continues, opening with N262: the release procedure has no check that the notes fit a GitHub release body) **Blocked on: the owner questions in its OWNER-QUESTIONS file.**
 
