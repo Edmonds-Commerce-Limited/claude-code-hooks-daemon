@@ -1573,6 +1573,7 @@ class _GrepStage:
         """Whether ``regex`` selects ``line`` in this stage's modes; None if it won't compile."""
         if self.word:
             regex = rf"(?<!\w)(?:{regex})(?!\w)"
+        compiled: re.Pattern[str] | None
         try:
             compiled = re.compile(regex, re.IGNORECASE if self.ignore_case else 0)
         except re.error as exc:
@@ -1580,8 +1581,9 @@ class _GrepStage:
                 logger,
                 exc,
                 reason="a grep pattern Python cannot compile is never credited with selecting or dropping a line, so the probe is judged as if this stage did not filter",
-                level=logging.DEBUG,
             )
+            compiled = None
+        if compiled is None:
             return None
         found = compiled.fullmatch(line) if self.whole_line else compiled.search(line)
         return found is not None
