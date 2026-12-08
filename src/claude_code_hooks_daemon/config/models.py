@@ -1092,7 +1092,25 @@ class PlanWorkflowConfig(BaseModel):
         description="Path to workflow documentation file",
     )
 
-    @field_validator("directory", "workflow_docs")
+    # Plan 00649: where NEW plans live. "tree" (default) keeps every plan in the
+    # code tree, exactly as before. "hybrid" keeps existing plans in the tree and
+    # creates new ones on the orphan `meta_branch`, mounted per folder. "meta_branch"
+    # is the whole-directory mount; it is accepted here but no verb implements it yet.
+    storage: Literal["tree", "hybrid", "meta_branch"] = Field(
+        default="tree",
+        description="Where new plans are stored: tree (default), hybrid or meta_branch",
+    )
+    meta_branch: str = Field(
+        default="plans",
+        min_length=1,
+        description="Name of the orphan branch that holds plans outside the code tree",
+    )
+    meta_worktree: str = Field(
+        default="untracked/plan-meta",
+        description="Repo-relative path of the shared worktree of the meta branch",
+    )
+
+    @field_validator("directory", "workflow_docs", "meta_worktree")
     @classmethod
     def validate_paths_are_repo_relative(cls, value: str) -> str:
         """Plan directory / workflow docs are repository-relative (Plan 00303)."""
