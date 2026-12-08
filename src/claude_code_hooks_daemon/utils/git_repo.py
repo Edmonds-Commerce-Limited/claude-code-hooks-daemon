@@ -921,6 +921,20 @@ def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
     return meta_worktree_spec_from_config(main_checkout, config.plan_workflow)
 
 
+def meta_worktree_for_checkout(checkout: Path) -> Path | None:
+    """The resolved meta worktree of the repository ``checkout`` belongs to, else None.
+
+    ``checkout`` may be the main checkout or any linked worktree; the config is read
+    from the main checkout, where the meta worktree sits. None in ``tree`` storage,
+    outside a repository, or when the main checkout cannot be placed.
+    """
+    common = _common_git_dir(checkout)
+    if common is None or common.name != _GIT_DIR_ENTRY:
+        return None
+    spec = load_meta_worktree_spec(common.parent)
+    return spec.worktree.resolve() if spec is not None else None
+
+
 def is_meta_worktree(path: Path, branch: str | None, spec: MetaWorktreeSpec | None) -> bool:
     """Whether a worktree is the plans meta worktree, which no tooling may reap or prune.
 
