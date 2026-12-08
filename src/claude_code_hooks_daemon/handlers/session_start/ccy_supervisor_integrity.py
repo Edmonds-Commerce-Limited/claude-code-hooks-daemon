@@ -22,9 +22,9 @@ from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.utils import ccy_supervisor
-from claude_code_hooks_daemon.utils.container_detection import in_container
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.host_identity import ENV_CCY_HOST_HOSTNAME
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 
 logger = logging.getLogger(__name__)
@@ -48,6 +48,9 @@ _AUTO_COMPACT_ENV_VAR = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 _PROJECT_SETTINGS_FILES: tuple[str, ...] = ("settings.json", "settings.local.json")
 _SETTINGS_ENV_KEY = "env"
 _SETTINGS_DIR_NAME = ".claude"
+_USER_SETTINGS_FILE = "settings.json"
+_SOURCE_FIELD = "source"
+_SOURCE_STARTUP = "startup"
 
 # Stale-supervisor detection (Plan 00164 Phase 3). The running supervisor writes
 # its identity to the status file read via the shared ``ccy_supervisor`` util;
@@ -106,14 +109,38 @@ class CcySupervisorIntegrityHandler(SessionStartHandlerBase):
         env_sets = isinstance(env_section, dict) and bool(env_section.get(_AUTO_COMPACT_ENV_VAR))
         return _AUTO_COMPACT_SETTING in data or env_sets
 
+    def _user_settings_path(self) -> Path | None:
+        """~/.claude/settings.json, or None when the home directory cannot be resolved."""
+        try:
+            return Path.home() / _SETTINGS_DIR_NAME / _USER_SETTINGS_FILE
+        except (RuntimeError, OSError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="an unresolvable home gives no user-level settings evidence, so only the project and env var are consulted",
+                level=logging.DEBUG,
+            )
+            return None
+
     def _auto_compact_window_configured(self, project_root: Path) -> bool:
-        """True when the env var or the project's settings set the compact window."""
+        """True when the env var, project settings or user settings set the window."""
         if os.environ.get(_AUTO_COMPACT_ENV_VAR, "").strip():
             return True
-        return any(
-            self._settings_set_auto_compact(project_root / _SETTINGS_DIR_NAME / name)
-            for name in _PROJECT_SETTINGS_FILES
-        )
+        paths = [project_root / _SETTINGS_DIR_NAME / name for name in _PROJECT_SETTINGS_FILES]
+        user_path = self._user_settings_path()
+        if user_path is not None:
+            paths.append(user_path)
+        return any(self._settings_set_auto_compact(path) for path in paths)
+
+    def _ccy_session_detected(self) -> bool:
+        """True when ccy launched this session.
+
+        ccy exports ``CCY_HOST_HOSTNAME`` into every session it starts (it is the
+        host-name hand-off the daemon already relies on), so a non-blank value is
+        the most specific ccy signal available; no dedicated ccy-session helper
+        exists. Being in a container alone is NOT ccy.
+        """
+        return bool(os.environ.get(ENV_CCY_HOST_HOSTNAME, "").strip())
 
     def _compaction_presence_lines(self, project_root: Path, ccy_dir: Path) -> list[str]:
         """Loud, short advisories for a missing compaction mechanism (presence only)."""
@@ -121,11 +148,12 @@ class CcySupervisorIntegrityHandler(SessionStartHandlerBase):
         if not self._auto_compact_window_configured(project_root):
             lines += [
                 "🚨 AUTO-COMPACT WINDOW NOT SET — no autoCompactWindow in "
-                ".claude/settings.json or .claude/settings.local.json, and "
-                f"{_AUTO_COMPACT_ENV_VAR} is unset (both checked).",
+                ".claude/settings.json, .claude/settings.local.json or "
+                f"~/.claude/settings.json, and {_AUTO_COMPACT_ENV_VAR} is unset "
+                "(all checked).",
                 f"Fix: set {_AUTO_COMPACT_SETTING} in .claude/settings.json (or export the env var).",
             ]
-        if in_container():
+        if self._ccy_session_detected():
             ccy_rel = f"{_CCY_DIR_PARTS[0]}/{_CCY_DIR_PARTS[1]}/"
             gap = ""
             if not ccy_dir.is_dir():
@@ -373,13 +401,24 @@ class CcySupervisorIntegrityHandler(SessionStartHandlerBase):
     def matches(self, hook_input: dict[str, Any]) -> bool:
         return not is_resume_session(hook_input)
 
+    @staticmethod
+    def _is_startup_source(hook_input: dict[str, Any]) -> bool:
+        """True for a startup session; an absent source is treated as startup."""
+        source = hook_input.get(_SOURCE_FIELD)
+        return source == _SOURCE_STARTUP if isinstance(source, str) else True
+
     def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
         project_root = self._get_project_root()
         if project_root is None:
             return AdvisoryResult(decision=Decision.ALLOW, context=[])
 
         ccy_dir = project_root.joinpath(*_CCY_DIR_PARTS)
-        presence = self._compaction_presence_lines(project_root, ccy_dir)
+        # Presence advisories fire once per session, not again on compact/clear.
+        presence = (
+            self._compaction_presence_lines(project_root, ccy_dir)
+            if self._is_startup_source(hook_input)
+            else []
+        )
         if not ccy_dir.is_dir() or not self._is_armed(ccy_dir / _CCY_ENV_NAME):
             # Not armed → supervisor is inert; only the presence advisories apply.
             return AdvisoryResult(decision=Decision.ALLOW, context=presence)
@@ -448,9 +487,9 @@ class CcySupervisorIntegrityHandler(SessionStartHandlerBase):
             "the old supervisor keeps working until the session is relaunched.\n\n"
             "Presence-only compaction advisories (never a block, no numeric ceiling): it "
             "also warns when neither the `autoCompactWindow` setting (project "
-            "`.claude/settings.json` / `settings.local.json`) nor "
-            "`CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set, and, in a container (ccy) session, "
-            "when the project has no `.claude/ccy/` supervisor files or they are not armed "
+            "`.claude/settings.json` / `settings.local.json`, or user `~/.claude/settings.json`) nor "
+            "`CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set, and, in a ccy session (`CCY_HOST_HOSTNAME` set), "
+            "on startup only, when the project has no `.claude/ccy/` supervisor files or they are not armed "
             "(fix: `ccy.deploy_supervisor: true`, daemon upgrade or install, commit).\n\n"
             "When you see this alert, fix the listed item(s) and commit the ccy files so "
             "the supervisor works for everyone."
