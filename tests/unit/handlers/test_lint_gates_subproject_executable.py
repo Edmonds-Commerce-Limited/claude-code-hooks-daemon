@@ -166,9 +166,7 @@ class TestEnvWrappedToolFromComposerBinDir:
         assert argv[1] == "X=1"
         assert argv[2] == str(php_repo / "svc" / "bin" / _TOOL)
 
-    def test_staged_lint_gate_runs_the_tool_from_the_composer_bin_dir(
-        self, php_repo: Path
-    ) -> None:
+    def test_staged_lint_gate_runs_the_tool_from_the_composer_bin_dir(self, php_repo: Path) -> None:
         handler = StagedLintGateHandler()
         handler._project_registry = _php_registry(php_repo)
         with (

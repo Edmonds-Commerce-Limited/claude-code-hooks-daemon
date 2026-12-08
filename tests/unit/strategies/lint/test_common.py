@@ -93,7 +93,14 @@ class TestResolveWrappedTool:
 
     @pytest.mark.parametrize(
         "options",
-        [["-u", "FOO"], ["--unset", "FOO"], ["--unset=FOO"], ["-i"], ["--ignore-environment"], ["-0"]],
+        [
+            ["-u", "FOO"],
+            ["--unset", "FOO"],
+            ["--unset=FOO"],
+            ["-i"],
+            ["--ignore-environment"],
+            ["-0"],
+        ],
     )
     def test_env_options_are_skipped_to_reach_the_tool(
         self, tmp_path: Path, options: list[str]
@@ -106,7 +113,9 @@ class TestResolveWrappedTool:
 
     def test_env_double_dash_ends_options(self, tmp_path: Path) -> None:
         tool = _make_tool(tmp_path / "bin", "n526-tool")
-        resolved = resolve_wrapped_tool(["env", "--", "n526-tool"], self._resolver(tmp_path / "bin"))
+        resolved = resolve_wrapped_tool(
+            ["env", "--", "n526-tool"], self._resolver(tmp_path / "bin")
+        )
         assert resolved is not None
         assert resolved[-1] == str(tool)
 

@@ -59,21 +59,22 @@ _UNKNOWN_KIND = "unknown"
 logger = logging.getLogger(__name__)
 
 
-def _read_manifest_text(manifest: Path) -> str | None:
-    """The manifest's text, or None when it cannot be read as UTF-8.
+def _composer_bin_dir_of(manifest: Path) -> str:
+    """The Composer ``bin-dir`` a ``composer.json`` declares, default ``vendor/bin``.
 
-    Resolution always answers (:meth:`ProjectRegistry.for_path`), so an
-    unreadable manifest falls back to the ecosystem default instead of raising.
+    Resolution always answers (:meth:`ProjectRegistry.for_path`), so a manifest
+    that cannot be read as UTF-8 yields the default directory instead of raising.
     """
     try:
-        return manifest.read_text(encoding="utf-8")
+        text = manifest.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         log_and_continue(
             logger,
             exc,
             reason=f"an unreadable {manifest.name} uses the default tool directories",
         )
-        return None
+        return composer_bin_dir(None)
+    return composer_bin_dir(text)
 
 
 def _manifest_in(directory: Path) -> tuple[Path | None, str, tuple[str, ...]]:
@@ -91,7 +92,7 @@ def _manifest_in(directory: Path) -> tuple[Path | None, str, tuple[str, ...]]:
         candidate = directory / filename
         if candidate.is_file():
             if kind == "php":
-                bin_dir_names = (composer_bin_dir(_read_manifest_text(candidate)),)
+                bin_dir_names = (_composer_bin_dir_of(candidate),)
             return candidate, kind, bin_dir_names
     return None, _UNKNOWN_KIND, ()
 
