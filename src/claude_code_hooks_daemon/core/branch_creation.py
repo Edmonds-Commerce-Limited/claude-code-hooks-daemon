@@ -421,7 +421,9 @@ def expired_park_lines(names: Sequence[str]) -> tuple[str, ...]:
     )
 
 
-def _with_standing_parks(repo: Path, config: BranchesConfig, refs: list[_Ref]) -> list[_Ref]:
+def _with_standing_parks(
+    repo: Path, config: BranchesConfig, refs: list[_Ref], records: Mapping[str, ParkRecord]
+) -> list[_Ref]:
     """``refs`` with each remote copy that sits behind a standing local park marked parked.
 
     A park whose push was rejected leaves the park commit only in the local
@@ -432,7 +434,6 @@ def _with_standing_parks(repo: Path, config: BranchesConfig, refs: list[_Ref]) -
     copy is then the park's own past, because its tip is an ancestor of the park
     commit.
     """
-    records = read_park_records(repo)
     max_age = config.effective_pool_max_age(Pool.PARKED)
     expired = expired_park_names(records, config)
     # Past its total parked time the work is open, whatever its tip says (Plan 00637 D9).
@@ -1040,9 +1041,17 @@ def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
 
 
 def _pool_groups(
-    repo: Path, config: BranchesConfig, refs: list[_Ref], default: str | None, labels: Labels
+    repo: Path,
+    config: BranchesConfig,
+    refs: list[_Ref],
+    default: str | None,
+    labels: Labels,
+    parks: Mapping[str, ParkRecord],
 ) -> list[_Work]:
-    """Every connected piece of work with its pool: the one builder verdict and report use."""
+    """Every connected piece of work with its pool: the one builder verdict and report use.
+
+    ``parks`` is the park records, read once by the caller (one git config process).
+    """
     blocked = _standing_blocks(repo, default)
     work_refs = _with_standing_parks(
         repo,
@@ -1055,6 +1064,7 @@ def _pool_groups(
                 if is_work_branch(ref.name, config, default) and ref.name not in blocked
             ],
         ),
+        parks,
     )
     merged = _merged_refnames(repo, config, refs, default)
     carried = _carried_refnames(repo, config, work_refs, refs, default, merged)
@@ -1101,7 +1111,7 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
         raise RuntimeError(f"git for-each-ref failed: {read}")
     refs, default = read
     groups: dict[Pool, list[_Work]] = {pool: [] for pool in Pool}
-    for work in _pool_groups(repo, config, refs, default, labels or {}):
+    for work in _pool_groups(repo, config, refs, default, labels or {}, read_park_records(repo)):
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
@@ -1176,7 +1186,8 @@ def creation_report(
         if not is_work_branch(new_name, config, default):
             return CreationReport()
     labels = labels or {}
-    all_groups = _pool_groups(repo, config, refs, default, labels)
+    parks = read_park_records(repo)
+    all_groups = _pool_groups(repo, config, refs, default, labels, parks)
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)
     open_count = charge_streams(stacks, config.wip.stack_max_depth)
@@ -1201,7 +1212,7 @@ def creation_report(
     expired_lines = expired_park_lines(
         sorted(
             {work.name for work in groups}
-            & expired_park_names(read_park_records(repo), config, now=moment)
+            & expired_park_names(parks, config, now=moment)
         )
     )
     if not (
