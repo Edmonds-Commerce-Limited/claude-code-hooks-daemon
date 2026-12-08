@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
     highest_plan_number_in_names,
 )
 from claude_code_hooks_daemon.plan_finder import PlanMatch, find_plans, find_plans_in_ref
+from claude_code_hooks_daemon.plans_gates import GateDenied, run_commit_gates
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 
@@ -428,6 +429,11 @@ def _commit_locked(meta: PlansMeta, paths: Sequence[Path], message: str) -> str 
     )
     if staged.returncode == 0:
         return None
+    try:
+        run_commit_gates(meta.project_root, meta.worktree, message)
+    except GateDenied as denied:
+        run_git(meta.worktree, "reset", "--quiet", "--", *relative, timeout=_LOCAL_TIMEOUT)
+        raise PlansError(f"commit refused, nothing committed: {denied}") from denied
     committed = run_git(
         meta.worktree, "commit", "--quiet", "-m", message, "--", *relative, timeout=_LOCAL_TIMEOUT
     )

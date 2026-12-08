@@ -11324,19 +11324,11 @@ def _sensitive_content_guard(project_root: Path) -> Any:
     import yaml
 
     try:
-        from claude_code_hooks_daemon.constants import HandlerID
         from claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content import (
-            SensitiveContentHandler,
+            configured_scanner,
         )
-        from claude_code_hooks_daemon.handlers.registry import apply_handler_options
 
-        config = Config.load_or_default(Config.project_config_path(project_root))
-        options = handler_options(
-            config.handlers.pre_tool_use.get(HandlerID.SENSITIVE_CONTENT.config_key)
-        )
-        handler = SensitiveContentHandler()
-        apply_handler_options(handler, {**options, "project_root_override": project_root})
-        return handler.scan_text
+        return configured_scanner(project_root)
     except (ImportError, RuntimeError, OSError, ValueError, yaml.YAMLError) as exc:
         logger.warning("sensitive-content guard unavailable for capture: %s", exc)
         raise _ContentGuardUnavailableError(

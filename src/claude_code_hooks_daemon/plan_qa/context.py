@@ -157,9 +157,12 @@ def _committed_view(
     listing = gitfacts.index_listing(prefix)
     if listing is None:
         return None
+    # A plan directory that IS the repository root (the plans branch, Plan
+    # 00649) has the prefix ".", and its index paths carry no such prefix.
+    under = "" if prefix == "." else f"{prefix}/"
     index_readmes = {
-        f"{prefix}/{README_FILENAME}",
-        f"{prefix}/{policy.completed_dir}/{README_FILENAME}",
+        f"{under}{README_FILENAME}",
+        f"{under}{policy.completed_dir}/{README_FILENAME}",
     }
     wanted = [
         path
