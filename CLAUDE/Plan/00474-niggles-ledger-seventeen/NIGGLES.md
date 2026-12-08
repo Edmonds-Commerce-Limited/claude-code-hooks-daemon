@@ -10593,3 +10593,53 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. Routine commands are denied in Code Mode.
 
 **Status**: ⬜ Open. Wanted: treat the harness's own `cd '<dir>'` prefix as placeable, and do not read jq brackets inside a quoted argument as a glob.
+
+### N915 — A daemon restart auto-commits the regenerated CLAUDE.md guidance onto the local main checkout
+
+**Source**: coordinator seat, 8 December 2026. Cross-reference: Plan 00650 Task 4.1 acceptance report.
+
+**Evidence**: the commit "Auto: hooks daemon regenerated CLAUDE.md handler guidance" lands on the local `main`, so `main` is ahead of `origin/main` and later `--ff-only` pulls fail.
+
+**Severity**: MEDIUM. Breaks the coordinator's sync of main.
+
+**Status**: ⬜ Open. Wanted: the regeneration should not commit on a protected branch; commit on a branch and open a PR, or leave the change uncommitted.
+
+### N916 — Playbook drift: tests 73 and 57 expect text the deny reasons no longer carry
+
+**Source**: coordinator seat, 8 December 2026. Cross-reference: Plan 00650 Task 4.1 acceptance report.
+
+**Evidence**: test 73 (SecretFileGuard) expects "NO escape hatch" but the deny ends with "To disable: ...". Test 57 (RootRecursionGuard) expects "head" in a reason that is short on repeat firings.
+
+**Severity**: LOW. Playbook expectations are stale.
+
+**Status**: ⬜ Open. Wanted: update the playbook expectations, or make them tolerate the short repeat reason.
+
+### N917 — Playbook labels: tests 77, 250 and 251 cannot be produced from a session
+
+**Source**: coordinator seat, 8 December 2026. Cross-reference: Plan 00650 Task 4.1 acceptance report.
+
+**Evidence**: test 77 setup writes a protected path, which the guard denies; tests 250/251 get the fixture plugin via `transcript_path`, which a session cannot set.
+
+**Severity**: LOW. They fail in every session run.
+
+**Status**: ⬜ Open. Wanted: mark all three `harness_cannot_produce`.
+
+### N918 — Test 66 (ProjectContainment) is pre-empted by Claude Code's own /tmp permission rule
+
+**Source**: coordinator seat, 8 December 2026. Cross-reference: Plan 00650 Task 4.1 acceptance report.
+
+**Evidence**: the write to a path under /tmp is refused by Claude Code's permission rule before the hook runs, so the guard's deny is never observed.
+
+**Severity**: LOW. The test cannot reach the handler.
+
+**Status**: ⬜ Open. Wanted: pick an out-of-repo target the permission rule allows, or mark the test `harness_cannot_produce`.
+
+### N919 — LintOnEdit tests 194-197 need kotlinc, swiftc, ansible-playbook and actionlint, which are absent
+
+**Source**: coordinator seat, 8 December 2026. Cross-reference: Plan 00650 Task 4.1 acceptance report.
+
+**Evidence**: the four linters are not installed in this environment, so the tests fail for want of the tool, not a handler fault.
+
+**Severity**: LOW. Four false failures.
+
+**Status**: ⬜ Open. Wanted: the playbook should skip or mark a test when its linter is missing.

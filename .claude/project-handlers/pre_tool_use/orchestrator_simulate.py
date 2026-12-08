@@ -223,11 +223,41 @@ def is_plan_tree_path(file_path: str) -> bool:
     )
 
 
-def _denial_reason(file_path: str | None) -> str:
+# Code Mode (Plan 00650 Task 2.5b). A `REPL` script's `write()`/`edit()` helpers
+# reach PreToolUse as an ordinary main-thread Write/Edit (no agent_id) whose
+# tool_use_id starts "repl_". Plan 00418's aim is to keep the lead's context
+# coordination rather than implementation; the script that issues the write
+# sits in the lead's own context, so these ARE main-thread writes. They stay
+# counted and denied, and only the message changes, to name the helper.
+_REPL_TOOL_USE_ID_PREFIX: Final[str] = "repl_"
+_REPL_HELPER_BY_TOOL: Final[dict[str, str]] = {"Write": "write()", "Edit": "edit()"}
+
+
+def _repl_helper(hook_input: dict[str, Any]) -> str | None:
+    """The REPL helper behind this call (`write()`/`edit()`), or None for a direct call."""
+    tool_use_id = hook_input.get("tool_use_id")
+    if not (isinstance(tool_use_id, str) and tool_use_id.startswith(_REPL_TOOL_USE_ID_PREFIX)):
+        return None
+    return _REPL_HELPER_BY_TOOL.get(str(hook_input.get("tool_name")), "a file-writing helper")
+
+
+def _repl_sentence(helper: str | None) -> str:
+    """Code Mode wording for a REPL-issued write, empty for a direct call."""
+    if helper is None:
+        return ""
+    return (
+        f"This write came from a `REPL` script's {helper}, which is still the main "
+        "thread writing: move the script (or the write in it) into a sub-agent "
+        "dispatched with the `Task` tool. "
+    )
+
+
+def _denial_reason(file_path: str | None, helper: str | None = None) -> str:
     """The block message: terse, identified, and it names the way forward."""
     target = f" ({file_path})" if file_path else ""
     return (
         f"ORCHESTRATOR-ONLY MODE: the main thread does not write files{target}.\n\n"
+        f"{_repl_sentence(helper)}"
         "Dispatch the work to a sub-agent with the `Task` tool and let it do "
         "the writing — that is the whole point of the mode: the lead's "
         "context stays coordination, not implementation.\n\n"
@@ -265,6 +295,12 @@ def _call_detail(hook_input: dict[str, Any]) -> str:
     if file_path:
         return f"{tool_name}: {file_path}"
     return f"{tool_name}"
+
+
+def _repl_origin(hook_input: dict[str, Any]) -> str:
+    """A short note that the call is a REPL script's helper, empty for a direct call."""
+    helper = _repl_helper(hook_input)
+    return "" if helper is None else f"(a REPL script's {helper}, still the main thread writing)"
 
 
 def _recorded_verdict(hook_input: dict[str, Any]) -> str:
@@ -390,14 +426,14 @@ class OrchestratorSimulateHandler(PreToolUseHandlerBase):
                 rule=ORCHESTRATOR_WRITE_RULE_ID,
                 reason=(
                     f"{RuleFormatter().headline(_write_rule())}\n\n"
-                    f"{_denial_reason(_target_path(hook_input))}"
+                    f"{_denial_reason(_target_path(hook_input), _repl_helper(hook_input))}"
                 ),
             )
 
         command = get_bash_command(hook_input)
         mode = "blocking" if self._blocking else "record only, never blocks"
         verdict = (
-            "main thread would have been denied"
+            f"main thread would have been denied {_repl_origin(hook_input)}".rstrip()
             if self._policy_denies(hook_input)
             else _recorded_verdict(hook_input)
         )

@@ -1,4 +1,4 @@
-"""Plan 00637: the coordinator's no-value retire of an UNMERGED remote branch.
+"""Plan 00637: the voted delete of an UNMERGED remote branch (Phase 4, Task 4.2).
 
 The owner ruling (Q17): a coordinator may delete an unmerged remote branch an
 independent reviewer judged no-value, provided the verdict is ledgered, the branch
@@ -10,6 +10,7 @@ under ``tmp_path`` and ``gh`` is a fake runner, so nothing reaches a real remote
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -20,8 +21,8 @@ from claude_code_hooks_daemon.config.models import BranchesConfig, BranchRejectC
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import branch_reject_remote as remote_route
 from claude_code_hooks_daemon.core.branch_reject import (
+    DECISION_CONCEDE,
     DECISION_KEEP,
-    DECISION_NO_VALUE,
     DispatchRecord,
     LedgerLine,
     RejectError,
@@ -37,13 +38,6 @@ from claude_code_hooks_daemon.core.branch_reject import (
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
-from claude_code_hooks_daemon.utils.teamchat_seat import (
-    ProbeReason,
-    RoleKind,
-    SeatContext,
-    SeatState,
-    TeamSeat,
-)
 from tests.support.git_fixtures import run_git
 from tests.unit.core.test_branch_reject import HOUR, NOW, OPUS, REASONS, _items, _reviewer
 from tests.unit.core.test_branch_reject_remote import (
@@ -67,13 +61,6 @@ __all__ = ["branches", "origin_and_clone", "route", "work"]
 NO_PR = FakeGh([])
 
 
-def _seat(*seats: TeamSeat) -> SeatContext:
-    return SeatContext(SeatState.RESOLVED, ProbeReason.RESOLVED, seats=seats)
-
-
-COORDINATOR = _seat(TeamSeat("alpha", RoleKind.DECLARED, "coordinator"))
-
-
 def _issue(
     work: Path,
     branches: BranchesConfig,
@@ -81,12 +68,12 @@ def _issue(
     gh: FakeGh,
     *,
     at: float = NOW - HOUR,
-    decision: str = DECISION_NO_VALUE,
+    decision: str = DECISION_CONCEDE,
     reviewer: Reviewer | None = None,
 ) -> Verdict:
     """A coordinator's remote review: request, bound dispatch and a recorded verdict."""
     _subject, issued = remote_route.issue_remote_requests(
-        work, branches, "main", "novel", route, gh, reasons=REASONS, coordinator=True
+        work, branches, "main", "novel", route, gh, reasons=REASONS
     )
     (item,) = issued
     request = item.request
@@ -119,7 +106,6 @@ def _issue(
 def _retire(
     work: Path, branches: BranchesConfig, route: RejectRoute, gh: FakeGh, **kw: Any
 ) -> remote_route.RemoteRemoval:
-    kw.setdefault("coordinator", True)
     return remote_route.delete_rejected_remote(work, branches, "main", "novel", route, gh, **kw)
 
 
@@ -128,72 +114,33 @@ def _untouched(work: Path, route: RejectRoute) -> None:
     assert read_ledger_entries(route.ledger_path) == []
 
 
-class TestCoordinatorSeat:
-    def test_a_declared_coordinator_in_a_held_team_is_one(self) -> None:
-        assert remote_route.coordinator_seat(COORDINATOR) is True
-
-    def test_coordinator_in_one_of_several_teams_is_one(self) -> None:
-        context = _seat(
-            TeamSeat("alpha", RoleKind.DECLARED, "worker"),
-            TeamSeat("beta", RoleKind.DECLARED, "Coordinator"),
-        )
-        assert remote_route.coordinator_seat(context) is True
-
-    @pytest.mark.parametrize(
-        "context",
-        [
-            _seat(TeamSeat("alpha", RoleKind.DECLARED, "worker")),
-            _seat(TeamSeat("alpha", RoleKind.UNKNOWN)),
-            _seat(TeamSeat("alpha", RoleKind.DECLARED, "worker", duty="coordinator")),
-            _seat(),
-            SeatContext.absent(ProbeReason.NO_RUNTIME_SIGNAL),
-            SeatContext.unresolved(ProbeReason.COMMAND_TIMEOUT),
-        ],
-        ids=["worker", "unknown-role", "duty-only", "no-seats", "absent", "unresolved"],
-    )
-    def test_anything_else_is_not(self, context: SeatContext) -> None:
-        assert remote_route.coordinator_seat(context) is False
-
-    def test_the_probe_reads_the_session_environment(self) -> None:
-        context = remote_route.probe_seat({}, detection_enabled=True)
-        assert context.state is SeatState.ABSENT
-
-
 def _prs(*records: dict[str, object]) -> list[remote_route.BranchPr]:
     return remote_route.parse_branch_prs(json.dumps(list(records)), "novel")
 
 
 class TestRetirePr:
-    def test_no_pull_request_is_accepted_for_a_coordinator_only(self) -> None:
-        assert remote_route.retire_pr([], "novel", "a" * 40, coordinator=True) is None
-        with pytest.raises(RejectRefusedError, match="coordinator"):
-            remote_route.retire_pr([], "novel", "a" * 40, coordinator=False)
+    def test_no_pull_request_carries_no_tip(self) -> None:
+        assert remote_route.retire_pr([], "a" * 40) is None
 
-    def test_a_closed_pr_at_another_head_is_accepted_for_a_coordinator_only(self) -> None:
-        prs = _prs(_pr(oid="b" * 40))
-        assert remote_route.retire_pr(prs, "novel", "a" * 40, coordinator=True) is None
-        with pytest.raises(RejectRefusedError, match="head commit"):
-            remote_route.retire_pr(prs, "novel", "a" * 40, coordinator=False)
+    def test_a_closed_pr_at_another_head_carries_no_tip(self) -> None:
+        assert remote_route.retire_pr(_prs(_pr(oid="b" * 40)), "a" * 40) is None
 
-    @pytest.mark.parametrize("coordinator", [True, False])
-    def test_a_closed_pr_at_the_tip_is_named(self, coordinator: bool) -> None:
-        prs = _prs(_pr(oid="a" * 40))
-        assert remote_route.retire_pr(prs, "novel", "a" * 40, coordinator=coordinator) == PR
+    def test_a_closed_pr_at_the_tip_is_named(self) -> None:
+        assert remote_route.retire_pr(_prs(_pr(oid="a" * 40)), "a" * 40) == PR
 
     def test_a_fork_or_other_head_pr_is_not_the_branchs(self) -> None:
         prs = _prs(_pr(oid="a" * 40, isCrossRepository=True), _pr(oid="a" * 40, name="other"))
         assert prs == []
 
-    @pytest.mark.parametrize(
-        ("state", "needle"), [("OPEN", "is open"), ("MERGED", "merged"), ("ODD", "state")]
-    )
-    def test_an_open_merged_or_odd_pr_refuses_a_coordinator_too(
-        self, state: str, needle: str
-    ) -> None:
-        with pytest.raises(RejectRefusedError, match=needle):
-            remote_route.retire_pr(
-                _prs(_pr(state, oid="a" * 40)), "novel", "a" * 40, coordinator=True
-            )
+    @pytest.mark.parametrize("state", ["OPEN", "MERGED"])
+    def test_an_open_or_merged_pr_no_longer_refuses(self, state: str) -> None:
+        prs = _prs(_pr(state, oid="a" * 40))
+        assert remote_route.retire_pr(prs, "b" * 40) is None
+        assert remote_route.open_pr_numbers(prs) == ((PR,) if state == "OPEN" else ())
+
+    def test_an_unknown_state_refuses(self) -> None:
+        with pytest.raises(RejectRefusedError, match="unknown state"):
+            remote_route.retire_pr(_prs(_pr("ODD", oid="a" * 40)), "a" * 40)
 
 
 class TestOpenReviewComments:
@@ -288,28 +235,19 @@ class TestOpenReviewComments:
 
 
 class TestRequest:
-    def test_a_coordinator_may_request_a_review_of_a_branch_with_no_pr(
+    def test_any_seat_may_request_a_review_of_a_branch_with_no_pr(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         subject, issued = remote_route.issue_remote_requests(
-            work, branches, "main", "novel", route, NO_PR, reasons=REASONS, coordinator=True
+            work, branches, "main", "novel", route, NO_PR, reasons=REASONS
         )
         assert subject.pr_number is None
         (item,) = issued
         assert item.request.remote == REMOTE
         assert item.request.tip == _tip(work)
         assert "no closed pull request" in item.prompt
+        assert "DEFENDER" in item.prompt
         assert f"`{REMOTE}/novel`" in item.prompt
-
-    @pytest.mark.parametrize("gh", [NO_PR, FakeGh([_pr(oid="b" * 40)])], ids=["no-pr", "stale"])
-    def test_any_other_seat_is_refused_and_stores_nothing(
-        self, work: Path, branches: BranchesConfig, route: RejectRoute, gh: FakeGh
-    ) -> None:
-        with pytest.raises(RejectRefusedError):
-            remote_route.issue_remote_requests(
-                work, branches, "main", "novel", route, gh, reasons=REASONS
-            )
-        assert not (route.store.root / "requests").exists()
 
     def test_an_open_review_comment_refuses_the_request(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
@@ -317,7 +255,7 @@ class TestRequest:
         gh = FakeGh([_pr(oid="b" * 40)], threads={PR: review_threads(False)})
         with pytest.raises(RejectRefusedError, match="open review comment"):
             remote_route.issue_remote_requests(
-                work, branches, "main", "novel", route, gh, reasons=REASONS, coordinator=True
+                work, branches, "main", "novel", route, gh, reasons=REASONS
             )
         assert not (route.store.root / "requests").exists()
 
@@ -342,7 +280,6 @@ class TestRequest:
                 route,
                 FakeGh(GhError("x")),
                 reasons=REASONS,
-                coordinator=True,
             )
 
     def test_the_removal_window_is_shared_with_local_removals(
@@ -365,12 +302,12 @@ class TestRequest:
         )
         with pytest.raises(RejectRefusedError, match="removal rate"):
             remote_route.issue_remote_requests(
-                work, branches, "main", "novel", tight, NO_PR, reasons=REASONS, coordinator=True
+                work, branches, "main", "novel", tight, NO_PR, reasons=REASONS
             )
 
 
 class TestRetire:
-    def test_a_coordinator_retires_a_no_pr_branch_on_a_no_value_verdict(
+    def test_a_concession_deletes_a_no_pr_branch_on_any_seat(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         tip = _tip(work)
@@ -384,7 +321,7 @@ class TestRetire:
         assert line.verdict_ids == (verdict.verdict_id,)
         assert line.reasons == REASONS
 
-    def test_a_closed_pr_at_another_head_is_retired_by_a_coordinator(
+    def test_a_closed_pr_at_another_head_is_deleted_on_a_concession(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         stale = FakeGh([_pr(oid="b" * 40)])
@@ -441,33 +378,6 @@ class TestRetire:
             _retire(work, branches, route, NO_PR)
         assert "refs/heads/novel" in _heads(work)
 
-    @pytest.mark.parametrize(
-        "context",
-        [
-            _seat(TeamSeat("alpha", RoleKind.DECLARED, "worker")),
-            _seat(TeamSeat("alpha", RoleKind.UNKNOWN)),
-            SeatContext.absent(ProbeReason.NO_RUNTIME_SIGNAL),
-        ],
-        ids=["worker", "unknown", "absent"],
-    )
-    def test_a_non_coordinator_cannot_spend_a_coordinator_verdict(
-        self,
-        work: Path,
-        branches: BranchesConfig,
-        route: RejectRoute,
-        context: SeatContext,
-    ) -> None:
-        _issue(work, branches, route, NO_PR)
-        with pytest.raises(RejectRefusedError, match="coordinator"):
-            _retire(
-                work,
-                branches,
-                route,
-                NO_PR,
-                coordinator=remote_route.coordinator_seat(context),
-            )
-        _untouched(work, route)
-
     def test_a_review_comment_opened_after_the_verdict_is_refused(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
@@ -516,6 +426,54 @@ class TestRetire:
             _retire(work, branches, route, NO_PR)
         assert _tip(work) in _heads(work)
         assert read_ledger_entries(route.ledger_path) == []
+
+    def test_an_open_pr_is_closed_with_a_votes_comment_then_the_branch_is_deleted(
+        self, work: Path, branches: BranchesConfig, route: RejectRoute
+    ) -> None:
+        open_pr = FakeGh([_pr("OPEN", oid="b" * 40)])
+        verdict = _issue(work, branches, route, open_pr)
+        _retire(work, branches, route, open_pr)
+        (close,) = [c for c in open_pr.calls if c[:2] == ["pr", "close"]]
+        assert close[2] == str(PR)
+        assert close[close.index("-R") + 1] == SLUG
+        comment = close[close.index("--comment") + 1]
+        assert REASONS in comment
+        assert verdict.reviewer.agent_id in comment
+        assert "conceded" in comment
+        assert "```" in comment
+        assert "refs/heads/novel" not in _heads(work)
+
+    def test_a_merged_pr_at_another_head_does_not_stop_a_concession(
+        self, work: Path, branches: BranchesConfig, route: RejectRoute
+    ) -> None:
+        merged = FakeGh([_pr("MERGED", oid="b" * 40)])
+        _issue(work, branches, route, merged)
+        _retire(work, branches, route, merged)
+        assert "refs/heads/novel" not in _heads(work)
+
+    def test_a_failed_pr_close_is_reported_after_the_branch_is_deleted(
+        self, work: Path, branches: BranchesConfig, route: RejectRoute
+    ) -> None:
+        class ClosingFails(FakeGh):
+            def __call__(self, args: Sequence[str]) -> str:
+                if list(args[:2]) == ["pr", "close"]:
+                    raise GhError("gh: forbidden")
+                return super().__call__(args)
+
+        failing = ClosingFails([_pr("OPEN", oid="b" * 40)])
+        _issue(work, branches, route, failing)
+        removal = _retire(work, branches, route, failing)
+        assert "refs/heads/novel" not in _heads(work)
+        assert removal.closed_prs == ()
+        assert any("#" in f and "forbidden" in f for f in removal.pr_failures)
+
+    def test_a_keep_by_the_defender_deletes_nothing_on_any_seat(
+        self, work: Path, branches: BranchesConfig, route: RejectRoute
+    ) -> None:
+        _issue(work, branches, route, NO_PR, decision=DECISION_KEEP)
+        with pytest.raises(RejectRefusedError, match="defender argued keep"):
+            _retire(work, branches, route, NO_PR)
+        _untouched(work, route)
 
 
 class TestDailyReport:

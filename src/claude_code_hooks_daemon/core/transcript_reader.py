@@ -18,7 +18,7 @@ from typing import Any
 
 from claude_code_hooks_daemon.constants.tools import ToolName
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.transcript_stream import iter_tail_lines
+from claude_code_hooks_daemon.utils.transcript_stream import is_virtual_entry, iter_tail_lines
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,15 @@ _NEWLINE_BYTE = b"\n"
 # Stop handlers need (last assistant message, last tool_result) are always inside
 # it — while a multi-hundred-MB transcript is never parsed whole (Plan 00177).
 _DEFAULT_TAIL_BYTES = 1_048_576
+
+
+def _raw_blocks(msg: "TranscriptMessage") -> list[dict[str, Any]]:
+    """The dict content blocks of an entry's message, as written in the transcript."""
+    raw_message = msg.raw.get("message", {})
+    content = raw_message.get("content") if isinstance(raw_message, dict) else None
+    if not isinstance(content, list):
+        return []
+    return [block for block in content if isinstance(block, dict)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +82,11 @@ class TranscriptMessage:
     content_blocks: tuple[ContentBlock, ...] = ()
     uuid: str | None = None
 
+    @property
+    def is_virtual(self) -> bool:
+        """Whether this is a Code Mode inner-call entry, not something the model said."""
+        return is_virtual_entry(self.raw)
+
 
 @dataclass(frozen=True, slots=True)
 class ToolUse:
@@ -99,14 +113,26 @@ class TranscriptReader:
     - Streaming: Read JSONL lines one at a time (not entire file into memory)
     """
 
-    __slots__ = ("_loaded", "_messages", "_path", "_tool_uses")
+    __slots__ = ("_all_messages", "_loaded", "_messages", "_path", "_tool_uses")
 
     def __init__(self) -> None:
         """Initialise with empty state."""
         self._path: str | None = None
         self._loaded = False
+        # The model's and the user's entries: what a turn count or "last
+        # message" reads. Code Mode's virtual inner-call entries are left out.
         self._messages: list[TranscriptMessage] = []
+        # Every entry in order, virtual ones included: what pairs a tool_use
+        # with its tool_result by id, since an inner call and its result are both
+        # virtual.
+        self._all_messages: list[TranscriptMessage] = []
         self._tool_uses: list[ToolUse] = []
+
+    def _add_message(self, message: TranscriptMessage) -> None:
+        """Record a parsed entry; only a non-virtual one counts as a conversation turn."""
+        self._all_messages.append(message)
+        if not message.is_virtual:
+            self._messages.append(message)
 
     def load(self, transcript_path: str) -> None:
         """Load and parse a JSONL transcript file.
@@ -124,6 +150,7 @@ class TranscriptReader:
 
         # Reset state for new path
         self._messages = []
+        self._all_messages = []
         self._tool_uses = []
         self._path = transcript_path
         self._loaded = False
@@ -179,6 +206,7 @@ class TranscriptReader:
             max_bytes: Maximum number of trailing bytes to read and parse
         """
         self._messages = []
+        self._all_messages = []
         self._tool_uses = []
         self._path = transcript_path
         self._loaded = False
@@ -318,13 +346,14 @@ class TranscriptReader:
         if entry_type == "message":
             # Real Claude Code format
             self._parse_message_entry(data)
-        elif entry_type in ("human", "assistant"):
-            # Legacy format: type=human/assistant with message.content
+        elif entry_type in ("human", "user", "assistant"):
+            # type=human/user/assistant with message.content (real transcripts
+            # write `user`; `human` is the legacy spelling)
             # Real transcripts use this format WITH content blocks (list),
             # so delegate to _parse_message_entry for proper block parsing.
             message_data = data.get("message", {})
             if not isinstance(message_data, dict):
-                self._messages.append(
+                self._add_message(
                     TranscriptMessage(role=entry_type, content="", raw=data, uuid=data.get("uuid"))
                 )
             else:
@@ -359,16 +388,14 @@ class TranscriptReader:
 
         # Handle string content (not a list of blocks)
         if isinstance(raw_content, str):
-            self._messages.append(
+            self._add_message(
                 TranscriptMessage(role=role, content=raw_content, raw=data, uuid=entry_uuid)
             )
             return
 
         # Parse content block list
         if not isinstance(raw_content, list):
-            self._messages.append(
-                TranscriptMessage(role=role, content="", raw=data, uuid=entry_uuid)
-            )
+            self._add_message(TranscriptMessage(role=role, content="", raw=data, uuid=entry_uuid))
             return
 
         blocks: list[ContentBlock] = []
@@ -399,7 +426,7 @@ class TranscriptReader:
                     blocks.append(ContentBlock(block_type=block_type, raw=block_data))
 
         content = " ".join(text_parts)
-        self._messages.append(
+        self._add_message(
             TranscriptMessage(
                 role=role,
                 content=content,
@@ -478,7 +505,7 @@ class TranscriptReader:
 
                     if entry_type == "message":
                         msg = self._parse_entry_to_message(data, entry_uuid)
-                        if msg:
+                        if msg and not msg.is_virtual:
                             messages.append(msg)
                     elif entry_type in ("human", "assistant", "user"):
                         message_data = data.get("message", {})
@@ -488,7 +515,7 @@ class TranscriptReader:
                             msg = self._parse_entry_to_message(
                                 {**data, "message": message_data}, entry_uuid
                             )
-                            if msg:
+                            if msg and not msg.is_virtual:
                                 messages.append(msg)
 
                 new_offset = f.tell()
@@ -738,7 +765,9 @@ class TranscriptReader:
         """
         if not tool_use_id:
             return None
-        for msg in reversed(self._messages):
+        # Every entry, virtual ones included: a Code Mode inner call and its
+        # result are both virtual, and pair by id like any other.
+        for msg in reversed(self._all_messages):
             if msg.role not in ("user", "human"):
                 continue
             raw_message = msg.raw.get("message", {})
@@ -770,6 +799,11 @@ class TranscriptReader:
     def last_tool_result_was_error(self) -> bool:
         """Return True if ANY tool_result block in the latest user message errored.
 
+        Only the CURRENT turn is read (after the last real prompt), and the scan
+        ends at the first assistant message with text: an error an earlier turn
+        or an earlier reply already moved past is not the state the agent is
+        stopping in.
+
         Scans backwards for the most recent user/human message containing one
         or more tool_result blocks. Returns True if ANY of those blocks has a
         truthy ``is_error`` field. A turn may batch multiple tool_results (one
@@ -779,7 +813,11 @@ class TranscriptReader:
         pattern: tool_use Edit → tool_result is_error=true → silent stop →
         specific recovery instruction.
         """
-        for msg in reversed(self._messages):
+        for msg in reversed(self._current_turn(self._messages)):
+            if msg.role == "assistant" and msg.content:
+                # The model spoke after the result, so a stop now is not a
+                # silent one and the result is not the state it stops in.
+                return False
             if msg.role not in ("user", "human"):
                 continue
             raw_message = msg.raw.get("message", {})
@@ -800,8 +838,34 @@ class TranscriptReader:
             return any(bool(block.get("is_error", False)) for block in tool_result_blocks)
         return False
 
-    def get_last_bash_tool_use(self) -> ContentBlock | None:
+    @staticmethod
+    def _is_prompt(msg: TranscriptMessage) -> bool:
+        """Whether an entry is a real prompt: a user message carrying text, not a tool result."""
+        if msg.role not in ("user", "human") or msg.is_virtual:
+            return False
+        if any(block.get("type") == "tool_result" for block in _raw_blocks(msg)):
+            # A result with a text block beside it (hook context, a queued
+            # message) is still a result, not the start of a new turn.
+            return False
+        if msg.content.strip():
+            return True
+        raw_message = msg.raw.get("message", {})
+        content = raw_message.get("content") if isinstance(raw_message, dict) else None
+        return isinstance(content, str) and bool(content.strip())
+
+    @classmethod
+    def _current_turn(cls, messages: list[TranscriptMessage]) -> list[TranscriptMessage]:
+        """The entries after the last real prompt: the turn the agent is stopping in."""
+        for index in range(len(messages) - 1, -1, -1):
+            if cls._is_prompt(messages[index]):
+                return messages[index + 1 :]
+        return messages
+
+    def get_last_bash_tool_use(self, *, current_turn_only: bool = False) -> ContentBlock | None:
         """Get the most recent Bash tool_use block across all assistant messages.
+
+        With ``current_turn_only`` only entries after the last real prompt are
+        searched, so a Bash call from an earlier turn is never "the last" one.
 
         Unlike get_last_tool_use_in_message() which only checks the last assistant
         message, this scans backwards across all messages to find the most recent
@@ -810,7 +874,12 @@ class TranscriptReader:
         Returns:
             Most recent Bash tool_use ContentBlock, or None if not found
         """
-        for msg in reversed(self._messages):
+        # Every entry, virtual ones included: a Bash call a REPL script made ran
+        # for real, and its own result is paired by id.
+        searched = (
+            self._current_turn(self._all_messages) if current_turn_only else self._all_messages
+        )
+        for msg in reversed(searched):
             if msg.role == "assistant":
                 for block in reversed(msg.content_blocks):
                     if block.block_type == "tool_use" and block.tool_name == ToolName.BASH:

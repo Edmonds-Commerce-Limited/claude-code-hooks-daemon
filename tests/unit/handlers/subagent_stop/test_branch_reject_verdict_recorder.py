@@ -19,7 +19,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerTag, Priority
 from claude_code_hooks_daemon.core import Decision, branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
-    DECISION_NO_VALUE,
+    DECISION_CONCEDE,
     REVIEWER_AGENT_TYPE,
     VERDICT_BLOCK_END,
     VERDICT_BLOCK_START,
@@ -83,6 +83,7 @@ def _requested(root: Path) -> tuple[RejectRequest, str]:
         commits=((SHA_A, "subject"),),
         paths=("src/feature.py",),
         keep_reasons=(),
+        reasons="superseded by the merged rewrite",
     )
     request = RejectRequest(
         nonce=nonce,
@@ -117,9 +118,9 @@ def _reply(request: RejectRequest) -> str:
             "I read every commit.",
             "",
             f"{VERDICT_BLOCK_START} nonce={request.nonce} tip={request.tip}",
-            f"commit {SHA_A} {DECISION_NO_VALUE}: scratch work",
-            f"path src/feature.py {DECISION_NO_VALUE}: scratch file",
-            f"overall {DECISION_NO_VALUE}",
+            f"commit {SHA_A} {DECISION_CONCEDE}: scratch work",
+            f"path src/feature.py {DECISION_CONCEDE}: scratch file",
+            f"overall {DECISION_CONCEDE}",
             VERDICT_BLOCK_END,
         ]
     )

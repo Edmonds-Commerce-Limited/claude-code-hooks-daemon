@@ -187,7 +187,7 @@ def _fact_check_feed_enabled(config: Config) -> bool:
 
 
 def _always_enabled(_config: Config) -> bool:
-    # The no-value removal route is unconditional, so the reviewer it dispatches is
+    # The removal vote is unconditional, so the reviewer it dispatches is
     # deployed everywhere; a flag gating only the agent would just break the route.
     return True
 
@@ -242,7 +242,7 @@ _DEDUPE_MD5: Final[str] = "3b732f40fe276a8d6ac65ebba2d3f615"
 _OPUS_SECURITY_MD5: Final[str] = "63f8d6aac7a46a6bbbf2fab643d9df6e"
 _DOCS_QA_MD5: Final[str] = "30a36b6ce0ce8bbe856dd3f4966a2b5d"
 _FACT_CHECKER_MD5: Final[str] = "c577ce77caa72314df4b6724b673ed46"
-_BRANCH_REJECT_REVIEWER_MD5: Final[str] = "7c1297abf71795ae45b5d6a2d83a0ed4"
+_BRANCH_REJECT_REVIEWER_MD5: Final[str] = "fb8858cbcb36b5b799dc858b03318221"
 
 #: v1.0.0 told the reviewer its verdict came with a recovery bundle the daemon writes
 #: and verifies; the bundles were removed (Plan 00637 Phase 4). Ledgered so a pristine
@@ -250,6 +250,7 @@ _BRANCH_REJECT_REVIEWER_MD5: Final[str] = "7c1297abf71795ae45b5d6a2d83a0ed4"
 _BRANCH_REJECT_REVIEWER_HISTORIC_VERSIONS: Final[tuple[tuple[str, str], ...]] = (
     ("1.0.0", "a3705a4bff9b2f5fa00a797e563ac5dd"),
     ("1.0.0", "d7929bf3ed92f704c3d4802cc187ec30"),
+    ("1.1.0", "7c1297abf71795ae45b5d6a2d83a0ed4"),
 )
 
 #: v1.0.0 told a project to copy the agent to a name of its own, but the feed
@@ -293,7 +294,7 @@ SHIPPED_AGENTS: Final[tuple[AgentAssetSpec, ...]] = (
     ),
     AgentAssetSpec(
         name=BRANCH_REJECT_REVIEWER_AGENT_NAME,
-        version="1.1.0",
+        version="1.2.0",
         md5=_BRANCH_REJECT_REVIEWER_MD5,
         gating_config_key=_UNGATED,
         is_enabled=_always_enabled,

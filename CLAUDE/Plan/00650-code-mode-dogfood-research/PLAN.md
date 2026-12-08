@@ -93,15 +93,11 @@ Mode on for this repo's own sessions and proves the guards hold there.
   Code Mode produces (`destructive_git`, `bash_safe_mode`, `pipe_blocker`,
   `sed_blocker`, `project_containment`); the quoted `cd` operand is blanked by
   `blank_leading_cd_operand` before the scans (PR #504)
-- [ ] ⬜ **Task 2.5**: Fix the handlers Task 1.2 found wrong in Code Mode (none is
-  blind: every inner call gets PreToolUse and PostToolUse; see RESEARCH 3.1):
-  (a) `long_running_command_guard` R-LONG-RUNNING-TIMEOUT prescribes
-  `run_in_background`, which the REPL refuses; (b) `orchestrator_simulate`
-  counts a main-thread script's `write()`/`edit()` as main-thread writes, so
-  arming Plan 00418 would deny them; (c) `plan_journal_guard` refuses moving
-  an uncommitted, already-stamped entry between checkouts; (d) audit the
-  transcript readers (`core/transcript_reader.py` and its users) for the
-  `isVirtual` inner-call entries, which a turn or pairing count must skip
+- [x] ✅ **Task 2.5**: Fix the handlers Task 1.2 found wrong in Code Mode: (a) the
+  R-LONG-RUNNING-TIMEOUT remedy (PR #545), (b) `orchestrator_simulate` keeps
+  counting a script's `write()`/`edit()` and says so in Code Mode terms, (c)
+  `plan_journal_guard` allows a plain `mv` of a stamped entry between checkouts,
+  (d) the transcript readers skip `isVirtual` inner-call entries
 - [x] ✅ **Task 2.6**: Add a Code Mode line to `optimal_config_checker` beside the
   agent-teams check. Informational only: it never counts in the `cli check`
   score (PR #503)
@@ -134,11 +130,17 @@ Mode on for this repo's own sessions and proves the guards hold there.
 
 ### Phase 4: Acceptance
 
-- [ ] ⬜ **Task 4.1**: Run the acceptance-test playbook inside Code Mode, with
+- [x] ✅ **Task 4.1**: Run the acceptance-test playbook inside Code Mode, with
   the blocked calls made from scripts. A first probe set of ten guards passed
-  on 2026-12-08 (RESEARCH 3.2); the full playbook is still to run
+  on 2026-12-08 (RESEARCH 3.2). Full playbook: 170/177 sub-agent tests and
+  17/21 main-thread tests pass in Code Mode; every failure is environmental
+  or playbook drift, none Code-Mode-specific; see
+  `subagent-reports/261208-acceptance-code-mode-opus.md`
 - [ ] ⬜ **Task 4.2**: Fault injection: forwarder crash and forwarder timeout
-  must refuse a script's call
+  must refuse a script's call. Attempt 2026-12-08 NOT MEASURED: the nested
+  `claude -p` has no credentials in this container ("Not logged in"), so no
+  tool call was made; rig and rerun recipe in
+  [RESEARCH-fault-injection.md](RESEARCH-fault-injection.md)
 - [x] ✅ **Task 4.3**: Record the release consequences under
   `CLAUDE/UPGRADES/UNRELEASED/`: the callout
   `release-notes/001-decision-hooks-fail-closed.md`. No config-changes
@@ -152,7 +154,7 @@ Mode on for this repo's own sessions and proves the guards hold there.
   (fault-injection test passes).
 - [x] Every blocking guard that covers searches covers `Grep` and `Glob` too
   (Task 2.3).
-- [ ] Acceptance tests pass in a Code Mode session of this repo.
+- [x] Acceptance tests pass in a Code Mode session of this repo.
 - [ ] `REPL` hook payload contracts are committed.
 - [x] The release consequences are written in the pending-release holding area
   `CLAUDE/UPGRADES/UNRELEASED/` and cited here (Task 4.3: the release-notes

@@ -1,4 +1,4 @@
-"""The no-value removal route's pure core (Plan 00620, DESIGN.md).
+"""The removal route's pure core, the defender vote (vote 2) (Plan 00620, DESIGN.md).
 
 An ``unproven`` branch is never deleted on an agent's word. This route lets one go
 only on a verdict written by a separate, at-least-Opus reviewer agent (judging every
@@ -58,9 +58,11 @@ TIER_REJECTED_VOTED = "rejected-voted"
 #: The longest requester's reasons text a request stores (Plan 00637 Phase 4, D1).
 MAX_REASONS_CHARS = 1000
 
-DECISION_NO_VALUE = "no-value"
+#: Vote 2's two answers (Plan 00637 Phase 4, D2): the defender CONCEDES it can make no
+#: case for keeping the work, or argues KEEP.
+DECISION_CONCEDE = "concede"
 DECISION_KEEP = "keep"
-DECISIONS = frozenset({DECISION_NO_VALUE, DECISION_KEEP})
+DECISIONS = frozenset({DECISION_CONCEDE, DECISION_KEEP})
 
 KIND_COMMIT = "commit"
 KIND_PATH = "path"
@@ -905,7 +907,7 @@ def _shape_problems(verdict: Verdict) -> list[str]:
         # nonce) stops a used verdict being re-filed under a fresh id and used again.
         problems.append("the verdict id is not its nonce; the recorder never wrote it")
     if verdict.overall not in DECISIONS:
-        problems.append(f"overall decision {verdict.overall!r} is neither no-value nor keep")
+        problems.append(f"overall decision {verdict.overall!r} is neither concede nor keep")
     for item in verdict.items:
         if item.kind not in KINDS:
             problems.append(f"item {item.ref!r} has an unknown kind {item.kind!r}")
@@ -916,7 +918,7 @@ def _shape_problems(verdict: Verdict) -> list[str]:
     if verdict.overall == DECISION_KEEP:
         problems.append("the overall verdict is keep; a keep verdict never removes a branch")
     elif any(item.decision == DECISION_KEEP for item in verdict.items):
-        problems.append("the overall verdict is no-value but an item is judged keep")
+        problems.append("the overall verdict is concede but an item is judged keep")
     return problems
 
 
@@ -1003,7 +1005,7 @@ def _citation_problems(verdict: Verdict, repo: Path, default_ref: str) -> list[s
     for item in verdict.items:
         if (
             item.kind == KIND_PATH
-            and item.decision == DECISION_NO_VALUE
+            and item.decision == DECISION_CONCEDE
             and is_keep_by_default(item.ref)
             and not item.superseded_by
         ):
@@ -1101,8 +1103,8 @@ def verdict_set_problems(verdicts: Sequence[Verdict], *, required: int) -> list[
     if not verdicts:
         return ["no verdict is offered"]
     problems: list[str] = []
-    if any(v.overall != DECISION_NO_VALUE for v in verdicts):
-        problems.append("a reviewer judged keep; disagreement between reviewers is keep")
+    if any(v.overall != DECISION_CONCEDE for v in verdicts):
+        problems.append("a defender argued keep; disagreement between reviewers is keep")
     agents = {v.reviewer.identity for v in verdicts}
     if len(agents) < required:
         problems.append(
@@ -1510,7 +1512,7 @@ def _parse_tail(tail: str) -> tuple[str, str, tuple[str, ...]]:
     """``<decision>: <reason> [superseded-by: ...]`` -> (decision, reason, citations)."""
     decision, colon, rest = tail.partition(":")
     if not colon or decision not in DECISIONS:
-        raise RejectRefusedError(f"no no-value|keep decision in {tail!r}")
+        raise RejectRefusedError(f"no concede|keep decision in {tail!r}")
     rest = rest.strip()
     match = _SUPERSEDED.fullmatch(rest)
     if match is None:
@@ -1553,10 +1555,10 @@ def parse_verdict_reply(reply: str, request: RejectRequest) -> tuple[tuple[Item,
         raise RejectRefusedError("the verdict block has no closing overall line")
     stated = body[-1][len("overall ") :]
     if stated not in DECISIONS:
-        raise RejectRefusedError(f"overall {stated!r} is neither no-value nor keep")
+        raise RejectRefusedError(f"overall {stated!r} is neither concede nor keep")
     items = tuple(_parse_item(line, request.inventory) for line in body[:-1])
     keep = stated == DECISION_KEEP or any(i.decision == DECISION_KEEP for i in items)
-    return items, DECISION_KEEP if keep else DECISION_NO_VALUE
+    return items, DECISION_KEEP if keep else DECISION_CONCEDE
 
 
 def _identified(
@@ -1708,6 +1710,7 @@ def compose_prompt(
     commits: Sequence[tuple[str, str]],
     paths: Sequence[str],
     keep_reasons: Sequence[str],
+    reasons: str,
     remote: str = "",
     pr_number: int | None = None,
     retire: bool = False,
@@ -1722,6 +1725,7 @@ def compose_prompt(
     request carries the tip); a local prompt is unchanged by these parameters.
     """
     _check_quotable("branch", branch)
+    stated = clean_reasons(reasons)
     if remote and pr_number is None and not retire:
         raise RejectError("a remote-scope review prompt needs the closed pull request's number")
     described = f"branch `{branch}`"
@@ -1757,13 +1761,18 @@ def compose_prompt(
     lines = [
         f"{PROMPT_MARKER}{nonce}",
         "",
-        f"You are reviewing the unmerged work on {described} at tip {tip}, measured "
-        f"against the default branch at {default_sha}. Decide, for each item below, whether "
-        "it has any value. Doubt means keep.",
+        f"You are the DEFENDER of the unmerged work on {described} at tip {tip}, measured "
+        f"against the default branch at {default_sha}. The session that asked for its "
+        f"removal gave these reasons: {stated}",
         "",
-        "Keep by default, unless you cite what supersedes it on the default branch: tests, "
-        "plan and journal files, documentation, configuration, and any work a plan or "
-        "journal describes.",
+        "Make the strongest honest case for keeping this work against those reasons. "
+        "Answer `keep` for an item you can defend with evidence from its content, and "
+        "`concede` only for an item you cannot. If you concede every item, the branch is "
+        "deleted. Doubt means keep.",
+        "",
+        "Concede a test, plan or journal file, documentation or configuration only if you "
+        "cite what supersedes it on the default branch, and never work a plan or journal "
+        "describes as wanted.",
         "",
         "Read the work with read-only git commands only, for example `git show <sha>` and "
         f"`git diff {default_sha} {tip} -- <path>`. Change no file, branch or ref.",
@@ -1779,7 +1788,7 @@ def compose_prompt(
             "",
             "An earlier review judged this work worth keeping, for these reasons:",
             *(f"- {reason}" for reason in keep_reasons),
-            "A no-value verdict must answer each of them.",
+            "A concede verdict must answer each of them.",
         ]
     lines += [
         "",
@@ -1787,9 +1796,9 @@ def compose_prompt(
         "file listed above, each with a reason. A superseded-by list cites commits or "
         "paths on the default branch.",
         f"{VERDICT_BLOCK_START} nonce={nonce} tip={tip}",
-        "commit <sha> no-value|keep: <reason> [superseded-by: commit:<sha> path:<path> ...]",
-        "path <path> no-value|keep: <reason> [superseded-by: ...]",
-        "overall no-value|keep",
+        "commit <sha> concede|keep: <reason> [superseded-by: commit:<sha> path:<path> ...]",
+        "path <path> concede|keep: <reason> [superseded-by: ...]",
+        "overall concede|keep",
         VERDICT_BLOCK_END,
     ]
     return "\n".join(lines)
@@ -1878,6 +1887,7 @@ def issue_requests(
             commits=[(sha, subjects[sha]) for sha in inventory.commits],
             paths=inventory.paths,
             keep_reasons=keep_reasons,
+            reasons=stated,
             remote=remote,
             pr_number=pr_number,
             retire=retire,
@@ -2191,7 +2201,7 @@ def approve_removal(
 
     In order: the ledger reads cleanly; the admission rules (keep history, the
     removal rate and the unresolved review attempts, all re-read NOW, never trusted
-    from the request) give the number of reviewers, so an older no-value verdict
+    from the request) give the number of reviewers, so an older concede verdict
     cannot meet a count a later failed review raised; any stored verdict for this tip judging ``keep`` refuses outright;
     the remaining verdicts each validate in full; the valid set meets the number from
     distinct agents. The approval carries the requester's reasons from the requests.
@@ -2218,10 +2228,10 @@ def approve_removal(
     if not verdicts:
         raise RejectRefusedError("no reviewer verdict is on file for this tip")
     if any(
-        v.overall != DECISION_NO_VALUE or any(i.decision != DECISION_NO_VALUE for i in v.items)
+        v.overall != DECISION_CONCEDE or any(i.decision != DECISION_CONCEDE for i in v.items)
         for v in verdicts
     ):
-        raise RejectRefusedError("a reviewer judged keep for this tip; disagreement is keep")
+        raise RejectRefusedError("a defender argued keep for this tip; disagreement is keep")
     consumed = used.verdict_ids
     consumed_agents = used.agent_ids
     valid: list[Verdict] = []
