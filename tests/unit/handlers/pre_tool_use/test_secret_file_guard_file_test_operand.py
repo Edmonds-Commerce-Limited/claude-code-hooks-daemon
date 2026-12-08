@@ -26,7 +26,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as 
 from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
-from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
+from claude_code_hooks_daemon.utils import (
+    link_index,
+    path_exclusion,
+    protected_file_index,
+    shell_expansion,
+)
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 # Assembled so this file never spells a protected name itself.
@@ -456,3 +461,82 @@ class TestTheScannersRunInLinearTime:
         started = time.perf_counter()
         sfm._tokenise_with_offsets(command)
         assert time.perf_counter() - started < 1.0
+
+
+#: Many expansion heads sharing ONE later closing brace: each head must not rescan the text.
+_SHARED_CLOSER_HEADS = 2000
+
+
+class TestExpansionHeadsSharingOneCloserStayLinear:
+    """Each ``${`` is paired with its own ``}``, so no closing brace serves many heads."""
+
+    @pytest.mark.parametrize("quote", ["", "'"])
+    def test_the_tokeniser_reads_shared_closer_heads_in_linear_time(self, quote: str) -> None:
+        command = "echo " + quote + "${a=x" * _SHARED_CLOSER_HEADS + "}" + quote
+        started = time.perf_counter()
+        tokens = sfm._tokenise_with_offsets(command)
+        assert time.perf_counter() - started < 2.0
+        # Linear in the input: the old scan produced about n*n/2 tokens here.
+        assert len(tokens) < 4 * len(command)
+
+    def test_the_guard_decides_a_shared_closer_command_quickly(self, project: Path) -> None:
+        command = "echo '" + "${a=x" * 500 + "}'"
+        started = time.perf_counter()
+        assert _bash(project, command) is Decision.ALLOW
+        assert time.perf_counter() - started < 2.0
+
+    def test_deeply_nested_words_past_the_bound_fail_closed(self, project: Path) -> None:
+        depth = 1000
+        command = "echo " + "${a:-" * depth + "x" + "}" * depth
+        started = time.perf_counter()
+        assert _bash(project, command) is Decision.DENY
+        assert time.perf_counter() - started < 2.0
+
+    def test_the_bound_raises_an_incomplete_scan(self) -> None:
+        depth = 1000
+        command = "echo " + "${a:-" * depth + "x" + "}" * depth
+        with pytest.raises(sfm.IncompleteScanError):
+            sfm._tokenise_with_offsets(command)
+
+
+#: A word holding a nested expansion: the word ends at ITS closing brace, not the inner one.
+_NESTED_WORD_READS = (
+    "cat ${KEY:-${HOME}/.ssh/" + _PROTECTED + "}",
+    "cat ${F:-${G:-.}/" + _N + "}",
+    "cat ${F:-${G}./" + _N + "}",
+    'cat "${F:-${G:-.}/' + _N + '}"',
+)
+#: Indirection with a default word.
+_INDIRECT_WORD_READS = (
+    "cat ${!F:-" + _N + "}",
+    "cat ${!F:-./" + _N + "}",
+)
+
+
+class TestANestedOrIndirectExpansionWordIsRead:
+    """``${F:-${G:-.}/name}`` and ``${!F:-name}`` read ``name`` like any default word."""
+
+    @pytest.mark.parametrize("command", _NESTED_WORD_READS + _INDIRECT_WORD_READS)
+    def test_as_a_bash_command(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.DENY
+
+    @pytest.mark.parametrize("command", _NESTED_WORD_READS + _INDIRECT_WORD_READS)
+    def test_as_written_content(self, project: Path, command: str) -> None:
+        assert _write(project, "#!/bin/bash\n" + command + "\n") is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'echo "${F:-${HOME}/README.md}"',
+            'echo "${F:-${G:-.}/README.md}"',
+            'echo "${!F:-README.md}"',
+            'echo "${HOME:-/tmp}/x"',
+            'echo "${F:-a}b}"',
+            _BOOTSTRAP,
+        ],
+    )
+    def test_a_harmless_nested_word_stays_allowed(self, project: Path, command: str) -> None:
+        assert _bash(project, command) is Decision.ALLOW
+
+    def test_one_opening_pattern_is_shared_with_the_brace_reader(self) -> None:
+        assert sfm._EXPANSION_HEAD is shell_expansion.DEFAULT_WORD_OPENER_RE

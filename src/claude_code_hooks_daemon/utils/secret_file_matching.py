@@ -22,7 +22,6 @@ scripts that open the file internally are NOT detectable at command-text
 level — see the plan's RESEARCH-read-routes.md class-(d) rows.
 """
 
-import bisect
 import contextlib
 import contextvars
 import errno
@@ -712,37 +711,100 @@ def _tokenise_with_offsets(command: str) -> list[tuple[str, int]]:
         # The word of ``${NAME:=word}`` / ``${NAME:-word}`` ends at the closing brace, which a
         # token would otherwise carry (``secretlink}``): it is read, or bound, as ``word``. It is
         # judged as written and as the shell joins its quotes and escapes (``sec''ret``).
-        for spelling in (word, shell_expansion.normalise_word(word)):
+        for spelling in dict.fromkeys((word, shell_expansion.normalise_word(word))):
             tokens.extend(
                 (match.group(), base + match.start()) for match in _TOKEN_PATTERN.finditer(spelling)
             )
     return sorted(tokens, key=lambda item: item[1])
 
 
+@dataclass
+class _OpenBrace:
+    """A ``{`` the expansion-word scan has not yet seen closed.
+
+    ``word_start`` is where an expansion's word begins, ``None`` for a brace
+    that carries no word (``${NAME}``, ``${#NAME}``, a bare ``{`` in a word).
+    ``pieces`` and ``cursor`` build the word's flattened spelling: each nested
+    expansion replaced by the word it would expand to.
+    """
+
+    head_start: int
+    word_start: int | None
+    keeps_word: bool
+    cursor: int
+    pieces: list[str] = field(default_factory=list)
+
+
 def _expansion_words(command: str) -> Iterator[tuple[str, int]]:
     """Each ``(word, offset)`` of a ``${NAME:=word}``-style expansion in ``command``.
 
-    Linear: the head is a bounded pattern and the closing brace is found by bisecting
-    the positions of every ``}``, so an unclosed run of heads rescans nothing.
+    One pass over the braces: every ``{`` is paired with ITS OWN ``}`` through a
+    stack, so a word holding a nested expansion (``${F:-${G:-.}/name}``) ends at
+    its true closing brace and no closing brace serves two heads. Each word is
+    also yielded flattened: a nested ``${G}`` dropped, a nested ``${G:-w}``
+    replaced by ``w`` (``./name`` above). Nested words overlap their outer ones,
+    so the total yielded length is bounded by :func:`_expansion_word_budget`; past
+    it the scan raises :class:`IncompleteScanError`, which the guard denies.
+    Quoting inside a word is not modelled (a quoted ``}`` closes it here).
     """
-    closers = [match.start() for match in _CLOSING_BRACE.finditer(command)]
-    for head in _EXPANSION_HEAD.finditer(command):
-        index = bisect.bisect_left(closers, head.end())
-        if index == len(closers):
-            return
-        yield command[head.end() : closers[index]], head.end()
+    budget = _expansion_word_budget(command)
+    stack: list[_OpenBrace] = []
+    for match in _BRACE_EVENT.finditer(command):
+        kind = match.lastgroup
+        if kind == "head":
+            stack.append(
+                _OpenBrace(match.start(), match.end(), match.group()[-1] != "?", match.end())
+            )
+        elif kind == "plain" or (kind == "bare" and stack):
+            stack.append(_OpenBrace(match.start(), None, kind == "bare", match.end()))
+        elif kind == "close" and stack:
+            frame = stack.pop()
+            close = match.start()
+            replacement = ""
+            if frame.keeps_word or frame.word_start is not None:
+                flattened = "".join(frame.pieces) + command[frame.cursor : close]
+                word = "" if frame.word_start is None else command[frame.word_start : close]
+                budget -= len(word) + len(flattened)
+                if budget < 0:
+                    raise IncompleteScanError(
+                        "the words of nested parameter expansions exceed the scan bound"
+                    )
+                if frame.word_start is not None:
+                    yield word, frame.word_start
+                    if flattened != word:
+                        yield flattened, frame.word_start
+                if frame.keeps_word:
+                    replacement = flattened if frame.word_start is not None else f"{{{flattened}}}"
+            if stack:
+                parent = stack[-1]
+                parent.pieces.append(command[parent.cursor : frame.head_start])
+                parent.pieces.append(replacement)
+                parent.cursor = match.end()
+
+
+def _expansion_word_budget(command: str) -> int:
+    """How many characters of expansion words the scan of ``command`` may yield.
+
+    Linear in the command, so the scan is too; only nesting deeper than
+    :data:`_EXPANSION_WORD_BUDGET_FACTOR` levels over most of the text exceeds it.
+    """
+    return _EXPANSION_WORD_BUDGET_FLOOR + _EXPANSION_WORD_BUDGET_FACTOR * len(command)
 
 
 _TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(
     "[^" + re.escape(_TOKEN_DELIMITERS.replace("\n", "")) + "\\n]+"
 )
-_CLOSING_BRACE: Final[re.Pattern[str]] = re.compile(r"\}")
-#: The head of a parameter expansion carrying a word: ``${NAME:=``, ``${NAME=``, ``${NAME:-``,
-#: ``${NAME-``, ``${NAME:+``, ``${NAME+``. NAME is a variable, a positional parameter or a special
-#: one, optionally subscripted (``${A[0]:-``); the word follows up to the closing brace.
-_EXPANSION_HEAD: Final[re.Pattern[str]] = re.compile(
-    r"\$\{(?:[A-Za-z_]\w*|\d+|[@*#?$!-])(?:\[[^\]}]{0,64}\])?:?[-=+]"
+#: The head of a parameter expansion carrying a word (``${NAME:-``, ``${!F=``, ``${A[0]:+``),
+#: the same opening the brace reader in :mod:`shell_expansion` reads a word after.
+_EXPANSION_HEAD: Final[re.Pattern[str]] = shell_expansion.DEFAULT_WORD_OPENER_RE
+#: Every brace the expansion-word scan pairs: a head with a word, any other ``${``, a bare
+#: ``{`` (counted only inside an expansion, as bash counts it) and a closing brace.
+_BRACE_EVENT: Final[re.Pattern[str]] = re.compile(
+    f"(?P<head>{_EXPANSION_HEAD.pattern})|(?P<plain>\\$\\{{)|(?P<bare>\\{{)|(?P<close>\\}})"
 )
+#: The expansion-word scan's bound: this many characters, plus this many per command character.
+_EXPANSION_WORD_BUDGET_FLOOR: Final[int] = 65536
+_EXPANSION_WORD_BUDGET_FACTOR: Final[int] = 4
 #: The characters bash expands a word's pathname by.
 _GLOB_CHARACTERS: Final[frozenset[str]] = frozenset("*?[")
 
