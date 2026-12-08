@@ -710,3 +710,76 @@ class TestASyntheticProbeIsNeverDenied:
         hook_input[SYNTHETIC_SOURCE_FIELD] = "playbook-probe"
         hook_input[PROBE_AS_FIELD] = "main"
         assert self.handler.handle(hook_input).decision == Decision.ALLOW
+
+
+class TestCodeModeInnerWritesStayCountedAndSaySo:
+    """Plan 00650 Task 2.5(b): a REPL script's write()/edit() is a main-thread write.
+
+    Inside Code Mode the inner call reaches PreToolUse as an ordinary
+    main-thread Write/Edit (no agent_id, tool_use_id prefixed "repl_"). The
+    script source sits in the lead's own context, so the mode's reason for
+    existing (keep the lead's context coordination) applies to it exactly as to
+    a direct Write. It stays counted and denied; only the wording changes, so
+    the reader is told which helper to stop calling.
+    """
+
+    def _inner(self, tool: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "tool_name": tool,
+            "tool_input": tool_input,
+            "tool_use_id": "repl_0b8f6f0e-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+        }
+
+    def test_simulate_still_reports_inner_write_as_would_be_denied(self) -> None:
+        handler = OrchestratorSimulateHandler(blocking=False)
+        result = handler.handle(
+            self._inner("Write", {"file_path": "/workspace/src/thing.py", "content": "x"})
+        )
+        assert result.decision == Decision.ALLOW
+        text = " ".join(result.context)
+        assert "main thread would have been denied" in text
+        assert "write()" in text
+        assert "REPL" in text
+
+    def test_simulate_names_edit_helper_for_inner_edit(self) -> None:
+        handler = OrchestratorSimulateHandler(blocking=False)
+        result = handler.handle(
+            self._inner("Edit", {"file_path": "/workspace/src/a.py", "old_string": "a"})
+        )
+        assert "edit()" in " ".join(result.context)
+
+    def test_armed_denies_inner_write_in_code_mode_terms(self) -> None:
+        handler = OrchestratorSimulateHandler(blocking=True)
+        result = handler.handle(
+            self._inner("Write", {"file_path": "/workspace/src/thing.py", "content": "x"})
+        )
+        assert result.decision == Decision.DENY
+        assert result.rule == ORCHESTRATOR_WRITE_RULE_ID
+        assert result.reason is not None
+        assert "write()" in result.reason
+        assert "REPL" in result.reason
+
+    def test_direct_write_message_does_not_mention_repl(self) -> None:
+        handler = OrchestratorSimulateHandler(blocking=True)
+        result = handler.handle(
+            {
+                "tool_name": "Write",
+                "tool_input": {"file_path": "/workspace/src/thing.py", "content": "x"},
+                "tool_use_id": "toolu_01abc",
+            }
+        )
+        assert result.reason is not None
+        assert "REPL" not in result.reason
+
+    def test_inner_plan_tree_write_is_still_exempt(self) -> None:
+        handler = OrchestratorSimulateHandler(blocking=True)
+        result = handler.handle(
+            self._inner("Write", {"file_path": "/workspace/CLAUDE/Plan/1-x/PLAN.md"})
+        )
+        assert result.decision == Decision.ALLOW
+
+    def test_inner_write_inside_a_subagent_is_never_affected(self) -> None:
+        handler = OrchestratorSimulateHandler(blocking=True)
+        hook_input = self._inner("Write", {"file_path": "/workspace/src/thing.py"})
+        hook_input["agent_id"] = "agent-1"
+        assert handler.matches(hook_input) is False

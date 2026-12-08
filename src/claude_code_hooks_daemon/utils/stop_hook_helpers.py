@@ -18,7 +18,7 @@ from typing import Any, Final
 from claude_code_hooks_daemon.constants import HookInputField
 from claude_code_hooks_daemon.core.transcript_reader import TranscriptReader
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.transcript_stream import ReverseLines
+from claude_code_hooks_daemon.utils.transcript_stream import ReverseLines, is_virtual_entry
 
 logger = logging.getLogger(__name__)
 
@@ -327,6 +327,8 @@ def _entry_is_real_prompt(entry: dict[str, Any]) -> bool:
             and attachment.get("commandMode") == _QUEUED_PROMPT_MODE
         )
     if entry.get("type") != "user" or entry.get("isCompactSummary") is True:
+        return False
+    if is_virtual_entry(entry):
         return False
     message = entry.get("message")
     if not isinstance(message, dict) or message.get("role") != "user":

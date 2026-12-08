@@ -17,14 +17,26 @@ line, as ``bytes.split(b"\\n")`` does, and the JSON parsers read past it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from typing import IO, Final
+from typing import IO, Any, Final
 
 #: How much is read per ``read`` call; the constant of the memory bound.
 CHUNK_BYTES: Final[int] = 64 * 1024
 
 _NEWLINE: Final[bytes] = b"\n"
+
+
+def is_virtual_entry(entry: Mapping[str, Any]) -> bool:
+    """Whether a transcript entry is a Code Mode inner-call entry (`isVirtual: true`).
+
+    A `REPL` script's inner calls are recorded as an assistant entry holding the
+    `tool_use` (`madeBy: "other"`, id `repl_<uuid>`) and a user entry holding
+    the `tool_result` (`turnCompanion: true`). The model wrote neither, and no
+    user typed the second, so a turn, a "last assistant message" or a "latest
+    tool result" must not be read from them.
+    """
+    return entry.get("isVirtual") is True
 
 
 @dataclass(frozen=True, slots=True)

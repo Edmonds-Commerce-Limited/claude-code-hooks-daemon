@@ -152,6 +152,13 @@ blocked command is judged like the command (a `teamchat` message quoting
 - `$`...`.cwd(dir)` moved the SESSION's primary working directory into
   `dir` (Claude Code announced "Primary working directory: <dir>"); later inner
   commands arrived prefixed `cd '<dir>' && `.
+- A PostToolUse block (for example `lint_on_edit`) does not change what the
+  inner call returns to the script: the call looks successful, and only the
+  separate hook message carries the block.
+- Claude Code drops hook messages that repeat one already sent, and any past 50
+  messages or 50,000 characters in one script run ("left out hook messages ...
+  that repeated one already sent, or that went past the limit"). Advisories can
+  be lost in large batches; block reasons and stops are always sent.
 - Work chained with `.then()` after a script returns can make no new tool calls
   once the awaited call ends ("Tool calls that came too late and were not
   made"): a `write()` in the `.then()` of an unawaited command was dropped.
