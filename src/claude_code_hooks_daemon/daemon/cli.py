@@ -8523,38 +8523,13 @@ def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -
     )
 
 
-def _coordinator_retire_seat(repo: Path) -> bool:
-    """Whether this command runs in a declared coordinator seat (Plan 00637).
-
-    Probes the teamchat seat of the session the command is typed in (its own
-    environment, Plan 00631), honouring the ``team_seat`` block's ``detection``. A
-    malformed block is reported and counts as no coordinator: the retire fails closed.
-    """
-    from claude_code_hooks_daemon.core import branch_reject_remote
-    from claude_code_hooks_daemon.daemon.team_seat_cli import load_team_seat_config
-
-    try:
-        config = load_team_seat_config(repo)
-    except ValueError as exc:
-        print(
-            f"NOTE: the team_seat config cannot be read ({exc}); the coordinator retire "
-            "is unavailable",
-            file=sys.stderr,
-        )
-        return False
-    context = branch_reject_remote.probe_seat(
-        os.environ, detection_enabled=config.detection_enabled
-    )
-    return branch_reject_remote.coordinator_seat(context)
-
-
 def _branch_reject_request_remote(
     args: argparse.Namespace, repo: Path, branches: BranchesConfig, name: str
 ) -> int:
     """``branch-reject request <name> --remote-only``: review an unmerged remote branch.
 
-    A closed-unmerged PR at the remote tip admits any seat; a declared coordinator
-    seat may also retire a branch no closed PR carries at its tip (Plan 00637).
+    Any seat may request it, whatever state the branch's pull requests are in
+    (Plan 00637 Phase 4, D3).
 
     Returns:
         0 when the requests are stored, 1 when the branch or the route refuses, 2 when
@@ -8588,7 +8563,6 @@ def _branch_reject_request_remote(
             route,
             branch_reject_remote.pr_runner(repo),
             reasons=args.reasons,
-            coordinator=_coordinator_retire_seat(repo),
         )
     except branch_reject.RejectRefusedError as exc:
         print(f"REFUSED: {label}: {exc}", file=sys.stderr)
@@ -8601,7 +8575,7 @@ def _branch_reject_request_remote(
             "branch": name,
             "remote": subject.remote,
             "pr_number": subject.pr_number,
-            "coordinator_retire": subject.pr_number is None,
+            "open_prs": list(subject.open_prs),
             "tip": subject.tip,
             "reviewer_type": branch_reject_markers.REVIEWER_AGENT_TYPE,
             "reviewers_required": len(issued),
@@ -8618,8 +8592,13 @@ def _branch_reject_request_remote(
     else:
         if subject.pr_number is None:
             print(
-                f"Remote copy {label}: no closed pull request at its tip; coordinator "
-                "retire (Plan 00637)."
+                f"Remote copy {label}: no closed pull request at its tip"
+                + (
+                    f"; open pull request(s) {', '.join(f'#{n}' for n in subject.open_prs)} "
+                    "will be closed with a votes comment if the defender concedes."
+                    if subject.open_prs
+                    else "."
+                )
             )
         else:
             print(f"Remote copy {label}: pull request #{subject.pr_number} closed unmerged.")
@@ -8957,7 +8936,7 @@ def _delete_remote_branches(
         print(line)
     for removal in removed.values():
         carried = (
-            "coordinator retire, no closed pull request at its tip"
+            "no closed pull request at its tip"
             if removal.pr_number is None
             else f"pull request #{removal.pr_number} closed unmerged"
         )
@@ -8978,9 +8957,8 @@ def _delete_remote_branches(
     if report.skipped or refused:
         print(
             "\nA remote branch the proof does not accept is deleted by this command only "
-            "through the no-value route: its pull request closed unmerged at the remote "
-            "tip (or, in a declared coordinator seat, no closed pull request and no open "
-            "review comment), an independent reviewer's verdict for exactly that tip (`hooks-daemon "
+            "through the voted route: no open review comment, and a defender's concession "
+            "for exactly that tip (`hooks-daemon "
             "branch-reject request <name> --remote-only --reasons '<why>'`). "
             "Otherwise finish the work (merge it) or ask the human who owns the "
             "branch to decide.",
@@ -9019,7 +8997,6 @@ def _delete_rejected_remotes(
     removed: dict[str, RemoteRemoval] = {}
     refused: list[str] = []
     route, unavailable = reject_route
-    coordinator = bool(names) and route is not None and _coordinator_retire_seat(repo)
     for name in names:
         label = f"{branches.remote}/{name}"
         if route is None:
@@ -9033,7 +9010,6 @@ def _delete_rejected_remotes(
                 name,
                 route,
                 branch_reject_remote.pr_runner(repo),
-                coordinator=coordinator,
             )
         except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
             refused.append(f"{label}: nothing deleted; the no-value route refused: {exc}")
