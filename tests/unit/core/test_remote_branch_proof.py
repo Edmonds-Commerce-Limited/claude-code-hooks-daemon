@@ -173,6 +173,81 @@ class TestProveRemoteMerged:
         assert "integration line not yet merged" in proof.problems["release/1"]
 
 
+class TestStaleTrackingDefaultIsNamed:
+    """Issue #485: an unproven branch is judged from tracking refs as of the last fetch.
+
+    The decision never changes (unproven stays a problem); only the text says when the
+    remote default has moved since that fetch, or that it could not be checked.
+    """
+
+    def _merge_on_the_remote(self, tmp_path: Path, name: str) -> None:
+        other = tmp_path / "other"
+        _git(tmp_path, "clone", "--quiet", str(tmp_path / "remote.git"), str(other))
+        _git(other, "merge", "--no-ff", "-q", "-m", f"Merge {name}", f"origin/{name}")
+        _git(other, "push", "--quiet", "origin", "main")
+
+    def test_a_branch_merged_after_the_fetch_names_the_moved_default(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _pushed_branch(repo, "feat", merge=False)
+        self._merge_on_the_remote(tmp_path, "feat")
+        proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
+        assert proof.tips == {}
+        problem = proof.problems["feat"]
+        assert "not merged" in problem
+        assert "has moved since the last fetch" in problem
+        assert "`git fetch origin`" in problem
+
+    def test_a_failed_live_check_adds_the_generic_caveat(self, repo: Path) -> None:
+        _pushed_branch(repo, "novel", merge=False)
+        failed = remote_refs.RemoteRefs("origin", failure="timed out")
+        with patch.object(remote_branch_proof, "list_remote_refs", return_value=failed):
+            proof = prove_remote_merged(repo, "origin", ["novel"], "main", _CONFIG)
+        assert proof.tips == {}
+        problem = proof.problems["novel"]
+        assert "not merged" in problem
+        assert "as of the last fetch" in problem
+        assert "timed out" in problem
+        assert "`git fetch origin`" in problem
+        assert "has moved" not in problem
+
+    def test_an_up_to_date_unmerged_branch_carries_no_fetch_hint(self, repo: Path) -> None:
+        _pushed_branch(repo, "novel", merge=False)
+        proof = prove_remote_merged(repo, "origin", ["novel"], "main", _CONFIG)
+        problem = proof.problems["novel"]
+        assert "not merged" in problem
+        assert "fetch" not in problem
+
+    def test_an_integration_line_merged_after_the_fetch_names_the_moved_default(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _pushed_branch(repo, "release/1", merge=False)
+        self._merge_on_the_remote(tmp_path, "release/1")
+        proof = prove_remote_merged(repo, "origin", ["release/1"], "main", _CONFIG)
+        assert proof.tips == {}
+        problem = proof.problems["release/1"]
+        assert "integration line not yet merged" in problem
+        assert "has moved since the last fetch" in problem
+
+    def test_proven_and_unproven_names_share_one_live_listing(self, repo: Path) -> None:
+        tip = _pushed_branch(repo, "feat", merge=True)
+        _pushed_branch(repo, "novel", merge=False)
+        with patch.object(
+            remote_branch_proof, "list_remote_refs", wraps=remote_refs.list_remote_refs
+        ) as spy:
+            proof = prove_remote_merged(repo, "origin", ["feat", "novel"], "main", _CONFIG)
+        assert proof.tips == {"feat": tip}
+        assert "fetch" not in proof.problems["novel"]
+        assert spy.call_count == 1
+
+    def test_the_guard_never_fetches(self, repo: Path, tmp_path: Path) -> None:
+        _pushed_branch(repo, "feat", merge=False)
+        before = _git(repo, "rev-parse", "refs/remotes/origin/main")
+        self._merge_on_the_remote(tmp_path, "feat")
+        prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
+        assert _git(repo, "rev-parse", "refs/remotes/origin/main") == before
+
+
 class TestPushUrlIsConfirmedToo:
     """The delete goes to the push URL; the proof must hold where the delete lands."""
 

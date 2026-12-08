@@ -552,6 +552,11 @@ _PUSH_DELETE_VERBOSE: Final[str] = (
     "`branches.protected_names`), an unmerged branch (an integration line not yet merged "
     "into the default branch included) and anything the check cannot establish are "
     "denied.\n\n"
+    "An unmerged verdict is judged from remote-tracking refs as of the last fetch, and the guard "
+    "never fetches. A branch merged on the remote since then is still denied, but the denial "
+    "says so when `git ls-remote` shows the remote default has moved past "
+    "`refs/remotes/<remote>/<default>`, and says the result rests on the last fetch when that "
+    "live check cannot run: run `git fetch <remote>` and retry before asking the human.\n\n"
     "Otherwise do not run it, and do not look for another spelling of it. Stop and ask the "
     "human to run it themselves: tell them the remote, the ref and why it should go.\n\n"
     "Local clean-up is not affected: `git tag -d <tag>` and `git branch -d <name>` only touch "
@@ -2530,7 +2535,8 @@ def _remote_delete_note(command: str, cwd: Path, branches: BranchesConfig) -> st
         "may be deleted by an agent (`delete-branch --remote-only <name>` is the leased route: "
         "it holds a lease on the proven tip and prints the restore line); a branch holding content found nowhere else, an "
         "integration line not yet merged into the default, the default, an exempt "
-        "or protected name (or any tag) is human-only, so ask the human to run it."
+        "or protected name (or any tag) is human-only, so ask the human to run it (after "
+        "a `git fetch` and a retry, where the reason above names a stale fetch)."
     )
 
 

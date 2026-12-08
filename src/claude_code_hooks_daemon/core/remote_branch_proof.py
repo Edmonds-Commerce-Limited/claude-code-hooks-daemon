@@ -36,7 +36,9 @@ reused here, because a positive read from a writable file could be forged. Then 
 remote's LIVE tips, read with one batched ``git ls-remote`` per chunk: the branch's
 equal to its tracking tip, and the proving target's (the default, or the line that
 proved ancestry) equal to the tracking sha the proof read. Every failure, timeout and
-mismatch is a reason, never a pass. The listing is ``utils/remote_refs.py``'s, the
+mismatch is a reason, never a pass. A branch judged unmerged stays refused, but the
+same listing reads the remote default's live tip so its reason can say the tracking
+default is stale (or could not be checked) and offer ``git fetch`` (issue #485). The listing is ``utils/remote_refs.py``'s, the
 same one ``branch-sweep`` and ``delete-branch`` use, bounded to the named branches.
 """
 
@@ -692,13 +694,18 @@ class _LocalProof:
 
     ``anchors`` maps each proven name to the proof targets it rests on, as remote
     branch name to the tracking sha the proof read, so the live check can confirm
-    the remote still has exactly those (Plan 00626).
+    the remote still has exactly those (Plan 00626). ``unmerged`` names each branch
+    the proof judged and found not merged, and ``default_sha`` is the tracking
+    default's sha it was judged against, so the live listing can say whether that
+    judgement rests on a stale fetch (issue #485).
     """
 
     tips: dict[str, str]
     problems: dict[str, str]
     evidence: dict[str, str]
     anchors: dict[str, dict[str, str]]
+    unmerged: tuple[str, ...] = ()
+    default_sha: str | None = None
 
 
 def _merged_tracking_tips(
@@ -864,9 +871,11 @@ def _merged_tracking_tips(
             else:
                 content_gaps[name] = None if finding is None else finding.gaps
     lines = " or any integration line" if branches.integration_lines else ""
+    unmerged: list[str] = []
     for name in list(tips):
         if tracking[name] not in proven:
             del tips[name]
+            unmerged.append(name)
             if matches_any_glob(name, branches.integration_lines):
                 problems[name] = (
                     f"`{name}` is an integration line not yet merged into the default "
@@ -882,7 +891,14 @@ def _merged_tracking_tips(
         anchors[name] = {
             target.removeprefix(tracking_prefix): refs[target][0] for target in targets
         }
-    return _LocalProof(tips, problems, {name: evidence[name] for name in tips}, anchors)
+    return _LocalProof(
+        tips,
+        problems,
+        {name: evidence[name] for name in tips},
+        anchors,
+        unmerged=tuple(unmerged),
+        default_sha=refs[tracking_default][0],
+    )
 
 
 def live_remote_tips(directory: Path, remote: str, names: list[str]) -> dict[str, str]:
@@ -919,38 +935,78 @@ def live_remote_listing(
     return tips, failures
 
 
-def _live_tip_problems(directory: Path, remote: str, proof: _LocalProof) -> dict[str, str]:
+def _listing_cause(failures: list[str]) -> str:
+    """The parenthesised reason ``git ls-remote`` gave for each failed listing, or nothing."""
+    return f" (git ls-remote said: {'; '.join(failures)})" if failures else ""
+
+
+def _live_tip_problems(
+    directory: Path, remote: str, proof: _LocalProof, live: dict[str, str], failures: list[str]
+) -> dict[str, str]:
     """Why the remote's live tips are not the ones the offline proof read.
 
     The remote-tracking refs are only as fresh as the last fetch, and any of them can
     be moved locally (``git update-ref``). A commit pushed to the branch since would
     be lost by the delete; a proof target (the default, or the integration line that
     proved ancestry) the remote does not hold at that sha proves nothing about the
-    remote. ``git ls-remote`` asks the remote itself, once for every branch and
-    target; it never fetches. A failed listing confirms nothing.
+    remote. ``live`` and ``failures`` are the caller's one ``git ls-remote`` listing of
+    every branch and target (:func:`live_remote_listing`); it never fetches. A failed
+    listing confirms nothing.
     """
     if not proof.tips:
         return {}
-    targets = {line for anchor in proof.anchors.values() for line in anchor}
-    live, failures = live_remote_listing(directory, remote, sorted({*proof.tips, *targets}))
-    cause = f" (git ls-remote said: {'; '.join(failures)})" if failures else ""
+    cause = _listing_cause(failures)
     problems: dict[str, str] = {}
     for name, tip in proof.tips.items():
         if live.get(name) != tip:
             problems[name] = (
                 f"the remote tip of `{name}` could not be confirmed as merged (it differs from "
                 f"`{REMOTES_PREFIX}{remote}/{name}`, is gone, or `git ls-remote {remote}` failed)"
-                f"{cause}; run `git fetch` and retry"
+                f"{cause}; run `git fetch {remote}` and retry"
             )
             continue
-        moved = [line for line, sha in proof.anchors.get(name, {}).items() if live.get(line) != sha]
-        if moved or not proof.anchors.get(name):
+        anchors = proof.anchors.get(name, {})
+        if not anchors:
+            problems[name] = f"`{name}` names no ref that proved it, so nothing is confirmed"
+            continue
+        moved = [line for line, sha in anchors.items() if live.get(line) != sha]
+        if moved:
+            refs = ", ".join(f"`{REMOTES_PREFIX}{remote}/{line}`" for line in moved)
             problems[name] = (
-                f"`{name}` was proven against `{REMOTES_PREFIX}{remote}/{', '.join(moved)}`, "
-                f"which differs from what {remote} holds now (or `git ls-remote {remote}` "
-                f"failed){cause}; run `git fetch {remote}` and retry"
+                f"`{name}` was proven against {refs}, which differs from what {remote} holds "
+                f"now (or `git ls-remote {remote}` failed){cause}; run `git fetch {remote}` "
+                "and retry"
             )
     return {**problems, **_push_url_problems(directory, remote, proof, live, set(problems))}
+
+
+def _staleness_note(
+    remote: str, default: str, default_sha: str | None, live: dict[str, str], failures: list[str]
+) -> str:
+    """What an unproven branch's problem adds about the fetch its judgement rests on.
+
+    The proof reads ``refs/remotes/<remote>/<default>``, which is only as fresh as the
+    last fetch, so a branch merged on the remote since reads as unmerged (issue #485).
+    The remote default's live tip differing from the tracking sha says so outright; a
+    listing that failed, or that does not report the default, gets the generic caveat;
+    a live tip equal to the tracking sha adds nothing, as the judgement is current.
+    Text only: an unproven branch stays a problem whatever this says.
+    """
+    tracking = f"`{REMOTES_PREFIX}{remote}/{default}`"
+    live_default = live.get(default)
+    if failures or live_default is None or default_sha is None:
+        return (
+            f" (judged from remote-tracking refs as of the last fetch: {remote}'s live "
+            f"`{default}` could not be read{_listing_cause(failures)}; if it was merged on "
+            f"{remote} since, run `git fetch {remote}` and retry)"
+        )
+    if live_default != default_sha:
+        return (
+            f" (but {remote}'s `{default}` has moved since the last fetch: {tracking} is at "
+            f"{default_sha[:12]}, {remote} holds {live_default[:12]}; it may have been merged "
+            f"there since, so run `git fetch {remote}` and retry)"
+        )
+    return ""
 
 
 def _other_push_urls(directory: Path, remote: str) -> list[str] | None:
@@ -1060,8 +1116,11 @@ def prove_remote_merged(
     ``also_deleting`` is every other branch the same command deletes; none may vouch
     for another's content (the surviving-content tier).
 
-    Contacts the remote (``ls-remote``) only for the names the local proof accepted.
-    ``default`` must be the remote's own default (:func:`resolve_remote_default_branch`),
+    Contacts the remote (``ls-remote``, one listing per chunk, never a fetch) for the
+    names the local proof accepted and the refs that proved them, and for the default
+    when a name was judged unmerged: an unmerged name's problem then says whether the
+    remote default has moved since the last fetch, or that it could not be read. That
+    note never changes the decision (issue #485). ``default`` must be the remote's own default (:func:`resolve_remote_default_branch`),
     whoever resolved it: a caller that took a local ``main`` fallback is refused here,
     so no remote-delete path can judge against a stale branch (Plan 00626).
     Every git call of the proof runs from the repository top level, resolved once, so
@@ -1095,10 +1154,22 @@ def prove_remote_merged(
             evidence={},
         )
     local = _merged_tracking_tips(directory, remote, names, default, branches, also_deleting)
-    stale = _live_tip_problems(directory, remote, local)
+    # One listing serves both checks: the proven names and every ref that proved them,
+    # plus the default whenever a name was judged unmerged (issue #485).
+    wanted = {*local.tips, *(line for anchor in local.anchors.values() for line in anchor)}
+    if local.unmerged:
+        wanted.add(default)
+    live, failures = live_remote_listing(directory, remote, sorted(wanted)) if wanted else ({}, [])
+    stale = _live_tip_problems(directory, remote, local, live, failures)
+    note = (
+        _staleness_note(remote, default, local.default_sha, live, failures)
+        if local.unmerged
+        else ""
+    )
+    unmerged = {name: local.problems[name] + note for name in local.unmerged}
     return RemoteProof(
         tips={name: tip for name, tip in local.tips.items() if name not in stale},
-        problems={**local.problems, **stale},
+        problems={**local.problems, **unmerged, **stale},
         evidence={name: tier for name, tier in local.evidence.items() if name not in stale},
     )
 
