@@ -583,6 +583,47 @@ class TestProperties:
             assert view == command
 
 
+class TestAMessageFlagThatIsAnotherFlagsValue:
+    """`-m` / `-b` taken as an earlier option's value leaves a pathspec, not a message."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"git commit -Fm '{_P}'",
+            f"git commit -tm '{_P}'",
+            f"git commit --template -m '{_P}'",
+            f"git commit --author -m '{_P}'",
+            f"git commit -C -m '{_P}'",
+            f"git commit --cleanup -m '{_P}'",
+            f"git tag -u -m '{_P}' v1",
+            f"git merge -s -m '{_P}' topic",
+            f"git commit --frobnicate -m '{_P}'",
+            f"git commit -- -m '{_P}'",
+            f"gh issue comment 1 --repo -b '{_P}'",
+            f"gh issue create -t -b '{_P}'",
+            f"gh issue create --frobnicate -b '{_P}'",
+            f"gh issue create -- -b '{_P}'",
+        ],
+    )
+    def test_the_quoted_word_is_not_a_message(self, command: str) -> None:
+        assert not _has_message(command)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"git commit -m '{_P}'",
+            f"git commit -am '{_P}'",
+            f"git commit --no-verify --amend -m '{_P}'",
+            f"git tag -a -m '{_P}' v1",
+            f"git merge --no-ff -m '{_P}' topic",
+            f"gh issue comment 1 --repo o/r --body '{_P}'",
+            f"gh issue create --title t -b '{_P}'",
+        ],
+    )
+    def test_a_real_message_flag_still_is(self, command: str) -> None:
+        assert _has_message(command)
+
+
 class TestWithoutMessageTextReasons:
     """`reasons` limits the blanking to the kinds of message a guard relaxes."""
 

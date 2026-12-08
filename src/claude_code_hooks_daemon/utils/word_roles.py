@@ -220,8 +220,47 @@ _GIT_MESSAGE_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"commit", "tag", "m
 _GIT_NOTES: Final[tuple[str, str]] = ("notes", "add")
 _GIT_MESSAGE_FLAGS: Final[frozenset[str]] = frozenset({"-m", "--message"})
 _GIT_FILE_FLAGS: Final[frozenset[str]] = frozenset({"-F", "--file"})
-_GIT_MESSAGE_CLUSTER: Final[re.Pattern[str]] = re.compile(r"-[A-Za-z]*m")
+#: A short cluster ending in `-m`; every letter before it is a flag that takes
+#: no value (a value-taking letter would swallow the rest of the cluster).
+_GIT_MESSAGE_CLUSTER: Final[re.Pattern[str]] = re.compile(r"-[aqvnef]*m")
+#: `s` is left out: `git merge -s` takes a strategy as its value.
+_GIT_BOOLEAN_SHORT: Final[re.Pattern[str]] = re.compile(r"-[aqvnef]+")
+#: Long flags of commit, tag and merge that take no value.
+_GIT_BOOLEAN_LONG: Final[frozenset[str]] = frozenset(
+    {
+        "--all",
+        "--amend",
+        "--allow-empty",
+        "--annotate",
+        "--dry-run",
+        "--edit",
+        "--ff",
+        "--force",
+        "--include",
+        "--no-commit",
+        "--no-edit",
+        "--no-ff",
+        "--no-post-rewrite",
+        "--no-status",
+        "--no-verify",
+        "--only",
+        "--porcelain",
+        "--quiet",
+        "--short",
+        "--sign",
+        "--signoff",
+        "--squash",
+        "--status",
+        "--verbose",
+    }
+)
+_END_OF_OPTIONS: Final[str] = "--"
 _STDIN: Final[str] = "-"
+
+
+def _is_git_boolean_flag(word: str) -> bool:
+    """Whether ``word`` is a flag of commit/tag/merge known to take no value."""
+    return word in _GIT_BOOLEAN_LONG or _GIT_BOOLEAN_SHORT.fullmatch(word) is not None
 
 
 def _git(args: list[_Word]) -> _Roles | None:
@@ -252,9 +291,9 @@ def _git(args: list[_Word]) -> _Roles | None:
         return roles
     while index < len(args):
         value = args[index].value or ""
-        if value in _GIT_MESSAGE_FLAGS or (
-            not value.startswith("--") and _GIT_MESSAGE_CLUSTER.fullmatch(value)
-        ):
+        if value == _END_OF_OPTIONS:
+            break
+        if value in _GIT_MESSAGE_FLAGS or _GIT_MESSAGE_CLUSTER.fullmatch(value):
             if index + 1 < len(args):
                 roles[index + 1] = (WordRole.MESSAGE, WHY_GIT_MESSAGE)
             index += 2
@@ -270,6 +309,10 @@ def _git(args: list[_Word]) -> _Roles | None:
         elif value.startswith("--file=") or (value.startswith("-F") and len(value) > 2):
             roles[index] = (WordRole.FILE_OPERAND, _WHY_OPERAND)
             index += 1
+        elif value.startswith("-") and not _is_git_boolean_flag(value):
+            # An option this reader does not know may take the next word as its
+            # value (even one that starts with `-`), so no later `-m` is trusted.
+            break
         else:
             index += 1
     return roles
@@ -288,6 +331,31 @@ _GH_PROSE_FLAGS: Final[dict[str, frozenset[str]]] = {
     "pr": frozenset({"--body", "-b", "--title", "-t"}),
     "release": frozenset({"--notes", "-n", "--title", "-t"}),
 }
+#: Flags of the prose commands that take a value which is neither prose nor a file.
+_GH_OTHER_VALUE_FLAGS: Final[frozenset[str]] = frozenset(
+    {
+        "--repo",
+        "-R",
+        "--label",
+        "-l",
+        "--assignee",
+        "-a",
+        "--base",
+        "-B",
+        "--head",
+        "-H",
+        "--milestone",
+        "-m",
+        "--project",
+        "-p",
+        "--reviewer",
+        "-r",
+    }
+)
+#: Flags that take no value.
+_GH_BOOLEAN_FLAGS: Final[frozenset[str]] = frozenset(
+    {"--web", "-w", "--draft", "-d", "--fill", "--editor", "-e", "--edit-last", "--prerelease"}
+)
 _GH_FILE_FLAGS: Final[dict[str, frozenset[str]]] = {
     "issue": frozenset({"--body-file", "-F"}),
     "pr": frozenset({"--body-file", "-F"}),
@@ -314,6 +382,16 @@ def _gh(args: list[_Word]) -> _Roles | None:
             roles[index + 1] = (WordRole.MESSAGE, WHY_GH_TITLE)
         elif value in _GH_FILE_FLAGS[group]:
             roles[index + 1] = (WordRole.FILE_OPERAND, _WHY_OPERAND)
+        elif value in _GH_OTHER_VALUE_FLAGS:
+            pass
+        elif value == _END_OF_OPTIONS or (
+            (value or "").startswith("-")
+            and value not in _GH_BOOLEAN_FLAGS
+            and (value or "").partition("=")[0] not in _GH_OTHER_VALUE_FLAGS
+        ):
+            # An option this reader does not know may take the next word as its
+            # value, even `-b`, so no later body flag is trusted.
+            break
         else:
             index += 1
             continue
