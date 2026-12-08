@@ -470,8 +470,20 @@ resolve_meta_dir() {
     local storage
     meta_dir=""
     find_daemon_cli "$1" || return 0
-    storage="$(plans_cli query storage)" \
-        || die "could not read plan_workflow.storage from $meta_cli"
+    if ! storage="$(plans_cli query storage)"; then
+        # A tree-mode project must never lose mkplan because its CLI cannot run
+        # (no venv in a fresh worktree, say). Only a config that asks for the
+        # plans branch makes the CLI mandatory: guessing "tree" there would put
+        # the plan in the wrong store.
+        local config_file="$1/.claude/hooks-daemon.yaml" config_text=""
+        if [[ -f "$config_file" ]]; then
+            config_text="$(<"$config_file")"
+        fi
+        if [[ "$config_text" =~ (^|$'\n')[[:space:]]*storage:[[:space:]]*(hybrid|meta_branch) ]]; then
+            die "plan_workflow.storage asks for the plans branch but $meta_cli failed; fix it (for a missing venv: $meta_cli repair)"
+        fi
+        return 0
+    fi
     case "$storage" in
         tree) return 0 ;;
         hybrid) ;;

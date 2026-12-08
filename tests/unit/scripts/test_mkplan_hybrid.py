@@ -192,6 +192,29 @@ class TestTreeModeUnchanged:
         assert not (repo / "untracked" / "plan-meta").exists()
         assert "plans branch" not in result.stderr
 
+    def test_a_broken_cli_does_not_stop_a_tree_project(self, tmp_path: Path) -> None:
+        broken = tmp_path / "broken-cli"
+        broken.write_text("#!/bin/sh\nexit 1\n")
+        broken.chmod(0o755)
+        repo = _make_repo(tmp_path / "tree", "tree")
+
+        result = _mkplan(repo, broken, "plain")
+
+        assert result.returncode == 0, result.stderr
+        assert (repo / "CLAUDE" / "Plan" / "00209-plain").is_dir()
+
+    def test_a_broken_cli_stops_a_hybrid_project(self, tmp_path: Path) -> None:
+        broken = tmp_path / "broken-cli"
+        broken.write_text("#!/bin/sh\nexit 1\n")
+        broken.chmod(0o755)
+        repo = _make_repo(tmp_path / "hybrid", "hybrid")
+
+        result = _mkplan(repo, broken, "plain")
+
+        assert result.returncode != 0
+        assert "plans branch" in result.stderr
+        assert not (repo / "CLAUDE" / "Plan" / "00209-plain").exists()
+
     def test_no_daemon_cli_means_tree_behaviour(self, tmp_path: Path) -> None:
         repo = _make_repo(tmp_path / "nocli", "hybrid")
         env = dict(os.environ)
