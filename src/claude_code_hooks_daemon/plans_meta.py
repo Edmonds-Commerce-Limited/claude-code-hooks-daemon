@@ -343,9 +343,7 @@ def _is_meta_worktree(meta: PlansMeta) -> bool:
     The meta worktree sits inside the main checkout, so ``--is-inside-work-tree``
     is true for any directory there; only the top level tells them apart.
     """
-    probe = run_git(
-        meta.worktree, "rev-parse", "--show-toplevel", timeout=_worktree_timeout()
-    )
+    probe = run_git(meta.worktree, "rev-parse", "--show-toplevel", timeout=_worktree_timeout())
     return probe.returncode == 0 and Path(probe.stdout.strip()).resolve() == meta.worktree.resolve()
 
 
