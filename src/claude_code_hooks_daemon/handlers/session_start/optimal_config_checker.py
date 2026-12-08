@@ -46,8 +46,8 @@ _CODE_MODE_ENV_VAR = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 _CODE_MODE_CHECK_NAME = "Code Mode"
 _CODE_MODE_CHECK_WHY = (
     "Code Mode is an experimental opt-in. Off is not a problem and does not "
-    "count against your config. The env var only requests it: the session "
-    "confirms it when a REPL tool is offered."
+    "count against your config. The env var only requests it: only the session "
+    "itself can confirm Code Mode, by offering the REPL tool."
 )
 
 # ── Effort source check (Plan 00466 N47) ─────────────────────────────────────
@@ -301,9 +301,10 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
             "name": _CODE_MODE_CHECK_NAME,
             "passed": True,
             "current": (
-                f"Requested ({_CODE_MODE_ENV_VAR}=1; active if a REPL tool is offered)"
+                f"requested ({_CODE_MODE_ENV_VAR}=1); only the session itself can "
+                "confirm the REPL tool is offered"
                 if enabled
-                else "Off (experimental opt-in)"
+                else "not requested (experimental opt-in)"
             ),
             "info": True,
             "why": _CODE_MODE_CHECK_WHY,
