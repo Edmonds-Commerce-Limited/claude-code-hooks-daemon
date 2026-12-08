@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/memory
-fetched_at: '2026-12-07T23:31:44.273809+00:00'
+fetched_at: '2026-12-08T13:45:12.613270+00:00'
 fidelity: converted
 source_sha256: eca68686e3fa7509fd561db7c2c119355f8be94671a40dc57cbb8d5e84c6c4ad
 licence: unreviewed
-stale_after: '2027-03-07'
+stale_after: '2027-03-08'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

@@ -1,10 +1,10 @@
 ---
 source_url: https://docs.claude.com/en/docs/claude-code/settings
-fetched_at: '2026-12-07T23:32:05.493537+00:00'
+fetched_at: '2026-12-08T13:45:33.922283+00:00'
 fidelity: converted
-source_sha256: cad06e15f5fdf90a0104b7a79c388777c638bbbbba20832d2944e5762957345c
+source_sha256: 4eb44d9ef6f5a3299d538e3369050516fbbfdf9a97425501d62519fcae304be7
 licence: unreviewed
-stale_after: '2027-03-07'
+stale_after: '2027-03-08'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -105,7 +105,7 @@ Claude Code reads the shared `.claude/settings.json` from the session's [primary
 
 ### Check what your organization enforces
 
-If your organization manages Claude Code, some settings are decided for you and nothing you put in your own files changes them. To see which, run `/status`: the `Setting sources` line names the managed source that applies to you. Managed settings apply wherever Claude Code runs on this machine; [What a developer can change](https://code.claude.com/docs/en/managed-settings.md#what-a-developer-can-change) covers local admin rights and tools other than Claude Code.
+If your organization manages Claude Code, some settings are decided for you and nothing you put in your own files changes them. To see which, run `/status`: the `Setting sources` line names the managed source that applies to you. [What a developer can change](https://code.claude.com/docs/en/managed-settings.md#what-a-developer-can-change) covers local admin rights and tools other than Claude Code.
 
 Managed settings reach you through the [delivery mechanisms](https://code.claude.com/docs/en/managed-settings.md#delivery-mechanisms) on the managed settings page, most commonly:
 

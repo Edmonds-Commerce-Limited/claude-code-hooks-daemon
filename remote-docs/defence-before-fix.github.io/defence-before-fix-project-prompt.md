@@ -1,10 +1,10 @@
 ---
 source_url: https://defence-before-fix.github.io/defence-before-fix-project-prompt.md
-fetched_at: '2026-12-07T23:32:02.248381+00:00'
+fetched_at: '2026-12-08T13:45:30.370193+00:00'
 fidelity: converted
 source_sha256: f05d0a56779c08ced383f83d85b18825ff2bce924e0d7dfcc9655ec26c71fb53
 licence: CC-BY-4.0
-stale_after: '2027-03-07'
+stale_after: '2027-03-08'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

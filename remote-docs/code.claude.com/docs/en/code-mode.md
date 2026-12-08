@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/code-mode.md
-fetched_at: '2026-12-08T10:06:12.854256+00:00'
+fetched_at: '2026-12-08T13:45:10.313801+00:00'
 fidelity: converted
 source_sha256: 6dea4556f6c92996a4aab9edc407e8b558989a06f2976f832c46202f500ff14f
 licence: unreviewed

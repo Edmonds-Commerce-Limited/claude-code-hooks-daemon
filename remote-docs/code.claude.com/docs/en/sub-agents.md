@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/sub-agents.md
-fetched_at: '2026-12-07T23:31:59.794419+00:00'
+fetched_at: '2026-12-08T13:45:27.764946+00:00'
 fidelity: converted
 source_sha256: 58dff3ed75d723b1395c5a853a17037febe09e9ff44ff06e3d1662fac551086b
 licence: unreviewed
-stale_after: '2027-03-07'
+stale_after: '2027-03-08'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
