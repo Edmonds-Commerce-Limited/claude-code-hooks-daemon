@@ -32,7 +32,7 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.install.settings_merge import merge_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-TEMPLATE = REPO_ROOT / ".claude" / "settings.json"
+TEMPLATE = REPO_ROOT / ".claude" / "settings.template.json"
 DEPLOY_LIB = REPO_ROOT / "scripts" / "install" / "settings_deploy.sh"
 
 #: Keys that describe THIS checkout's Claude Code set-up, never a client's:
@@ -57,7 +57,7 @@ def test_the_shell_installers_ship_the_file_this_test_checks(script: str) -> Non
     the wrong one; pin the source so that change fails here first."""
     text = (REPO_ROOT / "scripts" / script).read_text(encoding="utf-8")
     sources = _SOURCE_ASSIGNMENT.findall(text)
-    assert sources == [".claude/settings.json"], sources
+    assert sources == [".claude/settings.template.json"], sources
 
 
 @pytest.mark.parametrize("key", DOGFOOD_ONLY_KEYS)

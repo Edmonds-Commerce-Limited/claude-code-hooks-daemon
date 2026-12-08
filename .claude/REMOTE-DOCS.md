@@ -17,7 +17,9 @@ Re-render the index: `.claude/hooks-daemon/bin/hooks-daemon remote-docs index`
 | Document | Source | Captured | Fresh until |
 | -------- | ------ | -------- | ----------- |
 | `code.claude.com/docs/en/changelog.md` | https://code.claude.com/docs/en/changelog | 2026-12-07 | 2027-03-07 |
+| `code.claude.com/docs/en/code-mode.md` | https://code.claude.com/docs/en/code-mode.md | 2026-12-08 | 2027-03-08 |
 | `code.claude.com/docs/en/discover-plugins.md` | https://code.claude.com/docs/en/discover-plugins.md | 2026-12-07 | 2027-03-07 |
+| `code.claude.com/docs/en/env-vars.md` | https://code.claude.com/docs/en/env-vars.md | 2026-12-08 | 2027-03-08 |
 | `code.claude.com/docs/en/hooks.md` | https://code.claude.com/docs/en/hooks.md | 2026-12-07 | 2027-03-07 |
 | `code.claude.com/docs/en/interactive-mode.md` | https://code.claude.com/docs/en/interactive-mode.md | 2026-12-07 | 2027-03-07 |
 | `code.claude.com/docs/en/managed-settings.md` | https://code.claude.com/docs/en/managed-settings | 2026-12-07 | 2027-03-07 |

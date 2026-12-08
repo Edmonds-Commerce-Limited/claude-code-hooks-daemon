@@ -185,13 +185,18 @@ export HOOKS_DAEMON_ROOT_DIR="$PROJECT_PATH"
 
 This file is sourced by `.claude/init.sh` before any daemon operations.
 
-### Claude Code Settings: `.claude/settings.json` Ships to Every Client
+### Claude Code Settings: `.claude/settings.template.json` Ships to Every Client
 
-This repository's tracked `.claude/settings.json` is ALSO the template every
-client receives. The shell installers name it as `SETTINGS_JSON_SOURCE`: a
-fresh install copies it whole, and an upgrade's three-way merge delivers any
-top-level key that is new in it. So a key you add there for this checkout
-reaches every client on the next release.
+The tracked `.claude/settings.template.json` is the template every client
+receives. The shell installers name it as `SETTINGS_JSON_SOURCE`: a fresh
+install copies it whole, and an upgrade's three-way merge delivers any
+top-level key that is new in it. So a key you add there reaches every client on
+the next release. It is version-blind and never carries `onFailure`.
+
+This repository's live `.claude/settings.json` is that template plus the
+`onFailure` field the version-gated `settings-merge` adds. Edit the template,
+then re-run `scripts/bootstrap-self-install.sh` (or the `settings-merge` it
+runs) to refresh the live file; a test fails when the two drift.
 
 Put a setting that describes only this checkout in the tracked
 `.claude/settings.local.json` instead. Claude Code merges it over

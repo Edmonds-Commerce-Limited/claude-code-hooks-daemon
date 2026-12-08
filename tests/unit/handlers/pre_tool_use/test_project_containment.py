@@ -1949,3 +1949,30 @@ class TestScratchLifecycleGuidance:
         guidance = ProjectContainmentHandler().get_claude_md()
         assert guidance is not None
         assert SCRATCH_LIFECYCLE_GUIDANCE in guidance
+
+
+class TestCodeModeCdPrefix:
+    """Code Mode runs `cd '<dir>' && <cmd>`: a relative write resolves against <dir>."""
+
+    @pytest.mark.parametrize(
+        ("directory", "command", "expected"),
+        [
+            ("/repo", "echo hi > x.txt", False),
+            ("/repo/with space", "echo hi > x.txt", False),
+            ("/repo/with space", "echo hi > ../x.txt", False),
+            ("/repo", "echo hi > ../x.txt", True),
+            ("/repo/with space", "echo hi > ../../x.txt", True),
+            ("/tmp/out dir", "echo hi > x.txt", True),
+            ("/repo", "echo hi > /tmp/x.txt", True),
+        ],
+    )
+    def test_the_write_is_judged_against_the_cd_target(
+        self,
+        handler: ProjectContainmentHandler,
+        directory: str,
+        command: str,
+        expected: bool,
+    ) -> None:
+        prefixed = _bash(f"cd '{directory}' && {command}", cwd="/repo")
+        assert handler.matches(prefixed) is expected
+        assert handler.matches(_bash(command, cwd=directory)) is expected

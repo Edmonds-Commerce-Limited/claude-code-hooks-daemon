@@ -88,7 +88,10 @@ from claude_code_hooks_daemon.utils.git_repo import (
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir, path_is_file
-from claude_code_hooks_daemon.utils.shell_segmentation import command_word
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    blank_leading_cd_operand,
+    command_word,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +186,9 @@ def _scan_segments(command: str) -> tuple[str, ...]:
         # A message piped to a bare teamchat message verb is posted, never run
         # (Plan 00651 P1, GitHub #486).
         for segment in command_position_argument_segments(
-            blank_printed_substitutions(command), awk_dollar_is_data=True, message_receivers=True
+            blank_printed_substitutions(blank_leading_cd_operand(command)),
+            awk_dollar_is_data=True,
+            message_receivers=True,
         )
     )
 

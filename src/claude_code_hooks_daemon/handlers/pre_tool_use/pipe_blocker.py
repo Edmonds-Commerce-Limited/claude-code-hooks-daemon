@@ -51,6 +51,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     END_OF_OPTIONS,
     FLAG_PREFIX,
     LONE_DASH,
+    blank_leading_cd_operand,
     command_word,
     iter_shell_words,
     peel_command_wrappers,
@@ -624,7 +625,7 @@ class PipeBlockerHandler(
         been shared (Plan 00377 N7). One scanner, one set of rules — the reason
         that module exists at all.
         """
-        return strip_inert_spans(command)
+        return strip_inert_spans(blank_leading_cd_operand(command))
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Check if command pipes a non-whitelisted operation to tail/head.
@@ -1540,7 +1541,7 @@ class PipeBlockerHandler(
         # `scan_target` but still executes (Plan 00478 Task 2.2f). A body only
         # written to markdown or read as a git/gh message runs nowhere.
         unplaced = self._blacklisted_word_anywhere(scan_target) or self._blacklisted_word_anywhere(
-            strip_message_bodies(strip_unrun_heredoc_bodies(command))
+            strip_message_bodies(strip_unrun_heredoc_bodies(blank_leading_cd_operand(command)))
         )
         if unplaced is not None:
             rule_id, source_segment = judged[0]

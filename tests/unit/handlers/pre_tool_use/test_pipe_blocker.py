@@ -629,3 +629,64 @@ class TestEveryDenyCarriesItsRuleId:
 
         assert result.decision == "deny"
         assert result.rule == RuleID.PIPE_TO_TAIL
+
+
+class TestCodeModeCdPrefix:
+    """Code Mode runs `cd '<dir>' && <cmd>`: the inner command is judged as it is bare."""
+
+    @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("pytest tests/ | tail -20", True),
+            ("pytest tests/ 2>&1 | head -5", True),
+            ("git log --oneline | head -5", False),
+            ("pytest tests/", False),
+        ],
+    )
+    def test_the_prefix_does_not_change_the_verdict(
+        self, handler: PipeBlockerHandler, directory: str, command: str, expected: bool
+    ) -> None:
+        bare = {"tool_name": "Bash", "tool_input": {"command": command}}
+        prefixed = {
+            "tool_name": "Bash",
+            "tool_input": {"command": f"cd '{directory}' && {command}"},
+        }
+        assert handler.matches(bare) is expected
+        assert handler.matches(prefixed) is expected
+
+    @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
+    @pytest.mark.parametrize(
+        "command", ["pytest tests/ | tail -20", "pytest tests/ 2>&1 | head -5"]
+    )
+    def test_the_prefixed_deny_names_the_same_rule(
+        self, handler: PipeBlockerHandler, directory: str, command: str
+    ) -> None:
+        bare = {"tool_name": "Bash", "tool_input": {"command": command}}
+        prefixed = {
+            "tool_name": "Bash",
+            "tool_input": {"command": f"cd '{directory}' && {command}"},
+        }
+        bare_result = handler.handle(bare)
+        assert bare_result.decision == "deny"
+        assert handler.handle(prefixed).rule == bare_result.rule
+
+    @pytest.mark.parametrize("directory", ["/repo/a | tail", "/repo/b | head -5"])
+    def test_a_guard_trigger_inside_the_directory_name_is_allowed(
+        self, handler: PipeBlockerHandler, directory: str
+    ) -> None:
+        prefixed = {"tool_name": "Bash", "tool_input": {"command": f"cd '{directory}' && ls"}}
+        assert handler.matches(prefixed) is False
+
+    def test_a_blacklisted_name_in_the_directory_does_not_deny_an_unknown_pipe(
+        self, handler: PipeBlockerHandler
+    ) -> None:
+        """The anywhere-scan for an unplaced blacklisted word skips the cd operand."""
+        bare = {"tool_name": "Bash", "tool_input": {"command": "docker ps | tail -1"}}
+        prefixed = {
+            "tool_name": "Bash",
+            "tool_input": {"command": "cd '/r/pytest dir' && docker ps | tail -1"},
+        }
+        bare_result = handler.handle(bare)
+        assert bare_result.decision != "deny"
+        assert handler.handle(prefixed).decision == bare_result.decision
