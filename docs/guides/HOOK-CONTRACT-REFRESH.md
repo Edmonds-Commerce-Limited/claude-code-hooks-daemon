@@ -165,6 +165,16 @@ When refreshing, walk the two common-input-field tables (the second is headed
 "When running with `--agent` or inside a subagent") and re-derive every
 condition. A condition that has changed upstream is drift like any other.
 
+### `measured_tool_shapes`: shapes the docs do not show
+
+A per-event file may carry a `measured_tool_shapes` object (Plan 00650): payload
+shapes seen on a live Claude Code run that no docs example depicts, today the
+Code Mode `REPL` tool and its inner calls (`tool_use_id` prefixed `repl_`).
+Each entry records `status` (`MEASURED`), `claude_code_version`, `source`,
+`notes` and an `input_example` with placeholder ids. It is NOT docs-verbatim and
+is never read by the contract checkers; the verbatim `input_example` stays the
+docs' own. Re-measure it when the audited Claude Code version moves.
+
 ### The one exception to VERBATIM: session UUIDs
 
 Upstream examples use real-looking session UUIDs as `transcript_path`
