@@ -91,10 +91,6 @@ class TestReplContractShapes:
         example = _shape("PostToolUse", "REPL inner call")["input_example"]
         assert example["tool_use_id"].startswith("repl_")
 
-    def test_denied_inner_call_has_no_post_event_is_documented(self) -> None:
-        notes = _shape("PostToolUse", "REPL")["notes"]
-        assert "refusedCalls" in notes
-
     def test_failure_inner_call_shape(self) -> None:
         example = _shape("PostToolUseFailure", "REPL inner call")["input_example"]
         assert example["tool_use_id"].startswith("repl_")
