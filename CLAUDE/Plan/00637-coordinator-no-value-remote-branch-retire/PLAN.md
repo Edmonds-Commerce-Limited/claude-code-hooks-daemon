@@ -161,7 +161,7 @@ session.
   `test_branch_reject_digest.py`, config model tests (key removed). Config
   change and upgrade note in the holding area. Acceptance: live
   `branch-reject report` line after a voted deletion, no bundle on disk.
-- [ ] ⬜ **Task 4.6** (D9): time-boxed parking. Park clock from the first
+- [x] ✅ **Task 4.6** (D9): time-boxed parking. Park clock from the first
   park of the same work; re-park past `branches.parked.max_age_days` refused;
   an expired park counts in the open pool; the stop guard blocks the owning
   or touching session on it (others are only told) and,
@@ -169,13 +169,8 @@ session.
   `branch-reject request`). Tests: `test_branch_park.py`,
   `test_branch_park_record.py`, sweep and stop-guard tests (the stop verdict
   is a block). Acceptance: live re-park of an expired park refused with both
-  routes. Built under Task 4.9's review: the park clock (`ParkRecord.clock_start`,
-  `test_branch_park_clock.py`) carries the first park through a re-park of the
-  same work and resets for different work; the coverage check, the inventory
-  and the creation pools age a park by it. Open: the re-park refusal, the
-  expired park in the open pool, the stop-guard block and the two routes; an
-  unpark then re-park still starts a fresh clock.
-- [ ] ⬜ **Task 4.7** (D10): BLOCKED state. `branch-block <branch> --on <ref>`
+  routes.
+- [x] ✅ **Task 4.7** (D10): BLOCKED state. `branch-block <branch> --on <ref>`
   (issue, PR, plan, branch; unresolvable refuses; a branch blocker that is
   parked or blocked refuses, so no cycles); own pool line; no park clock;
   returns to open work when the blocker resolves. Tests: the park record and
@@ -200,8 +195,8 @@ session.
   `tests/unit/core/test_branch_delete_tier_pin.py`; no config key changed
   beyond `bundle_dir` and `two_reviewer_after` (manifest v3.79.0 holds
   both). Review fixes: vote 2 is always one defender (`DEFENDERS_PER_VOTE`,
-  the digest reports `deferring`); the park clock runs from the first park
-  (Task 4.6 note); the tier pin derives what deletes unproven work from
+  the digest reports `deferring`); the park clock is Task 4.6's work-keyed
+  `ParkHistory` (paused by a block, Task 4.7), which the docs describe; the tier pin derives what deletes unproven work from
   `delete_branches` itself, and `delete_branches` now refuses any reported
   tier that is neither a proof nor routed through the votes. Follow-ups, not
   small: a delayed decider `remove` can

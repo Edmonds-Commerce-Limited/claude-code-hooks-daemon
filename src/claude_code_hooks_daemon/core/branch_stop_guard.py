@@ -39,8 +39,10 @@ from claude_code_hooks_daemon.core.branch_keep import (
     completion_due,
 )
 from claude_code_hooks_daemon.core.branch_park import (
+    EXPIRED_PARK_ROUTES,
     BranchParkError,
     park_covers_tip,
+    park_expired,
     read_park_record,
 )
 from claude_code_hooks_daemon.core.branch_records import touched_by_session
@@ -82,6 +84,7 @@ class StopCheck(StrEnum):
     MERGED = "merged but not deleted"
     DORMANT = "dormant past the block stage"
     OVER_CAP = "open pool over cap"
+    EXPIRED_PARK = "park clock expired"
     META_UNCOMMITTED = "uncommitted plan work in the meta worktree"
     META_UNPUSHED = "unpushed commits on the meta branch"
     OVERDUE_KEEP = "kept for completion and overdue"
@@ -284,7 +287,9 @@ def _handed_over_by_park(
             "as if unparked rather than waved through on a git failure",
         )
         return False
-    if park is None:
+    if park is None or park_expired(
+        park, config.effective_pool_max_age(Pool.PARKED), now=time.time()
+    ):
         return False
 
     def is_ancestor(ancestor: str, descendant: str) -> bool:
@@ -369,6 +374,26 @@ def _park_commands(record: BranchRecord) -> tuple[str, ...]:
     return (
         f"merge {record.name} when its work is done",
         f"{daemon_cli_command_for_docs('branch-park', shlex.quote(record.name))} --reason ...",
+    )
+
+
+def _expired_park_finding(record: BranchRecord, *, advisory: bool) -> StopFinding:
+    """The finding for work parked past ``parked.max_age_days`` in total (Plan 00637 D9).
+
+    Blocks the session that owns or touched the branch; any other session is only told.
+    Both routes are the same two everywhere: resume and complete, or a removal request.
+    """
+    name = shlex.quote(record.name)
+    return StopFinding(
+        record.name,
+        StopCheck.EXPIRED_PARK,
+        record.local_tip or "",
+        (
+            f"resume {name} and merge it when its work is done",
+            f"{daemon_cli_command_for_docs('branch-reject', 'request')} {name}",
+        ),
+        advisory=advisory,
+        note=f"its park clock ran out: {EXPIRED_PARK_ROUTES}",
     )
 
 
@@ -461,6 +486,14 @@ def judge_stop(
         )
         findings.extend(found)
         incomplete = incomplete or not finished
+    # Another session's expired park is named, never held: one stale park must not
+    # stall every session of the repository (Plan 00637 D9).
+    judged = own | owned
+    findings.extend(
+        _expired_park_finding(record, advisory=True)
+        for name, record in sorted(inventory.records.items())
+        if record.expired_park and name not in judged and _judgeable(record, config)
+    )
     findings.extend(_meta_findings(repo, clock))
     return StopJudgement(
         tuple(findings),
@@ -559,6 +592,10 @@ def _judge_branch(
     findings: list[StopFinding] = []
     finished = True
     merged = record.state in _DONE_STATES
+    if record.expired_park and not merged:
+        # Judged only for a branch this session or sub-agent touched (or, for the
+        # coordinator, owns), so it is the owner's stop that is held.
+        findings.append(_expired_park_finding(record, advisory=False))
     if full and not subagent and not handoff:
         findings.extend(_pressure_findings(record, inventory, config))
     if full:

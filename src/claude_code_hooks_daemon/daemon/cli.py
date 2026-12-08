@@ -6930,6 +6930,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
         branch_sweep,
         ownership,
     )
+    from claude_code_hooks_daemon.core.branch_block import announce_ended_blocks, default_lookups
     from claude_code_hooks_daemon.core.branch_park import announce_ended_parks
     from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 
@@ -6964,8 +6965,13 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
     if not args.json:
         # A park that ended (new work, a vanished branch) is said once, then its record goes.
         for line in announce_ended_parks(
-            repo, max_age_days=branches.effective_pool_max_age(branch_inventory.Pool.PARKED)
+            repo,
+            max_age_days=branches.effective_pool_max_age(branch_inventory.Pool.PARKED),
+            remote=branches.remote,
         ):
+            print(line)
+        # A block whose blocker resolved ends here and the park clock resumes (Plan 00637 D10).
+        for line in announce_ended_blocks(repo, default_lookups(repo, inventory.default_ref)):
             print(line)
     # A runnable remote delete is printed only for what the remote-delete guard's proof accepts.
     proven = branch_cleanup.proven_remote_only(repo, branches, inventory)
@@ -8199,6 +8205,9 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
             clear=args.clear,
             commit=commit,
             push=push,
+            max_age_days=(
+                None if branches.parked.mode == "off" else branches.effective_pool_max_age("parked")
+            ),
         )
     except BranchParkSameReason as e:
         print(f"ERROR: branch-park: {e}", file=sys.stderr)
@@ -8227,6 +8236,54 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         )
         print(f"Retry: {result.retry_command}")
         return EXIT_PARKED_NOT_PUSHED
+    return 0
+
+
+def cmd_branch_block(args: argparse.Namespace) -> int:
+    """``branch-block <branch> --on <ref>`` / ``--lift <branch>`` (Plan 00637 Task 4.7, D10).
+
+    Returns:
+        0 when the block (or its lifting) stands, 1 when it was refused or could not be
+        written, 2 on a usage error.
+    """
+    from claude_code_hooks_daemon.core import branch_inventory
+    from claude_code_hooks_daemon.core.branch_block import (
+        BranchBlockError,
+        block_branch,
+        default_lookups,
+        unblock_branch,
+    )
+
+    repo = get_project_path(getattr(args, "project_root", None))
+    try:
+        if args.lift:
+            if args.on:
+                print("ERROR: --lift takes no --on", file=sys.stderr)
+                return 2
+            lifted = unblock_branch(repo, args.name)
+            print(f"Block lifted: {args.name} (was blocked on {lifted.blocker})")
+            return 0
+        if not args.on:
+            print("ERROR: branch-block needs --on <issue, PR, plan:N or branch>", file=sys.stderr)
+            return 2
+        branches = Config.load_or_default(Config.project_config_path(repo)).branches
+        inventory = branch_inventory.build_inventory(repo, branches)
+        record = block_branch(
+            repo,
+            args.name,
+            args.on,
+            lookups=default_lookups(repo, inventory.default_ref),
+            max_age_days=(
+                None if branches.parked.mode == "off" else branches.effective_pool_max_age("parked")
+            ),
+        )
+    except (BranchBlockError, branch_inventory.BranchInventoryError) as e:
+        print(f"ERROR: branch-block: {e}", file=sys.stderr)
+        return 1
+    print(
+        f"Blocked {args.name} on {record.blocker}: no park clock runs while it waits, and it "
+        "is open work again when the blocker resolves."
+    )
     return 0
 
 
@@ -16302,6 +16359,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="Push the branch after parking it (default: branches.park.push, true)",
     )
     parser_branch_park.set_defaults(func=cmd_branch_park)
+
+    # branch-block command (Plan 00637 Task 4.7)
+    parser_branch_block = subparsers.add_parser(
+        "branch-block",
+        help="Mark a branch BLOCKED on a checkable blocker: a GitHub issue or PR (#N or URL), "
+        "plan:N, or another open branch. No park clock runs while it waits; it is open work "
+        "again when the blocker resolves. Free text, a resolved blocker and an unreadable "
+        "lookup are refused",
+    )
+    parser_branch_block.add_argument("name", help="Local branch that is blocked (or to lift)")
+    parser_branch_block.add_argument(
+        "--on", help="The blocker: #N, an issue/PR URL, plan:N, branch"
+    )
+    parser_branch_block.add_argument(
+        "--lift", action="store_true", help="Remove the block instead of adding one"
+    )
+    parser_branch_block.set_defaults(func=cmd_branch_block)
 
     # branch-keep command (Plan 00571 Phase 3)
     parser_branch_keep = subparsers.add_parser(
