@@ -131,6 +131,19 @@ def _command_token_basename(token: str) -> str:
 _CHILDREN_GLOB: Final = "/*"
 
 
+def _normalised(path: str) -> str:
+    """An absolute ``path`` in normal form (``/workspace/..``, ``/./``, ``//proc``); else ``path``.
+
+    ``posixpath.normpath`` keeps exactly two leading slashes (POSIX leaves
+    ``//`` implementation-defined), but Linux reads ``//proc`` as ``/proc``, so
+    the leading run collapses to one. A relative or home-relative path is
+    returned unchanged: its place depends on a base or a spelling.
+    """
+    if not path.startswith("/"):
+        return path
+    return "/" + posixpath.normpath(path).lstrip("/")
+
+
 def _spelled_out_home() -> str | None:
     """The current user's ``HOME`` as a scan root, or None when it is not one.
 
@@ -167,7 +180,7 @@ def _root_verdict(token: str) -> _Verdict:
     ``/proc`` or ``/sys`` that cannot be stat'ed is UNKNOWN, not a tree.
     """
     # An all-slash token (`//`) names the filesystem root, as `/` does; `''` names nothing.
-    root = token.rstrip("/") or token[:1]
+    root = _normalised(token).rstrip("/") or token[:1]
     if root.endswith(_CHILDREN_GLOB):
         # `/*` is every child of the root: a walk of the same tree.
         root = root[: -len(_CHILDREN_GLOB)].rstrip("/") or "/"
@@ -489,8 +502,9 @@ def _command_verdict(command: str, depth: int = 0) -> _Verdict:
 # given), so a catastrophic root there is the same walk `grep -r x /` is.
 # Neither tool has a depth option, and a Glob pattern filters what is listed
 # rather than bounding the walk, so a Glob is judged by its root alone, like a
-# `find` with no `-maxdepth`. A Glob pattern that is itself absolute or
-# home-relative (`/**/*.conf`, `~/**`) moves the root to its literal head.
+# `find` with no `-maxdepth`. A relative pattern never moves that root; one that
+# is itself absolute or home-relative (`/**/*.conf`, `~/**`) starts the walk at
+# its literal head, and one that climbs (`../**`) is judged where it climbs to.
 # There is no escape hatch on these tools: a deliberate whole-disk scan goes
 # through Bash, where `MUST_SCAN_ROOT_BECAUSE` is declared in the command.
 
@@ -498,6 +512,7 @@ _GLOB_PATTERN_FIELD: Final = "pattern"
 _GLOB_PATH_FIELD: Final = "path"
 _WILDCARD_CHARS: Final = "*?[{"
 _HOME_PREFIXES: Final[tuple[str, ...]] = ("~", "$HOME", "${HOME}")
+_PARENT: Final = ".."
 
 
 def _anchored(path: str) -> bool:
@@ -506,12 +521,16 @@ def _anchored(path: str) -> bool:
 
 
 def _placed(base: str | None, path: str) -> str | None:
-    """``path`` placed under ``base``; None when it is relative and there is no absolute base."""
+    """``path`` placed under ``base``; None when it is relative and there is no absolute base.
+
+    An absolute result is normalised (:func:`_normalised`); a home-relative one
+    is kept literal, because ``~``/``$HOME`` is judged by its spelling.
+    """
     if _anchored(path):
-        return path
+        return _normalised(path)
     if base is None or not _anchored(base):
         return None
-    return posixpath.normpath(posixpath.join(base, path))
+    return _normalised(posixpath.join(base, path))
 
 
 def _literal_head(pattern: str) -> str:
@@ -543,9 +562,25 @@ def _search_tool_roots(hook_input: dict[str, Any]) -> list[str]:
         path = tool_input.get(_GLOB_PATH_FIELD)
         base = _placed(cwd, path) if isinstance(path, str) and path else cwd
         pattern = tool_input.get(_GLOB_PATTERN_FIELD)
-        head = _literal_head(pattern) if isinstance(pattern, str) and pattern else "."
-        candidates = [_placed(base, head)]
+        candidates = _glob_roots(base, pattern if isinstance(pattern, str) else "")
     return [root for root in candidates if root]
+
+
+def _glob_roots(base: str | None, pattern: str) -> list[str | None]:
+    """The roots a Glob walks: its base, unless the pattern names a place of its own.
+
+    A relative pattern (`etc/*.conf`) only filters what is listed under the
+    base, so the base is judged as it stands (PR #500 review). An absolute or
+    home-relative pattern starts the walk at its literal head instead. A
+    pattern whose head climbs (`../..`) leaves the base, so the climbed-to
+    directory is judged beside the base.
+    """
+    head = _literal_head(pattern) if pattern else "."
+    if _anchored(head):
+        return [_placed(base, head)]
+    if head.split("/", 1)[0] == _PARENT:
+        return [base, _placed(base, head)]
+    return [base]
 
 
 def _search_tool_verdict(hook_input: dict[str, Any]) -> _Verdict:

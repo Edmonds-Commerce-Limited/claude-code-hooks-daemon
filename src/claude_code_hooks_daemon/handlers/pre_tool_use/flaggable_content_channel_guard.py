@@ -400,8 +400,13 @@ class FlaggableContentChannelGuardHandler(PreToolUseHandlerBase):
             "**The `Grep` tool** (Code Mode scripts call it directly) is judged "
             "as the `rg` it runs: a `path`/`file_path` naming a flaggable path is "
             "denied in every `output_mode`, and otherwise its root (the cwd when "
-            "there is no `path`) is judged as a recursive search, with its `glob` "
-            "read as `rg -g`. **The `Glob` tool is not judged**: it lists file "
+            "there is no `path`) is judged as a recursive search, with `glob` read "
+            "as `rg -g` and `type` as `rg -t` (which excludes nothing). A `path` "
+            "outside the flagged directory's tree is allowed; otherwise add "
+            '`glob: "!**/<flagged-dir-name>/**"` — the unanchored form, because '
+            "ripgrep anchors a glob at its working directory, not the search root, "
+            "so `!<dir>/**` under a narrower `path` is not trusted. "
+            "**The `Glob` tool is not judged**: it lists file "
             "names, never content, as `ls`/`find` do.\n\n"
             "**Why**: those shapes pull a flaggable file's content into "
             "context inside a routine command's output, with no deliberate "
@@ -696,23 +701,38 @@ def _recursive_search_reaches(
 # `count` still answer whether a file holds the pattern. So it is judged as the
 # Bash rule judges the `rg` it runs: a target naming the flagged directory is a
 # content search over it, and otherwise the call is placed as
-# `rg -e PATTERN [-g GLOB] -- [PATH...]`, so a pathless call searches the cwd and
-# its `glob` is read as `-g` (it filters within the root, so it can exclude the
-# flagged directory but never widen the search past the root).
+# `rg -e PATTERN [-t TYPE] [-g GLOB] -- [PATH...]`, so a pathless call searches
+# the cwd, `type` counts for exactly what `rg -t` counts for in Bash (nothing:
+# the flaggable glob covers every file under the directory, whatever its
+# extension), and `glob` is read as `-g`. A positive glob (`*.py`) is not an
+# exclusion for the same reason.
+#
+# Where a `-g` glob is anchored decides what it excludes. ripgrep anchors it at
+# its WORKING directory, not the search root (probed on rg 14: from the
+# project, `rg x a/b -g '!flag/**'` still reads `a/b/flag`), and the Grep tool
+# does not document which directory it runs rg in. So a Grep is judged twice,
+# with the glob anchored at the payload cwd and at each search root, and must
+# get through both: an unanchored exclusion (`!**/<dir>/**`, `!<dir>`) does,
+# because it matches at any depth, and that is the form the deny suggests.
 
 _GREP_TOOL_LABEL: Final[str] = "Grep tool content search"
+#: The ``_remedy`` tool key for a Grep tool call (not a command name).
+_GREP_TOOL: Final[str] = "Grep tool"
 _GREP_TOOL_GLOB_FIELD: Final[str] = "glob"
+_GREP_TOOL_TYPE_FIELD: Final[str] = "type"
 #: The pattern never decides where a search reads, so a fixed stand-in is placed for it.
 _GREP_TOOL_PATTERN_STANDIN: Final[str] = "pattern"
-_GREP_TOOL_REMEDY_NOTE: Final[str] = (
-    "For the Grep tool, a `-g` value goes in its `glob` field and a root in its `path`."
-)
+_CURRENT_DIRECTORY: Final[str] = "."
 
 
 def _grep_tool_reaches(
     tool_input: Any, globs: tuple[str, ...], cwd: str | None
 ) -> tuple[str, str, str | None] | None:
-    """``(shape_label, matched_glob, remedy)`` for a Grep tool call that can read a flagged path."""
+    """``(shape_label, matched_glob, remedy)`` for a Grep tool call that can read a flagged path.
+
+    A finding under either glob anchoring denies; an unplaced reading is
+    reported only when neither found anything (the Bash ordering).
+    """
     if not isinstance(tool_input, dict):
         return None
     targets = grep_targets(tool_input)
@@ -720,18 +740,49 @@ def _grep_tool_reaches(
         mention = sfm.find_protected_mention(shlex.quote(target), globs)
         if mention is not None:
             return (_GREP_TOOL_LABEL, mention, None)
-    words = [TOOL_RG, "-e", _GREP_TOOL_PATTERN_STANDIN]
-    glob = tool_input.get(_GREP_TOOL_GLOB_FIELD)
-    if isinstance(glob, str) and glob:
-        words += ["-g", glob]
-    words += ["--", *targets]
-    reached = _search_reaches(words, globs, cwd=cwd, piped_in=False)
-    if reached is None:
+    options = [TOOL_RG, "-e", _GREP_TOOL_PATTERN_STANDIN]
+    for field, flag in ((_GREP_TOOL_TYPE_FIELD, "-t"), (_GREP_TOOL_GLOB_FIELD, "-g")):
+        value = tool_input.get(field)
+        if isinstance(value, str) and value:
+            options += [flag, value]
+    # Anchored at the payload cwd, then at each search root on its own.
+    readings: list[_Reach | None] = [
+        _search_reaches(
+            [*options, "--", *targets], globs, cwd=cwd, piped_in=False, remedy_tool=_GREP_TOOL
+        )
+    ]
+    for target in targets or [_CURRENT_DIRECTORY]:
+        root = _absolute_directory(target, cwd)
+        readings.append(
+            _Reach(globs[0], None, unplaced=True)
+            if root is None
+            else _search_reaches(
+                [*options, "--", _CURRENT_DIRECTORY],
+                globs,
+                cwd=root,
+                piped_in=False,
+                remedy_tool=_GREP_TOOL,
+            )
+        )
+    found = next((r for r in readings if r is not None and not r.unplaced), None)
+    if found is not None:
+        return (_RECURSIVE_SEARCH_LABEL, found.glob, found.remedy)
+    unplaced = next((r for r in readings if r is not None), None)
+    return None if unplaced is None else (_UNPLACED_LABEL, unplaced.glob, None)
+
+
+def _absolute_directory(path: str, cwd: str | None) -> str | None:
+    """``path`` as a normalised absolute path, or None when it cannot be placed."""
+    if _SHELL_EXPANSION.search(path):
         return None
-    if reached.unplaced:
-        return (_UNPLACED_LABEL, reached.glob, None)
-    remedy = f"{reached.remedy or _NO_REMEDY}\n\n{_GREP_TOOL_REMEDY_NOTE}"
-    return (_RECURSIVE_SEARCH_LABEL, reached.glob, remedy)
+    expanded = expand_tilde(path)
+    if expanded is None:
+        return None
+    if not posixpath.isabs(expanded):
+        if cwd is None or not posixpath.isabs(cwd):
+            return None
+        expanded = posixpath.join(cwd, expanded)
+    return posixpath.normpath(expanded)
 
 
 def _search_reaches(
@@ -741,8 +792,12 @@ def _search_reaches(
     cwd: str | None,
     piped_in: bool,
     git_runs_here: bool = False,
+    remedy_tool: str | None = None,
 ) -> _Reach | None:
     """The flaggable glob the recursive search ``words`` can read, else None.
+
+    ``remedy_tool`` names who the remedy is written for when that is not the
+    command in ``words`` (the Grep tool, judged as the ``rg`` it runs).
 
     A search whose roots or exclusions cannot be placed (unparseable quoting, a
     shell expansion, a relative path with no working directory, a ``git -C``
@@ -808,7 +863,9 @@ def _search_reaches(
                 flagged, searched, cwd_components, scan, tool=tool, pathspecs=pathspec_excludes
             ):
                 continue
-            return _Reach(glob, _remedy(glob, flagged, searched, cwd_components, tool))
+            return _Reach(
+                glob, _remedy(glob, flagged, searched, cwd_components, remedy_tool or tool)
+            )
     return unplaceable if unplaced else None
 
 
@@ -919,6 +976,13 @@ def _remedy(
         if cwd_components is not None and flagged[: len(cwd_components)] == cwd_components
         else None
     )
+    if tool == _GREP_TOOL:
+        # Unanchored, so it excludes wherever ripgrep anchors the glob (see _grep_tool_reaches).
+        return (
+            f"This Grep would read the flagged directory `{directory}`. Add "
+            f'`glob: "!**/{flagged[-1]}/**"` to the Grep call to exclude it, or scope '
+            "`path` to a subtree that does not contain it."
+        )
     if tool == TOOL_GREP:
         flag: str | None = f"--exclude-dir={flagged[-1]}"
     elif tool == TOOL_RG:

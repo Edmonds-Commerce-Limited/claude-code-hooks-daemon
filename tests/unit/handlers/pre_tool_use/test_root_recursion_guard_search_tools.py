@@ -68,6 +68,12 @@ class TestGrepAtACatastrophicRoot:
         hook_input = _call("Grep", {"pattern": "needle", "path": "../.."})
         assert handler.matches(hook_input) is True
 
+    @pytest.mark.parametrize("path", ["/workspace/..", "/./", "//proc", "/tmp/../home", "///"])
+    def test_an_absolute_path_is_normalised_before_judging(
+        self, handler: RootRecursionGuardHandler, path: str
+    ) -> None:
+        assert handler.matches(_call("Grep", {"pattern": "needle", "path": path})) is True
+
     def test_every_output_mode_is_judged(self, handler: RootRecursionGuardHandler) -> None:
         for mode in ("content", "files_with_matches", "count"):
             hook_input = _call("Grep", {"pattern": "needle", "path": "/", "output_mode": mode})
@@ -116,6 +122,16 @@ class TestGlobAtACatastrophicRoot:
             {"pattern": "~/**/*.md"},
             {"pattern": "/proc/**/status"},
             {"pattern": "../../**/*.py"},
+            # PR #500 review: a relative pattern filters the listing, it does not move the
+            # root, so the walk still starts at `path`.
+            {"pattern": "etc/*.conf", "path": "/"},
+            {"pattern": "usr/**/*.conf", "path": "/"},
+            {"pattern": "home/**", "path": "/"},
+            {"pattern": "src/**", "path": "~"},
+            # Normalised before judging.
+            {"pattern": "/workspace/../**"},
+            {"pattern": "//proc/**"},
+            {"pattern": "**", "path": "/workspace/.."},
         ],
     )
     def test_denied(self, handler: RootRecursionGuardHandler, tool_input: dict[str, Any]) -> None:
@@ -170,6 +186,20 @@ class TestUnstatablePathUnderProc:
 
 
 class TestBashBehaviourUnchanged:
+    @pytest.mark.parametrize(
+        "command", ["grep -rl x /workspace/..", "rg x //proc", "find /./ -name x"]
+    )
+    def test_an_absolute_root_is_normalised(
+        self, handler: RootRecursionGuardHandler, command: str
+    ) -> None:
+        assert handler.matches({"tool_name": "Bash", "tool_input": {"command": command}}) is True
+
+    @pytest.mark.parametrize("command", ["grep -rl x /workspace/project/..", "rg x /tmp/../srv"])
+    def test_a_normalised_project_root_stays_allowed(
+        self, handler: RootRecursionGuardHandler, command: str
+    ) -> None:
+        assert handler.matches({"tool_name": "Bash", "tool_input": {"command": command}}) is False
+
     def test_double_slash_root_is_a_root(self, handler: RootRecursionGuardHandler) -> None:
         """``//`` names ``/``: an all-slash root is the filesystem root."""
         bash = {"tool_name": "Bash", "tool_input": {"command": "grep -rl x //"}}

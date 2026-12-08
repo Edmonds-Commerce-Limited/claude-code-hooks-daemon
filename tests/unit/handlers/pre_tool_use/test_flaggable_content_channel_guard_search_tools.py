@@ -89,6 +89,17 @@ class TestGrepWhoseRootReachesTheFlaggedDirectory:
             {"pattern": "x", "glob": "**/*.txt"},
             {"pattern": "x", "path": "tests", "glob": "fixtures/cyber-flag/**"},
             {"pattern": "x", "glob": "!other/**"},
+            # A positive filter cannot be proven to miss the flagged files: the flaggable
+            # glob covers every file under the directory, `*.py` included.
+            {"pattern": "x", "glob": "*.py"},
+            # `type` filters by extension the same way; Bash `rg -t py foo` is judged alike.
+            {"pattern": "x", "type": "py"},
+            # ripgrep anchors a `-g` glob at its working directory, not the search root, so
+            # `!cyber-flag/**` under `tests/fixtures` excludes nothing (probed on rg 14).
+            {"pattern": "x", "path": "tests/fixtures", "glob": "!cyber-flag/**"},
+            # Fail closed: a cwd-anchored exclusion under a narrower root is not trusted
+            # either, because the Grep tool's working directory is not documented.
+            {"pattern": "x", "path": "tests", "glob": "!tests/fixtures/cyber-flag/**"},
         ],
     )
     def test_denied(
@@ -100,14 +111,55 @@ class TestGrepWhoseRootReachesTheFlaggedDirectory:
         assert handler.matches(hook_input) is True
         assert handler.handle(hook_input).decision == Decision.DENY
 
-    def test_deny_names_the_grep_glob_field(
+    @pytest.mark.parametrize(
+        ("tool_input", "cwd"),
+        [
+            ({"pattern": "x"}, _ROOT),
+            ({"pattern": "x", "path": "tests"}, _ROOT),
+            ({"pattern": "x"}, "/repo/tests"),
+            ({"pattern": "x", "type": "py"}, _ROOT),
+            ({"pattern": "x", "path": "/repo/tests/fixtures"}, "/repo/src"),
+        ],
+    )
+    def test_deny_names_a_grep_glob_that_really_gets_through(
+        self,
+        handler: FlaggableContentChannelGuardHandler,
+        tool_input: dict[str, Any],
+        cwd: str,
+    ) -> None:
+        handler._flaggable_path_globs = [_FLAGGED_GLOB]
+        reason = handler.handle(_call("Grep", tool_input, cwd=cwd)).reason or ""
+        suggested = "!**/cyber-flag/**"
+        assert f'`glob: "{suggested}"`' in reason
+        assert "`path`" in reason
+        retried = _call("Grep", {**tool_input, "glob": suggested}, cwd=cwd)
+        assert handler.matches(retried) is False
+
+    def test_root_inside_the_flagged_directory_says_so(
         self, handler: FlaggableContentChannelGuardHandler
     ) -> None:
         handler._flaggable_path_globs = [_FLAGGED_GLOB]
-        reason = handler.handle(_call("Grep", {"pattern": "x"})).reason or ""
-        assert "-g '!tests/fixtures/cyber-flag/**'" in reason
-        assert "`glob`" in reason
-        assert "`path`" in reason
+        hook_input = _call("Grep", {"pattern": "x"}, cwd="/repo/tests/fixtures/cyber-flag")
+        assert "inside the flagged directory" in (handler.handle(hook_input).reason or "")
+
+
+class TestGrepMatchesTheBashRgVerdict:
+    @pytest.mark.parametrize(
+        ("tool_input", "command"),
+        [
+            ({"pattern": "foo", "path": "tests"}, "rg foo tests"),
+            ({"pattern": "foo", "path": "src"}, "rg foo src"),
+            ({"pattern": "foo"}, "rg foo"),
+            ({"pattern": "foo", "type": "py"}, "rg -t py foo"),
+            ({"pattern": "foo", "glob": "!**/cyber-flag/**"}, "rg foo -g '!**/cyber-flag/**'"),
+        ],
+    )
+    def test_same_verdict(
+        self, handler: FlaggableContentChannelGuardHandler, tool_input: dict[str, Any], command: str
+    ) -> None:
+        handler._flaggable_path_globs = [_FLAGGED_GLOB]
+        bash = _call("Bash", {"command": command})
+        assert handler.matches(_call("Grep", tool_input)) is handler.matches(bash)
 
 
 class TestGrepThatCannotReachTheFlaggedDirectory:
@@ -118,7 +170,14 @@ class TestGrepThatCannotReachTheFlaggedDirectory:
             ({"pattern": "x", "path": "src", "glob": "**/*.py"}, _ROOT),
             ({"pattern": "x"}, "/repo/src"),
             ({"pattern": "x", "glob": "!tests/fixtures/cyber-flag/**"}, _ROOT),
+            ({"pattern": "x", "path": ".", "glob": "!tests/fixtures/cyber-flag/**"}, _ROOT),
             ({"pattern": "x", "path": "/var/log"}, _ROOT),
+            ({"pattern": "x", "glob": "!**/cyber-flag/**"}, _ROOT),
+            ({"pattern": "x", "glob": "!cyber-flag"}, _ROOT),
+            ({"pattern": "x", "path": "tests", "glob": "!**/cyber-flag/**"}, _ROOT),
+            ({"pattern": "x", "path": "tests/fixtures", "glob": "!cyber-flag"}, _ROOT),
+            ({"pattern": "x", "type": "py", "glob": "!**/cyber-flag/**"}, _ROOT),
+            ({"pattern": "x", "glob": "!**/fixtures/**"}, _ROOT),
         ],
     )
     def test_allowed(
