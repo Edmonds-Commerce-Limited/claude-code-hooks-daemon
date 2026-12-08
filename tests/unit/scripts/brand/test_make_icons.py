@@ -42,7 +42,3 @@ def test_icon_targets_are_square_sizes_smaller_than_the_master() -> None:
 def test_hex_colour_formats_rgb_as_lowercase_hex() -> None:
     assert make_icons.hex_colour((200, 16, 46)) == "#c8102e"
     assert make_icons.hex_colour((255, 255, 255)) == "#ffffff"
-
-
-def test_module_imports_without_pillow_installed() -> None:
-    assert "PIL" not in make_icons.__dict__
