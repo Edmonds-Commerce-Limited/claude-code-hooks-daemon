@@ -1,0 +1,624 @@
+"""Plans on an orphan ``plans`` branch: hybrid storage (Plan 00649, Task 2.1).
+
+With ``plan_workflow.storage: hybrid`` existing plans stay tracked in the code
+tree and NEW plans live on an orphan branch (``plans``), checked out once per
+clone in a shared worktree. Each new plan folder is exposed in the tree plan
+directory as a relative symlink, ignored through the clone-wide
+``info/exclude`` so adding a plan never needs a code commit. DESIGN.md has the
+reasoning; TRIALS.md has the git behaviour every step here relies on (T17,
+T18).
+
+Everything is a no-op in ``tree`` mode (the default): :func:`meta_highest_number`
+returns 0 and :func:`find_meta_plans` returns nothing, and the verbs that
+change anything refuse to run.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import re
+import stat
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Final
+
+from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
+    default_remote,
+    highest_plan_number,
+    highest_plan_number_in_names,
+)
+from claude_code_hooks_daemon.plan_finder import PlanMatch, find_plans, find_plans_in_ref
+from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
+
+_PLAN_FOLDER: Final[re.Pattern[str]] = re.compile(r"^\d{1,5}-[A-Za-z]")
+_LOCK_BASENAME: Final[str] = "hooksdaemon-plans.lock"
+_LOCK_WAIT_SECONDS: Final[float] = 120.0
+_LOCK_POLL_SECONDS: Final[float] = 0.05
+_PUSH_ATTEMPTS: Final[int] = 3
+_ARCHIVE_FOLDERS: Final[tuple[str, ...]] = ("Completed", "Cancelled")
+_LOCAL_TIMEOUT: Final[float] = Timeout.GIT_WORKTREE
+
+_INDEX_NAME: Final[str] = "README.md"
+_INDEX_TEXT: Final[str] = (
+    "# Plan Index (plans branch)\n"
+    "\n"
+    "Plans created since `plan_workflow.storage: hybrid` was switched on. Older plans are\n"
+    "indexed in `CLAUDE/Plan/README.md` on the code branch; `find-plan` searches both.\n"
+    "\n"
+    "## Active Plans\n"
+    "\n"
+    "| Plan | Status | Description |\n"
+    "| ---- | ------ | ----------- |\n"
+)
+_ATTRIBUTES_NAME: Final[str] = ".gitattributes"
+_ATTRIBUTES_TEXT: Final[str] = (
+    "/README.md merge=union\n/Completed/README.md merge=union\n/*-niggles-ledger-*/PLAN.md merge=union\n"
+)
+
+_HOOK_MARKER: Final[str] = "# hooks-daemon plans post-checkout"
+_HOOK_NAME: Final[str] = "post-checkout"
+_HOOK_CHAINED_NAME: Final[str] = "post-checkout.local"
+_HOOK_TEXT: Final[str] = f"""#!/bin/sh
+{_HOOK_MARKER} (Plan 00649): re-link new plans; local only, and it always exits 0,
+# because a failing post-checkout makes `git worktree add` report failure.
+HOOK_DIR=$(dirname "$0")
+if [ -x "$HOOK_DIR/{_HOOK_CHAINED_NAME}" ]; then
+    "$HOOK_DIR/{_HOOK_CHAINED_NAME}" "$@" || exit $?
+fi
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+if [ -x "$ROOT/bin/hooks-daemon" ]; then
+    "$ROOT/bin/hooks-daemon" plans mount --if-enabled --quiet --project-root "$ROOT"
+fi
+exit 0
+"""
+
+
+class PlansError(Exception):
+    """A plans verb could not do what was asked; the message says why."""
+
+
+@dataclass(frozen=True)
+class PlansMeta:
+    """Where the meta branch, its worktree and the tree plan directory are."""
+
+    project_root: Path
+    main_checkout: Path
+    branch: str
+    worktree: Path
+    plan_dir: Path
+    plan_dir_rel: str
+    worktree_rel: str
+    storage: str
+
+    @classmethod
+    def from_config(cls, project_root: Path, config: PlanWorkflowConfig) -> PlansMeta:
+        """Resolve the layout for ``project_root`` (a main checkout or a linked worktree).
+
+        The meta worktree always sits under the MAIN checkout, so every
+        checkout of a clone shares the one worktree (git refuses a second
+        checkout of the same branch, T5g).
+
+        Raises:
+            PlansError: When storage is not ``tree`` and the main checkout cannot be found.
+        """
+        main = project_root if config.storage == "tree" else _main_checkout(project_root)
+        return cls(
+            project_root=project_root,
+            main_checkout=main,
+            branch=config.meta_branch,
+            worktree=main / config.meta_worktree,
+            plan_dir=project_root / config.directory,
+            plan_dir_rel=config.directory,
+            worktree_rel=config.meta_worktree,
+            storage=config.storage,
+        )
+
+    @property
+    def enabled(self) -> bool:
+        """True unless storage is the default ``tree``."""
+        return self.storage != "tree"
+
+
+@dataclass(frozen=True)
+class MountReport:
+    """What :func:`mount` did."""
+
+    created_branch: bool
+    created_worktree: bool
+    linked: list[str]
+    unlinked: list[str]
+    hook: str
+
+
+@dataclass(frozen=True)
+class PushReport:
+    """What :func:`push_plans` did."""
+
+    merged: bool
+    pushed: bool
+    note: str
+
+
+def _main_checkout(project_root: Path) -> Path:
+    result = run_git(
+        project_root,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+        timeout=_LOCAL_TIMEOUT,
+    )
+    if result.returncode != 0:
+        raise PlansError(f"{project_root} is not inside a git repository: {result.stderr.strip()}")
+    common = Path(result.stdout.strip())
+    if common.name != ".git":
+        raise PlansError(f"cannot place the main checkout from git dir {common}")
+    return common.parent
+
+
+def _common_dir(meta: PlansMeta) -> Path:
+    return meta.main_checkout / ".git"
+
+
+def _git(cwd: Path, *args: str, timeout: float = _LOCAL_TIMEOUT) -> str:
+    """Run git and return stdout, raising :class:`PlansError` on a non-zero exit."""
+    result = run_git(cwd, *args, timeout=timeout)
+    if result.returncode != 0:
+        raise PlansError(f"git {' '.join(args[:2])} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def _require_enabled(meta: PlansMeta) -> None:
+    if meta.storage == "tree":
+        raise PlansError("plan_workflow.storage is 'tree': plans are not on a meta branch")
+    if meta.storage == "meta_branch":
+        raise PlansError("plan_workflow.storage 'meta_branch' is not implemented; use 'hybrid'")
+
+
+@contextmanager
+def _plans_lock(meta: PlansMeta) -> Iterator[None]:
+    """One ``flock`` for every plan commit and push in this clone (T14).
+
+    The kernel drops it when the holder exits, so it can never go stale.
+    """
+    lock_path = _common_dir(meta) / _LOCK_BASENAME
+    deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+    with lock_path.open("a") as handle:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise PlansError(f"timed out waiting for the plans lock {lock_path}") from exc
+                time.sleep(_LOCK_POLL_SECONDS)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _branch_exists(meta: PlansMeta) -> bool:
+    result = run_git(
+        meta.main_checkout,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        f"refs/heads/{meta.branch}",
+        timeout=_LOCAL_TIMEOUT,
+    )
+    return result.returncode == 0
+
+
+def _remote_has_branch(meta: PlansMeta, remote: str) -> bool:
+    """True/False from ``ls-remote --exit-code`` (2 means no such branch, T16a)."""
+    result = run_git(
+        meta.main_checkout,
+        "ls-remote",
+        "--exit-code",
+        "--heads",
+        remote,
+        meta.branch,
+        timeout=Timeout.GIT_FETCH_SESSION,
+        env=remote_git_env(),
+    )
+    if result.returncode == 0:
+        return True
+    if result.returncode == _LS_REMOTE_NO_MATCH:
+        return False
+    raise PlansError(f"cannot reach {remote} to look for {meta.branch}: {result.stderr.strip()}")
+
+
+_LS_REMOTE_NO_MATCH: Final[int] = 2
+
+
+def _create_or_fetch_branch(meta: PlansMeta) -> bool:
+    """Make ``refs/heads/<branch>`` exist. Returns True when a new orphan was created."""
+    if _branch_exists(meta):
+        return False
+    root = meta.main_checkout
+    remote = default_remote(root)
+    if remote is not None and _remote_has_branch(meta, remote):
+        _git(
+            root,
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            remote,
+            f"refs/heads/{meta.branch}:refs/remotes/{remote}/{meta.branch}",
+            timeout=Timeout.GIT_FETCH_SESSION,
+        )
+        _git(root, "branch", "--track", meta.branch, f"{remote}/{meta.branch}")
+        return False
+    # T17a: an orphan branch with no `worktree add --orphan` (git 2.42+). The empty
+    # old value makes update-ref refuse to overwrite a branch that appeared meanwhile.
+    empty_tree = _git(root, "hash-object", "-t", "tree", "-w", os.devnull).strip()
+    start = _git(root, "commit-tree", empty_tree, "-m", f"{meta.branch}: start").strip()
+    _git(root, "update-ref", f"refs/heads/{meta.branch}", start, "")
+    return True
+
+
+def _ensure_worktree(meta: PlansMeta) -> bool:
+    """Make the meta worktree exist and work. Returns True when it was created."""
+    if meta.worktree.exists():
+        probe = run_git(meta.worktree, "rev-parse", "--is-inside-work-tree", timeout=_LOCAL_TIMEOUT)
+        if probe.returncode != 0:
+            _git(meta.main_checkout, "worktree", "repair", str(meta.worktree))
+            _git(meta.worktree, "rev-parse", "--is-inside-work-tree")
+        return False
+    _git(meta.main_checkout, "worktree", "add", "--quiet", str(meta.worktree), meta.branch)
+    return True
+
+
+def _write_if_missing(path: Path, text: str) -> bool:
+    if path.exists():
+        return False
+    path.write_text(text)
+    return True
+
+
+def _seed_branch(meta: PlansMeta) -> None:
+    """Give a brand-new branch its index and union attributes (committed under the lock)."""
+    tracked = _git(meta.worktree, "ls-tree", "-r", "--name-only", "HEAD")
+    if tracked.strip():
+        return
+    _write_if_missing(meta.worktree / _INDEX_NAME, _INDEX_TEXT)
+    _write_if_missing(meta.worktree / _ATTRIBUTES_NAME, _ATTRIBUTES_TEXT)
+    with _plans_lock(meta):
+        _commit_locked(
+            meta,
+            [meta.worktree / _INDEX_NAME, meta.worktree / _ATTRIBUTES_NAME],
+            f"{meta.branch}: index and attributes",
+        )
+
+
+def _append_exclude_lines(meta: PlansMeta, lines: Sequence[str]) -> None:
+    exclude = _common_dir(meta) / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    text = exclude.read_text() if exclude.exists() else ""
+    present = set(text.splitlines())
+    missing = [line for line in lines if line not in present]
+    if not missing:
+        return
+    prefix = "" if not text or text.endswith("\n") else "\n"
+    exclude.write_text(text + prefix + "\n".join(missing) + "\n")
+
+
+def _ensure_worktree_ignored(meta: PlansMeta) -> None:
+    ignored = run_git(
+        meta.main_checkout, "check-ignore", "--quiet", meta.worktree_rel, timeout=_LOCAL_TIMEOUT
+    )
+    if ignored.returncode != 0:
+        _append_exclude_lines(meta, [f"/{meta.worktree_rel}/"])
+
+
+def _plan_folders(root: Path) -> list[str]:
+    if not root.is_dir():
+        return []
+    return sorted(
+        entry.name for entry in root.iterdir() if entry.is_dir() and _PLAN_FOLDER.match(entry.name)
+    )
+
+
+def _link_target(meta: PlansMeta, name: str) -> str:
+    """The link text for ``name``, relative to THIS checkout's plan directory (T11c)."""
+    return os.path.relpath((meta.worktree / name).resolve(), start=meta.plan_dir.resolve())
+
+
+def _sync_links(meta: PlansMeta) -> tuple[list[str], list[str]]:
+    """Create a link per new plan folder and drop links whose target is gone."""
+    meta.plan_dir.mkdir(parents=True, exist_ok=True)
+    real_worktree = meta.worktree.resolve()
+    linked: list[str] = []
+    for name in _plan_folders(meta.worktree):
+        link = meta.plan_dir / name
+        wanted = _link_target(meta, name)
+        if link.is_symlink():
+            if str(link.readlink()) == wanted:
+                continue
+            link.unlink()
+        elif link.exists():
+            raise PlansError(
+                f"{name} already exists in {meta.plan_dir_rel} as a real folder; "
+                "a plan number must exist in one store only"
+            )
+        link.symlink_to(wanted)
+        linked.append(name)
+    unlinked: list[str] = []
+    for entry in sorted(meta.plan_dir.iterdir()):
+        if not entry.is_symlink() or entry.exists():
+            continue
+        if entry.resolve().is_relative_to(real_worktree):
+            entry.unlink()
+            unlinked.append(entry.name)
+    names = [entry.name for entry in meta.plan_dir.iterdir() if entry.is_symlink()]
+    prefix = meta.plan_dir_rel.strip("/")
+    _append_exclude_lines(meta, [f"/{prefix}/{name}" for name in sorted(names)])
+    return linked, unlinked
+
+
+def _install_hook(meta: PlansMeta) -> str:
+    """Install the ``post-checkout`` re-link hook. Returns installed, present or manual."""
+    answer = _git(
+        meta.main_checkout, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
+    ).strip()
+    hooks = Path(answer)
+    inside_work_tree = hooks.is_relative_to(meta.main_checkout) and not hooks.is_relative_to(
+        _common_dir(meta)
+    )
+    if inside_work_tree:
+        # Chaining inside the tree would dirty it on every branch (T13c).
+        return "manual"
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / _HOOK_NAME
+    if hook.exists():
+        if _HOOK_MARKER in hook.read_text(errors="replace"):
+            return "present"
+        hook.rename(hooks / _HOOK_CHAINED_NAME)
+    hook.write_text(_HOOK_TEXT)
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return "installed"
+
+
+def mount(meta: PlansMeta) -> MountReport:
+    """Ensure the branch, worktree, links, exclude lines and hook. Idempotent.
+
+    Raises:
+        PlansError: When storage is not ``hybrid``, git fails, or a new plan's
+            number is already a real folder in the tree.
+    """
+    _require_enabled(meta)
+    created_branch = _create_or_fetch_branch(meta)
+    created_worktree = _ensure_worktree(meta)
+    _seed_branch(meta)
+    _ensure_worktree_ignored(meta)
+    linked, unlinked = _sync_links(meta)
+    hook = _install_hook(meta)
+    return MountReport(created_branch, created_worktree, linked, unlinked, hook)
+
+
+def _relative_paths(meta: PlansMeta, paths: Sequence[Path]) -> list[str]:
+    real_worktree = meta.worktree.resolve()
+    relative: list[str] = []
+    for path in paths:
+        real = path.resolve()
+        if not real.is_relative_to(real_worktree):
+            raise PlansError(f"{path} is outside the meta worktree {meta.worktree}")
+        relative.append(str(real.relative_to(real_worktree)))
+    return relative
+
+
+def _commit_locked(meta: PlansMeta, paths: Sequence[Path], message: str) -> str | None:
+    relative = _relative_paths(meta, paths)
+    _git(meta.worktree, "add", "--", *relative)
+    staged = run_git(
+        meta.worktree, "diff", "--cached", "--quiet", "--", *relative, timeout=_LOCAL_TIMEOUT
+    )
+    if staged.returncode == 0:
+        return None
+    committed = run_git(
+        meta.worktree, "commit", "--quiet", "-m", message, "--", *relative, timeout=_LOCAL_TIMEOUT
+    )
+    if committed.returncode != 0:
+        run_git(meta.worktree, "reset", "--quiet", "--", *relative, timeout=_LOCAL_TIMEOUT)
+        raise PlansError(f"git commit failed: {(committed.stderr or committed.stdout).strip()}")
+    return _git(meta.worktree, "rev-parse", "HEAD").strip()
+
+
+def commit_plans(meta: PlansMeta, paths: Sequence[Path], message: str) -> str | None:
+    """Commit ``paths`` on the meta branch under the plans lock.
+
+    A path may be given through the tree link; it is resolved to the meta
+    worktree first. Returns the new commit sha, or ``None`` when nothing changed.
+
+    Raises:
+        PlansError: Storage is not ``hybrid``, a path is outside the meta
+            worktree, or git refuses.
+    """
+    _require_enabled(meta)
+    with _plans_lock(meta):
+        return _commit_locked(meta, paths, message)
+
+
+def _merge_remote(meta: PlansMeta, remote: str) -> bool:
+    """Merge ``<remote>/<branch>`` into the meta branch out of tree (T17). True if merged."""
+    ref = f"refs/remotes/{remote}/{meta.branch}"
+    ours = _git(meta.worktree, "rev-parse", "HEAD").strip()
+    theirs = _git(meta.worktree, "rev-parse", ref).strip()
+    if (
+        run_git(
+            meta.worktree, "merge-base", "--is-ancestor", theirs, ours, timeout=_LOCAL_TIMEOUT
+        ).returncode
+        == 0
+    ):
+        return False
+    if (
+        run_git(
+            meta.worktree, "merge-base", "--is-ancestor", ours, theirs, timeout=_LOCAL_TIMEOUT
+        ).returncode
+        == 0
+    ):
+        _git(meta.worktree, "merge", "--quiet", "--ff-only", theirs)
+        return True
+    tree_result = run_git(
+        meta.worktree,
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        ours,
+        theirs,
+        timeout=_LOCAL_TIMEOUT,
+    )
+    lines = tree_result.stdout.splitlines()
+    if tree_result.returncode == _MERGE_TREE_CONFLICT:
+        conflicted = []
+        for line in lines[1:]:
+            if not line:
+                break
+            conflicted.append(line)
+        raise PlansError(
+            f"{remote}/{meta.branch} conflicts with local plan commits in: "
+            f"{', '.join(conflicted)}; nothing was changed. Edit the files, commit them with "
+            "`plans commit`, then run `plans push` again."
+        )
+    if tree_result.returncode != 0 or not lines:
+        raise PlansError(
+            f"git merge-tree --write-tree failed (git 2.38 or later is needed): "
+            f"{(tree_result.stderr or tree_result.stdout).strip()}"
+        )
+    merge = _git(
+        meta.worktree,
+        "commit-tree",
+        lines[0].strip(),
+        "-p",
+        ours,
+        "-p",
+        theirs,
+        "-m",
+        f"{meta.branch}: merge {remote}/{meta.branch}",
+    ).strip()
+    _git(meta.worktree, "merge", "--quiet", "--ff-only", merge)
+    return True
+
+
+_MERGE_TREE_CONFLICT: Final[int] = 1
+_REJECTED_MARKERS: Final[tuple[str, ...]] = ("rejected", "fetch first", "non-fast-forward")
+
+
+def push_plans(meta: PlansMeta) -> PushReport:
+    """Merge the remote meta branch in (never rebase, T9), then push, under the plans lock.
+
+    Raises:
+        PlansError: Storage is not ``hybrid``, the remote is unreachable, a merge
+            conflicts (nothing is changed), or the push is rejected every attempt.
+    """
+    _require_enabled(meta)
+    remote = default_remote(meta.main_checkout)
+    if remote is None:
+        return PushReport(False, False, "no remote configured; nothing pushed")
+    merged = False
+    with _plans_lock(meta):
+        for _attempt in range(_PUSH_ATTEMPTS):
+            if _remote_has_branch(meta, remote):
+                _git(
+                    meta.worktree,
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    remote,
+                    f"refs/heads/{meta.branch}:refs/remotes/{remote}/{meta.branch}",
+                    timeout=Timeout.GIT_FETCH_SESSION,
+                )
+                merged = _merge_remote(meta, remote) or merged
+                if merged:
+                    _sync_links(meta)
+            pushed = run_git(
+                meta.worktree,
+                "push",
+                "--quiet",
+                "-u",
+                remote,
+                meta.branch,
+                timeout=Timeout.GIT_FETCH_SESSION,
+                env=remote_git_env(),
+            )
+            if pushed.returncode == 0:
+                return PushReport(merged, True, f"pushed {meta.branch} to {remote}")
+            if not any(marker in pushed.stderr for marker in _REJECTED_MARKERS):
+                raise PlansError(f"git push failed: {pushed.stderr.strip()}")
+    raise PlansError(f"push of {meta.branch} was rejected {_PUSH_ATTEMPTS} times")
+
+
+def _ref_highest(meta: PlansMeta, ref: str) -> int:
+    root = meta.main_checkout
+    if (
+        run_git(root, "rev-parse", "--verify", "--quiet", ref, timeout=_LOCAL_TIMEOUT).returncode
+        != 0
+    ):
+        return 0
+    highest = 0
+    for spec in (ref, *(f"{ref}:{folder}" for folder in _ARCHIVE_FOLDERS)):
+        listing = run_git(root, "ls-tree", "--name-only", spec, timeout=_LOCAL_TIMEOUT)
+        if listing.returncode == 0:
+            highest = max(highest, highest_plan_number_in_names(listing.stdout))
+    return highest
+
+
+def _scan_refs(meta: PlansMeta) -> list[str]:
+    refs = [f"refs/heads/{meta.branch}"]
+    remote = default_remote(meta.main_checkout)
+    if remote is not None:
+        refs.append(f"refs/remotes/{remote}/{meta.branch}")
+    return refs
+
+
+def meta_highest_number(meta: PlansMeta) -> int:
+    """Highest plan number on the meta branch: worktree, local branch and remote ref.
+
+    Zero in tree mode and before the branch exists. Reads only refs already
+    fetched; it never touches the network.
+    """
+    if not meta.enabled:
+        return 0
+    highest = highest_plan_number(meta.worktree) if meta.worktree.is_dir() else 0
+    for ref in _scan_refs(meta):
+        highest = max(highest, _ref_highest(meta, ref))
+    return highest
+
+
+def find_meta_plans(meta: PlansMeta, query: str, *, search_body: bool = False) -> list[PlanMatch]:
+    """Plans on the meta branch matching ``query``, labelled ``plans``.
+
+    Reads the meta worktree, or the newest meta ref when the worktree is missing.
+    """
+    if not meta.enabled:
+        return []
+    if meta.worktree.is_dir():
+        found = find_plans(meta.worktree, ".", query, search_body=search_body)
+        return [
+            replace(match, path=_display_path(meta, match.path), store="plans") for match in found
+        ]
+    for ref in reversed(_scan_refs(meta)):
+        if (
+            run_git(
+                meta.main_checkout, "rev-parse", "--verify", "--quiet", ref, timeout=_LOCAL_TIMEOUT
+            ).returncode
+            == 0
+        ):
+            return find_plans_in_ref(
+                meta.main_checkout, ref, query, search_body=search_body, store="plans"
+            )
+    return []
+
+
+def _display_path(meta: PlansMeta, relative: str) -> str:
+    """Active plans show their tree link path; archived ones show the worktree path."""
+    if "/" not in relative:
+        return f"{meta.plan_dir_rel}/{relative}"
+    return f"{meta.worktree_rel}/{relative}"

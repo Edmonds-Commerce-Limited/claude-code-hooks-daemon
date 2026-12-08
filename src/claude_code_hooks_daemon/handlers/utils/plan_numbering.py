@@ -138,7 +138,7 @@ def highest_plan_number(plan_folder: Path) -> int:
     return highest_number
 
 
-def _default_remote(repo_root: Path) -> str | None:
+def default_remote(repo_root: Path) -> str | None:
     """``origin`` when configured, else the first configured remote, else ``None``."""
     result = run_git(repo_root, "remote")
     if result.returncode != 0:
@@ -149,7 +149,7 @@ def _default_remote(repo_root: Path) -> str | None:
     return "origin" if "origin" in remotes else remotes[0]
 
 
-def _highest_plan_number_in_names(names: str) -> int:
+def highest_plan_number_in_names(names: str) -> int:
     """Highest ``NNNNN-name`` plan number among the basenames in ``names``."""
     highest = 0
     for line in names.splitlines():
@@ -205,7 +205,7 @@ def remote_highest_plan_number(
     when there is no remote, the fetch failed or timed out, any ref listing
     failed, or ``repo_root`` is not a git repository.
     """
-    remote = _default_remote(repo_root)
+    remote = default_remote(repo_root)
     if remote is None:
         return _unchecked("no git remote is configured")
     if fetch:
@@ -256,7 +256,7 @@ def remote_highest_plan_number(
     for sha, body in objects.items():
         if sha in trees:
             continue  # a whole branch tree, requested only to prove it exists
-        highest = max(highest, _highest_plan_number_in_names("\n".join(_tree_entry_names(body))))
+        highest = max(highest, highest_plan_number_in_names("\n".join(_tree_entry_names(body))))
     return RemoteScan(highest)
 
 
