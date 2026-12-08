@@ -15,5 +15,6 @@
 | Subagent model tiers (human guide)     | `docs/guides/SUBAGENT_MODEL_TIERS.md`   |
 | Session-state JSON contract, schemas   | `docs/guides/SESSION_STATE_CONTRACT.md` |
 | "Fully wired" client checklist, proofs | `docs/guides/FULLY_WIRED_CHECKLIST.md`  |
+| Logo, palette, brand usage rules       | `docs/brand/README.md`                  |
 
 **When adding new content**: put it in the canonical file and add a link from any other file that needs to mention it. Do not copy-paste the content.

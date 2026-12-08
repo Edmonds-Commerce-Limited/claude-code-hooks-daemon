@@ -10533,3 +10533,13 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. Ordinary scripts could not be written once the project was large enough for the link scan to stop early.
 
 **Status**: ✅ Fixed. Those words are recorded as names, not reads (a plain read of the same text still wins, and a word naming a protected path is still judged by its pattern); the three id-map files join the plain process files. A relative argument read after a computed `cd` under an unfinished scan stays denied (`cat key` where `key` may be a link), as before.
+
+### N909 — british_english QA reads an HTML attribute value as prose
+
+**Source**: CI QA on PR #515 (logo and brand guide).
+
+**Evidence**: `american-spelling README.md:1` and `docs/brand/README.md:5`, both on a paragraph wrapper whose `align` attribute takes HTML's US-spelled centring value, round the logo image. That value is the only one HTML accepts, so it is markup, not prose. `scripts/qa/check_british_english.py` should skip HTML tag names and attribute values the way it skips code spans.
+
+**Severity**: LOW. The workaround dropped the centring, so the README logo is left-aligned; a markdown file cannot centre an image on GitHub without that attribute.
+
+**Status**: ⬜ Open.
