@@ -52,9 +52,7 @@ class TestManifestConventionAtADeclaredRoot:
         assert workspace.bin_dirs == (tmp_path / "vendor" / "bin",)
 
     def test_php_manifest_honours_composer_bin_dir(self, tmp_path: Path) -> None:
-        (tmp_path / "composer.json").write_text(
-            '{"config": {"bin-dir": "bin"}}', encoding="utf-8"
-        )
+        (tmp_path / "composer.json").write_text('{"config": {"bin-dir": "bin"}}', encoding="utf-8")
 
         workspace = DeclaredProject(name="service", root=tmp_path).resolve()
 
