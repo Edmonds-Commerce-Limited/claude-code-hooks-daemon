@@ -189,7 +189,7 @@ class TestCleanupAfterMergeWithScratch:
         report = _clean(repo)
         assert not any("worktree-reap" in c for c in report.commands)
         assert not any(c.startswith("git worktree remove") for c in report.commands)
-        assert any("holds scratch" in line and "by hand" in line for line in report.skipped)
+        assert any("holds scratch" in line and "plan journal" in line for line in report.skipped)
 
     def test_a_nested_path_under_a_sanctioned_root_gets_no_command(self, repo: Path) -> None:
         nested = repo / ".claude" / "worktrees" / "group" / _NAME
@@ -197,7 +197,7 @@ class TestCleanupAfterMergeWithScratch:
         (_scratch(worktree) / "notes.md").write_text("x\n", encoding="utf-8")
         report = _clean(repo)
         assert not any("worktree-reap" in c for c in report.commands)
-        assert any("by hand" in line for line in report.skipped)
+        assert any("plan journal" in line for line in report.skipped)
 
     @pytest.mark.parametrize("dirname", ["plain-name", "my wt", "wt $(touch pwned)", "a;b", "it's"])
     def test_the_reap_command_splits_back_to_exactly_the_directory_name(
