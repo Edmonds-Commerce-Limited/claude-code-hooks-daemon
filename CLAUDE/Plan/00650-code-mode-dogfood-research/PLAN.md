@@ -105,7 +105,10 @@ Mode on for this repo's own sessions and proves the guards hold there.
   (decided: the goal is to dogfood Code Mode, and an agent without `REPL` runs
   outside it), except read-only reviewers whose tool lists are deliberately
   narrow. Got it: `python-developer`, `qa-fixer`, `release-agent`,
-  `transcript-inspector`
+  `transcript-inspector` (long multi-step Bash and search work). Kept narrow:
+  `code-reviewer`, `security-reviewer`, `qa-runner`, `qa-full-runner` and the
+  shipped `hooks-daemon-*` agents (read-only reviewers and fixed-command
+  runners)
 - [x] ✅ **Task 3.3** (PR #507): Document turning Code Mode on and off for this
   repo in `CLAUDE/SELF_INSTALL.md`, including that a Code Mode session cannot be
   resumed with Code Mode off
