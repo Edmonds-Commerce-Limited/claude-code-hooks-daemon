@@ -648,17 +648,25 @@ class TestCodeModeCdPrefix:
         self, handler: PipeBlockerHandler, directory: str, command: str, expected: bool
     ) -> None:
         bare = {"tool_name": "Bash", "tool_input": {"command": command}}
-        prefixed = {"tool_name": "Bash", "tool_input": {"command": f"cd '{directory}' && {command}"}}
+        prefixed = {
+            "tool_name": "Bash",
+            "tool_input": {"command": f"cd '{directory}' && {command}"},
+        }
         assert handler.matches(bare) is expected
         assert handler.matches(prefixed) is expected
 
     @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
-    @pytest.mark.parametrize("command", ["pytest tests/ | tail -20", "pytest tests/ 2>&1 | head -5"])
+    @pytest.mark.parametrize(
+        "command", ["pytest tests/ | tail -20", "pytest tests/ 2>&1 | head -5"]
+    )
     def test_the_prefixed_deny_names_the_same_rule(
         self, handler: PipeBlockerHandler, directory: str, command: str
     ) -> None:
         bare = {"tool_name": "Bash", "tool_input": {"command": command}}
-        prefixed = {"tool_name": "Bash", "tool_input": {"command": f"cd '{directory}' && {command}"}}
+        prefixed = {
+            "tool_name": "Bash",
+            "tool_input": {"command": f"cd '{directory}' && {command}"},
+        }
         bare_result = handler.handle(bare)
         assert bare_result.decision == "deny"
         assert handler.handle(prefixed).rule == bare_result.rule

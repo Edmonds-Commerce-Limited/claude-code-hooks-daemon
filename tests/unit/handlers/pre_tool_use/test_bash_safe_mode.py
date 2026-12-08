@@ -621,9 +621,7 @@ class TestCodeModeCdPrefix:
         assert strict_handler.handle(_bash(command)).decision == Decision.DENY
         prefixed = _bash(f"cd '{directory}' && {command}")
         assert strict_handler.handle(prefixed).decision == Decision.DENY
-        assert (
-            strict_handler.handle(prefixed).rule == strict_handler.handle(_bash(command)).rule
-        )
+        assert strict_handler.handle(prefixed).rule == strict_handler.handle(_bash(command)).rule
 
     @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
     @pytest.mark.parametrize("command", ["pytest tests/; git commit -m x"])
