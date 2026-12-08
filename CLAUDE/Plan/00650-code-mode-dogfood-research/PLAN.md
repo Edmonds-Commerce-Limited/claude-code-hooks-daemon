@@ -54,7 +54,7 @@ Mode on for this repo's own sessions and proves the guards hold there.
   Claude Code: capture `REPL` PreToolUse and PostToolUse payloads, check whether
   PostToolUse and PermissionRequest fire per inner call, and record the
   transcript JSONL shape of a script with several calls
-- [ ] ⬜ **Task 1.3**: Add the captured `REPL` shapes to
+- [x] ✅ **Task 1.3**: Add the captured `REPL` shapes to
   `contracts/claude-code-hooks/` and a `REPL` constant to `ToolName`
 - [x] ✅ **Task 1.4**: Vendor the Code Mode, env-vars, permissions and
   permission-modes pages into `remote-docs/` (PR #505)
