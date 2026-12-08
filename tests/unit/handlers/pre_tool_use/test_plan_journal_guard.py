@@ -838,6 +838,14 @@ class TestMovingAStampedEntryBetweenCheckouts:
         renamed = self._destination(project).with_name("140502Z-finding-3fa2c1.md")
         assert handler.matches(_bash(f"mv {stamped} {renamed}", project)) is True
 
+    def test_a_file_name_without_the_stamped_shape_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        unstamped = stamped.with_name("notes.md")
+        stamped.rename(unstamped)
+        destination = self._destination(project).with_name("notes.md")
+        assert handler.matches(_bash(f"mv {unstamped} {destination}", project)) is True
+
     def test_a_different_plan_folder_is_denied(
         self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
     ) -> None:

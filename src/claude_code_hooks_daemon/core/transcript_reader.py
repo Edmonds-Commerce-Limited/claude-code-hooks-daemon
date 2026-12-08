@@ -790,6 +790,11 @@ class TranscriptReader:
     def last_tool_result_was_error(self) -> bool:
         """Return True if ANY tool_result block in the latest user message errored.
 
+        Only the CURRENT turn is read (after the last real prompt), and the scan
+        ends at the first assistant message with text: an error an earlier turn
+        or an earlier reply already moved past is not the state the agent is
+        stopping in.
+
         Scans backwards for the most recent user/human message containing one
         or more tool_result blocks. Returns True if ANY of those blocks has a
         truthy ``is_error`` field. A turn may batch multiple tool_results (one
@@ -799,7 +804,11 @@ class TranscriptReader:
         pattern: tool_use Edit → tool_result is_error=true → silent stop →
         specific recovery instruction.
         """
-        for msg in reversed(self._messages):
+        for msg in reversed(self._current_turn(self._messages)):
+            if msg.role == "assistant" and msg.content:
+                # The model spoke after the result, so a stop now is not a
+                # silent one and the result is not the state it stops in.
+                return False
             if msg.role not in ("user", "human"):
                 continue
             raw_message = msg.raw.get("message", {})
@@ -820,8 +829,30 @@ class TranscriptReader:
             return any(bool(block.get("is_error", False)) for block in tool_result_blocks)
         return False
 
-    def get_last_bash_tool_use(self) -> ContentBlock | None:
+    @staticmethod
+    def _is_prompt(msg: TranscriptMessage) -> bool:
+        """Whether an entry is a real prompt: a user message carrying text, not a tool result."""
+        if msg.role not in ("user", "human") or msg.is_virtual:
+            return False
+        if msg.content.strip():
+            return True
+        raw_message = msg.raw.get("message", {})
+        content = raw_message.get("content") if isinstance(raw_message, dict) else None
+        return isinstance(content, str) and bool(content.strip())
+
+    @classmethod
+    def _current_turn(cls, messages: list[TranscriptMessage]) -> list[TranscriptMessage]:
+        """The entries after the last real prompt: the turn the agent is stopping in."""
+        for index in range(len(messages) - 1, -1, -1):
+            if cls._is_prompt(messages[index]):
+                return messages[index + 1 :]
+        return messages
+
+    def get_last_bash_tool_use(self, *, current_turn_only: bool = False) -> ContentBlock | None:
         """Get the most recent Bash tool_use block across all assistant messages.
+
+        With ``current_turn_only`` only entries after the last real prompt are
+        searched, so a Bash call from an earlier turn is never "the last" one.
 
         Unlike get_last_tool_use_in_message() which only checks the last assistant
         message, this scans backwards across all messages to find the most recent
@@ -832,7 +863,10 @@ class TranscriptReader:
         """
         # Every entry, virtual ones included: a Bash call a REPL script made ran
         # for real, and its own result is paired by id.
-        for msg in reversed(self._all_messages):
+        searched = (
+            self._current_turn(self._all_messages) if current_turn_only else self._all_messages
+        )
+        for msg in reversed(searched):
             if msg.role == "assistant":
                 for block in reversed(msg.content_blocks):
                     if block.block_type == "tool_use" and block.tool_name == ToolName.BASH:

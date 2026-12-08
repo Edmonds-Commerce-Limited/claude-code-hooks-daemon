@@ -158,6 +158,9 @@ _HEAD_RESTORE_WORD_COUNT: Final[int] = 5
 _MV: Final[str] = "mv"
 _MOVE_WORD_COUNT: Final[int] = 3
 
+#: A stamped entry file name: `HHMMSSZ-<category>-<hex>.md`, as `mkplan.bash --journal` writes it.
+_STAMPED_ENTRY_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^\d{6}Z-[a-z][a-z-]*-[0-9a-f]+\.md$")
+
 #: Shown in place of a number the command did not reveal.
 _PLAN_NUMBER_PLACEHOLDER: Final[str] = "<plan-number>"
 
@@ -479,6 +482,8 @@ class PlanJournalGuardHandler(PreToolUseHandlerBase):
         if source.display != destination.display or source.checkout == destination.checkout:
             return False
         if Path(source.display).parent.parent.name != DEFAULT_JOURNAL_DIR_NAME:
+            return False
+        if _STAMPED_ENTRY_NAME_RE.match(Path(source.display).name) is None:
             return False
         if self._file_state(source.checkout / source.display) is not True:
             return False
