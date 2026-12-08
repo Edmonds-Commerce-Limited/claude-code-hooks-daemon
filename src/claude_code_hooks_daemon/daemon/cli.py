@@ -6963,9 +6963,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
         ):
             print(line)
         # A block whose blocker resolved ends here and the park clock resumes (Plan 00637 D10).
-        for line in announce_ended_blocks(
-            repo, default_lookups(repo, inventory.default_ref)
-        ):
+        for line in announce_ended_blocks(repo, default_lookups(repo, inventory.default_ref)):
             print(line)
     # A runnable remote delete is printed only for what the remote-delete guard's proof accepts.
     proven = branch_cleanup.proven_remote_only(repo, branches, inventory)

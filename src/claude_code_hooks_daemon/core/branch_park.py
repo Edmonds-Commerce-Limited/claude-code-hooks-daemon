@@ -974,9 +974,7 @@ def _is_record_only_park(repo: Path, name: str, tip: str) -> bool:
     return trailers.returncode == 0 and not trailers.stdout.strip()
 
 
-def _check_clock(
-    repo: Path, name: str, tip: str, max_age_days: int | None, remote: str
-) -> None:
+def _check_clock(repo: Path, name: str, tip: str, max_age_days: int | None, remote: str) -> None:
     """Refuse a park whose work has used up ``max_age_days``; a None limit checks nothing."""
     if max_age_days is not None:
         _refuse_expired(repo, name, tip, max_age_days, remote)

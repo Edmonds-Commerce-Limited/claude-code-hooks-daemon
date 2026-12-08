@@ -1425,7 +1425,7 @@ def _classify(
         return BranchRecord(
             state=BranchState.BLOCKED, blocked_on=waiting_on, **fixed, **facts, **own
         )
-    expired = _park_clock_expired(run, name, context.moment)
+    expired = _park_clock_expired(run, name, row, context.moment)
     if expired:
         # Past the total parked time the work is open: the parked pool is a short pause.
         facts = {**facts, "parked_reason": None}
@@ -1464,17 +1464,20 @@ def _classify(
     )
 
 
-def _park_clock_expired(run: _Pass, name: str, moment: float) -> bool:
-    """Whether ``name``'s park record has used up ``parked.max_age_days`` in total (D9).
+def _park_clock_expired(run: _Pass, name: str, row: _RefRow, moment: float) -> bool:
+    """Whether ``name``'s park has used up ``parked.max_age_days`` in total (D9).
 
     Judged only for a branch the parked pool's mode watches; ``off`` keeps the old rule.
+    A park carried only by its trailer commit (made in another clone, no local record)
+    runs its clock from that commit's date.
     """
     if run.config.parked.mode == "off":
         return False
+    max_age = run.config.effective_pool_max_age(Pool.PARKED)
     standing = run.park_records().get(name)
-    return standing is not None and park_expired(
-        standing, run.config.effective_pool_max_age(Pool.PARKED), now=moment
-    )
+    if standing is None and row.parked_reason is not None:
+        standing = ParkRecord(row.sha, row.parked_reason, row.committed_at, "")
+    return standing is not None and park_expired(standing, max_age, now=moment)
 
 
 def _unstarted_verdict(

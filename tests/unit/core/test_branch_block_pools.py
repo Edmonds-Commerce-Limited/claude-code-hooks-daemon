@@ -9,6 +9,13 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_creation as creation_module
+from claude_code_hooks_daemon.core import branch_inventory as inventory_module
+from claude_code_hooks_daemon.core.branch_block import (
+    BranchBlockError,
+    announce_ended_blocks,
+    default_lookups,
+)
 from claude_code_hooks_daemon.core.branch_creation import read_pools
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchState,
@@ -95,6 +102,58 @@ class TestPools:
     def test_an_unblocked_branch_is_ordinary_open_work(self, repo: Path) -> None:
         inventory = build_inventory(repo, _CONFIG)
         assert pool_of(inventory.records["work"].state) == Pool.OPEN
+
+
+class TestUnreadableBlocks:
+    """An unreadable block counts the branch as open work and never crashes a guard."""
+
+    @staticmethod
+    def _broken(*_args: object, **_kwargs: object) -> dict[str, object]:
+        raise BranchBlockError("git config --get-regexp failed: boom")
+
+    def test_the_inventory_counts_the_branch_open(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cmd_branch_block(_args(repo, "work", "dep"))
+        monkeypatch.setattr(inventory_module, "read_block_records", self._broken)
+        record = build_inventory(repo, _CONFIG).records["work"]
+        assert pool_of(record.state) == Pool.OPEN
+
+    def test_the_creation_guard_counts_the_branch_open(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cmd_branch_block(_args(repo, "work", "dep"))
+        monkeypatch.setattr(creation_module, "read_block_records", self._broken)
+        names = [work.name for work in read_pools(repo, _CONFIG).groups[Pool.OPEN]]
+        assert "work" in names
+
+    def test_an_unreadable_plan_tree_counts_the_branch_open(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import branch_block
+
+        def unreadable(_repo: Path) -> object:
+            def read(_number: int) -> str | None:
+                raise BranchBlockError("the plan tree could not be read")
+
+            return read
+
+        monkeypatch.setattr(branch_block, "_plan_status_reader", unreadable)
+        _git(repo, "config", "branch.work.hooksDaemonBlockedOn", "plan:7")
+        _git(repo, "config", "branch.work.hooksDaemonBlockedAt", "1000000000")
+        record = build_inventory(repo, _CONFIG).records["work"]
+        assert pool_of(record.state) == Pool.OPEN
+
+
+class TestSweepAnnouncesEndedBlocks:
+    def test_a_resolved_block_is_said_once_and_its_record_goes(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        cmd_branch_block(_args(repo, "work", "dep"))
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge dep", "dep")
+        lines = announce_ended_blocks(repo, default_lookups(repo, "refs/heads/main"))
+        assert lines == ["Block ended: work (branch:dep)"]
+        assert announce_ended_blocks(repo, default_lookups(repo, "refs/heads/main")) == []
 
 
 class TestCli:

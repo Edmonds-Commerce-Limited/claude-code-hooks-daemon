@@ -322,13 +322,13 @@ class TestResolutionEdges:
 class TestGhCache:
     def test_the_same_lookup_is_asked_once_inside_the_ttl(self) -> None:
         gh = _Gh({"5": "open"})
-        cached = default_lookups_gh_cache(gh)
+        cached = default_lookups_gh_cache(gh, "ttl-test")
         assert [cached(["api", "repos/x/y/issues/5"]) for _ in range(3)] == ["open\n"] * 3
         assert len(gh.calls) == 1
 
     def test_a_failure_is_not_cached(self) -> None:
         gh = _Gh(broken=True)
-        cached = default_lookups_gh_cache(gh)
+        cached = default_lookups_gh_cache(gh, "failure-test")
         for _ in range(2):
             with pytest.raises(GhError):
                 cached(["api", "repos/x/y/issues/5"])

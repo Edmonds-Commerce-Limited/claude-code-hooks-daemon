@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -89,6 +90,39 @@ class TestInventory:
         record = build_inventory(repo, _CONFIG).records["work"]
         assert record.expired_park is True
         assert pool_of(record.state) == Pool.OPEN
+
+    def test_a_trailer_only_park_expires_by_its_commit_age(self, repo: Path) -> None:
+        # A park made in another clone: only the trailer commit exists here, no record.
+        _git(repo, "checkout", "-q", "work")
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "Park work\n\nParked-Reason: waiting\nParked-By: other",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=git_setup_timeout(),
+            env={**os.environ, "GIT_COMMITTER_DATE": "@1000000000 +0000"},
+        )
+        _git(repo, "checkout", "-q", "main")
+        record = build_inventory(repo, _CONFIG).records["work"]
+        assert record.expired_park is True
+        assert pool_of(record.state) == Pool.OPEN
+
+    def test_a_fresh_trailer_only_park_stays_parked(self, repo: Path) -> None:
+        _git(repo, "checkout", "-q", "work")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Park\n\nParked-Reason: waiting")
+        _git(repo, "checkout", "-q", "main")
+        record = build_inventory(repo, _CONFIG).records["work"]
+        assert (record.state, record.expired_park) == (BranchState.PARKED, False)
 
     def test_parked_mode_off_leaves_the_old_rule(self, repo: Path) -> None:
         _park(repo, expired=True)
