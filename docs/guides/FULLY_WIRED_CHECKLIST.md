@@ -2,7 +2,7 @@
 
 What "fully wired" means for a client project: every relevant handler enabled at its strictest, the relay transport, the context sidecar, the ccy supervisor, persistent crons, the fail-closed forwarders and the host setup they depend on. Each item names its layer, a proof command and the expected result. This page is the one place that lists the proofs; option meanings and defaults live in [HANDLER_REFERENCE.md](HANDLER_REFERENCE.md) and [CONFIGURATION.md](CONFIGURATION.md), and `$HD explain-handler <key>` explains any handler.
 
-Verified at v3.78.0 against the CLI (`--help` of each command) and the config models, with the probes run live.
+Verified against the CLI (`--help` of each command) and the config models of the release that added this page, with the probes run live; the first line of `$HD release-notes` names the release you are checking.
 
 Notation, used in every table:
 
