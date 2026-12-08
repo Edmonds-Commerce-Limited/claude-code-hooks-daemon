@@ -747,23 +747,13 @@ def _build_valid_settings() -> dict:
     of "no warnings" was made against a settings.json shaped like the defect.
     """
     from claude_code_hooks_daemon.utils.hook_registration import (
-        HOOK_COMMAND_TEMPLATE,
         HOOK_EVENTS_IN_SETTINGS,
+        canonical_hook_entry,
     )
 
     hooks: dict = {}
     for json_key, bash_key in HOOK_EVENTS_IN_SETTINGS.items():
-        hooks[json_key] = [
-            {
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": HOOK_COMMAND_TEMPLATE.format(bash_key=bash_key),
-                        "timeout": 60,
-                    }
-                ]
-            }
-        ]
+        hooks[json_key] = [{"hooks": [canonical_hook_entry(bash_key)]}]
     return {"hooks": hooks}
 
 

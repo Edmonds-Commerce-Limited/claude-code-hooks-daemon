@@ -4908,6 +4908,26 @@ def cmd_config_merge(args: argparse.Namespace) -> int:
         return 1
 
 
+def _settings_merge_project_config(client_settings: Path) -> Config:
+    """The client project's config, for the options of the handlers the merge borrows.
+
+    ``client_settings`` is ``<project>/.claude/settings.json``. A config that
+    cannot be read gives the defaults: the merge runs mid-install, and a broken
+    config there must not stop the settings file being repaired.
+    """
+    try:
+        return _project_config(client_settings.parent.parent)
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="settings-merge reads the project config only for handler options; "
+            "it falls back to the defaults rather than fail an install",
+        )
+        config = Config()
+    return config
+
+
 def cmd_settings_merge(args: argparse.Namespace) -> int:
     """Merge the daemon's settings.json into a client's, preserving theirs.
 
@@ -4921,20 +4941,46 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         nothing was written and a human needs to look. Never 1 for an
         escalation: the calling scripts treat 1 as abort.
     """
+    from claude_code_hooks_daemon.handlers.registry import apply_handler_options
+    from claude_code_hooks_daemon.handlers.session_start.contract_staleness import (
+        ContractStalenessHandler,
+    )
     from claude_code_hooks_daemon.install.settings_merge import (
         ESCALATION_EXIT_CODE,
         MergeStatus,
         run_settings_merge,
     )
+    from claude_code_hooks_daemon.utils.hook_registration import (
+        MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE,
+        on_failure_support,
+    )
 
     old_default = getattr(args, "old_default", None)
     switch = read_permission_surface_setting(Path(args.client))
+    # Plan 00650: `onFailure` is written only for a Claude Code KNOWN to honour
+    # it. The probe is the one contract_staleness uses (`claude --version`,
+    # cached for a day). An unknown version neither adds the field nor strips an
+    # existing one. Tests inject `installed_version_reader`, as
+    # `docs-qa --footprint` does.
+    reader = getattr(args, "installed_version_reader", None)
+    if reader is None:
+        staleness = ContractStalenessHandler()
+        apply_handler_options(
+            staleness,
+            handler_options(
+                _settings_merge_project_config(Path(args.client)).handlers.session_start.get(
+                    staleness.config_key
+                )
+            ),
+        )
+        reader = staleness.installed_version_reader
     outcome = run_settings_merge(
         Path(args.client),
         Path(args.new_default),
         Path(old_default) if old_default else None,
         omit_permission_surface=switch is SwitchSetting.ON,
         restore_permission_surface=switch is SwitchSetting.OFF,
+        on_failure_supported=on_failure_support(reader()),
     )
 
     if outcome.escalated:
@@ -4960,6 +5006,12 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         ):
             if events:
                 print(f"settings.json: {label} {', '.join(events)}")
+        if report.on_failure_removed:
+            print(
+                f"settings.json: onFailure removed from {', '.join(report.on_failure_removed)} "
+                f"(installed Claude Code is older than {MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE}, "
+                "so these hooks no longer refuse a call when the forwarder fails)"
+            )
         for label, keys in (
             ("upgraded", report.defaults_upgraded),
             ("delivered", report.keys_delivered),

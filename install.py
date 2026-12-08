@@ -802,7 +802,9 @@ def create_settings_json(project_root: Path) -> None:
 
     # Derive every hook registration from the single forwarder SSoT so a
     # newly-wired event needs no edit here (Plan 00170). PreToolUse/PostToolUse
-    # carry an explicit timeout; all others use the default.
+    # carry an explicit timeout; all others use the default. The version-gated
+    # failure policy is left to the settings merge, which reads the installed
+    # Claude Code version (Plan 00650).
     # Seeded from the client's own hooks block, so an event the daemon does not
     # wire is carried through rather than dropped.
     existing_hooks = settings.get("hooks")

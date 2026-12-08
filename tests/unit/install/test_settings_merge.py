@@ -19,7 +19,10 @@ from typing import Any
 
 from claude_code_hooks_daemon.install.settings_merge import merge_settings
 from claude_code_hooks_daemon.utils.hook_command_migration import canonical_hook_command
-from claude_code_hooks_daemon.utils.hook_registration import HOOK_EVENTS_IN_SETTINGS
+from claude_code_hooks_daemon.utils.hook_registration import (
+    HOOK_EVENTS_IN_SETTINGS,
+    canonical_hook_entry,
+)
 from claude_code_hooks_daemon.utils.permission_surface import daemon_deny_rules
 
 # A real wired event, taken from the SSoT so this never drifts from the daemon.
@@ -29,6 +32,10 @@ _CANONICAL = canonical_hook_command(_BASH_KEY)
 
 
 def _daemon_group(command: str = _CANONICAL) -> dict[str, Any]:
+    if command == _CANONICAL:
+        # The real canonical entry, so "a correct forwarder" carries every
+        # canonical field (timeout, onFailure) rather than a hand-copied subset.
+        return {"hooks": [canonical_hook_entry(_BASH_KEY)]}
     return {"hooks": [{"type": "command", "command": command, "timeout": 60}]}
 
 
