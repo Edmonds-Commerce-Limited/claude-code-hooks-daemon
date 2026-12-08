@@ -8193,6 +8193,9 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
             clear=args.clear,
             commit=commit,
             push=push,
+            max_age_days=(
+                None if branches.parked.mode == "off" else branches.effective_pool_max_age("parked")
+            ),
         )
     except BranchParkSameReason as e:
         print(f"ERROR: branch-park: {e}", file=sys.stderr)

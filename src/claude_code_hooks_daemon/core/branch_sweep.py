@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     Pool,
     pool_of,
 )
+from claude_code_hooks_daemon.core.branch_park import EXPIRED_PARK_ROUTES
 from claude_code_hooks_daemon.core.branch_stacks import (
     WorkStack,
     WorkUnit,
@@ -448,7 +449,13 @@ def _dormant_section(records: Sequence[BranchRecord]) -> list[str]:
 def _work_line(record: BranchRecord) -> str:
     ahead = "" if record.ahead is None else f", {record.ahead} ahead"
     twins = f", same tip as {', '.join(record.same_tip_as)}" if record.same_tip_as else ""
-    return f"  {record.name}: {_age(record)}{ahead}{twins}{_where(record)}"
+    line = f"  {record.name}: {_age(record)}{ahead}{twins}{_where(record)}"
+    if record.expired_park:
+        line += (
+            ", PARK EXPIRED (parked past branches.parked.max_age_days in total, so it counts "
+            f"as open work): {EXPIRED_PARK_ROUTES}"
+        )
+    return line
 
 
 def _parked_line(record: BranchRecord, config: BranchesConfig) -> str:

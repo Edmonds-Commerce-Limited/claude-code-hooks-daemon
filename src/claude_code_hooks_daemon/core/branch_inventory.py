@@ -57,6 +57,7 @@ from claude_code_hooks_daemon.core.branch_keep import read_branch_keeps
 from claude_code_hooks_daemon.core.branch_park import (
     ParkRecord,
     park_covers_tip,
+    park_expired,
     read_park_records,
     walk_park_range,
 )
@@ -309,6 +310,9 @@ class BranchRecord:
     #: when built with ``prove_content``), so ``--clean --remote`` can still delete
     #: it, gated by the live remote-delete proof: proof matters more than ownership.
     proof_state: BranchState | None = None
+    #: The branch's work was parked past ``parked.max_age_days`` in total (Plan 00637 D9):
+    #: it counts as open work, and only resuming it or a branch-reject request ends it.
+    expired_park: bool = False
 
     @property
     def cleanup_state(self) -> BranchState:
@@ -1373,7 +1377,16 @@ def _classify(
     if verdict.unstarted:
         # Its tip is the default's, so the tip's age says nothing about the branch.
         return BranchRecord(state=BranchState.LIVE, reason=verdict.reason, **fixed, **facts, **own)
-    if row.parked_reason is None and isinstance(local, _RefRow) and local.sha == row.sha:
+    expired = _park_clock_expired(run, name, context.moment)
+    if expired:
+        # Past the total parked time the work is open: the parked pool is a short pause.
+        facts = {**facts, "parked_reason": None}
+    if (
+        not expired
+        and row.parked_reason is None
+        and isinstance(local, _RefRow)
+        and local.sha == row.sha
+    ):
         # A park with no trailer commit lives only in the record; its age is the record's.
         standing = run.park_records().get(name)
         if standing is not None and park_covers_tip(
@@ -1385,8 +1398,9 @@ def _classify(
             facts["parked_reason"] = standing.reason
             facts["age_days"] = (context.moment - standing.parked_at) / _SECONDS_PER_DAY
             return BranchRecord(state=BranchState.PARKED, **fixed, **facts, **own)
-    if row.parked_reason is not None:
+    if row.parked_reason is not None and not expired:
         return BranchRecord(state=BranchState.PARKED, **fixed, **facts, **own)
+    own = {**own, "expired_park": expired}
     stage = _stage(facts["age_days"], run.config)
     if stage is None:
         return BranchRecord(state=BranchState.LIVE, **fixed, **facts, **own)
@@ -1399,6 +1413,19 @@ def _classify(
         **fixed,
         **facts,
         **own,
+    )
+
+
+def _park_clock_expired(run: _Pass, name: str, moment: float) -> bool:
+    """Whether ``name``'s park record has used up ``parked.max_age_days`` in total (D9).
+
+    Judged only for a branch the parked pool's mode watches; ``off`` keeps the old rule.
+    """
+    if run.config.parked.mode == "off":
+        return False
+    standing = run.park_records().get(name)
+    return standing is not None and park_expired(
+        standing, run.config.effective_pool_max_age(Pool.PARKED), now=moment
     )
 
 

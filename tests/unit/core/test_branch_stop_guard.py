@@ -259,7 +259,45 @@ class TestParkFollowsBranch:
         _commit_on(repo, "work")
         _git(repo, "config", "branch.work.hooksDaemonParkedAt", "1000000000")
         _touch(repo, "work")
-        assert _checks(_judge(repo)) == {("work", StopCheck.UNPUSHED)}
+        assert _checks(_judge(repo)) == {
+            ("work", StopCheck.UNPUSHED),
+            ("work", StopCheck.EXPIRED_PARK),
+        }
+
+
+class TestExpiredPark:
+    """Plan 00637 D9: an expired park holds the owner's stop and is only named to others."""
+
+    @staticmethod
+    def _expired(repo: Path) -> None:
+        _branch(repo, "work")
+        _park(repo, "work")
+        _git(repo, "config", "branch.work.hooksDaemonParkFirstAt", "1000000000")
+
+    def test_the_session_that_touched_it_is_blocked(self, repo: Path) -> None:
+        self._expired(repo)
+        _touch(repo, "work")
+        found = [f for f in _judge(repo).findings if f.check == StopCheck.EXPIRED_PARK]
+        assert [(f.branch, f.advisory) for f in found] == [("work", False)]
+
+    def test_both_routes_are_named(self, repo: Path) -> None:
+        self._expired(repo)
+        _touch(repo, "work")
+        (finding,) = [f for f in _judge(repo).findings if f.check == StopCheck.EXPIRED_PARK]
+        assert any("branch-reject" in command for command in finding.commands)
+        assert any("resume" in command for command in finding.commands)
+        assert "complete" in finding.note
+
+    def test_another_session_is_told_but_not_blocked(self, repo: Path) -> None:
+        self._expired(repo)
+        found = [f for f in _judge(repo).findings if f.check == StopCheck.EXPIRED_PARK]
+        assert [(f.branch, f.advisory) for f in found] == [("work", True)]
+
+    def test_an_unexpired_park_raises_nothing(self, repo: Path) -> None:
+        _branch(repo, "work")
+        _park(repo, "work")
+        _touch(repo, "work")
+        assert _judge(repo).findings == ()
 
 
 class TestMerged:

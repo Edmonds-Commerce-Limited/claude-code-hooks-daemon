@@ -19,7 +19,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -45,9 +45,11 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     worktrees_by_branch,
 )
 from claude_code_hooks_daemon.core.branch_park import (
+    EXPIRED_PARK_ROUTES,
     ParkRecord,
     is_park_residue,
     park_covers_tip,
+    park_expired,
     park_marked_refs,
     read_park_records,
 )
@@ -388,6 +390,31 @@ def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     return result.returncode == 0
 
 
+def expired_park_names(
+    records: Mapping[str, ParkRecord], config: BranchesConfig, *, now: float | None = None
+) -> frozenset[str]:
+    """Branches whose park record has used up ``parked.max_age_days`` in total (D9).
+
+    ``parked.mode: off`` watches no park, so nothing expires then.
+    """
+    if config.parked.mode == "off":
+        return frozenset()
+    moment = time.time() if now is None else now
+    max_age = config.effective_pool_max_age(Pool.PARKED)
+    return frozenset(
+        name for name, record in records.items() if park_expired(record, max_age, now=moment)
+    )
+
+
+def expired_park_lines(names: Sequence[str]) -> tuple[str, ...]:
+    """The creation guard's naming of expired parks: each counts as open work, two routes."""
+    return tuple(
+        f"{name}: parked past branches.parked.max_age_days in total, so it counts as open "
+        f"work. {EXPIRED_PARK_ROUTES[0].upper()}{EXPIRED_PARK_ROUTES[1:]}."
+        for name in sorted(names)
+    )
+
+
 def _with_standing_parks(repo: Path, config: BranchesConfig, refs: list[_Ref]) -> list[_Ref]:
     """``refs`` with each remote copy that sits behind a standing local park marked parked.
 
@@ -401,6 +428,10 @@ def _with_standing_parks(repo: Path, config: BranchesConfig, refs: list[_Ref]) -
     """
     records = read_park_records(repo)
     max_age = config.effective_pool_max_age(Pool.PARKED)
+    expired = expired_park_names(records, config)
+    # Past its total parked time the work is open, whatever its tip says (Plan 00637 D9).
+    refs = [replace(ref, parked=False) if ref.name in expired else ref for ref in refs]
+    records = {name: record for name, record in records.items() if name not in expired}
     standing = {
         ref.name: record
         for ref in refs
@@ -1128,10 +1159,20 @@ def creation_report(
     over_merged = config.merged.mode != "off" and (
         len(merged) >= config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)
     )
-    if not (over_cap or duplicates or blocking or noisy or over_parked or over_merged):
+    expired_lines = expired_park_lines(
+        sorted(
+            {work.name for work in groups}
+            & expired_park_names(read_park_records(repo), config, now=moment)
+        )
+    )
+    if not (
+        over_cap or duplicates or blocking or noisy or over_parked or over_merged or expired_lines
+    ):
         return CreationReport()
     worktrees = worktrees_by_branch(repo)
     sections: list[ReportSection] = []
+    if expired_lines:
+        sections.append(ReportSection(None, False, True, expired_lines))
     if duplicates:
         duplicate_lines = tuple(
             f"A branch for this work may already exist: {_detail(work, moment, worktrees)}"
