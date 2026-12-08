@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.utils import git_sync
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ _ICON = "⬇️"
 _GONE_ICON = "🧹"
 _MERGED_MARK = "✓"
 _UNMERGED_MARK = "⚠"
+_REJECT_REQUEST = daemon_cli_command_for_docs("branch-reject", "request", "<name>")
 _FAST_FORWARD_DETAIL = "fast-forwarded"
 
 
@@ -289,7 +291,7 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
                 lines.append(
                     f"  {_UNMERGED_MARK} {gone.name} (was {gone.upstream}) — has commit(s) NOT "
                     "on the default branch; deleting it loses that work. Do NOT delete it; "
-                    "finish the work, or send it through `hooks-daemon branch-reject request <name>`."
+                    f"finish the work, or send it through `{_REJECT_REQUEST}`."
                 )
         lines += [
             "",
@@ -297,7 +299,8 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             "`git remote prune origin`) to drop the stale remote-tracking refs — that is safe, "
             "it only touches `origin/*` cache refs. Then `git branch -d <name>` each merged "
             f"({_MERGED_MARK}) branch; for any {_UNMERGED_MARK} branch, send it through "
-            "`hooks-daemon branch-reject request <name>` instead of removing it. Never use `git branch -D` (force-delete) to bypass the safety check.",
+            f"`{_REJECT_REQUEST}` instead of removing it. Never use `git branch -D` "
+            "(force-delete) to bypass the safety check.",
         ]
         return lines
 

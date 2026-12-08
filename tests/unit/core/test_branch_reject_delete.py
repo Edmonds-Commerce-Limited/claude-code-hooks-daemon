@@ -5,8 +5,7 @@ require, to pin the slice 2 contract before any code loosened the guard.
 
 The refusal tests are the point. Each names one way an agent could try to get an
 ``unproven`` branch deleted (a forged, reused, stale, wrong-tip or self-written
-verdict, a verdict with no verified bundle, a bundle with no verdict) and asserts the
-branch survives. Only the last class shows the route working at all.
+verdict, or no verdict at all) and asserts the branch survives. Only the last class shows the route working at all.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core import branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
-    TIER_REJECTED_BUNDLED,
+    TIER_REJECTED_VOTED,
     LedgerLine,
     LedgerRefusal,
     RejectError,
@@ -33,17 +32,16 @@ from claude_code_hooks_daemon.core.branch_reject import (
     RemovalApproval,
     Verdict,
     append_ledger,
-    bundle_path_for,
     new_id,
     read_ledger,
     read_ledger_entries,
-    write_bundle,
 )
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport, delete_branches
 from tests.unit.core.test_branch_reject import (
     HOUR,
     NOW,
+    REASONS,
     _commit,
     _git,
     _issue,
@@ -83,13 +81,6 @@ class TestRefusals:
     def test_no_verdict_refuses(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
-        route = _route(repo, store, config)
-        _assert_refused(repo, _delete(repo, route), route)
-
-    def test_a_bundle_alone_unlocks_nothing(
-        self, repo: Path, store: RejectStore, config: BranchRejectConfig
-    ) -> None:
-        write_bundle(repo, "feat", _tip(repo), _main_sha(repo), config)
         route = _route(repo, store, config)
         _assert_refused(repo, _delete(repo, route), route)
 
@@ -143,20 +134,22 @@ class TestRefusals:
         route = _route(repo, store, config)
         _assert_refused(repo, _delete(repo, route), route)
 
-    def test_a_valid_verdict_with_no_verified_bundle_refuses(
-        self, repo: Path, store: RejectStore, config: BranchRejectConfig
-    ) -> None:
-        _issue(repo, store)
-        path = bundle_path_for(repo, config, "feat", _tip(repo))
-        path.parent.mkdir(parents=True)
-        path.write_bytes(b"not a bundle")
-        route = _route(repo, store, config)
-        _assert_refused(repo, _delete(repo, route), route)
-
     def test_a_keep_verdict_refuses(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         _issue(repo, store, decision="keep")
+        route = _route(repo, store, config)
+        _assert_refused(repo, _delete(repo, route), route)
+
+    def test_a_request_that_stated_no_reasons_refuses(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        """A request lodged before vote 1 carried reasons cannot approve a removal."""
+        verdict = _issue(repo, store)
+        request_path = store.root / "requests" / f"{verdict.nonce}.json"
+        payload = json.loads(request_path.read_text(encoding="utf-8"))
+        del payload["reasons"]
+        request_path.write_text(json.dumps(payload), encoding="utf-8")
         route = _route(repo, store, config)
         _assert_refused(repo, _delete(repo, route), route)
 
@@ -170,7 +163,7 @@ class TestRefusals:
 
 
 class TestTheRoute:
-    def test_a_valid_verdict_and_bundle_delete_and_record(
+    def test_a_valid_verdict_deletes_and_records_with_the_reasons(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         tip = _tip(repo)
@@ -179,25 +172,31 @@ class TestTheRoute:
         report = _delete(repo, route)
         assert report.deleted == ("feat",)
         assert not _branch_exists(repo)
-        assert report.classifications[0].tier == TIER_REJECTED_BUNDLED
-        bundle = bundle_path_for(repo, config, "feat", tip)
-        assert any(c.startswith("git fetch ") and str(bundle) in c for c in report.restore_commands)
-        assert f"git branch feat {tip}" in report.restore_commands
+        classification = report.classifications[0]
+        assert classification.tier == TIER_REJECTED_VOTED
+        assert REASONS in classification.detail
+        assert report.restore_commands == (f"git branch feat {tip}",)
         (line,) = read_ledger(route.ledger_path)
         assert line.verdict_ids == (verdict.verdict_id,)
         assert line.tip == tip
-        assert line.bundle_path == str(bundle)
         assert line.default_sha == _main_sha(repo)
-        assert line.restore_commands == tuple(report.restore_commands)
+        assert line.reasons == REASONS
+        assert "bundle" not in json.dumps(line.to_dict())
 
-    def test_the_restore_lines_bring_the_branch_back(
+    def test_the_removal_writes_no_bundle_file(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        _issue(repo, store)
+        _delete(repo, _route(repo, store, config))
+        assert list(repo.rglob("*.bundle")) == []
+
+    def test_the_branch_line_brings_the_branch_back_while_git_holds_the_commit(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         tip = _tip(repo)
         _issue(repo, store)
         report = _delete(repo, _route(repo, store, config))
-        fetch = next(c for c in report.restore_commands if c.startswith("git fetch "))
-        _git(repo, *shlex.split(fetch)[1:])
+        _git(repo, *shlex.split(report.restore_commands[0])[1:])
         assert _tip(repo) == tip
 
 
@@ -212,9 +211,8 @@ class TestRouteStrictness:
         )
         assert report.refused is False
         assert report.deleted == ()
-        assert report.classifications[0].tier == TIER_REJECTED_BUNDLED
+        assert report.classifications[0].tier == TIER_REJECTED_VOTED
         assert _branch_exists(repo)
-        assert not bundle_path_for(repo, config, "feat", _tip(repo)).exists()
         assert read_ledger_entries(route.ledger_path) == []
 
     def test_a_refused_classification_is_not_unlocked(
@@ -387,36 +385,13 @@ class TestBatchAndFailures:
         assert _branch_exists(repo)
         assert any("wrongly records" in b for b in report.blockers)
 
-    def test_a_bundle_changed_after_approval_refuses_before_the_append(
-        self,
-        repo: Path,
-        store: RejectStore,
-        config: BranchRejectConfig,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _issue(repo, store)
-        route = _route(repo, store, config)
-        real = branch_reject.record_removal
-
-        def _tamper(repo_: Path, approval: RemovalApproval, route_: RejectRoute) -> LedgerLine:
-            assert approval.bundle is not None
-            approval.bundle.path.write_bytes(b"replaced")
-            return real(repo_, approval, route_)
-
-        monkeypatch.setattr(branch_reject, "record_removal", _tamper)
-        report = _delete(repo, route)
-        assert report.refused is True
-        assert _branch_exists(repo)
-        assert read_ledger_entries(route.ledger_path) == []
-        assert any("no longer verifies" in b for b in report.blockers)
-
 
 def _during_record(monkeypatch: pytest.MonkeyPatch, action: Callable[[], object]) -> None:
     """Run ``action`` inside the window between the ledger append and git's delete."""
     real = branch_reject.record_removal
 
-    def _then_act(repo_: Path, approval: RemovalApproval, route_: RejectRoute) -> LedgerLine:
-        line = real(repo_, approval, route_)
+    def _then_act(approval: RemovalApproval, route_: RejectRoute) -> LedgerLine:
+        line = real(approval, route_)
         action()
         return line
 
@@ -777,21 +752,15 @@ class TestOperationInProgress:
 
 
 class TestRecordRemoval:
-    def _approval(
-        self, repo: Path, store: RejectStore, route: RejectRoute, *, write: bool = True
-    ) -> RemovalApproval:
-        return branch_reject.approve_removal(
-            repo, "feat", _tip(repo), route, default_ref="main", write=write
-        )
+    def _approval(self, repo: Path, store: RejectStore, route: RejectRoute) -> RemovalApproval:
+        return branch_reject.approve_removal(repo, "feat", _tip(repo), route, default_ref="main")
 
-    def test_a_dry_run_approval_records_nothing(
+    def test_the_approval_carries_the_requesters_reasons(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         _issue(repo, store)
         route = _route(repo, store, config)
-        approval = self._approval(repo, store, route, write=False)
-        with pytest.raises(RejectError, match="dry-run"):
-            branch_reject.record_removal(repo, approval, route)
+        assert self._approval(repo, store, route).reasons == REASONS
 
     def test_a_concurrent_consume_refuses(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
@@ -799,9 +768,9 @@ class TestRecordRemoval:
         _issue(repo, store)
         route = _route(repo, store, config)
         approval = self._approval(repo, store, route)
-        branch_reject.record_removal(repo, approval, route)
+        branch_reject.record_removal(approval, route)
         with pytest.raises(RejectError, match="concurrent"):
-            branch_reject.record_removal(repo, approval, route)
+            branch_reject.record_removal(approval, route)
         assert len(read_ledger_entries(route.ledger_path)) == 1
 
     def test_a_concurrent_use_of_the_same_reviewer_agent_refuses(
@@ -813,7 +782,7 @@ class TestRecordRemoval:
         line = replace(_ledger_line(branch="old"), reviewer_agent_ids=(verdict.reviewer.agent_id,))
         append_ledger(route.ledger_path, line)
         with pytest.raises(RejectError, match="concurrent"):
-            branch_reject.record_removal(repo, approval, route)
+            branch_reject.record_removal(approval, route)
         assert len(read_ledger_entries(route.ledger_path)) == 1
 
 

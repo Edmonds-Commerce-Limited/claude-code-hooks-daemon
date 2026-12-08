@@ -886,7 +886,8 @@ def _held_worktree_advice(repo: Path, name: str, held_by: Path) -> tuple[str, li
     if reap_name is None:
         return (
             f"{where}, which holds scratch (untracked/scratch/) a removal would lose; "
-            "move the notes into a tracked file or a plan journal, then remove the worktree",
+            "move the notes into a tracked file or a plan journal entry "
+            "(`CLAUDE/Plan/mkplan.bash --journal`), then remove the worktree",
             [],
         )
     return (

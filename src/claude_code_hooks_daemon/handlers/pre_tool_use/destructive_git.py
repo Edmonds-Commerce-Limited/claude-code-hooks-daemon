@@ -57,6 +57,7 @@ from claude_code_hooks_daemon.core.worktree_side_guard import (
     worktree_side_denial,
 )
 from claude_code_hooks_daemon.utils import linear_shlex
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_INVOCATION,
     SUBCOMMAND_SEPARATOR_CHARS,
@@ -94,6 +95,10 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The no-value verdict route every branch-removal denial points at (Plan 00637 D11).
+_REJECT_REQUEST: Final[str] = daemon_cli_command_for_docs("branch-reject", "request", "<name>")
+_REJECT_REMOTE: Final[str] = f"{_REJECT_REQUEST} --remote-only"
 
 # Generic reason used when a destructive pattern matches but warrants no
 # command-specific explanation (e.g. bare `git checkout .`).
@@ -566,8 +571,8 @@ _PUSH_DELETE_VERBOSE: Final[str] = (
     "fetch when that live check cannot run: run `git fetch <remote>` and retry before anything "
     "else.\n\n"
     "Otherwise do not run it, and do not look for another spelling of it. A branch holding "
-    "content found nowhere else goes through `hooks-daemon branch-reject request <name> --remote-only` (an independent reviewer's verdict); "
-    "a tag, the default branch or a protected name is not removed by an agent.\n\n"
+    f"content found nowhere else goes through `{_REJECT_REMOTE}` (an independent reviewer's "
+    "verdict); a tag, the default branch or a protected name is left in place.\n\n"
     "Local clean-up is not affected: `git tag -d <tag>` and `git branch -d <name>` only touch "
     "this checkout and are allowed."
 )
@@ -578,7 +583,8 @@ _EVACUATE_VERBOSE: Final[str] = (
     "checks and the next clean-up deletes.\n\n"
     "To proceed: commit the work on the lane's branch and push it (or merge it), then remove "
     "the worktree or branch in its own command. If the work should not be kept, send "
-    "the branch through `hooks-daemon branch-reject request <name>`. `branches.evacuation.mode` is `block`, `warn` or `off`."
+    f"the branch through `{_REJECT_REQUEST}`. "
+    "`branches.evacuation.mode` is `block`, `warn` or `off`."
 )
 _WORKTREE_OTHER_SIDE_VERBOSE: Final[str] = (
     "A checkout shared by a container (say `/workspace`) and its host records every worktree "
@@ -2544,8 +2550,8 @@ def _remote_delete_note(command: str, cwd: Path, branches: BranchesConfig) -> st
         "may be deleted by an agent (`delete-branch --remote-only <name>` is the leased route: "
         "it holds a lease on the proven tip and prints the restore line); a branch holding content found nowhere else, an "
         "integration line not yet merged into the default, the default, an exempt "
-        "or protected name (or any tag) is not removed by an agent; a branch holding "
-        "content found nowhere else goes through `hooks-daemon branch-reject request <name> --remote-only` "
+        "or protected name (or any tag) is left in place; a branch holding "
+        f"content found nowhere else goes through `{_REJECT_REMOTE}` "
         "(after a `git fetch` and a retry, where the reason above names a stale fetch)."
     )
 
@@ -2646,7 +2652,8 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
         "A branch merged into the default branch or an integration line, or holding no file "
         "found nowhere else, is deleted freely: prefer `delete-branch --remote-only <name>`, "
         "which holds a lease on the proven tip and prints the restore line; otherwise do not "
-        "run it: a branch holding content found nowhere else goes through `hooks-daemon branch-reject request <name> --remote-only`",
+        f"run it: a branch holding content found nowhere else goes through `{_REJECT_REMOTE}`; "
+        "a tag, the default branch or a protected name is left in place",
     ),
     (
         RuleID.GIT_WORKTREE_REMOVE_FORCE,
@@ -2673,7 +2680,8 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
         "(`git diff`/`format-patch`/`stash show -p`/`show` by redirect, `tee` or `-o`) and "
         "then destroys that worktree or branch",
         "The work survives only as an unreviewed patch file outside history",
-        "Commit or push the work on the lane's branch, then remove it; or send the branch through `branch-reject request <name>`",
+        "Commit or push the work on the lane's branch, then remove it; or send the branch "
+        f"through `{_REJECT_REQUEST}`",
     ),
     (
         RuleID.GIT_DESTRUCTIVE_UNREADABLE,
@@ -3020,7 +3028,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             f"`{found.evacuation}` writes the work to `{found.landing}`, which nothing tracks, "
             f"and `{found.destruction}` then destroys its source. Commit or push the work on "
             "the lane's branch instead, or send the branch through "
-            "`hooks-daemon branch-reject request <name>`."
+            f"`{_REJECT_REQUEST}`."
         )
 
     def get_rules(self) -> list[Rule]:
@@ -3228,7 +3236,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "`-o` to an untracked, ignored or out-of-repo file, followed by `worktree "
             "remove`, `branch -d/-D`, `update-ref -d` or `rm -r` of that same worktree or "
             "branch, is denied (R-GIT-EVACUATE-THEN-DESTROY): commit or push on the lane's "
-            "branch instead, or send the branch through `branch-reject request <name>`. The same denial applies when the copy was made by an "
+            "branch instead, or send the branch through `"
+            + _REJECT_REQUEST
+            + "`. The same denial applies when the copy was made by an "
             "EARLIER command of the same turn (the `evacuation_recorder` remembers it; the main "
             "thread's turn ends at your next prompt, a sub-agent's is its lifetime). "
             "`branches.evacuation.mode`: block, warn, off |\n"
@@ -3251,7 +3261,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "into the default branch (merged only into another line does not count), an "
             "exempt or protected name, a missing remote-tracking ref or "
             "any check failure is denied: a branch holding content found nowhere else goes through "
-            "`branch-reject request <name> --remote-only`. "
+            "`"
+            + _REJECT_REMOTE
+            + "`; a tag, the default branch or a protected name is left in place. "
             "`git push --mirror` and `git push --prune` delete remote refs the command "
             "never names, so they are always refused. Local "
             "`git tag -d` and `git reset --keep` are allowed |\n\n"

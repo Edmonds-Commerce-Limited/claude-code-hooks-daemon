@@ -7,8 +7,6 @@ Every fixture is a throwaway clone of a local bare ``origin`` under ``tmp_path``
 from __future__ import annotations
 
 import json
-import shlex
-import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -37,8 +35,8 @@ from claude_code_hooks_daemon.core.branch_reject import (
     unresolved_attempts,
 )
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
-from tests.support.git_fixtures import git_setup_timeout, run_git
-from tests.unit.core.test_branch_reject import HOUR, NOW, _items, _reviewer
+from tests.support.git_fixtures import run_git
+from tests.unit.core.test_branch_reject import HOUR, NOW, REASONS, _items, _reviewer
 from tests.unit.core.test_branch_reject import _git as _git_out
 
 REMOTE = "origin"
@@ -179,7 +177,7 @@ def _issue(
 ) -> Verdict:
     """Request a remote review, bind its dispatch and record a no-value verdict."""
     _subject, issued = remote_route.issue_remote_requests(
-        work, branches, "main", "novel", route, gh
+        work, branches, "main", "novel", route, gh, reasons=REASONS
     )
     (item,) = issued
     request = item.request
@@ -608,7 +606,7 @@ class TestUnresolvedAttemptsByScope:
     ) -> None:
         _unresolved_local_review(work, route)
         _subject, issued = remote_route.issue_remote_requests(
-            work, branches, "main", "novel", route, _closed(work)
+            work, branches, "main", "novel", route, _closed(work), reasons=REASONS
         )
         assert [item.request.reviewers_required for item in issued] == [1]
 
@@ -626,10 +624,11 @@ class TestRequest:
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         subject, issued = remote_route.issue_remote_requests(
-            work, branches, "main", "novel", route, _closed(work)
+            work, branches, "main", "novel", route, _closed(work), reasons=REASONS
         )
         (item,) = issued
         assert item.request.remote == REMOTE
+        assert item.request.reasons == REASONS
         assert item.request.tip == subject.tip
         assert f"pull request #{PR} was closed" in item.prompt
         assert route.store.read_request(item.request.nonce) == item.request
@@ -639,7 +638,13 @@ class TestRequest:
     ) -> None:
         with pytest.raises(RejectRefusedError):
             remote_route.issue_remote_requests(
-                work, branches, "main", "novel", route, FakeGh([_pr("OPEN", oid=_tip(work))])
+                work,
+                branches,
+                "main",
+                "novel",
+                route,
+                FakeGh([_pr("OPEN", oid=_tip(work))]),
+                reasons=REASONS,
             )
         assert not (route.store.root / "requests").exists()
 
@@ -648,12 +653,14 @@ class TestRequest:
     ) -> None:
         stacked = FakeGh([_pr(oid=_tip(work))], based=[{"number": 99}])
         with pytest.raises(RejectRefusedError, match="#99"):
-            remote_route.issue_remote_requests(work, branches, "main", "novel", route, stacked)
+            remote_route.issue_remote_requests(
+                work, branches, "main", "novel", route, stacked, reasons=REASONS
+            )
         assert not (route.store.root / "requests").exists()
 
 
 class TestDelete:
-    def test_a_no_value_verdict_removes_the_remote_branch_with_a_bundle(
+    def test_a_no_value_verdict_removes_the_remote_branch_and_records_the_reasons(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         tip = _tip(work)
@@ -663,40 +670,11 @@ class TestDelete:
         )
         assert "refs/heads/novel" not in _heads(work)
         assert removal.tip == tip
-        assert removal.bundle.is_file()
-        assert removal.restore[1] == f"git push {REMOTE} {tip}:refs/heads/novel"
+        assert removal.reasons == REASONS
         (line,) = read_ledger(route.ledger_path)
         assert (line.branch, line.remote, line.tip) == ("novel", REMOTE, tip)
-
-    def test_the_printed_restore_lines_restore_into_a_clone_without_the_objects(
-        self,
-        origin_and_clone: tuple[Path, Path],
-        branches: BranchesConfig,
-        route: RejectRoute,
-        tmp_path: Path,
-    ) -> None:
-        """The bundle alone carries the work: a fresh ``--no-local`` clone lacks the tip."""
-        origin, work = origin_and_clone
-        tip = _tip(work)
-        _issue(work, branches, route, _closed(work))
-        removal = remote_route.delete_rejected_remote(
-            work, branches, "main", "novel", route, _closed(work)
-        )
-        fresh = tmp_path / "fresh"
-        run_git(tmp_path, "clone", "-q", "--no-local", str(origin), str(fresh))
-        missing = subprocess.run(
-            ["git", "-C", str(fresh), "cat-file", "-e", f"{tip}^{{commit}}"],
-            capture_output=True,
-            check=False,
-            timeout=git_setup_timeout(),
-        )
-        assert missing.returncode != 0, "the fresh clone must not already hold the removed tip"
-        for command in removal.restore:
-            argv = shlex.split(command)
-            assert argv[0] == "git"
-            _git(fresh, *argv[1:])
-        assert f"{tip}\trefs/heads/novel" in _git(fresh, "ls-remote", "--heads", REMOTE)
-        assert f"{tip}\trefs/heads/novel" in _heads(work)
+        assert line.reasons == REASONS
+        assert list(work.rglob("*.bundle")) == []
 
     def test_no_verdict_is_refused(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
@@ -814,11 +792,9 @@ class TestDelete:
         raced = _git(other, "rev-parse", "HEAD").strip()
         real = record_removal
 
-        def push_then_record(
-            repo: Path, approval: RemovalApproval, scoped: RejectRoute
-        ) -> LedgerLine:
+        def push_then_record(approval: RemovalApproval, scoped: RejectRoute) -> LedgerLine:
             run_git(other, "push", "-q", "origin", "novel")
-            return real(repo, approval, scoped)
+            return real(approval, scoped)
 
         monkeypatch.setattr(remote_route, "record_removal", push_then_record)
         with pytest.raises(RejectRefusedError, match="ledger records the refusal"):

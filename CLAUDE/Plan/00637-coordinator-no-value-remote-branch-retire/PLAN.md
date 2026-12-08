@@ -102,7 +102,7 @@ the named file fail before the change, then an acceptance test (a handler's
 `get_acceptance_tests()` entry or a recorded live CLI run) proves it in a real
 session.
 
-- [ ] ⬜ **Task 4.1** (D1): vote 1. `branch-reject request` requires the
+- [x] ✅ **Task 4.1** (D1): vote 1. `branch-reject request` requires the
   requester's reasons; stored on the request, sanitised, capped, and in the
   ledger. Tests: `tests/unit/core/test_branch_reject_request.py` (empty,
   control characters, over-long reasons refuse). Acceptance: a live request
@@ -141,7 +141,7 @@ session.
   keep for the owning session only),
   `tests/unit/handlers/pre_tool_use/test_branch_creation_guard.py`.
   Acceptance: creation guard entry naming an uncited kept branch.
-- [ ] ⬜ **Task 4.5** (D8): remove recovery bundles. Delete `write_bundle`,
+- [x] ✅ **Task 4.5** (D8): remove recovery bundles. Delete `write_bundle`,
   `bundle_problems`, `restore_commands`, the ledger bundle field and
   `branches.reject.bundle_dir`; tier `rejected-voted`. Daily report and
   digest line per deletion: branch, tip, each vote's id, model and answer,

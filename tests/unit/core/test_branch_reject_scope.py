@@ -23,14 +23,10 @@ from claude_code_hooks_daemon.core.branch_reject import (
     Verdict,
     branch_still_at_tip,
     branch_tip,
-    bundle_path_for,
-    bundle_problems,
     compose_prompt,
     compute_inventory,
     entry_key,
-    restore_commands,
     subject_ref,
-    write_bundle,
 )
 from tests.unit.core.test_branch_reject import (
     NOW,
@@ -176,41 +172,13 @@ class TestScopedVerdicts:
         assert any("the tip moved" in problem for problem in found)
 
 
-class TestRemoteInventoryAndBundle:
+class TestRemoteInventory:
     def test_the_inventory_reads_the_tracking_ref(self, tracked: Path) -> None:
         local = compute_inventory(tracked, "feat", "main")
         remote = compute_inventory(tracked, "feat", "refs/remotes/origin/main", remote=REMOTE)
         assert remote == local
         _git(tracked, "branch", "-D", "feat")
         assert compute_inventory(tracked, "feat", "main", remote=REMOTE) == local
-
-    def test_the_remote_bundle_path_cannot_collide_with_a_local_one(
-        self, repo: Path, config: BranchRejectConfig
-    ) -> None:
-        tip = "1" * 40
-        remote = bundle_path_for(repo, config, "feat", tip, remote=REMOTE)
-        flattened = bundle_path_for(repo, config, "remotes/origin/feat", tip)
-        assert remote != flattened
-        assert remote.parent.name == REMOTE
-
-    def test_a_remote_bundle_holds_the_tracking_ref_and_restores_it(
-        self, tracked: Path, config: BranchRejectConfig
-    ) -> None:
-        tip = _tip(tracked)
-        record = write_bundle(tracked, "feat", tip, _main_sha(tracked), config, remote=REMOTE)
-        assert bundle_problems(tracked, record, "feat", remote=REMOTE) == []
-        assert bundle_problems(tracked, record, "feat") != []
-        fetch, push = restore_commands("feat", tip, record.path, remote=REMOTE)
-        assert "refs/remotes/origin/feat:refs/remotes/origin/feat" in fetch
-        assert push == f"git push origin {tip}:refs/heads/feat"
-
-    def test_a_remote_bundle_refuses_a_moved_tracking_tip(
-        self, tracked: Path, config: BranchRejectConfig
-    ) -> None:
-        tip = _tip(tracked)
-        _git(tracked, "update-ref", "refs/remotes/origin/feat", _main_sha(tracked))
-        with pytest.raises(RejectError):
-            write_bundle(tracked, "feat", tip, _main_sha(tracked), config, remote=REMOTE)
 
     def test_still_at_tip_reads_the_scope(self, tracked: Path) -> None:
         line = replace(_ledger_line(), tip=_tip(tracked), remote=REMOTE)

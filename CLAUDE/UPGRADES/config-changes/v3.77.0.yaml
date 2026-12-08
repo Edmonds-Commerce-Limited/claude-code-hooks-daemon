@@ -136,7 +136,6 @@ config_changes:
             two_reviewer_after: 3
             refuse_after: 10
             ledger_path: .claude/branch-removals.jsonl
-            bundle_dir: untracked/branch-rejects
             state_dir: untracked/branch-reject-state
     - key: handlers.user_prompt_submit.standing_authorisations.options.authorisations.scratch-expired-cleanup
       recommended: false
