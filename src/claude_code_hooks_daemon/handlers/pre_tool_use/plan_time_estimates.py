@@ -117,6 +117,8 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
         rf"\bfor\s+(?:this|the|each|that|a)\s+(?:task|phase|step|work|ticket|story|milestone|review|job|piece|change)\b[^\n]*?\b{_NUM}\s*{_UNIT}\b",
         rf"\b{_NUM}\s*{_UNIT}\b[^\n]*?\bfor\s+(?:this|the|each|that|a)\s+(?:task|phase|step|work|ticket|story|milestone|review|job|piece|change)\b",
         r"\b\d+(?:\.\d+)?\s*(?:person|man)-(?:days?|hours?|weeks?)\b",
+        # A backticked key with a day-scale value is a schedule, whatever the key says.
+        rf"`[A-Za-z_][\w.-]*\s*[:=]\s*(?:about\s+|~\s*)?{_NUM}\s*(?:d|days?|w|wks?|weeks?|months?)\b",
         rf"\b(?:work|tasks?|phase|step|time|cost)\s*[:=-]\s*(?:about\s+|~\s*)?{_NUM}\s*{_UNIT}\b",
     ]
 
@@ -259,8 +261,15 @@ class PlanTimeEstimatesHandler(PreToolUseHandlerBase):
         return False
 
     def _blank_parameter_span(self, match: re.Match[str]) -> str:
-        """Blank a config span whose key is a genuine parameter key; keep any other span."""
+        """Blank a config span whose key is a genuine parameter key; keep any other span.
+
+        A span whose value is a tilde or day-scale figure is kept, so the estimate
+        patterns still see it ("`cutover_window: ~4h`" is not a parameter).
+        """
         key = match.group(1)
+        span = match.group(0)
+        if self._TILDE_FIGURE_RE.search(span) or self._LONG_DURATION_RE.search(span):
+            return span
         if self._PARAM_KEY_RE.search(key) and not self._ESTIMATE_KEY_RE.search(key):
             return " "
         return match.group(0)

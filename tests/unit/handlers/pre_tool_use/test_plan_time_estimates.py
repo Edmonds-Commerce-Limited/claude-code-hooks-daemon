@@ -886,8 +886,13 @@ class TestBehaviourParameterDurations:
             "Port the API client: ~4 hours delay",
             "Code review: ~2 hour window",
             "Code review: about 2 hour window",
-            # Fail closed: parameter-ish wording under an effort verb or task phrase.
+            # A parameter key does not excuse a tilde or day-scale value.
+            "`cutover_window: ~4h`",
+            "`migration_window: 3 days`",
+            # Known-denied parameters (fail closed): a budget verb or task phrase is an
+            # effort word, so these stay blocked until a follow-up separates them.
             "Allow a 5 minute timeout on the request",
+            "Reserve a 5 minute lease on the lock",
             "Backoff for the job: 5 minutes",
         ],
     )
