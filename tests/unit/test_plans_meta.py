@@ -112,7 +112,7 @@ class TestMount:
     def test_creates_worktree_with_seeded_index(self, project: Path) -> None:
         meta = _meta_for(project)
         mount(meta)
-        assert (meta.worktree / "README.md").is_file()
+        assert (meta.worktree / plans_meta.INDEX_NAME).is_file()
         gitattributes = (meta.worktree / ".gitattributes").read_text()
         assert "/README.md merge=union" in gitattributes
         assert _git(meta.worktree, "status", "--porcelain").stdout == ""
@@ -272,7 +272,7 @@ class TestCommit:
     def test_nothing_to_commit_returns_none(self, project: Path) -> None:
         meta = _meta_for(project)
         mount(meta)
-        assert commit_plans(meta, [meta.worktree / "README.md"], "no change") is None
+        assert commit_plans(meta, [meta.worktree / plans_meta.INDEX_NAME], "no change") is None
 
     def test_accepts_a_path_written_through_the_link(self, project: Path) -> None:
         meta = _meta_for(project)
@@ -451,12 +451,12 @@ class TestPush:
         second = _meta_for(clone)
         mount(second)
         for meta, row in ((first, "| 00002 | a |\n"), (second, "| 00003 | b |\n")):
-            index = meta.worktree / "README.md"
+            index = meta.worktree / plans_meta.INDEX_NAME
             index.write_text(index.read_text() + row)
             commit_plans(meta, [index], f"row {row.strip()}")
         push_plans(first)
         push_plans(second)
-        text = (second.worktree / "README.md").read_text()
+        text = (second.worktree / plans_meta.INDEX_NAME).read_text()
         assert "| 00002 | a |" in text
         assert "| 00003 | b |" in text
 
@@ -584,7 +584,7 @@ class TestEnsureWorktree:
         meta.worktree.mkdir(parents=True)
         report = mount(meta)
         assert report.created_worktree is True
-        assert (meta.worktree / "README.md").is_file()
+        assert (meta.worktree / plans_meta.INDEX_NAME).is_file()
 
     def test_a_deleted_but_still_registered_worktree_is_recreated(self, project: Path) -> None:
         meta = _meta_for(project)
@@ -592,7 +592,7 @@ class TestEnsureWorktree:
         shutil.rmtree(meta.worktree.parent)
         report = mount(meta)
         assert report.created_worktree is True
-        assert (meta.worktree / "README.md").is_file()
+        assert (meta.worktree / plans_meta.INDEX_NAME).is_file()
         assert _git(meta.worktree, "rev-parse", "--show-toplevel").stdout.strip() == str(
             meta.worktree.resolve()
         )
@@ -604,7 +604,7 @@ class TestEnsureWorktree:
         meta.worktree.mkdir()
         report = mount(meta)
         assert report.created_worktree is True
-        assert (meta.worktree / "README.md").is_file()
+        assert (meta.worktree / plans_meta.INDEX_NAME).is_file()
 
     def test_a_healthy_worktree_is_left_alone(self, project: Path) -> None:
         meta = _meta_for(project)

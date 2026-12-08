@@ -53,12 +53,13 @@ _ARCHIVE_FOLDERS: Final[tuple[str, ...]] = ("Completed", "Cancelled")
 _LOCAL_TIMEOUT: Final[float] = Timeout.GIT_WORKTREE
 _EXCLUDE_MODE: Final[int] = 0o644
 
-_INDEX_NAME: Final[str] = "README.md"
+#: The meta worktree's own plan index file.
+INDEX_NAME: Final[str] = "README.md"
 _INDEX_TEXT: Final[str] = (
     "# Plan Index (plans branch)\n"
     "\n"
     "Plans created since `plan_workflow.storage: hybrid` was switched on. Older plans are\n"
-    "indexed in `CLAUDE/Plan/README.md` on the code branch; `find-plan` searches both.\n"
+    "indexed in the plan directory's own index on the code branch; `find-plan` searches both.\n"
     "\n"
     "## Active Plans\n"
     "\n"
@@ -312,7 +313,7 @@ def _seed_tree(meta: PlansMeta) -> str:
     root = meta.main_checkout
     with tempfile.TemporaryDirectory(dir=_common_dir(meta)) as scratch:
         index_env = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
-        for name, text in ((_INDEX_NAME, _INDEX_TEXT), (_ATTRIBUTES_NAME, _ATTRIBUTES_TEXT)):
+        for name, text in ((INDEX_NAME, _INDEX_TEXT), (_ATTRIBUTES_NAME, _ATTRIBUTES_TEXT)):
             source = Path(scratch) / f"blob-{name.lstrip('.')}"
             source.write_text(text)
             blob = _git(root, "hash-object", "-w", "--no-filters", str(source)).strip()

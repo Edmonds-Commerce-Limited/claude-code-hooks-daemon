@@ -13,6 +13,7 @@ from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.daemon.cli import cmd_find_plan
 from claude_code_hooks_daemon.daemon.plans_cli import cmd_plans
 from claude_code_hooks_daemon.handlers.utils.plan_numbering import next_plan_number_with_notice
+from claude_code_hooks_daemon.plans_meta import INDEX_NAME
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -86,7 +87,7 @@ class TestPlansVerbs:
         self, hybrid: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         assert _plans(hybrid, "mount") == 0
-        assert (hybrid / "untracked" / "plan-meta" / "README.md").is_file()
+        assert (hybrid / "untracked" / "plan-meta" / INDEX_NAME).is_file()
         assert "plans" in capsys.readouterr().out
 
     def test_mount_in_tree_mode_fails_fast(
