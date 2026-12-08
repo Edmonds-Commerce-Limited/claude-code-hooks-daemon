@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
     is_meta_worktree,
     load_meta_worktree_spec,
+    meta_branch_for_checkout,
     parse_worktree_porcelain,
     read_gitdir_value,
     run_git,
@@ -298,6 +299,14 @@ def classify_listing(
             if index == 0 or not is_meta_worktree(record.path, record.branch, spec)
         )
     return classify_worktree_records(records, main_checkout, common_git_dir)
+
+
+def is_meta_branch(repo: Path, name: str) -> bool:
+    """Whether ``name`` is the plans meta branch of ``repo``, which no sweep may judge or delete.
+
+    Always False in ``tree`` storage. ``repo`` is any checkout of the repository.
+    """
+    return meta_branch_for_checkout(repo) == name
 
 
 def mark_origin(worktree: Path, main_checkout: Path) -> None:

@@ -928,11 +928,25 @@ def meta_worktree_for_checkout(checkout: Path) -> Path | None:
     from the main checkout, where the meta worktree sits. None in ``tree`` storage,
     outside a repository, or when the main checkout cannot be placed.
     """
+    spec = _meta_spec_for_checkout(checkout)
+    return spec.worktree.resolve() if spec is not None else None
+
+
+def meta_branch_for_checkout(checkout: Path) -> str | None:
+    """The configured meta branch of the repository ``checkout`` belongs to, else None.
+
+    None in ``tree`` storage or outside a repository, so every caller's default
+    behaviour is untouched.
+    """
+    spec = _meta_spec_for_checkout(checkout)
+    return spec.branch if spec is not None else None
+
+
+def _meta_spec_for_checkout(checkout: Path) -> MetaWorktreeSpec | None:
     common = _common_git_dir(checkout)
     if common is None or common.name != _GIT_DIR_ENTRY:
         return None
-    spec = load_meta_worktree_spec(common.parent)
-    return spec.worktree.resolve() if spec is not None else None
+    return load_meta_worktree_spec(common.parent)
 
 
 def is_meta_worktree(path: Path, branch: str | None, spec: MetaWorktreeSpec | None) -> bool:

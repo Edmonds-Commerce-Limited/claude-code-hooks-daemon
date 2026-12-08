@@ -4194,6 +4194,21 @@ class Config(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def exempt_the_plans_meta_branch(self) -> Self:
+        """Keep the plans meta branch out of every branch sweep, pool and delete (Plan 00649).
+
+        Outside ``tree`` storage the meta branch is permanent plan state, so it joins
+        ``branches.exempt``, the one list each branch consumer already reads.
+        """
+        plan_workflow = self.plan_workflow
+        if (
+            plan_workflow.storage != "tree"
+            and plan_workflow.meta_branch not in self.branches.exempt
+        ):
+            self.branches.exempt.append(plan_workflow.meta_branch)
+        return self
+
+    @model_validator(mode="after")
     def migrate_legacy_settings(self) -> Self:
         """Migrate legacy 'settings' to 'daemon' config."""
         if self.settings and "logging_level" in self.settings:

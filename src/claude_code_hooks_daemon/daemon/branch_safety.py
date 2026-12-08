@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Protocol
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_park import is_content_free, walk_park_range
+from claude_code_hooks_daemon.core.worktree_side import is_meta_branch
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -994,7 +995,7 @@ def classify_branch(
             refusal=REFUSAL_CURRENT_BRANCH,
             detail=_REFUSAL_DETAIL[REFUSAL_CURRENT_BRANCH],
         )
-    if matches_any_glob(name, protected_names):
+    if matches_any_glob(name, protected_names) or is_meta_branch(repo, name):
         return BranchClassification(
             name=name,
             refusal=REFUSAL_PROTECTED,
