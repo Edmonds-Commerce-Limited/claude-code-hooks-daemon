@@ -91,6 +91,10 @@ _ESCAPE_HATCH: Final = "MUST_RUN_FOREGROUND_BECAUSE"
 
 _RUN_IN_BACKGROUND: Final = "run_in_background"
 
+#: Code Mode runs a Bash call from a REPL script; the harness gives that inner
+#: call a tool_use_id starting with this prefix (measured, Plan 00650).
+_REPL_TOOL_USE_ID_PREFIX: Final = "repl_"
+
 #: Why the playbook harness cannot drive this handler (scope=MAIN).
 _HARNESS_CANNOT_PRODUCE: Final = (
     "The handler judges only the main thread. The playbook harness marks its "
@@ -192,6 +196,12 @@ _DENYING_ORDER: Final[tuple[FindingKind, ...]] = (
     FindingKind.LONG_SLEEP,
     FindingKind.SLOW_COMMAND,
 )
+
+
+def _is_inner_repl_call(hook_input: Mapping[str, Any]) -> bool:
+    """True when the Bash call comes from a Code Mode REPL script."""
+    tool_use_id = hook_input.get(HookInputField.TOOL_USE_ID)
+    return isinstance(tool_use_id, str) and tool_use_id.startswith(_REPL_TOOL_USE_ID_PREFIX)
 
 
 def _is_string_list(value: object) -> bool:
@@ -339,6 +349,8 @@ class LongRunningCommandGuardHandler(PreToolUseHandlerBase):
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny (or advise on) a long foreground call; advise on an unbounded one."""
         findings = self._findings(hook_input)
+        if _is_inner_repl_call(hook_input):
+            return self._code_mode_advice(findings)
         command = get_bash_command(hook_input) or ""
         denying = [f for f in findings if f.kind in _DENYING_ORDER]
         if not denying:
@@ -354,6 +366,25 @@ class LongRunningCommandGuardHandler(PreToolUseHandlerBase):
                 guidance=message,
             )
         return GatingResult.deny(message)
+
+    @staticmethod
+    def _code_mode_advice(findings: tuple[Finding, ...]) -> GatingResult:
+        """Advise, never deny, on a long command run from a Code Mode REPL script.
+
+        ``tools.Bash`` refuses ``run_in_background`` there, and an awaited command
+        moves to the background at its REPL timeout, so the session is not blocked.
+        """
+        seen = ", ".join(dict.fromkeys(f"{f.kind.value}: {f.subject}" for f in findings))
+        return GatingResult(
+            decision=Decision.ALLOW,
+            context=[f"{_RULE_FOR_KIND[f.kind]}: {f.subject}" for f in findings],
+            guidance=(
+                f"This Code Mode REPL call looks long ({seen}). `run_in_background` is not "
+                "available inside the REPL; await the command with a timeout, for example "
+                "`.timeout(ms)` on the awaited `$` call, and it moves to the background when the "
+                "timeout passes without blocking the session."
+            ),
+        )
 
     @staticmethod
     def _foreground_under_cutoff(denying: list[Finding], cutoff: SpawnCutoff) -> GatingResult:

@@ -130,8 +130,9 @@ class TestCodeModeCheck:
         """CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 reports Code Mode as on."""
         check = self._code_mode(handler, {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"})
         assert check["passed"] is True
-        assert check["current"].startswith("On")
-        assert "off" not in check["current"].lower()
+        assert "requested" in check["current"].lower()
+        assert "REPL" in check["why"]
+        assert not check["current"].startswith("On")
         assert "warn" not in check
         assert check["info"] is True
         assert check["fix"] == ""

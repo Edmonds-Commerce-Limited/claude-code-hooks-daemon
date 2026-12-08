@@ -390,3 +390,37 @@ class TestUnderTheUsageSpawnCutoff:
         result = self._decide(handler, 50.0, "deny")
         assert result.decision == Decision.DENY
         assert "run_in_background" in result.reason
+
+
+class TestCodeModeInnerCall:
+    """A Bash call made from a Code Mode REPL script (tool_use_id repl_...)."""
+
+    @staticmethod
+    def _inner(command: str) -> dict[str, Any]:
+        return {**_input(command), "tool_use_id": "repl_22222222-2222-2222-2222-222222222222"}
+
+    def test_inner_long_call_is_not_denied(self, handler: LongRunningCommandGuardHandler) -> None:
+        data = self._inner(WAIT_COMMAND)
+        assert handler.matches(data) is True
+        result = handler.handle(data)
+        assert result.decision == Decision.ALLOW
+        assert "run_in_background: true" not in (result.guidance or "")
+        assert ".timeout(" in (result.guidance or "")
+
+    def test_inner_unbounded_call_gets_repl_advice(
+        self, handler: LongRunningCommandGuardHandler
+    ) -> None:
+        data = self._inner("some-unknown-tool --go")
+        if handler.matches(data):
+            result = handler.handle(data)
+            assert result.decision == Decision.ALLOW
+            assert ".timeout(" in (result.guidance or "")
+
+    def test_normal_call_with_toolu_id_still_denied(
+        self, handler: LongRunningCommandGuardHandler
+    ) -> None:
+        data = {**_input(WAIT_COMMAND), "tool_use_id": "toolu_01ABC"}
+        assert handler.handle(data).decision == Decision.DENY
+
+    def test_call_without_id_still_denied(self, handler: LongRunningCommandGuardHandler) -> None:
+        assert handler.handle(_input(WAIT_COMMAND)).decision == Decision.DENY
