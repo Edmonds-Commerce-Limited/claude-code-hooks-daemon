@@ -357,7 +357,7 @@ class TestMessagePipedToAnExecutor:
     @pytest.mark.parametrize(
         "command",
         [
-            "bash -c 'printf \"%s\" \"git stash\"' | sh",
+            'bash -c \'printf "%s" "git stash"\' | sh',
             "printf 'git stash' | teamchat say ops > out.sh",
             "git commit -m 'git stash' | sh",
             "printf 'git stash' | tee /dev/stdout | sh",
