@@ -318,7 +318,7 @@ def _copied_paths(command: list[str | None], written: set[str]) -> set[str]:
     return {_normalise_path(operands[-1])} if sources & written else set()
 
 
-def _runs_written_script(command: str) -> bool:
+def runs_written_script(command: str) -> bool:
     """Whether a segment runs a path an EARLIER segment of ``command`` wrote.
 
     `echo 'git stash' > s.sh && bash s.sh` runs the text of the echo, so that
@@ -361,7 +361,7 @@ def command_position_view(
     ``_keep_text`` is set for a `-c` body whose own output a pipeline may run:
     the git/awk search literals in it are then left as written.
     """
-    if _runs_written_script(command):
+    if runs_written_script(command):
         return command
     stripped = strip_inert_spans(command)
     spans = _segment_spans(stripped)
@@ -421,12 +421,12 @@ def is_plain_data_command(command: str) -> bool:
                 target, index = raw[index], index + 1
             if not _PLAIN_WORD.fullmatch(target):
                 return False
-        elif not _is_plain_data_word(word, is_printf):
+        elif not is_plain_data_word(word, is_printf):
             return False
     return True
 
 
-def _is_plain_data_word(word: str, is_printf: bool) -> bool:
+def is_plain_data_word(word: str, is_printf: bool) -> bool:
     """A quoted literal that cannot expand, or an unquoted word with no shell syntax."""
     if len(word) >= 2 and word[0] == word[-1] == "'":
         body = word[1:-1]
@@ -631,9 +631,9 @@ def command_position_argument_segments(command: str, awk_dollar_is_data: bool = 
     is left as written: `git log --format='git reset --hard' | sh` runs it.
     ``awk_dollar_is_data`` is passed on to :func:`blank_quoted_text_arguments`,
     except for a command that runs a script an earlier segment wrote
-    (:func:`_runs_written_script`): the text written IS the script.
+    (:func:`runs_written_script`): the text written IS the script.
     """
-    awk_dollar_is_data = awk_dollar_is_data and not _runs_written_script(command)
+    awk_dollar_is_data = awk_dollar_is_data and not runs_written_script(command)
     view = command_position_view(command)
     spans = _segment_spans(view)
     segments = [view[start:end] for start, end in spans]
