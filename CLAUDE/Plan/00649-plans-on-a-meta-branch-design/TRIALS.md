@@ -1,6 +1,6 @@
 # Plan 00649 trials: link mechanisms and the `CLAUDE/Plan` mount
 
-Tasks 1.2 and 1.3 (T1 to T8), and the second round for Task 1.5 (T9 to T16, at the end). Every first-round trial ran in throwaway repositories under `/workspace/untracked/scratch/s-20261125T122917Z-897a829a/p649-trials/` (`t1/`, `t5/`, `t7/`), with git 2.47.3, `GIT_CONFIG_GLOBAL=/dev/null` and a fixed trial identity. Remotes are local bare repositories (`remote.git`). Each entry gives the commands that matter and the observed outcome; the full scripts ran under `set -euo pipefail` with `set -x`, so every command is in the run log.
+Tasks 1.2 and 1.3 (T1 to T8), the second round for Task 1.5 (T9 to T16) and the third (T17, at the end). Every first-round trial ran in throwaway repositories under `/workspace/untracked/scratch/s-20261125T122917Z-897a829a/p649-trials/` (`t1/`, `t5/`, `t7/`), with git 2.47.3, `GIT_CONFIG_GLOBAL=/dev/null` and a fixed trial identity. Remotes are local bare repositories (`remote.git`). Each entry gives the commands that matter and the observed outcome; the full scripts ran under `set -euo pipefail` with `set -x`, so every command is in the run log.
 
 What was not trialled and why: GitHub's own squash-merge message and GitHub Actions trigger rules cannot be run in a local repository. DESIGN.md marks the claims that rest on them as to be confirmed in Phase 2.
 
@@ -236,3 +236,25 @@ Outcome: the patch applied cleanly on `plans` (tick, new plan and index row); th
 **T16c, no remote.** `git remote` lists nothing; the orphan worktree and plan commits work locally; there is no `refs/remotes/origin/plans`, so reachability cannot be checked.
 
 **T16d, offline.** With the remote unreachable, `git fetch` fails (status 128); the local `plans` and the meta worktree are unaffected and readable.
+
+## Third round (Task 1.5, after the round-3 review)
+
+T17 answers the round-3 findings 2 and 5; T18 is a TODO for the owner's lossless ruling (hybrid storage). Script `untracked/scratch/p649-t17.sh` in the design worktree (gitignored), run with git 2.47.3 and a fixed trial identity under `set -euo pipefail`; two clones `a` and `b` of one bare origin, each with a meta worktree at `untracked/plan-meta`.
+
+## T17: the out-of-tree merge for `plans push`, and an orphan branch without `--orphan` (round-3 findings 2 and 5)
+
+**T17a, orphan branch with no `--orphan`.** `EMPTY=$(git hash-object -t tree --stdin </dev/null)`, `git commit-tree "$EMPTY" -m 'plans: start'`, `git update-ref refs/heads/plans <sha> ""` (the empty old value refuses to overwrite an existing branch), then `git worktree add untracked/plan-meta plans`. Outcome: `git merge-base main plans` finds no base (status 1); `plans` has one commit; the worktree commits and pushes normally.
+
+**T17b, a clean merge.** Both clones append an index row. In `b`: `git merge-tree --write-tree --name-only HEAD origin/plans` (status 0, prints the tree), `git commit-tree <tree> -p HEAD -p origin/plans`, then `git merge --ff-only <that commit>` in the meta worktree. Outcome: the worktree moved to the merge, status clean, both rows present: `merge-tree` honoured `merge=union` from `.gitattributes`.
+
+**T17c, a real conflict.** Both clones change the same `Status:` line of one PLAN file. Outcome: `merge-tree` exits 1 and names `PLAN1.md` (`CONFLICT (content)`); no commit is made, `HEAD` is unchanged, there is no `MERGE_HEAD`, and the worktree file holds `b`'s own text with no conflict markers. The shared worktree stays usable; the verb reports the conflicting paths.
+
+**T17d, an uncommitted edit elsewhere.** `b` has an uncommitted `PLAN1.md` while the merge changes only `README.md`. Outcome: the fast-forward succeeds and the uncommitted edit is kept.
+
+**T17e, an uncommitted edit the merge also changes.** `b` has an uncommitted `PLAN1.md` and the remote changed the same file. Outcome: `git merge --ff-only` refuses ("Your local changes ... would be overwritten"), `HEAD` is unchanged and the edit is kept. (The trial script's own "merged" echo after that refusal is a script bug: `set -e` does not apply inside a function called from an `if`; git's result is as stated.)
+
+## T18 (TODO, Phase 2): hybrid storage's per-folder links ignored through `info/exclude`
+
+Not yet run; the first step of Phase 2. In a scratch clone with a tracked `CLAUDE/Plan/00001-old/`, create `plans` as in T17a and a new plan `00002-new/` in the meta worktree; link `CLAUDE/Plan/00002-new` to it from the main checkout and from a linked worktree; add `/CLAUDE/Plan/00002-new` to `$(git rev-parse --git-common-dir)/info/exclude` only. Expect: `git status` clean in both checkouts, `git add` through the link refused (as T5c), `00001-old` still tracked. T8a showed the same shape with a `.gitignore` line.
+
+Also TODO for Phase 2, following T17: the throwaway-worktree fallback for git older than 2.38, which has no `merge-tree --write-tree`; and the verbs' direct calls to the commit gates' checks (round-3 finding 1).
