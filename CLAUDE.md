@@ -403,7 +403,7 @@ cron_subagent_stop_enforcer: a SubagentStop while a declared `persistent_crons` 
 curl_pipe_shell: `curl|wget ... | bash|sh|...` [R-CURL-PIPE-SHELL]
 daemon_location_guard: `cd`/`pushd` into `.claude/hooks-daemon/` [R-DAEMON-DIR-CD]
 dangerous_permissions: `chmod 777`/`chmod a+w`/`chmod o+w` [R-CHMOD-WORLD-WRITABLE]
-destructive_git: `git reset --hard` / `git reset --merge` [R-GIT-RESET-HARD R-GIT-CLEAN-FORCE R-GIT-CHECKOUT-DISCARD R-GIT-RESTORE R-GIT-STASH-DROP R-GIT-STASH-CLEAR R-GIT-PUSH-FORCE R-GIT-BRANCH-FORCE-DELETE R-GIT-COMMIT-AMEND R-GIT-CHECKOUT-FORCE R-GIT-SWITCH-FORCE R-GIT-REFLOG-EXPIRE R-GIT-GC-PRUNE-NOW R-GIT-FILTER-HISTORY R-GIT-PUSH-DELETE-REMOTE R-GIT-WORKTREE-REMOVE-FORCE R-GIT-WORKTREE-PRUNE-OTHER-SIDE R-GIT-EVACUATE-THEN-DESTROY R-GIT-DESTRUCTIVE-UNREADABLE]
+destructive_git: `git reset --hard` / `git reset --merge` [R-GIT-RESET-HARD R-GIT-CLEAN-FORCE R-GIT-CHECKOUT-DISCARD R-GIT-RESTORE R-GIT-STASH-DROP R-GIT-STASH-CLEAR R-GIT-PUSH-FORCE R-GIT-BRANCH-FORCE-DELETE R-GIT-COMMIT-AMEND R-GIT-CHECKOUT-FORCE R-GIT-SWITCH-FORCE R-GIT-REFLOG-EXPIRE R-GIT-GC-PRUNE-NOW R-GIT-FILTER-HISTORY R-GIT-PUSH-DELETE-REMOTE R-GIT-WORKTREE-REMOVE-FORCE R-GIT-WORKTREE-PRUNE-OTHER-SIDE R-GIT-EVACUATE-THEN-DESTROY R-GIT-META-WORKTREE-RAW R-GIT-DESTRUCTIVE-UNREADABLE]
 dispatch_declaration: a `Task` dispatch prompt that declares no plan folder and no non-plan destination (strict mode) [R-DISPATCH-DECLARATION-MISSING]
 docs_qa_commit_gate: a git commit violates a block-level docs QA staged-tree check [R-DOCS-QA-COMMIT]
 docs_qa_edit: a documentation Write/Edit violates a block-level docs QA check [R-DOCS-QA-EDIT]
