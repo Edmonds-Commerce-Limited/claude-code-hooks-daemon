@@ -138,9 +138,10 @@ create_state_snapshot() {
     # Create manifest
     local manifest="$snapshot_dir/manifest.json"
 
-    # Capture git ref (current version)
+    # Capture git ref (current version). `-e`, not `-d`: a daemon dir that is a
+    # linked worktree or submodule stores .git as a FILE.
     local git_ref="unknown"
-    if [ -d "$daemon_dir/.git" ]; then
+    if [ -e "$daemon_dir/.git" ]; then
         git_ref=$(git -C "$daemon_dir" rev-parse HEAD 2>/dev/null || echo "unknown")
     fi
 
@@ -317,7 +318,7 @@ restore_state_snapshot() {
     git_ref=$(grep '"git_ref"' "$manifest" | sed 's/.*": "\(.*\)".*/\1/')
 
     # Restore git ref (checkout to previous version)
-    if [ -d "$daemon_dir/.git" ] && [ "$git_ref" != "unknown" ]; then
+    if [ -e "$daemon_dir/.git" ] && [ "$git_ref" != "unknown" ]; then
         print_info "Checking out git ref: $git_ref"
         if ! git -C "$daemon_dir" checkout "$git_ref" 2>/dev/null; then
             print_error "Failed to checkout git ref: $git_ref"
