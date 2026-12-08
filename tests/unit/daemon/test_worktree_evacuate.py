@@ -278,7 +278,7 @@ class TestMinimum:
         assert not _store(tree).exists()
         line = next(line for line in out.splitlines() if _SESSION in line)
         assert line.startswith("KEEP")
-        assert "by hand" in out
+        assert "plan journal" in out
 
     def test_a_dry_run_changes_no_inode_and_never_asks(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]

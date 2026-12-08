@@ -9,19 +9,21 @@ from typing import Final
 BRANCH_LIMIT_PRINCIPLE: Final[str] = (
     "The limit exists so work FINISHES, never so it disappears. "
     "Finish a branch (merge it), or delete it only when the guard proves by "
-    "machine that nothing is lost or a human confirmed it; your own assertion "
-    "that a branch is not needed never counts. Parking is a short, bounded "
+    "machine that nothing is lost, or when an independent reviewer's verdict "
+    "(`hooks-daemon branch-reject request <name>`) finds it holds no value; your "
+    "own assertion that a branch is not needed never counts. Parking is a short, bounded "
     "pause, not a place to leave work. Work that serves another lane goes on "
     "that lane's branch, not a new one. A patch or copy saved under an ignored "
     "or untracked directory is lost work, not compliance. If the limit seems to "
-    "force a choice between losing work and exceeding it, stop and ask a human."
+    "force a choice between losing work and exceeding it, send the branch for the "
+    "reviewer's verdict (`hooks-daemon branch-reject request <name>`); no person is asked."
 )
 
 #: The one condition every per-pool text puts on a delete, matching the principle above.
-#: ``delete-branch`` has no confirmation flag, so the human route is the human deleting.
+#: ``delete-branch`` has no confirmation flag; the other route is the reviewer's verdict.
 POOL_DELETE_CONDITION: Final[str] = (
-    "only when the guard proves nothing is lost, or the human deletes it themselves; "
-    "your own assertion never counts"
+    "only when the guard proves nothing is lost, or an independent reviewer's verdict "
+    "(`branch-reject request <name>`) finds it holds no value; your own assertion never counts"
 )
 
 #: What every per-pool text says about parking, matching the principle above.

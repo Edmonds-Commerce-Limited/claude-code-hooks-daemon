@@ -76,8 +76,8 @@ _LOG = logging.getLogger(__name__)
 
 SESSION_BLOCKER = (
     "{name}: a session-named entry that is not a plain session directory (a link, a file "
-    "or a repository): it cannot be judged child by child; a human files or deletes it "
-    "by hand in the worktree, then runs worktree-reap again"
+    "or a repository): it cannot be judged child by child; move its notes into a tracked file or a plan "
+    "journal entry (`CLAUDE/Plan/mkplan.bash --journal`), remove it from the worktree, then run worktree-reap again"
 )
 BAD_MANIFEST_BLOCKER = (
     "{name}: the session manifest is unreadable or invalid ({problem}): once its children "

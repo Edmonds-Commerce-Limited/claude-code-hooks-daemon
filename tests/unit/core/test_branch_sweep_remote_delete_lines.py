@@ -129,7 +129,7 @@ class TestPrintedRemoteDeletesPassTheGuard:
         lines, text = _printed_deletes(repo, tmp_path)
         assert not _allowed("git push origin --delete moved", repo)
         assert lines == []
-        assert "is for the owner" in text
+        assert "branch-reject request" in text
 
     def test_every_printed_line_is_allowed_with_a_mix_of_branches(
         self, repo: Path, tmp_path: Path
@@ -147,4 +147,4 @@ class TestPrintedRemoteDeletesPassTheGuard:
         inventory = branch_inventory.build_inventory(repo, _CONFIG)
         text = "\n".join(branch_sweep.render_report(inventory, _CONFIG, cap=10))
         assert _DELETE_LINE.findall(text) == []
-        assert "is for the owner" in text
+        assert "branch-reject request" in text
