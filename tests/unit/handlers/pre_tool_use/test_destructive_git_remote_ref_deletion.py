@@ -151,7 +151,9 @@ def test_ordinary_neighbours_and_prose_are_allowed(
     assert handler.matches(_bash(command)) is False
 
 
-def test_the_rule_is_declared_and_points_at_the_verdict_route(handler: DestructiveGitHandler) -> None:
+def test_the_rule_is_declared_and_points_at_the_verdict_route(
+    handler: DestructiveGitHandler,
+) -> None:
     rule = {r.rule_id: r for r in handler.get_rules()}[RuleID.GIT_PUSH_DELETE_REMOTE]
     assert "git push" in rule.blocked
     assert "branch-reject request" in rule.fix

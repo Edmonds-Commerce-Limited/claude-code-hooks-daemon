@@ -3667,7 +3667,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                 expected_decision=Decision.DENY,
                 expected_message_patterns=[
                     r"REMOTE",
-                    r"ask the human",
+                    r"left in place",
                 ],
                 safety_notes="Uses non-existent branch - and bash -n -c only parses the command, never executes it",
                 test_type=TestType.BLOCKING,
