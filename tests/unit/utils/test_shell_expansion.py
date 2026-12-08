@@ -24,6 +24,7 @@ import pytest
 from claude_code_hooks_daemon.utils import shell_expansion
 from claude_code_hooks_daemon.utils.shell_expansion import (
     DEFAULT_MAX_BRACE_DEPTH,
+    SpanNestingTooDeepError,
     TooManyToEnumerateError,
     UnresolvableBraceQuotingError,
     expand_braces,
@@ -472,6 +473,67 @@ class TestIterShellBraceWords:
     def test_a_word_quote_removal_leaves_unchanged_is_not_reread(self) -> None:
         """A lone `$` is a quoting character that quote removal keeps."""
         assert list(iter_shell_brace_words("x{a,b}$")) == ["x{a,b}$"]
+
+
+#: Nesting far past the span scanner's bound and Python's recursion limit.
+_DEEP = 600
+
+#: Each shape nests one span inside the last, `_DEEP` levels deep (issue 479).
+_DEEPLY_NESTED_SPANS = {
+    "default word": "echo " + "${a=x" * _DEEP,
+    "closed default word": "echo " + "${a=x" * _DEEP + "}" * _DEEP,
+    "command substitution": "echo " + "$(" * _DEEP + "x" + ")" * _DEEP,
+    "quoted substitution": "echo " + '"$(' * _DEEP + "x",
+    "quoted default word": "echo " + '"${a=' * _DEEP,
+    "plain expansion": "echo ${a" + "${b" * _DEEP,
+}
+
+
+class TestDeeplyNestedSpansFailClosed:
+    """Issue 479: the span scanner recursed once per nesting level, so a deep
+    enough command raised ``RecursionError``, which no caller treats as a
+    resolution failure. Past its depth bound it raises
+    :class:`SpanNestingTooDeepError`, which no scanner swallows: an
+    unresolvable span lets the scan end where no group can follow, and
+    PR 482's review showed the guard's give-up route then missed a
+    brace-spelled read beside the deep span."""
+
+    @pytest.mark.parametrize("text", _DEEPLY_NESTED_SPANS.values(), ids=_DEEPLY_NESTED_SPANS)
+    def test_a_group_after_a_deep_span_raises(self, text: str) -> None:
+        with pytest.raises(SpanNestingTooDeepError):
+            list(iter_shell_brace_words(text + " .p-{q,r}"))
+
+    @pytest.mark.parametrize("text", _DEEPLY_NESTED_SPANS.values(), ids=_DEEPLY_NESTED_SPANS)
+    def test_a_deep_span_with_no_group_to_follow_still_raises(self, text: str) -> None:
+        with pytest.raises(SpanNestingTooDeepError):
+            list(iter_shell_brace_words(text + "; cat README.md"))
+
+    @pytest.mark.parametrize(
+        "text",
+        [_DEEPLY_NESTED_SPANS["command substitution"], _DEEPLY_NESTED_SPANS["quoted substitution"]],
+    )
+    def test_the_brace_expander_raises_rather_than_overflowing(self, text: str) -> None:
+        """Bash's own brace reading skips substitutions with the span scanner."""
+        with pytest.raises(SpanNestingTooDeepError):
+            expand_braces(text + " .p-{q,r}")
+
+    def test_nesting_within_the_bound_still_resolves(self) -> None:
+        depth = shell_expansion._MAX_SPAN_NESTING_DEPTH - 1
+        text = "echo " + "${a=x" * depth + "}" * depth + " .p-{q,r}"
+        assert ".p-{q,r}" in list(iter_shell_brace_words(text))
+
+    def test_nesting_past_the_bound_raises(self) -> None:
+        depth = shell_expansion._MAX_SPAN_NESTING_DEPTH + 1
+        text = "echo " + "${a=x" * depth + "}" * depth + "; cat README.md"
+        with pytest.raises(SpanNestingTooDeepError):
+            list(iter_shell_brace_words(text))
+
+    def test_the_error_is_no_unresolvable_span(self) -> None:
+        """Callers that let an unresolvable span end the scan must not catch it."""
+        assert not issubclass(SpanNestingTooDeepError, UnresolvableBraceQuotingError)
+
+    def test_the_error_is_a_cap_every_other_caller_fails_closed_on(self) -> None:
+        assert issubclass(SpanNestingTooDeepError, TooManyToEnumerateError)
 
 
 class TestShellWordSpellings:
