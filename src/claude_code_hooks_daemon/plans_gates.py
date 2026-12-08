@@ -42,9 +42,7 @@ class GateDenied(Exception):
 
 
 def _lint_options(config: Config) -> dict[str, Any]:
-    return handler_options(
-        config.handlers.pre_tool_use.get(HandlerID.STAGED_LINT_GATE.config_key)
-    )
+    return handler_options(config.handlers.pre_tool_use.get(HandlerID.STAGED_LINT_GATE.config_key))
 
 
 def _warn(text: str) -> None:
