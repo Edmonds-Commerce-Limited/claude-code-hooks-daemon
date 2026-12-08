@@ -68,9 +68,44 @@ def test_committed_plan_work_never_demands_a_push_or_park(hybrid: tuple[Path, Pa
     assert _judge(repo, ["plans"]) == ()
 
 
-def test_tree_storage_has_no_meta_check(tmp_git_repo: Path) -> None:
-    meta = _make(tmp_git_repo, "tree")
+def _commit_plan(meta: Path) -> None:
     (meta / "PLAN.md").write_text("x")
-    assert all(
-        check is not StopCheck.META_UNCOMMITTED for _b, check, _a, _c in _judge(tmp_git_repo, [])
-    )
+    git(meta, "add", "PLAN.md")
+    git(meta, "commit", "-q", "-m", "plan")
+
+
+def _add_remote(repo: Path, tmp_path: Path) -> None:
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "--quiet", "--bare", str(origin))
+    git(repo, "remote", "add", "origin", str(origin))
+
+
+def test_unpushed_plan_commits_are_flagged_with_a_plans_push_pointer(
+    hybrid: tuple[Path, Path], tmp_path: Path
+) -> None:
+    repo, meta = hybrid
+    _add_remote(repo, tmp_path)
+    _commit_plan(meta)
+    findings = _judge(repo, ["plans"])
+    assert len(findings) == 1
+    branch, check, advisory, commands = findings[0]
+    assert (branch, check, advisory) == ("plans", StopCheck.META_UNPUSHED, True)
+    assert "plans push" in commands
+
+
+def test_pushed_plan_commits_are_not_flagged(hybrid: tuple[Path, Path], tmp_path: Path) -> None:
+    repo, meta = hybrid
+    _add_remote(repo, tmp_path)
+    _commit_plan(meta)
+    git(meta, "push", "-q", "origin", "plans")
+    assert _judge(repo, ["plans"]) == ()
+
+
+def test_tree_storage_has_no_meta_check(tmp_git_repo: Path, tmp_path: Path) -> None:
+    meta = _make(tmp_git_repo, "tree")
+    _add_remote(tmp_git_repo, tmp_path)
+    (meta / "PLAN.md").write_text("x")
+    _commit_plan(meta)
+    (meta / "PLAN.md").write_text("y")
+    meta_checks = {StopCheck.META_UNCOMMITTED, StopCheck.META_UNPUSHED}
+    assert all(check not in meta_checks for _b, check, _a, _c in _judge(tmp_git_repo, []))

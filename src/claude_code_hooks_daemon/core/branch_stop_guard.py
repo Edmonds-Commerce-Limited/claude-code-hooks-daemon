@@ -78,6 +78,7 @@ class StopCheck(StrEnum):
     DORMANT = "dormant past the block stage"
     OVER_CAP = "open pool over cap"
     META_UNCOMMITTED = "uncommitted plan work in the meta worktree"
+    META_UNPUSHED = "unpushed commits on the meta branch"
 
 
 @dataclass(frozen=True)
@@ -408,19 +409,48 @@ def _meta_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
     spec = load_meta_worktree_spec(main if main is not None else repo)
     if spec is None or not spec.worktree.is_dir():
         return ()
+    findings: list[StopFinding] = []
     result = budget.git(spec.worktree, "status", "--porcelain")
-    if result is None or result.returncode != 0 or not result.stdout.strip():
-        return ()
-    return (
-        StopFinding(
-            branch=spec.branch,
-            check=StopCheck.META_UNCOMMITTED,
-            tip="",
-            commands=(f"{daemon_cli_command_for_docs('plans', 'commit')} <paths> -m <message>",),
-            advisory=True,
-            worktree=spec.worktree,
-        ),
-    )
+    if result is not None and result.returncode == 0 and result.stdout.strip():
+        findings.append(
+            StopFinding(
+                branch=spec.branch,
+                check=StopCheck.META_UNCOMMITTED,
+                tip="",
+                commands=(
+                    f"{daemon_cli_command_for_docs('plans', 'commit')} <paths> -m <message>",
+                ),
+                advisory=True,
+                worktree=spec.worktree,
+            )
+        )
+    if _meta_unpushed(spec.worktree, budget):
+        findings.append(
+            StopFinding(
+                branch=spec.branch,
+                check=StopCheck.META_UNPUSHED,
+                tip="",
+                commands=(daemon_cli_command_for_docs("plans", "push"),),
+                advisory=True,
+                worktree=spec.worktree,
+            )
+        )
+    return tuple(findings)
+
+
+def _meta_unpushed(worktree: Path, budget: _Budget) -> bool:
+    """True when the meta branch holds commits no remote-tracking ref holds.
+
+    With no remote there is nothing to push to, so nothing is flagged; an
+    unanswered git call flags nothing either (the check is advisory).
+    """
+    remotes = budget.git(worktree, "remote")
+    if remotes is None or remotes.returncode != 0 or not remotes.stdout.strip():
+        return False
+    ahead = budget.git(worktree, "rev-list", "--count", "HEAD", "--not", "--remotes")
+    if ahead is None or ahead.returncode != 0:
+        return False
+    return ahead.stdout.strip().isdigit() and int(ahead.stdout.strip()) > 0
 
 
 def _never_worked(repo: Path, name: str, budget: _Budget) -> bool:
