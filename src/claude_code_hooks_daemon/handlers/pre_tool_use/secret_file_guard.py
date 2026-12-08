@@ -469,7 +469,10 @@ _FIELD_COMMAND: Final[str] = "command"
 _FIELD_CONTENT: Final[str] = "content"
 _FIELD_NEW_STRING: Final[str] = "new_string"
 
-# Tools whose single path argument is checked directly.
+# Tools whose single path argument is checked directly. `Glob` is deliberately
+# absent (Plan 00650 Task 2.3): it returns file NAMES, never content, and this
+# guard protects contents only -- presence stays available by design (see
+# get_claude_md), so listing a protected name is not a read.
 _PATH_FIELD_BY_TOOL: Final[dict[str, str]] = {
     ToolName.READ: _FIELD_FILE_PATH,
     ToolName.WRITE: _FIELD_FILE_PATH,

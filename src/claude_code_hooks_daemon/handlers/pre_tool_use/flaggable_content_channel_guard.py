@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 import posixpath
 import re
+import shlex
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -40,7 +41,7 @@ from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.relevance import Relevance, RelevanceContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
-from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.core.utils import get_bash_command, grep_targets
 from claude_code_hooks_daemon.handlers.utils.quarantine import quarantine_agent_relevance
 from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
@@ -241,24 +242,26 @@ class FlaggableContentChannelGuardHandler(PreToolUseHandlerBase):
         """
         if not isinstance(hook_input, dict):
             return None
-        if hook_input.get(HookInputField.TOOL_NAME) != ToolName.BASH:
+        tool_name = hook_input.get(HookInputField.TOOL_NAME)
+        # `Glob` is deliberately not judged: it returns file NAMES, never content, so
+        # it is the tool-call twin of `ls`/`find`, which the Bash rule leaves alone.
+        if tool_name not in (ToolName.BASH, ToolName.GREP):
             return None
 
         globs = tuple(self._effective_globs())
         if not globs:
             return None
 
-        command = get_bash_command(hook_input) or ""
-        if not command:
-            return None
-
-        shapes = self._effective_shapes()
-        if not shapes:
-            return None
-
         raw_cwd = hook_input.get(HookInputField.CWD)
         cwd = raw_cwd if isinstance(raw_cwd, str) else None
+
         try:
+            if tool_name == ToolName.GREP:
+                return _grep_tool_reaches(hook_input.get(HookInputField.TOOL_INPUT), globs, cwd)
+            command = get_bash_command(hook_input) or ""
+            shapes = self._effective_shapes()
+            if not command or not shapes:
+                return None
             return self._revealing_segment(command, globs, shapes, cwd)
         except ResolutionFailedError:
             # Plan 00623: a word that cannot be placed is a finding (denied), never the
@@ -394,6 +397,12 @@ class FlaggableContentChannelGuardHandler(PreToolUseHandlerBase):
             "advisory; a literal `git -C <dir>` is placed as `cd <dir>` would be, "
             "because the guard has no verdict; one root that positively reaches the "
             "flagged directory still denies the whole command.\n\n"
+            "**The `Grep` tool** (Code Mode scripts call it directly) is judged "
+            "as the `rg` it runs: a `path`/`file_path` naming a flaggable path is "
+            "denied in every `output_mode`, and otherwise its root (the cwd when "
+            "there is no `path`) is judged as a recursive search, with its `glob` "
+            "read as `rg -g`. **The `Glob` tool is not judged**: it lists file "
+            "names, never content, as `ls`/`find` do.\n\n"
             "**Why**: those shapes pull a flaggable file's content into "
             "context inside a routine command's output, with no deliberate "
             "Read at all — the one leak an agent-side convention cannot "
@@ -417,10 +426,49 @@ class FlaggableContentChannelGuardHandler(PreToolUseHandlerBase):
         )
 
     def get_acceptance_tests(self) -> list[Any]:
-        from claude_code_hooks_daemon.core import AcceptanceTest, RecommendedModel, TestType
+        from claude_code_hooks_daemon.core import (
+            AcceptanceTest,
+            RecommendedModel,
+            TestType,
+            ToolPayload,
+        )
 
         fixture = "tests/fixtures/cyber-flag/DO-NOT-READ-cyber-flag-context-fixture.txt"
+        # Stated once; the prose is rendered from it (Plan 00243).
+        grep_probe = ToolPayload(
+            tool_name=ToolName.GREP, tool_input={"pattern": "mechanics", "path": fixture}
+        )
+        glob_probe = ToolPayload(
+            tool_name=ToolName.GLOB, tool_input={"pattern": "tests/fixtures/cyber-flag/**"}
+        )
         return [
+            AcceptanceTest(
+                title="Grep tool over a flaggable path is denied",
+                command=grep_probe.as_instruction(),
+                tool_payload=grep_probe,
+                description=(
+                    "Code Mode scripts call Grep directly; a Grep naming a flaggable "
+                    "path is a content search and is denied before it runs."
+                ),
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[r"R-FLAGGABLE-CONTENT-CHANNEL"],
+                safety_notes="Denied before execution — the search never runs.",
+                test_type=TestType.BLOCKING,
+                recommended_model=RecommendedModel.SONNET,
+                requires_main_thread=False,
+            ),
+            AcceptanceTest(
+                title="Glob tool over a flaggable path is NOT denied",
+                command=glob_probe.as_instruction(),
+                tool_payload=glob_probe,
+                description="Glob lists file names, never content, so it stays allowed.",
+                expected_decision=Decision.ALLOW,
+                expected_message_patterns=[],
+                safety_notes="Glob returns names only; no flagged content enters context.",
+                test_type=TestType.BLOCKING,
+                recommended_model=RecommendedModel.SONNET,
+                requires_main_thread=False,
+            ),
             AcceptanceTest(
                 title="git diff over a flaggable path is denied",
                 command=f"git diff {fixture}",
@@ -639,6 +687,51 @@ def _recursive_search_reaches(
     if git_overrides_worktree(words):
         return _search_reaches(words, globs, cwd=cwd, piped_in=piped_in)
     return _relocated_git_reaches(words, globs, cwd=cwd, shell_cwd=shell_cwd, piped_in=piped_in)
+
+
+# ── The Grep tool (Plan 00650 Task 2.3) ─────────────────────────────────────
+#
+# In Code Mode a script calls `Grep` directly. It is ripgrep, and every output
+# mode reveals content: `content` prints the lines, and `files_with_matches` or
+# `count` still answer whether a file holds the pattern. So it is judged as the
+# Bash rule judges the `rg` it runs: a target naming the flagged directory is a
+# content search over it, and otherwise the call is placed as
+# `rg -e PATTERN [-g GLOB] -- [PATH...]`, so a pathless call searches the cwd and
+# its `glob` is read as `-g` (it filters within the root, so it can exclude the
+# flagged directory but never widen the search past the root).
+
+_GREP_TOOL_LABEL: Final[str] = "Grep tool content search"
+_GREP_TOOL_GLOB_FIELD: Final[str] = "glob"
+#: The pattern never decides where a search reads, so a fixed stand-in is placed for it.
+_GREP_TOOL_PATTERN_STANDIN: Final[str] = "pattern"
+_GREP_TOOL_REMEDY_NOTE: Final[str] = (
+    "For the Grep tool, a `-g` value goes in its `glob` field and a root in its `path`."
+)
+
+
+def _grep_tool_reaches(
+    tool_input: Any, globs: tuple[str, ...], cwd: str | None
+) -> tuple[str, str, str | None] | None:
+    """``(shape_label, matched_glob, remedy)`` for a Grep tool call that can read a flagged path."""
+    if not isinstance(tool_input, dict):
+        return None
+    targets = grep_targets(tool_input)
+    for target in targets:
+        mention = sfm.find_protected_mention(shlex.quote(target), globs)
+        if mention is not None:
+            return (_GREP_TOOL_LABEL, mention, None)
+    words = [TOOL_RG, "-e", _GREP_TOOL_PATTERN_STANDIN]
+    glob = tool_input.get(_GREP_TOOL_GLOB_FIELD)
+    if isinstance(glob, str) and glob:
+        words += ["-g", glob]
+    words += ["--", *targets]
+    reached = _search_reaches(words, globs, cwd=cwd, piped_in=False)
+    if reached is None:
+        return None
+    if reached.unplaced:
+        return (_UNPLACED_LABEL, reached.glob, None)
+    remedy = f"{reached.remedy or _NO_REMEDY}\n\n{_GREP_TOOL_REMEDY_NOTE}"
+    return (_RECURSIVE_SEARCH_LABEL, reached.glob, remedy)
 
 
 def _search_reaches(

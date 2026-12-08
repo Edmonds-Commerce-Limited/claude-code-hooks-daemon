@@ -69,9 +69,12 @@ Mode on for this repo's own sessions and proves the guards hold there.
 - [ ] ⬜ **Task 2.2**: Emit the chosen `onFailure` from `canonical_hook_entry()`
   and reconcile existing installs through the settings merge and
   `validate_settings_hooks`
-- [ ] ⬜ **Task 2.3**: Extend Bash-only search guards to `Grep|Glob`
+- [x] ✅ **Task 2.3**: Extend Bash-only search guards to `Grep|Glob`
   (`root_recursion_guard`, `flaggable_content_channel_guard`; review
-  `secret_file_guard` for `Glob`)
+  `secret_file_guard` for `Glob`). Root recursion judges both tools by the
+  root they walk; the flaggable guard judges `Grep` as `rg` and leaves `Glob`
+  (names only) alone; `secret_file_guard` keeps `Glob` allowed (names, not
+  content), now pinned by a test
 - [ ] ⬜ **Task 2.4**: Tests for Bash guards with the `cd '<dir>' && <cmd>` prefix
   Code Mode produces (`destructive_git`, `bash_safe_mode`, `pipe_blocker`,
   `sed_blocker`, `project_containment`)
