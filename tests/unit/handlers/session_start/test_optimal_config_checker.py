@@ -130,9 +130,10 @@ class TestCodeModeCheck:
         """CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 reports Code Mode as on."""
         check = self._code_mode(handler, {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"})
         assert check["passed"] is True
-        assert "requested" in check["current"].lower()
+        assert check["current"].startswith("requested (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1)")
+        assert "only the session" in check["current"]
         assert "REPL" in check["why"]
-        assert not check["current"].startswith("On")
+        assert "only the session" in check["why"]
         assert "warn" not in check
         assert check["info"] is True
         assert check["fix"] == ""
@@ -143,7 +144,7 @@ class TestCodeModeCheck:
         assert check["passed"] is True
         assert "warn" not in check
         assert check["info"] is True
-        assert "off" in check["current"].lower()
+        assert check["current"].startswith("not requested")
         assert "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" in check["fix"]
 
     def test_zero_is_informational_only(self, handler: Any) -> None:
@@ -151,7 +152,7 @@ class TestCodeModeCheck:
         check = self._code_mode(handler, {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "0"})
         assert check["passed"] is True
         assert "warn" not in check
-        assert "off" in check["current"].lower()
+        assert check["current"].startswith("not requested")
 
 
 class TestAgentTeamsCheck:

@@ -105,10 +105,11 @@ Mode on for this repo's own sessions and proves the guards hold there.
 - [x] ✅ **Task 2.6**: Add a Code Mode line to `optimal_config_checker` beside the
   agent-teams check. Informational only: it never counts in the `cli check`
   score (PR #503)
-- [ ] ⬜ **Task 2.7**: The Task 2.6 line reports "Code Mode: On" from the env var
+- [x] ✅ **Task 2.7**: The Task 2.6 line reports "Code Mode: On" from the env var
   alone; a resumed non-Code-Mode session showed it while no `REPL` tool was
   offered (journal 2026-12-08 finding). Report the env var as "requested" and
-  say only the session itself can confirm the tool is offered
+  say only the session itself can confirm the tool is offered. Done: the line now
+  reads "requested" / "not requested"
 
 ### Phase 3: Enable for this repo
 
