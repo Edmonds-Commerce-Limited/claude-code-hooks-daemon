@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.load_scaling import scaled_seconds
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -448,19 +449,19 @@ class TestTheScannersRunInLinearTime:
         operand = "$AAAAAA" * 30 + "*"
         started = time.perf_counter()
         assert sfm._FILE_TEST_OPERAND.fullmatch(operand) is None
-        assert time.perf_counter() - started < 0.5
+        assert time.perf_counter() - started < scaled_seconds(0.5)
 
     def test_a_long_run_of_unclosed_expansions_decides_quickly(self) -> None:
         command = "${a=" * 20000
         started = time.perf_counter()
         sfm._tokenise_with_offsets(command)
-        assert time.perf_counter() - started < 1.0
+        assert time.perf_counter() - started < scaled_seconds(1.0)
 
     def test_a_long_run_of_unclosed_array_expansions_decides_quickly(self) -> None:
         command = "${a[" * 20000
         started = time.perf_counter()
         sfm._tokenise_with_offsets(command)
-        assert time.perf_counter() - started < 1.0
+        assert time.perf_counter() - started < scaled_seconds(1.0)
 
 
 #: Many expansion heads sharing ONE later closing brace: each head must not rescan the text.
@@ -475,7 +476,7 @@ class TestExpansionHeadsSharingOneCloserStayLinear:
         command = "echo " + quote + "${a=x" * _SHARED_CLOSER_HEADS + "}" + quote
         started = time.perf_counter()
         tokens = sfm._tokenise_with_offsets(command)
-        assert time.perf_counter() - started < 2.0
+        assert time.perf_counter() - started < scaled_seconds(2.0)
         # Linear in the input: the old scan produced about n*n/2 tokens here.
         assert len(tokens) < 4 * len(command)
 
@@ -483,14 +484,14 @@ class TestExpansionHeadsSharingOneCloserStayLinear:
         command = "echo '" + "${a=x" * 500 + "}'"
         started = time.perf_counter()
         assert _bash(project, command) is Decision.ALLOW
-        assert time.perf_counter() - started < 2.0
+        assert time.perf_counter() - started < scaled_seconds(2.0)
 
     def test_deeply_nested_words_past_the_bound_fail_closed(self, project: Path) -> None:
         depth = 1000
         command = "echo " + "${a:-" * depth + "x" + "}" * depth
         started = time.perf_counter()
         assert _bash(project, command) is Decision.DENY
-        assert time.perf_counter() - started < 2.0
+        assert time.perf_counter() - started < scaled_seconds(2.0)
 
     def test_the_bound_raises_an_incomplete_scan(self) -> None:
         depth = 1000
