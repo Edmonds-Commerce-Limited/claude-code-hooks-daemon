@@ -508,3 +508,23 @@ class TestFailuresAreLogged:
         with caplog.at_level(logging.WARNING):
             assert plans_meta._ref_highest(meta, "refs/heads/plans") == 0
         assert "broken tree" in caplog.text
+
+
+class TestHookSafety:
+    def test_an_existing_chained_hook_is_never_overwritten(self, project: Path) -> None:
+        hooks = project / ".git" / "hooks"
+        hooks.mkdir(exist_ok=True)
+        (hooks / "post-checkout").write_text("#!/bin/sh\necho user\n")
+        (hooks / "post-checkout.local").write_text("#!/bin/sh\necho precious\n")
+        report = mount(_meta_for(project))
+        assert report.hook == "manual"
+        assert (hooks / "post-checkout.local").read_text().endswith("echo precious\n")
+        assert (hooks / "post-checkout").read_text().endswith("echo user\n")
+
+    def test_a_global_hooks_path_is_left_alone(self, project: Path, tmp_path: Path) -> None:
+        shared = tmp_path / "shared-hooks"
+        shared.mkdir()
+        _git(project, "config", "core.hooksPath", str(shared))
+        report = mount(_meta_for(project))
+        assert report.hook == "manual"
+        assert list(shared.iterdir()) == []

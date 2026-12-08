@@ -391,23 +391,27 @@ def _sync_links(meta: PlansMeta) -> tuple[list[str], list[str]]:
 
 
 def _install_hook(meta: PlansMeta) -> str:
-    """Install the ``post-checkout`` re-link hook. Returns installed, present or manual."""
+    """Install the ``post-checkout`` re-link hook. Returns installed, present or manual.
+
+    Installs only into this clone's own ``<git dir>/hooks``: a ``core.hooksPath`` that
+    points elsewhere (a shared or global directory, or one inside the work tree, T13c)
+    is never written to. An existing ``post-checkout.local`` is never overwritten.
+    """
     answer = _git(
         meta.main_checkout, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
     ).strip()
     hooks = Path(answer)
-    inside_work_tree = hooks.is_relative_to(meta.main_checkout) and not hooks.is_relative_to(
-        _common_dir(meta)
-    )
-    if inside_work_tree:
-        # Chaining inside the tree would dirty it on every branch (T13c).
+    if hooks.resolve() != (_common_dir(meta) / "hooks").resolve():
         return "manual"
     hooks.mkdir(parents=True, exist_ok=True)
     hook = hooks / _HOOK_NAME
     if hook.exists():
         if _HOOK_MARKER in hook.read_text(errors="replace"):
             return "present"
-        hook.rename(hooks / _HOOK_CHAINED_NAME)
+        chained = hooks / _HOOK_CHAINED_NAME
+        if chained.exists():
+            return "manual"
+        hook.rename(chained)
     hook.write_text(_HOOK_TEXT)
     hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return "installed"
