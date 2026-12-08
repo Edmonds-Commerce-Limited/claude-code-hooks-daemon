@@ -36,6 +36,7 @@ import sys
 from pathlib import Path
 from typing import Any, Final
 
+from claude_code_hooks_daemon.utils.binary_files import is_binary_file
 from claude_code_hooks_daemon.utils.git_repo import git_visible_paths
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 from claude_code_hooks_daemon.utils.scan_scope import (
@@ -172,6 +173,8 @@ def find_violations(root: Path, *, unreadable: list[str] | None = None) -> list[
         try:
             if path.stat().st_size > _MAX_BYTES:
                 continue
+            if is_binary_file(path):
+                continue  # out of scope: a binary blob carries no URL to judge
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             if unreadable is not None:

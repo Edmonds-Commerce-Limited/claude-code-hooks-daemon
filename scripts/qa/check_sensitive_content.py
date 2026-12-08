@@ -395,6 +395,7 @@ def scan_file(
     still ships with its tracked name, and a term sitting there is exactly
     as published as one sitting in the body.
     """
+    from claude_code_hooks_daemon.utils.binary_files import is_binary_file
     from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
     violations: list[Violation] = []
@@ -451,6 +452,10 @@ def scan_file(
             )
 
     try:
+        if is_binary_file(path):
+            # Out of scope: a binary blob has no text to judge. Its NAME was
+            # checked above, which is all that can ship from it.
+            return violations
         content = path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError) as exc:
         violations.append(
