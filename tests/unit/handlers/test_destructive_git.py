@@ -1239,3 +1239,31 @@ class TestCodeModeCdPrefix:
         }
         assert handler.matches(bare) is expected
         assert handler.matches(prefixed) is expected
+
+    @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
+    @pytest.mark.parametrize(
+        "command", ["git reset --hard HEAD~1", "git push --force origin main"]
+    )
+    def test_the_prefixed_deny_names_the_same_rule(self, directory: str, command: str) -> None:
+        handler = DestructiveGitHandler()
+        bare = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": directory}
+        prefixed = {
+            "tool_name": "Bash",
+            "tool_input": {"command": f"cd '{directory}' && {command}"},
+            "cwd": directory,
+        }
+        bare_result = handler.handle(bare)
+        assert bare_result.decision == "deny"
+        assert handler.handle(prefixed).rule == bare_result.rule
+
+    @pytest.mark.parametrize(
+        "directory", ["/repo/reset --hard", "/repo/push --force", "/repo/git reset --hard"]
+    )
+    def test_a_guard_trigger_inside_the_directory_name_is_allowed(self, directory: str) -> None:
+        handler = DestructiveGitHandler()
+        prefixed = {
+            "tool_name": "Bash",
+            "tool_input": {"command": f"cd '{directory}' && ls"},
+            "cwd": "/repo",
+        }
+        assert handler.matches(prefixed) is False

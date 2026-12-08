@@ -1383,6 +1383,26 @@ def strip_message_bodies(command: str) -> str:
     return _MESSAGE_BODY_PATTERN.sub(_blank_if_inert, command)
 
 
+#: Claude Code's Code Mode starts a command with `cd '<dir>' && `. The quoted
+#: operand is a directory NAME, never a command, so words in it are data. Only a
+#: single-quoted operand directly followed by `&&` qualifies: nothing in single
+#: quotes expands, and `&&` proves the `cd` is a complete command of its own.
+_LEADING_CD_OPERAND_PATTERN = re.compile(r"\A(\s*cd\s+)'[^']*'(?=\s*&&)")
+
+
+def blank_leading_cd_operand(command: str) -> str:
+    """Blank the single-quoted directory of a leading ``cd '<dir>' &&``.
+
+    Args:
+        command: The raw Bash command string.
+
+    Returns:
+        ``command`` with that operand replaced by an empty quoted string, or
+        ``command`` unchanged when it does not start with such a ``cd``.
+    """
+    return _LEADING_CD_OPERAND_PATTERN.sub(r"\1''", command, count=1)
+
+
 def strip_inert_spans(command: str) -> str:
     """Blank every span bash will hand over as data rather than execute.
 

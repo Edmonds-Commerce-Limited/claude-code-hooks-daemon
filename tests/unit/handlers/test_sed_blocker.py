@@ -1519,3 +1519,19 @@ class TestCodeModeCdPrefix:
         prefixed = {"tool_name": "Bash", "tool_input": {"command": f"cd '{directory}' && {command}"}}
         assert handler.matches(bare) is expected
         assert handler.matches(prefixed) is expected
+
+    @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
+    @pytest.mark.parametrize("command", ["sed -i 's/a/b/' file.txt", "sed -n '1,5p' file.txt"])
+    def test_the_prefixed_deny_names_the_same_rule(self, directory: str, command: str) -> None:
+        handler = SedBlockerHandler()
+        bare = {"tool_name": "Bash", "tool_input": {"command": command}}
+        prefixed = {"tool_name": "Bash", "tool_input": {"command": f"cd '{directory}' && {command}"}}
+        bare_result = handler.handle(bare)
+        assert bare_result.decision == "deny"
+        assert handler.handle(prefixed).rule == bare_result.rule
+
+    @pytest.mark.parametrize("directory", ["/repo/sed notes", "/repo/sed -i dir"])
+    def test_a_guard_trigger_inside_the_directory_name_is_allowed(self, directory: str) -> None:
+        handler = SedBlockerHandler()
+        prefixed = {"tool_name": "Bash", "tool_input": {"command": f"cd '{directory}' && ls"}}
+        assert handler.matches(prefixed) is False

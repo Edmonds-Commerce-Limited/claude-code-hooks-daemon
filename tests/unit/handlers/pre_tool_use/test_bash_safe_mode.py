@@ -621,3 +621,23 @@ class TestCodeModeCdPrefix:
         assert strict_handler.handle(_bash(command)).decision == Decision.DENY
         prefixed = _bash(f"cd '{directory}' && {command}")
         assert strict_handler.handle(prefixed).decision == Decision.DENY
+        assert (
+            strict_handler.handle(prefixed).rule == strict_handler.handle(_bash(command)).rule
+        )
+
+    @pytest.mark.parametrize("directory", ["/repo", "/repo/with space"])
+    @pytest.mark.parametrize("command", ["pytest tests/; git commit -m x"])
+    def test_default_config_judges_a_mutator_behind_the_prefix_like_the_bare_command(
+        self, handler: BashSafeModeHandler, directory: str, command: str
+    ) -> None:
+        bare = handler.handle(_bash(command))
+        prefixed = handler.handle(_bash(f"cd '{directory}' && {command}"))
+        assert bare.decision == Decision.DENY
+        assert prefixed.decision == bare.decision
+        assert prefixed.rule == bare.rule
+
+    @pytest.mark.parametrize("directory", ["/repo/set -e", "/repo/git commit; ls"])
+    def test_a_guard_trigger_inside_the_directory_name_is_allowed(
+        self, strict_handler: BashSafeModeHandler, directory: str
+    ) -> None:
+        assert strict_handler.handle(_bash(f"cd '{directory}' && ls")).decision == Decision.ALLOW

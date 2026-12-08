@@ -25,6 +25,7 @@ from claude_code_hooks_daemon.utils.command_position import SEGMENT_SEPARATORS
 from claude_code_hooks_daemon.utils.scratch_dir import acceptance_path
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     UnplaceableSubstitutionError,
+    blank_leading_cd_operand,
     split_unquoted_spans,
     strip_quoted_heredoc_bodies,
     substitution_inner_spans,
@@ -196,7 +197,9 @@ class SedBlockerHandler(PreToolUseHandlerBase):
 
         # Case 1: Bash tool - block sed EXCEPT in safe contexts
         if tool_name == ToolName.BASH:
-            command = get_bash_command(hook_input)
+            # A Code Mode `cd '<dir>' &&` prefix names a directory: its words are data.
+            raw_command = get_bash_command(hook_input)
+            command = blank_leading_cd_operand(raw_command) if raw_command else raw_command
             if command and self._sed_pattern.search(command):
                 # ALLOW: git commands (commits, add, etc.)
                 if self._is_git_command(command):

@@ -19,6 +19,7 @@ be wrong:
 import pytest
 
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    blank_leading_cd_operand,
     strip_inert_spans,
     strip_message_bodies,
 )
@@ -142,6 +143,21 @@ class TestStripInertSpans:
         """Blanking a body must remove no evidence but the body."""
         command = "cat <<'EOF' > notes.md\nprose\nEOF"
         assert "> notes.md" in strip_inert_spans(command)
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("cd '/repo/a | tail' && ls", "cd '' && ls"),
+            ("cd '/repo/with space'&&ls", "cd ''&&ls"),
+            ("cd /repo/a && ls", "cd /repo/a && ls"),
+            ("cd '/repo' ; ls '/x'", "cd '/repo' ; ls '/x'"),
+            ("ls && cd '/repo' && ls", "ls && cd '/repo' && ls"),
+        ],
+    )
+    def test_only_a_leading_quoted_cd_operand_before_and_is_blanked(
+        self, command: str, expected: str
+    ) -> None:
+        assert blank_leading_cd_operand(command) == expected
 
     def test_order_does_not_matter_for_a_message_holding_a_heredoc(self) -> None:
         """The canonical multi-line message idiom is inert as a whole."""
