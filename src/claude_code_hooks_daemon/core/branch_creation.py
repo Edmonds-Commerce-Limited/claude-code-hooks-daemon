@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.constants.branch_guard import (
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_block import (
+    BranchBlockError,
     blocker_resolved,
     default_lookups,
     read_block_records,
@@ -1018,13 +1019,24 @@ def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
 
     A blocker that cannot be read counts as resolved, so the branch stays counted as open.
     """
-    records = read_block_records(repo)
-    if not records:
-        return frozenset()
-    lookups = default_lookups(repo, default or "HEAD")
-    return frozenset(
-        name for name, record in records.items() if not blocker_resolved(repo, record, lookups)
-    )
+    standing: frozenset[str] = frozenset()
+    try:
+        records = read_block_records(repo)
+        if records:
+            lookups = default_lookups(repo, default)
+            standing = frozenset(
+                name
+                for name, record in records.items()
+                if not blocker_resolved(repo, record, lookups, blocks=records)
+            )
+    except BranchBlockError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch_creation: the blocks could not be read, so every branch is counted "
+            "as open work rather than hidden from the pool",
+        )
+    return standing
 
 
 def _pool_groups(

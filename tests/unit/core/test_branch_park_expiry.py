@@ -15,7 +15,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     build_inventory,
     pool_of,
 )
-from claude_code_hooks_daemon.core.branch_park import park_branch
+from claude_code_hooks_daemon.core.branch_park import park_branch, park_history_for
 from claude_code_hooks_daemon.core.branch_sweep import pool_count, render_report
 from tests.support.git_fixtures import age_branch_reflog, git_setup_timeout
 
@@ -58,7 +58,13 @@ def repo(tmp_path: Path) -> Path:
 def _park(repo: Path, *, expired: bool) -> None:
     park_branch(repo, "work", reason="waiting", remote="origin", push=False)
     if expired:
-        _git(repo, "config", "branch.work.hooksDaemonParkFirstAt", _LONG_AGO)
+        _expire(repo)
+
+
+def _expire(repo: Path) -> None:
+    history = park_history_for(repo, "work")
+    assert history is not None
+    _git(repo, "config", f"hooksdaemon.park-{history.first_tip}.firstat", _LONG_AGO)
 
 
 class TestInventory:
@@ -79,7 +85,7 @@ class TestInventory:
 
     def test_a_record_only_park_expires_too(self, repo: Path) -> None:
         park_branch(repo, "work", reason="waiting", remote="origin", commit=False, push=False)
-        _git(repo, "config", "branch.work.hooksDaemonParkFirstAt", _LONG_AGO)
+        _expire(repo)
         record = build_inventory(repo, _CONFIG).records["work"]
         assert record.expired_park is True
         assert pool_of(record.state) == Pool.OPEN

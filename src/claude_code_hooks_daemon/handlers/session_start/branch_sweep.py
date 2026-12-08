@@ -26,6 +26,11 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision, ownership
+from claude_code_hooks_daemon.core.branch_block import (
+    BranchBlockError,
+    announce_ended_blocks,
+    default_lookups,
+)
 from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
     CreationReport,
@@ -40,7 +45,11 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     build_inventory,
 )
 from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
-from claude_code_hooks_daemon.core.branch_park import BranchParkError, announce_ended_parks
+from claude_code_hooks_daemon.core.branch_park import (
+    BranchParkError,
+    announce_ended_parks,
+    default_ref_of,
+)
 from claude_code_hooks_daemon.core.branch_sweep import (
     deprecation_line,
     effective_behind_threshold,
@@ -122,11 +131,14 @@ class BranchSweepHandler(SessionStartHandlerBase):
     def _ended_park_lines(self) -> list[str]:
         """``Park cleared: ...`` for each park that ended since the last session; empty if none."""
         try:
-            return announce_ended_parks(
-                self._get_project_root(),
-                max_age_days=self._branches.effective_pool_max_age(Pool.PARKED),
+            root = self._get_project_root()
+            lines = announce_ended_parks(
+                root, max_age_days=self._branches.effective_pool_max_age(Pool.PARKED)
             )
-        except BranchParkError as exc:
+            # A block whose blocker resolved ends here and the park clock resumes (D10).
+            lookups = default_lookups(root, default_ref_of(root, self._branches.remote))
+            return [*lines, *announce_ended_blocks(root, lookups)]
+        except (BranchParkError, BranchBlockError) as exc:
             log_and_continue(
                 logger,
                 exc,

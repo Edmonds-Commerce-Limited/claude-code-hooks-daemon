@@ -13,8 +13,12 @@ from claude_code_hooks_daemon.core.branch_park import (
     BranchParkExpired,
     ParkRecord,
     announce_ended_parks,
+    begin_park_block,
+    clear_park_history,
+    end_park_block,
     park_branch,
     park_expired,
+    park_history_for,
     read_park_histories,
     read_park_record,
 )
@@ -57,36 +61,53 @@ def _park(repo: Path, reason: str, name: str = "work", max_age: int | None = _MA
 
 
 def _backdate_first_park(repo: Path, name: str, days: int) -> None:
-    first = histories_first_at(repo, name) - days * _DAY
-    _git(repo, "config", f"branch.{name}.hooksDaemonParkFirstAt", str(first))
+    """Move the first park of the work ``name`` carried ``days`` further into the past."""
+    history = park_history_for(repo, name)
+    assert history is not None
+    key = f"hooksdaemon.park-{history.first_tip}.firstat"
+    _git(repo, "config", key, str(history.first_parked_at - days * _DAY))
 
 
-def histories_first_at(repo: Path, name: str) -> int:
-    return read_park_histories(repo)[name].first_parked_at
+def _first_at(repo: Path, name: str) -> int:
+    history = park_history_for(repo, name)
+    assert history is not None
+    return history.first_parked_at
 
 
 class TestHistory:
     def test_first_park_writes_the_first_park_time(self, repo: Path) -> None:
         before = int(time.time())
         _park(repo, "waiting on review")
-        history = read_park_histories(repo)["work"]
+        history = park_history_for(repo, "work")
+        assert history is not None
         assert before <= history.first_parked_at <= int(time.time())
+        assert history.names == ("work",)
         record = read_park_record(repo, "work")
         assert record is not None
         assert record.first_parked_at == history.first_parked_at
 
+    def test_the_history_is_not_stored_under_the_branch(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
+        branch_keys = _git(repo, "config", "--get-regexp", r"^branch\.work\.").lower()
+        assert "firstat" not in branch_keys
+
     def test_a_re_park_with_a_new_reason_keeps_the_first_park_time(self, repo: Path) -> None:
         _park(repo, "waiting on review")
         _backdate_first_park(repo, "work", 3)
-        first = histories_first_at(repo, "work")
+        first = _first_at(repo, "work")
         _park(repo, "waiting on a second review")
-        assert histories_first_at(repo, "work") == first
+        assert _first_at(repo, "work") == first
 
     def test_unparking_does_not_forget_the_first_park(self, repo: Path) -> None:
         _park(repo, "waiting on review")
         park_branch(repo, "work", reason=None, remote="origin", clear=True, push=False)
         assert read_park_record(repo, "work") is None
-        assert "work" in read_park_histories(repo)
+        assert park_history_for(repo, "work") is not None
+
+    def test_a_merge_ends_the_history(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
+        clear_park_history(repo, "work")
+        assert read_park_histories(repo) == {}
 
 
 class TestExpiry:
@@ -132,6 +153,34 @@ class TestExpiry:
         with pytest.raises(BranchParkExpired):
             _park(repo, "waiting under a new name", name="renamed")
 
+    def test_copy_delete_and_park_the_copy_keeps_the_clock(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
+        _backdate_first_park(repo, "work", _MAX_AGE + 1)
+        _git(repo, "branch", "copy", "work")
+        _git(repo, "branch", "-D", "work")
+        assert park_history_for(repo, "work") is not None
+        with pytest.raises(BranchParkExpired):
+            _park(repo, "parking the copy", name="copy")
+
+    def test_a_rebased_branch_sharing_a_unique_commit_is_the_same_work(self, repo: Path) -> None:
+        _git(repo, "checkout", "-q", "work")
+        (repo / "g.txt").write_text("y")
+        _git(repo, "add", "g.txt")
+        _git(repo, "commit", "-q", "-m", "second")
+        _git(repo, "checkout", "-q", "main")
+        _park(repo, "waiting on review")
+        _backdate_first_park(repo, "work", _MAX_AGE + 1)
+        # A new branch carrying the first commit of the work and a different second one,
+        # with the first-parked tip no ancestor of it: only the shared commit relates them.
+        first = _git(repo, "rev-parse", "work~1")
+        _git(repo, "checkout", "-q", "-b", "rebased", first)
+        (repo / "h.txt").write_text("z")
+        _git(repo, "add", "h.txt")
+        _git(repo, "commit", "-q", "-m", "different second")
+        _git(repo, "checkout", "-q", "main")
+        with pytest.raises(BranchParkExpired):
+            _park(repo, "parking the rebase", name="rebased")
+
     def test_a_branch_built_on_the_parked_tip_is_the_same_work(self, repo: Path) -> None:
         _park(repo, "waiting on review")
         _backdate_first_park(repo, "work", _MAX_AGE + 1)
@@ -152,7 +201,7 @@ class TestExpiry:
         _git(repo, "commit", "-q", "-m", "other")
         _git(repo, "checkout", "-q", "main")
         _park(repo, "unrelated", name="other")
-        assert "other" in read_park_histories(repo)
+        assert park_history_for(repo, "other") is not None
 
     def test_no_limit_given_means_no_refusal(self, repo: Path) -> None:
         _park(repo, "waiting on review")
@@ -161,8 +210,14 @@ class TestExpiry:
 
 
 class TestParkExpired:
-    def _record(self, parked_at: int, first: int | None = None, paused: int = 0) -> ParkRecord:
-        return ParkRecord("a" * 40, "why", parked_at, "me", first, paused)
+    def _record(
+        self,
+        parked_at: int,
+        first: int | None = None,
+        paused: int = 0,
+        blocked_at: int | None = None,
+    ) -> ParkRecord:
+        return ParkRecord("a" * 40, "why", parked_at, "me", first, paused, blocked_at)
 
     def test_the_clock_starts_at_the_first_park(self) -> None:
         now = 100 * _DAY
@@ -181,14 +236,44 @@ class TestParkExpired:
 
     def test_a_block_in_progress_freezes_the_clock_at_its_start(self) -> None:
         now = 100 * _DAY
-        record = self._record(now, first=now - 20 * _DAY)
-        assert park_expired(record, _MAX_AGE, now=now, blocked_since=now - 10 * _DAY) is False
-        assert park_expired(record, _MAX_AGE, now=now, blocked_since=now - 2 * _DAY) is True
+        frozen = self._record(now, first=now - 20 * _DAY, blocked_at=now - 10 * _DAY)
+        assert park_expired(frozen, _MAX_AGE, now=now) is False
+        running = self._record(now, first=now - 20 * _DAY, blocked_at=now - 2 * _DAY)
+        assert park_expired(running, _MAX_AGE, now=now) is True
 
 
-class TestHistoryEnds:
-    def test_the_history_goes_when_the_branch_is_gone(self, repo: Path) -> None:
+class TestBlockPausesTheClock:
+    def test_a_block_freezes_then_resumes_where_it_left_off(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
+        _backdate_first_park(repo, "work", _MAX_AGE - 2)
+        started = int(time.time()) - 10 * _DAY
+        begin_park_block(repo, "work", now=started)
+        record = read_park_record(repo, "work")
+        assert record is not None and record.blocked_at == started
+        assert park_expired(record, _MAX_AGE, now=time.time()) is False
+        end_park_block(repo, "work", now=started + 8 * _DAY)
+        resumed = read_park_record(repo, "work")
+        assert resumed is not None
+        assert (resumed.blocked_at, resumed.paused_seconds) == (None, 8 * _DAY)
+
+    def test_the_paused_time_keeps_a_later_re_park_inside_the_total(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
+        _backdate_first_park(repo, "work", _MAX_AGE + 5)
+        now = int(time.time())
+        begin_park_block(repo, "work", now=now - 10 * _DAY)
+        end_park_block(repo, "work", now=now)
+        _park(repo, "waiting on a second review")
+
+    def test_ending_a_block_that_was_never_begun_changes_nothing(self, repo: Path) -> None:
+        _park(repo, "waiting on review")
+        end_park_block(repo, "work", now=time.time())
+        history = park_history_for(repo, "work")
+        assert history is not None and history.paused_seconds == 0
+
+
+class TestRecordsSurviveAnnounce:
+    def test_the_history_stays_when_the_branch_is_gone_but_not_merged(self, repo: Path) -> None:
         _park(repo, "waiting on review")
         _git(repo, "branch", "-D", "work")
         announce_ended_parks(repo, max_age_days=_MAX_AGE)
-        assert "work" not in read_park_histories(repo)
+        assert park_history_for(repo, "work") is not None

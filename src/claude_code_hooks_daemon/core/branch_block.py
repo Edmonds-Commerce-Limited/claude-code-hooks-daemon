@@ -15,11 +15,17 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from claude_code_hooks_daemon.core.branch_park import read_park_record
+from claude_code_hooks_daemon.core.branch_park import (
+    EXPIRED_PARK_ROUTES,
+    begin_park_block,
+    end_park_block,
+    park_expired,
+    read_park_record,
+)
 from claude_code_hooks_daemon.utils.git_config_write import (
     GitConfigLockError,
     run_git_config_write,
@@ -42,7 +48,7 @@ _URL = re.compile(
 )
 _PLAN = re.compile(r"plan:(?P<n>[0-9]{1,9})", re.IGNORECASE)
 _BRANCH_NAME = re.compile(r"[\w][\w./-]*")
-_TERMINAL_PLAN_WORDS = ("complete", "cancelled", "canceled", "superseded", "done")
+_TERMINAL_PLAN_WORDS = ("complete", "completed", "cancelled", "canceled", "superseded", "done")
 
 
 class BranchBlockError(Exception):
@@ -78,13 +84,15 @@ class BlockRecord:
 class Lookups:
     """Everything a block judgement asks of the outside, injectable so tests mock it.
 
-    ``plan_status`` answers a plan's status text, or None when no such plan exists.
-    ``default_ref`` is the ref a merged branch blocker is judged against.
+    ``plan_status`` answers a plan's status text, or None when no such plan exists, and
+    raises BranchBlockError when the plan tree cannot be read. ``default_ref`` is the ref a
+    merged branch blocker is judged against; None when the default cannot be resolved, which
+    judges no branch blocker merged (never HEAD, whatever the worktree holds).
     """
 
     gh: GhRunner
     plan_status: Callable[[int], str | None]
-    default_ref: str
+    default_ref: str | None
 
 
 def _plan_status_reader(repo: Path) -> Callable[[int], str | None]:
@@ -94,8 +102,14 @@ def _plan_status_reader(repo: Path) -> Callable[[int], str | None]:
         from claude_code_hooks_daemon.config.models import Config
         from claude_code_hooks_daemon.plan_finder import find_plans
 
-        plan_dir = Config.load_or_default(Config.project_config_path(repo)).plan_workflow.directory
-        for match in find_plans(repo, plan_dir, ""):
+        try:
+            plan_dir = Config.load_or_default(
+                Config.project_config_path(repo)
+            ).plan_workflow.directory
+            plans = find_plans(repo, plan_dir, "")
+        except (OSError, ValueError) as exc:
+            raise BranchBlockError(f"the plan tree could not be read: {exc}") from exc
+        for match in plans:
             if match.number == number:
                 # A plan archived under Completed/ is terminal whatever its header says.
                 archived = "Completed" in Path(match.path).parts
@@ -105,10 +119,31 @@ def _plan_status_reader(repo: Path) -> Callable[[int], str | None]:
     return read
 
 
-def default_lookups(repo: Path, default_ref: str) -> Lookups:
-    """The real lookups: ``gh`` bounded by its lookup timeout, the project's plan tree."""
+#: How long a ``gh`` answer is reused, so a guard that runs on every stop does not call the
+#: network once per blocked branch each time. Only successful answers are kept.
+GH_CACHE_SECONDS = 60.0
+_GH_CACHE: dict[tuple[str, ...], tuple[float, str]] = {}
+
+
+def cached_gh(inner: GhRunner, scope: str = "") -> GhRunner:
+    """``inner`` with its successful answers reused for ``GH_CACHE_SECONDS``, per ``scope``."""
+
+    def run(args: Sequence[str]) -> str:
+        key = (scope, *args)
+        hit = _GH_CACHE.get(key)
+        if hit is not None and time.monotonic() - hit[0] < GH_CACHE_SECONDS:
+            return hit[1]
+        answer = inner(args)
+        _GH_CACHE[key] = (time.monotonic(), answer)
+        return answer
+
+    return run
+
+
+def default_lookups(repo: Path, default_ref: str | None) -> Lookups:
+    """The real lookups: ``gh`` bounded by its lookup timeout and cached, the project's plans."""
     return Lookups(
-        gh=make_gh_runner(cwd=repo),
+        gh=cached_gh(make_gh_runner(cwd=repo), str(repo)),
         plan_status=_plan_status_reader(repo),
         default_ref=default_ref,
     )
@@ -188,8 +223,9 @@ def _issue_state(blocker: Blocker, lookups: Lookups) -> str:
 
 
 def _plan_is_terminal(status: str) -> bool:
-    lowered = status.lower()
-    return any(word in lowered for word in _TERMINAL_PLAN_WORDS)
+    """Whether a plan status names a terminal state, as a whole word (``Incomplete`` is not)."""
+    words = set(re.findall(r"[a-z]+", status.lower()))
+    return bool(words & set(_TERMINAL_PLAN_WORDS))
 
 
 def _branch_is_open_work(repo: Path, name: str, blocks: dict[str, BlockRecord]) -> str | None:
@@ -225,45 +261,90 @@ def _check_blocker(repo: Path, name: str, blocker: Blocker, lookups: Lookups) ->
             )
 
 
+def _refuse_expired_park(repo: Path, name: str, max_age_days: int | None, now: float) -> None:
+    """Refuse to block a branch whose park clock ran out: a block is not a way out of D9."""
+    standing = read_park_record(repo, name)
+    if max_age_days is not None and standing is not None:
+        if park_expired(standing, max_age_days, now=now):
+            raise BranchBlockError(
+                f"{name}'s park clock has run out (past branches.parked.max_age_days "
+                f"{max_age_days}), so it cannot be blocked: {EXPIRED_PARK_ROUTES}"
+            )
+
+
 def block_branch(
-    repo: Path, name: str, on: str, *, lookups: Lookups, now: float | None = None
+    repo: Path,
+    name: str,
+    on: str,
+    *,
+    lookups: Lookups,
+    max_age_days: int | None = None,
+    now: float | None = None,
 ) -> BlockRecord:
     """Record that ``name`` is blocked on ``on``; every check runs first, so a refusal writes nothing.
 
+    The park clock of the work, if it has one, freezes while the block stands
+    (:func:`end_blocked`).
+
     Raises:
         BranchBlockError: The blocker is free text, unreadable, already resolved, or a
-            branch that is parked or blocked, or ``name`` has no local branch.
+            branch that is parked or blocked, ``name`` has no local branch, or its own
+            park has expired (``max_age_days``).
     """
+    moment = time.time() if now is None else now
     exists = run_git(repo, "rev-parse", "--verify", "--quiet", f"{_HEADS}{name}^{{commit}}")
     if exists.returncode != 0:
         raise BranchBlockError(f"no local branch {name}")
+    _refuse_expired_park(repo, name, max_age_days, moment)
     blocker = parse_blocker(on)
     _check_blocker(repo, name, blocker, lookups)
-    record = BlockRecord(blocker.key, int(time.time() if now is None else now))
+    record = BlockRecord(blocker.key, int(moment))
     _config_write(repo, _record_key(name, _ON_KEY), record.blocker)
     _config_write(repo, _record_key(name, _AT_KEY), str(record.blocked_at))
+    begin_park_block(repo, name, now=moment)
+    return record
+
+
+def end_blocked(repo: Path, name: str, *, now: float | None = None) -> BlockRecord | None:
+    """Remove the block record of ``name`` and resume its park clock; None when not blocked.
+
+    The time the block stood joins the work's paused seconds, so the clock comes back
+    where it left off (Plan 00637 D10).
+    """
+    record = read_block_records(repo).get(name)
+    if record is None:
+        return None
+    for key in (_ON_KEY, _AT_KEY):
+        _config_write(repo, "--unset-all", _record_key(name, key))
+    end_park_block(repo, name, now=time.time() if now is None else now)
     return record
 
 
 def unblock_branch(repo: Path, name: str) -> BlockRecord:
-    """Remove the block of ``name`` and return it.
+    """Lift the block of ``name`` and return it.
 
     Raises:
         BranchBlockError: ``name`` is not blocked.
     """
-    record = read_block_records(repo).get(name)
+    record = end_blocked(repo, name)
     if record is None:
         raise BranchBlockError(f"{name} is not blocked")
-    for key in (_ON_KEY, _AT_KEY):
-        _config_write(repo, "--unset-all", _record_key(name, key))
     return record
 
 
-def blocker_resolved(repo: Path, record: BlockRecord, lookups: Lookups) -> bool:
+def blocker_resolved(
+    repo: Path,
+    record: BlockRecord,
+    lookups: Lookups,
+    *,
+    blocks: dict[str, BlockRecord] | None = None,
+) -> bool:
     """Whether the blocker of ``record`` has resolved, so the branch is open work again.
 
-    An unreadable blocker (gh down, a plan or ref that cannot be read) counts as resolved:
-    that is the direction that keeps the branch in the open pool.
+    A branch blocker that is parked or blocked has stopped being open work, so it counts as
+    resolved (no chain of blocks escapes the park clock). An unreadable blocker (gh down, a
+    plan or ref that cannot be read) counts as resolved too: that is the direction that
+    keeps the branch in the open pool. ``blocks`` is the block records already read.
     """
     kind, _sep, rest = record.blocker.partition(":")
     if kind in ("issue", "pr"):
@@ -274,10 +355,34 @@ def blocker_resolved(repo: Path, record: BlockRecord, lookups: Lookups) -> bool:
         except BranchBlockError:
             return True
     if kind == "plan":
-        status = lookups.plan_status(int(rest))
+        try:
+            status = lookups.plan_status(int(rest))
+        except BranchBlockError:
+            return True
         return status is None or _plan_is_terminal(status)
     tip = run_git(repo, "rev-parse", "--verify", "--quiet", f"{_HEADS}{rest}^{{commit}}")
-    if tip.returncode != 0:
+    if tip.returncode != 0 or lookups.default_ref is None:
+        return True
+    known = read_block_records(repo) if blocks is None else blocks
+    if rest in known or read_park_record(repo, rest) is not None:
         return True
     merged = run_git(repo, "merge-base", "--is-ancestor", tip.stdout.strip(), lookups.default_ref)
     return merged.returncode == 0
+
+
+def announce_ended_blocks(repo: Path, lookups: Lookups, *, now: float | None = None) -> list[str]:
+    """End every block whose blocker resolved, resume its park clock, and say so once.
+
+    A block that stood is record-only until something ends it; this is that something
+    (the sweep and SessionStart call it), so a resolved block never freezes a clock for
+    longer than the gap between two of those runs. ``Block ended: <name> (<blocker>)``.
+    """
+    records = read_block_records(repo)
+    lines: list[str] = []
+    for name, record in sorted(records.items()):
+        if lookups.default_ref is None and record.blocker.startswith("branch:"):
+            continue  # a merge cannot be judged without a default; the block stands
+        if blocker_resolved(repo, record, lookups, blocks=records):
+            end_blocked(repo, name, now=now)
+            lines.append(f"Block ended: {name} ({record.blocker})")
+    return lines

@@ -55,6 +55,8 @@ from claude_code_hooks_daemon.config.models import DEFAULT_STACK_MAX_DEPTH, Bran
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_block import (
     BlockRecord,
+    BranchBlockError,
+    Lookups,
     blocker_resolved,
     default_lookups,
     read_block_records,
@@ -980,6 +982,7 @@ class _Pass:
         self.unmeasured: dict[tuple[str, str], str] = {}
         self._park_records: dict[str, ParkRecord] | None = None
         self._block_records: dict[str, BlockRecord] | None = None
+        self._block_lookups: Lookups | None = None
         self._common_dir: Path | None = None
         self._reflogs: _ReflogRead | None = None
         self._common_dir_known = False
@@ -1017,13 +1020,27 @@ class _Pass:
         The records are read once per pass; a blocker is looked up only for a blocked
         branch, and an unreadable lookup reads as resolved (the branch stays open work).
         """
-        if self._block_records is None:
-            self._block_records = read_block_records(self.repo)
-        record = self._block_records.get(name)
-        if record is None:
-            return None
-        lookups = default_lookups(self.repo, default or "HEAD")
-        return None if blocker_resolved(self.repo, record, lookups) else record.blocker
+        standing: str | None = None
+        try:
+            if self._block_records is None:
+                self._block_records = read_block_records(self.repo)
+            record = self._block_records.get(name)
+            if record is not None:
+                if self._block_lookups is None:
+                    self._block_lookups = default_lookups(self.repo, default)
+                if not blocker_resolved(
+                    self.repo, record, self._block_lookups, blocks=self._block_records
+                ):
+                    standing = record.blocker
+        except BranchBlockError as exc:
+            # An unreadable blocker leaves the branch counted as open work, never crashes.
+            log_and_continue(
+                logger,
+                exc,
+                reason="branch_inventory: the block of a branch could not be read, so it is "
+                "judged as open work rather than hidden from the pool",
+            )
+        return standing
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         """Whether ``ancestor`` is in ``descendant``'s history; False when git cannot say."""

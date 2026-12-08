@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_inventory import BranchRecord, BranchS
 from claude_code_hooks_daemon.core.branch_park import (
     BranchParkError,
     ParkRecord,
+    clear_park_history,
     clear_park_record,
     read_park_records,
 )
@@ -819,6 +820,8 @@ def _clear_parks(
     cleared: list[str] = []
     for name in names:
         record = clear_park_record(repo, name) or (before or {}).get(name)
+        # A merge is the one end of the park clock: the work is done (Plan 00637 D9).
+        clear_park_history(repo, name)
         if record is not None:
             cleared.append(f"{name}: {record.reason}")
     return tuple(cleared)

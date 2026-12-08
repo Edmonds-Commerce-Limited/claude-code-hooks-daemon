@@ -16,7 +16,7 @@ from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core import branch_stop_guard as stop_guard_module
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 from claude_code_hooks_daemon.core.branch_keep import keep_branch
-from claude_code_hooks_daemon.core.branch_park import park_branch
+from claude_code_hooks_daemon.core.branch_park import park_branch, park_history_for
 from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY, touched_by_session
 from claude_code_hooks_daemon.core.branch_stop_guard import (
     StopCheck,
@@ -269,7 +269,9 @@ class TestExpiredPark:
     def _expired(repo: Path) -> None:
         _branch(repo, "work")
         _park(repo, "work")
-        _git(repo, "config", "branch.work.hooksDaemonParkFirstAt", "1000000000")
+        history = park_history_for(repo, "work")
+        assert history is not None
+        _git(repo, "config", f"hooksdaemon.park-{history.first_tip}.firstat", "1000000000")
 
     def test_the_session_that_touched_it_is_blocked(self, repo: Path) -> None:
         self._expired(repo)
