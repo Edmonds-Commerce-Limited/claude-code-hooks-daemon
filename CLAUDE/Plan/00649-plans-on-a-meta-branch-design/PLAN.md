@@ -73,9 +73,10 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
   - [x] `is_meta_worktree()` in the worktree listing (reap, judge, prune, evacuate, seed, remove); the `plans` branch exempt from branch sweeps, the release slate and delete proofs.
   - [x] `ProjectLayout` realpath mapping; `subagent_worktree_write_guard` and `project_containment` exemptions; the stop guard flags uncommitted plan work in the meta worktree.
   - [x] `_meta_branch_highest` takes the loaded config; config-changes manifest for `plan_workflow.storage`.
-  - [ ] `plans push` scans the outgoing added lines before pushing, and refuses when the gates cannot run.
-  - [ ] Carried from Task 2.1: index re-sort after a merge, niggle-number uniqueness, the git older than 2.38 fallback, journalling a plan archived under `Completed/` on `plans`.
-  - [ ] The stop guard also flags unpushed commits on `plans`.
+  - [x] `plans push` scans the outgoing commits for sensitive content and conflict markers, and refuses when the scan cannot run.
+  - [x] The git older than 2.38 fallback (`push` fails fast) has a test.
+  - [x] The stop guard also flags unpushed commits on `plans` (advisory, when a remote exists).
+  - [ ] Carried from Task 2.1, each larger than a small change: index re-sort after a merge (README row parsing and rewriting); niggle-number uniqueness across a merge (a ledger parser); journalling a plan archived under `Completed/` on `plans` (`mkplan.bash --journal` cannot see it, because the mount links only numbered folders). None weakens a safety gate; each shows up only after concurrent plan edits or an archive, so Task 2.5's dogfood decides their order.
 - [ ] ⬜ **Task 2.3**: Switch this repository on: `storage: hybrid`, `plans mount`, the pointer line in `CLAUDE/Plan/README.md`, push `plans`, and confirm `gh run list --branch plans` stays empty.
 - [ ] ⬜ **Task 2.4**: The commit link: `commit-msg` trailers with the stale `Plan-Commit` warning, the push-reachability check, and `plan-state`.
 - [ ] ⬜ **Task 2.5**: Run real new plans on it across several seats and sub-agents, and record what breaks.
