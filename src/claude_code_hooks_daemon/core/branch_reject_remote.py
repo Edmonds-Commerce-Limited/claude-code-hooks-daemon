@@ -353,9 +353,14 @@ def open_review_threads(runner: GhRunner, repository: str, number: int) -> int:
     GraphQL error, a missing PR, a second page, a count that disagrees with the
     threads listed, or an untyped flag each raise RejectRefusedError: fail closed.
     """
-    host, owner, repo = repository.split("/", 2)
     unreadable = f"the review comments of pull request #{number} could not be read"
-    args = ["api", "graphql", "--hostname", host, "-f", f"query={_REVIEW_THREADS_QUERY}"]
+    parts = repository.split("/")
+    if len(parts) != 3 or not all(parts):
+        raise RejectRefusedError(
+            f"{unreadable}: repository {repository!r} is not host/owner/name; nothing is removed"
+        )
+    host, owner, repo = parts
+    args =["api", "graphql", "--hostname", host, "-f", f"query={_REVIEW_THREADS_QUERY}"]
     args += ["-f", f"owner={owner}", "-f", f"name={repo}", "-F", f"number={number}"]
     try:
         data: Any = json.loads(runner(args))

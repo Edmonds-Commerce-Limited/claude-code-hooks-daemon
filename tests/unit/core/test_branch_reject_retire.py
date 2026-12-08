@@ -210,6 +210,18 @@ class TestOpenReviewComments:
         assert "name=widgets" in call
         assert f"number={PR}" in call
 
+    @pytest.mark.parametrize(
+        "repository",
+        ["", "acme/widgets", "github.com/acme", "github.com//widgets", "github.com/acme/a/b"],
+    )
+    def test_a_malformed_repository_refuses_instead_of_raising_value_error(
+        self, repository: str
+    ) -> None:
+        gh = FakeGh([])
+        with pytest.raises(RejectRefusedError, match="host/owner/name"):
+            remote_route.open_review_threads(gh, repository, PR)
+        assert gh.calls == []
+
     def test_no_pull_request_asks_nothing(self) -> None:
         gh = FakeGh([])
         remote_route.refuse_open_review_comments(gh, SLUG, "novel", [])
