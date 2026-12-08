@@ -618,12 +618,6 @@ _write_journal_entry() {
     printf '%s\n' "$entry_file"
 }
 
-# Append one journal entry to an existing plan's JOURNAL/, per Plan 00427
-# D1-D6a. Every validation happens BEFORE any filesystem mutation, so a
-# rejected call writes nothing (D5). Deliberately does NOT call acquire_lock
-# and NEVER touches $COUNTER_KEY (D6a) -- a journal append happens far more
-# often than a plan is created, and must not contend with, or be confused
-# for, plan-number assignment.
 # Append a plan folder to the caller's `matches` array when its numeric prefix
 # equals NUMBER by VALUE (so a legacy 3-digit folder 022-old matches 22, 022 and
 # 00022) and, when SLUG is given, the rest of its name equals SLUG exactly.
@@ -639,6 +633,12 @@ _journal_note_plan_match() {
     matches+=( "$folder/" )
 }
 
+# Append one journal entry to an existing plan's JOURNAL/, per Plan 00427
+# D1-D6a. Every validation happens BEFORE any filesystem mutation, so a
+# rejected call writes nothing (D5). Deliberately does NOT call acquire_lock
+# and NEVER touches $COUNTER_KEY (D6a) -- a journal append happens far more
+# often than a plan is created, and must not contend with, or be confused
+# for, plan-number assignment.
 run_journal_mode() {
     shift # drop the leading --journal
 
