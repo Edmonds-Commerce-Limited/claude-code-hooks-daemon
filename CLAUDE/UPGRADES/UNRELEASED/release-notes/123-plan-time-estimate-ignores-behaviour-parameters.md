@@ -1,0 +1,6 @@
+# Callout: the plan time-estimate rule passes a behaviour parameter such as "cooldown of about 8 minutes" but blocks more real estimates
+
+**Plan**: 00474
+**Audience**: everyone
+
+The plan time-estimate rule (R-PLAN-TIME-ESTIMATE) flagged durations that state what the code must do ("a cooldown of about 8 minutes", "retry every 30 seconds"). A second, minute or hour figure now passes when it sits directly next to a parameter noun (TTL, timeout, cooldown, interval, backoff, window, expiry, delay) or a parameter verb with "after"/"every" (expires, retries, polls, refreshes), and its clause holds no effort word. An inline config assignment such as `max_age_days: 30` is ignored. A day, week, month, year, sprint or person-day figure is never excused, nor is a table row or heading. The rule also blocks more real estimates than before: "~4h", "ETA 2 weeks", "Duration: 1 day", "allow 30 minutes for review", "should take about 2 days", "timeout for this task: 2 days". The old line-wide exemption for a technical word (cache, timeout, session) no longer applies to a line with an effort word or one of these estimate shapes. "needs about 8 minutes of cooldown" now blocks (needs is an effort word).

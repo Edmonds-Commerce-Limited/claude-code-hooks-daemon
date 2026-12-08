@@ -186,6 +186,11 @@ def _composer_outputs(manifest_text: str | None) -> tuple[str, ...]:
     return (f"{vendor}/", f"{setting('bin-dir', f'{vendor}/bin')}/")
 
 
+def composer_bin_dir(manifest_text: str | None) -> str:
+    """The manifest-relative Composer ``bin-dir`` (no trailing slash), default ``vendor/bin``."""
+    return _composer_outputs(manifest_text)[1].rstrip("/")
+
+
 #: Where Bundler checks a ``git:`` gem out as a real clone, below ``vendor/bundle/``.
 BUNDLER_CLONE_PROBE = "ruby/*/bundler/gems/*/.git"
 

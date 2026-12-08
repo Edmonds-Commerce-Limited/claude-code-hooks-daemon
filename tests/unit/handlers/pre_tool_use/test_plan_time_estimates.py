@@ -3,9 +3,11 @@
 Comprehensive test coverage for blocking time estimates in plans.
 """
 
+import time
 from typing import Any
 
 import pytest
+from tests.load_scaling import scaled_seconds
 
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision
@@ -783,3 +785,130 @@ class TestJournalDayFilesAreExempt:
             },
         }
         assert handler.matches(hook_input) is True
+
+
+_PLAN_PATH = "/workspace/CLAUDE/Plan/00146-x/PLAN.md"
+
+
+def _write(content: str) -> dict[str, Any]:
+    return {"tool_name": "Write", "tool_input": {"file_path": _PLAN_PATH, "content": content}}
+
+
+class TestBehaviourParameterDurations:
+    """N755: a short-unit duration stating a parameter is not a schedule estimate."""
+
+    @pytest.fixture
+    def handler(self) -> PlanTimeEstimatesHandler:
+        """Create handler instance."""
+        return PlanTimeEstimatesHandler()
+
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            "Task 2.4: switch sign-in after a fuzzy cooldown of about 8 minutes plus jitter",
+            "a usage-limited session switches sign-in after a fuzzy cooldown of 8 minutes plus jitter",
+            "the cache TTL is 30 minutes",
+            "TTL 24 hours",
+            "cache expires after 1 hour",
+            "retry every 30 seconds",
+            "retry with a 5 second backoff",
+            "a 5 minute timeout",
+            "the window is 2 hours",
+            "poll every 10 minutes",
+            "Use `max_age_days: 30` for the cleanup",
+            "Set `timeout: 30 seconds` in the config",
+            "Add `poll_interval=5 minutes` to the settings",
+            "Implement 30 day TTL cache for API responses",
+            "Configure 30 day retention policy for user data",
+        ],
+    )
+    def test_behaviour_parameter_passes(
+        self, handler: PlanTimeEstimatesHandler, sentence: str
+    ) -> None:
+        """A minute/second/hour figure governed by a parameter word is not an estimate."""
+        assert handler.matches(_write(sentence)) is False
+
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            "this will take 3 days",
+            "estimated effort: 2 weeks",
+            "ETA: 5 days",
+            "ETA 2 weeks",
+            "Duration: 1 day",
+            "Phase 2 takes 3 hours",
+            "Phase 2 takes about 4 hours",
+            "should take about 2 days",
+            "~4h of work",
+            "~4h",
+            "allow 30 minutes for review",
+            "timeout for this task: 2 days",
+            "the timeout for this task is about 3 hours",
+            "cache work: allow 2 hours for the TTL change",
+            "the cache refactor takes about 3 hours",
+            "the session timeout work needs about 2 hours",
+            "TTL work: 2 days",
+            "the retry handling needs about 3 days",
+            "the sign-in switch needs about 8 minutes of cooldown",
+            "Phase 2: retry handling (3 days)",
+            "Total: 3 days (retry, backoff)",
+            "| Backoff tuning | about 2 days |",
+            "## Backoff tuning needs about 2 hours",
+            "the poll refactor requires 2 weeks",
+            "the retry logic and the tests need about 3 days",
+            "the cooldown needs about 3 days",
+            "the cooldown work takes about 4 hours",
+            "cooldown of 8 minutes, and the rest needs about 3 days",
+            "the retry handling needs about 3 hours",
+            "ready in about 3 days (cache TTL)",
+            "2 person-days for the cache window",
+            "`timeout: 30 seconds` takes 3 days",
+            "`estimate: 3 days`",
+            "`max_age_days: 30` and it takes about 2 days",
+            "Reserve 2 hours for the cooldown change",
+            "TTL change done in 3 days",
+            "retry every 30 seconds, about 2 days of effort",
+            # Review of PR 534: a backticked estimate key is not a config parameter.
+            "`Total: 3 days`",
+            "`timeline: 2 weeks`",
+            "`Overall: 2 weeks`",
+            "`time: 3 days`",
+            "`cost: 4 hours`",
+            "`phase: 3 days`",
+            "`step_1: ~4h`",
+            # Review of PR 534: budget verbs are effort words wherever they appear.
+            "set aside a 2 hour timeout for the migration",
+            "Reserve a 4 hour window to write the docs",
+            "Expect a 3 hour delay before we finish coding",
+            "Plan for a 2 hour cooldown while we port it",
+            "Give it a 3 hour window",
+            # Review of PR 534: an approximate figure is never a parameter.
+            "Port the API client: ~4 hours delay",
+            "Code review: ~2 hour window",
+            "Code review: about 2 hour window",
+            # A parameter key does not excuse a tilde or day-scale value.
+            "`cutover_window: ~4h`",
+            "`migration_window: 3 days`",
+            # Known-denied parameters (fail closed): a budget verb or task phrase is an
+            # effort word, so these stay blocked until a follow-up separates them.
+            "Allow a 5 minute timeout on the request",
+            "Reserve a 5 minute lease on the lock",
+            "Backoff for the job: 5 minutes",
+        ],
+    )
+    def test_effort_estimate_still_flags(
+        self, handler: PlanTimeEstimatesHandler, sentence: str
+    ) -> None:
+        """Days or longer, effort words, tables, headings and generic words still block."""
+        assert handler.matches(_write(sentence)) is True
+
+    def test_target_completion_date_still_flags(self, handler: PlanTimeEstimatesHandler) -> None:
+        """A bare date carries no duration and is never a parameter."""
+        assert handler.matches(_write("Target Completion: 2026-06-30 (cooldown)")) is True
+
+    def test_long_line_is_scanned_in_linear_time(self, handler: PlanTimeEstimatesHandler) -> None:
+        """A 200 KB line finishes well under a second (no per-duration rescans)."""
+        line = "a cooldown needs about 3 minutes, " + "cooldown 5 minutes, " * 10000
+        start = time.perf_counter()
+        handler.matches(_write(line))
+        assert time.perf_counter() - start < scaled_seconds(1.0)

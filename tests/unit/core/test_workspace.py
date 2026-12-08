@@ -51,6 +51,37 @@ class TestManifestConventionAtADeclaredRoot:
         assert workspace.kind == "php"
         assert workspace.bin_dirs == (tmp_path / "vendor" / "bin",)
 
+    def test_php_manifest_honours_composer_bin_dir(self, tmp_path: Path) -> None:
+        (tmp_path / "composer.json").write_text('{"config": {"bin-dir": "bin"}}', encoding="utf-8")
+
+        workspace = DeclaredProject(name="service", root=tmp_path).resolve()
+
+        assert workspace.bin_dirs == (tmp_path / "bin",)
+
+    def test_php_manifest_bin_dir_follows_vendor_dir(self, tmp_path: Path) -> None:
+        (tmp_path / "composer.json").write_text(
+            '{"config": {"vendor-dir": "libs"}}', encoding="utf-8"
+        )
+
+        workspace = DeclaredProject(name="service", root=tmp_path).resolve()
+
+        assert workspace.bin_dirs == (tmp_path / "libs" / "bin",)
+
+    def test_php_manifest_malformed_falls_back_to_vendor_bin(self, tmp_path: Path) -> None:
+        (tmp_path / "composer.json").write_text("{not json", encoding="utf-8")
+
+        workspace = DeclaredProject(name="service", root=tmp_path).resolve()
+
+        assert workspace.bin_dirs == (tmp_path / "vendor" / "bin",)
+
+    def test_php_manifest_not_utf8_falls_back_to_vendor_bin(self, tmp_path: Path) -> None:
+        (tmp_path / "composer.json").write_bytes(b"\xff\xfe\x00")
+
+        workspace = DeclaredProject(name="service", root=tmp_path).resolve()
+
+        assert workspace.kind == "php"
+        assert workspace.bin_dirs == (tmp_path / "vendor" / "bin",)
+
     def test_python_manifest_yields_both_venv_conventions(self, tmp_path: Path) -> None:
         (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
 

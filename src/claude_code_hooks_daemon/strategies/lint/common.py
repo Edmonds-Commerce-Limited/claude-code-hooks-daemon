@@ -3,6 +3,7 @@
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Final
@@ -75,6 +76,80 @@ def resolve_lint_executable(executable: str, bin_dirs: tuple[Path, ...]) -> str 
         if candidate.is_file():
             return str(candidate)
     return shutil.which(executable)
+
+
+#: ``env`` flags that take no value.
+_ENV_VALUELESS_FLAGS: Final[frozenset[str]] = frozenset(
+    {"-i", "-0", "-v", "--ignore-environment", "--null", "--debug"}
+)
+#: ``env`` flags whose value is the next argument.
+_ENV_VALUE_FLAGS: Final[frozenset[str]] = frozenset({"-u", "--unset"})
+
+
+def _env_tool_index(argv: list[str]) -> int | None:
+    """Index of the tool behind ``argv[0]`` (``env``), or None when it cannot be told.
+
+    Skips ``NAME=VALUE`` assignments, ``--`` and the options of
+    :data:`_ENV_VALUELESS_FLAGS` / :data:`_ENV_VALUE_FLAGS`. Any other option
+    (``-S``, ``-C DIR``, ...) changes how the rest is read, so the shape is
+    not guessed: None leaves the argv untouched.
+    """
+    index = 1
+    while index < len(argv):
+        word = argv[index]
+        if word == "--":
+            index += 1
+            break
+        if word in _ENV_VALUE_FLAGS:
+            index += 2
+        elif word in _ENV_VALUELESS_FLAGS or word.startswith("--unset="):
+            index += 1
+        elif word.startswith("-"):
+            return None
+        elif "=" in word:
+            index += 1
+        else:
+            break
+    return index if index < len(argv) else None
+
+
+def resolve_wrapped_tool(
+    parts: list[str], resolve: Callable[[str], str | None]
+) -> list[str] | None:
+    """Resolve a lint argv's real tool, looking through a leading ``env`` wrapper.
+
+    ``env [NAME=VALUE ...] tool args`` makes ``env`` the command's first
+    element, so resolving only that element leaves ``tool`` to ``PATH``, which
+    never holds a workspace tool directory such as Composer's ``bin-dir``. The
+    wrapper itself and the tool behind it are each rewritten to the absolute
+    path :func:`resolve_lint_executable` finds; a bare command is resolved the
+    same way and is otherwise unchanged.
+
+    Args:
+        parts: The argv built from the lint command template.
+        resolve: The gate's own executable resolver (name -> absolute path or
+            None), normally :func:`resolve_lint_executable` bound to the
+            file's workspace ``bin_dirs``.
+
+    Returns:
+        A new argv with absolute executables, or None when the command's
+        executable or the tool behind an ``env`` wrapper is not found (an
+        absent tool means "not checked", never a failure).
+    """
+    resolved_head = resolve(parts[0])
+    if resolved_head is None:
+        return None
+    result = [resolved_head, *parts[1:]]
+    if Path(parts[0]).name != "env":
+        return result
+    index = _env_tool_index(result)
+    if index is None:
+        return result
+    resolved_tool = resolve(result[index])
+    if resolved_tool is None:
+        return None
+    result[index] = resolved_tool
+    return result
 
 
 def is_findings_exit(strategy: object, returncode: int) -> bool:
