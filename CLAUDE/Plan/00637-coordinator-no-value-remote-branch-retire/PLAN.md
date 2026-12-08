@@ -130,11 +130,16 @@ session.
 - [ ] ⬜ **Task 4.4** (D7): KEEP creates completion work that must end. Only a
   vote-3 `complete` writes the completion record (`branch-keep` machinery, Plan
   00641 date rule) citing a plan task or issue; uncited keeps are named by the
-  creation guard; kept branches count in the open pool; past the date with no
-  new commit since the vote, finality lapses and the branch returns to the
-  vote with the overdue record as evidence; the record ends on merge. Tests:
-  `test_branch_keep.py` (lapse on an unmoved overdue keep; no lapse on a moved
-  one), `tests/unit/handlers/pre_tool_use/test_branch_creation_guard.py`.
+  creation guard; kept branches count in the open pool; while the record is
+  live the `complete` is final for the same work (an empty commit earns no new
+  vote); one extension, then past the date unmerged (moved or not) finality
+  lapses and the branch returns to the vote with the overdue record as
+  evidence; the stop guard blocks the owning or touching session on an overdue
+  keep; the record ends on merge. Tests: `test_branch_keep.py` (lapse after
+  the extension, moved or not), `test_branch_reject_decider.py` (empty commit
+  after `complete` refused as same work), stop-guard test (block on an overdue
+  keep for the owning session only),
+  `tests/unit/handlers/pre_tool_use/test_branch_creation_guard.py`.
   Acceptance: creation guard entry naming an uncited kept branch.
 - [ ] ⬜ **Task 4.5** (D8): remove recovery bundles. Delete `write_bundle`,
   `bundle_problems`, `restore_commands`, the ledger bundle field and
@@ -146,7 +151,8 @@ session.
   `branch-reject report` line after a voted deletion, no bundle on disk.
 - [ ] ⬜ **Task 4.6** (D9): time-boxed parking. Park clock from the first
   park of the same work; re-park past `branches.parked.max_age_days` refused;
-  an expired park counts in the open pool; the stop guard blocks on it and,
+  an expired park counts in the open pool; the stop guard blocks the owning
+  or touching session on it (others are only told) and,
   with the sweep and creation guard, names the two routes (complete, or
   `branch-reject request`). Tests: `test_branch_park.py`,
   `test_branch_park_record.py`, sweep and stop-guard tests (the stop verdict

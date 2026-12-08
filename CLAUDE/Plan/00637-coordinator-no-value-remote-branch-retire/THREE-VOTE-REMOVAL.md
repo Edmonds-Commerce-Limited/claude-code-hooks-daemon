@@ -99,13 +99,17 @@ copy-paste duty the owner removed.
 triggers vote 3). The record uses the `branch-keep` machinery with the date
 rule of Plan 00641 and must cite a plan task or a GitHub issue; until the
 citation exists the creation guard names the branch as "kept, no completion
-work". A kept branch counts in the open pool throughout. The record ends when
-the branch merges. When its date passes with no new commit on the branch since
-the vote, the tip-bound finality of D4 lapses: the branch goes back to the vote
-with the overdue record quoted as evidence (vote 2 primed with "kept on
-<date>, not completed"). A branch that moved is still being worked; its record
-can be extended once by the Plan 00641 rule, after which the same lapse
-applies. Rationale: "keep does not mean leave it hanging around ... MUST be
+work". A kept branch counts in the open pool throughout. While the record is
+live, vote 3's `complete` is final for the same WORK (the existing `same_work`
+relation: name, tip or a shared unique commit), not only the tip, so an empty
+or trivial commit earns no new vote. The record ends when the branch merges.
+Its date can be extended once by the Plan 00641 rule. When the (extended) date
+passes unmerged, whether or not the branch moved, finality lapses: the branch
+goes back to the vote with the overdue record quoted as evidence (vote 2
+primed with "kept on <date>, not completed"). An overdue keep is forced, not
+advised: the stop guard BLOCKS a stop by a session that owns or touched the
+branch until it is merged or a `branch-reject request` is lodged, and the
+creation guard names it. Rationale: "keep does not mean leave it hanging around ... MUST be
 either COMPLETED or REMOVED". The requesting thread files the work, not the
 daemon, because only the thread knows where the work belongs and the
 issue-filing guards apply to it.
@@ -136,8 +140,10 @@ is allowed only while that total is inside `branches.parked.max_age_days`.
 Past it, `branch-park` refuses, the branch counts in the open pool (not the
 parked pool), and the sweep, creation guard and stop guard name exactly two
 routes: resume and complete it, or `branch-reject request`. The stop guard
-BLOCKS a stop that leaves an expired park unaddressed, as it does for other
-unfinished branch work; the creation guard counts it toward the cap. Rationale:
+BLOCKS a stop by a session that owns or touched the branch while an expired
+park is unaddressed (other sessions see it named, not blocked, so one stale
+park cannot stall the whole repository); the creation guard counts it toward
+the cap. Rationale:
 "when this time limit runs out the work MUST be either COMPLETED or REMOVED";
 today's new-reason renewal is an unbounded silent re-park.
 
