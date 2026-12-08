@@ -9,15 +9,18 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
+import shutil
 import subprocess
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon import plans_meta
 from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.plan_finder import find_plans_in_ref
 from claude_code_hooks_daemon.plans_meta import (
     PlansError,
@@ -563,6 +566,224 @@ class TestHookSafety:
         report = mount(_meta_for(project))
         assert report.hook == "manual"
         assert list(shared.iterdir()) == []
+
+
+class TestEnsureWorktree:
+    """The meta worktree is recognised by its own top level, not by sitting inside the repo."""
+
+    def test_a_non_empty_leftover_directory_is_refused(self, project: Path) -> None:
+        meta = _meta_for(project)
+        meta.worktree.mkdir(parents=True)
+        (meta.worktree / "stray.txt").write_text("not a worktree\n")
+        with pytest.raises(PlansError, match="not the plans worktree"):
+            mount(meta)
+        assert (meta.worktree / "stray.txt").exists()
+
+    def test_an_empty_leftover_directory_becomes_the_worktree(self, project: Path) -> None:
+        meta = _meta_for(project)
+        meta.worktree.mkdir(parents=True)
+        report = mount(meta)
+        assert report.created_worktree is True
+        assert (meta.worktree / "README.md").is_file()
+
+    def test_a_deleted_but_still_registered_worktree_is_recreated(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        shutil.rmtree(meta.worktree.parent)
+        report = mount(meta)
+        assert report.created_worktree is True
+        assert (meta.worktree / "README.md").is_file()
+        assert _git(meta.worktree, "rev-parse", "--show-toplevel").stdout.strip() == str(
+            meta.worktree.resolve()
+        )
+
+    def test_a_deleted_then_recreated_empty_directory_is_repaired(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        shutil.rmtree(meta.worktree)
+        meta.worktree.mkdir()
+        report = mount(meta)
+        assert report.created_worktree is True
+        assert (meta.worktree / "README.md").is_file()
+
+    def test_a_healthy_worktree_is_left_alone(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        assert mount(meta).created_worktree is False
+
+
+class TestMountRunsUnderTheLock:
+    def test_links_exclude_and_hook_are_written_while_the_lock_is_held(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        meta = _meta_for(project)
+        held: dict[str, bool] = {}
+
+        def probe(name: str, real: Callable[[PlansMeta], Any]) -> Callable[[PlansMeta], Any]:
+            def wrapper(arg: PlansMeta) -> Any:
+                with (project / ".git" / "hooksdaemon-plans.lock").open("a") as handle:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        held[name] = True
+                    else:
+                        held[name] = False
+                        fcntl.flock(handle, fcntl.LOCK_UN)
+                return real(arg)
+
+            return wrapper
+
+        for name in ("_ensure_worktree_ignored", "_sync_links", "_install_hook"):
+            monkeypatch.setattr(plans_meta, name, probe(name, getattr(plans_meta, name)))
+        mount(meta)
+        assert held == {
+            "_ensure_worktree_ignored": True,
+            "_sync_links": True,
+            "_install_hook": True,
+        }
+
+    def test_a_link_created_by_a_racing_mount_is_accepted(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        _new_plan(meta, "00002-raced")
+        real = Path.symlink_to
+
+        def racing(self: Path, target: str, target_is_directory: bool = False) -> None:
+            real(self, target, target_is_directory)
+            raise FileExistsError(str(self))
+
+        monkeypatch.setattr(Path, "symlink_to", racing)
+        mount(meta)
+        assert (project / "CLAUDE" / "Plan" / "00002-raced").is_symlink()
+
+    def test_a_wrong_link_that_appears_meanwhile_still_fails(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        _new_plan(meta, "00002-raced")
+
+        real = Path.symlink_to
+
+        def racing(self: Path, target: str, target_is_directory: bool = False) -> None:
+            real(self, "elsewhere", target_is_directory)
+            raise FileExistsError(str(self))
+
+        monkeypatch.setattr(Path, "symlink_to", racing)
+        with pytest.raises(FileExistsError):
+            mount(meta)
+
+    def test_exclude_file_is_replaced_atomically(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        _new_plan(meta, "00002-linked")
+        replaced: list[str] = []
+        real_replace = os.replace
+
+        def recording(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+            replaced.append(str(dst))
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", recording)
+        mount(meta)
+        exclude = project / ".git" / "info" / "exclude"
+        assert str(exclude) in replaced
+        assert "/CLAUDE/Plan/00002-linked" in exclude.read_text().splitlines()
+        assert [p.name for p in exclude.parent.iterdir()] == ["exclude"]
+
+
+class TestScaledTimeouts:
+    def test_slow_git_calls_get_the_scaled_ceilings(
+        self, remote_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first = _meta_for(remote_project)
+        mount(first)
+        push_plans(first)
+        clone = _second_clone(remote_project, tmp_path)
+        second = _meta_for(clone)
+
+        seen: dict[str, float] = {}
+        real_run_git = plans_meta.run_git
+
+        def recording(
+            cwd: Path, *args: str, timeout: float = 60, env: Mapping[str, str] | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            seen[" ".join(args[:2]) if args[0] == "worktree" else args[0]] = timeout
+            return real_run_git(cwd, *args, timeout=timeout, env=env)
+
+        monkeypatch.setattr(plans_meta, "run_git", recording)
+        monkeypatch.setattr(plans_meta, "scaled_timeout", lambda base, ceiling: ceiling)
+        mount(second)
+        _new_plan(first, "00002-from-a")
+        commit_plans(first, [first.worktree / "00002-from-a"], "Plan 00002: a")
+        push_plans(first)
+        push_plans(second)
+
+        assert seen["worktree add"] == Timeout.GIT_WORKTREE_ADD_MAX
+        assert seen["ls-remote"] == Timeout.GIT_FETCH_SESSION_MAX
+        assert seen["fetch"] == Timeout.GIT_FETCH_SESSION_MAX
+        assert seen["merge"] == Timeout.GIT_WORKTREE_ADD_MAX
+
+
+class TestPushRejection:
+    @staticmethod
+    def _install_hook(origin: Path, rejections: int) -> None:
+        hook = origin / "hooks" / "pre-receive"
+        counter = origin / "rejections-left"
+        counter.write_text(f"{rejections}\n")
+        hook.write_text(
+            "#!/bin/sh\n"
+            f'left=$(cat "{counter}")\n'
+            'if [ "$left" -gt 0 ]; then\n'
+            f'    echo $((left - 1)) > "{counter}"\n'
+            "    echo refused >&2\n"
+            "    exit 1\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        hook.chmod(0o755)
+
+    def test_a_rejected_push_is_retried_and_then_succeeds(
+        self, remote_project: Path, tmp_path: Path
+    ) -> None:
+        self._install_hook(tmp_path / "origin.git", 1)
+        meta = _meta_for(remote_project)
+        mount(meta)
+        report = push_plans(meta)
+        assert report.pushed is True
+        assert (tmp_path / "origin.git" / "rejections-left").read_text().strip() == "0"
+
+    def test_failure_after_every_attempt_is_rejected(
+        self, remote_project: Path, tmp_path: Path
+    ) -> None:
+        self._install_hook(tmp_path / "origin.git", 99)
+        meta = _meta_for(remote_project)
+        mount(meta)
+        with pytest.raises(PlansError, match="rejected 3 times"):
+            push_plans(meta)
+        assert (tmp_path / "origin.git" / "rejections-left").read_text().strip() == "96"
+
+    def test_a_non_rejection_failure_is_reported_at_once(
+        self, remote_project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        meta = _meta_for(remote_project)
+        mount(meta)
+        real = plans_meta.run_git
+
+        def failing(
+            cwd: Path, *args: str, timeout: float = 60, env: Mapping[str, str] | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            if args[0] == "push":
+                return subprocess.CompletedProcess(args, 128, "", "fatal: unable to access")
+            return real(cwd, *args, timeout=timeout, env=env)
+
+        monkeypatch.setattr(plans_meta, "run_git", failing)
+        with pytest.raises(PlansError, match="git push failed: fatal: unable to access"):
+            push_plans(meta)
 
 
 class TestMetaBranchName:

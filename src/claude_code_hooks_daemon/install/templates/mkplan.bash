@@ -186,8 +186,13 @@ release_lock() {
     # the lock there would let a second runner in while the first still works.
     # BASHPID is the current process (bash 4+); $$ is the fallback where it is
     # unset, which keeps the old behaviour on bash 3.2.
-    if [[ -n "$lock_held" && "${BASHPID:-$$}" == "$lock_owner_pid" && -f "$lock_held" ]]; then
-        rm -f -- "$lock_held"
+    if [[ -n "$lock_held" && "${BASHPID:-$$}" == "$lock_owner_pid" ]]; then
+        # Remove only a lock still holding OUR pid, and forget it either way:
+        # after an early release a later runner may own a lock at this path.
+        if [[ -f "$lock_held" && "$(<"$lock_held")" == "$lock_owner_pid" ]]; then
+            rm -f -- "$lock_held"
+        fi
+        lock_held=""
     fi
 }
 

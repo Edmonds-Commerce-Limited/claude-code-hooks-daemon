@@ -59,6 +59,22 @@ class TestPredicate:
     def test_a_code_worktree_is_not_meta(self) -> None:
         assert not is_meta_worktree(Path("/main/untracked/wt"), "feature", self.spec)
 
+    def test_a_symlinked_path_to_the_meta_worktree_is_meta(self, tmp_path: Path) -> None:
+        real = tmp_path / "main" / "untracked" / "plan-meta"
+        real.mkdir(parents=True)
+        alias = tmp_path / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        spec = MetaWorktreeSpec(branch="plans", worktree=real)
+        assert is_meta_worktree(alias, None, spec)
+
+    def test_a_symlinked_spec_path_matches_the_real_one(self, tmp_path: Path) -> None:
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        spec = MetaWorktreeSpec(branch="plans", worktree=alias)
+        assert is_meta_worktree(real, "detached", spec)
+
 
 class TestClassifyListingLeavesMetaAlone:
     """The classification every acting module reads drops the meta worktree."""

@@ -176,6 +176,52 @@ class TestHybridJournal:
         assert any((old / "JOURNAL").rglob("*.md"))
 
 
+def _verb_wrapper(tmp_path: Path, verb: str, action: str) -> Path:
+    """A CLI wrapper that runs ``action`` (shell) before delegating, when called with ``verb``."""
+    wrapper = tmp_path / f"wrapper-{verb}"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$2" = "{verb}" ]; then\n'
+        f"{action}\n"
+        "fi\n"
+        f'exec "{sys.executable}" -m claude_code_hooks_daemon.daemon.cli "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    return wrapper
+
+
+class TestHybridLockAndFailures:
+    def test_early_lock_release_does_not_delete_a_later_runners_lock(
+        self, hybrid: Path, tmp_path: Path
+    ) -> None:
+        """A lock another runner takes after our early release survives our exit."""
+        common = Path(_git(hybrid, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        lock = common / "hooksdaemon-mkplan.lock"
+        spy = _verb_wrapper(tmp_path, "commit", f'echo 999999 > "{lock}"')
+
+        result = _mkplan(hybrid, spy, "new-thing")
+
+        assert result.returncode == 0, result.stderr
+        assert lock.is_file(), "another runner's lock was deleted by our EXIT trap"
+
+    def test_commit_failure_dies_and_names_the_plan(self, hybrid: Path, tmp_path: Path) -> None:
+        spy = _verb_wrapper(tmp_path, "commit", "exit 1")
+
+        result = _mkplan(hybrid, spy, "new-thing")
+
+        assert result.returncode != 0
+        assert "could not commit the new plan" in result.stderr
+
+    def test_push_failure_only_warns(self, hybrid: Path, tmp_path: Path) -> None:
+        spy = _verb_wrapper(tmp_path, "push", "exit 1")
+
+        result = _mkplan(hybrid, spy, "new-thing")
+
+        assert result.returncode == 0, result.stderr
+        assert "not pushed" in result.stderr
+        assert _git(hybrid, "log", "-1", "--format=%s", "plans") == "Plan 00209: create new-thing"
+
+
 class TestTreeModeUnchanged:
     def test_tree_storage_creates_a_real_folder_and_no_branch(
         self, tmp_path: Path, cli: Path

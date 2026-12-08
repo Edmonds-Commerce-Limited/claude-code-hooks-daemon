@@ -51,6 +51,7 @@ _LOCK_POLL_SECONDS: Final[float] = 0.05
 _PUSH_ATTEMPTS: Final[int] = 3
 _ARCHIVE_FOLDERS: Final[tuple[str, ...]] = ("Completed", "Cancelled")
 _LOCAL_TIMEOUT: Final[float] = Timeout.GIT_WORKTREE
+_EXCLUDE_MODE: Final[int] = 0o644
 
 _INDEX_NAME: Final[str] = "README.md"
 _INDEX_TEXT: Final[str] = (
@@ -268,7 +269,7 @@ def _remote_has_branch(meta: PlansMeta, remote: str) -> bool:
         "--heads",
         remote,
         meta.branch,
-        timeout=Timeout.GIT_FETCH_SESSION,
+        timeout=_network_timeout(),
         env=remote_git_env(),
     )
     if result.returncode == 0:
@@ -295,7 +296,7 @@ def _create_or_fetch_branch(meta: PlansMeta) -> bool:
             "--no-tags",
             remote,
             f"refs/heads/{meta.branch}:refs/remotes/{remote}/{meta.branch}",
-            timeout=Timeout.GIT_FETCH_SESSION,
+            timeout=_network_timeout(),
         )
         _git(root, "branch", "--track", meta.branch, f"{remote}/{meta.branch}")
         return False
@@ -326,24 +327,75 @@ def _seed_tree(meta: PlansMeta) -> str:
         return _git(root, "write-tree", env=index_env).strip()
 
 
+def _worktree_timeout() -> float:
+    """Budget for a git call that checks out or merges a tree, scaled by host load."""
+    return scaled_timeout(_LOCAL_TIMEOUT, Timeout.GIT_WORKTREE_ADD_MAX)
+
+
+def _network_timeout() -> float:
+    """Budget for a git call that talks to the remote, scaled by host load."""
+    return scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX)
+
+
+def _is_meta_worktree(meta: PlansMeta) -> bool:
+    """True when the top level git reports at the worktree path IS that path.
+
+    The meta worktree sits inside the main checkout, so ``--is-inside-work-tree``
+    is true for any directory there; only the top level tells them apart.
+    """
+    probe = run_git(
+        meta.worktree, "rev-parse", "--show-toplevel", timeout=_worktree_timeout()
+    )
+    return probe.returncode == 0 and Path(probe.stdout.strip()).resolve() == meta.worktree.resolve()
+
+
+def _is_registered(meta: PlansMeta) -> bool:
+    """True when git still lists a worktree at the meta worktree path."""
+    listing = _git(meta.main_checkout, "worktree", "list", "--porcelain")
+    wanted = meta.worktree.resolve()
+    return any(
+        Path(line.removeprefix("worktree ")).resolve() == wanted
+        for line in listing.splitlines()
+        if line.startswith("worktree ")
+    )
+
+
 def _ensure_worktree(meta: PlansMeta) -> bool:
-    """Make the meta worktree exist and work. Returns True when it was created."""
+    """Make the meta worktree exist and work. Returns True when it was created.
+
+    Raises:
+        PlansError: When the path holds something that is not the plans worktree.
+    """
     if meta.worktree.exists():
-        probe = run_git(
-            meta.worktree,
-            "rev-parse",
-            "--is-inside-work-tree",
-            timeout=scaled_timeout(_LOCAL_TIMEOUT, Timeout.GIT_WORKTREE_ADD_MAX),
-        )
-        if probe.returncode != 0:
+        if _is_meta_worktree(meta):
+            return False
+        if (meta.worktree / ".git").exists():
             _git(meta.main_checkout, "worktree", "repair", str(meta.worktree))
-            _git(meta.worktree, "rev-parse", "--is-inside-work-tree")
-        return False
-    _git(meta.main_checkout, "worktree", "add", "--quiet", str(meta.worktree), meta.branch)
+            if _is_meta_worktree(meta):
+                return False
+        if any(meta.worktree.iterdir()):
+            raise PlansError(
+                f"{meta.worktree} exists but is not the plans worktree; "
+                "move it aside and run the command again"
+            )
+    # Only a registration of THIS path is overridden: git refuses to add a path it
+    # still lists after the directory was deleted, and `-f` replaces that stale entry.
+    force = ["-f"] if _is_registered(meta) else []
+    _git(
+        meta.main_checkout,
+        "worktree",
+        "add",
+        "--quiet",
+        *force,
+        str(meta.worktree),
+        meta.branch,
+        timeout=_worktree_timeout(),
+    )
     return True
 
 
 def _append_exclude_lines(meta: PlansMeta, lines: Sequence[str]) -> None:
+    """Add ``lines`` to ``info/exclude``, replacing the file in one atomic rename."""
     exclude = _common_dir(meta) / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
     text = exclude.read_text() if exclude.exists() else ""
@@ -352,7 +404,13 @@ def _append_exclude_lines(meta: PlansMeta, lines: Sequence[str]) -> None:
     if not missing:
         return
     prefix = "" if not text or text.endswith("\n") else "\n"
-    exclude.write_text(text + prefix + "\n".join(missing) + "\n")
+    with tempfile.NamedTemporaryFile(
+        "w", dir=exclude.parent, prefix=".exclude-", delete=False
+    ) as handle:
+        handle.write(text + prefix + "\n".join(missing) + "\n")
+    temp = Path(handle.name)
+    temp.chmod(stat.S_IMODE(exclude.stat().st_mode) if exclude.exists() else _EXCLUDE_MODE)
+    temp.replace(exclude)
 
 
 def _ensure_worktree_ignored(meta: PlansMeta) -> None:
@@ -393,7 +451,13 @@ def _sync_links(meta: PlansMeta) -> tuple[list[str], list[str]]:
                 f"{name} already exists in {meta.plan_dir_rel} as a real folder; "
                 "a plan number must exist in one store only"
             )
-        link.symlink_to(wanted)
+        try:
+            link.symlink_to(wanted)
+        except FileExistsError:
+            # A concurrent mount made the same link first; that is fine, any other one is not.
+            if not (link.is_symlink() and str(link.readlink()) == wanted):
+                raise
+            continue
         linked.append(name)
     unlinked: list[str] = []
     for entry in sorted(meta.plan_dir.iterdir()):
@@ -443,12 +507,14 @@ def mount(meta: PlansMeta) -> MountReport:
             number is already a real folder in the tree.
     """
     _require_enabled(meta)
+    # Mounts run concurrently (the post-checkout hook mounts on every checkout), so
+    # the links, exclude lines and hook are written under the same lock as the worktree.
     with _plans_lock(meta):
         created_branch = _create_or_fetch_branch(meta)
         created_worktree = _ensure_worktree(meta)
-    _ensure_worktree_ignored(meta)
-    linked, unlinked = _sync_links(meta)
-    hook = _install_hook(meta)
+        _ensure_worktree_ignored(meta)
+        linked, unlinked = _sync_links(meta)
+        hook = _install_hook(meta)
     return MountReport(created_branch, created_worktree, linked, unlinked, hook)
 
 
@@ -537,7 +603,7 @@ def _merge_remote(meta: PlansMeta, remote: str) -> bool:
         ).returncode
         == 0
     ):
-        _git(meta.worktree, "merge", "--quiet", "--ff-only", theirs)
+        _git(meta.worktree, "merge", "--quiet", "--ff-only", theirs, timeout=_worktree_timeout())
         return True
     tree_result = run_git(
         meta.worktree,
@@ -583,7 +649,7 @@ def _merge_remote(meta: PlansMeta, remote: str) -> bool:
         "-m",
         f"{meta.branch}: merge {remote}/{meta.branch}",
     ).strip()
-    _git(meta.worktree, "merge", "--quiet", "--ff-only", merge)
+    _git(meta.worktree, "merge", "--quiet", "--ff-only", merge, timeout=_worktree_timeout())
     return True
 
 
@@ -628,7 +694,7 @@ def push_plans(meta: PlansMeta) -> PushReport:
                     "--no-tags",
                     remote,
                     f"refs/heads/{meta.branch}:refs/remotes/{remote}/{meta.branch}",
-                    timeout=Timeout.GIT_FETCH_SESSION,
+                    timeout=_network_timeout(),
                 )
                 merged = _merge_remote(meta, remote) or merged
                 if merged:
@@ -641,7 +707,7 @@ def push_plans(meta: PlansMeta) -> PushReport:
                 "-u",
                 remote,
                 meta.branch,
-                timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
+                timeout=_network_timeout(),
                 env=remote_git_env(),
             )
             if pushed.returncode == 0:

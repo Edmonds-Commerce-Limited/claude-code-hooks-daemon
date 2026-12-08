@@ -964,7 +964,9 @@ def is_meta_worktree(path: Path, branch: str | None, spec: MetaWorktreeSpec | No
     """
     if spec is None:
         return False
-    return path == spec.worktree or (branch is not None and branch == spec.branch)
+    return path.resolve() == spec.worktree.resolve() or (
+        branch is not None and branch == spec.branch
+    )
 
 
 def git_output(cwd: Path, *args: str) -> str | None:
