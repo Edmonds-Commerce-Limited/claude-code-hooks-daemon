@@ -776,6 +776,139 @@ class TestBashSurfaceIsAllowed:
         assert handler.matches(_bash(command, project)) is False, command
 
 
+class TestMovingAStampedEntryBetweenCheckouts:
+    """Plan 00650 Task 2.5(c): a pure move of an entry file is not a hand-written entry.
+
+    A coordinator stamped an entry with the scaffolder in the main checkout,
+    then needed it in a worktree. Nothing about moving the file writes a new
+    stamp or changes a byte, but the guard saw a write into a journal folder
+    and refused. Only a plain `mv` of an existing, never-committed ENTRY file to
+    the same plan-relative path in another checkout is allowed; a copy, a new
+    path, a changed name, a legacy day-file, a flag and a chain all stay denied.
+    """
+
+    @pytest.fixture
+    def stamped(self, project: Path) -> Path:
+        """An already-stamped entry file in the main checkout, plus the worktree folder."""
+        source = project / ENTRY_REL
+        source.parent.mkdir(parents=True)
+        source.write_text(ENTRY_CONTENT)
+        (project / WORKTREE / ENTRY_DIR_REL).mkdir(parents=True)
+        return source
+
+    def _destination(self, project: Path) -> Path:
+        return project / WORKTREE / ENTRY_REL
+
+    def test_mv_main_to_worktree_same_relative_path_is_allowed(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        hook_input = _bash(f"mv {stamped} {self._destination(project)}", project)
+        assert handler.matches(hook_input) is False
+
+    def test_mv_worktree_to_main_is_allowed(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        destination = self._destination(project)
+        stamped.rename(destination)
+        hook_input = _bash(f"mv {destination} {stamped}", project)
+        assert handler.matches(hook_input) is False
+
+    def test_relative_paths_from_the_checkout_roots_are_allowed(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        hook_input = _bash(f"mv {ENTRY_REL} {WORKTREE}/{ENTRY_REL}", project)
+        assert handler.matches(hook_input) is False
+
+    @pytest.mark.parametrize("flag", ["-f", "-n", "-t", "--force"])
+    def test_a_flag_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path, flag: str
+    ) -> None:
+        hook_input = _bash(f"mv {flag} {stamped} {self._destination(project)}", project)
+        assert handler.matches(hook_input) is True
+
+    def test_cp_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        hook_input = _bash(f"cp {stamped} {self._destination(project)}", project)
+        assert handler.matches(hook_input) is True
+
+    def test_a_different_file_name_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        renamed = self._destination(project).with_name("140502Z-finding-3fa2c1.md")
+        assert handler.matches(_bash(f"mv {stamped} {renamed}", project)) is True
+
+    def test_a_file_name_without_the_stamped_shape_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        unstamped = stamped.with_name("notes.md")
+        stamped.rename(unstamped)
+        destination = self._destination(project).with_name("notes.md")
+        assert handler.matches(_bash(f"mv {unstamped} {destination}", project)) is True
+
+    def test_a_different_plan_folder_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        other = project / WORKTREE / PLAN_DIR / WORKTREE_FOLDER / "JOURNAL" / "2026-09-24"
+        other.mkdir(parents=True)
+        assert handler.matches(_bash(f"mv {stamped} {other / stamped.name}", project)) is True
+
+    def test_a_destination_that_already_exists_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        destination = self._destination(project)
+        destination.write_text("## 14:05 · finding · T1.1 — other\n")
+        assert handler.matches(_bash(f"mv {stamped} {destination}", project)) is True
+
+    def test_a_missing_source_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path
+    ) -> None:
+        source = project / ENTRY_REL
+        hook_input = _bash(f"mv {source} {self._destination(project)}", project)
+        assert handler.matches(hook_input) is True
+
+    def test_a_source_the_head_commit_holds_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        hook_input = _bash(f"mv {stamped} {self._destination(project)}", project)
+        with patch.object(handler, "_head_text", return_value=ENTRY_CONTENT):
+            assert handler.matches(hook_input) is True
+
+    def test_a_legacy_day_file_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path
+    ) -> None:
+        source = _live_path(project)
+        destination = project / WORKTREE / PLAN_DIR / LIVE_FOLDER / "JOURNAL" / LIVE_DAYFILE
+        destination.parent.mkdir(parents=True)
+        assert handler.matches(_bash(f"mv {source} {destination}", project)) is True
+
+    def test_a_chained_command_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        destination = self._destination(project)
+        hook_input = _bash(f"mv {stamped} {destination} && echo x >> {destination}", project)
+        assert handler.matches(hook_input) is True
+
+    def test_a_move_within_one_checkout_is_denied(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        elsewhere = stamped.parent.parent / "2026-09-25" / stamped.name
+        assert handler.matches(_bash(f"mv {stamped} {elsewhere}", project)) is True
+
+    def test_a_destination_built_at_run_time_is_not_allowed(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        destination = f"{project / WORKTREE}/{ENTRY_DIR_REL}/$(date -u +%H%M%S)Z-x.md"
+        command = f"mv {stamped} {destination}"
+        assert handler._is_entry_move(command, str(project), PLAN_DIR) is False
+
+    def test_a_move_out_of_the_journal_into_scratch_stays_allowed_or_denied_as_before(
+        self, handler: PlanJournalGuardHandler, project: Path, stamped: Path
+    ) -> None:
+        hook_input = _bash(f"mv {stamped} untracked/scratch/{stamped.name}", project)
+        assert handler.matches(hook_input) is False
+
+
 class TestConflictCheckoutAdvisory:
     """`git checkout --ours/--theirs` of a day-file discards the other side's entries.
 
