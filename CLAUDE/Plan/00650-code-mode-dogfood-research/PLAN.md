@@ -56,8 +56,8 @@ Mode on for this repo's own sessions and proves the guards hold there.
   transcript JSONL shape of a script with several calls
 - [ ] ⬜ **Task 1.3**: Add the captured `REPL` shapes to
   `contracts/claude-code-hooks/` and a `REPL` constant to `ToolName`
-- [ ] ⬜ **Task 1.4**: Vendor the Code Mode, env-vars, permissions and
-  permission-modes pages into `remote-docs/`
+- [x] ✅ **Task 1.4**: Vendor the Code Mode, env-vars, permissions and
+  permission-modes pages into `remote-docs/` (PR #505)
 
 ### Phase 2: Guard-gap fixes (TDD, before enabling)
 
@@ -66,26 +66,26 @@ Mode on for this repo's own sessions and proves the guards hold there.
   cannot start: a human runs `! bin/hooks-daemon repair` in the prompt; Task 1.2
   must confirm that a `!` command bypasses tool hooks in Code Mode, and the
   recovery line goes into the forwarder's failure message
-- [ ] 🔄 **Task 2.2**: Emit the chosen `onFailure` from `canonical_hook_entry()`
+- [x] ✅ **Task 2.2**: Emit the chosen `onFailure` from `canonical_hook_entry()`
   and reconcile existing installs through the settings merge and
-  `validate_settings_hooks`. Done: emitted only when `claude --version` is known
-  to be at least `MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE` (2.1.295); the
-  `settings-merge` CLI probes it; callout
+  `validate_settings_hooks`. Emitted only when `claude --version` is known to be
+  at least `MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE` (2.1.295); the
+  `settings-merge` CLI probes it (PR #501); callout
   `CLAUDE/UPGRADES/UNRELEASED/release-notes/001-decision-hooks-fail-closed.md`.
-  Open: the tracked `.claude/settings.json` is both the verbatim client template
-  and this repo's live file, so it stays version-blind. A fresh install, an
-  upgrade whose file already matches the shipped one, and this repo itself
-  never get the field. That needs a version-aware writer at session start
-  (coordinator decision)
+  The shipped template is now the version-blind
+  `.claude/settings.template.json`; `.claude/settings.json` is this repo's live
+  gated merge result, and the installer and bootstrap re-apply the gated merge
+  after copying (PR #508)
 - [x] ✅ **Task 2.3**: Extend Bash-only search guards to `Grep|Glob`
   (`root_recursion_guard`, `flaggable_content_channel_guard`; review
   `secret_file_guard` for `Glob`). Root recursion judges both tools by the
   root they walk; the flaggable guard judges `Grep` as `rg` and leaves `Glob`
   (names only) alone; `secret_file_guard` keeps `Glob` allowed (names, not
   content), now pinned by a test
-- [ ] ⬜ **Task 2.4**: Tests for Bash guards with the `cd '<dir>' && <cmd>` prefix
+- [x] ✅ **Task 2.4**: Tests for Bash guards with the `cd '<dir>' && <cmd>` prefix
   Code Mode produces (`destructive_git`, `bash_safe_mode`, `pipe_blocker`,
-  `sed_blocker`, `project_containment`)
+  `sed_blocker`, `project_containment`); the quoted `cd` operand is blanked by
+  `blank_leading_cd_operand` before the scans (PR #504)
 - [ ] ⬜ **Task 2.5**: Fix PostToolUse- and transcript-dependent handlers found
   blind to inner calls by Task 1.2
 - [x] ✅ **Task 2.6**: Add a Code Mode line to `optimal_config_checker` beside the
@@ -94,19 +94,24 @@ Mode on for this repo's own sessions and proves the guards hold there.
 
 ### Phase 3: Enable for this repo
 
-- [ ] ⬜ **Task 3.1**: Add `export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE="${CLAUDE_CODE_EXPERIMENTAL_CODE_MODE:-1}"`
+- [x] ✅ **Task 3.1** (PR #507): Add `export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE="${CLAUDE_CODE_EXPERIMENTAL_CODE_MODE:-1}"`
   to the tracked `.claude/ccy/ccy.env` (decided 2026-12-07; ccy layering from
   the fedora-desktop seat in the journal: that file reaches every ccy session of
   this repo and no other, a host value still overrides it, and it takes effect
   at the next launch). Not `~/.claude/settings.json`: in ccy that is this
   checkout's untracked `.claude/ccy/settings.json`, so it is neither reviewed
   nor shared
-- [ ] ⬜ **Task 3.2**: Add `REPL` to the `tools:` lists in `.claude/agents/*.md`
+- [x] ✅ **Task 3.2** (PR #507): Add `REPL` to the `tools:` lists in `.claude/agents/*.md`
   (decided: the goal is to dogfood Code Mode, and an agent without `REPL` runs
   outside it), except read-only reviewers whose tool lists are deliberately
-  narrow; list each agent and its verdict in the PR
-- [ ] ⬜ **Task 3.3**: Document turning Code Mode on and off for this repo in
-  `CLAUDE/SELF_INSTALL.md`
+  narrow. Got it: `python-developer`, `qa-fixer`, `release-agent`,
+  `transcript-inspector` (long multi-step Bash and search work). Kept narrow:
+  `code-reviewer`, `security-reviewer`, `qa-runner`, `qa-full-runner` and the
+  shipped `hooks-daemon-*` agents (read-only reviewers and fixed-command
+  runners)
+- [x] ✅ **Task 3.3** (PR #507): Document turning Code Mode on and off for this
+  repo in `CLAUDE/SELF_INSTALL.md`, including that a Code Mode session cannot be
+  resumed with Code Mode off
 
 ### Phase 4: Acceptance
 
@@ -114,19 +119,24 @@ Mode on for this repo's own sessions and proves the guards hold there.
   the blocked calls made from scripts
 - [ ] ⬜ **Task 4.2**: Fault injection: forwarder crash and forwarder timeout
   must refuse a script's call
-- [ ] ⬜ **Task 4.3**: Record the release consequences under
-  `CLAUDE/UPGRADES/UNRELEASED/`
+- [x] ✅ **Task 4.3**: Record the release consequences under
+  `CLAUDE/UPGRADES/UNRELEASED/`: the callout
+  `release-notes/001-decision-hooks-fail-closed.md`. No config-changes
+  manifest: `onFailure` is a `.claude/settings.json` field the settings merge
+  writes, not a daemon config key, and turning Code Mode on is this repo's own
+  `.claude/ccy/ccy.env`, which reaches no client
 
 ## Success Criteria
 
 - [ ] A forwarder crash or timeout refuses a Code Mode script's tool call
   (fault-injection test passes).
-- [ ] Every blocking guard that covers searches covers `Grep` and `Glob` too.
+- [x] Every blocking guard that covers searches covers `Grep` and `Glob` too
+  (Task 2.3).
 - [ ] Acceptance tests pass in a Code Mode session of this repo.
 - [ ] `REPL` hook payload contracts are committed.
-- [ ] The release consequences are written in the pending-release holding area
-  `CLAUDE/UPGRADES/UNRELEASED/` (a config-change for `onFailure` and a
-  release-notes callout) and cited here.
+- [x] The release consequences are written in the pending-release holding area
+  `CLAUDE/UPGRADES/UNRELEASED/` and cited here (Task 4.3: the release-notes
+  callout; no config key changed, so no config-changes manifest).
 
 ## Delivery & Milestones
 
