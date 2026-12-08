@@ -19,6 +19,8 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core.branch_reject import (
     MAX_REASONS_CHARS,
+    VOTE_DECIDE,
+    VOTE_DEFEND,
     KeepRecord,
     LedgerLine,
     RejectError,
@@ -218,27 +220,23 @@ class TestIssueRequests:
     def test_the_reviewer_type_is_the_shipped_agent(self) -> None:
         assert REVIEWER_AGENT_TYPE == "hooks-daemon-branch-reject-reviewer"
 
-    def test_a_related_keep_mints_two_requests_quoting_it(
+    def test_a_related_keep_primes_one_defender_quoting_it(
         self, repo: Path, route: RejectRoute
     ) -> None:
         route.store.write_keep(_keep("feat", "9" * 40))
         issued = issue_requests(repo, "feat", route, reasons=REASONS)
-        assert len(issued) == 2
-        assert len({item.request.nonce for item in issued}) == 2
-        assert {item.request.reviewers_required for item in issued} == {2}
+        assert len(issued) == 1
+        assert {item.request.reviewers_required for item in issued} == {1}
         for item in issued:
             assert "still referenced by plan 00042" in item.prompt
             assert prompt_nonce(item.prompt) == item.request.nonce
 
-    def test_a_keep_on_this_tip_refuses_and_writes_nothing(
-        self, repo: Path, route: RejectRoute
-    ) -> None:
+    def test_a_keep_on_this_tip_issues_the_decider(self, repo: Path, route: RejectRoute) -> None:
         route.store.write_keep(_keep("other-name", _tip(repo)))
-        with pytest.raises(RejectRefusedError, match="final"):
-            issue_requests(repo, "feat", route, reasons=REASONS)
-        assert not (route.store.root / "requests").exists()
+        (issued,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        assert issued.request.vote == VOTE_DECIDE
 
-    def test_the_rate_limit_refuses(self, repo: Path, route: RejectRoute) -> None:
+    def test_the_rate_limit_never_refuses_a_request(self, repo: Path, route: RejectRoute) -> None:
         for _ in range(route.config.refuse_after):
             append_ledger(
                 route.ledger_path,
@@ -253,8 +251,8 @@ class TestIssueRequests:
                     removed_at=NOW - 60,
                 ),
             )
-        with pytest.raises(RejectRefusedError, match="rate"):
-            issue_requests(repo, "feat", route, reasons=REASONS)
+        issued = issue_requests(repo, "feat", route, reasons=REASONS)
+        assert {item.request.vote for item in issued} == {VOTE_DEFEND}
 
     def test_a_damaged_ledger_raises(self, repo: Path, route: RejectRoute) -> None:
         route.ledger_path.parent.mkdir(parents=True, exist_ok=True)
@@ -281,7 +279,7 @@ class TestRequesterReasons:
     def test_the_reasons_are_stored_on_every_request(self, repo: Path, route: RejectRoute) -> None:
         route.store.write_keep(_keep("feat", "9" * 40))
         issued = issue_requests(repo, "feat", route, reasons=f"  {REASONS}  ")
-        assert len(issued) == 2
+        assert len(issued) == 1
         for item in issued:
             assert item.request.reasons == REASONS
             assert route.store.read_request(item.request.nonce) == item.request

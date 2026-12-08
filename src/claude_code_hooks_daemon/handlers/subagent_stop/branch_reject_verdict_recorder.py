@@ -24,7 +24,7 @@ from typing import Any, Final
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.core import BlockingResult, Decision, ProjectContext
-from claude_code_hooks_daemon.core.branch_reject_markers import REVIEWER_AGENT_TYPE
+from claude_code_hooks_daemon.core.branch_reject_markers import REVIEW_AGENT_TYPES
 from claude_code_hooks_daemon.core.handler_bases import SubagentStopHandlerBase
 from claude_code_hooks_daemon.daemon.synthetic_traffic import is_synthetic_event
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -67,7 +67,7 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
         """
         if is_synthetic_event(hook_input):
             return False
-        return _text(hook_input, HookInputField.AGENT_TYPE) == REVIEWER_AGENT_TYPE
+        return _text(hook_input, HookInputField.AGENT_TYPE) in REVIEW_AGENT_TYPES
 
     def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
         """Hand the stop to the recorder core; always allow."""

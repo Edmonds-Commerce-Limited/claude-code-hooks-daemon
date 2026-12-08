@@ -351,6 +351,8 @@ class TestSingleUseAcrossCheckouts:
         _issue(repo, store)
         assert _delete(repo, _checkout_route(repo, config)).deleted == ("feat",)
         _issue(repo, store, branch="twin", reviewer=_reviewer(agent_id="reviewer2"))
+        # Past two_reviewer_after the twin needs two concessions to be agreed at all.
+        _issue(repo, store, branch="twin", reviewer=_reviewer(agent_id="reviewer3"))
         linked = tmp_path / "linked"
         _git(repo, "worktree", "add", "-q", "--detach", str(linked), "main")
         other = _checkout_route(linked, config)
@@ -358,7 +360,7 @@ class TestSingleUseAcrossCheckouts:
         report = delete_branches(linked, ["twin"], protected_ref="main", reject_route=other)
         assert report.refused is True
         assert _tip(repo, "twin") == tip
-        assert any("removal rate" in b for b in report.blockers)
+        assert any("removal is deferred" in b for b in report.blockers)
 
     def test_a_git_refused_removal_does_not_count_toward_the_shared_rate(
         self, repo: Path, store: RejectStore

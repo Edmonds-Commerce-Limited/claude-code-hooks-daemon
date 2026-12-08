@@ -10,8 +10,14 @@ from __future__ import annotations
 
 import re
 
-#: The shipped reviewer agent a review prompt must be dispatched to.
+#: The shipped reviewer agent a vote-2 (defender) prompt must be dispatched to.
 REVIEWER_AGENT_TYPE = "hooks-daemon-branch-reject-reviewer"
+
+#: The shipped decider agent a vote-3 prompt must be dispatched to (Plan 00637 D4).
+DECIDER_AGENT_TYPE = "hooks-daemon-branch-reject-decider"
+
+#: Every agent type a review prompt may be dispatched to; which one is the request's.
+REVIEW_AGENT_TYPES = frozenset({REVIEWER_AGENT_TYPE, DECIDER_AGENT_TYPE})
 
 #: The first line of every review prompt is this marker followed by the nonce.
 PROMPT_MARKER = "[branch-reject review] nonce "
@@ -26,8 +32,8 @@ def prompt_nonce(prompt: str) -> str | None:
 
 
 def is_reviewer_dispatch(subagent_type: str, prompt: str) -> bool:
-    """Whether a dispatch is the gate's business: the reviewer type, or a review prompt.
+    """Whether a dispatch is the gate's business: a review agent type, or a review prompt.
 
     Cheap and store-free, so a damaged store never blocks an unrelated dispatch.
     """
-    return subagent_type == REVIEWER_AGENT_TYPE or prompt.startswith(PROMPT_MARKER)
+    return subagent_type in REVIEW_AGENT_TYPES or prompt.startswith(PROMPT_MARKER)

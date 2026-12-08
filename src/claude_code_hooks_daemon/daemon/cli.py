@@ -8403,16 +8403,22 @@ def _delete_protected_names(
 
 
 def _print_review_prompts(issued: "Sequence[IssuedRequest]") -> None:
-    from claude_code_hooks_daemon.core.branch_reject_markers import REVIEWER_AGENT_TYPE
+    from claude_code_hooks_daemon.core.branch_reject import agent_type_for
 
     total = len(issued)
     first = issued[0].request
-    print(f"Review of {first.branch} at {first.tip[:12]} admitted: {total} reviewer(s) required.")
-    print(f"subagent_type: {REVIEWER_AGENT_TYPE}")
+    print(
+        f"Vote {first.vote} on {first.branch} at {first.tip[:12]} admitted: "
+        f"{total} agent(s) required."
+    )
+    print(f"subagent_type: {agent_type_for(first.vote)}")
     print(
         "Dispatch each prompt below to its own fresh agent of that type (not a fork, not "
         "resumed), byte for byte: the text strictly between the BEGIN and END lines, with "
-        "no trailing newline. Then run delete-branch once every reviewer has replied."
+        "no trailing newline. Then run delete-branch once every agent has replied. If vote "
+        "2 ends with no verdict or argues keep, run this request again for the next prompt. "
+        "Vote 3 is one decider per tip: do not request again while its prompt is "
+        "undispatched or its decider is running; a new request is refused until it stops."
     )
     for index, item in enumerate(issued, start=1):
         print(f"----- BEGIN PROMPT {index} of {total} -----")
@@ -8432,7 +8438,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         0 when the requests are stored, 1 when the branch or the route refuses, 2 when
         the default branch cannot be resolved or a fact cannot be read.
     """
-    from claude_code_hooks_daemon.core import branch_cleanup, branch_reject, branch_reject_markers
+    from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
     from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, delete_branches
 
     repo = get_project_path(getattr(args, "project_root", None))
@@ -8487,7 +8493,8 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         payload = {
             "branch": name,
             "tip": classification.tip,
-            "reviewer_type": branch_reject_markers.REVIEWER_AGENT_TYPE,
+            "reviewer_type": branch_reject.agent_type_for(issued[0].request.vote),
+            "vote": issued[0].request.vote,
             "reviewers_required": len(issued),
             "requests": [
                 {
@@ -8535,11 +8542,7 @@ def _branch_reject_request_remote(
         0 when the requests are stored, 1 when the branch or the route refuses, 2 when
         the default branch cannot be resolved or a fact cannot be read.
     """
-    from claude_code_hooks_daemon.core import (
-        branch_reject,
-        branch_reject_markers,
-        branch_reject_remote,
-    )
+    from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
 
     default = git_sync.resolve_remote_default_branch(branches, repo)
     if default is None:
@@ -8577,7 +8580,8 @@ def _branch_reject_request_remote(
             "pr_number": subject.pr_number,
             "open_prs": list(subject.open_prs),
             "tip": subject.tip,
-            "reviewer_type": branch_reject_markers.REVIEWER_AGENT_TYPE,
+            "reviewer_type": branch_reject.agent_type_for(issued[0].request.vote),
+            "vote": issued[0].request.vote,
             "reviewers_required": len(issued),
             "requests": [
                 {
@@ -8649,7 +8653,7 @@ def _digest_text(digest: "Digest", present: Sequence[bool], window_days: int) ->
         lines.append(f"KEPT {keep.branch} at {keep.tip[:12]}: {'; '.join(keep.reasons)}")
     rate = f"{digest.removals_in_window} removal(s) in the last {window_days} day(s); "
     if digest.reviewers_next is None:
-        rate += "the route is refusing every removal until the window clears"
+        rate += "agreed removals are deferred until the window clears"
     else:
         rate += f"the next removal needs {digest.reviewers_next} reviewer(s)"
     lines.append(rate)

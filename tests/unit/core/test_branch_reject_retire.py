@@ -149,7 +149,7 @@ class TestOpenReviewComments:
 
     def test_resolved_threads_pass_and_the_query_names_the_repository(self) -> None:
         gh = FakeGh([], threads={PR: review_threads(True, True)})
-        remote_route.refuse_open_review_comments(gh, SLUG, "novel", self._prs(_pr(oid="a" * 40)))
+        assert remote_route.open_review_evidence(gh, SLUG, self._prs(_pr(oid="a" * 40))) == ""
         (call,) = gh.calls
         assert call[:2] == ["api", "graphql"]
         assert call[call.index("--hostname") + 1] == "github.com"
@@ -171,21 +171,18 @@ class TestOpenReviewComments:
 
     def test_no_pull_request_asks_nothing(self) -> None:
         gh = FakeGh([])
-        remote_route.refuse_open_review_comments(gh, SLUG, "novel", [])
+        assert remote_route.open_review_evidence(gh, SLUG, []) == ""
         assert gh.calls == []
 
-    def test_an_unresolved_thread_on_a_closed_pr_refuses(self) -> None:
+    def test_an_unresolved_thread_on_a_closed_pr_is_named_as_evidence(self) -> None:
         gh = FakeGh([], threads={PR: review_threads(True, False)})
-        with pytest.raises(RejectRefusedError, match=f"#{PR}.*open review comment"):
-            remote_route.refuse_open_review_comments(
-                gh, SLUG, "novel", self._prs(_pr(oid="a" * 40))
-            )
+        evidence = remote_route.open_review_evidence(gh, SLUG, self._prs(_pr(oid="a" * 40)))
+        assert evidence == f"pull request #{PR} has 1 unresolved review thread(s)"
 
-    def test_an_unresolved_thread_on_any_pr_refuses(self) -> None:
+    def test_an_unresolved_thread_on_any_pr_is_named(self) -> None:
         gh = FakeGh([], threads={18: review_threads(False)})
         prs = self._prs(_pr(oid="a" * 40), _pr(oid="b" * 40, number=18))
-        with pytest.raises(RejectRefusedError, match="#18"):
-            remote_route.refuse_open_review_comments(gh, SLUG, "novel", prs)
+        assert "#18" in remote_route.open_review_evidence(gh, SLUG, prs)
 
     @pytest.mark.parametrize(
         "answer",
@@ -229,9 +226,7 @@ class TestOpenReviewComments:
     def test_an_unreadable_answer_refuses(self, answer: object) -> None:
         gh = FakeGh([], threads={PR: answer})
         with pytest.raises(RejectRefusedError, match="could not be read"):
-            remote_route.refuse_open_review_comments(
-                gh, SLUG, "novel", self._prs(_pr(oid="a" * 40))
-            )
+            remote_route.open_review_evidence(gh, SLUG, self._prs(_pr(oid="a" * 40)))
 
 
 class TestRequest:
@@ -249,24 +244,25 @@ class TestRequest:
         assert "DEFENDER" in item.prompt
         assert f"`{REMOTE}/novel`" in item.prompt
 
-    def test_an_open_review_comment_refuses_the_request(
+    def test_an_open_review_thread_is_quoted_to_the_defender(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
+        """Plan 00637 D5: unresolved threads are evidence for the votes, not a refusal."""
         gh = FakeGh([_pr(oid="b" * 40)], threads={PR: review_threads(False)})
-        with pytest.raises(RejectRefusedError, match="open review comment"):
-            remote_route.issue_remote_requests(
-                work, branches, "main", "novel", route, gh, reasons=REASONS
-            )
-        assert not (route.store.root / "requests").exists()
+        subject, (issued,) = remote_route.issue_remote_requests(
+            work, branches, "main", "novel", route, gh, reasons=REASONS
+        )
+        assert subject.review_evidence in issued.prompt
+        assert "unresolved review thread" in issued.prompt
 
-    def test_the_closed_pr_route_refuses_an_open_review_comment_too(
+    def test_the_closed_pr_route_quotes_an_open_review_thread_too(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         gh = FakeGh([_pr(oid=_tip(work))], threads={PR: review_threads(False)})
-        with pytest.raises(RejectRefusedError, match="open review comment"):
-            remote_route.issue_remote_requests(
-                work, branches, "main", "novel", route, gh, reasons=REASONS
-            )
+        subject, _ = remote_route.issue_remote_requests(
+            work, branches, "main", "novel", route, gh, reasons=REASONS
+        )
+        assert f"#{PR}" in subject.review_evidence
 
     def test_an_unreadable_pr_lookup_refuses(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
@@ -285,7 +281,7 @@ class TestRequest:
     def test_the_removal_window_is_shared_with_local_removals(
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
-        """Task 2.4: a local removal plus a remote retire past the one limit refuses."""
+        """Task 2.4: one window; past its limit a request is still admitted (D5 defers)."""
         tight = replace(route, config=BranchRejectConfig(refuse_after=1, two_reviewer_after=1))
         append_ledger(
             tight.ledger_path,
@@ -300,10 +296,10 @@ class TestRequest:
                 removed_at=NOW - HOUR,
             ),
         )
-        with pytest.raises(RejectRefusedError, match="removal rate"):
-            remote_route.issue_remote_requests(
-                work, branches, "main", "novel", tight, NO_PR, reasons=REASONS
-            )
+        _, issued = remote_route.issue_remote_requests(
+            work, branches, "main", "novel", tight, NO_PR, reasons=REASONS
+        )
+        assert len(issued) == 2
 
 
 class TestRetire:
@@ -384,7 +380,7 @@ class TestRetire:
         stale = FakeGh([_pr(oid="b" * 40)])
         _issue(work, branches, route, stale)
         commented = FakeGh([_pr(oid="b" * 40)], threads={PR: review_threads(False)})
-        with pytest.raises(RejectRefusedError, match="open review comment"):
+        with pytest.raises(RejectRefusedError, match="vote 3 is required"):
             _retire(work, branches, route, commented)
         _untouched(work, route)
 
@@ -471,7 +467,7 @@ class TestRetire:
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         _issue(work, branches, route, NO_PR, decision=DECISION_KEEP)
-        with pytest.raises(RejectRefusedError, match="defender argued keep"):
+        with pytest.raises(RejectRefusedError, match="vote 2 argued keep"):
             _retire(work, branches, route, NO_PR)
         _untouched(work, route)
 
