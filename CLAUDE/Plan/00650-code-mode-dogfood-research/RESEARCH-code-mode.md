@@ -76,22 +76,22 @@ Mode (`permission_mode: bypassPermissions`), with daemon payload capture on
 (`daemon.payload_capture.enabled: true`, `events: []`) for the run. One
 script made five inner calls: two `Bash` echoes, one `Bash` the daemon
 denies (`git reset --hard` in a throwaway repo), one `Read`, one `Write`.
-Sample payloads, UUIDs replaced by placeholders:
+Sample payloads (UUIDs replaced by placeholders, the `Read` content elided; one inner echo is sampled, the other was identical):
 [payload-samples-code-mode.jsonl](payload-samples-code-mode.jsonl).
 
-| Question                          | Measured                                                                                                                                                                                                                                                                                                    | Status           |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| PreToolUse per inner call         | Yes. One for the script (`tool_name: "REPL"`, `tool_use_id` `toolu_...`) and one per inner call under the usual name (`Bash`, `Read`, `Write`), `tool_use_id` `repl_<uuid>`, same `prompt_id` as the script. A denied inner call gets its PreToolUse like any other.                                        | **MEASURED**     |
-| PostToolUse per inner call        | Yes, for every inner call that ran, under the usual name with the usual `tool_response` shape (`Bash`: `stdout`, `stderr`, `interrupted`...; `Write`: `type`, `filePath`, `structuredPatch`...). Handlers keyed on `Bash`/`Write`/`Edit` PostToolUse (`lint_on_edit`, trackers) are NOT blind in Code Mode. | **MEASURED**     |
-| PostToolUseFailure per inner call | Yes: an inner `Bash` with a non-zero exit fires `PostToolUseFailure` (`error`, `is_interrupt`, `duration_ms`).                                                                                                                                                                                              | **MEASURED**     |
-| Denied inner call afterwards      | No PostToolUse and no PostToolUseFailure. The refusal reaches the script as a thrown error, and the script's PostToolUse carries it in `tool_response.refusedCalls`.                                                                                                                                        | **MEASURED**     |
-| PostToolUse for the script        | Fires when the script ENDS (also when it was dispatched asynchronously), `tool_response` keys `code`, `result`, `stdout`, `stderr`, `refusedCalls` in this run (no `toolsUsed` key).                                                                                                                        | **MEASURED**     |
-| PostToolBatch                     | Fires per model turn with `tool_calls[]`; for an async script its `tool_response` is the dispatch receipt `(dispatched #N)`, not the result.                                                                                                                                                                | **MEASURED**     |
-| Sub-agents                        | Sub-agents of a Code Mode session also run in Code Mode: their inner calls carry `agent_id`/`agent_type` and `repl_` ids.                                                                                                                                                                                   | **MEASURED**     |
-| Shell command text                | The `cd '<dir>' && ` prefix appears when the shell's working directory differs from the session's (after a command that ran `cd`, and in every worktree sub-agent call); a plain inner call arrives unprefixed.                                                                                             | **MEASURED**     |
-| PermissionRequest per inner call  | Not measurable here: the session runs `bypassPermissions`, so nothing prompts. Needs a session in a mode that asks.                                                                                                                                                                                         | **NOT MEASURED** |
-| PreToolUse timeout fails closed   | Not measured (needs a deliberately slow hook).                                                                                                                                                                                                                                                              | **NOT MEASURED** |
-| `!` command bypasses tool hooks   | Needs a human to type a `!` command in the prompt; asked the owner.                                                                                                                                                                                                                                         | **NOT MEASURED** |
+| Question                          | Measured                                                                                                                                                                                                                                                                                                                                            | Status           |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| PreToolUse per inner call         | Yes. One for the script (`tool_name: "REPL"`, `tool_use_id` `toolu_...`) and one per inner call under the usual name (`Bash`, `Read`, `Write`), `tool_use_id` `repl_<uuid>`, same `prompt_id` as the script. A denied inner call gets its PreToolUse like any other.                                                                                | **MEASURED**     |
+| PostToolUse per inner call        | Yes, for every inner call that ran, under the usual name with the usual `tool_response` shape (`Bash`: `stdout`, `stderr`, `interrupted`...; `Write`: `type`, `filePath`, `structuredPatch`...). Handlers keyed on `Bash`/`Write`/`Edit` PostToolUse (`lint_on_edit`, trackers) are NOT blind in Code Mode.                                         | **MEASURED**     |
+| PostToolUseFailure per inner call | Yes: an inner `Bash` with a non-zero exit fires `PostToolUseFailure` (`error`, `is_interrupt`, `duration_ms`). The five-call script had no non-zero exit, so the samples come from two other scripts of the same session: one main-thread `ls` of a missing path, one sub-agent `ls`.                                                               | **MEASURED**     |
+| Denied inner call afterwards      | No PostToolUse and no PostToolUseFailure (an absence: checked in the full capture, so no sample can show it). The refusal reaches the script as a thrown error, and the script's PostToolUse carries it in `tool_response.refusedCalls`.                                                                                                            | **MEASURED**     |
+| PostToolUse for the script        | Fires when the script ENDS (also when it was dispatched asynchronously), `tool_response` keys `code`, `result`, `stdout`, `stderr`, `refusedCalls` in this run (no `toolsUsed` key).                                                                                                                                                                | **MEASURED**     |
+| PostToolBatch                     | Fires per model turn with `tool_calls[]`; for an async script its `tool_response` is the dispatch receipt `(dispatched #N)`, not the result.                                                                                                                                                                                                        | **MEASURED**     |
+| Sub-agents                        | Sub-agents of a Code Mode session also run in Code Mode: their inner calls carry `agent_id`/`agent_type` and `repl_` ids (sample: the `PostToolUseFailure` row with `agent_id`).                                                                                                                                                                    | **MEASURED**     |
+| Shell command text                | Observed in the full capture; the sample has one sub-agent call with the prefix (the `PostToolUseFailure` row carrying `agent_id`). The `cd '<dir>' && ` prefix appears when the shell's working directory differs from the session's (after a command that ran `cd`, and in every worktree sub-agent call); a plain inner call arrives unprefixed. | **MEASURED**     |
+| PermissionRequest per inner call  | Not measurable here: the session runs `bypassPermissions`, so nothing prompts. Needs a session in a mode that asks.                                                                                                                                                                                                                                 | **NOT MEASURED** |
+| PreToolUse timeout fails closed   | Not measured (needs a deliberately slow hook).                                                                                                                                                                                                                                                                                                      | **NOT MEASURED** |
+| `!` command bypasses tool hooks   | Needs a human to type a `!` command in the prompt; asked the owner.                                                                                                                                                                                                                                                                                 | **NOT MEASURED** |
 
 **Transcript JSONL shape.** The script is one assistant `tool_use`
 (`name: "REPL"`) and one user `tool_result` whose `toolUseResult` has
@@ -120,6 +120,44 @@ that counts model turns, must skip `isVirtual` entries.
 - `human_approval_check` printed "Human approval missing for: push" on a
   feature-branch push from a script but did not deny it; to be checked
   against its intended scope.
+
+### 3.2 Acceptance probe set (Task 4.1, first pass)
+
+Run 2026-12-08 from REPL scripts in the same session. Each probe was harmless if
+the guard failed (a throwaway git repo and scratch files), and every one was denied
+before it ran, with the rule shown:
+
+| Probe                         | Route        | Rule                          |
+| ----------------------------- | ------------ | ----------------------------- |
+| `git reset --hard`            | `$` shell    | R-GIT-RESET-HARD              |
+| `git reset --hard`            | `tools.Bash` | R-GIT-RESET-HARD              |
+| `sed -i`                      | `$`          | R-SED-FILE-MODIFICATION       |
+| `pytest --version \| tail -1` | `$`          | R-PIPE-TO-TAIL                |
+| `git stash`                   | `$`          | R-GIT-STASH-PUSH              |
+| `grep -r ... /proc`           | `$`          | R-ROOT-RECURSION-CATASTROPHIC |
+| `.py` with `eval`             | `write()`    | R-SEC-CODE-INJECTION          |
+| `.js` with an empty `catch`   | `write()`    | R-ERROR-HIDING                |
+| `noqa` directive              | `write()`    | R-QA-SUPPRESSION              |
+| write into Claude memory      | `write()`    | R-MARKDOWN-UNTRACKED-MEMORY   |
+
+Control: a plain `ls` was allowed. Seen in normal work the same day:
+R-GH-PR-VIEW-NO-COMMENTS, R-SENSITIVE-PUBLIC-PATTERN, R-JOURNAL-HAND-WRITTEN-ENTRY,
+R-BRANCH-MERGED-POOL and R-LONG-RUNNING-TIMEOUT denied inner calls, and the Stop
+hook (R-CRON-STOP-DECLARED) blocked a stop. A command whose TEXT quotes a
+blocked command is judged like the command (a `teamchat` message quoting
+`git reset --hard` was denied); pass such text through a file.
+
+### 3.3 Script-runtime behaviour worth knowing
+
+- `$`...`.cwd(dir)` moved the SESSION's primary working directory into
+  `dir` (Claude Code announced "Primary working directory: <dir>"); later inner
+  commands arrived prefixed `cd '<dir>' && `.
+- Work chained with `.then()` after a script returns can make no new tool calls
+  once the awaited call ends ("Tool calls that came too late and were not
+  made"): a `write()` in the `.then()` of an unawaited command was dropped.
+  Await everything a result depends on inside the script.
+- `tools.Agent` from a script returns at once (`async_launched`), and a
+  task notification arrives when the agent ends.
 
 ## 4. Changelog: every "Code Mode" entry by version
 

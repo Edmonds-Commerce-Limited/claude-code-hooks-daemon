@@ -53,11 +53,18 @@ Mode on for this repo's own sessions and proves the guards hold there.
 - [x] ✅ **Task 1.2**: Live measurement in a Code Mode session on the installed
   Claude Code: capture `REPL` PreToolUse and PostToolUse payloads, check whether
   PostToolUse and PermissionRequest fire per inner call, and record the
-  transcript JSONL shape of a script with several calls
+  transcript JSONL shape of a script with several calls. Done for everything
+  this bypassPermissions session can show (RESEARCH 3.1); the three items it
+  cannot show moved to Task 1.5
 - [ ] ⬜ **Task 1.3**: Add the captured `REPL` shapes to
   `contracts/claude-code-hooks/` and a `REPL` constant to `ToolName`
 - [x] ✅ **Task 1.4**: Vendor the Code Mode, env-vars, permissions and
   permission-modes pages into `remote-docs/` (PR #505)
+- [ ] ⬜ **Task 1.5**: Measure what Task 1.2 could not: (a) PermissionRequest
+  per inner call, in a session whose permission mode asks; (b) whether a timed
+  out PreToolUse refuses the call in Code Mode (overlaps Task 4.2); (c) whether
+  a `!` command in the prompt bypasses tool hooks (needs a human: the owner was
+  asked on 2026-12-08 to type `! sed -n 1p README.md`)
 
 ### Phase 2: Guard-gap fixes (TDD, before enabling)
 
@@ -86,11 +93,22 @@ Mode on for this repo's own sessions and proves the guards hold there.
   Code Mode produces (`destructive_git`, `bash_safe_mode`, `pipe_blocker`,
   `sed_blocker`, `project_containment`); the quoted `cd` operand is blanked by
   `blank_leading_cd_operand` before the scans (PR #504)
-- [ ] ⬜ **Task 2.5**: Fix PostToolUse- and transcript-dependent handlers found
-  blind to inner calls by Task 1.2
+- [ ] ⬜ **Task 2.5**: Fix the handlers Task 1.2 found wrong in Code Mode (none is
+  blind: every inner call gets PreToolUse and PostToolUse; see RESEARCH 3.1):
+  (a) `long_running_command_guard` R-LONG-RUNNING-TIMEOUT prescribes
+  `run_in_background`, which the REPL refuses; (b) `orchestrator_simulate`
+  counts a main-thread script's `write()`/`edit()` as main-thread writes, so
+  arming Plan 00418 would deny them; (c) `plan_journal_guard` refuses moving
+  an uncommitted, already-stamped entry between checkouts; (d) audit the
+  transcript readers (`core/transcript_reader.py` and its users) for the
+  `isVirtual` inner-call entries, which a turn or pairing count must skip
 - [x] ✅ **Task 2.6**: Add a Code Mode line to `optimal_config_checker` beside the
   agent-teams check. Informational only: it never counts in the `cli check`
   score (PR #503)
+- [ ] ⬜ **Task 2.7**: The Task 2.6 line reports "Code Mode: On" from the env var
+  alone; a resumed non-Code-Mode session showed it while no `REPL` tool was
+  offered (journal 2026-12-08 finding). Report the env var as "requested" and
+  say only the session itself can confirm the tool is offered
 
 ### Phase 3: Enable for this repo
 
@@ -116,7 +134,8 @@ Mode on for this repo's own sessions and proves the guards hold there.
 ### Phase 4: Acceptance
 
 - [ ] ⬜ **Task 4.1**: Run the acceptance-test playbook inside Code Mode, with
-  the blocked calls made from scripts
+  the blocked calls made from scripts. A first probe set of ten guards passed
+  on 2026-12-08 (RESEARCH 3.2); the full playbook is still to run
 - [ ] ⬜ **Task 4.2**: Fault injection: forwarder crash and forwarder timeout
   must refuse a script's call
 - [x] ✅ **Task 4.3**: Record the release consequences under
