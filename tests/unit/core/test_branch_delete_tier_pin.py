@@ -10,7 +10,9 @@ a keep with no decider, a keep then ``complete`` and a request with no reasons d
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -89,18 +91,75 @@ class TestEveryTier:
         ), "a delete tier was added: classify it in this pin"
 
     @pytest.mark.parametrize("tier", sorted(_all_tiers()))
-    def test_only_rejected_voted_deletes_without_a_proof(self, tier: str) -> None:
-        safe = BranchClassification(name="x", tier=tier).is_safe
-        assert safe is (tier in PROOF_TIERS)
-        unproven_deleters = {
-            t for t in _all_tiers() if t not in PROOF_TIERS and t not in NON_DELETING_TIERS
-        }
-        assert unproven_deleters == {TIER_REJECTED_VOTED}
+    def test_a_tier_is_safe_only_when_it_is_a_proof(self, tier: str) -> None:
+        assert BranchClassification(name="x", tier=tier).is_safe is (tier in PROOF_TIERS)
 
     def test_the_voted_tier_is_not_a_proof_tier(self) -> None:
         """It is reached only through the route, never from a classification alone."""
         assert TIER_REJECTED_VOTED not in PROOF_TIERS
         assert BranchClassification(name="x", tier=TIER_REJECTED_VOTED).is_safe is False
+
+
+def _report_tier(monkeypatch: pytest.MonkeyPatch, tier: str) -> None:
+    """Make the classifier report ``tier`` (with no refusal) for the unproven ``feat``."""
+    real = branch_safety.classify_branch
+
+    # Any: the keyword arguments are classify_branch's own, forwarded untouched.
+    def forced(repo: Path, name: str, **kwargs: Any) -> BranchClassification:
+        found = real(repo, name, **kwargs)
+        assert found.tier == branch_safety.TIER_UNPROVEN, "the fixture's work must be unproven"
+        return replace(found, tier=tier, refusal=None)
+
+    monkeypatch.setattr(branch_safety, "classify_branch", forced)
+
+
+#: Every tier the classifier could report that is not a machine proof.
+UNPROOF_TIERS = sorted(_all_tiers() - PROOF_TIERS)
+
+
+class TestTheGatingDecidesWhatDeletesUnprovenWork:
+    """Derived from what ``delete_branches`` DOES with unproven work, not from the constants.
+
+    The fixture's ``feat`` holds a commit nothing else has. For each tier the
+    classifier could report that is not a proof, the delete runs with no vote, and
+    again after vote 1 plus a concession; the tiers under which the work went are
+    read back from the report. A proof tier is left out: reporting one IS the
+    classifier's claim that nothing is lost, which its own tests pin.
+    """
+
+    @pytest.mark.parametrize("tier", UNPROOF_TIERS)
+    def test_no_vote_never_deletes_it_whatever_tier_is_reported(
+        self,
+        tier: str,
+        repo: Path,
+        store: RejectStore,
+        config: BranchRejectConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _report_tier(monkeypatch, tier)
+        assert _delete(repo, _route(repo, store, config)).deleted == ()
+        assert _exists(repo)
+
+    def test_with_the_votes_only_rejected_voted_ever_deletes_it(
+        self,
+        repo: Path,
+        store: RejectStore,
+        config: BranchRejectConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        tip = _git(repo, "rev-parse", "refs/heads/feat").strip()
+        deleted_as: dict[str, set[str | None]] = {}
+        for tier in UNPROOF_TIERS:
+            if not _exists(repo):
+                _git(repo, "branch", "feat", tip)
+            _issue(repo, store)
+            with monkeypatch.context() as patched:
+                _report_tier(patched, tier)
+                report = _delete(repo, _route(repo, store, config))
+            gone = {c.tier for c in report.classifications if c.name in report.deleted}
+            if gone:
+                deleted_as[tier] = gone
+        assert deleted_as == {branch_safety.TIER_UNPROVEN: {TIER_REJECTED_VOTED}}
 
 
 class TestTheVotedTierNeedsTheVotes:

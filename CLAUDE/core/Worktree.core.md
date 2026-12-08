@@ -93,10 +93,15 @@ This is the one home for these habits; other documents point here.
   place; the route never deletes one. A `complete` is a KEEP: finishing and
   merging the work is tracked work (`.claude/hooks-daemon/bin/hooks-daemon branch-reject cite <branch> --work 'Plan NNNNN Task X.Y'`
   or `--work '#N'`) that must end by its date, and past it the branch returns to the vote.
-- **Parking is time-boxed.** A park runs from the first park of the same work
-  and cannot be renewed past `branches.parked.max_age_days`; after that the
-  work is completed or put to the vote. A branch held up by something real is
-  blocked on a named blocker, which is not parking. Design and the decision
+- **Parking is time-boxed.** A park's age runs from the first park of the same
+  work: a re-park with a new reason, or after commits on top of the park, keeps
+  that first clock, so it does not renew the park. A park of different work
+  (history the recorded park is not part of, or after the park was cleared)
+  starts a fresh clock. Past `branches.parked.max_age_days` the park no longer
+  covers later commits and the parked pool reports it stale; complete the work
+  or put it to the vote. Refusing the re-park itself is not built yet. A
+  branch held up by something real is blocked on a named blocker, which is
+  not parking. Design and the decision
   record: `CLAUDE/Plan/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.
 
 ### Hierarchical Structure

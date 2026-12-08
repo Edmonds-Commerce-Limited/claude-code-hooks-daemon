@@ -1373,8 +1373,10 @@ def _classify(
     if verdict.unstarted:
         # Its tip is the default's, so the tip's age says nothing about the branch.
         return BranchRecord(state=BranchState.LIVE, reason=verdict.reason, **fixed, **facts, **own)
-    if row.parked_reason is None and isinstance(local, _RefRow) and local.sha == row.sha:
-        # A park with no trailer commit lives only in the record; its age is the record's.
+    if isinstance(local, _RefRow) and local.sha == row.sha:
+        # A standing park's age runs from the first park of the same work (Plan 00637
+        # D9), so a re-park commit does not make it young again; a park with no
+        # trailer commit lives only in the record and takes its reason from it.
         standing = run.park_records().get(name)
         if standing is not None and park_covers_tip(
             standing,
@@ -1382,8 +1384,9 @@ def _classify(
             max_age_days=run.config.effective_pool_max_age(Pool.PARKED),
             is_ancestor=run.is_ancestor,
         ):
-            facts["parked_reason"] = standing.reason
-            facts["age_days"] = (context.moment - standing.parked_at) / _SECONDS_PER_DAY
+            if row.parked_reason is None:
+                facts["parked_reason"] = standing.reason
+            facts["age_days"] = (context.moment - standing.clock_start) / _SECONDS_PER_DAY
             return BranchRecord(state=BranchState.PARKED, **fixed, **facts, **own)
     if row.parked_reason is not None:
         return BranchRecord(state=BranchState.PARKED, **fixed, **facts, **own)

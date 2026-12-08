@@ -428,15 +428,18 @@ def _with_standing_parks(repo: Path, config: BranchesConfig, refs: list[_Ref]) -
 def _with_standing_park(repo: Path, ref: _Ref, standing: dict[str, ParkRecord]) -> _Ref:
     """``ref`` marked parked when a standing park covers it, else unchanged.
 
-    A local tip with a standing record but no park trailer is a park with no
-    commit: it is parked, and its age is the record's. A remote copy is parked
-    when it is the standing park's own past.
+    A local tip a standing record covers is parked (with or without a park
+    trailer), and its age runs from the first park of the same work (Plan 00637
+    D9), so a re-park does not make it young again. A remote copy is parked when
+    it is the standing park's own past.
     """
     record = standing.get(ref.name)
-    if record is None or ref.parked:
+    if record is None:
         return ref
     if ref.local:
-        return replace(ref, parked=True, committed=float(record.parked_at))
+        return replace(ref, parked=True, committed=float(record.clock_start))
+    if ref.parked:
+        return ref
     if _is_ancestor(repo, ref.tip, record.sha):
         return replace(ref, parked=True)
     return ref

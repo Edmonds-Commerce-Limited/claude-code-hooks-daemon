@@ -282,7 +282,7 @@ class TestRequest:
         self, work: Path, branches: BranchesConfig, route: RejectRoute
     ) -> None:
         """Task 2.4: one window; past its limit a request is still admitted (D5 defers)."""
-        tight = replace(route, config=BranchRejectConfig(refuse_after=1, two_reviewer_after=1))
+        tight = replace(route, config=BranchRejectConfig(refuse_after=1))
         append_ledger(
             tight.ledger_path,
             LedgerLine(
@@ -299,7 +299,8 @@ class TestRequest:
         _, issued = remote_route.issue_remote_requests(
             work, branches, "main", "novel", tight, NO_PR, reasons=REASONS
         )
-        assert len(issued) == 2
+        # Admitted, and still one defender: the full window adds no vote (D5).
+        assert len(issued) == 1
 
 
 class TestRetire:

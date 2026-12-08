@@ -89,7 +89,7 @@ bundle is removed.
   `branch-reject report [--hours N]` prints one line per retired remote
   branch, and the digest lists it as `(remote)`. Open: a live check on any
   seat, folded into Task 4.5's acceptance (the bundle field goes with D8; the
-  seat no longer matters after D3). Closed by D3 and D8 (Task 4.5's report line). Closed by D3 and D8 (Task 4.5's report line).
+  seat no longer matters after D3). Closed by D3 and D8 (Task 4.5's report line).
 
 ### Phase 4: Three-vote removal, no bundles, time-boxed parking
 
@@ -129,8 +129,7 @@ session.
   keep-then-complete runs (still open: the live runs need a real session).
   Built: `plan_vote` picks the vote; the `hooks-daemon-branch-reject-decider`
   agent; unresolved threads are evidence (`open_review_evidence`), not a
-  refusal. `two_reviewer_after` still asks two defenders (D5 says it should
-  not; left for Task 4.9 with the config change).
+  refusal. Task 4.9 removed `two_reviewer_after`, so vote 2 is one defender (D5).
 - [x] ✅ **Task 4.4** (D7): KEEP creates completion work that must end. Only a
   vote-3 `complete` writes the completion record (`branch-keep` machinery, Plan
   00641 date rule) citing a plan task or issue; uncited keeps are named by the
@@ -170,7 +169,12 @@ session.
   `branch-reject request`). Tests: `test_branch_park.py`,
   `test_branch_park_record.py`, sweep and stop-guard tests (the stop verdict
   is a block). Acceptance: live re-park of an expired park refused with both
-  routes.
+  routes. Built under Task 4.9's review: the park clock (`ParkRecord.clock_start`,
+  `test_branch_park_clock.py`) carries the first park through a re-park of the
+  same work and resets for different work; the coverage check, the inventory
+  and the creation pools age a park by it. Open: the re-park refusal, the
+  expired park in the open pool, the stop-guard block and the two routes; an
+  unpark then re-park still starts a fresh clock.
 - [ ] ⬜ **Task 4.7** (D10): BLOCKED state. `branch-block <branch> --on <ref>`
   (issue, PR, plan, branch; unresolvable refuses; a branch blocker that is
   parked or blocked refuses, so no cycles); own pool line; no park clock;
@@ -194,10 +198,13 @@ session.
   Built: Branch Practice in `Worktree.core.md` (template and deployed copy,
   byte-identical), agent versions 1.2.1 and 1.0.1, release note 124, pin test
   `tests/unit/core/test_branch_delete_tier_pin.py`; no config key changed
-  beyond `bundle_dir` (manifest v3.79.0 holds it). Follow-ups, not small:
-  `two_reviewer_after` still asks two defenders (D5 says it must not;
-  removing it is a config-key removal touching the model,
-  `reviewers_for_rate` and about ten tests); a delayed decider `remove` can
+  beyond `bundle_dir` and `two_reviewer_after` (manifest v3.79.0 holds
+  both). Review fixes: vote 2 is always one defender (`DEFENDERS_PER_VOTE`,
+  the digest reports `deferring`); the park clock runs from the first park
+  (Task 4.6 note); the tier pin derives what deletes unproven work from
+  `delete_branches` itself, and `delete_branches` now refuses any reported
+  tier that is neither a proof nor routed through the votes. Follow-ups, not
+  small: a delayed decider `remove` can
   expire before the rate window reopens; citations are checked for shape
   only; the sweep counts a parked kept branch as parked. The independent
   review remains.

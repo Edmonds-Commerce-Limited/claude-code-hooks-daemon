@@ -57,6 +57,13 @@ _REASON_KEY = "hooksDaemonParkedReason"
 _AT_KEY = "hooksDaemonParkedAt"
 _BY_KEY = "hooksDaemonParkedBy"
 _RECORD_KEYS = (_SHA_KEY, _REASON_KEY, _AT_KEY, _BY_KEY)
+#: When the FIRST park of the same work was made (Plan 00637 D9). Optional: a
+#: record written without it starts its clock at ``_AT_KEY``.
+_FIRST_AT_KEY = "hooksDaemonParkedFirstAt"
+_ALL_RECORD_KEYS = (*_RECORD_KEYS, _FIRST_AT_KEY)
+
+#: ``git config --unset-all`` exit status for "no such key".
+_CONFIG_UNSET_ABSENT = 5
 #: A parked-at epoch: an optional sign, then at most 18 ASCII digits, which
 #: ``int()`` always reads (it refuses a string past 4300 digits).
 _INTEGER = re.compile(r"[+-]?[0-9]{1,18}")
@@ -90,6 +97,17 @@ class ParkRecord:
     reason: str
     parked_at: int
     parked_by: str
+    #: When the first park of the same work was made, when that was before
+    #: ``parked_at``; None when this park is the first (or for a record written
+    #: before this field existed): the clock then starts at ``parked_at``.
+    first_parked_at: int | None = None
+
+    @property
+    def clock_start(self) -> int:
+        """Where the park's time box starts: the first park of the same work (D9)."""
+        if self.first_parked_at is None:
+            return self.parked_at
+        return min(self.first_parked_at, self.parked_at)
 
 
 def _record_key(name: str, key: str) -> str:
@@ -108,6 +126,11 @@ def write_park_record(repo: Path, name: str, record: ParkRecord) -> None:
     # shared config lock on its own (N621).
     for key, value in values.items():
         _config_write(repo, _record_key(name, key), value)
+    first_key = _record_key(name, _FIRST_AT_KEY)
+    if record.clock_start < record.parked_at:
+        _config_write(repo, first_key, str(record.clock_start))
+    else:
+        _config_unset_optional(repo, first_key)
 
 
 def read_park_record(repo: Path, name: str) -> ParkRecord | None:
@@ -122,7 +145,7 @@ def read_park_records(repo: Path) -> dict[str, ParkRecord]:
     is left out: an unreadable record is not a park, so every guard judges that
     branch as unparked, which is never laxer than the record it could not read.
     """
-    pattern = rf"^branch\..+\.({'|'.join(k.lower() for k in _RECORD_KEYS)})$"
+    pattern = rf"^branch\..+\.({'|'.join(k.lower() for k in _ALL_RECORD_KEYS)})$"
     result = run_git(repo, "config", "-z", "--get-regexp", pattern)
     if result.returncode == _CONFIG_KEY_ABSENT:
         return {}
@@ -152,7 +175,15 @@ def _record_from_fields(name: str, found: dict[str, str]) -> ParkRecord | None:
     if _INTEGER.fullmatch(at.strip()) is None:
         logger.warning("park record of %s has a non-integer %s; ignored", name, _AT_KEY)
         return None
-    return ParkRecord(sha.strip(), reason.strip(), int(at.strip()), by.strip())
+    first = found.get(_FIRST_AT_KEY.lower(), "").strip()
+    first_at: int | None = None
+    if _INTEGER.fullmatch(first) is not None:
+        # Only an EARLIER first park is kept: a first park after the latest one
+        # cannot be, so the record then starts its clock at its own park.
+        first_at = int(first) if int(first) < int(at.strip()) else None
+    elif first:
+        logger.warning("park record of %s has a non-integer %s; ignored", name, _FIRST_AT_KEY)
+    return ParkRecord(sha.strip(), reason.strip(), int(at.strip()), by.strip(), first_at)
 
 
 def clear_park_record(repo: Path, name: str) -> ParkRecord | None:
@@ -162,7 +193,18 @@ def clear_park_record(repo: Path, name: str) -> ParkRecord | None:
         return None
     for key in _RECORD_KEYS:
         _config_write(repo, "--unset-all", _record_key(name, key))
+    _config_unset_optional(repo, _record_key(name, _FIRST_AT_KEY))
     return record
+
+
+def _config_unset_optional(repo: Path, key: str) -> None:
+    """``git config --unset-all <key>``, where an absent key is not an error."""
+    try:
+        result = run_git_config_write(repo, "--unset-all", key)
+    except GitConfigLockError as exc:
+        raise BranchParkError(str(exc)) from exc
+    if result.returncode not in (0, _CONFIG_UNSET_ABSENT):
+        raise BranchParkError(f"git config failed: {result.stderr.strip()}")
 
 
 def _recorded_park_names(repo: Path) -> list[str]:
@@ -198,7 +240,8 @@ def park_covers_tip(
       stays visible with its reason.
     - the parked commit is an ancestor of the tip (later commits landed on top of
       it): the park FOLLOWS the branch, for EVERY park (not only one whose push was
-      refused), and only while the park is no older than ``max_age_days``.
+      refused), and only while the park is no older than ``max_age_days``, counted
+      from the first park of the same work (:attr:`ParkRecord.clock_start`, D9).
     - anything else (rewritten or unrelated history, or a follow past
       ``max_age_days``): the park does not cover the tip.
 
@@ -208,7 +251,7 @@ def park_covers_tip(
     """
     if park.sha == tip:
         return True
-    if (time.time() - park.parked_at) / _SECONDS_PER_DAY > max_age_days:
+    if (time.time() - park.clock_start) / _SECONDS_PER_DAY > max_age_days:
         return False
     return is_ancestor(park.sha, tip)
 
@@ -612,7 +655,25 @@ def _record_park(repo: Path, name: str, sha: str, reason: str, *, clear: bool) -
         clear_park_record(repo, name)
         return
     user = run_git(repo, "config", "user.name").stdout.strip() or "unknown"
-    write_park_record(repo, name, ParkRecord(sha, reason, int(time.time()), user))
+    now = int(time.time())
+    write_park_record(
+        repo, name, ParkRecord(sha, reason, now, user, _first_park_of(repo, name, sha, now))
+    )
+
+
+def _first_park_of(repo: Path, name: str, sha: str, now: int) -> int:
+    """When the first park of the work now parked at ``sha`` was made (Plan 00637 D9).
+
+    A standing record whose park commit is ``sha`` or one of its ancestors is the
+    same work parked again (a new reason, or commits since), so its clock carries
+    over and a re-park does not renew the time box. Anything else (no record, or
+    history the recorded park is not part of) is different work: a fresh clock.
+    """
+    existing = read_park_record(repo, name)
+    if existing is None:
+        return now
+    same = run_git(repo, "merge-base", "--is-ancestor", existing.sha, sha)
+    return existing.clock_start if same.returncode == 0 else now
 
 
 def _restore_tip(
