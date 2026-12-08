@@ -39,6 +39,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import pairwise
 from typing import Final
 
 from claude_code_hooks_daemon.utils.command_position import (
@@ -103,6 +104,7 @@ WHY_TEAMCHAT_STDIN: Final[str] = "teamchat stdin"
 WHY_PRINTED: Final[str] = "printed text"
 WHY_GIT_MESSAGE: Final[str] = "git message"
 WHY_GH_BODY: Final[str] = "gh body"
+WHY_GH_TITLE: Final[str] = "gh title or notes"
 WHY_SEARCH_PATTERN: Final[str] = "search pattern"
 
 _WHY_COMMAND: Final[str] = "command name"
@@ -218,8 +220,52 @@ _GIT_MESSAGE_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"commit", "tag", "m
 _GIT_NOTES: Final[tuple[str, str]] = ("notes", "add")
 _GIT_MESSAGE_FLAGS: Final[frozenset[str]] = frozenset({"-m", "--message"})
 _GIT_FILE_FLAGS: Final[frozenset[str]] = frozenset({"-F", "--file"})
-_GIT_MESSAGE_CLUSTER: Final[re.Pattern[str]] = re.compile(r"-[A-Za-z]*m")
+#: A short cluster ending in `-m`; every letter before it is a flag that takes
+#: no value (a value-taking letter would swallow the rest of the cluster).
+_GIT_MESSAGE_CLUSTER: Final[re.Pattern[str]] = re.compile(r"-[aqvnef]*m")
+#: `s` is left out: `git merge -s` takes a strategy as its value.
+_GIT_BOOLEAN_SHORT: Final[re.Pattern[str]] = re.compile(r"-[aqvnef]+")
+#: Long flags of commit, tag and merge that take no value.
+_GIT_BOOLEAN_LONG: Final[frozenset[str]] = frozenset(
+    {
+        "--all",
+        "--amend",
+        "--allow-empty",
+        "--annotate",
+        "--dry-run",
+        "--edit",
+        "--ff",
+        "--force",
+        "--include",
+        "--no-commit",
+        "--no-edit",
+        "--no-ff",
+        "--no-post-rewrite",
+        "--no-status",
+        "--no-verify",
+        "--only",
+        "--porcelain",
+        "--quiet",
+        "--short",
+        "--sign",
+        "--signoff",
+        "--status",
+        "--verbose",
+    }
+)
+#: Long flags that take no value on `git merge` only: `git commit --squash`
+#: takes a commit as its value, so on commit it would swallow a following `-m`.
+_GIT_MERGE_BOOLEAN_LONG: Final[frozenset[str]] = frozenset({"--squash"})
+_GIT_MERGE: Final[str] = "merge"
+_END_OF_OPTIONS: Final[str] = "--"
 _STDIN: Final[str] = "-"
+
+
+def _is_git_boolean_flag(word: str, subcommand: str | None) -> bool:
+    """Whether ``word`` is a flag of ``subcommand`` known to take no value."""
+    if subcommand == _GIT_MERGE and word in _GIT_MERGE_BOOLEAN_LONG:
+        return True
+    return word in _GIT_BOOLEAN_LONG or _GIT_BOOLEAN_SHORT.fullmatch(word) is not None
 
 
 def _git(args: list[_Word]) -> _Roles | None:
@@ -250,9 +296,9 @@ def _git(args: list[_Word]) -> _Roles | None:
         return roles
     while index < len(args):
         value = args[index].value or ""
-        if value in _GIT_MESSAGE_FLAGS or (
-            not value.startswith("--") and _GIT_MESSAGE_CLUSTER.fullmatch(value)
-        ):
+        if value == _END_OF_OPTIONS:
+            break
+        if value in _GIT_MESSAGE_FLAGS or _GIT_MESSAGE_CLUSTER.fullmatch(value):
             if index + 1 < len(args):
                 roles[index + 1] = (WordRole.MESSAGE, WHY_GIT_MESSAGE)
             index += 2
@@ -268,6 +314,10 @@ def _git(args: list[_Word]) -> _Roles | None:
         elif value.startswith("--file=") or (value.startswith("-F") and len(value) > 2):
             roles[index] = (WordRole.FILE_OPERAND, _WHY_OPERAND)
             index += 1
+        elif value.startswith("-") and not _is_git_boolean_flag(value, subcommand):
+            # An option this reader does not know may take the next word as its
+            # value (even one that starts with `-`), so no later `-m` is trusted.
+            break
         else:
             index += 1
     return roles
@@ -280,11 +330,37 @@ _GH_PROSE: Final[dict[str, frozenset[str]]] = {
     "pr": frozenset({"create", "comment", "edit", "review", "merge"}),
     "release": frozenset({"create", "edit"}),
 }
+_GH_BODY_FLAGS: Final[frozenset[str]] = frozenset({"--body", "-b"})
 _GH_PROSE_FLAGS: Final[dict[str, frozenset[str]]] = {
     "issue": frozenset({"--body", "-b", "--title", "-t"}),
     "pr": frozenset({"--body", "-b", "--title", "-t"}),
     "release": frozenset({"--notes", "-n", "--title", "-t"}),
 }
+#: Flags of the prose commands that take a value which is neither prose nor a file.
+_GH_OTHER_VALUE_FLAGS: Final[frozenset[str]] = frozenset(
+    {
+        "--repo",
+        "-R",
+        "--label",
+        "-l",
+        "--assignee",
+        "-a",
+        "--base",
+        "-B",
+        "--head",
+        "-H",
+        "--milestone",
+        "-m",
+        "--project",
+        "-p",
+        "--reviewer",
+        "-r",
+    }
+)
+#: Flags that take no value.
+_GH_BOOLEAN_FLAGS: Final[frozenset[str]] = frozenset(
+    {"--web", "-w", "--draft", "-d", "--fill", "--editor", "-e", "--edit-last", "--prerelease"}
+)
 _GH_FILE_FLAGS: Final[dict[str, frozenset[str]]] = {
     "issue": frozenset({"--body-file", "-F"}),
     "pr": frozenset({"--body-file", "-F"}),
@@ -302,12 +378,30 @@ def _gh(args: list[_Word]) -> _Roles | None:
         0: (WordRole.NON_PATH, _WHY_SUBCOMMAND),
         1: (WordRole.NON_PATH, _WHY_SUBCOMMAND),
     }
-    for index in range(2, len(args) - 1):
+    index = 2
+    while index < len(args) - 1:
         value = args[index].value
-        if value in _GH_PROSE_FLAGS[group]:
+        if value in _GH_BODY_FLAGS and value in _GH_PROSE_FLAGS[group]:
             roles[index + 1] = (WordRole.MESSAGE, WHY_GH_BODY)
+        elif value in _GH_PROSE_FLAGS[group]:
+            roles[index + 1] = (WordRole.MESSAGE, WHY_GH_TITLE)
         elif value in _GH_FILE_FLAGS[group]:
             roles[index + 1] = (WordRole.FILE_OPERAND, _WHY_OPERAND)
+        elif value in _GH_OTHER_VALUE_FLAGS:
+            pass
+        elif value == _END_OF_OPTIONS or (
+            (value or "").startswith("-")
+            and value not in _GH_BOOLEAN_FLAGS
+            and (value or "").partition("=")[0] not in _GH_OTHER_VALUE_FLAGS
+        ):
+            # An option this reader does not know may take the next word as its
+            # value, even `-b`, so no later body flag is trusted.
+            break
+        else:
+            index += 1
+            continue
+        # The word after a value flag is that flag's value, never a flag itself.
+        index += 2
     for index, arg in enumerate(args):
         flag, equals, _value = (arg.value or "").partition("=")
         if equals and flag in _GH_FILE_FLAGS[group]:
@@ -518,6 +612,28 @@ def output_reaches_only_receivers(command: str, statement_span: tuple[int, int])
     if statement_span not in spans:
         return False
     return _only_receivers(_stage_texts(command, spans, spans.index(statement_span)))
+
+
+def every_pipe_stage_is_receiver(command: str) -> bool:
+    """Whether every stage that follows a `|` anywhere in ``command`` is a :data:`RECEIVERS` stage.
+
+    A stored text (a git message) may be read back by a later pipe and run
+    (`git log -1 --format=%B | sh`), so a guard that blanks stored messages
+    needs every piped stage to be one that runs and opens nothing it is fed.
+
+    Args:
+        command: The whole Bash command.
+
+    Returns:
+        False when any piped stage is not a receiver, or the command is unreadable.
+    """
+    spans = segment_spans(command)
+    stages = [
+        command[start:end]
+        for (_, previous_end), (start, end) in pairwise(spans)
+        if command[previous_end:start] == _PIPE
+    ]
+    return _only_receivers(stages)
 
 
 @dataclass(frozen=True)
@@ -735,12 +851,29 @@ def message_spans(command: str) -> tuple[tuple[int, int], ...]:
     )
 
 
-def without_message_text(command: str, placeholder: str = "MESSAGE_TEXT") -> str:
+def without_message_text(
+    command: str,
+    placeholder: str = "MESSAGE_TEXT",
+    *,
+    reasons: frozenset[str] | None = None,
+) -> str:
     """``command`` with each MESSAGE word (quotes included) replaced by ``placeholder``.
 
     Unchanged when the command is incomplete, since it then has no MESSAGE word.
+
+    Args:
+        command: The whole Bash command.
+        placeholder: The text put in place of each blanked word.
+        reasons: When given, only MESSAGE words whose ``why`` is in it are blanked
+            (a guard that still counts printed text as a mention passes the
+            teamchat, git and gh reasons only).
     """
-    for start, end in reversed(message_spans(command)):
+    spans = sorted(
+        (word.start, word.end)
+        for word in classify_command(command).words
+        if word.role is WordRole.MESSAGE and (reasons is None or word.why in reasons)
+    )
+    for start, end in reversed(spans):
         command = command[:start] + placeholder + command[end:]
     return command
 

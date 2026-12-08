@@ -42,15 +42,15 @@ The design's open questions are settled here as engineering calls, each reversib
 
 ### Phase 0: helper
 
-- [ ] ⬜ **Task 0.1**: `utils/word_roles.py` plus unit tests, covering the whole DESIGN.md matrix at helper level. Add a probe test for each out-of-scope handler. No handler change.
+- [ ] 🔄 **Task 0.1**: `utils/word_roles.py` plus unit tests, covering the whole DESIGN.md matrix at helper level. Add a probe test for each out-of-scope handler. No handler change. Done in PR #502: the helper and its matrix tests. Open: the per-handler probe tests were not written; Task 7.1 depends on them.
 
 ### Phase 1: destructive_git and git_stash (#486)
 
-- [ ] ⬜ **Task 1.1**: `command_position` gains `message_receivers` (default False). destructive_git and git_stash opt in, and the teamchat message verbs become receivers.
+- [x] ✅ **Task 1.1**: `command_position` gains `message_receivers` (default False). destructive_git and git_stash opt in, and the teamchat message verbs become receivers. PR #502; a wrapper named by a path is not a wrapper (security review).
 
 ### Phase 2-5: secret_file_guard (#478)
 
-- [ ] ⬜ **Task 2.1**: message-sink widening, fault A (teamchat stdin, git/gh messages).
+- [x] ✅ **Task 2.1**: message-sink widening, fault A (teamchat stdin, git/gh messages). git and gh message text is relaxed only when every piped stage is a receiver; heredoc and here-string input to teamchat stays on the stricter `message_sink_view` path.
 - [ ] ⬜ **Task 3.1**: quote-aware directory walk, fault C (a quoted `cd`, `..` or `[^ ]` is no longer a move). The full DENY set covers real `cd`, `..` and `bash -c 'cd …'`.
 - [ ] ⬜ **Task 4.1**: NON_PATH words (a `timeout` duration) are no longer judged as path reads, fault D1.
 - [ ] ⬜ **Task 5.1**: awk pattern text as MESSAGE, fault B. `ARGV`/`ARGC` are added to the awk escape markers, which hardens the existing stage check against the bypass found in design.
@@ -59,6 +59,7 @@ The design's open questions are settled here as engineering calls, each reversib
 
 - [ ] ⬜ **Task 6.1**: opt the remaining `command_position` users in to `message_receivers`, one per PR, with curl_pipe_shell last.
 - [ ] ⬜ **Task 7.1**: sed_blocker, then the path-reading guards, only if their Phase 0 probes show hits.
+- [ ] ⬜ **Task 7.2**: retire `blank_leading_cd_operand` (`utils/shell_segmentation.py`, Plan 00650 PR #504) once pipe_blocker, destructive_git and sed_blocker read word roles: the quoted `cd` directory is then a FILE_OPERAND and needs no blanking pass of its own.
 
 ## Success Criteria
 

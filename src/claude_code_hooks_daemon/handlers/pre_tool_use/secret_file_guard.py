@@ -84,6 +84,13 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
 )
+from claude_code_hooks_daemon.utils.word_roles import (
+    WHY_GH_BODY,
+    WHY_GIT_MESSAGE,
+    WHY_TEAMCHAT_STDIN,
+    every_pipe_stage_is_receiver,
+    without_message_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -313,6 +320,18 @@ def _holds_search_or_glob(hook_input: dict[str, Any]) -> bool:
         return True
 
 
+#: The MESSAGE words this guard stops counting as mentions (Plan 00651 P2): text
+#: posted to a teamchat verb on stdin, a git message, a gh body. Printed text
+#: (`echo`, `printf` to anything else) and search patterns stay mentions.
+_RELAXED_MESSAGE_KINDS: Final[frozenset[str]] = frozenset(
+    {WHY_TEAMCHAT_STDIN, WHY_GIT_MESSAGE, WHY_GH_BODY}
+)
+
+
+#: The kind that is posted to a sink that cannot run it, safe whatever else is piped.
+_POSTED_KINDS: Final[frozenset[str]] = frozenset({WHY_TEAMCHAT_STDIN})
+
+
 def _judged_bash_command(command: str) -> str:
     """The Bash command text the guard judges: quoted bodies only a text reader reads, blanked.
 
@@ -324,7 +343,12 @@ def _judged_bash_command(command: str) -> str:
     sink = message_sink_view(command)
     if sink is not None:
         return sink
-    return strip_quoted_heredoc_bodies(command, text_readers_only=True)
+    # A stored (git, gh) message can be read back by a later pipe and run, so
+    # those kinds relax only when every piped stage of the command is a receiver.
+    kinds = _RELAXED_MESSAGE_KINDS if every_pipe_stage_is_receiver(command) else _POSTED_KINDS
+    return strip_quoted_heredoc_bodies(
+        without_message_text(command, reasons=kinds), text_readers_only=True
+    )
 
 
 def _unplaced_route(hook_input: dict[str, Any]) -> str:
