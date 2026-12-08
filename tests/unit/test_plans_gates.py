@@ -12,6 +12,9 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
+from claude_code_hooks_daemon.handlers.pre_tool_use.conflict_marker_commit_gate import (
+    ConflictScanError,
+)
 from claude_code_hooks_daemon.plans_meta import (
     PlansError,
     PlansMeta,
@@ -195,6 +198,28 @@ class TestPushGate:
             push_plans(meta)
         assert _SECRET_TERM not in str(raised.value)
         assert "secret word list" in str(raised.value)
+        assert _git(origin, "branch", "--list", "plans").strip() == ""
+
+    def test_push_refuses_a_conflict_marker_that_bypassed_the_commit_gate(
+        self, meta: PlansMeta, tmp_path: Path
+    ) -> None:
+        origin = self._with_origin(meta, tmp_path)
+        self._raw_commit(meta, "text\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n")
+        with pytest.raises(PlansError, match="conflict marker"):
+            push_plans(meta)
+        assert _git(origin, "branch", "--list", "plans").strip() == ""
+
+    def test_push_refuses_when_the_marker_scan_cannot_run(
+        self, meta: PlansMeta, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        origin = self._with_origin(meta, tmp_path)
+
+        def broken(*_args: object, **_kwargs: object) -> str:
+            raise ConflictScanError("git grep failed")
+
+        monkeypatch.setattr("claude_code_hooks_daemon.plans_gates.range_marker_report", broken)
+        with pytest.raises(PlansError, match="could not run"):
+            push_plans(meta)
         assert _git(origin, "branch", "--list", "plans").strip() == ""
 
     def test_push_refuses_when_the_gate_cannot_run(

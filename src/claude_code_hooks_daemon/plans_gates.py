@@ -19,6 +19,7 @@ from claude_code_hooks_daemon.config.models import Config, handler_options
 from claude_code_hooks_daemon.constants import HandlerID
 from claude_code_hooks_daemon.handlers.pre_tool_use.conflict_marker_commit_gate import (
     ConflictScanError,
+    range_marker_report,
     staged_marker_report,
 )
 from claude_code_hooks_daemon.handlers.pre_tool_use.sensitive_content import (
@@ -104,6 +105,12 @@ def run_push_gates(project_root: Path, worktree: Path, base: str) -> None:
         raise GateDenied(f"sensitive-content check could not run: {exc}") from exc
     if findings:
         raise GateDenied("sensitive content in unpushed commits: " + "; ".join(findings))
+    try:
+        markers = range_marker_report(worktree, base)
+    except ConflictScanError as exc:
+        raise GateDenied(f"conflict marker check could not run: {exc}") from exc
+    if markers:
+        raise GateDenied(f"conflict marker found on an added line in unpushed commits:\n{markers}")
 
 
 def _run_plan_qa(config: Config, worktree: Path, message: str) -> None:

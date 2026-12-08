@@ -170,6 +170,22 @@ class _Source:
 
     working_tree: bool
     pathspecs: tuple[str, ...] = ()
+    # A commit range: what HEAD adds beyond ``base`` (a commit or tree), not the index.
+    base: str = ""
+
+    @property
+    def tree_args(self) -> tuple[str, ...]:
+        """The tree-ish argument ``git grep`` / ``check-attr`` reads this source from."""
+        if self.base:
+            return (_HEAD,)
+        return () if self.working_tree else (_INDEX_TARGET,)
+
+    @property
+    def diff_args(self) -> tuple[str, ...]:
+        """The ``git diff`` arguments naming what this source is compared against."""
+        if self.base:
+            return (self.base, _HEAD)
+        return (_HEAD,) if self.working_tree else (_INDEX_TARGET,)
 
 
 @dataclass(frozen=True)
@@ -289,16 +305,23 @@ def _recorded_paths(directory: Path, source: _Source, has_head: bool) -> set[str
         # Nothing to diff against: every tracked path is new.
         output = _git_or_raise(directory, "ls-files", "-z", "--full-name", *pathspec_args)
         return set(_nul_separated(output))
-    target = _HEAD if source.working_tree else _INDEX_TARGET
     output = _git_or_raise(
-        directory, "diff", target, "--name-only", "-z", _DIFF_FILTER, *_DIFF_FLAGS, *pathspec_args
+        directory,
+        "diff",
+        *source.diff_args,
+        "--name-only",
+        "-z",
+        _DIFF_FILTER,
+        *_DIFF_FLAGS,
+        *pathspec_args,
     )
     return set(_nul_separated(output))
 
 
 def _marker_sizes(root: Path, source: _Source, paths: list[str]) -> dict[str, int]:
     """Each path's ``conflict-marker-size``, from the tree ``source`` records."""
-    tree = () if source.working_tree else (_INDEX_TARGET,)
+    # A range is read from HEAD, which is what the checked-out worktree holds.
+    tree = () if source.base or source.working_tree else (_INDEX_TARGET,)
     sizes: dict[str, int] = {}
     for start in range(0, len(paths), _ATTR_CHUNK):
         output = _git_or_raise(
@@ -328,18 +351,18 @@ def _grep(
     The paths are repository-relative and read literally, so a name holding
     ``*``, ``?``, ``[`` or a leading ``:`` is that file and nothing wider.
     """
-    tree = () if source.working_tree else (_INDEX_TARGET,)
+    tree = source.tree_args
     output: list[str] = []
     for start in range(0, len(paths), _ATTR_CHUNK):
         result = run_git(
             root,
             "--literal-pathspecs",
             "grep",
-            *tree,
             *flags,
             *_GREP_FLAGS,
             "-e",
             prefilter,
+            *tree,
             _PATHSPEC_SEPARATOR,
             *paths[start : start + _ATTR_CHUNK],
         )
@@ -356,6 +379,8 @@ def _grep(
 
 def _whole_text(root: Path, source: _Source, path: str) -> str:
     """The content ``source`` records for ``path``."""
+    if source.base:
+        return _git_or_raise(root, "cat-file", "blob", f"{_HEAD}:{path}")
     if not source.working_tree:
         return _git_or_raise(root, "cat-file", "blob", f":0:{path}")
     try:
@@ -380,13 +405,13 @@ def _candidate_lines(
     """
     problems: list[_UnreadableTree] = []
     stream, problem = _grep(root, source, paths, prefilter, "-I")
-    found = _parse_grep_stream(stream)
+    found = _parse_grep_stream(stream, _tree_prefix(source))
     if problem is not None:
         problems.append(problem)
     listing, problem = _grep(root, source, paths, prefilter, "--text", "-l")
     if problem is not None:
         problems.append(problem)
-    for path in _nul_separated(listing):
+    for path in (_unprefixed(entry, source) for entry in _nul_separated(listing)):
         if path in found:
             continue
         try:
@@ -399,7 +424,17 @@ def _candidate_lines(
     return found, problems
 
 
-def _parse_grep_stream(stream: str) -> dict[str, list[tuple[int, str]]]:
+def _tree_prefix(source: _Source) -> str:
+    """What ``git grep <tree>`` prefixes every path with (``HEAD:``); nothing for the index."""
+    return f"{_HEAD}:" if source.base else ""
+
+
+def _unprefixed(entry: str, source: _Source) -> str:
+    prefix = _tree_prefix(source)
+    return entry[len(prefix) :] if prefix and entry.startswith(prefix) else entry
+
+
+def _parse_grep_stream(stream: str, prefix: str = "") -> dict[str, list[tuple[int, str]]]:
     """``git grep -n -z`` output as numbered lines by path.
 
     ``-z`` writes ``path NUL line-number NUL text NEWLINE``, and a path may
@@ -416,7 +451,7 @@ def _parse_grep_stream(stream: str) -> dict[str, list[tuple[int, str]]]:
             break
         if text_end < 0:
             text_end = len(stream)
-        path = stream[position:path_end]
+        path = stream[position:path_end].removeprefix(prefix)
         number = stream[path_end + 1 : number_end]
         if number.isdigit():
             found.setdefault(path, []).append((int(number), stream[number_end + 1 : text_end]))
@@ -428,12 +463,11 @@ def _added_line_numbers(root: Path, source: _Source, path: str, has_head: bool) 
     """Line numbers ``path`` gains in this commit; None means every line is new."""
     if source.working_tree and not has_head:
         return None
-    target = _HEAD if source.working_tree else _INDEX_TARGET
     output = _git_or_raise(
         root,
         "--literal-pathspecs",
         "diff",
-        target,
+        *source.diff_args,
         "--unified=0",
         "--no-color",
         # A `-diff` file would otherwise print "Binary files differ" and no hunk.
@@ -532,6 +566,26 @@ def staged_marker_report(root: Path) -> str | None:
     try:
         findings, problems = _findings(
             root, root, _Source(working_tree=False), lambda _root, _path: False
+        )
+    except _UnreadableTree as exc:
+        raise ConflictScanError(str(exc)) from exc
+    if problems:
+        raise ConflictScanError("; ".join(str(problem) for problem in problems))
+    return _findings_block(findings) if findings else None
+
+
+def range_marker_report(root: Path, base: str) -> str | None:
+    """The ``file:line`` report of conflict markers on lines ``base..HEAD`` adds in ``root``.
+
+    The check ``plans push`` runs on what a push would publish. ``base`` is a
+    commit or a tree. ``None`` when clean.
+
+    Raises:
+        ConflictScanError: git could not answer, so nothing can be said.
+    """
+    try:
+        findings, problems = _findings(
+            root, root, _Source(working_tree=False, base=base), lambda _root, _path: False
         )
     except _UnreadableTree as exc:
         raise ConflictScanError(str(exc)) from exc
