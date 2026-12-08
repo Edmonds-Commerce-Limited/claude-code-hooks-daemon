@@ -109,7 +109,7 @@ class TestRequest:
         assert code == 1
         assert "main" in err
 
-    def test_a_keep_on_this_tip_is_refused(
+    def test_a_keep_on_this_tip_issues_the_decider(
         self, project: Path, store: RejectStore, capsys: pytest.CaptureFixture[str]
     ) -> None:
         store.write_keep(
@@ -122,9 +122,9 @@ class TestRequest:
                 recorded_at=1.0,
             )
         )
-        code, _, err = _run(project, capsys)
-        assert code == 1
-        assert "final" in err
+        code, out, _ = _run(project, capsys)
+        assert code == 0
+        assert "hooks-daemon-branch-reject-decider" in out
 
     def test_a_missing_branch_is_refused(
         self, project: Path, capsys: pytest.CaptureFixture[str]

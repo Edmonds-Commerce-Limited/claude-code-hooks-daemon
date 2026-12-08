@@ -12,8 +12,9 @@ This module answers questions and writes the records; it grants nothing. It hold
 - the state store of requests, dispatch bindings, verdicts and keeps (:class:`RejectStore`);
 - verdict validation (:func:`verdict_problems`, :func:`verdict_set_problems`), where an
   empty list is the only pass and every failure to read is a problem, never a pass;
-- request admission from the keep history, the removal rate and the unresolved review
-  attempts (:func:`admit_request`, :func:`unresolved_attempts`);
+- which vote a request dispatches, vote 2 (the defender) or vote 3 (the decider), from
+  the verdicts on the tip and the unresolved review attempts (:func:`plan_vote`,
+  :func:`unresolved_attempts`);
 - the append-only removal ledger (:func:`append_ledger`, :func:`read_ledger`).
 
 Slice 2 wires it into ``delete-branch`` (via :class:`RejectRoute`), the
@@ -31,7 +32,8 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -39,7 +41,9 @@ from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_records import branch_identities, identity
 from claude_code_hooks_daemon.core.branch_reject_markers import (
+    DECIDER_AGENT_TYPE,
     PROMPT_MARKER,
+    REVIEW_AGENT_TYPES,
     REVIEWER_AGENT_TYPE,
     prompt_nonce,
 )
@@ -63,6 +67,19 @@ MAX_REASONS_CHARS = 1000
 DECISION_CONCEDE = "concede"
 DECISION_KEEP = "keep"
 DECISIONS = frozenset({DECISION_CONCEDE, DECISION_KEEP})
+
+#: Vote 3's two answers (Plan 00637 Phase 4, D4): the decider REMOVES the branch, or
+#: sends it to COMPLETION. Either is final for that tip.
+DECISION_REMOVE = "remove"
+DECISION_COMPLETE = "complete"
+DECIDER_DECISIONS = frozenset({DECISION_REMOVE, DECISION_COMPLETE})
+
+#: Which vote a request and its verdict are: vote 2 (the defender) or vote 3 (the
+#: decider). Vote 1 is the requester's reasons, carried on every request.
+VOTE_DEFEND = 2
+VOTE_DECIDE = 3
+VOTES = frozenset({VOTE_DEFEND, VOTE_DECIDE})
+_VOTE_KEY = "vote"
 
 KIND_COMMIT = "commit"
 KIND_PATH = "path"
@@ -121,7 +138,11 @@ class RejectError(RuntimeError):
 
 
 class RejectRefusedError(RuntimeError):
-    """The route refuses this request (a final keep, a closed route, the rate rule)."""
+    """The route refuses this request (a final decision, a missing vote, a bad verdict)."""
+
+
+class RejectDeferredError(RejectRefusedError):
+    """The votes agreed, but the removal-rate window is full: the deletion waits (D5)."""
 
 
 def new_id() -> str:
@@ -185,6 +206,21 @@ def _str(data: Mapping[str, Any], key: str) -> str:
 def _optional_str(data: Mapping[str, Any], key: str) -> str:
     """A string field a record written before the field existed may lack: absent is ""."""
     return _str(data, key) if key in data else ""
+
+
+def _vote(data: Mapping[str, Any]) -> int:
+    """The record's vote: absent is vote 2 (every record before vote 3 existed)."""
+    if _VOTE_KEY not in data:
+        return VOTE_DEFEND
+    value = _int(data, _VOTE_KEY)
+    if value not in VOTES:
+        raise RejectError(f"record field {_VOTE_KEY!r} is not a vote ({sorted(VOTES)})")
+    return value
+
+
+def agent_type_for(vote: int) -> str:
+    """The shipped agent type a request of this vote is dispatched to."""
+    return DECIDER_AGENT_TYPE if vote == VOTE_DECIDE else REVIEWER_AGENT_TYPE
 
 
 def _remote(data: Mapping[str, Any]) -> str:
@@ -354,9 +390,12 @@ class Verdict:
     reviewer: Reviewer
     #: The review's scope: empty for a local branch, else the remote (N763).
     remote: str = ""
+    #: Which vote this is; a vote-3 verdict has no items and one stated reason.
+    vote: int = VOTE_DEFEND
+    reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        payload = {
+        payload: dict[str, Any] = {
             "schema": SCHEMA_VERSION,
             "verdict_id": self.verdict_id,
             "nonce": self.nonce,
@@ -369,6 +408,10 @@ class Verdict:
             "issued_at": self.issued_at,
             "reviewer": self.reviewer.to_dict(),
         }
+        if self.vote == VOTE_DECIDE:
+            # Written only for vote 3, so a vote-2 record keeps its earlier bytes.
+            payload[_VOTE_KEY] = self.vote
+            payload["reason"] = self.reason
         return _with_remote(payload, self.remote)
 
     @classmethod
@@ -389,6 +432,8 @@ class Verdict:
             issued_at=_float(data, "issued_at"),
             reviewer=Reviewer.from_dict(_mapping(data, "reviewer")),
             remote=_remote(data),
+            vote=_vote(data),
+            reason=_optional_str(data, "reason"),
         )
 
 
@@ -408,9 +453,13 @@ class RejectRequest:
     remote: str = ""
     #: Vote 1: the requester's sanitised reasons for removing the branch (D1).
     reasons: str = ""
+    #: Which vote the request dispatches; a vote-3 request names the vote-2 verdict it
+    #: answers (empty when vote 2 ended with no verdict, D6).
+    vote: int = VOTE_DEFEND
+    answers: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        payload = {
+        payload: dict[str, Any] = {
             "schema": SCHEMA_VERSION,
             "nonce": self.nonce,
             "branch": self.branch,
@@ -422,6 +471,9 @@ class RejectRequest:
             "created_at": self.created_at,
             "reasons": self.reasons,
         }
+        if self.vote == VOTE_DECIDE:
+            payload[_VOTE_KEY] = self.vote
+            payload["answers"] = self.answers
         return _with_remote(payload, self.remote)
 
     @classmethod
@@ -438,6 +490,8 @@ class RejectRequest:
             created_at=_float(data, "created_at"),
             remote=_remote(data),
             reasons=_optional_str(data, "reasons"),
+            vote=_vote(data),
+            answers=_optional_str(data, "answers"),
         )
 
 
@@ -898,6 +952,23 @@ def is_keep_by_default(path: str) -> bool:
 # --- verdict validation --------------------------------------------------------------
 
 
+def _decider_shape_problems(verdict: Verdict) -> list[str]:
+    """A vote-3 verdict: no items, one stated reason, and ``remove`` (Plan 00637 D4)."""
+    problems: list[str] = []
+    if verdict.overall not in DECIDER_DECISIONS:
+        problems.append(f"decision {verdict.overall!r} is neither remove nor complete")
+    elif verdict.overall == DECISION_COMPLETE:
+        problems.append(
+            "vote 3 answered complete; that decision is final for this tip and never "
+            "removes the branch"
+        )
+    if verdict.items:
+        problems.append("a vote-3 verdict judges the branch whole and carries no items")
+    if not verdict.reason.strip():
+        problems.append("the vote-3 verdict gives no reason")
+    return problems
+
+
 def _shape_problems(verdict: Verdict) -> list[str]:
     problems: list[str] = []
     if not _ID.fullmatch(verdict.verdict_id) or not _ID.fullmatch(verdict.nonce):
@@ -906,6 +977,8 @@ def _shape_problems(verdict: Verdict) -> list[str]:
         # Single use is keyed on the id; only an id bound to the nonce (one stop per
         # nonce) stops a used verdict being re-filed under a fresh id and used again.
         problems.append("the verdict id is not its nonce; the recorder never wrote it")
+    if verdict.vote == VOTE_DECIDE:
+        return problems + _decider_shape_problems(verdict)
     if verdict.overall not in DECISIONS:
         problems.append(f"overall decision {verdict.overall!r} is neither concede nor keep")
     for item in verdict.items:
@@ -932,7 +1005,7 @@ def _chain_problems(verdict: Verdict, store: RejectStore) -> list[str]:
     if request is None:
         problems.append("no outstanding request carries this verdict's nonce")
     else:
-        for field_name in ("branch", "remote", "tip", "default_sha", "inventory"):
+        for field_name in ("branch", "remote", "tip", "default_sha", "inventory", "vote"):
             if getattr(request, field_name) != getattr(verdict, field_name):
                 problems.append(f"the verdict disagrees with its request on {field_name}")
     if dispatch is None:
@@ -1062,6 +1135,24 @@ def _independence_problems(verdict: Verdict, repo: Path) -> list[str]:
     return []
 
 
+def _decider_independence_problems(verdict: Verdict, store: RejectStore) -> list[str]:
+    """Vote 3 is never vote 2's agent (Plan 00637 D4); unreadable records refuse."""
+    try:
+        request = store.read_request(verdict.nonce)
+        answered = (
+            store.read_verdict(request.answers) if request is not None and request.answers else None
+        )
+    except RejectError as exc:
+        return [f"the vote-2 verdict vote 3 answers is unreadable: {exc}"]
+    if request is None:
+        return []  # _chain_problems already names the missing request
+    if request.answers and answered is None:
+        return ["the vote-2 verdict this decision answers is no longer on file"]
+    if answered is not None and answered.reviewer.agent_id == verdict.reviewer.agent_id:
+        return ["the decider is vote 2's agent; vote 3 must be a different agent"]
+    return []
+
+
 def verdict_problems(
     verdict: Verdict,
     *,
@@ -1082,9 +1173,12 @@ def verdict_problems(
     """
     problems = _shape_problems(verdict)
     problems += _chain_problems(verdict, store)
-    problems += _coverage_problems(verdict)
+    if verdict.vote == VOTE_DECIDE:
+        problems += _decider_independence_problems(verdict, store)
+    else:
+        problems += _coverage_problems(verdict)
+        problems += _citation_problems(verdict, repo, default_ref)
     problems += _git_problems(verdict, repo, default_ref)
-    problems += _citation_problems(verdict, repo, default_ref)
     problems += _time_problems(verdict, now, config)
     if verdict.verdict_id in consumed or verdict.nonce in consumed:
         problems.append("the verdict was already used for a removal")
@@ -1103,7 +1197,7 @@ def verdict_set_problems(verdicts: Sequence[Verdict], *, required: int) -> list[
     if not verdicts:
         return ["no verdict is offered"]
     problems: list[str] = []
-    if any(v.overall != DECISION_CONCEDE for v in verdicts):
+    if any(v.overall not in (DECISION_CONCEDE, DECISION_REMOVE) for v in verdicts):
         problems.append("a defender argued keep; disagreement between reviewers is keep")
     agents = {v.reviewer.identity for v in verdicts}
     if len(agents) < required:
@@ -1117,17 +1211,18 @@ def verdict_set_problems(verdicts: Sequence[Verdict], *, required: int) -> list[
 # --- admission: keep history and rate -------------------------------------------------
 
 
-def reviewers_for_rate(removals: int, config: BranchRejectConfig) -> int | None:
-    """Reviewers the next removal needs given ``removals`` in the window; None refuses."""
-    if removals >= config.refuse_after:
-        return None
-    if removals >= config.two_reviewer_after:
-        return 2
-    return 1
+def reviewers_for_rate(removals: int, config: BranchRejectConfig) -> int:
+    """Defenders vote 2 needs given ``removals`` in the window.
+
+    The window never refuses a review: past ``refuse_after`` it only DEFERS a deletion
+    the votes agreed on (:func:`approve_removal`, Plan 00637 D5).
+    """
+    return 2 if removals >= config.two_reviewer_after else 1
 
 
-#: Reviews of one piece of work that may end with no verdict before the route closes
-#: for it. Each one short of this adds a required reviewer (F-BYPS F2).
+#: Times one vote of one piece of work may end with no verdict (failed, killed,
+#: withdrawn). The requesting thread re-dispatches below it; past it vote 2 counts
+#: as keep and vote 3 runs, and vote 3 leaves the branch as open work (Plan 00637 D6).
 MAX_UNRESOLVED_REVIEWS = 2
 
 
@@ -1174,13 +1269,18 @@ def _resolved_by_own_verdict(store: RejectStore, request: RejectRequest) -> bool
 
 
 def unresolved_attempts(
-    store: RejectStore, branch: str, tip: str, inventory: Inventory, *, remote: str = ""
+    store: RejectStore,
+    branch: str,
+    tip: str,
+    inventory: Inventory,
+    *,
+    remote: str = "",
+    vote: int | None = None,
 ) -> int:
     """Reviews of this WORK, in this scope, that were dispatched and ended with no verdict.
 
     ``remote`` is the scope (N763): a local review and a remote one are separate
-    attempts, so one scope's unfinished reviews never raise the other's reviewer
-    count or close its route. Keep records, by contrast, span both scopes.
+    attempts. ``vote`` counts only that vote's requests; None counts every vote.
 
     Derived, not only recorded: every dispatch with no verdict counts, which covers a
     failed reply, a killed reviewer that never stopped, a withdrawn verdict and a
@@ -1197,7 +1297,7 @@ def unresolved_attempts(
             raise RejectError(f"review {nonce[:12]} was dispatched or failed with no request")
         if request.nonce != nonce:
             raise RejectError(f"the request file for {nonce[:12]} is not named by its nonce")
-        if request.remote != remote:
+        if request.remote != remote or (vote is not None and request.vote != vote):
             continue
         related = same_work(
             branch, tip, inventory.commits, request.branch, request.tip, request.inventory.commits
@@ -1207,44 +1307,71 @@ def unresolved_attempts(
     return unresolved
 
 
-def admit_request(
+@dataclass(frozen=True)
+class VotePlan:
+    """The vote a new request on one tip dispatches next (Plan 00637 D4-D6)."""
+
+    vote: int
+    #: The vote-2 verdict vote 3 answers; None for vote 2, or when vote 2 gave no answer.
+    answers: Verdict | None = None
+    #: Why vote 3 is required, or the evidence both votes are shown (open review threads).
+    evidence: str = ""
+
+
+def plan_vote(
+    store: RejectStore,
     branch: str,
     tip: str,
     inventory: Inventory,
-    keeps: Iterable[KeepRecord],
-    removals_in_window_count: int,
-    config: BranchRejectConfig,
     *,
-    unresolved_attempts: int,
-) -> int:
-    """The reviewers a new request needs; raises RejectRefusedError when refused.
+    remote: str = "",
+    decider_required: str = "",
+) -> VotePlan:
+    """Which vote a request for this tip dispatches; raises RejectRefusedError when none.
 
-    A keep is related to this request by name, by tip, or by sharing any unique commit,
-    so renaming a branch earns no fresh start (RULINGS.md Q5). Each unresolved review
-    attempt on the same work adds one reviewer to the larger of the keep and rate
-    requirements, and ``MAX_UNRESOLVED_REVIEWS`` of them close the route (F-BYPS F2).
+    A vote-3 decision on the tip is final, either way. Vote 3 is required after a vote-2
+    keep, after a concession while ``decider_required`` names unresolved review threads
+    (D5), and once vote 2 has ended with no verdict ``MAX_UNRESOLVED_REVIEWS`` times, which
+    counts as keep (D6). Below that bound a failed vote is simply dispatched again. A
+    vote 3 that keeps failing leaves the branch as open work; no vote is routed to a
+    human. Earlier keeps on other tips of the same work never close the route: they
+    prime the defender (D7 replaces the old two-keep lock).
     """
-    related = related_keeps(branch, tip, inventory, keeps)
-    if any(keep.tip == tip for keep in related):
-        raise RejectRefusedError(f"a keep verdict on tip {tip[:12]} is final for that tip")
-    if len(related) >= 2:
+    on_tip = store.verdicts_for(branch, tip, remote=remote)
+    decided = [v for v in on_tip if v.vote == VOTE_DECIDE]
+    if any(v.overall == DECISION_COMPLETE for v in decided):
         raise RejectRefusedError(
-            "the route is closed for this work: it has two keep verdicts already"
+            f"vote 3 answered complete on tip {tip[:12]}; that decision is final for this "
+            "tip: finish the work and merge it"
         )
-    if unresolved_attempts >= MAX_UNRESOLVED_REVIEWS:
+    if any(v.overall == DECISION_REMOVE for v in decided):
         raise RejectRefusedError(
-            f"the route is closed for this work: {unresolved_attempts} reviews of it ended "
-            "with no verdict (failed, killed, withdrawn or still running); a human must "
-            "decide what happens to it"
+            f"vote 3 already answered remove on tip {tip[:12]}; run delete-branch for it"
         )
-    needed = 2 if related else 1
-    by_rate = reviewers_for_rate(removals_in_window_count, config)
-    if by_rate is None:
+    defences = sorted((v for v in on_tip if v.vote == VOTE_DEFEND), key=lambda v: v.issued_at)
+    keeps = [v for v in defences if v.overall == DECISION_KEEP]
+    kept_on_tip = any(k.tip == tip for k in store.keeps())
+    if keeps:
+        plan = VotePlan(VOTE_DECIDE, keeps[-1], decider_required)
+    elif kept_on_tip:
+        plan = VotePlan(VOTE_DECIDE, None, "vote 2 argued keep; its verdict is no longer on file")
+    elif decider_required and defences:
+        plan = VotePlan(VOTE_DECIDE, defences[-1], decider_required)
+    else:
+        failed = unresolved_attempts(store, branch, tip, inventory, remote=remote, vote=VOTE_DEFEND)
+        if failed < MAX_UNRESOLVED_REVIEWS:
+            return VotePlan(VOTE_DEFEND, None, decider_required)
+        why = f"vote 2 ended with no verdict {failed} times"
+        plan = VotePlan(VOTE_DECIDE, None, f"{why}; {decider_required}" if decider_required else why)
+    failed_decisions = unresolved_attempts(
+        store, branch, tip, inventory, remote=remote, vote=VOTE_DECIDE
+    )
+    if failed_decisions >= MAX_UNRESOLVED_REVIEWS:
         raise RejectRefusedError(
-            f"the removal rate is at the limit ({removals_in_window_count} removals in "
-            f"{config.window_days} days, refuse_after {config.refuse_after})"
+            f"vote 3 ended with no verdict {failed_decisions} times for this work; the branch "
+            "stays open work in the pool: finish and merge it"
         )
-    return max(needed, by_rate) + unresolved_attempts
+    return plan
 
 
 # --- the review request and its prompt (DESIGN.md section 9) ---------------------------
@@ -1255,6 +1382,8 @@ def admit_request(
 
 VERDICT_BLOCK_START = "BRANCH-REJECT-VERDICT"
 VERDICT_BLOCK_END = "END-BRANCH-REJECT-VERDICT"
+DECISION_BLOCK_START = "BRANCH-REJECT-DECISION"
+DECISION_BLOCK_END = "END-BRANCH-REJECT-DECISION"
 
 #: Unicode categories refused in any text the prompt quotes: every control, format,
 #: surrogate, private-use and unassigned character, and the line and paragraph
@@ -1287,11 +1416,11 @@ class DispatchCall:
     definition_current: bool
 
 
-def _call_problems(call: DispatchCall) -> list[str]:
+def _call_problems(call: DispatchCall, expected_type: str) -> list[str]:
     problems: list[str] = []
-    if call.subagent_type != REVIEWER_AGENT_TYPE:
+    if call.subagent_type != expected_type:
         problems.append(
-            f"a review prompt is dispatched only to the {REVIEWER_AGENT_TYPE} type, "
+            f"this review prompt is dispatched only to the {expected_type} type, "
             f"not {call.subagent_type or '(none)'}"
         )
     if not call.session_id or not call.tool_use_id:
@@ -1307,8 +1436,8 @@ def _call_problems(call: DispatchCall) -> list[str]:
         problems.append("a review is a fresh agent, never a resumed one")
     if not call.definition_current:
         problems.append(
-            f"the deployed {REVIEWER_AGENT_TYPE} definition is not the shipped one; "
-            "redeploy it (hooks-daemon upgrade) before a review"
+            f"the deployed {call.subagent_type or expected_type} definition is not the "
+            "shipped one; redeploy it (hooks-daemon upgrade) before a review"
         )
     return problems
 
@@ -1319,9 +1448,10 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
     The prompt must be byte-equal to an outstanding request's prompt (its sha256), and
     the nonce must not already be dispatched. A store that cannot be read is a problem.
     """
-    problems = _call_problems(call)
     nonce = prompt_nonce(call.prompt)
     if nonce is None:
+        known = call.subagent_type in REVIEW_AGENT_TYPES
+        problems = _call_problems(call, call.subagent_type if known else REVIEWER_AGENT_TYPE)
         problems.append(
             "the prompt is not a daemon-composed review prompt; dispatch the reviewer only "
             "with the exact prompt `hooks-daemon branch-reject request <branch>` prints"
@@ -1331,7 +1461,10 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
         request = store.read_request(nonce)
         dispatched = store.read_dispatch(nonce)
     except RejectError as exc:
-        return [*problems, f"the review state is unreadable: {exc}"]
+        return [*_call_problems(call, REVIEWER_AGENT_TYPE), f"the review state is unreadable: {exc}"]
+    # The request's vote names the one agent type its prompt runs on (Plan 00637 D4).
+    expected = REVIEWER_AGENT_TYPE if request is None else agent_type_for(request.vote)
+    problems = _call_problems(call, expected)
     if request is None:
         problems.append(f"no outstanding request carries nonce {nonce}")
     elif prompt_digest(call.prompt) != request.prompt_sha256:
@@ -1561,11 +1694,37 @@ def parse_verdict_reply(reply: str, request: RejectRequest) -> tuple[tuple[Item,
     return items, DECISION_KEEP if keep else DECISION_CONCEDE
 
 
+def parse_decision_reply(reply: str, request: RejectRequest) -> tuple[str, str]:
+    """Vote 3's decision and its reason; raises RejectRefusedError (Plan 00637 D4).
+
+    The reply must end with exactly one decision block naming the request's nonce and
+    tip, holding exactly a non-empty ``reason`` line and a ``decision remove|complete`` line.
+    """
+    lines = [line.rstrip() for line in reply.rstrip().split("\n")]
+    header = f"{DECISION_BLOCK_START} nonce={request.nonce} tip={request.tip}"
+    starts = [i for i, line in enumerate(lines) if line.startswith(f"{DECISION_BLOCK_START} ")]
+    if len(starts) != 1 or lines[starts[0]] != header:
+        raise RejectRefusedError("the reply holds no single decision block for this request")
+    if lines[-1] != DECISION_BLOCK_END or lines.count(DECISION_BLOCK_END) != 1:
+        raise RejectRefusedError("the decision block is not the end of the reply")
+    body = lines[starts[0] + 1 : -1]
+    if len(body) != 2 or not body[0].startswith("reason ") or not body[1].startswith("decision "):
+        raise RejectRefusedError("the decision block is not one reason line and one decision line")
+    reason = body[0][len("reason ") :].strip()
+    decision = body[1][len("decision ") :]
+    if not reason:
+        raise RejectRefusedError("the decision block gives no reason")
+    if decision not in DECIDER_DECISIONS:
+        raise RejectRefusedError(f"decision {decision!r} is neither remove nor complete")
+    return decision, reason
+
+
 def _identified(
     store: RejectStore, stop: ReviewStop, facts: TranscriptFacts
 ) -> RejectRequest | None:
     """The request this stop is the dispatched reviewer of, or None."""
-    if {stop.agent_type, stop.meta_agent_type} != {REVIEWER_AGENT_TYPE}:
+    agent_types = {stop.agent_type, stop.meta_agent_type}
+    if len(agent_types) != 1 or not agent_types <= REVIEW_AGENT_TYPES:
         return None
     if not _SAFE_AGENT_ID.fullmatch(stop.agent_id) or facts.first_user_text is None:
         return None
@@ -1575,6 +1734,8 @@ def _identified(
     request = store.read_request(nonce)
     dispatch = store.read_dispatch(nonce)
     if request is None or dispatch is None:
+        return None
+    if stop.agent_type != agent_type_for(request.vote):
         return None
     if prompt_digest(facts.first_user_text) != request.prompt_sha256:
         return None
@@ -1626,8 +1787,13 @@ def record_review_stop(
         reason = FAILURE_DAMAGED_TRANSCRIPT if facts.damaged else FAILURE_REPLY_MISMATCH
         _record_failure(store, request, reason, now=now)
         return STOP_IGNORED
+    reason = ""
     try:
-        items, overall = parse_verdict_reply(stop.reply, request)
+        if request.vote == VOTE_DECIDE:
+            items: tuple[Item, ...] = ()
+            overall, reason = parse_decision_reply(stop.reply, request)
+        else:
+            items, overall = parse_verdict_reply(stop.reply, request)
     except RejectRefusedError:
         _record_failure(store, request, FAILURE_UNPARSEABLE_REPLY, now=now)
         return STOP_IGNORED
@@ -1651,6 +1817,8 @@ def record_review_stop(
             reply_sha256=hashlib.sha256(stop.reply.encode("utf-8")).hexdigest(),
         ),
         remote=request.remote,
+        vote=request.vote,
+        reason=reason,
     )
     if overall == DECISION_KEEP:
         kept = [i.reason for i in items if i.decision == DECISION_KEEP]
@@ -1701,31 +1869,28 @@ def _check_quotable(label: str, text: str) -> None:
             )
 
 
-def compose_prompt(
+@dataclass(frozen=True)
+class _Subject:
+    """The checked, quotable description of the work a vote judges."""
+
+    described: str
+    route_lines: tuple[str, ...]
+    inventory_lines: tuple[str, ...]
+
+
+def _subject(
     *,
-    nonce: str,
     branch: str,
     tip: str,
     default_sha: str,
     commits: Sequence[tuple[str, str]],
     paths: Sequence[str],
-    keep_reasons: Sequence[str],
-    reasons: str,
-    remote: str = "",
-    pr_number: int | None = None,
-    retire: bool = False,
-) -> str:
-    """The exact review prompt; raises RejectRefusedError on any unquotable text.
-
-    Composed from git facts and the stored keep history only, never from caller text.
-    Deterministic and without a trailing newline, so its sha256 is a stable identity.
-    A remote-scope prompt (``remote`` set) names the tracking ref and the closed pull
-    request by NUMBER only (its title is caller text), and raises RejectError without
-    one unless ``retire`` (the coordinator retire of Plan 00637, where no closed pull
-    request carries the tip); a local prompt is unchanged by these parameters.
-    """
+    remote: str,
+    pr_number: int | None,
+    retire: bool,
+) -> _Subject:
+    """What every vote's prompt states about the work; raises on any unquotable text."""
     _check_quotable("branch", branch)
-    stated = clean_reasons(reasons)
     if remote and pr_number is None and not retire:
         raise RejectError("a remote-scope review prompt needs the closed pull request's number")
     described = f"branch `{branch}`"
@@ -1756,14 +1921,67 @@ def compose_prompt(
                 f"path {path} is git-quoted (it holds a control character or a quote); "
                 "the review prompt cannot quote it, so this branch cannot be reviewed"
             )
+    inventory_lines = [
+        "",
+        "Commits not on the default branch:",
+        *([f"- {sha} {subject}" for sha, subject in commits] or ["- (none)"]),
+        "Files whose content exists nowhere on the default branch:",
+        *([f"- {path}" for path in paths] or ["- (none)"]),
+    ]
+    return _Subject(described, tuple(route_lines), tuple(inventory_lines))
+
+
+def _read_only_line(default_sha: str, tip: str) -> str:
+    return (
+        "Read the work with read-only git commands only, for example `git show <sha>` and "
+        f"`git diff {default_sha} {tip} -- <path>`. Change no file, branch or ref."
+    )
+
+
+def compose_prompt(
+    *,
+    nonce: str,
+    branch: str,
+    tip: str,
+    default_sha: str,
+    commits: Sequence[tuple[str, str]],
+    paths: Sequence[str],
+    keep_reasons: Sequence[str],
+    reasons: str,
+    remote: str = "",
+    pr_number: int | None = None,
+    retire: bool = False,
+    evidence: str = "",
+) -> str:
+    """The exact vote-2 (defender) prompt; raises RejectRefusedError on unquotable text.
+
+    Composed from git facts and the stored keep history only, never from caller text.
+    Deterministic and without a trailing newline, so its sha256 is a stable identity.
+    A remote-scope prompt (``remote`` set) names the tracking ref and the closed pull
+    request by NUMBER only (its title is caller text), and raises RejectError without
+    one unless ``retire`` (no closed pull request carries the tip); a local prompt is
+    unchanged by these parameters. ``evidence`` is a daemon-composed line (unresolved
+    review threads) quoted to the defender (D5).
+    """
+    stated = clean_reasons(reasons)
+    subject = _subject(
+        branch=branch,
+        tip=tip,
+        default_sha=default_sha,
+        commits=commits,
+        paths=paths,
+        remote=remote,
+        pr_number=pr_number,
+        retire=retire,
+    )
     for reason in keep_reasons:
         _check_quotable("earlier keep reason", reason)
     lines = [
         f"{PROMPT_MARKER}{nonce}",
         "",
-        f"You are the DEFENDER of the unmerged work on {described} at tip {tip}, measured "
-        f"against the default branch at {default_sha}. The session that asked for its "
-        f"removal gave these reasons: {stated}",
+        f"You are the DEFENDER of the unmerged work on {subject.described} at tip {tip}, "
+        f"measured against the default branch at {default_sha}. The session that asked for "
+        f"its removal gave these reasons: {stated}",
         "",
         "Make the strongest honest case for keeping this work against those reasons. "
         "Answer `keep` for an item you can defend with evidence from its content, and "
@@ -1774,15 +1992,12 @@ def compose_prompt(
         "cite what supersedes it on the default branch, and never work a plan or journal "
         "describes as wanted.",
         "",
-        "Read the work with read-only git commands only, for example `git show <sha>` and "
-        f"`git diff {default_sha} {tip} -- <path>`. Change no file, branch or ref.",
-        *route_lines,
-        "",
-        "Commits not on the default branch:",
-        *([f"- {sha} {subject}" for sha, subject in commits] or ["- (none)"]),
-        "Files whose content exists nowhere on the default branch:",
-        *([f"- {path}" for path in paths] or ["- (none)"]),
+        _read_only_line(default_sha, tip),
+        *subject.route_lines,
     ]
+    if evidence:
+        lines += ["", f"Evidence the daemon found: {_quotable(evidence)}"]
+    lines += subject.inventory_lines
     if keep_reasons:
         lines += [
             "",
@@ -1800,6 +2015,91 @@ def compose_prompt(
         "path <path> concede|keep: <reason> [superseded-by: ...]",
         "overall concede|keep",
         VERDICT_BLOCK_END,
+    ]
+    return "\n".join(lines)
+
+
+def _quotable(text: str) -> str:
+    """``text`` with every character a prompt refuses replaced by ``?``.
+
+    For an earlier AGENT's words (vote 2's reasons): refusing them would leave vote 3
+    unable to run at all, so they are neutralised rather than refused.
+    """
+    return "".join(
+        "?" if unicodedata.category(char) in _REFUSED_CATEGORIES else char for char in text
+    )
+
+
+def compose_decider_prompt(
+    *,
+    nonce: str,
+    branch: str,
+    tip: str,
+    default_sha: str,
+    commits: Sequence[tuple[str, str]],
+    paths: Sequence[str],
+    reasons: str,
+    defence: Verdict | None,
+    evidence: str,
+    remote: str = "",
+    pr_number: int | None = None,
+    retire: bool = False,
+) -> str:
+    """The exact vote-3 (decider) prompt: inventory, vote 1 and vote 2 (Plan 00637 D4).
+
+    ``defence`` is the vote-2 verdict being decided; None when vote 2 gave no answer,
+    which counts as keep (D6). ``evidence`` says why vote 3 runs. Deterministic and
+    without a trailing newline, like :func:`compose_prompt`.
+    """
+    stated = clean_reasons(reasons)
+    subject = _subject(
+        branch=branch,
+        tip=tip,
+        default_sha=default_sha,
+        commits=commits,
+        paths=paths,
+        remote=remote,
+        pr_number=pr_number,
+        retire=retire,
+    )
+    if defence is None:
+        vote_two = [f"Vote 2 gave no answer ({_quotable(evidence)}); that counts as keep."]
+    else:
+        vote_two = [
+            "Vote 2, a defender asked to make the strongest case for keeping the work, "
+            f"answered {defence.overall}:",
+            *(
+                f"- {item.kind} {item.ref} {item.decision}: {_quotable(item.reason)}"
+                for item in defence.items
+            ),
+        ]
+        if evidence:
+            vote_two += ["", f"Evidence the daemon found: {_quotable(evidence)}"]
+    lines = [
+        f"{PROMPT_MARKER}{nonce}",
+        "",
+        f"You are vote 3, the final DECIDER on the unmerged work on {subject.described} at "
+        f"tip {tip}, measured against the default branch at {default_sha}.",
+        "",
+        f"Vote 1, the session that asked for its removal, gave these reasons: {stated}",
+        "",
+        *vote_two,
+        "",
+        "Read the work itself and weigh both votes. Answer `complete` if the work holds "
+        "value worth finishing and merging, and `remove` if it does not. Your decision is "
+        "final for this tip: `remove` deletes the branch, local and remote, and the "
+        "daemon keeps no copy; `complete` makes finishing it tracked work. Doubt means "
+        "complete.",
+        "",
+        _read_only_line(default_sha, tip),
+        *subject.route_lines,
+        *subject.inventory_lines,
+        "",
+        "Reply with exactly this block and nothing after it, the reason on one line.",
+        f"{DECISION_BLOCK_START} nonce={nonce} tip={tip}",
+        "reason <why, on one line>",
+        "decision remove|complete",
+        DECISION_BLOCK_END,
     ]
     return "\n".join(lines)
 
@@ -1837,8 +2137,15 @@ def issue_requests(
     remote: str = "",
     pr_number: int | None = None,
     retire: bool = False,
+    decider_required: str = "",
 ) -> list[IssuedRequest]:
-    """Admit a review of ``branch`` and store one request per reviewer required.
+    """Admit the next vote on ``branch`` and store one request per agent it needs.
+
+    The vote is :func:`plan_vote`'s: vote 2 (one defender, two while the removal rate
+    is past ``two_reviewer_after``) or vote 3 (one decider, answering vote 2).
+    ``decider_required`` is daemon-composed evidence (unresolved review threads) that
+    makes vote 3 required even on a concession and is quoted to both votes (D5).
+    Re-running it after a vote ended with no verdict dispatches that vote again (D6).
 
     ``reasons`` is vote 1, the requester's own statement of why the branch should be
     deleted (:func:`clean_reasons`); empty, over-long or control-character text
@@ -1861,37 +2168,53 @@ def issue_requests(
     current = branch_tip(repo, branch, remote=remote)
     if (current, _resolve(repo, _full_ref(default_ref))) != (tip, default_sha):
         raise RejectError("the branch or the default moved while the inventory was computed")
-    keeps = route.store.keeps()
-    removals = used_state(entries, route.store, now=route.now, config=route.config).removals
-    required = admit_request(
-        branch,
-        tip,
-        inventory,
-        keeps,
-        removals,
-        route.config,
-        unresolved_attempts=unresolved_attempts(route.store, branch, tip, inventory, remote=remote),
+    plan = plan_vote(
+        route.store, branch, tip, inventory, remote=remote, decider_required=decider_required
     )
+    subjects = commit_subjects(repo, inventory.commits)
+    listed = [(sha, subjects[sha]) for sha in inventory.commits]
+    if plan.vote == VOTE_DECIDE:
+        required = 1
+    else:
+        removals = used_state(entries, route.store, now=route.now, config=route.config).removals
+        required = reviewers_for_rate(removals, route.config)
+    keeps = route.store.keeps()
     keep_reasons = tuple(
         reason for keep in related_keeps(branch, tip, inventory, keeps) for reason in keep.reasons
     )
-    subjects = commit_subjects(repo, inventory.commits)
     issued: list[IssuedRequest] = []
     for _ in range(required):
         nonce = new_id()
-        prompt = compose_prompt(
-            nonce=nonce,
-            branch=branch,
-            tip=tip,
-            default_sha=default_sha,
-            commits=[(sha, subjects[sha]) for sha in inventory.commits],
-            paths=inventory.paths,
-            keep_reasons=keep_reasons,
-            reasons=stated,
-            remote=remote,
-            pr_number=pr_number,
-            retire=retire,
-        )
+        if plan.vote == VOTE_DECIDE:
+            prompt = compose_decider_prompt(
+                nonce=nonce,
+                branch=branch,
+                tip=tip,
+                default_sha=default_sha,
+                commits=listed,
+                paths=inventory.paths,
+                reasons=stated,
+                defence=plan.answers,
+                evidence=plan.evidence,
+                remote=remote,
+                pr_number=pr_number,
+                retire=retire,
+            )
+        else:
+            prompt = compose_prompt(
+                nonce=nonce,
+                branch=branch,
+                tip=tip,
+                default_sha=default_sha,
+                commits=listed,
+                paths=inventory.paths,
+                keep_reasons=keep_reasons,
+                reasons=stated,
+                remote=remote,
+                pr_number=pr_number,
+                retire=retire,
+                evidence=plan.evidence,
+            )
         request = RejectRequest(
             nonce=nonce,
             branch=branch,
@@ -1903,6 +2226,8 @@ def issue_requests(
             created_at=route.now,
             remote=remote,
             reasons=stated,
+            vote=plan.vote,
+            answers=plan.answers.verdict_id if plan.answers is not None else "",
         )
         issued.append(IssuedRequest(request=request, prompt=prompt))
     for item in issued:
@@ -2134,6 +2459,8 @@ class UsedState:
     verdict_ids: frozenset[str]
     agent_ids: frozenset[str]
     removals: int
+    #: When each removal counted in ``removals`` happened, oldest first.
+    removal_times: tuple[float, ...] = ()
 
 
 def used_state(
@@ -2150,14 +2477,30 @@ def used_state(
         for record in shared
         if record.removal not in cancelled and record.removal not in ledger_keys
     }
-    count = removals_in_window(lines, now=now, config=config) + sum(
-        1 for at in shared_times.values() if start <= at <= now
+    times = sorted(
+        [line.removed_at for line in lines if start <= line.removed_at <= now]
+        + [at for at in shared_times.values() if start <= at <= now]
     )
     return UsedState(
         verdict_ids=consumed_verdict_ids(entries) | {r.verdict_id for r in shared},
         agent_ids=consumed_reviewer_agents(entries) | store.consumed_agents(),
-        removals=count,
+        removals=len(times),
+        removal_times=tuple(times),
     )
+
+
+def window_reopens_at(
+    removal_times: Sequence[float], pending: int, *, now: float, config: BranchRejectConfig
+) -> float:
+    """When enough removals leave the window for one more to fit under ``refuse_after``.
+
+    ``pending`` removals approved in this batch count as made ``now``.
+    """
+    times = sorted([*removal_times, *([now] * pending)])
+    excess = len(times) - config.refuse_after
+    if excess < 0:
+        return now
+    return times[excess] + config.window_days * _SECONDS_PER_DAY
 
 
 # --- the delete route (slice 2, DESIGN.md section 10) ----------------------------------
@@ -2187,6 +2530,92 @@ def _verdict_refusal(verdicts: Sequence[Verdict], problems: Mapping[str, list[st
     )
 
 
+def _validated(
+    verdicts: Sequence[Verdict],
+    repo: Path,
+    route: RejectRoute,
+    used: UsedState,
+    default_ref: str,
+) -> tuple[list[Verdict], list[RejectRequest], dict[str, list[str]]]:
+    """The verdicts that pass every check, their requests, and every other one's problems."""
+    valid: list[Verdict] = []
+    requests: list[RejectRequest] = []
+    problems: dict[str, list[str]] = {}
+    for verdict in verdicts:
+        found = verdict_problems(
+            verdict,
+            repo=repo,
+            store=route.store,
+            default_ref=default_ref,
+            now=route.now,
+            consumed=used.verdict_ids,
+            consumed_agents=used.agent_ids,
+            config=route.config,
+        )
+        if found:
+            problems[verdict.verdict_id] = found
+            continue
+        request = route.store.read_request(verdict.nonce)
+        if request is None:
+            raise RejectError(f"the request {verdict.nonce[:12]} vanished during the check")
+        valid.append(verdict)
+        requests.append(request)
+    return valid, requests, problems
+
+
+def _agreed_verdicts(
+    repo: Path,
+    branch: str,
+    tip: str,
+    route: RejectRoute,
+    used: UsedState,
+    *,
+    default_ref: str,
+    remote: str,
+    decider_required: str,
+) -> tuple[list[Verdict], list[RejectRequest]]:
+    """The votes that agree this tip goes: a vote-3 ``remove``, or vote-2 concessions."""
+    on_tip = route.store.verdicts_for(branch, tip, remote=remote)
+    if not on_tip:
+        raise RejectRefusedError("no reviewer verdict is on file for this tip")
+    decided = [v for v in on_tip if v.vote == VOTE_DECIDE]
+    if any(v.overall == DECISION_COMPLETE for v in decided):
+        raise RejectRefusedError(
+            "vote 3 answered complete for this tip; that decision is final: finish the work "
+            "and merge it"
+        )
+    if decided:
+        valid, requests, problems = _validated(decided, repo, route, used, default_ref)
+        if not valid:
+            raise RejectRefusedError(_verdict_refusal(decided, problems))
+        return valid[:1], requests[:1]
+    kept = any(k.tip == tip for k in route.store.keeps())
+    if kept or any(
+        v.overall != DECISION_CONCEDE or any(i.decision != DECISION_CONCEDE for i in v.items)
+        for v in on_tip
+    ):
+        raise RejectRefusedError(
+            "vote 2 argued keep for this tip, so vote 3 decides: run `branch-reject request` "
+            "again for the decider's prompt"
+        )
+    if decider_required:
+        raise RejectRefusedError(
+            f"{decider_required}, so vote 3 is required even on a concession: run "
+            "`branch-reject request` again for the decider's prompt"
+        )
+    valid, requests, problems = _validated(on_tip, repo, route, used, default_ref)
+    if not valid:
+        raise RejectRefusedError(_verdict_refusal(on_tip, problems))
+    required = max(
+        reviewers_for_rate(used.removals, route.config),
+        *(request.reviewers_required for request in requests),
+    )
+    set_problems = verdict_set_problems(valid, required=required)
+    if set_problems:
+        raise RejectRefusedError("; ".join(set_problems))
+    return valid, requests
+
+
 def approve_removal(
     repo: Path,
     branch: str,
@@ -2196,15 +2625,18 @@ def approve_removal(
     default_ref: str,
     pending: int = 0,
     remote: str = "",
+    decider_required: str = "",
 ) -> RemovalApproval:
     """Recompute every fact the route rests on; raise RejectRefusedError or RejectError.
 
-    In order: the ledger reads cleanly; the admission rules (keep history, the
-    removal rate and the unresolved review attempts, all re-read NOW, never trusted
-    from the request) give the number of reviewers, so an older concede verdict
-    cannot meet a count a later failed review raised; any stored verdict for this tip judging ``keep`` refuses outright;
-    the remaining verdicts each validate in full; the valid set meets the number from
-    distinct agents. The approval carries the requester's reasons from the requests.
+    In order: the ledger reads cleanly; the agreed votes on THIS tip are found
+    (:func:`_agreed_verdicts`): a valid vote-3 ``remove``, or else valid vote-2
+    concessions from enough distinct defenders, with no keep among them and no
+    ``decider_required`` evidence (unresolved review threads), which makes vote 3
+    required even on a concession (D5). A vote-3 ``complete`` refuses: it is final.
+    Then the removal-rate window: past ``refuse_after`` an agreed deletion is deferred
+    with RejectDeferredError naming when the window reopens, never refused (D5). The
+    approval carries the requester's reasons from the requests.
 
     ``pending`` is the number of removals this same batch has already approved: none
     of them is in the ledger yet, and the rate must count them all the same.
@@ -2212,61 +2644,33 @@ def approve_removal(
     """
     entries = read_ledger_entries(route.ledger_path)
     used = used_state(entries, route.store, now=route.now, config=route.config)
+    used = replace(used, removals=used.removals + pending)
     default_sha = _resolve(repo, _full_ref(default_ref))
-    inventory = compute_inventory(repo, branch, default_ref, remote=remote)
-    removals = pending + used.removals
-    required = admit_request(
+    valid, requests = _agreed_verdicts(
+        repo,
         branch,
         tip,
-        inventory,
-        route.store.keeps(),
-        removals,
-        route.config,
-        unresolved_attempts=unresolved_attempts(route.store, branch, tip, inventory, remote=remote),
+        route,
+        used,
+        default_ref=default_ref,
+        remote=remote,
+        decider_required=decider_required,
     )
-    verdicts = route.store.verdicts_for(branch, tip, remote=remote)
-    if not verdicts:
-        raise RejectRefusedError("no reviewer verdict is on file for this tip")
-    if any(
-        v.overall != DECISION_CONCEDE or any(i.decision != DECISION_CONCEDE for i in v.items)
-        for v in verdicts
-    ):
-        raise RejectRefusedError("a defender argued keep for this tip; disagreement is keep")
-    consumed = used.verdict_ids
-    consumed_agents = used.agent_ids
-    valid: list[Verdict] = []
     stated: list[str] = []
-    problems: dict[str, list[str]] = {}
-    for verdict in verdicts:
-        found = verdict_problems(
-            verdict,
-            repo=repo,
-            store=route.store,
-            default_ref=default_ref,
-            now=route.now,
-            consumed=consumed,
-            consumed_agents=consumed_agents,
-            config=route.config,
-        )
-        if found:
-            problems[verdict.verdict_id] = found
-            continue
-        request = route.store.read_request(verdict.nonce)
-        if request is None:
-            raise RejectError(f"the request {verdict.nonce[:12]} vanished during the check")
-        required = max(required, request.reviewers_required)
-        valid.append(verdict)
+    for request in requests:
         if request.reasons and request.reasons not in stated:
             stated.append(request.reasons)
-    if not valid:
-        raise RejectRefusedError(_verdict_refusal(verdicts, problems))
-    set_problems = verdict_set_problems(valid, required=required)
-    if set_problems:
-        raise RejectRefusedError("; ".join(set_problems))
     if not stated:
         raise RejectRefusedError(
             "no reasons were stated for removing this branch (its request predates vote 1); "
             "lodge a fresh branch-reject request that states why it should go"
+        )
+    if used.removals >= route.config.refuse_after:
+        reopens = window_reopens_at(used.removal_times, pending, now=route.now, config=route.config)
+        raise RejectDeferredError(
+            f"the votes agreed, but the removal is deferred: {used.removals} removals in "
+            f"{route.config.window_days} days reach refuse_after {route.config.refuse_after}. "
+            f"The window reopens at {_utc(reopens)}; run delete-branch again then"
         )
     return RemovalApproval(
         branch=branch,
@@ -2276,6 +2680,10 @@ def approve_removal(
         remote=remote,
         reasons=" | ".join(stated),
     )
+
+
+def _utc(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def record_removal(approval: RemovalApproval, route: RejectRoute) -> LedgerLine:
@@ -2435,7 +2843,7 @@ class Digest:
     keeps: tuple[KeepRecord, ...]
     ledger_keys: frozenset[str]
     removals_in_window: int
-    #: Reviewers the next removal needs; None when the route is refusing.
+    #: Defenders the next removal needs; None while agreed removals are deferred (D5).
     reviewers_next: int | None
     last_marked_at: float | None
 
@@ -2464,7 +2872,9 @@ def build_digest(
         keeps=tuple(keep for keep in keeps if keep.verdict_id not in state.keep_ids),
         ledger_keys=frozenset(entry_key(entry) for entry in fresh),
         removals_in_window=removals,
-        reviewers_next=reviewers_for_rate(removals, config),
+        reviewers_next=(
+            None if removals >= config.refuse_after else reviewers_for_rate(removals, config)
+        ),
         last_marked_at=state.marked_at,
     )
 
