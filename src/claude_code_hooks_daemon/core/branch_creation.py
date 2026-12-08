@@ -1210,10 +1210,7 @@ def creation_report(
         len(merged) >= config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)
     )
     expired_lines = expired_park_lines(
-        sorted(
-            {work.name for work in groups}
-            & expired_park_names(parks, config, now=moment)
-        )
+        sorted({work.name for work in groups} & expired_park_names(parks, config, now=moment))
     )
     if not (
         over_cap or duplicates or blocking or noisy or over_parked or over_merged or expired_lines

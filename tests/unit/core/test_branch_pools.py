@@ -36,7 +36,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     build_inventory,
     pool_of,
 )
-from claude_code_hooks_daemon.core.branch_keep import keep_branch
+from claude_code_hooks_daemon.core.branch_keep import keep_branch, read_branch_keeps
 from claude_code_hooks_daemon.core.branch_sweep import (
     group_records,
     open_work_count,
@@ -741,7 +741,7 @@ class TestPoolPassHonoursTheBudget:
         _merged_distinct(repo, "done")
         calls: list[str] = []
         real_park_count = branch_inventory._park_count
-        real_read_keeps = branch_inventory.read_branch_keeps
+        real_read_keeps = read_branch_keeps
 
         def park_count(*args: Any, **kwargs: Any) -> int | None:
             calls.append("park_count")
