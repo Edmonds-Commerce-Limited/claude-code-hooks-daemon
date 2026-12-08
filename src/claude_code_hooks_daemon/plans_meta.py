@@ -127,6 +127,8 @@ class PlansMeta:
         Raises:
             PlansError: When storage is not ``tree`` and the main checkout cannot be found.
         """
+        if config.storage != "tree":
+            _require_valid_branch_name(project_root, config.meta_branch)
         main = project_root if config.storage == "tree" else _main_checkout(project_root)
         return cls(
             project_root=project_root,
@@ -169,6 +171,15 @@ def load_plans_meta(project_root: Path) -> PlansMeta:
     """:meth:`PlansMeta.from_config` using the project's own ``plan_workflow`` config."""
     config = Config.load_or_default(Config.project_config_path(project_root))
     return PlansMeta.from_config(project_root, config.plan_workflow)
+
+
+def _require_valid_branch_name(project_root: Path, name: str) -> None:
+    """Fail fast on a ``meta_branch`` git would not take, or that reads as an option."""
+    if name.startswith("-"):
+        raise PlansError(f"plan_workflow.meta_branch {name!r} must not start with '-'")
+    result = run_git(project_root, "check-ref-format", "--branch", name, timeout=_LOCAL_TIMEOUT)
+    if result.returncode != 0 or result.stdout.strip() != name:
+        raise PlansError(f"plan_workflow.meta_branch {name!r} is not a valid branch name")
 
 
 def _main_checkout(project_root: Path) -> Path:

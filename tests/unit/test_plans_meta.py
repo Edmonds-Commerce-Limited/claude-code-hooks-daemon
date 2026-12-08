@@ -528,3 +528,21 @@ class TestHookSafety:
         report = mount(_meta_for(project))
         assert report.hook == "manual"
         assert list(shared.iterdir()) == []
+
+
+class TestMetaBranchName:
+    @pytest.mark.parametrize("name", ["-x", "--orphan", "a..b", "a b", "@{-1}", "x.lock"])
+    def test_a_bad_branch_name_is_rejected(self, project: Path, name: str) -> None:
+        config = PlanWorkflowConfig.model_validate({"storage": "hybrid", "meta_branch": name})
+        with pytest.raises(PlansError, match="meta_branch"):
+            PlansMeta.from_config(project, config)
+
+    def test_a_namespaced_branch_name_is_accepted(self, project: Path) -> None:
+        config = PlanWorkflowConfig.model_validate(
+            {"storage": "hybrid", "meta_branch": "meta/plans"}
+        )
+        assert PlansMeta.from_config(project, config).branch == "meta/plans"
+
+    def test_tree_mode_does_not_validate_or_run_git(self, tmp_path: Path) -> None:
+        config = PlanWorkflowConfig.model_validate({"meta_branch": "-x"})
+        assert PlansMeta.from_config(tmp_path / "nowhere", config).enabled is False
