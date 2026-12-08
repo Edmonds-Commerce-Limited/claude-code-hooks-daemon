@@ -483,10 +483,13 @@ def scratch_roots(project_root: Path) -> tuple[Path, ...]:
     """
     from claude_code_hooks_daemon.config.models import Config
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
+    from claude_code_hooks_daemon.utils.config_cache import load_config_cached
 
     default = project_root / "untracked" / "scratch"
     try:
-        config = Config.load_or_default(Config.project_config_path(project_root))
+        # Cached by file mtime and size: this runs on every Bash event, and a
+        # full parse costs about 70 ms (Plan 00652).
+        config = load_config_cached(Config.project_config_path(project_root))
     except (OSError, ValueError):
         return (default,)
     resolved = resolve_sweep_root(

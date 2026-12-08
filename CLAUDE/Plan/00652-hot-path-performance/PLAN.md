@@ -104,7 +104,7 @@ fallback (`--no-relay`) costs 340 to 480 ms per hook on this host; it only runs 
 
 Each acceptance is the Phase 0 method re-run on one host, baseline and fix interleaved, median.
 
-- [ ] ⬜ **Task 2.1 (H1)**: `scratch_roots` and `ScratchCapGuardHandler._caps` read through
+- [x] ✅ **Task 2.1 (H1)** (numbers in MEASUREMENTS.md section 7): `scratch_roots` and `ScratchCapGuardHandler._caps` read through
   `utils/config_cache.load_config_cached`; then sweep every other `Config.load*` reachable from a PreToolUse or
   PostToolUse `matches()`/`handle()` (candidates: `secret_file_matching.py`, `secret_redaction.py`,
   `session_action_items.py`) and add a test that fails if a full config load runs during a hot-path dispatch.

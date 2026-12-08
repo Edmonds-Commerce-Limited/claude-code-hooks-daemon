@@ -125,6 +125,25 @@ Linear in the size of the content, and over the 100 ms Rule 0(a) budget from abo
 `write4k` requests, about 290 per request), each calling `path_exclusion.first_matching_glob`. This is ledger N467
 (Plan 00474), still open.
 
+## 7. Task 2.1 (H1) before and after
+
+`bench_inproc.py 30` over `bash` and `post_bash`, same host, back to back, load average 57 (so absolute values are
+inflated against section 2). Before: `/workspace/src` (unfixed main). After: this worktree's `src` with
+`scratch_roots` and `ScratchCapGuardHandler._caps` reading through `utils/config_cache.load_config_cached`. ms, median.
+
+| Payload     | Metric                        | Before | After |
+| ----------- | ----------------------------- | ------ | ----- |
+| `bash`      | `scratch-cap-guard.matches`   | 109.4  | 1.10  |
+| `bash`      | request p50                   | 144.3  | 45.9  |
+| `post_bash` | `scratch-inventory-refresher` | 134.6  | 1.02  |
+| `post_bash` | request p50                   | 160.2  | 22.1  |
+
+Saving per Bash call (pre plus post): about 240 ms at this load, about 135 ms at the load of section 2. The two handlers
+still show about 1 ms because the command parse in `creates_directory_under` now dominates (H5). The sweep of other
+`Config.load*` calls reachable from a PreToolUse or PostToolUse chain found none: `secret_file_matching` loads once
+and latches (`resolve_configured_patterns`), its other two loaders run only at snapshot write and strict-check
+time, and `session_action_items` is SessionStart only.
+
 ## Tools
 
 - py-spy 0.4.4 and pyinstrument 5.1.4, installed from PyPI into a throwaway venv under the worktree's `untracked/`.

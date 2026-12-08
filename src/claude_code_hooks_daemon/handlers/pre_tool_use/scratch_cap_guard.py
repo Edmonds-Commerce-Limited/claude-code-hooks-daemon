@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.scratch_verdict_types import Verdict
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.config_cache import load_config_cached
 from claude_code_hooks_daemon.utils.scratch_dir_creation import (
     creates_directory_under,
     scratch_roots,
@@ -112,7 +113,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
         if self.caps_override is not None:
             return self.caps_override
         try:
-            return Config.load_or_default(Config.project_config_path(root)).scratch.caps
+            return load_config_cached(Config.project_config_path(root)).scratch.caps
         except (OSError, ValueError) as exc:
             logger.info("scratch caps: config unreadable (%s); using defaults", type(exc).__name__)
             return ScratchCapsConfig()
