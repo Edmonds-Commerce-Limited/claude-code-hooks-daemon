@@ -20,6 +20,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00651: word roles quoted message data in bash guards](00651-word-roles-quoted-message-data-in-bash-guards/PLAN.md) - In Progress (#478 and #486: one shared word-role classifier, so text in a quoted message argument is no longer judged as a path, a move or a git sub-command; executed and file-operand words judged as before; design in DESIGN.md, phases shipped one guard at a time)
 
+- [00652: hot path performance](00652-hot-path-performance/PLAN.md) - In Progress (owner request: measured per-tool-call hot path; Phase 0 done in MEASUREMENTS.md; top hot spot: two scratch handlers re-load the whole config on every Bash event, about 136 ms per Bash call; then the secret guard's content scan (N467) and the forwarder floor; permanent `scripts/perf/` tooling and a `perf_sweep` CPU budget)
+
 - [00603: supervisor idle compact at 30 percent](00603-supervisor-idle-compact-at-30-percent/PLAN.md) - In Progress (built, dry-run first: verify Claude Code's idleCompaction, and add a supervisor compaction at true idle once context reaches 30%)
 
 - [00600: user prompt quality scan](00600-user-prompt-quality-scan/PLAN.md) - Not Started (research done; narrow GO in RESEARCH.md: one advisory handler for three deterministic facts, a gated bare approval, a pasted credential with an opt-in block, and a command a guard will refuse; no model-backed quality judge; Phase 1 measures on recorded transcripts before anything ships)
@@ -334,28 +336,28 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Plan Statistics
 
-- **Total Plans Created**: 651 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 652 (count = `hooksdaemon.latestPlanNumber` git counter)
 
 - **Completed**: 538 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 88 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 89 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 88 + 538 + 14 = **640 folders**, spanning
-  **637 distinct plan numbers** — three numbers carry two folders each, the
+- **Folder-to-number reconciliation**: 89 + 538 + 14 = **641 folders**, spanning
+  **638 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names
   (`001-`, `002-`, `003-`), so they count as present. That leaves **14** of the
-  651 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
+  652 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
   00145, 00191, 00195, 00210, 00258, 00300, 00303, 00325, 00611 — abandoned drafts, numbers
   burned by transient probes (00195 during the v3.51.0 acceptance run, 00258
   during the v3.54.0 one), one withdrawn duplicate (00210, scaffolded by a
   sub-agent that then found Plan 00208 already covered the work), and 00611,
   filed only on an unmerged work branch (commit `833dcf072`).
-  637 + 14 = 651. ✅
+  638 + 14 = 652. ✅
 
   Note on **00191**: it stays folderless deliberately. The number was claimed
   by a branch that renumbered itself and was never merged; Plan 00267
