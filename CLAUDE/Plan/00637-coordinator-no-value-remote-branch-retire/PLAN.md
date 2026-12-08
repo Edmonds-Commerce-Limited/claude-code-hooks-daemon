@@ -77,11 +77,82 @@ and what is new.
   line carries the remote name (N763 schema), `branch-reject report [--hours N]` prints one line per retired remote branch, and the digest lists
   it as `(remote)`. Open: the live check in a real coordinator seat.
 
+### Phase 4: Three-vote removal, no bundles, time-boxed parking
+
+Owner decision 2026-12-08 (JOURNAL `decision` entry, verbatim). Design and the
+decision record D1-D11 with rationale: [THREE-VOTE-REMOVAL.md](THREE-VOTE-REMOVAL.md).
+It widens this plan from coordinator remote retire to every branch on every
+seat, and supersedes the seat gate (Task 2.3) and the review-thread refusal
+(Task 2.2, now evidence) on that route. Each task is red first: unit tests in
+the named file fail before the change, then an acceptance test (a handler's
+`get_acceptance_tests()` entry or a recorded live CLI run) proves it in a real
+session.
+
+- [ ] ⬜ **Task 4.1** (D1): vote 1. `branch-reject request` requires the
+  requester's reasons; stored on the request, sanitised, capped, and in the
+  ledger. Tests: `tests/unit/core/test_branch_reject_request.py` (empty,
+  control characters, over-long reasons refuse). Acceptance: a live request
+  without reasons is refused with the fix.
+- [ ] ⬜ **Task 4.2** (D2, D3): vote 2. Defender prompt primed with vote 1's
+  reasons; verdict `keep` (argument, items) or `concede`; Opus+ via the
+  dispatch gate; the reviewer agent definition rewritten as the defender. A
+  `concede` on the reviewed tip deletes on any seat, local and remote
+  (leased), any PR state (open PR closed with a votes comment). Tests:
+  `test_branch_reject.py`, `test_branch_reject_dispatch.py`,
+  `test_branch_reject_retire.py` (worker seat now deletes; open PR closed
+  then deleted; moved tip refused). Acceptance: dispatch gate entry for a
+  sub-Opus defender denied; live concede-and-delete in a scratch repo.
+- [ ] ⬜ **Task 4.3** (D4, D5, D6): vote 3. Decider prompt from inventory,
+  vote 1 and vote 2; `remove` | `complete`; independent of vote 2's agent;
+  single-use, tip-bound, final. Required after a vote-2 keep, past
+  `two_reviewer_after`, or with unresolved review threads. Unresolved votes
+  re-dispatch, never route to a human. Tests: `test_branch_reject_unresolved.py`,
+  new `tests/unit/core/test_branch_reject_decider.py`. Acceptance: live
+  keep-then-remove and keep-then-complete runs.
+- [ ] ⬜ **Task 4.4** (D7): KEEP creates completion work. A completion record
+  (`branch-keep` machinery, Plan 00641 date rule) citing a plan task or issue;
+  uncited keeps are named by the creation guard and count in the open pool;
+  overdue completion is surfaced, not re-voted; the record ends on merge.
+  Tests: `test_branch_keep.py`,
+  `tests/unit/handlers/pre_tool_use/test_branch_creation_guard.py`.
+  Acceptance: creation guard entry naming an uncited kept branch.
+- [ ] ⬜ **Task 4.5** (D8): remove recovery bundles. Delete `write_bundle`,
+  `bundle_problems`, `restore_commands`, the ledger bundle field and
+  `branches.reject.bundle_dir`; tier `rejected-voted`. Daily report and
+  digest line per deletion: branch, tip, each vote's id, model and answer,
+  reasons. Tests: `test_branch_reject_delete.py`,
+  `test_branch_reject_digest.py`, config model tests (key removed). Config
+  change and upgrade note in the holding area. Acceptance: live
+  `branch-reject report` line after a voted deletion, no bundle on disk.
+- [ ] ⬜ **Task 4.6** (D9): time-boxed parking. Park clock from the first
+  park of the same work; re-park past `branches.parked.max_age_days` refused;
+  sweep, creation guard and stop guard name the two routes (complete, or
+  `branch-reject request`). Tests: `test_branch_park.py`,
+  `test_branch_park_record.py`, sweep and stop-guard tests. Acceptance: live
+  re-park of an expired park refused with both routes.
+- [ ] ⬜ **Task 4.7** (D10): BLOCKED state. `branch-block <branch> --on <ref>`
+  (issue, PR, plan, branch; unresolvable refuses); own pool line; no park
+  clock; returns to open work when the blocker resolves. Tests: new
+  `tests/unit/core/test_branch_block.py`, CLI and pool tests. Acceptance:
+  live block on a closed issue refused, on an open one accepted.
+- [ ] ⬜ **Task 4.8** (D11): the human is never asked to delete a branch.
+  Reword every human-directed removal message (`admit_request`,
+  `branch_creation_guard`, `core/branch_creation.py`, `branch_safety`); a pin
+  test fails on any removal, park or block message that asks a human to
+  delete, confirm or approve; Plan 00634's check does not count a voted
+  deletion as an act. Acceptance: the guard entries above carry no human ask.
+- [ ] ⬜ **Task 4.9**: docs (branch practice template and deployed copy,
+  the defender and decider agent definitions), release notes, targeted QA,
+  independent review confirming no deletion path without the votes.
+
 ## Dependencies
 
 - Plan 00631 (probe). Prior art Plan 00620 (`branch-reject`). Related 00636
   (daily report content), 00634 (HUMAN check; not required here, the
   reviewer verdict is the evidence).
+- Phase 4: Plan 00629 revised to match (no bundle); Plan 00634's scope no
+  longer covers no-value deletion. Prior art 00571 (pools, park max age),
+  00619 (ladder), 00641 (keep end dates), 00558 (WIP cap).
 
 ## Success Criteria
 
@@ -91,7 +162,16 @@ and what is new.
 - [x] Release-bound items recorded in the pending-release holding area
   (`CLAUDE/UPGRADES/UNRELEASED/release-notes/002-coordinator-remote-branch-retire.md`;
   no config key added).
+- [ ] Phase 4: no branch is deleted without vote 1 plus a vote-2 concession
+  or a vote-3 `remove`; a deletion needs no seat role and no human; every
+  deletion has a ledger and report line (branch, tip, votes, reasons) and no
+  bundle; every KEEP has cited completion work; no park outlives
+  `branches.parked.max_age_days` for the same work; BLOCKED names a
+  resolvable blocker; no message asks a human to delete a branch (pinned by
+  tests); config change and release note in the holding area
+  (`CLAUDE/UPGRADES/UNRELEASED/`).
 
 ## Delivery & Milestones
 
 - Plan filed from the owner's Q66 (a) answer.
+- Phase 4 added from the owner's 2026-12-08 three-vote decision.
