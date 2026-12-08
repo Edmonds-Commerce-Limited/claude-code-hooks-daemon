@@ -89,11 +89,12 @@ _ENUMERATING: Final[frozenset[str]] = frozenset({"diff", "grep", "ls-files"})
 #: Subcommands whose own output is content rather than a list of names.
 _CONTENT_BEARING: Final[frozenset[str]] = frozenset({"diff", "grep"})
 
-#: Flags that reduce a call to names, to a test about one named path, or to bare
+#: Flags that reduce a call to names, to a test about one named path, to bare
 #: totals (`--shortstat` prints "N files changed, X insertions, Y deletions" and
-#: neither a path nor a byte of content).
+#: neither a path nor a byte of content), or to an exit status alone (`--quiet`
+#: prints nothing at all and implies `--exit-code`).
 _NAMES_ONLY_FLAGS: Final[frozenset[str]] = frozenset(
-    {"--name-only", "--name-status", "--error-unmatch", "--shortstat"}
+    {"--name-only", "--name-status", "--error-unmatch", "--shortstat", "--quiet"}
 )
 
 #: `--raw` prints only modes, blob ids and paths, so it reduces a diff to
@@ -286,6 +287,12 @@ class TestTheScannerIsNotVacuous:
     def test_name_only_is_not_flagged(self, tmp_path: Path) -> None:
         """merge_scope, staged_lint_gate and remote_docs_commit_gate are safe here."""
         source = 'result = run_git(root, "diff", "--name-only", "ORIG_HEAD", "HEAD")\n'
+
+        assert self._scan(tmp_path, source) == []
+
+    def test_quiet_diff_is_not_flagged(self, tmp_path: Path) -> None:
+        """`--quiet` prints nothing; plans_meta uses it only for its exit status."""
+        source = 'staged = run_git(root, "diff", "--cached", "--quiet", "--", *relative)\n'
 
         assert self._scan(tmp_path, source) == []
 

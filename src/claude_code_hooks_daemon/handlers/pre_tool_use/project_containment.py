@@ -76,6 +76,7 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import SimpleCommand, simple_commands
 from claude_code_hooks_daemon.utils.git_facts import landing_directories
 from claude_code_hooks_daemon.utils.git_invocation_directory import placed_moves
+from claude_code_hooks_daemon.utils.git_repo import meta_worktree_for_checkout
 from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 from claude_code_hooks_daemon.utils.realpath import has_symlink_loop, realpath
@@ -419,13 +420,20 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         scratchpad = self._harness_scratchpad(hook_input)
         session_home = self._session_claude_home(hook_input)
         offending: list[str] = []
+        meta_worktree: Path | None = None
+        meta_looked_up = False
 
         for candidate in named_targets:
             if candidate in offending:
                 continue
-            if self._is_outside(candidate, root) and not self._is_permitted(
-                candidate, scratchpad, session_home
-            ):
+            if not self._is_outside(candidate, root):
+                continue
+            if not meta_looked_up:
+                # Looked up only once a target is out of root: tree storage and
+                # in-root writes never pay for the config read.
+                meta_worktree = meta_worktree_for_checkout(root)
+                meta_looked_up = True
+            if not self._is_permitted(candidate, scratchpad, session_home, meta_worktree):
                 offending.append(candidate)
 
         return offending
@@ -918,9 +926,19 @@ class ProjectContainmentHandler(PreToolUseHandlerBase):
         return not self._is_within(candidate, root)
 
     def _is_permitted(
-        self, candidate: str, scratchpad: Path | None, session_home: Path | None = None
+        self,
+        candidate: str,
+        scratchpad: Path | None,
+        session_home: Path | None = None,
+        meta_worktree: Path | None = None,
     ) -> bool:
-        """Is this out-of-root path covered by an allowance?"""
+        """Is this out-of-root path covered by an allowance?
+
+        ``meta_worktree`` is the plans meta worktree (Plan 00649), which sits under
+        the main checkout and so is outside a linked-worktree root by construction.
+        """
+        if meta_worktree is not None and self._is_within(candidate, meta_worktree):
+            return True
         if self._allow_claude_home:
             homes = [self._claude_home(), *([session_home] if session_home else [])]
             if any(self._is_within(candidate, home.resolve()) for home in homes):

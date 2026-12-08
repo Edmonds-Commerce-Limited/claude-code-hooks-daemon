@@ -36,7 +36,7 @@ last two part of this ONE guard rather than a sibling):
 
 import logging
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, ClassVar, Final, NamedTuple
 
@@ -622,6 +622,105 @@ def _added_lines_by_path(diff_output: str) -> dict[str, str]:
         if current is not None and line.startswith(_DIFF_ADDED_PREFIX):
             added[current] += line[len(_DIFF_ADDED_PREFIX) :] + "\n"
     return added
+
+
+def configured_scanner(project_root: Path) -> Callable[[str], str | None]:
+    """The project's configured text scanner (``scan_text``), built outside the hook chain.
+
+    The handler gets ``project_root``'s configured options exactly as the
+    registry would give them, and its word list is anchored to ``project_root``
+    because a CLI need not have initialised the project context.
+
+    Raises:
+        ImportError, RuntimeError, OSError, ValueError, yaml.YAMLError: The
+            handler or its config cannot be built; callers refuse to proceed
+            unscanned.
+    """
+    # Imported here: the registry imports the handlers, this module among them.
+    from claude_code_hooks_daemon.config.models import Config, handler_options
+    from claude_code_hooks_daemon.handlers.registry import apply_handler_options
+
+    config = Config.load_or_default(Config.project_config_path(project_root))
+    options = handler_options(
+        config.handlers.pre_tool_use.get(HandlerID.SENSITIVE_CONTENT.config_key)
+    )
+    handler = SensitiveContentHandler()
+    apply_handler_options(handler, {**options, "project_root_override": project_root})
+    return handler.scan_text
+
+
+def _diff_additions(
+    repo_root: Path, scan_text: Callable[[str], str | None], *target: str
+) -> list[str]:
+    """Findings for the lines a ``git diff <target>`` adds in ``repo_root``.
+
+    Raises:
+        RuntimeError: git could not produce the diff, so nothing was judged.
+    """
+    result = run_git(
+        repo_root,
+        _LITERAL_PATHSPECS_FLAG,
+        "diff",
+        "--no-color",
+        _UNIFIED_ZERO_FLAG,
+        f"--diff-filter={_DIFF_FILTER}",
+        NO_RELATIVE,
+        *target,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"git diff {' '.join(target)} failed: {result.stderr.strip()}")
+    findings: list[str] = []
+    for relpath, added in _added_lines_by_path(result.stdout).items():
+        if scan_text(relpath) is not None:
+            findings.append("an added file path matches a sensitive-content rule (not shown)")
+            continue
+        reason = scan_text(added) if added else None
+        if reason is not None:
+            findings.append(f"added content of {relpath} {reason}")
+    return findings
+
+
+def scan_range_additions(
+    repo_root: Path, scan_text: Callable[[str], str | None], base: str
+) -> list[str]:
+    """Findings for everything ``base..HEAD`` adds, commit messages included.
+
+    The check ``plans push`` runs on the commits about to leave the clone, which
+    catches a commit made with raw git that never met the commit gate.
+
+    Raises:
+        RuntimeError: git could not produce the diff or the log, so nothing was judged.
+    """
+    findings = _diff_additions(repo_root, scan_text, f"{base}..HEAD")
+    log = run_git(repo_root, "log", "--format=%B%x00", f"{base}..HEAD")
+    if log.returncode != 0:
+        raise RuntimeError(f"git log {base}..HEAD failed: {log.stderr.strip()}")
+    for message in log.stdout.split("\x00"):
+        reason = scan_text(message) if message.strip() else None
+        if reason is not None:
+            findings.append(f"a commit message {reason}")
+    return findings
+
+
+def scan_index_additions(
+    repo_root: Path, scan_text: Callable[[str], str | None], message: str
+) -> list[str]:
+    """Findings for what the index in ``repo_root`` would add, plus a commit message.
+
+    This is the check the ``plans`` verbs call before committing on the meta
+    branch, whose commits never pass through this handler's PreToolUse hook.
+    ``scan_text`` is :meth:`SensitiveContentHandler.scan_text`. Each finding names
+    WHERE the text matched and which rule, never the matched text, a secret word
+    list term or a path that itself matches.
+
+    Raises:
+        RuntimeError: git could not produce the staged diff, so nothing was judged.
+    """
+    findings = _diff_additions(repo_root, scan_text, _INDEX_TARGET)
+    reason = scan_text(message)
+    if reason is not None:
+        findings.append(f"the commit message {reason}")
+    return findings
 
 
 def _numstat_added_lines(numstat_output: str) -> dict[str, int]:
