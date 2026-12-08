@@ -92,7 +92,7 @@ def _run(
         project_root=str(_main(tree)),
         base_branch="main",
         reap=True,
-        only=only,
+        only=None if only is None else [only],
         reap_branches=reap_branches,
     )
     rc = cmd_worktree_reap(
