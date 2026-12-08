@@ -2707,6 +2707,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         # The last unpatterned reading, per thread: (hook input, command, rule ids). The
         # hook input is held, not its id, so a later event can never alias it.
         self._reading = threading.local()
+        # The meta-worktree verdict of the last event, per thread: (hook input, note), so
+        # matches() and handle() judge one event once.
+        self._meta_note_cache = threading.local()
         # Compile the single source-of-truth mapping once, preserving order.
         self._pattern_reasons: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             (re.compile(pattern, re.IGNORECASE), reason)
@@ -2975,6 +2978,18 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
 
     def _meta_raw_note(self, command: str, hook_input: dict[str, Any]) -> str | None:
         """Why a raw commit/merge/push would run in the plans meta worktree, else None."""
+        cached: tuple[dict[str, Any], str | None] | None = getattr(
+            self._meta_note_cache, "entry", None
+        )
+        if cached is not None and cached[0] is hook_input:
+            return cached[1]
+        note = self._compute_meta_raw_note(command, hook_input)
+        # The event itself is kept so the identity test cannot match a recycled id.
+        self._meta_note_cache.entry = (hook_input, note)
+        return note
+
+    def _compute_meta_raw_note(self, command: str, hook_input: dict[str, Any]) -> str | None:
+        """The uncached meta-worktree verdict for ``command``."""
         cwd: Path | None = None
         try:
             cwd = self._cwd(hook_input)

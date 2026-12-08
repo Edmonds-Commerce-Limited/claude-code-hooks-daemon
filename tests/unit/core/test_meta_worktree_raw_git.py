@@ -109,6 +109,24 @@ class TestPushNamingMetaBranchFromAnyCheckout:
         assert meta_worktree_raw_git_denial("git push origin plans", main) is None
 
 
+class TestTreeModeSpawnsNothing:
+    @pytest.mark.parametrize(
+        "command", ["git commit -m x", "git push origin plans", "git status && git reset"]
+    )
+    def test_no_subprocess_in_tree_storage(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+    ) -> None:
+        meta = _project(tmp_path / "tree", "tree")
+
+        def forbidden(*args: object, **kwargs: object) -> None:
+            raise AssertionError("tree storage must not spawn a subprocess")
+
+        monkeypatch.setattr(subprocess, "run", forbidden)
+        monkeypatch.setattr(subprocess, "Popen", forbidden)
+        assert meta_worktree_raw_git_denial(command, meta) is None
+        assert meta_worktree_raw_git_denial(command, meta.parent.parent) is None
+
+
 class TestAllowed:
     def test_main_checkout(self, hybrid: Path) -> None:
         main = hybrid.parent.parent

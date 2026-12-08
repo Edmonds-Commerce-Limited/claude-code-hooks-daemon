@@ -10,6 +10,7 @@ import pytest
 
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use import destructive_git
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
 
@@ -54,6 +55,23 @@ class TestMetaWorktreeRawGit:
     def test_same_command_in_main_checkout_is_not_ours(self, meta: Path) -> None:
         handler = DestructiveGitHandler()
         assert handler.matches(_input("git commit -m plan", meta.parent.parent)) is False
+
+    def test_meta_lookup_runs_once_per_event(
+        self, meta: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[str] = []
+        real = destructive_git.meta_worktree_raw_git_denial
+
+        def counting(command: str, cwd: Path) -> str | None:
+            calls.append(command)
+            return real(command, cwd)
+
+        monkeypatch.setattr(destructive_git, "meta_worktree_raw_git_denial", counting)
+        handler = DestructiveGitHandler()
+        hook_input = _input("git commit -m plan", meta)
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).decision == Decision.DENY
+        assert len(calls) == 1
 
     def test_rule_is_registered(self) -> None:
         ids = {rule.rule_id for rule in DestructiveGitHandler().get_rules()}

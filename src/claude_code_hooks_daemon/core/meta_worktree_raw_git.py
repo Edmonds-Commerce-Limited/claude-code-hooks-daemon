@@ -1,13 +1,15 @@
-"""Judge a raw ``git commit``/``merge``/``push`` run inside the plans meta worktree.
+"""Judge a raw history-writing ``git`` run against the plans meta branch.
 
 With ``plan_workflow.storage`` hybrid, the plans meta branch is committed and
 pushed only through ``plans commit`` and ``plans push``, which run the plan QA
 gates and keep the meta branch's history linear. A raw git command run where the
-meta branch is checked out skips those gates.
+meta branch is checked out, or a raw ``git push`` naming it from any checkout,
+skips those gates.
 
 :func:`meta_worktree_raw_git_denial` reads a Bash command and returns why it must
 be denied, or None. A command whose directory cannot be placed statically is not
-judged (it would otherwise deny every ``cd -``); ``tree`` storage is never judged.
+judged (it would otherwise deny every ``cd -``). ``tree`` storage is never judged,
+and is decided from disk alone: no git subprocess is spawned for it.
 """
 
 from __future__ import annotations
@@ -24,10 +26,10 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     placement_problem,
 )
 from claude_code_hooks_daemon.utils.git_repo import (
+    MetaWorktreeSpec,
     git_output,
     is_meta_worktree,
-    load_meta_worktree_spec,
-    meta_branch_for_checkout,
+    meta_spec_for_checkout,
 )
 
 logger = logging.getLogger(__name__)
@@ -42,29 +44,28 @@ PLANS_COMMIT_COMMAND: Final[str] = daemon_cli_command_for_docs("plans", "commit"
 PLANS_PUSH_COMMAND: Final[str] = daemon_cli_command_for_docs("plans", "push")
 
 
-def _main_checkout(directory: Path) -> Path | None:
-    """The main checkout of the repository ``directory`` is in, else None."""
-    common = git_output(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    if common is None or Path(common).name != _GIT_DIR_NAME:
-        return None
-    return Path(common).parent
+def _checkout_root(directory: Path) -> Path | None:
+    """The nearest ancestor of ``directory`` holding a ``.git`` entry, by path reads only."""
+    for candidate in (directory, *directory.parents):
+        if (candidate / _GIT_DIR_NAME).exists():
+            return candidate
+    return None
 
 
-def _runs_in_meta_worktree(run: GitInvocation, cwd: Path) -> bool:
-    """Whether ``run`` executes in the plans meta worktree."""
-    problem = placement_problem(run, cwd)
-    if problem is not None:
-        logger.debug("meta_worktree_raw_git: not placed: %s", problem)
-        return False
-    directory = invocation_directory(run, cwd)
-    if not directory.is_dir():
-        return False
-    main = _main_checkout(directory)
+def _spec_for_directory(directory: Path) -> MetaWorktreeSpec | None:
+    """The meta worktree spec of the repository ``directory`` is in, else None.
+
+    Decided from disk alone (the common git directory, then the config), so the
+    ``tree`` storage default pays no git subprocess.
+    """
+    root = _checkout_root(directory)
+    return None if root is None else meta_spec_for_checkout(root)
+
+
+def _is_meta_worktree_checkout(directory: Path, spec: MetaWorktreeSpec) -> bool:
+    """Whether ``directory`` is in the plans meta worktree (the only git-spawning step)."""
     top = git_output(directory, "rev-parse", "--show-toplevel")
-    if main is None or top is None:
-        return False
-    spec = load_meta_worktree_spec(main)
-    if spec is None:
+    if top is None:
         return False
     # git reports real paths, so the configured path is compared in its real form.
     resolved = dataclasses.replace(spec, worktree=spec.worktree.resolve())
@@ -88,30 +89,39 @@ def _push_names_branch(run: GitInvocation, branch: str) -> bool:
     return any(_refspec_destination(spec) == branch for spec in positionals[1:])
 
 
-def _push_to_meta_branch(run: GitInvocation, cwd: Path) -> bool:
-    """Whether ``run`` pushes the configured meta branch from any checkout."""
-    if run.subcommand != "push" or placement_problem(run, cwd) is not None:
-        return False
+def _denial_for(run: GitInvocation, cwd: Path) -> str | None:
+    """Why ``run`` must be denied, else None."""
+    if run.subcommand not in RAW_SUBCOMMANDS:
+        return None
+    problem = placement_problem(run, cwd)
+    if problem is not None:
+        logger.debug("meta_worktree_raw_git: not placed: %s", problem)
+        return None
     directory = invocation_directory(run, cwd)
     if not directory.is_dir():
-        return False
-    branch = meta_branch_for_checkout(directory)
-    return branch is not None and _push_names_branch(run, branch)
+        return None
+    spec = _spec_for_directory(directory)
+    if spec is None:
+        return None
+    if _is_meta_worktree_checkout(directory, spec):
+        return (
+            f"`git {run.subcommand}` here runs in the plans meta worktree, where plan "
+            "history is recorded and published only through the plan gates. "
+            f"Use `{PLANS_COMMIT_COMMAND}` to commit and "
+            f"`{PLANS_PUSH_COMMAND}` to push or merge."
+        )
+    if run.subcommand == "push" and _push_names_branch(run, spec.branch):
+        return (
+            "`git push` names the plans meta branch, which is published only "
+            f"through the plan gates. Use `{PLANS_PUSH_COMMAND}`."
+        )
+    return None
 
 
 def meta_worktree_raw_git_denial(command: str, cwd: Path) -> str | None:
     """Why ``command`` must be denied for a raw git write to the meta branch, else None."""
     for run in git_invocations(command):
-        if run.subcommand in RAW_SUBCOMMANDS and _runs_in_meta_worktree(run, cwd):
-            return (
-                f"`git {run.subcommand}` here runs in the plans meta worktree, where plan "
-                "history is recorded and published only through the plan gates. "
-                f"Use `{PLANS_COMMIT_COMMAND}` to commit and "
-                f"`{PLANS_PUSH_COMMAND}` to push or merge."
-            )
-        if _push_to_meta_branch(run, cwd):
-            return (
-                "`git push` names the plans meta branch, which is published only "
-                f"through the plan gates. Use `{PLANS_PUSH_COMMAND}`."
-            )
+        denial = _denial_for(run, cwd)
+        if denial is not None:
+            return denial
     return None
