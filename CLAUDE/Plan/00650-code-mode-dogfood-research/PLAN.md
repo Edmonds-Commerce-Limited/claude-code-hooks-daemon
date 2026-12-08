@@ -77,16 +77,20 @@ Mode on for this repo's own sessions and proves the guards hold there.
   upgrade whose file already matches the shipped one, and this repo itself
   never get the field. That needs a version-aware writer at session start
   (coordinator decision)
-- [ ] ⬜ **Task 2.3**: Extend Bash-only search guards to `Grep|Glob`
+- [x] ✅ **Task 2.3**: Extend Bash-only search guards to `Grep|Glob`
   (`root_recursion_guard`, `flaggable_content_channel_guard`; review
-  `secret_file_guard` for `Glob`)
+  `secret_file_guard` for `Glob`). Root recursion judges both tools by the
+  root they walk; the flaggable guard judges `Grep` as `rg` and leaves `Glob`
+  (names only) alone; `secret_file_guard` keeps `Glob` allowed (names, not
+  content), now pinned by a test
 - [ ] ⬜ **Task 2.4**: Tests for Bash guards with the `cd '<dir>' && <cmd>` prefix
   Code Mode produces (`destructive_git`, `bash_safe_mode`, `pipe_blocker`,
   `sed_blocker`, `project_containment`)
 - [ ] ⬜ **Task 2.5**: Fix PostToolUse- and transcript-dependent handlers found
   blind to inner calls by Task 1.2
-- [ ] ⬜ **Task 2.6**: Add a Code Mode line to `optimal_config_checker` beside the
-  agent-teams check
+- [x] ✅ **Task 2.6**: Add a Code Mode line to `optimal_config_checker` beside the
+  agent-teams check. Informational only: it never counts in the `cli check`
+  score (PR #503)
 
 ### Phase 3: Enable for this repo
 

@@ -2267,19 +2267,27 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     # 1. Claude Code optimal configuration (the verbose report SessionStart hides)
     checks = OptimalConfigCheckerHandler()._run_checks(project_path)
-    passed = [c for c in checks if c["passed"]]
-    print(f"Claude Code configuration: {len(passed)}/{len(checks)} optimal")
+    # An `info` check only reports state (e.g. Code Mode, an experimental
+    # opt-in): it is never counted as optimal or not.
+    scored = [c for c in checks if not c.get("info")]
+    passed = [c for c in scored if c["passed"]]
+    print(f"Claude Code configuration: {len(passed)}/{len(scored)} optimal")
     for check in checks:
         # A failing check flagged `warn` is an override to remove, not a
         # setting that is missing (e.g. an effort pin, Plan 00466 N47).
-        if check["passed"]:
+        if check.get("info"):
+            marker = "INFO"
+        elif check["passed"]:
             marker = "OK  "
         elif check.get("warn"):
             marker = "WARN"
         else:
             marker = "MISS"
         print(f"  [{marker}] {check['name']}: {check['current']}")
-        if not check["passed"]:
+        if check.get("info"):
+            if check["fix"]:
+                print(f"         Fix:   {check['fix']}")
+        elif not check["passed"]:
             print(f"         Why:   {check['why']}")
             print(f"         Fix:   {check['fix']}")
             print(f"         Where: {check['where']}")

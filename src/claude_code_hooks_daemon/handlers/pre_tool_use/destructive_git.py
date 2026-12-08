@@ -180,8 +180,10 @@ def _scan_segments(command: str) -> tuple[str, ...]:
     """The scan target of ``command`` (see ``DestructiveGitHandler._scan_target``), cached."""
     return tuple(
         remove_word_quoting(_decode_ansi_c(segment))
+        # A message piped to a bare teamchat message verb is posted, never run
+        # (Plan 00651 P1, GitHub #486).
         for segment in command_position_argument_segments(
-            blank_printed_substitutions(command), awk_dollar_is_data=True
+            blank_printed_substitutions(command), awk_dollar_is_data=True, message_receivers=True
         )
     )
 
@@ -2451,7 +2453,7 @@ def _deletes_a_tag(command: str) -> bool:
 
 def _deletes_a_ref_outside_git(command: str) -> bool:
     """A ref deleted through the GitHub API, or by removing its file."""
-    for segment in command_position_segments(command):
+    for segment in command_position_segments(command, message_receivers=True):
         if all(pattern.search(segment) for pattern in _GH_API_REF_DELETE):
             return True
         if _RM_REF_FILE.search(segment):

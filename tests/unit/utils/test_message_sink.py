@@ -14,7 +14,11 @@ from __future__ import annotations
 
 import pytest
 
-from claude_code_hooks_daemon.utils.message_sink import MESSAGE_SINK_VERBS, message_sink_view
+from claude_code_hooks_daemon.utils.message_sink import (
+    MESSAGE_SINK_VERBS,
+    is_message_sink_stage,
+    message_sink_view,
+)
 
 #: Unicode blanks bash does NOT treat as blank, built by code point (plain ASCII source).
 _NBSP = chr(0x00A0)
@@ -178,3 +182,74 @@ class TestRejectedShapes:
     )
     def test_shape_is_not_a_sink(self, command: str) -> None:
         assert message_sink_view(command) is None
+
+
+class TestOneStageIsASink:
+    """Plan 00651 P1: ONE pipeline stage that posts its stdin and runs nothing.
+
+    The stage is read on its own (the pipe before it is the caller's concern),
+    so a stage-level reader can accept `| timeout 30 teamchat reply ...` and
+    an inert redirect without widening the whole-command grammar above.
+    """
+
+    @pytest.mark.parametrize(
+        "stage",
+        [
+            " teamchat say ops",
+            " teamchat reply 'm1' --team t",
+            " timeout 30 teamchat reply 'm1' --team t",
+            " timeout -s KILL 30 teamchat reply m1",
+            " nice -n 5 teamchat say ops",
+            " nohup teamchat report",
+            " teamchat say ops 2>&1",
+            " teamchat say ops >/dev/null 2>&1",
+            " teamchat say ops > /dev/null",
+            " teamchat ask-human --for a,b --remind-after 600",
+            " teamchat reply ev1 --verb done --ref path:o/r@abc:d/f.txt",
+            " teamchat say --to=lead",
+            "teamchat close Q1 Q2\n",
+        ],
+    )
+    def test_stage_is_a_sink(self, stage: str) -> None:
+        assert is_message_sink_stage(stage)
+
+    @pytest.mark.parametrize(
+        "stage",
+        [
+            "",
+            " bash",
+            " sh -s",
+            " teamchat run x",
+            " teamchat",
+            " teamchatx reply m1",
+            " /opt/bin/teamchat reply m1",
+            " ./teamchat say ops",
+            # Plan 00651 Decision 5: only timeout, nice and nohup may wrap it.
+            " env X=1 teamchat reply m1",
+            " env teamchat reply m1",
+            " sudo teamchat reply m1",
+            " command teamchat reply m1",
+            " stdbuf -o0 teamchat say ops",
+            " X=1 teamchat reply m1",
+            " timeout $T teamchat reply m1",
+            # PR #502 review: a wrapper named by path is not the wrapper itself.
+            " /tmp/nice teamchat reply m1",
+            " /usr/bin/timeout 30 teamchat reply m1",
+            " ./nohup teamchat reply m1",
+            " teamchat reply m1 --file x",
+            " teamchat reply m1 '--file' x",
+            ' teamchat reply "$ID"',
+            " teamchat reply m1 > out.txt",
+            " teamchat reply m1 >> out.txt",
+            " teamchat reply m1 < notes.txt",
+            " teamchat reply m1 2>err.txt",
+            " teamchat reply m1 <(cat x)",
+            " teamchat reply `id`",
+            " teamchat reply m1 # comment",
+            " teamchat reply m1 'unterminated",
+            " (teamchat reply m1)",
+            " { teamchat reply m1; }",
+        ],
+    )
+    def test_stage_is_not_a_sink(self, stage: str) -> None:
+        assert not is_message_sink_stage(stage)

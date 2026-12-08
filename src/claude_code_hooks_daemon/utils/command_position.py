@@ -39,6 +39,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     git_subcommand_index,
     strip_reserved_word_prefix,
 )
+from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     DATA_SINKS,
     is_inert_pipeline_stage,
@@ -318,7 +319,7 @@ def _copied_paths(command: list[str | None], written: set[str]) -> set[str]:
     return {_normalise_path(operands[-1])} if sources & written else set()
 
 
-def _runs_written_script(command: str) -> bool:
+def runs_written_script(command: str) -> bool:
     """Whether a segment runs a path an EARLIER segment of ``command`` wrote.
 
     `echo 'git stash' > s.sh && bash s.sh` runs the text of the echo, so that
@@ -352,6 +353,8 @@ def command_position_view(
     _depth: int = 0,
     _keep_text: bool = False,
     data_heads: frozenset[str] = DATA_HEADS,
+    *,
+    message_receivers: bool = False,
 ) -> str:
     """``command`` with every span that cannot run replaced by a placeholder.
 
@@ -359,9 +362,14 @@ def command_position_view(
     narrower set (:data:`SEARCH_HEADS`) leaves the others judged as written.
 
     ``_keep_text`` is set for a `-c` body whose own output a pipeline may run:
-    the git/awk search literals in it are then left as written.
+    the git/awk search literals and the data-head arguments in it are then
+    left as written.
+
+    ``message_receivers`` (Plan 00651 P1, opt-in) also counts a bare teamchat
+    message verb (:func:`message_sink.is_message_sink_stage`) as a pipeline
+    stage that runs nothing, so `printf '...' | teamchat reply ...` is data.
     """
-    if _runs_written_script(command):
+    if runs_written_script(command):
         return command
     stripped = strip_inert_spans(command)
     spans = _segment_spans(stripped)
@@ -371,9 +379,19 @@ def command_position_view(
     previous_end = 0
     for index, (start, end) in enumerate(spans):
         pieces.append(stripped[previous_end:start])
-        may_run_output = _pipeline_may_run_output(stripped, spans, segments, index)
+        may_run_output = _pipeline_may_run_output(
+            stripped, spans, segments, index, message_receivers=message_receivers
+        )
         pieces.append(
-            _narrow(segments[index], may_run_output, _depth, _keep_text, data_heads, expanded)
+            _narrow(
+                segments[index],
+                may_run_output,
+                _depth,
+                _keep_text,
+                data_heads,
+                expanded,
+                message_receivers=message_receivers,
+            )
         )
         previous_end = end
     pieces.append(stripped[previous_end:])
@@ -421,12 +439,12 @@ def is_plain_data_command(command: str) -> bool:
                 target, index = raw[index], index + 1
             if not _PLAIN_WORD.fullmatch(target):
                 return False
-        elif not _is_plain_data_word(word, is_printf):
+        elif not is_plain_data_word(word, is_printf):
             return False
     return True
 
 
-def _is_plain_data_word(word: str, is_printf: bool) -> bool:
+def is_plain_data_word(word: str, is_printf: bool) -> bool:
     """A quoted literal that cannot expand, or an unquoted word with no shell syntax."""
     if len(word) >= 2 and word[0] == word[-1] == "'":
         body = word[1:-1]
@@ -439,14 +457,14 @@ def _is_plain_data_word(word: str, is_printf: bool) -> bool:
     return _PLAIN_WORD.fullmatch(word) is not None
 
 
-def command_position_segments(command: str) -> list[str]:
+def command_position_segments(command: str, *, message_receivers: bool = False) -> list[str]:
     """The command-position view, split into its command segments.
 
     Split AFTER narrowing so a body read out of `bash -c '...'` is judged
     segment by segment too: `bash -c 'git stash list; git stash'` is two
-    commands.
+    commands. ``message_receivers`` is passed on to :func:`command_position_view`.
     """
-    view = command_position_view(command)
+    view = command_position_view(command, message_receivers=message_receivers)
     return [view[start:end] for start, end in _segment_spans(view)]
 
 
@@ -624,23 +642,28 @@ def blank_quoted_text_arguments(segment: str, awk_dollar_is_data: bool = False) 
     return "".join(pieces)
 
 
-def command_position_argument_segments(command: str, awk_dollar_is_data: bool = False) -> list[str]:
+def command_position_argument_segments(
+    command: str, awk_dollar_is_data: bool = False, *, message_receivers: bool = False
+) -> list[str]:
     """:func:`command_position_segments` with quoted text arguments blanked.
 
     A segment whose output a pipeline hands to anything but a known inert sink
     is left as written: `git log --format='git reset --hard' | sh` runs it.
     ``awk_dollar_is_data`` is passed on to :func:`blank_quoted_text_arguments`,
     except for a command that runs a script an earlier segment wrote
-    (:func:`_runs_written_script`): the text written IS the script.
+    (:func:`runs_written_script`): the text written IS the script.
+    ``message_receivers`` is passed on to :func:`command_position_view`.
     """
-    awk_dollar_is_data = awk_dollar_is_data and not _runs_written_script(command)
-    view = command_position_view(command)
+    awk_dollar_is_data = awk_dollar_is_data and not runs_written_script(command)
+    view = command_position_view(command, message_receivers=message_receivers)
     spans = _segment_spans(view)
     segments = [view[start:end] for start, end in spans]
     return [
         (
             segment
-            if _pipeline_may_run_output(view, spans, segments, index)
+            if _pipeline_may_run_output(
+                view, spans, segments, index, message_receivers=message_receivers
+            )
             else blank_quoted_text_arguments(segment, awk_dollar_is_data)
         )
         for index, segment in enumerate(segments)
@@ -916,19 +939,29 @@ def _head(segment: str) -> str | None:
 
 
 def _pipeline_may_run_output(
-    text: str, spans: list[tuple[int, int]], segments: list[str], index: int
+    text: str,
+    spans: list[tuple[int, int]],
+    segments: list[str],
+    index: int,
+    *,
+    message_receivers: bool = False,
 ) -> bool:
     """Whether the pipeline starting at ``index`` hands its output to anything
     but a known inert sink.
 
     An ALLOWLIST (:func:`is_inert_pipeline_stage`): a stage that is unreadable,
     unlisted, or reads its input through a process substitution may run what it
-    is given, so a missing entry costs a false positive, never a guard.
+    is given, so a missing entry costs a false positive, never a guard. With
+    ``message_receivers`` a bare teamchat message verb
+    (:func:`is_message_sink_stage`) is on the list too.
     """
     for follower in range(index + 1, len(spans)):
         if text[spans[follower - 1][1] : spans[follower][0]] != _PIPE:
             return False
-        if not is_inert_pipeline_stage(segments[follower]):
+        stage = segments[follower]
+        if not (
+            is_inert_pipeline_stage(stage) or (message_receivers and is_message_sink_stage(stage))
+        ):
             return True
     return False
 
@@ -940,6 +973,8 @@ def _narrow(
     keep_text: bool = False,
     data_heads: frozenset[str] = DATA_HEADS,
     expanded: frozenset[str] = frozenset(),
+    *,
+    message_receivers: bool = False,
 ) -> str:
     """``segment`` with the text it cannot run blanked; ``expanded`` names the
     variables the whole command expands (:func:`_assigns_expanded_variable`)."""
@@ -947,8 +982,11 @@ def _narrow(
     if head is None:
         return segment
     if head in data_heads:
+        # ``keep_text``: this segment sits in a `-c` body whose output a pipeline
+        # may run, so its printed text may run too (`bash -c 'printf x' | sh`).
         if (
             may_run_output
+            or keep_text
             or any(marker in segment for marker in _EXPANSION_MARKERS)
             or (head == "rg" and _has_rg_preprocessor(segment))
             or _assigns_expanded_variable(
@@ -959,7 +997,13 @@ def _narrow(
             return segment
         return f" {head} {_DATA_PLACEHOLDER} "
     if head in SHELL_NAMES and depth < _MAX_NESTING:
-        return _narrow_shell_body(segment, depth, keep_text or may_run_output, data_heads)
+        return _narrow_shell_body(
+            segment,
+            depth,
+            keep_text or may_run_output,
+            data_heads,
+            message_receivers=message_receivers,
+        )
     if head in _TEXT_ARGUMENT_HEADS and not (may_run_output or keep_text):
         # A search/format literal of a read-only git command (or an awk
         # program) is data for that command, in every guard and inside a
@@ -988,7 +1032,12 @@ def is_shell_command_option(option: str) -> bool:
 
 
 def _narrow_shell_body(
-    segment: str, depth: int, keep_text: bool, data_heads: frozenset[str] = DATA_HEADS
+    segment: str,
+    depth: int,
+    keep_text: bool,
+    data_heads: frozenset[str] = DATA_HEADS,
+    *,
+    message_receivers: bool = False,
 ) -> str:
     """Replace a literal `-c` body with its own command-position view."""
     spans = shell_word_spans(segment)
@@ -1012,7 +1061,9 @@ def _narrow_shell_body(
             if body is None:
                 return segment
             start, end = spans[offset + 1]
-            body_view = command_position_view(body, depth + 1, keep_text, data_heads)
+            body_view = command_position_view(
+                body, depth + 1, keep_text, data_heads, message_receivers=message_receivers
+            )
             if _is_elevated(words[:shell_at]):
                 body_view = _elevate_later_segments(body_view)
             return segment[:start] + body_view + segment[end:]

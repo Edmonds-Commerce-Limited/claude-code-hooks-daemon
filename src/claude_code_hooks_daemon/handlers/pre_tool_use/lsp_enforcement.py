@@ -992,14 +992,16 @@ class LspEnforcementHandler(PreToolUseHandlerBase):
             ToolPayload,
         )
 
-        # Stated once; the prose is rendered from it (Plan 00243).
+        # Stated once; the prose is rendered from it (Plan 00243). Scoped to
+        # `src` so a project's flaggable-directory guard, which denies an
+        # unscoped Grep before this handler is reached, does not decide them.
         class_lookup_probe = ToolPayload(
             tool_name=ToolName.GREP,
-            tool_input={"pattern": "class FrontController"},
+            tool_input={"pattern": "class FrontController", "path": "src"},
         )
         regex_search_probe = ToolPayload(
             tool_name=ToolName.GREP,
-            tool_input={"pattern": "log.*Error"},
+            tool_input={"pattern": "log.*Error", "path": "src"},
         )
         with_plugin_setup, with_plugin_transcript = _lsp_fixture_with_plugin()
         without_plugin_setup, without_plugin_transcript = _lsp_fixture_without_plugin()
