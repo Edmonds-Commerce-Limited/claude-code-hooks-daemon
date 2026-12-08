@@ -1178,7 +1178,7 @@ class AutoContinueStopHandler(StopHandlerBase):
         Returns:
             True if a QA tool ran and its own result contains a failure signal
         """
-        bash_use: ContentBlock | None = reader.get_last_bash_tool_use()
+        bash_use: ContentBlock | None = reader.get_last_bash_tool_use(current_turn_only=True)
         if bash_use is None:
             return False
         tool_input = bash_use.tool_input if bash_use.tool_input else {}
