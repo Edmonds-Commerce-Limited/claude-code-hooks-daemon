@@ -22,6 +22,7 @@ from claude_code_hooks_daemon.config.models import BranchRejectConfig
 from claude_code_hooks_daemon.core.branch_reject import (
     DECISION_CONCEDE,
     DECISION_KEEP,
+    FAILURE_WITHDRAWN_VERDICT,
     KIND_COMMIT,
     KIND_PATH,
     REVIEWER_AGENT_TYPE,
@@ -469,6 +470,10 @@ class TestRecordReviewStop:
         assert _verdict_files(store) == []
         assert record_review_stop(store, _stop(reply), facts, now=NOW) == STOP_WITHDRAWN
         assert _verdict_files(store) == []
+        # The withdrawal is evidence: a verdict was given, so the attempt is not a clean slate.
+        assert [(f.nonce, f.reason) for f in store.failures()] == [
+            (request.nonce, FAILURE_WITHDRAWN_VERDICT)
+        ]
 
     def test_a_stop_hook_active_stop_records_nothing(
         self, tmp_path: Path, store: RejectStore
@@ -611,6 +616,7 @@ class TestRecordReviewStop:
         assert sorted(p.name for p in (store.root / "requests").iterdir()) == before
         assert sorted(p.name for p in store.root.iterdir()) == [
             "dispatches",
+            "failures",
             "requests",
             "stops",
             "verdicts",

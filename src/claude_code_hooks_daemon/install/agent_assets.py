@@ -68,6 +68,8 @@ DOCS_QA_AGENT_NAME: Final[str] = "hooks-daemon-docs-qa"
 FACT_CHECKER_AGENT_NAME: Final[str] = "hooks-daemon-plan-fact-checker"
 #: Plan 00620's reviewer; equal to ``core.branch_reject.REVIEWER_AGENT_TYPE`` (a test pins it).
 BRANCH_REJECT_REVIEWER_AGENT_NAME: Final[str] = "hooks-daemon-branch-reject-reviewer"
+#: Plan 00637's vote-3 decider; equal to ``core.branch_reject_markers.DECIDER_AGENT_TYPE``.
+BRANCH_REJECT_DECIDER_AGENT_NAME: Final[str] = "hooks-daemon-branch-reject-decider"
 
 #: Shown where a gating key is expected, for an agent no config key gates.
 _UNGATED: Final[str] = "always (no config key gates it)"
@@ -243,6 +245,7 @@ _OPUS_SECURITY_MD5: Final[str] = "63f8d6aac7a46a6bbbf2fab643d9df6e"
 _DOCS_QA_MD5: Final[str] = "30a36b6ce0ce8bbe856dd3f4966a2b5d"
 _FACT_CHECKER_MD5: Final[str] = "c577ce77caa72314df4b6724b673ed46"
 _BRANCH_REJECT_REVIEWER_MD5: Final[str] = "fb8858cbcb36b5b799dc858b03318221"
+_BRANCH_REJECT_DECIDER_MD5: Final[str] = "4f319067219be507b048c55d8be1061a"
 
 #: v1.0.0 told the reviewer its verdict came with a recovery bundle the daemon writes
 #: and verifies; the bundles were removed (Plan 00637 Phase 4). Ledgered so a pristine
@@ -299,6 +302,14 @@ SHIPPED_AGENTS: Final[tuple[AgentAssetSpec, ...]] = (
         gating_config_key=_UNGATED,
         is_enabled=_always_enabled,
         historic_versions=_BRANCH_REJECT_REVIEWER_HISTORIC_VERSIONS,
+    ),
+    AgentAssetSpec(
+        name=BRANCH_REJECT_DECIDER_AGENT_NAME,
+        version="1.0.0",
+        md5=_BRANCH_REJECT_DECIDER_MD5,
+        gating_config_key=_UNGATED,
+        is_enabled=_always_enabled,
+        historic_versions=(),
     ),
 )
 

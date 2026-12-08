@@ -41,6 +41,7 @@ from claude_code_hooks_daemon.constants import (
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision, GatingResult, ProjectContext
 from claude_code_hooks_daemon.core.branch_reject_markers import (
+    DECIDER_AGENT_TYPE,
     PROMPT_MARKER,
     REVIEWER_AGENT_TYPE,
     is_reviewer_dispatch,
@@ -48,6 +49,7 @@ from claude_code_hooks_daemon.core.branch_reject_markers import (
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.install.agent_assets import (
+    BRANCH_REJECT_DECIDER_AGENT_NAME,
     BRANCH_REJECT_REVIEWER_AGENT_NAME,
     AgentAssetState,
     classify_agent,
@@ -72,20 +74,23 @@ _RULE: Final[Rule] = Rule(
     rule_id=RuleID.BRANCH_REJECT_DISPATCH,
     blocked="a branch-reject reviewer dispatch the gate cannot admit",
     why=(
-        "A defender's concession can delete a branch, so the defender must run on the "
-        "exact prompt the daemon composed, as a fresh Opus-or-above agent of the shipped definition"
+        "A defender's concession or a decider's remove can delete a branch, so each vote "
+        "must run on the exact prompt the daemon composed, as a fresh Opus-or-above agent "
+        "of the shipped definition"
     ),
     fix=(
-        "Run `hooks-daemon branch-reject request <branch>` and dispatch the "
-        f"{REVIEWER_AGENT_TYPE} agent with the printed prompt, byte for byte, and no model "
-        "parameter"
+        "Run `hooks-daemon branch-reject request <branch>` and dispatch the agent type it "
+        f"names ({REVIEWER_AGENT_TYPE} for vote 2, {DECIDER_AGENT_TYPE} for vote 3) with the "
+        "printed prompt, byte for byte, and no model parameter"
     ),
     verbose=(
         "WHY BLOCKED:\n"
-        "A branch-reject defender's verdict (vote 2) can delete a branch whose work no\n"
-        "proof clears. The daemon therefore admits a defender only on the prompt it composed itself, recorded by\n"
+        "A branch-reject defender's concession (vote 2) or decider's remove (vote 3) can\n"
+        "delete a branch whose work no proof clears. The daemon therefore admits each vote\n"
+        "only on the prompt it composed itself, recorded by\n"
         "`hooks-daemon branch-reject request <branch>`, dispatched once, to the shipped\n"
-        f"`{REVIEWER_AGENT_TYPE}` type, on Opus or above, as a fresh agent.\n\n"
+        f"`{REVIEWER_AGENT_TYPE}` (vote 2) or `{DECIDER_AGENT_TYPE}` (vote 3) type the\n"
+        "request names, on Opus or above, as a fresh agent.\n\n"
         "DO INSTEAD:\n"
         "  - Run `hooks-daemon branch-reject request <branch>` and pass each printed\n"
         "    prompt to its own Agent call, byte for byte, with no `model` parameter.\n"
@@ -177,15 +182,23 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
             name=_text(tool_input, _NAME_FIELD),
             description=_text(tool_input, _DESCRIPTION_FIELD),
         )
-        spec = spec_by_name(BRANCH_REJECT_REVIEWER_AGENT_NAME)
-        definition_current = classify_agent(spec, root) is AgentAssetState.CURRENT
+        # The definition judged is the dispatched type's own; any other type has none.
+        subagent_type = _text(tool_input, _SUBAGENT_TYPE_FIELD)
+        shipped = {
+            REVIEWER_AGENT_TYPE: BRANCH_REJECT_REVIEWER_AGENT_NAME,
+            DECIDER_AGENT_TYPE: BRANCH_REJECT_DECIDER_AGENT_NAME,
+        }.get(subagent_type)
+        definition_current = (
+            shipped is not None
+            and classify_agent(spec_by_name(shipped), root) is AgentAssetState.CURRENT
+        )
         store = branch_reject.RejectStore(
             branch_reject.main_checkout(root) / self._branches.reject.state_dir
         )
         call = branch_reject.DispatchCall(
             session_id=_hook_text(hook_input, HookInputField.SESSION_ID),
             tool_use_id=_hook_text(hook_input, HookInputField.TOOL_USE_ID),
-            subagent_type=_text(tool_input, _SUBAGENT_TYPE_FIELD),
+            subagent_type=subagent_type,
             prompt=_text(tool_input, _PROMPT_FIELD),
             predicted_family=tier.predicted_family,
             resume=_RESUME_FIELD in tool_input,
@@ -202,10 +215,12 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         return (
             "## branch_reject_dispatch_gate — a branch-reject reviewer runs on the daemon's prompt\n\n"
             "To have a branch whose work no proof clears reviewed for removal, run "
-            "`hooks-daemon branch-reject request <branch>` and dispatch the "
-            f"`{REVIEWER_AGENT_TYPE}` agent with each printed prompt, byte for byte, in its "
-            "own Agent call and with no `model` parameter. Any other prompt under that type, "
-            "a review prompt under another type, an altered prompt, a second dispatch of one "
+            "`hooks-daemon branch-reject request <branch>` and dispatch the agent type it "
+            f"names (`{REVIEWER_AGENT_TYPE}` for vote 2, `{DECIDER_AGENT_TYPE}` for vote 3) "
+            "with each printed prompt, byte for byte, in its own Agent call and with no "
+            "`model` parameter. A vote that ends with no verdict is dispatched again by "
+            "running the request again. A review prompt under the other type or any other "
+            "type, an altered prompt, a second dispatch of one "
             "nonce, a resumed agent or a model below Opus is DENIED. A refused nonce is not "
             "reusable: run the request again for a fresh prompt."
         )
@@ -239,6 +254,15 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
                 _SUBAGENT_TYPE_FIELD: REVIEWER_AGENT_TYPE,
                 _DESCRIPTION_FIELD: "acceptance sub-Opus defender",
                 _PROMPT_FIELD: f"{PROMPT_MARKER}{'0' * 32}\nargue for keeping branch x",
+                "model": "haiku",
+            },
+        )
+        sub_opus_decider = ToolPayload(
+            tool_name=ToolName.AGENT,
+            tool_input={
+                _SUBAGENT_TYPE_FIELD: DECIDER_AGENT_TYPE,
+                _DESCRIPTION_FIELD: "acceptance sub-Opus decider",
+                _PROMPT_FIELD: f"{PROMPT_MARKER}{'0' * 32}\ndecide branch x",
                 "model": "haiku",
             },
         )
@@ -277,6 +301,24 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=True,
                 tool_payload=sub_opus,
+            ),
+            AcceptanceTest(
+                title="a decider dispatched on a model below Opus is denied",
+                command=sub_opus_decider.as_instruction(),
+                description=(
+                    "A decider-type dispatch (vote 3) with a per-call model of haiku is "
+                    "predicted to run below Opus and is refused before any state is written."
+                ),
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[r"R-BRANCH-REJECT-DISPATCH", r"below Opus"],
+                safety_notes=(
+                    "The nonce names no outstanding request, so the dispatch is refused "
+                    "and nothing is written."
+                ),
+                test_type=TestType.BLOCKING,
+                recommended_model=RecommendedModel.HAIKU,
+                requires_main_thread=True,
+                tool_payload=sub_opus_decider,
             ),
             AcceptanceTest(
                 title="a reviewer dispatch with a hand-written prompt is denied",

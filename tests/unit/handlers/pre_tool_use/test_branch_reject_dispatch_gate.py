@@ -358,7 +358,7 @@ class TestGuidance:
 
     def test_acceptance_probe_denies(self, handler: BranchRejectDispatchGateHandler) -> None:
         tests = handler.get_acceptance_tests()
-        assert [t.expected_decision for t in tests].count(Decision.DENY) == 2
+        assert [t.expected_decision for t in tests].count(Decision.DENY) == 3
 
     def test_acceptance_declares_a_near_miss_allow(
         self, handler: BranchRejectDispatchGateHandler
