@@ -21,6 +21,7 @@ reintroduced one layer up. The filesystem cannot have that gap.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,8 @@ from typing import Final
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
+
+logger = logging.getLogger(__name__)
 
 _PLAN_DOCUMENT: Final[str] = "PLAN.md"
 
@@ -166,6 +169,7 @@ def find_plans_in_ref(
     """
     listing = run_git(repo, "ls-tree", "-r", "--name-only", ref, timeout=Timeout.GIT_WORKTREE)
     if listing.returncode != 0:
+        logger.warning("cannot list plans in %s: %s", ref, listing.stderr.strip())
         return []
     needle = " ".join(query.split()).lower()
     numeric = int(needle) if needle.isdigit() else None
@@ -180,6 +184,8 @@ def find_plans_in_ref(
             continue
         number = int(number_match.group(1))
         shown = run_git(repo, "show", f"{ref}:{path}", timeout=Timeout.GIT_WORKTREE)
+        if shown.returncode != 0:
+            logger.warning("cannot read %s:%s: %s", ref, path, shown.stderr.strip())
         text = shown.stdout if shown.returncode == 0 else ""
         header = text[:_HEADER_BYTES]
         title = _first_group(_TITLE_LINE, header)

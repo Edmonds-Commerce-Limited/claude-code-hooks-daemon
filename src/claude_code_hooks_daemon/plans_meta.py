@@ -16,6 +16,7 @@ change anything refuse to run.
 from __future__ import annotations
 
 import fcntl
+import logging
 import os
 import re
 import stat
@@ -38,6 +39,8 @@ from claude_code_hooks_daemon.plan_finder import PlanMatch, find_plans, find_pla
 from claude_code_hooks_daemon.plans_gates import GateDenied, run_commit_gates, run_push_gates
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
+
+logger = logging.getLogger(__name__)
 
 _PLAN_FOLDER: Final[re.Pattern[str]] = re.compile(r"^\d{1,5}-[A-Za-z]")
 _LOCK_BASENAME: Final[str] = "hooksdaemon-plans.lock"
@@ -438,6 +441,18 @@ def _relative_paths(meta: PlansMeta, paths: Sequence[Path]) -> list[str]:
     return relative
 
 
+def _unstage(meta: PlansMeta, relative: Sequence[str]) -> None:
+    """Undo ``git add`` after a refused commit; a failed reset is logged, never hidden."""
+    reset = run_git(meta.worktree, "reset", "--quiet", "--", *relative, timeout=_LOCAL_TIMEOUT)
+    if reset.returncode != 0:
+        logger.warning(
+            "could not unstage %s in %s after a refused commit: %s",
+            ", ".join(relative),
+            meta.worktree,
+            reset.stderr.strip(),
+        )
+
+
 def _commit_locked(meta: PlansMeta, paths: Sequence[Path], message: str) -> str | None:
     relative = _relative_paths(meta, paths)
     _git(meta.worktree, "add", "--", *relative)
@@ -449,13 +464,13 @@ def _commit_locked(meta: PlansMeta, paths: Sequence[Path], message: str) -> str 
     try:
         run_commit_gates(meta.project_root, meta.worktree, message)
     except GateDenied as denied:
-        run_git(meta.worktree, "reset", "--quiet", "--", *relative, timeout=_LOCAL_TIMEOUT)
+        _unstage(meta, relative)
         raise PlansError(f"commit refused, nothing committed: {denied}") from denied
     committed = run_git(
         meta.worktree, "commit", "--quiet", "-m", message, "--", *relative, timeout=_LOCAL_TIMEOUT
     )
     if committed.returncode != 0:
-        run_git(meta.worktree, "reset", "--quiet", "--", *relative, timeout=_LOCAL_TIMEOUT)
+        _unstage(meta, relative)
         raise PlansError(f"git commit failed: {(committed.stderr or committed.stdout).strip()}")
     return _git(meta.worktree, "rev-parse", "HEAD").strip()
 
@@ -619,6 +634,9 @@ def _ref_highest(meta: PlansMeta, ref: str) -> int:
         listing = run_git(root, "ls-tree", "--name-only", spec, timeout=_LOCAL_TIMEOUT)
         if listing.returncode == 0:
             highest = max(highest, highest_plan_number_in_names(listing.stdout))
+        elif spec == ref:
+            # A missing Completed/ or Cancelled/ folder is normal; an unreadable ref is not.
+            logger.warning("cannot list plans in %s: %s", spec, listing.stderr.strip())
     return highest
 
 

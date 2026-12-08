@@ -7,6 +7,7 @@ what git does, so a mock would prove nothing (see TRIALS.md T17, T18).
 from __future__ import annotations
 
 import fcntl
+import logging
 import os
 import subprocess
 import threading
@@ -14,7 +15,9 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon import plans_meta
 from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
+from claude_code_hooks_daemon.plan_finder import find_plans_in_ref
 from claude_code_hooks_daemon.plans_meta import (
     PlansError,
     PlansMeta,
@@ -477,3 +480,31 @@ class TestFind:
     def test_tree_mode_finds_nothing(self, project: Path) -> None:
         tree = PlansMeta.from_config(project, PlanWorkflowConfig())
         assert find_meta_plans(tree, "") == []
+
+
+class TestFailuresAreLogged:
+    def test_find_in_a_bad_ref_logs_a_warning(
+        self, project: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            assert find_plans_in_ref(project, "refs/heads/nope", "x", store="plans") == []
+        assert "refs/heads/nope" in caplog.text
+
+    def test_unreadable_ref_listing_logs_a_warning(
+        self, project: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        real = plans_meta.run_git
+
+        def failing(
+            cwd: Path, *args: str, timeout: float = 30.0
+        ) -> subprocess.CompletedProcess[str]:
+            if args and args[0] == "ls-tree":
+                return subprocess.CompletedProcess(args, 128, "", "broken tree")
+            return real(cwd, *args, timeout=timeout)
+
+        monkeypatch.setattr(plans_meta, "run_git", failing)
+        with caplog.at_level(logging.WARNING):
+            assert plans_meta._ref_highest(meta, "refs/heads/plans") == 0
+        assert "broken tree" in caplog.text
