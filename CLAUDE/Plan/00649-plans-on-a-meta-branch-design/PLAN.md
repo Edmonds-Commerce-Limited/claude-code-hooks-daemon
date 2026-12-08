@@ -1,6 +1,6 @@
 # Plan 00649: plans on a meta branch design
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-04
 **Owner**: dev
 **Priority**: Medium
@@ -47,31 +47,41 @@ The owner then asked to dogfood it directly in this repository: create the meta 
 
 ### Phase 1: Design
 
-- [ ] ⬜ **Task 1.1**: Inventory everything in the daemon that assumes plans sit in the code tree: handlers, CLI verbs, QA checks, tests, release tooling, documentation.
-- [ ] ⬜ **Task 1.2**: Try each link mechanism in a scratch repository, through merge, rebase, cherry-pick, squash, push and fetch, and record what survives.
-- [ ] ⬜ **Task 1.3**: Try the `CLAUDE/Plan` symlink-to-meta-worktree mount in a scratch repository: fresh clone, linked worktrees, sub-agent worktrees, `git status`, and the daemon's path guards.
-- [ ] ⬜ **Task 1.4**: Write `DESIGN.md`: layout, mount, read and write path, concurrency, link mechanism, tooling changes, migration, rollback.
-- [ ] ⬜ **Task 1.5**: An independent review of the design, then the owner's review in the hooks-daemon team's question 3 thread.
+- [x] ✅ **Task 1.1**: Inventory everything in the daemon that assumes plans sit in the code tree: handlers, CLI verbs, QA checks, tests, release tooling, documentation. See [INVENTORY.md](INVENTORY.md).
+- [x] ✅ **Task 1.2**: Try each link mechanism in a scratch repository, through merge, rebase, cherry-pick, squash, push and fetch, and record what survives. See [TRIALS.md](TRIALS.md).
+- [x] ✅ **Task 1.3**: Try the `CLAUDE/Plan` symlink-to-meta-worktree mount in a scratch repository: fresh clone, linked worktrees, sub-agent worktrees, `git status`, and the daemon's path guards. See [TRIALS.md](TRIALS.md).
+- [x] ✅ **Task 1.4**: Write `DESIGN.md`: layout, mount, read and write path, concurrency, link mechanism, tooling changes, migration, rollback. See [DESIGN.md](DESIGN.md).
+- [x] ✅ **Task 1.5**: Independent review of the design. Three rounds: 13 findings, then 6 in round 3, all answered in DESIGN.md (trials T9 to T17 in TRIALS.md). The owner's review followed: see Owner rulings.
 
-### Phase 2: Dogfood in this repository
+### Phase 2: Hybrid dogfood in this repository (ready to start)
 
-- [ ] ⬜ **Task 2.1**: Create the meta branch here and mount it. Make this plan (00649) the first plan kept on it, moved from the code tree.
-- [ ] ⬜ **Task 2.2**: Build the commit link (the design's chosen mechanism) and the daemon verb that shows the plan state for a code commit. Make plan numbering, plan QA, the journal guard and the commit gates follow the mount.
-- [ ] ⬜ **Task 2.3**: Run real plan work on it across several seats and sub-agents, and record what breaks.
+The smallest build that gets new plans living on `plans` here, losslessly (DESIGN.md, Lossless dogfood). Everything switches on `plan_workflow.storage: hybrid`, with a tree-mode regression test beside each changed path. No real plan is created on `plans` until Tasks 2.1 and 2.2 are both merged.
 
-### Phase 3: Migrate
+- [ ] ⬜ **Task 2.1**: Core. Run trial T18 first. Then: the `storage` config; `plans mount` (orphan branch by `commit-tree`, meta worktree, per-folder links, `info/exclude` lines, hooks); `plans commit` and `plans push` under one lock, with the out-of-tree merge; `mkplan.bash` creating new plans and journal entries on `plans`; plan numbering across both stores; `find-plan` searching both stores, labelled.
+- [ ] ⬜ **Task 2.2**: Safety. The commit gates called by the verbs and the raw-git deny in the meta worktree (round-3 finding 1); plan QA on the meta side plus the tree-side skip of mounted folders, and the second allowed root in `contained_authored_path` (finding 3); `is_meta_worktree()` in every worktree-listing module that acts (finding 4); the realpath mapping in `ProjectLayout`, the two guard exemptions, and the stop-guard meta check.
+- [ ] ⬜ **Task 2.3**: Switch this repository on: `storage: hybrid`, `plans mount`, the pointer line in `CLAUDE/Plan/README.md`, push `plans`, and confirm `gh run list --branch plans` stays empty.
+- [ ] ⬜ **Task 2.4**: The commit link: `commit-msg` trailers with the stale `Plan-Commit` warning, the push-reachability check, and `plan-state`.
+- [ ] ⬜ **Task 2.5**: Run real new plans on it across several seats and sub-agents, and record what breaks.
 
-- [ ] ⬜ **Task 3.1**: Migrate every remaining plan in this repository to the meta branch, then turn the code tree's `CLAUDE/Plan` into the mount.
-- [ ] ⬜ **Task 3.2**: An opt-in upgrade step that does the same migration for other repos that install the daemon.
+### Phase 3: Migrate existing plans (deferred; needs the owner's go-ahead)
+
+- [ ] ⬜ **Task 3.1**: Move every existing plan in this repository to `plans` (`storage: meta_branch`, the whole-directory mount, `plans carry`, the plan-path gate), only when the owner asks after the hybrid dogfood.
+- [ ] ⬜ **Task 3.2**: An opt-in upgrade step for other repos that install the daemon (hybrid or full).
 
 ## Success Criteria
 
 - [ ] `DESIGN.md` covers every item in Goals, and each claim about git behaviour cites the scratch-repository trial that showed it.
-- [ ] The owner has approved or changed the design, recorded in this plan.
-- [ ] This plan lives on the meta branch of this repository, and a code commit shows its plan state through the daemon verb.
-- [ ] Every plan in this repository is on the meta branch, and `CLAUDE/Plan` in the code tree is the mount.
+- [x] The owner has approved or changed the design, recorded in this plan.
+- [ ] New plans in this repository are created and kept on the `plans` branch, existing plans stay untouched on `main`, `find-plan` finds both, and a code commit shows its plan state through the daemon verb.
+- [ ] Moving the existing plans is decided by the owner after the hybrid dogfood (Phase 3).
 - [ ] Shipped changes sit in the pending-release holding area (CLAUDE/UPGRADES/UNRELEASED/) until a release.
 
 ## Delivery & Milestones
 
 - Owner chose the design-first option, then asked to dogfood it in this repository and plan the migration and the `CLAUDE/Plan` mount (hooks-daemon team, question 3).
+
+## Owner rulings
+
+- **2026-12-08**, teamchat, hooks-daemon questions room, about this plan: "YES get it done". Under that instruction owner questions 1 to 6 and 8 in DESIGN.md are settled as their recommended answers; the owner may overrule any of them. Question 7 (a GitHub server-side rule on `plans`) stays open as a repository-admin step for the owner.
+- **2026-12-08 11:44Z**, same room: "i want this planning branch stuff up and runnign adn actively dog fooded in this repo as well - ASAP . Keep it lossless for now - (i.e dont delete the planning in the main branch) start using hte new system for new plans and lets see how it goes." Phase 2 is therefore the hybrid build (new plans on `plans`, existing plans untouched on `main`), and moving existing plans is deferred to Phase 3.
+- Engineering calls by the coordinator on round-3 findings 5 and 6: the orphan branch is created with `git commit-tree` and `git update-ref` (no minimum git version), and a stale `Plan-Commit` gets a warning from the `commit-msg` hook, never a block.
