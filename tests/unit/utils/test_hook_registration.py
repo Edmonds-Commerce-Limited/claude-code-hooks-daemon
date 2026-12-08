@@ -15,8 +15,8 @@ from claude_code_hooks_daemon.utils.hook_registration import (
     detect_duplicate_hooks,
     detect_legacy_hook_commands,
     detect_local_hooks_misplacement,
+    on_failure_support,
     reconcile_settings_hooks,
-    supports_on_failure,
     validate_hook_commands,
     validate_settings_hooks,
 )
@@ -126,15 +126,15 @@ class TestOnFailureSupported:
 
     @pytest.mark.parametrize("version", ["2.1.295", "2.1.337", "2.2.0", "3.0.0"])
     def test_a_known_new_version_is_supported(self, version: str) -> None:
-        assert supports_on_failure(version) is True
+        assert on_failure_support(version) is True
 
     @pytest.mark.parametrize("version", ["2.1.294", "2.0.999", "1.0.82"])
     def test_a_known_old_version_is_not(self, version: str) -> None:
-        assert supports_on_failure(version) is False
+        assert on_failure_support(version) is False
 
     @pytest.mark.parametrize("version", [None, "", "unknown", "2.1", "2.1.x", "v2.1.300"])
-    def test_an_unknown_version_is_not(self, version: str | None) -> None:
-        assert supports_on_failure(version) is False
+    def test_an_unknown_version_is_neither(self, version: str | None) -> None:
+        assert on_failure_support(version) is None
 
 
 class TestValidateSettingsHooksOnFailure:

@@ -458,15 +458,6 @@ def _semver(version: str | None) -> tuple[int, ...] | None:
     return tuple(int(part) for part in parts)
 
 
-def supports_on_failure(claude_code_version: str | None) -> bool:
-    """Whether a Claude Code at ``claude_code_version`` is KNOWN to honour onFailure.
-
-    An unknown or unparseable version is not: omitting the field fails open
-    exactly as every release before it did, which is never worse than that.
-    """
-    return on_failure_support(claude_code_version) is True
-
-
 def on_failure_support(claude_code_version: str | None) -> bool | None:
     """Three-way answer: True (honours onFailure), False (known older), None (unknown).
 
@@ -506,7 +497,7 @@ def canonical_hook_entry(bash_key: str, *, on_failure_supported: bool = False) -
     Args:
         bash_key: The forwarder's kebab-case name.
         on_failure_supported: The installed Claude Code is known to honour
-            ``onFailure`` (see :func:`supports_on_failure`). Only then do the
+            ``onFailure`` (see :func:`on_failure_support`). Only then do the
             decision hooks carry ``"onFailure": "block"``; the default is the
             version-blind entry every version accepts.
     """

@@ -317,7 +317,10 @@ def _rebuilt_forwarder(
     had_field = ON_FAILURE_KEY in inner
     if on_failure_supported is None and had_field:
         rebuilt[ON_FAILURE_KEY] = copy.deepcopy(inner[ON_FAILURE_KEY])
-    return rebuilt, had_field and ON_FAILURE_KEY not in rebuilt
+    # Only a known-older version is a version removal; a stray field on a
+    # non-decision hook rebuilt away is an ordinary refresh.
+    dropped = on_failure_supported is False and had_field and ON_FAILURE_KEY not in rebuilt
+    return rebuilt, dropped
 
 
 def _refresh_event(

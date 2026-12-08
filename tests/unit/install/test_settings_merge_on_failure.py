@@ -5,9 +5,11 @@ The decision hooks (PreToolUse, PermissionRequest) are registered with
 letting it through, but ONLY when the installed Claude Code is known to honour
 the field: an older one may reject an unknown field and with it the whole
 settings file. The merge's ownership rule (MERGE-SPEC, Plan 00176) makes the
-daemon forwarder daemon-owned and REBUILT from ``canonical_hook_entry``, so the
-field follows the version gate in both directions and a change is reported in
-``hooks_refreshed`` exactly as any other stale canonical field is.
+daemon forwarder daemon-owned and REBUILT from ``canonical_hook_entry``. A known
+version decides the field and any change is reported in ``hooks_refreshed``; a
+removal because the version is known to be older is also listed in
+``on_failure_removed``. An unknown version keeps whatever value is there and
+never adds one.
 """
 
 from __future__ import annotations
@@ -90,6 +92,16 @@ class TestAnOldInstallOnASupportedVersion:
         )
         assert "PreToolUse" in report.hooks_refreshed
 
+    def test_a_stray_field_on_a_non_decision_hook_is_not_reported_as_a_version_removal(
+        self,
+    ) -> None:
+        client = _old_install()
+        _forwarder(client, "PostToolUse")[ON_FAILURE_KEY] = "block"
+        merged, report = merge_settings(client, client, on_failure_supported=True)
+        assert ON_FAILURE_KEY not in _forwarder(merged, "PostToolUse")
+        assert "PostToolUse" in report.hooks_refreshed
+        assert report.on_failure_removed == ()
+
     def test_a_client_hook_sharing_the_event_keeps_its_own_shape(self) -> None:
         client = _old_install()
         own = {"type": "command", "command": "./ci/extra-gate.sh"}
@@ -118,6 +130,14 @@ class TestAnUnknownVersion:
         merged, report = merge_settings(current, current, on_failure_supported=None)
         for json_key in _FAIL_CLOSED:
             assert _forwarder(merged, json_key)[ON_FAILURE_KEY] == "block", json_key
+        assert report.changed is False
+        assert report.on_failure_removed == ()
+
+    def test_a_value_other_than_block_is_kept_too(self) -> None:
+        current = _blocking_install()
+        _forwarder(current, "PreToolUse")[ON_FAILURE_KEY] = "continue"
+        merged, report = merge_settings(current, current, on_failure_supported=None)
+        assert _forwarder(merged, "PreToolUse")[ON_FAILURE_KEY] == "continue"
         assert report.changed is False
         assert report.on_failure_removed == ()
 
