@@ -60,6 +60,55 @@ class TestDenied:
         assert meta_worktree_raw_git_denial("git commit -m x", sub) is not None
 
 
+class TestMoreRawSubcommandsInMetaWorktree:
+    @pytest.mark.parametrize(
+        "verb",
+        ["cherry-pick abc", "am x.patch", "rebase main", "reset --hard", "revert abc", "pull"],
+    )
+    def test_denied(self, hybrid: Path, verb: str) -> None:
+        assert meta_worktree_raw_git_denial(f"git {verb}", hybrid) is not None
+
+
+class TestPushNamingMetaBranchFromAnyCheckout:
+    @pytest.mark.parametrize(
+        "push",
+        [
+            "push origin plans",
+            "push origin plans:plans",
+            "push origin HEAD:plans",
+            "push origin HEAD:refs/heads/plans",
+            "push origin refs/heads/plans",
+            "push origin +plans",
+            "push -u origin plans",
+            "push origin :plans",
+        ],
+    )
+    def test_denied_from_main_checkout(self, hybrid: Path, push: str) -> None:
+        main = hybrid.parent.parent
+        denial = meta_worktree_raw_git_denial(f"git {push}", main)
+        assert denial is not None
+        assert "plans push" in denial
+
+    @pytest.mark.parametrize(
+        "push",
+        [
+            "push",
+            "push origin main",
+            "push origin plans-extra",
+            "push origin plans:other",
+            "push plans",
+        ],
+    )
+    def test_other_pushes_allowed_from_main_checkout(self, hybrid: Path, push: str) -> None:
+        main = hybrid.parent.parent
+        assert meta_worktree_raw_git_denial(f"git {push}", main) is None
+
+    def test_tree_storage_push_of_plans_branch_untouched(self, tmp_path: Path) -> None:
+        meta = _project(tmp_path / "tree", "tree")
+        main = meta.parent.parent
+        assert meta_worktree_raw_git_denial("git push origin plans", main) is None
+
+
 class TestAllowed:
     def test_main_checkout(self, hybrid: Path) -> None:
         main = hybrid.parent.parent

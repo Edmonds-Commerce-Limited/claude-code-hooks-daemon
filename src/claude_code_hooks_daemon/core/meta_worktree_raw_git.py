@@ -27,12 +27,15 @@ from claude_code_hooks_daemon.utils.git_repo import (
     git_output,
     is_meta_worktree,
     load_meta_worktree_spec,
+    meta_branch_for_checkout,
 )
 
 logger = logging.getLogger(__name__)
 
 #: The git subcommands that record or publish history on the checked-out branch.
-RAW_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"commit", "merge", "push"})
+RAW_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
+    {"commit", "merge", "push", "cherry-pick", "am", "rebase", "reset", "revert", "pull"}
+)
 _GIT_DIR_NAME: Final[str] = ".git"
 #: The routes the denial names, in the wrapper path this install uses.
 PLANS_COMMIT_COMMAND: Final[str] = daemon_cli_command_for_docs("plans", "commit")
@@ -69,8 +72,35 @@ def _runs_in_meta_worktree(run: GitInvocation, cwd: Path) -> bool:
     return is_meta_worktree(Path(top).resolve(), branch, resolved)
 
 
+def _refspec_destination(refspec: str) -> str:
+    """The ref a push refspec writes to, without ``+`` or ``refs/heads/``."""
+    destination = refspec.lstrip("+").rsplit(":", 1)[-1]
+    return destination.removeprefix("refs/heads/")
+
+
+def _push_names_branch(run: GitInvocation, branch: str) -> bool:
+    """Whether ``run`` is a ``git push`` with a refspec whose destination is ``branch``.
+
+    The first positional word is the remote, so a bare ``git push plans`` (a remote
+    called ``plans``) is not a refspec.
+    """
+    positionals = [word for word in run.arguments if not word.startswith("-")]
+    return any(_refspec_destination(spec) == branch for spec in positionals[1:])
+
+
+def _push_to_meta_branch(run: GitInvocation, cwd: Path) -> bool:
+    """Whether ``run`` pushes the configured meta branch from any checkout."""
+    if run.subcommand != "push" or placement_problem(run, cwd) is not None:
+        return False
+    directory = invocation_directory(run, cwd)
+    if not directory.is_dir():
+        return False
+    branch = meta_branch_for_checkout(directory)
+    return branch is not None and _push_names_branch(run, branch)
+
+
 def meta_worktree_raw_git_denial(command: str, cwd: Path) -> str | None:
-    """Why ``command`` must be denied for a raw git write in the meta worktree, else None."""
+    """Why ``command`` must be denied for a raw git write to the meta branch, else None."""
     for run in git_invocations(command):
         if run.subcommand in RAW_SUBCOMMANDS and _runs_in_meta_worktree(run, cwd):
             return (
@@ -78,5 +108,10 @@ def meta_worktree_raw_git_denial(command: str, cwd: Path) -> str | None:
                 "history is recorded and published only through the plan gates. "
                 f"Use `{PLANS_COMMIT_COMMAND}` to commit and "
                 f"`{PLANS_PUSH_COMMAND}` to push or merge."
+            )
+        if _push_to_meta_branch(run, cwd):
+            return (
+                "`git push` names the plans meta branch, which is published only "
+                f"through the plan gates. Use `{PLANS_PUSH_COMMAND}`."
             )
     return None
