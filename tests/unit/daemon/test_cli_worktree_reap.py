@@ -435,6 +435,35 @@ class TestRepeatedOnly:
         assert "KEEP" in capsys.readouterr().out
         assert exit_code != 0
 
+    def test_a_duplicated_name_is_reaped_and_printed_once(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        fake = _FakeGit(_TWO_CLEAN_LISTING)
+        exit_code = _reap(_args(reap=True, only=["agent-clean-1", "agent-clean-1"]), run_fn=fake)
+        assert len([call for call in fake.mutations if call[0] == "worktree"]) == 1
+        assert capsys.readouterr().out.count("REAPED") == 1
+        assert exit_code == 0
+
+    def test_an_unknown_name_with_no_agent_worktrees_exits_one(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        fake = _FakeGit("worktree /repo\nHEAD aaa\nbranch refs/heads/main\n")
+        exit_code = _reap(_args(reap=True, only=["agent-typo-9"]), run_fn=fake)
+        assert exit_code == 1
+        assert "No agent worktree named 'agent-typo-9'" in capsys.readouterr().out
+
+    def test_a_bare_string_is_rejected_not_matched_by_substring(self, git: _FakeGit) -> None:
+        with pytest.raises(TypeError):
+            _reap(_args(reap=True, only="agent-clean-1"), run_fn=git)
+        assert git.mutations == []
+
+    def test_a_longer_name_never_selects_a_shorter_worktree(
+        self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        exit_code = _reap(_args(reap=True, only=["agent-clean-12"]), run_fn=git)
+        assert git.mutations == []
+        assert exit_code == 1
+
     def test_a_single_name_is_unchanged(self, capsys: pytest.CaptureFixture[str]) -> None:
         fake = _FakeGit(_TWO_CLEAN_LISTING)
         exit_code = _reap(_args(reap=True, only=["agent-clean-2"]), run_fn=fake)

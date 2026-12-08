@@ -11887,7 +11887,12 @@ def cmd_worktree_reap(
         return 2
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
-    only = getattr(args, "only", None)
+    raw_only = getattr(args, "only", None)
+    if isinstance(raw_only, str):
+        # A bare string would iterate as characters and match by substring.
+        raise TypeError(f"--only must be a list of worktree names, not a string: {raw_only!r}")
+    # Exact names, each once, in the order given.
+    only: tuple[str, ...] = tuple(dict.fromkeys(raw_only or ()))
 
     collect_kwargs = {"run_fn": run_fn} if run_fn is not None else {}
     # `age_fn`/`process_cwds_fn` (Plan 00372) apply ONLY to the worktree
@@ -11948,7 +11953,7 @@ def cmd_worktree_reap(
         # named worktree that is not reapable is still refused below. A name that
         # matches nothing is reported on its own and the others carry on.
         listed = {state.name for state in states}
-        for name in dict.fromkeys(only):
+        for name in only:
             if name not in listed:
                 # A typo that quietly does nothing reads exactly like success.
                 unmatched += 1
