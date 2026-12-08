@@ -71,10 +71,22 @@ if [[ -n "${TEAMCHAT_EVENT}" ]]; then
     elif [[ ! -f "${AUTH_FILE}" ]]; then
         refuse "untracked/release-authorisation.json is missing (already used, or never written)"
     else
+        # The daemon's own interpreter, through the canonical resolver; a bare
+        # `python3` from PATH may be older than the project supports.
+        # Resolved from the repository this skill lives in (the daemon's own),
+        # not from the working directory, which may be another checkout.
+        AUTH_PYTHON=""
+        SKILL_REPO="$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")/../../..")"
+        # shellcheck source=scripts/lib/resolve_venv.sh
+        if ! source "${SKILL_REPO}/scripts/lib/resolve_venv.sh" \
+            || ! AUTH_PYTHON="$(resolve_venv_python "${SKILL_REPO}")" \
+            || [[ -z "${AUTH_PYTHON}" ]]; then
+            refuse "the daemon's Python interpreter could not be resolved"
+        fi
         VERDICT=""
         # The checker prints `ok` or `refuse:<one-line reason>`; any other
         # outcome (including a crash) refuses.
-        if ! VERDICT="$(python3 -I -c '
+        if ! VERDICT="$("${AUTH_PYTHON}" -I -c '
 import json, sys, time
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
