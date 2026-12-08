@@ -291,7 +291,7 @@ class TestCommit:
             thread.join()
         assert failures == []
         assert _git(meta.worktree, "status", "--porcelain").stdout == ""
-        assert int(_git(project, "rev-list", "--count", "plans").stdout) == 8
+        assert int(_git(project, "rev-list", "--count", "plans").stdout) == 7
 
 
 class TestPush:
@@ -333,6 +333,35 @@ class TestPush:
         parents = _git(clone, "log", "-1", "--format=%P", "plans").stdout.split()
         assert len(parents) == 2
         assert (clone / "CLAUDE" / "Plan" / "00002-from-a").is_symlink()
+
+    def test_two_clones_mounting_before_either_pushes_share_one_root(
+        self, remote_project: Path, tmp_path: Path
+    ) -> None:
+        first = _meta_for(remote_project)
+        mount(first)
+        clone = _second_clone(remote_project, tmp_path)
+        second = _meta_for(clone)
+        mount(second)
+        root_a = _git(remote_project, "rev-list", "--max-parents=0", "plans").stdout
+        root_b = _git(clone, "rev-list", "--max-parents=0", "plans").stdout
+        assert root_a == root_b
+        _new_plan(first, "00002-from-a")
+        commit_plans(first, [first.worktree / "00002-from-a"], "Plan 00002: a")
+        _new_plan(second, "00003-from-b")
+        commit_plans(second, [second.worktree / "00003-from-b"], "Plan 00003: b")
+        push_plans(first)
+        report = push_plans(second)
+        assert report.merged is True
+        assert (second.worktree / "00002-from-a" / "PLAN.md").is_file()
+
+    def test_unrelated_remote_history_is_reported_as_such(self, remote_project: Path) -> None:
+        meta = _meta_for(remote_project)
+        mount(meta)
+        empty = _git(remote_project, "hash-object", "-t", "tree", "-w", os.devnull).stdout.strip()
+        stranger = _git(remote_project, "commit-tree", empty, "-m", "stranger").stdout.strip()
+        _git(remote_project, "push", "--quiet", "origin", f"{stranger}:refs/heads/plans")
+        with pytest.raises(PlansError, match="unrelated histor"):
+            push_plans(meta)
 
     def test_conflict_aborts_leaving_the_worktree_untouched(
         self, remote_project: Path, tmp_path: Path

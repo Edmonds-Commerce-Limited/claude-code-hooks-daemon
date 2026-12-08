@@ -19,8 +19,9 @@ import fcntl
 import os
 import re
 import stat
+import tempfile
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -62,6 +63,20 @@ _ATTRIBUTES_NAME: Final[str] = ".gitattributes"
 _ATTRIBUTES_TEXT: Final[str] = (
     "/README.md merge=union\n/Completed/README.md merge=union\n/*-niggles-ledger-*/PLAN.md merge=union\n"
 )
+
+# The root commit is identical in every clone (same tree, author, committer, date and
+# message), so two clones that mount before either pushes still share one root and
+# their histories merge.
+_ROOT_MESSAGE: Final[str] = "plans: index and attributes"
+_ROOT_DATE: Final[str] = "2000-01-01T00:00:00+0000"
+_ROOT_ENV: Final[Mapping[str, str]] = {
+    "GIT_AUTHOR_NAME": "hooks-daemon plans",
+    "GIT_AUTHOR_EMAIL": "plans@hooks-daemon.invalid",
+    "GIT_AUTHOR_DATE": _ROOT_DATE,
+    "GIT_COMMITTER_NAME": "hooks-daemon plans",
+    "GIT_COMMITTER_EMAIL": "plans@hooks-daemon.invalid",
+    "GIT_COMMITTER_DATE": _ROOT_DATE,
+}
 
 _HOOK_MARKER: Final[str] = "# hooks-daemon plans post-checkout"
 _HOOK_NAME: Final[str] = "post-checkout"
@@ -173,9 +188,14 @@ def _common_dir(meta: PlansMeta) -> Path:
     return meta.main_checkout / ".git"
 
 
-def _git(cwd: Path, *args: str, timeout: float = _LOCAL_TIMEOUT) -> str:
+def _git(
+    cwd: Path,
+    *args: str,
+    timeout: float = _LOCAL_TIMEOUT,
+    env: Mapping[str, str] | None = None,
+) -> str:
     """Run git and return stdout, raising :class:`PlansError` on a non-zero exit."""
-    result = run_git(cwd, *args, timeout=timeout)
+    result = run_git(cwd, *args, timeout=timeout, env=env)
     if result.returncode != 0:
         raise PlansError(f"git {' '.join(args[:2])} failed: {result.stderr.strip()}")
     return result.stdout
@@ -265,10 +285,29 @@ def _create_or_fetch_branch(meta: PlansMeta) -> bool:
         return False
     # T17a: an orphan branch with no `worktree add --orphan` (git 2.42+). The empty
     # old value makes update-ref refuse to overwrite a branch that appeared meanwhile.
-    empty_tree = _git(root, "hash-object", "-t", "tree", "-w", os.devnull).strip()
-    start = _git(root, "commit-tree", empty_tree, "-m", f"{meta.branch}: start").strip()
+    start = _git(root, "commit-tree", _seed_tree(meta), "-m", _ROOT_MESSAGE, env=_ROOT_ENV).strip()
     _git(root, "update-ref", f"refs/heads/{meta.branch}", start, "")
     return True
+
+
+def _seed_tree(meta: PlansMeta) -> str:
+    """Write the index and attributes files into a tree, through a scratch index."""
+    root = meta.main_checkout
+    with tempfile.TemporaryDirectory(dir=_common_dir(meta)) as scratch:
+        index_env = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
+        for name, text in ((_INDEX_NAME, _INDEX_TEXT), (_ATTRIBUTES_NAME, _ATTRIBUTES_TEXT)):
+            source = Path(scratch) / f"blob-{name.lstrip('.')}"
+            source.write_text(text)
+            blob = _git(root, "hash-object", "-w", "--no-filters", str(source)).strip()
+            _git(
+                root,
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                f"100644,{blob},{name}",
+                env=index_env,
+            )
+        return _git(root, "write-tree", env=index_env).strip()
 
 
 def _ensure_worktree(meta: PlansMeta) -> bool:
@@ -281,28 +320,6 @@ def _ensure_worktree(meta: PlansMeta) -> bool:
         return False
     _git(meta.main_checkout, "worktree", "add", "--quiet", str(meta.worktree), meta.branch)
     return True
-
-
-def _write_if_missing(path: Path, text: str) -> bool:
-    if path.exists():
-        return False
-    path.write_text(text)
-    return True
-
-
-def _seed_branch(meta: PlansMeta) -> None:
-    """Give a brand-new branch its index and union attributes (committed under the lock)."""
-    tracked = _git(meta.worktree, "ls-tree", "-r", "--name-only", "HEAD")
-    if tracked.strip():
-        return
-    _write_if_missing(meta.worktree / _INDEX_NAME, _INDEX_TEXT)
-    _write_if_missing(meta.worktree / _ATTRIBUTES_NAME, _ATTRIBUTES_TEXT)
-    with _plans_lock(meta):
-        _commit_locked(
-            meta,
-            [meta.worktree / _INDEX_NAME, meta.worktree / _ATTRIBUTES_NAME],
-            f"{meta.branch}: index and attributes",
-        )
 
 
 def _append_exclude_lines(meta: PlansMeta, lines: Sequence[str]) -> None:
@@ -403,7 +420,6 @@ def mount(meta: PlansMeta) -> MountReport:
     _require_enabled(meta)
     created_branch = _create_or_fetch_branch(meta)
     created_worktree = _ensure_worktree(meta)
-    _seed_branch(meta)
     _ensure_worktree_ignored(meta)
     linked, unlinked = _sync_links(meta)
     hook = _install_hook(meta)
@@ -498,6 +514,13 @@ def _merge_remote(meta: PlansMeta, remote: str) -> bool:
             f"{remote}/{meta.branch} conflicts with local plan commits in: "
             f"{', '.join(conflicted)}; nothing was changed. Edit the files, commit them with "
             "`plans commit`, then run `plans push` again."
+        )
+    if run_git(meta.worktree, "merge-base", ours, theirs, timeout=_LOCAL_TIMEOUT).returncode != 0:
+        raise PlansError(
+            f"{remote}/{meta.branch} and the local {meta.branch} have unrelated histories "
+            "(they were created independently); nothing was changed. Keep one side's plans: "
+            "copy the other side's plan folders out, reset the local branch to the remote, "
+            "and commit the copies again."
         )
     if tree_result.returncode != 0 or not lines:
         raise PlansError(
