@@ -26,6 +26,16 @@ _ARMED_ENV = (
 _BARE_SCRIPT_ENV = _ARMED_ENV.replace("claude-supervise --arm", "claude-supervise.py --arm")
 
 
+@pytest.fixture(autouse=True)
+def _compaction_presence_isolated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the compaction-presence advisories out of tests of the supervisor checks."""
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1")
+    monkeypatch.setattr(
+        "claude_code_hooks_daemon.handlers.session_start.ccy_supervisor_integrity.in_container",
+        lambda: False,
+    )
+
+
 def _make_ccy(project_root: Path) -> Path:
     ccy = project_root / ".claude" / "ccy"
     ccy.mkdir(parents=True, exist_ok=True)
