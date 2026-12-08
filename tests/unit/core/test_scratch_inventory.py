@@ -17,6 +17,7 @@ from claude_code_hooks_daemon.core.scratch_inventory import (
     inventory_caps,
     inventory_counts,
     inventory_from_report,
+    inventory_path,
     read_inventory,
     refresh_inventory,
     write_inventory,
@@ -253,3 +254,7 @@ def test_entries_are_inventory_entries() -> None:
     inv = inventory_from_report(_report(_row("a")), now=NOW, caps=_caps(), previous=None)
     assert isinstance(inv, Inventory)
     assert all(isinstance(entry, InventoryEntry) for entry in inv.entries)
+
+
+def test_inventory_path_is_the_untracked_file_under_the_project_root(tmp_path: Path) -> None:
+    assert inventory_path(tmp_path) == tmp_path / "untracked" / "scratch-inventory.json"

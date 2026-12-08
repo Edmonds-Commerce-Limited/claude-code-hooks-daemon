@@ -12,6 +12,7 @@ Tests run against a real temporary git repo — faithful to the production path.
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import subprocess
 import time
@@ -24,7 +25,7 @@ import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.event import EventType
-from claude_code_hooks_daemon.core.hook_result import HookResult
+from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.worktree_seed import (
     SEED_MODE_COPY,
@@ -39,7 +40,29 @@ from claude_code_hooks_daemon.core.worktree_side import (
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
     WorktreeCreateHandler,
 )
-from claude_code_hooks_daemon.utils.worktree_seeding import WorktreeSeedError, seed_link_audit_path
+from claude_code_hooks_daemon.utils.worktree_seeding import (
+    WorktreeSeedError,
+    seed_link_audit_path,
+)
+
+
+def _refused(result: HookResult) -> str:
+    """The reason of a refusal: a deny result that carries no worktree path."""
+    assert result.decision == Decision.DENY
+    assert result.worktree_path is None
+    assert result.reason
+    return result.reason
+
+
+def _branch_names(repo: Path) -> list[str]:
+    """Every local branch of ``repo``, sorted."""
+    listing = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--format=%(refname:short)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return sorted(listing.stdout.split())
 
 
 def _init_repo(root: Path) -> None:
@@ -130,12 +153,44 @@ class TestBranchCap:
 
     def test_at_cap_refuses_and_creates_nothing(self, repo: Path) -> None:
         self._open(repo, "one", "two")
-        with pytest.raises(RuntimeError, match="R-BRANCH-WIP-CAP") as raised:
-            self._handler(cap=2).handle(self._input(repo))
-        assert "one" in str(raised.value) and "two" in str(raised.value)
+        reason = _refused(self._handler(cap=2).handle(self._input(repo)))
+        assert "R-BRANCH-WIP-CAP" in reason
+        assert "one" in reason and "two" in reason
         assert not (repo / ".claude" / "worktrees").exists() or not any(
             (repo / ".claude" / "worktrees").iterdir()
         )
+
+    def test_cap_refusal_has_one_headline_and_the_caps_own_rule_id(self, repo: Path) -> None:
+        from claude_code_hooks_daemon.constants.rule_ids import RuleID
+
+        self._open(repo, "one", "two")
+        result = self._handler(cap=2).handle(self._input(repo))
+        assert result.reason is not None
+        assert result.reason.count("BLOCKED [") == 1
+        assert f"explain-rule {RuleID.BRANCH_WIP_CAP}" in result.reason
+        assert result.rule == RuleID.BRANCH_WIP_CAP
+
+    def test_dormancy_refusal_is_filed_under_the_dormancy_rule(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.constants.rule_ids import RuleID
+        from claude_code_hooks_daemon.core.branch_creation import CreationVerdict
+        from claude_code_hooks_daemon.handlers.worktree_create import worktree_create_handler
+
+        def dormant_verdict(*_args: object, **_kwargs: object) -> CreationVerdict:
+            return CreationVerdict("deny", ("old-work is dormant",), RuleID.BRANCH_DORMANT)
+
+        monkeypatch.setattr(worktree_create_handler, "creation_verdict", dormant_verdict)
+        result = self._handler(cap=5).handle(self._input(repo))
+        assert result.reason is not None
+        assert result.reason.count("BLOCKED [") == 1
+        assert RuleID.BRANCH_DORMANT in result.reason
+        assert RuleID.BRANCH_WIP_CAP not in result.reason
+        assert result.rule == RuleID.BRANCH_DORMANT
+
+    def test_the_rules_fix_does_not_point_at_a_reason_below_it(self) -> None:
+        (rule,) = WorktreeCreateHandler().get_rules()
+        assert "below" not in rule.fix
 
     def test_dormancy_refusal_carries_the_dormancy_rule_id(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
@@ -148,10 +203,9 @@ class TestBranchCap:
             return CreationVerdict("deny", ("old-work is dormant",), RuleID.BRANCH_DORMANT)
 
         monkeypatch.setattr(worktree_create_handler, "creation_verdict", dormant_verdict)
-        with pytest.raises(RuntimeError) as raised:
-            self._handler(cap=5).handle(self._input(repo))
-        assert f"BLOCKED [{RuleID.BRANCH_DORMANT}]" in str(raised.value)
-        assert RuleID.BRANCH_WIP_CAP not in str(raised.value)
+        reason = _refused(self._handler(cap=5).handle(self._input(repo)))
+        assert RuleID.BRANCH_DORMANT in reason
+        assert RuleID.BRANCH_WIP_CAP not in reason
 
     def test_under_cap_creates(self, repo: Path) -> None:
         self._open(repo, "one")
@@ -469,8 +523,9 @@ class TestNestedWorktreeCreation:
 
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [{"path": "escape", "mode": SEED_MODE_SYMLINK}]}
-        with pytest.raises(WorktreeSeedError, match="outside the repository root"):
+        assert "outside the repository root" in _refused(
             handler.handle(self._input(outer, "inner"))
+        )
 
         assert not any(
             p.name.startswith("inner") for p in (seeded_repo / ".claude" / "worktrees").iterdir()
@@ -630,11 +685,60 @@ class TestSeedingOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [".env.missing"]}
 
-        with pytest.raises(WorktreeSeedError, match=r"\.env\.missing"):
-            handler.handle(self._input(repo))
+        assert ".env.missing" in _refused(handler.handle(self._input(repo)))
 
         worktrees = repo / ".claude" / "worktrees"
         assert not worktrees.exists() or not any(worktrees.iterdir())
+
+    def test_a_failed_seed_leaves_no_creator_record_or_origin_marker(self, repo: Path) -> None:
+        """A branch that no longer exists must not keep a creator record or origin marker."""
+        handler = WorktreeCreateHandler()
+        module = "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler"
+        with (
+            patch(f"{module}.seed_worktree", side_effect=WorktreeSeedError("seed exploded")),
+            # Keep the branch (and its git-config section) alive, so the records
+            # themselves are what the test judges, not git's branch-delete cleanup.
+            patch.object(WorktreeCreateHandler, "_delete_created_branch"),
+            # Spies: the origin marker lives under .git/worktrees/<name>/, which the
+            # worktree removal deletes, so only a spy proves it was never written.
+            patch(f"{module}.mark_origin") as mark_origin_spy,
+            patch(f"{module}.write_creator") as write_creator_spy,
+        ):
+            assert "seed exploded" in _refused(handler.handle(self._input(repo)))
+
+        mark_origin_spy.assert_not_called()
+        write_creator_spy.assert_not_called()
+        records = subprocess.run(
+            ["git", "-C", str(repo), "config", "--get-regexp", r"^branch\..*hooksdaemon"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert records.stdout == ""
+
+    def test_a_non_seed_error_during_seeding_is_a_failed_seed(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Any seeding exception undoes the add and denies, so no record-less worktree stays."""
+        branches_before = _branch_names(repo)
+        handler = WorktreeCreateHandler()
+        module = "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler"
+        with (
+            caplog.at_level(logging.ERROR),
+            patch(f"{module}.seed_worktree", side_effect=OSError("audit log unwritable")),
+            patch(f"{module}.mark_origin") as mark_origin_spy,
+            patch(f"{module}.write_creator") as write_creator_spy,
+        ):
+            reason = _refused(handler.handle(self._input(repo)))
+
+        assert "audit log unwritable" in reason
+        mark_origin_spy.assert_not_called()
+        write_creator_spy.assert_not_called()
+        worktrees = repo / ".claude" / "worktrees"
+        assert not worktrees.exists() or not any(worktrees.iterdir())
+        assert _branch_names(repo) == branches_before
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert any(r.exc_info and "audit log unwritable" in str(r.exc_info[1]) for r in errors)
 
     def test_refire_does_not_reseed_over_the_agents_own_edits(
         self, repo: Path, guard_config: Path
@@ -688,8 +792,7 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [{"path": self._VAULT, "mode": SEED_MODE_COPY}]}
 
-        with pytest.raises(WorktreeSeedError, match="secret_file_guard"):
-            handler.handle(self._input(repo))
+        assert "secret_file_guard" in _refused(handler.handle(self._input(repo)))
 
         self._assert_nothing_created(repo)
 
@@ -701,11 +804,9 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [{"path": ".env.local", "mode": SEED_MODE_COPY}]}
 
-        with (
-            patch.object(ProjectContext, "is_initialized", return_value=False),
-            pytest.raises(WorktreeSeedError, match="could not be read"),
-        ):
-            handler.handle(self._input(repo))
+        with patch.object(ProjectContext, "is_initialized", return_value=False):
+            reason = _refused(handler.handle(self._input(repo)))
+        assert "could not be read" in reason
 
         self._assert_nothing_created(repo)
 
@@ -746,8 +847,7 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [self._VAULT]}
 
-        with pytest.raises(WorktreeSeedError, match="committed"):
-            handler.handle(self._input(repo))
+        assert "committed" in _refused(handler.handle(self._input(repo)))
 
         self._assert_nothing_created(repo)
 
@@ -759,11 +859,9 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [self._VAULT]}
 
-        with (
-            patch.object(ProjectContext, "is_initialized", return_value=False),
-            pytest.raises(WorktreeSeedError, match="committed"),
-        ):
-            handler.handle(self._input(repo))
+        with patch.object(ProjectContext, "is_initialized", return_value=False):
+            reason = _refused(handler.handle(self._input(repo)))
+        assert "committed" in reason
 
         self._assert_nothing_created(repo)
 
@@ -776,8 +874,7 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [".env.local"]}
 
-        with pytest.raises(WorktreeSeedError, match="could not be"):
-            handler.handle(self._input(repo))
+        assert "could not be" in _refused(handler.handle(self._input(repo)))
 
         self._assert_nothing_created(repo)
 
@@ -791,8 +888,7 @@ class TestProtectedCopyOnCreate:
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [self._VAULT]}
 
-        with pytest.raises(WorktreeSeedError, match="detached"):
-            handler.handle(self._input(repo))
+        assert "detached" in _refused(handler.handle(self._input(repo)))
 
         self._assert_nothing_created(repo)
 
@@ -830,9 +926,8 @@ class TestProtectedCopyOnCreate:
         with (
             patch.object(ProjectContext, "is_initialized", return_value=True),
             patch.object(ProjectContext, "config_path", return_value=daemon_config),
-            pytest.raises(WorktreeSeedError) as by_hook,
         ):
-            handler.handle(self._input(repo))
+            by_hook = _refused(handler.handle(self._input(repo)))
 
         hand_made = tmp_path / "hand-made"
         subprocess.run(
@@ -842,8 +937,8 @@ class TestProtectedCopyOnCreate:
         with pytest.raises(SeedApplyRefused) as by_verb:
             seed_existing_worktree(hand_made, project_root=repo)
 
-        assert str(by_hook.value) == str(by_verb.value)
-        assert "committed" in str(by_hook.value)
+        assert str(by_verb.value) in by_hook
+        assert "committed" in by_hook
         assert not (hand_made / "conf").exists()
 
     def test_both_routes_refuse_the_same_uncommitted_protected_entry(
@@ -865,8 +960,7 @@ class TestProtectedCopyOnCreate:
         )
         handler = WorktreeCreateHandler()
         handler._seed = {"entries": [self._VAULT]}
-        with pytest.raises(WorktreeSeedError) as by_hook:
-            handler.handle(self._input(repo))
+        by_hook = _refused(handler.handle(self._input(repo)))
 
         hand_made = tmp_path / "hand-made"
         subprocess.run(
@@ -876,7 +970,7 @@ class TestProtectedCopyOnCreate:
         with pytest.raises(SeedApplyRefused) as by_verb:
             seed_existing_worktree(hand_made, project_root=repo)
 
-        assert str(by_hook.value) == str(by_verb.value)
+        assert str(by_verb.value) in by_hook
         assert not (hand_made / self._VAULT).exists()
 
     def test_a_protected_link_is_audited_in_the_main_checkout(

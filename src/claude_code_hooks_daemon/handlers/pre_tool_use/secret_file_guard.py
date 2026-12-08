@@ -66,6 +66,7 @@ from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.message_sink import message_sink_view
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
     resolve_project_root,
@@ -82,6 +83,13 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
+)
+from claude_code_hooks_daemon.utils.word_roles import (
+    WHY_GH_BODY,
+    WHY_GIT_MESSAGE,
+    WHY_TEAMCHAT_STDIN,
+    every_pipe_stage_is_receiver,
+    without_message_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -312,12 +320,35 @@ def _holds_search_or_glob(hook_input: dict[str, Any]) -> bool:
         return True
 
 
+#: The MESSAGE words this guard stops counting as mentions (Plan 00651 P2): text
+#: posted to a teamchat verb on stdin, a git message, a gh body. Printed text
+#: (`echo`, `printf` to anything else) and search patterns stay mentions.
+_RELAXED_MESSAGE_KINDS: Final[frozenset[str]] = frozenset(
+    {WHY_TEAMCHAT_STDIN, WHY_GIT_MESSAGE, WHY_GH_BODY}
+)
+
+
+#: The kind that is posted to a sink that cannot run it, safe whatever else is piped.
+_POSTED_KINDS: Final[frozenset[str]] = frozenset({WHY_TEAMCHAT_STDIN})
+
+
 def _judged_bash_command(command: str) -> str:
     """The Bash command text the guard judges: quoted bodies only a text reader reads, blanked.
 
     One source for the decision and for the deny reason's cause (review 2 F4 c).
+    A whole command that is one teamchat message-verb statement fed on stdin is
+    judged as its teamchat words alone: the message is posted, never opened or
+    run (Ledger 00474 N744, N760; :mod:`utils.message_sink` holds the grammar).
     """
-    return strip_quoted_heredoc_bodies(command, text_readers_only=True)
+    sink = message_sink_view(command)
+    if sink is not None:
+        return sink
+    # A stored (git, gh) message can be read back by a later pipe and run, so
+    # those kinds relax only when every piped stage of the command is a receiver.
+    kinds = _RELAXED_MESSAGE_KINDS if every_pipe_stage_is_receiver(command) else _POSTED_KINDS
+    return strip_quoted_heredoc_bodies(
+        without_message_text(command, reasons=kinds), text_readers_only=True
+    )
 
 
 def _unplaced_route(hook_input: dict[str, Any]) -> str:
@@ -462,7 +493,10 @@ _FIELD_COMMAND: Final[str] = "command"
 _FIELD_CONTENT: Final[str] = "content"
 _FIELD_NEW_STRING: Final[str] = "new_string"
 
-# Tools whose single path argument is checked directly.
+# Tools whose single path argument is checked directly. `Glob` is deliberately
+# absent (Plan 00650 Task 2.3): it returns file NAMES, never content, and this
+# guard protects contents only -- presence stays available by design (see
+# get_claude_md), so listing a protected name is not a read.
 _PATH_FIELD_BY_TOOL: Final[dict[str, str]] = {
     ToolName.READ: _FIELD_FILE_PATH,
     ToolName.WRITE: _FIELD_FILE_PATH,
@@ -1616,6 +1650,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         except ResolutionFailedError:
             logger.exception("secret_file_guard: placing the command's words raised; denying")
             return self._unresolved_finding(hook_input)
+        except shell_expansion.SpanNestingTooDeepError:
+            # Not a give-up: the literal re-check that follows one expands no
+            # brace, so a brace-spelled read beside the deep span passed
+            # (PR 482 review). Before TooManyToEnumerateError, its base.
+            logger.info("secret_file_guard: spans nest past the scanner's bound; denying")
+            return self._unresolved_finding(hook_input)
         except shell_expansion.UnresolvableBraceQuotingError as exc:
             logger.info("secret_file_guard: command not fully readable (%s)", type(exc).__name__)
             return self._gave_up_finding_or_advisory(hook_input, "the command could not be parsed")
@@ -2410,7 +2450,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "when it names a file that exists, is in the protected-file "
             "index, or is the operand of a file-opening command or call "
             "(`cat`, `cp`, `source`, a redirect target, `open(...)`, "
-            "`Path(...)`). Recorded residual risk: a file that does not exist, "
+            "`Path(...)`). A word with no dot (an underscore identifier such "
+            "as a test name) gets no such narrowing: it is judged by the "
+            "pattern alone. A quoted multi-word argument whose WHOLE text "
+            "names a file that is there or indexed always counts. "
+            "Recorded residual risk: a file that does not exist, "
             "is not indexed and is read by a command outside the opening list "
             "is allowed. To work around a false positive: ask the "
             "user, scope the search to exclude the protected file, or have a "
@@ -2423,8 +2467,20 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "`-n`/`--allow-empty` only), or `gh issue|pr create` with one `--body` "
             "and/or `--title`. A pipe, chain, redirect, substitution, backslash, "
             "any other word or option, or a non-ASCII character outside the "
-            "quotes voids it. `printf` and `teamchat` are not covered (teamchat "
-            "reads its message from stdin). A deny names the CLASS of path matched and the token's line and "
+            "quotes voids it. `printf` is not covered there.\n\n"
+            "**A teamchat message on stdin is not judged at all (Bash "
+            "commands only).** For the message verbs `say`, `reply`, "
+            "`report`, `thread`, `ask-human`, `close` and `retitle`, when the "
+            "WHOLE command is one statement fed by exactly one quoted heredoc "
+            "(`teamchat report <<'EOF'`, nothing after the closing line), one "
+            "single-quoted here-string (`<<< '...'`) or one `printf`/`echo` of "
+            "literal quoted words piped in by a single `|`, the message text is "
+            "not judged; the teamchat words (a `--ref path:...`, a member name) "
+            "still are. Any other verb, a pipe out, chain, redirect, "
+            "substitution, variable, unquoted heredoc, wrapper, assignment, "
+            "unknown flag, or a producer that opens a file voids it. Residual "
+            "risk: a sink that wrote its stdin to a file; teamchat does not.\n\n"
+            "A deny names the CLASS of path matched and the token's line and "
             "column, never the glob.\n\n"
             "**Authoring a script that references a protected path is also "
             "denied** (the write-then-execute route). Markdown/prose naming a "

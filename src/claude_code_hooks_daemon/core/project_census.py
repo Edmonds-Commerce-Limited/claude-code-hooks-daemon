@@ -251,7 +251,9 @@ def is_census_project(path: Path) -> bool:
         return False
     if (path / ".claude" / "hooks-daemon").is_dir():
         return True
-    return is_self_install_mode(path) and (path / ".claude" / "hooks-daemon.yaml").is_file()
+    from claude_code_hooks_daemon.config.models import Config
+
+    return is_self_install_mode(path) and Config.project_config_path(path).is_file()
 
 
 def _children(directory: Path) -> tuple[list[Path], str]:

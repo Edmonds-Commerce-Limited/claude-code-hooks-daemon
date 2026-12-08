@@ -6,6 +6,7 @@ from typing import Any
 
 import yaml
 
+from claude_code_hooks_daemon.config.models import PROJECT_CONFIG_FILE_NAMES
 from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
 from claude_code_hooks_daemon.constants import ConfigKey
 
@@ -87,7 +88,7 @@ class ConfigLoader:
         current = Path(start_dir).resolve()
 
         for parent in [current, *list(current.parents)]:
-            for filename in ["hooks-daemon.yaml", "hooks-daemon.yml"]:
+            for filename in PROJECT_CONFIG_FILE_NAMES:
                 config_path = parent / ".claude" / filename
                 if config_path.exists():
                     return config_path

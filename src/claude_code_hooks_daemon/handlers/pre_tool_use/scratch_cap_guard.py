@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.config.models import Config, ScratchCapsConfig
 from claude_code_hooks_daemon.constants import (
@@ -28,22 +28,16 @@ from claude_code_hooks_daemon.core import Decision, GatingResult
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
-from claude_code_hooks_daemon.core.scratch_caps import CapCounts, CapLevel, evaluate_caps
-from claude_code_hooks_daemon.core.scratch_inventory import (
-    INVENTORY_FILE,
-    Inventory,
-    InventoryEntry,
-    inventory_caps,
-    listed_entries,
-    read_inventory,
-)
-from claude_code_hooks_daemon.core.scratch_verdict import Verdict
+from claude_code_hooks_daemon.core.scratch_verdict_types import Verdict
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.scratch_dir_creation import (
     creates_directory_under,
     scratch_roots,
 )
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.scratch_inventory import Inventory, InventoryEntry
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +112,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
         if self.caps_override is not None:
             return self.caps_override
         try:
-            return Config.load_or_default(root / ".claude" / "hooks-daemon.yaml").scratch.caps
+            return Config.load_or_default(Config.project_config_path(root)).scratch.caps
         except (OSError, ValueError) as exc:
             logger.info("scratch caps: config unreadable (%s); using defaults", type(exc).__name__)
             return ScratchCapsConfig()
@@ -138,6 +132,9 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
 
     def _stranded(self, inventory: Inventory, caps: ScratchCapsConfig) -> bool:
         """Whether the sweepable entries alone are below the block cap."""
+        from claude_code_hooks_daemon.core.scratch_caps import CapCounts, CapLevel, evaluate_caps
+        from claude_code_hooks_daemon.core.scratch_inventory import listed_entries
+
         entries = listed_entries(inventory.entries)
         sweepable = tuple(e for e in entries if e.verdict not in _UNSWEEPABLE)
         counts = CapCounts(
@@ -150,10 +147,18 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny at block; advise in advise mode or when the deny would strand."""
-        if not self.matches(hook_input):
-            return GatingResult(decision=Decision.ALLOW)
+        # Only a command that creates a scratch directory reaches here; the inventory
+        # readers stay out of daemon start-up (test_cli_import_footprint).
+        from claude_code_hooks_daemon.core.scratch_caps import CapLevel
+        from claude_code_hooks_daemon.core.scratch_inventory import (
+            inventory_caps,
+            inventory_path,
+            listed_entries,
+            read_inventory,
+        )
+
         root = self._project_root()
-        inventory = read_inventory(root / "untracked" / INVENTORY_FILE).inventory
+        inventory = read_inventory(inventory_path(root)).inventory
         if inventory is None:
             return GatingResult(decision=Decision.ALLOW)
         caps = self._caps(root)

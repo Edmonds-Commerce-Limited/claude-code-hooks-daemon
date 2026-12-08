@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/components
-fetched_at: '2026-11-20T09:13:43.937964+00:00'
+fetched_at: '2026-12-07T23:31:46.246940+00:00'
 fidelity: converted
-source_sha256: 1ea4367112bf1ab73bd954ed6ee6bebb411d4a4dde3081f89bed44ba55a21a04
+source_sha256: 3ecfac02a2a4a8eff346e34da806270351dd1d1f212f5ef72cde3901b8d34435
 licence: unreviewed
-stale_after: '2027-02-18'
+stale_after: '2027-03-07'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -430,7 +430,7 @@ A bundle's own manifest can declare settings the server needs from the user in a
 
 Users supply the values in one of two ways:
 
-* **In `/plugin`**: select the plugin on the **Installed** tab and choose **Configure**
+* **In `/plugin`**: for a plugin from a marketplace, select it on the **Installed** tab and choose **Configure**
 * **At install, from the shell**: pass [`--config <server>.<key>=<value>`](https://code.claude.com/docs/en/plugins/cli-reference#plugin-install) to `claude plugin install`. Requires Claude Code v2.1.285 or later, and works only for a bundle packaged inside the plugin.
 
 For transports and authentication, see [MCP](https://code.claude.com/docs/en/mcp.md#plugin-provided-mcp-servers).
@@ -453,7 +453,7 @@ An LSP server gives Claude diagnostics and code navigation for a language. If an
 
 The file maps each server name directly to its configuration, with no wrapper object around the map. `command` is the binary's name, with its arguments in `args`. `extensionToLanguage` needs at least one extension, each starting with `.`.
 
-`claude plugin validate` doesn't read this file. When any entry is invalid, the whole file is skipped at load and `Invalid LSP server config for ".lsp.json"` appears in the `/plugin` **Errors** tab.
+An invalid `.lsp.json` file still passes the `claude plugin validate` command. To check the file, load the plugin and open the `/plugin` **Errors** tab. If any entry is invalid, you see `Invalid LSP server config for ".lsp.json"` and Claude Code skips the file.
 
 Your plugin configures the connection but doesn't install the server binary, and each file extension gets one server:
 
@@ -467,6 +467,13 @@ For `transport`, timeouts, restarts, and the other fields, see [`lspServers`](ht
 Send log output to stderr, not stdout. Claude Code reads a server's stdout as protocol messages only, and accepts message headers up to 64 KiB and a message body up to 32 MiB.
 
 Claude Code disconnects a server that exceeds either limit or writes non-protocol output to stdout, and counts the disconnect as a crash for `restartOnCrash` and `maxRestarts`. When you run with `--debug`, Claude Code writes an error naming the cause to the debug log.
+
+#### Configure a slow language server
+
+If your language server starts slowly, omit `startupTimeout` from the server's [`.lsp.json` or `lspServers` entry](https://code.claude.com/docs/en/plugins/manifest-reference#lspservers) and set `requestTimeout` higher than the time it takes to answer the initialize request. If you don't set `requestTimeout`, requests time out after `60000` milliseconds. The result of a slow startup depends on whether you set `startupTimeout`:
+
+* **Unset**: requests wait for the server. If it takes longer than `requestTimeout` to start, Claude's [LSP tool](https://code.claude.com/docs/en/tools-reference.md#lsp-tool-behavior) calls return an `is still starting` error right away until it's ready.
+* **Set**: if the server doesn't start within `startupTimeout`, the waiting request fails and Claude Code stops the server. Claude Code restarts it on the next request, up to `maxRestarts` times, which is three by default. If the last restart also times out, or if you set `restartOnCrash` to `false`, the server stays stopped until you run `/reload-plugins`.
 
 ### Executables
 

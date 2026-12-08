@@ -66,6 +66,12 @@ from claude_code_hooks_daemon.constants.permissions import FileMode
 from claude_code_hooks_daemon.core.event import EventType
 from claude_code_hooks_daemon.core.handler_bases import StatusLineSegmentHandler
 from claude_code_hooks_daemon.core.project_context import GitContextError, ProjectContext
+from claude_code_hooks_daemon.core.release_authorise import (
+    ReleaseAuthoriseError,
+    authorise,
+    invoke_line,
+    main_checkout_root,
+)
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.daemon import paths as daemon_paths
 from claude_code_hooks_daemon.daemon.enforcement import (
@@ -2261,19 +2267,27 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     # 1. Claude Code optimal configuration (the verbose report SessionStart hides)
     checks = OptimalConfigCheckerHandler()._run_checks(project_path)
-    passed = [c for c in checks if c["passed"]]
-    print(f"Claude Code configuration: {len(passed)}/{len(checks)} optimal")
+    # An `info` check only reports state (e.g. Code Mode, an experimental
+    # opt-in): it is never counted as optimal or not.
+    scored = [c for c in checks if not c.get("info")]
+    passed = [c for c in scored if c["passed"]]
+    print(f"Claude Code configuration: {len(passed)}/{len(scored)} optimal")
     for check in checks:
         # A failing check flagged `warn` is an override to remove, not a
         # setting that is missing (e.g. an effort pin, Plan 00466 N47).
-        if check["passed"]:
+        if check.get("info"):
+            marker = "INFO"
+        elif check["passed"]:
             marker = "OK  "
         elif check.get("warn"):
             marker = "WARN"
         else:
             marker = "MISS"
         print(f"  [{marker}] {check['name']}: {check['current']}")
-        if not check["passed"]:
+        if check.get("info"):
+            if check["fix"]:
+                print(f"         Fix:   {check['fix']}")
+        elif not check["passed"]:
             print(f"         Why:   {check['why']}")
             print(f"         Fix:   {check['fix']}")
             print(f"         Where: {check['where']}")
@@ -4894,6 +4908,26 @@ def cmd_config_merge(args: argparse.Namespace) -> int:
         return 1
 
 
+def _settings_merge_project_config(client_settings: Path) -> Config:
+    """The client project's config, for the options of the handlers the merge borrows.
+
+    ``client_settings`` is ``<project>/.claude/settings.json``. A config that
+    cannot be read gives the defaults: the merge runs mid-install, and a broken
+    config there must not stop the settings file being repaired.
+    """
+    try:
+        return _project_config(client_settings.parent.parent)
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="settings-merge reads the project config only for handler options; "
+            "it falls back to the defaults rather than fail an install",
+        )
+        config = Config()
+    return config
+
+
 def cmd_settings_merge(args: argparse.Namespace) -> int:
     """Merge the daemon's settings.json into a client's, preserving theirs.
 
@@ -4907,20 +4941,46 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         nothing was written and a human needs to look. Never 1 for an
         escalation: the calling scripts treat 1 as abort.
     """
+    from claude_code_hooks_daemon.handlers.registry import apply_handler_options
+    from claude_code_hooks_daemon.handlers.session_start.contract_staleness import (
+        ContractStalenessHandler,
+    )
     from claude_code_hooks_daemon.install.settings_merge import (
         ESCALATION_EXIT_CODE,
         MergeStatus,
         run_settings_merge,
     )
+    from claude_code_hooks_daemon.utils.hook_registration import (
+        MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE,
+        on_failure_support,
+    )
 
     old_default = getattr(args, "old_default", None)
     switch = read_permission_surface_setting(Path(args.client))
+    # Plan 00650: `onFailure` is written only for a Claude Code KNOWN to honour
+    # it. The probe is the one contract_staleness uses (`claude --version`,
+    # cached for a day). An unknown version neither adds the field nor strips an
+    # existing one. Tests inject `installed_version_reader`, as
+    # `docs-qa --footprint` does.
+    reader = getattr(args, "installed_version_reader", None)
+    if reader is None:
+        staleness = ContractStalenessHandler()
+        apply_handler_options(
+            staleness,
+            handler_options(
+                _settings_merge_project_config(Path(args.client)).handlers.session_start.get(
+                    staleness.config_key
+                )
+            ),
+        )
+        reader = staleness.installed_version_reader
     outcome = run_settings_merge(
         Path(args.client),
         Path(args.new_default),
         Path(old_default) if old_default else None,
         omit_permission_surface=switch is SwitchSetting.ON,
         restore_permission_surface=switch is SwitchSetting.OFF,
+        on_failure_supported=on_failure_support(reader()),
     )
 
     if outcome.escalated:
@@ -4946,6 +5006,12 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         ):
             if events:
                 print(f"settings.json: {label} {', '.join(events)}")
+        if report.on_failure_removed:
+            print(
+                f"settings.json: onFailure removed from {', '.join(report.on_failure_removed)} "
+                f"(installed Claude Code is older than {MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE}, "
+                "so these hooks no longer refuse a call when the forwarder fails)"
+            )
         for label, keys in (
             ("upgraded", report.defaults_upgraded),
             ("delivered", report.keys_delivered),
@@ -5095,7 +5161,7 @@ def _collect_release_slate() -> "SlateReport":
     from claude_code_hooks_daemon.utils.git_repo import run_git
 
     project_root = Path.cwd()
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     plan_cfg = config.plan_workflow
     # cancelled_dir is None when cancelled plans share completed_dir; the set
     # collapses that case rather than growing a "None" folder name.
@@ -6839,7 +6905,7 @@ _UNPROVEN_PATH_PREVIEW = 10
 
 def _branches_config(repo: Path) -> BranchesConfig:
     """The project's ``branches:`` block, at the model defaults when absent (Plan 00558)."""
-    return Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml").branches
+    return Config.load_or_default(Config.project_config_path(repo)).branches
 
 
 def cmd_branch_sweep(args: argparse.Namespace) -> int:
@@ -6862,7 +6928,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 
     repo = get_project_path(getattr(args, "project_root", None))
-    config = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(repo))
     branches = config.branches
     budget_ms = getattr(args, "budget_ms", None)
     if budget_ms is not None:
@@ -6964,7 +7030,7 @@ def cmd_scratch_sweep(
     )
 
     repo = get_project_path(getattr(args, "project_root", None))
-    config = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(repo))
     action: str | None = getattr(args, "scratch_action", None)
     applying = bool(getattr(args, "apply", False))
     root = Path(args.root) if args.root is not None else repo / "untracked" / "scratch"
@@ -7115,10 +7181,6 @@ def run_scratch_sweep_apply_step(
     return 0
 
 
-#: The names the daemon looks for under ``.claude/``, in its order (``Config.find_and_load``).
-_PROJECT_CONFIG_NAMES: Final[tuple[str, ...]] = ("hooks-daemon.yaml", "hooks-daemon.yml")
-
-
 def _project_config(repo: Path) -> Config:
     """``repo``'s own config, found by the daemon's file names and order; defaults when none.
 
@@ -7130,9 +7192,10 @@ def _project_config(repo: Path) -> Config:
         OSError: The config file could not be read.
         ValueError: The config file is not valid.
     """
+    from claude_code_hooks_daemon.config.models import PROJECT_CONFIG_FILE_NAMES
     from claude_code_hooks_daemon.utils.path_predicates import path_exists
 
-    for name in _PROJECT_CONFIG_NAMES:
+    for name in PROJECT_CONFIG_FILE_NAMES:
         path = repo / ".claude" / name
         # An unreadable path counts as present, so the load below fails and the caller refuses.
         if path_exists(path, unreadable_means=True):
@@ -7382,7 +7445,7 @@ def _refresh_scratch_inventory(repo: Path) -> None:
     from claude_code_hooks_daemon.core import scratch_inventory
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
 
-    config = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(repo))
     sweep_root = resolve_sweep_root(
         repo / "untracked" / "scratch",
         project_root=repo,
@@ -7455,7 +7518,7 @@ def cmd_scratch_new(
     env = os.environ if environ is None else environ
     session_id = env.get("CLAUDE_CODE_SESSION_ID", "").strip()
     repo = get_project_path(getattr(args, "project_root", None))
-    config = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(repo))
     moment = (now or (lambda: datetime.datetime.now(datetime.UTC)))()
     try:
         check_session_id(session_id)
@@ -8117,7 +8180,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         print("ERROR: --clear takes no --reason", file=sys.stderr)
         return 2
     repo = get_project_path(getattr(args, "project_root", None))
-    branches = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml").branches
+    branches = Config.load_or_default(Config.project_config_path(repo)).branches
     cleared_record = read_park_record(repo, args.name) if args.clear else None
     try:
         commit = branches.park.commit if args.commit is None else args.commit
@@ -8180,7 +8243,6 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.core.branch_creation import (
         LABELS_RELATIVE_PATH,
         clear_label_stale,
-        clear_label_stale_at_tips,
     )
     from claude_code_hooks_daemon.core.branch_keep import (
         BranchKeepError,
@@ -8191,7 +8253,7 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
     )
 
     repo = get_project_path(getattr(args, "project_root", None))
-    branches = Config.load_or_default(repo / ".claude" / "hooks-daemon.yaml").branches
+    branches = Config.load_or_default(Config.project_config_path(repo)).branches
     try:
         inventory = branch_inventory.build_inventory(repo, branches)
     except branch_inventory.BranchInventoryError as e:
@@ -8217,6 +8279,7 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
             lifted = lift_keep(
                 repo,
                 tips,
+                branch=args.name,
                 reason=args.reason or "",
                 remote=branches.remote,
                 user=user or "unknown",
@@ -8237,23 +8300,24 @@ def cmd_branch_keep(args: argparse.Namespace) -> int:
         result = keep_branch(
             repo,
             tips,
+            branch=args.name,
             reason=args.reason or "",
             remote=branches.remote,
             user=user or "unknown",
             now=time.time(),
         )
     except BranchKeepSameReason as e:
-        # Already kept at this tip: the guard's snapshot must agree all the same.
+        # Already kept: the guard's snapshot must agree all the same. Only this
+        # branch's label: a keep never covers a same-tip sibling (issue #487).
         clear_label_stale(repo / LABELS_RELATIVE_PATH, args.name)
-        clear_label_stale_at_tips(repo / LABELS_RELATIVE_PATH, tips)
         print(f"ERROR: branch-keep: {e}", file=sys.stderr)
         return 2
     except BranchKeepError as e:
         print(f"ERROR: branch-keep: {e}", file=sys.stderr)
         return 1
     print(f"Kept {args.name}: {args.reason}")
+    print(f"The keep follows the name {args.name}: renaming the branch drops it.")
     clear_label_stale(repo / LABELS_RELATIVE_PATH, args.name)
-    clear_label_stale_at_tips(repo / LABELS_RELATIVE_PATH, tips)
     if not result.pushed:
         print(f"WARNING: the push failed ({result.push_error}); the local keep stands.")
         print(f"Retry: {result.retry_command}")
@@ -8338,7 +8402,7 @@ def _delete_protected_names(
 
 
 def _print_review_prompts(issued: "Sequence[IssuedRequest]") -> None:
-    from claude_code_hooks_daemon.core.branch_reject import REVIEWER_AGENT_TYPE
+    from claude_code_hooks_daemon.core.branch_reject_markers import REVIEWER_AGENT_TYPE
 
     total = len(issued)
     first = issued[0].request
@@ -8367,7 +8431,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         0 when the requests are stored, 1 when the branch or the route refuses, 2 when
         the default branch cannot be resolved or a fact cannot be read.
     """
-    from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
+    from claude_code_hooks_daemon.core import branch_cleanup, branch_reject, branch_reject_markers
     from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, delete_branches
 
     repo = get_project_path(getattr(args, "project_root", None))
@@ -8422,7 +8486,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         payload = {
             "branch": name,
             "tip": classification.tip,
-            "reviewer_type": branch_reject.REVIEWER_AGENT_TYPE,
+            "reviewer_type": branch_reject_markers.REVIEWER_AGENT_TYPE,
             "reviewers_required": len(issued),
             "requests": [
                 {
@@ -8467,7 +8531,11 @@ def _branch_reject_request_remote(
         0 when the requests are stored, 1 when the branch or the route refuses, 2 when
         the default branch cannot be resolved or a fact cannot be read.
     """
-    from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
+    from claude_code_hooks_daemon.core import (
+        branch_reject,
+        branch_reject_markers,
+        branch_reject_remote,
+    )
 
     default = git_sync.resolve_remote_default_branch(branches, repo)
     if default is None:
@@ -8498,7 +8566,7 @@ def _branch_reject_request_remote(
             "remote": subject.remote,
             "pr_number": subject.pr_number,
             "tip": subject.tip,
-            "reviewer_type": branch_reject.REVIEWER_AGENT_TYPE,
+            "reviewer_type": branch_reject_markers.REVIEWER_AGENT_TYPE,
             "reviewers_required": len(issued),
             "requests": [
                 {
@@ -8803,13 +8871,14 @@ def _delete_remote_branches(
 
     report = branch_cleanup.delete_remote_branches(repo, branches, default, args.branches)
     deleted = set(report.deleted_remote)
+    reject_route = _delete_reject_route(repo, branches, default)
     rejected = [
         name
         for name in dict.fromkeys(branch_name(n) for n in args.branches)
         if f"{branches.remote}/{name}" not in deleted
-        and _has_remote_verdict(repo, branches, default, name)
+        and _has_remote_verdict(reject_route[0], branches, name)
     ]
-    removed, refused = _delete_rejected_remotes(repo, branches, default, rejected)
+    removed, refused = _delete_rejected_remotes(repo, branches, default, rejected, reject_route)
     prefixes = tuple(f"{branches.remote}/{name}: " for name in removed)
     report = replace(report, skipped=tuple(s for s in report.skipped if not s.startswith(prefixes)))
     for line in branch_cleanup.render(report):
@@ -8837,7 +8906,7 @@ def _delete_remote_branches(
     return 0
 
 
-def _has_remote_verdict(repo: Path, branches: BranchesConfig, default: str, name: str) -> bool:
+def _has_remote_verdict(route: "RejectRoute | None", branches: BranchesConfig, name: str) -> bool:
     """Whether any remote-scope verdict names ``name``: only then is the route consulted.
 
     A damaged store reads as True, so the route runs and refuses with the reason
@@ -8845,7 +8914,6 @@ def _has_remote_verdict(repo: Path, branches: BranchesConfig, default: str, name
     """
     from claude_code_hooks_daemon.core import branch_reject
 
-    route, _unavailable = _delete_reject_route(repo, branches, default)
     if route is None:
         return False
     try:
@@ -8855,15 +8923,19 @@ def _has_remote_verdict(repo: Path, branches: BranchesConfig, default: str, name
 
 
 def _delete_rejected_remotes(
-    repo: Path, branches: BranchesConfig, default: str, names: Sequence[str]
+    repo: Path,
+    branches: BranchesConfig,
+    default: str,
+    names: Sequence[str],
+    reject_route: "tuple[RejectRoute | None, str]",
 ) -> "tuple[dict[str, RemoteRemoval], list[str]]":
     """Offer each name to the remote no-value route: ``(removed, refusal lines)``."""
     from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
 
     removed: dict[str, RemoteRemoval] = {}
     refused: list[str] = []
+    route, unavailable = reject_route
     for name in names:
-        route, unavailable = _delete_reject_route(repo, branches, default)
         label = f"{branches.remote}/{name}"
         if route is None:
             refused.append(f"{label}: the no-value route is unavailable here: {unavailable}")
@@ -9727,7 +9799,7 @@ def cmd_format_markdown(args: argparse.Namespace) -> int:
     # names directly, handled in the branch above.
     from claude_code_hooks_daemon.config.models import Config
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     exclude_paths = config.daemon.exclude_paths
 
     any_changed = False
@@ -10668,7 +10740,7 @@ def cmd_reference_repos(args: argparse.Namespace) -> int:
         return 2
     project_root = resolved_root
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     settings = config.reference_repos
     if not settings.enabled:
         print("Reference repos: disabled in config (reference_repos.enabled) — nothing to check.")
@@ -10739,6 +10811,46 @@ def cmd_reference_repos(args: argparse.Namespace) -> int:
     return 1 if any(state.needs_attention for state in states) else 0
 
 
+def cmd_release_authorise(args: argparse.Namespace) -> int:
+    """Accept a human's teamchat ``/release`` message as a release trigger (Plan 00643).
+
+    Args:
+        args: Parsed CLI arguments with ``teamchat`` (event id), ``team``,
+            ``json``. There is no project-root override: the replay ledger and
+            the team list live at the main checkout, shared by every worktree.
+
+    Returns:
+        0 when accepted, 1 when refused (including outside a git repository).
+    """
+    from claude_code_hooks_daemon.config.models import Config
+
+    try:
+        project_root = main_checkout_root(Path.cwd())
+    except ReleaseAuthoriseError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    config = Config.load_or_default(Config.project_config_path(project_root))
+    try:
+        accepted = authorise(
+            event_id=args.teamchat,
+            team=args.team,
+            allowed_teams=tuple(config.release_authorise.teams),
+            root=project_root,
+            now_ms=int(time.time() * 1000),
+        )
+    except ReleaseAuthoriseError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    invoke = invoke_line(accepted.args, accepted.event_id)
+    if args.json:
+        print(json.dumps({**accepted.as_record(), "invoke": invoke}))
+    else:
+        print(f"Accepted human release request {accepted.event_id} from {accepted.sender}.")
+        print(f"Arguments: {' '.join(accepted.args) or '(none)'}")
+        print(f"Run: {invoke}")
+    return 0
+
+
 def cmd_find_plan(args: argparse.Namespace) -> int:
     """Find plans by number, folder name or title (ledger 00413 N7).
 
@@ -10763,7 +10875,7 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     plan_dir_rel = config.plan_workflow.directory
 
     query = " ".join(args.query) if args.query else ""
@@ -10851,7 +10963,7 @@ def cmd_plan_qa(args: argparse.Namespace) -> int:
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     plan_cfg = config.plan_workflow
     if not plan_cfg.enabled:
         print("Plan QA: plan workflow is disabled in config — nothing to check.")
@@ -11058,7 +11170,7 @@ def cmd_docs_qa(args: argparse.Namespace) -> int:
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     if getattr(args, "footprint", False):
         return _docs_qa_footprint(args, project_root, config)
     layout = ProjectLayout.from_config(config)
@@ -11201,7 +11313,7 @@ def _sensitive_content_guard(project_root: Path) -> Any:
         )
         from claude_code_hooks_daemon.handlers.registry import apply_handler_options
 
-        config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+        config = Config.load_or_default(Config.project_config_path(project_root))
         options = handler_options(
             config.handlers.pre_tool_use.get(HandlerID.SENSITIVE_CONTENT.config_key)
         )
@@ -11255,7 +11367,7 @@ def _capture_value_swapper(project_root: Path) -> Any:
     if not registry.kinds:
         return None
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     options = handler_options(
         config.handlers.pre_tool_use.get(HandlerID.SENSITIVE_CONTENT.config_key)
     )
@@ -11291,7 +11403,7 @@ def _remote_docs_tree(project_root: Path) -> Path:
     """Resolve the configured remote-docs tree root for ``project_root``."""
     from claude_code_hooks_daemon.config.models import Config
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     return project_root / config.documentation.trees.remote
 
 
@@ -11355,7 +11467,7 @@ def _remote_docs_policy(project_root: Path) -> Any:
     """The project's ``documentation.remote`` block, or its defaults."""
     from claude_code_hooks_daemon.config.models import Config
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     return config.documentation.remote
 
 
@@ -11835,7 +11947,12 @@ def cmd_worktree_reap(
         return 2
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
-    only = getattr(args, "only", None)
+    raw_only = getattr(args, "only", None)
+    if isinstance(raw_only, str):
+        # A bare string would iterate as characters and match by substring.
+        raise TypeError(f"--only must be a list of worktree names, not a string: {raw_only!r}")
+    # Exact names, each once, in the order given.
+    only: tuple[str, ...] = tuple(dict.fromkeys(raw_only or ()))
 
     collect_kwargs = {"run_fn": run_fn} if run_fn is not None else {}
     # `age_fn`/`process_cwds_fn` (Plan 00372) apply ONLY to the worktree
@@ -11886,18 +12003,22 @@ def cmd_worktree_reap(
             f"(not agent-* or WorktreeCreate-recorded); delete it with "
             f"`{branch_cleanup.sweep_clean_command()}`"
         )
-    if not states and not orphans:
+    if not states and not orphans and not only:
         print("No agent worktrees found.")
         return 0
 
+    unmatched = 0
     if only:
-        # Naming one narrows the TARGET; it never overrides the predicate, so a
-        # named worktree that is not reapable is still refused below.
-        states = tuple(state for state in states if state.name == only)
-        if not states:
-            # A typo that quietly does nothing reads exactly like success.
-            print(f"No agent worktree named {only!r}. Run without --only to list them.")
-            return 1
+        # Naming some narrows the TARGETS; it never overrides the predicate, so a
+        # named worktree that is not reapable is still refused below. A name that
+        # matches nothing is reported on its own and the others carry on.
+        listed = {state.name for state in states}
+        for name in only:
+            if name not in listed:
+                # A typo that quietly does nothing reads exactly like success.
+                unmatched += 1
+                print(f"No agent worktree named {name!r}. Run without --only to list them.")
+        states = tuple(state for state in states if state.name in only)
 
     # A live agent's worktree and branch are never reaped: a `running` work-queue
     # record or a git lock marks them, whatever the predicate below says.
@@ -12107,7 +12228,7 @@ def cmd_worktree_reap(
             f"{len(orphans)} branch(es) have no worktree at all. "
             "Re-run with --reap-branches to delete the merged ones."
         )
-    return 1 if refused or unmerged else 0
+    return 1 if refused or unmerged or unmatched else 0
 
 
 def cmd_skill_scan(args: argparse.Namespace) -> int:
@@ -12154,7 +12275,7 @@ def cmd_skill_scan(args: argparse.Namespace) -> int:
         return 2
     project_root = resolved_root
 
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     options = SkillScanOptions.from_dict(
         handler_options(
             config.handlers.session_start.get(HandlerID.SKILL_OPPORTUNITY_DETECTOR.config_key)
@@ -12363,7 +12484,7 @@ def cmd_tool_report(args: argparse.Namespace) -> int:
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
 
     transcripts_root = _report_transcripts_root(args, project_root)
 
@@ -12434,7 +12555,7 @@ def cmd_block_report(args: argparse.Namespace) -> int:
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+    config = Config.load_or_default(Config.project_config_path(project_root))
     promotion = config.claude_md.promotion
 
     # Plan 00430: without this, handler discovery cannot construct the five
@@ -15242,8 +15363,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser_worktree_reap.add_argument(
         "--only",
         metavar="NAME",
+        action="append",
         default=None,
-        help="Act on this worktree alone (still subject to the same safety checks)",
+        help=(
+            "Act on this worktree alone (still subject to the same safety checks). "
+            "May be given more than once to act on several; each gets its own result "
+            "line, and a name matching no worktree is reported and makes the exit code "
+            "non-zero"
+        ),
     )
     # Separate from --reap on purpose (Plan 00352): someone with --reap in a
     # script agreed to remove worktrees and their attached branches, and must
@@ -15937,7 +16064,9 @@ def build_parser() -> argparse.ArgumentParser:
     # branch-keep command (Plan 00571 Phase 3)
     parser_branch_keep = subparsers.add_parser(
         "branch-keep",
-        help="Keep a merged branch on purpose (a note on its tip, pushed); an unkept merged "
+        help="Keep a merged branch on purpose (a note on its tip naming the branch, pushed); "
+        "the keep follows the branch NAME, so a rename drops it and another branch at the same "
+        "commit is not kept. An unkept merged "
         "branch is stale, a keep lapses after branches.merged.max_age_days. --lift removes a "
         "keep that has no reason left to stand, so the branch is eligible for "
         "`branch-sweep --clean` again",
@@ -16074,6 +16203,22 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser_secret_meta.set_defaults(func=cmd_secret_meta)
+
+    # release-authorise (Plan 00643 Task 1.7) — a human's teamchat /release
+    parser_release_authorise = subparsers.add_parser(
+        "release-authorise",
+        help="Accept a human's teamchat /release message as the trigger of a release",
+    )
+    parser_release_authorise.add_argument(
+        "--teamchat", required=True, metavar="EVENT_ID", help="Event id of the /release message"
+    )
+    parser_release_authorise.add_argument(
+        "--team", required=True, help="Team whose room holds the message"
+    )
+    parser_release_authorise.add_argument(
+        "--json", action="store_true", help="Print the accepted record as JSON"
+    )
+    parser_release_authorise.set_defaults(func=cmd_release_authorise)
 
     # issue-validity (Plan 00490) — deterministic GitHub issue lookup and claim
     parser_issue_validity = subparsers.add_parser(

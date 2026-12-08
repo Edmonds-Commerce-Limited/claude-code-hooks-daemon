@@ -15,7 +15,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerTag, Priority
-from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core import Decision, branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
     PROMPT_MARKER,
     REVIEWER_AGENT_TYPE,
@@ -23,7 +23,6 @@ from claude_code_hooks_daemon.core.branch_reject import (
     RejectStore,
     new_id,
 )
-from claude_code_hooks_daemon.handlers.post_tool_use import branch_reject_agent_binder as binder
 from claude_code_hooks_daemon.handlers.post_tool_use.branch_reject_agent_binder import (
     BranchRejectAgentBinderHandler,
 )
@@ -254,7 +253,7 @@ class TestFailsQuietly:
         def broken(repo: Path) -> Path:
             raise OSError("git unavailable")
 
-        monkeypatch.setattr(binder, "main_checkout", broken)
+        monkeypatch.setattr(branch_reject, "main_checkout", broken)
         assert handler.handle(_event(nonce)).decision == Decision.ALLOW
         assert _agent_id(root, nonce) == ""
 

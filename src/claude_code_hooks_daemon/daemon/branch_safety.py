@@ -52,11 +52,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core import branch_reject
 from claude_code_hooks_daemon.core.branch_park import is_content_free, walk_park_range
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -75,6 +74,11 @@ from claude_code_hooks_daemon.utils.remote_refs import (
     holder_of,
     resolve_source,
 )
+
+if TYPE_CHECKING:
+    # ``branch_reject`` is a large module only the no-value removal route needs, and this
+    # module is on the daemon's start path through the handlers; each use imports it locally.
+    from claude_code_hooks_daemon.core.branch_reject import RejectRoute, RemovalApproval
 
 logger = logging.getLogger(__name__)
 
@@ -364,6 +368,8 @@ class DeletionReport:
         its net change) or on a remote, so this is a pointer back to the exact tip, valid while git still
         holds the commit, and not a recovery copy a delete may lean on.
         """
+        from claude_code_hooks_daemon.core import branch_reject
+
         by_name = {c.name: c for c in self.classifications}
         lines: list[str] = []
         for name in self.deleted:
@@ -1167,9 +1173,11 @@ def classify_branch(
 
 
 def _rejected_bundled(
-    classification: BranchClassification, approval: branch_reject.RemovalApproval
+    classification: BranchClassification, approval: RemovalApproval
 ) -> BranchClassification:
     """The classification an approved no-value removal reports (Plan 00620)."""
+    from claude_code_hooks_daemon.core import branch_reject
+
     reviewers = ", ".join(v.reviewer.identity for v in approval.verdicts)
     bundle = approval.bundle
     where = (
@@ -1267,8 +1275,8 @@ def _compare_and_delete(repo: Path, name: str, tip: str) -> str | None:
 def _delete_rejected(
     repo: Path,
     classification: BranchClassification,
-    approval: branch_reject.RemovalApproval,
-    route: branch_reject.RejectRoute,
+    approval: RemovalApproval,
+    route: RejectRoute,
 ) -> str | None:
     """Ledger line, then the compare-and-delete; a failure message, or None when it went.
 
@@ -1277,6 +1285,8 @@ def _delete_rejected(
     removal that did not happen; if even that append fails, the message says so. The
     delete is keyed to ``approval.tip``, the exact sha the verdicts and bundle cover.
     """
+    from claude_code_hooks_daemon.core import branch_reject
+
     try:
         line = branch_reject.record_removal(repo, approval, route)
     except branch_reject.RejectError as exc:
@@ -1345,7 +1355,7 @@ def delete_branches(
     line_names: Sequence[str] = (),
     line_targets: Sequence[str] | None = None,
     remote: str | None = None,
-    reject_route: branch_reject.RejectRoute | None = None,
+    reject_route: RejectRoute | None = None,
 ) -> DeletionReport:
     """Classify every branch, then delete the batch.
 
@@ -1412,7 +1422,9 @@ def delete_branches(
 
     classifications = tuple(explained(classify(name)) for name in names)
 
-    approvals: dict[str, branch_reject.RemovalApproval] = {}
+    from claude_code_hooks_daemon.core import branch_reject
+
+    approvals: dict[str, RemovalApproval] = {}
     blocker_list: list[str] = []
     for c in classifications:
         if c.refusal is not None:

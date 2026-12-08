@@ -1,7 +1,7 @@
 ---
 name: python-developer
 description: Implement Python code with strict adherence to project standards. Handles development, refactoring, and fixes using TDD, full type safety, and comprehensive testing.
-tools: Read, Edit, Write, Bash, Glob, Grep
+tools: Read, Edit, Write, Bash, Glob, Grep, REPL
 model: sonnet
 ---
 

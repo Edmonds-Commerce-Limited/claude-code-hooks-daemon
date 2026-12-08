@@ -261,7 +261,12 @@ class TestRootRecursionGuardMetadata:
         acceptance test pass/fail without ever exercising the real code path.
         """
         for test in handler.get_acceptance_tests():
-            hook_input = {"tool_name": "Bash", "tool_input": {"command": test.command}}
+            payload = test.tool_payload
+            hook_input = (
+                {"tool_name": "Bash", "tool_input": {"command": test.command}}
+                if payload is None
+                else {"tool_name": payload.tool_name, "tool_input": payload.tool_input}
+            )
             matched = handler.matches(hook_input)
             if test.expected_decision in _BLOCKING_LIKE_DECISIONS:
                 assert matched is True, (

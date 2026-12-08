@@ -1,8 +1,8 @@
-"""Model and context percentage handler for status line.
+"""Model and context token handler for status line.
 
-Formats color-coded model name with effort level signal bars and context percentage:
+Formats color-coded model name with effort level signal bars and context tokens:
 
-Format: 🤖 Model ▌▌▌░░ | ◔ XX%
+Format: 🤖 Model ▌▌▌░░ | 400K
 
 Model colors (by model type):
 - Blue: Haiku models
@@ -41,34 +41,48 @@ Note: `ultracode` (xhigh effort plus standing dynamic-workflow orchestration)
 is a separate boolean toggle, not a 6th rung on this ladder — and it is not
 currently present in the status-line hook_input, so it cannot be surfaced here.
 
-Context usage (quarter circle icons with color-coded percentages):
+Context usage is the token count the context holds (``total_input_tokens``),
+rendered in K (``400K``) and coloured by tier. No percentage is shown: the
+payload's ``used_percentage`` is a share of the auto-compact window, so it means
+something different with auto-compact on or off, whereas the token count does
+not. The count is derived from ``used_percentage`` only for a payload older than
+Claude Code v2.1.336 that lacks ``total_input_tokens`` or predates v2.1.132 (when
+the field was a cumulative session total; see
+``core.context_tokens.read_context_tokens``); otherwise the context figure is
+omitted.
 
-Thresholds are keyed by context window size (in thousands of tokens). Larger
-windows get tighter percentage thresholds because even moderate percentages
-represent enormous absolute token counts.
+Colour thresholds are absolute token counts keyed by context window size: each
+tier's percentage option times the tier's window (200k or 1M). Larger windows
+get tighter percentages because even moderate percentages represent enormous
+absolute token counts.
 
-200k thresholds (standard — Sonnet, Haiku, Opus-200k):
-- ◔ Green (0-25%):  up to 50k tokens
-- ◑ Yellow (26-50%): 50-100k tokens
-- ◕ Orange (51-75%): 100-150k tokens
-- ● Red (76-100%):   150k+ tokens
+200k tier (standard — Sonnet, Haiku, Opus-200k):
+- Green (below 50k)
+- Yellow (50k)
+- Orange (102k)
+- Red (152k)
+- Critical, 🛑 COMPACT NOW (180k)
 
-1000k thresholds (Opus-1M — tighter because 400k+ tokens is already huge):
-- ◔ Green (0-14%):  up to 150k tokens
-- ◑ Yellow (15-29%): 150-300k tokens
-- ◕ Orange (30-39%): 300-400k tokens, diminishing returns territory
-- ● Red (40-100%):   400k+ tokens is an enormous context to push back and forth
-  per API call. Quality degrades, latency spikes, and costs balloon. Even if
-  the window technically fits more, you should compact or start fresh.
+1000k tier (Opus-1M — tighter because 400k+ tokens is already huge):
+- Green (below 150k)
+- Yellow (150k)
+- Orange (300k, diminishing returns territory)
+- Red (400k: an enormous context to push back and forth per API call. Quality
+  degrades, latency spikes, and costs balloon.)
+- Critical, 🛑 COMPACT NOW (600k)
 
-Thresholds are configurable per tier via handler options:
+Thresholds are configurable per tier via handler options, as percentages of the
+tier's window (so an existing config keeps its meaning at the full window):
   200k_orange_pct: 51   (default)
   200k_red_pct: 76      (default)
+  200k_critical_pct: 90 (default)
   1000k_orange_pct: 30  (default)
   1000k_red_pct: 40     (default)
+  1000k_critical_pct: 60 (default)
 
-Adding a new tier (e.g. 2000k) is just adding two new options. Models whose
-context_window_size exceeds all configured tiers use the largest tier.
+Models whose context_window_size is below 1M use the 200k tier and all others
+the 1000k tier; a further tier needs a new window size in ``context_tiers`` and
+three options (orange, red, critical), not just config.
 """
 
 import logging
@@ -78,6 +92,7 @@ from typing import Any
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, Priority
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
+from claude_code_hooks_daemon.core.context_tokens import read_context_tokens
 from claude_code_hooks_daemon.core.handler_bases import StatusLineHandlerBase
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
@@ -91,6 +106,7 @@ from claude_code_hooks_daemon.handlers.status_line.context_tiers import (
     TierConfig,
     TierThresholds,
     classify_context,
+    format_tokens,
 )
 from claude_code_hooks_daemon.handlers.status_line.settings_reader import (
     get_settings_path,
@@ -140,7 +156,7 @@ _MODEL_VERSION_PATTERN = re.compile(r"claude-(?:opus|sonnet|haiku)-(\d+)-")
 
 
 class ModelContextHandler(StatusLineHandlerBase):
-    """Format model name with effort level and colour-coded context percentage."""
+    """Format model name with effort level and colour-coded context tokens."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -164,7 +180,7 @@ class ModelContextHandler(StatusLineHandlerBase):
         return True
 
     def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
-        """Generate model, effort level, and context percentage status text.
+        """Generate model, effort level, and context token status text.
 
         Args:
             hook_input: Status event input with model and context_window data
@@ -177,7 +193,6 @@ class ModelContextHandler(StatusLineHandlerBase):
         model_display = model_data.get("display_name", "Claude")
         model_id = model_data.get("id", "")
         ctx_data = hook_input.get("context_window", {})
-        used_pct = ctx_data.get("used_percentage") or 0
 
         # Color code model name by model type
         model_lower = model_display.lower()
@@ -196,14 +211,15 @@ class ModelContextHandler(StatusLineHandlerBase):
         effort_suffix = self._get_effort_suffix(hook_input, model_id, reset)
         model_part = f"🤖 {model_color}{model_display}{reset}{effort_suffix}"
 
-        # Get quarter circle icon and colors based on usage threshold
-        window_size = ctx_data.get("context_window_size") or 0
-        ctx_icon, icon_color, pct_color = self._get_context_icon_and_color(
-            used_pct, window_size=window_size
-        )
+        tokens = read_context_tokens(hook_input)
+        if tokens is None:
+            # No trustworthy token count: omit the figure rather than show a wrong one.
+            return AdvisoryResult(context=[model_part])
 
-        # Format: "🤖 Model ▌▌▌ | ◔ XX%" with colored icon and percentage
-        status = f"{model_part} | {icon_color}{ctx_icon}{reset} {pct_color}{used_pct:.1f}%{reset}"
+        window_size = ctx_data.get("context_window_size") or 0
+        alert, token_color = self._get_context_style(tokens, window_size=window_size)
+        # Format: "🤖 Model ▌▌▌ | 400K" with the token count on its tier's colour
+        status = f"{model_part} | {alert}{token_color}{format_tokens(tokens)}{reset}"
 
         return AdvisoryResult(context=[status])
 
@@ -321,39 +337,38 @@ class ModelContextHandler(StatusLineHandlerBase):
         """
         return get_settings_path()
 
-    def _get_context_icon_and_color(
-        self, used_pct: float, *, window_size: int = 0
-    ) -> tuple[str, str, str]:
-        """Get quarter circle icon, icon color, and percentage background color.
+    def _get_context_style(self, tokens: float, *, window_size: int = 0) -> tuple[str, str]:
+        """Get the alert prefix and the token figure's background colour.
 
-        Selects threshold tier based on context_window_size. Larger windows get
-        tighter percentage thresholds because even moderate percentages represent
-        enormous absolute token counts at scale (e.g. 30% of 1M = 300k tokens).
+        Selects the threshold tier from context_window_size and judges the
+        absolute token count against it. Larger windows get tighter percentages
+        because even moderate percentages represent enormous absolute token
+        counts at scale (e.g. 30% of 1M = 300k tokens).
 
         Args:
-            used_pct: Context usage percentage (0-100)
+            tokens: Tokens the context holds
             window_size: Context window size in tokens (e.g. 200000, 1000000)
 
         Returns:
-            Tuple of (icon, icon_fg_color, percentage_bg_color)
+            Tuple of (alert_prefix, token_bg_color). The alert prefix is empty
+            except in the CRITICAL tier, where it is a literal "🛑 COMPACT NOW"
+            call to action in bold bright-red, followed by a space.
         """
         cfg = self._build_tier_config()
-        tier = classify_context(used_pct, window_size, cfg)
+        tier = classify_context(tokens, window_size, cfg)
 
         if tier is ContextTier.GREEN:
-            return "◔", "\033[32m", "\033[42m\033[30m"
+            return "", "\033[42m\033[30m"
         elif tier is ContextTier.YELLOW:
-            return "◑", "\033[33m", "\033[43m\033[30m"
+            return "", "\033[43m\033[30m"
         elif tier is ContextTier.ORANGE:
-            return "◕", "\033[38;5;208m", "\033[48;5;208m\033[30m"
+            return "", "\033[48;5;208m\033[30m"
         elif tier is ContextTier.RED:
-            return "●", "\033[31m", "\033[41m\033[97m"
+            return "", "\033[41m\033[97m"
         else:
-            # CRITICAL (Plan 00151): the loudest signal — the circle icon is
-            # REPLACED by a literal "🛑 COMPACT NOW" call to action, in bold
-            # bright-red on a BRIGHT-red (\033[101m) background so it is
-            # unmistakable from the plain-red band.
-            return "🛑 COMPACT NOW", "\033[1;91m", "\033[101m\033[30m"
+            # CRITICAL: the loudest signal, on a BRIGHT-red (\033[101m)
+            # background so it is unmistakable from the plain-red band.
+            return "\033[1;91m🛑 COMPACT NOW\033[0m ", "\033[101m\033[30m"
 
     def _build_tier_config(self) -> TierConfig:
         """Build a TierConfig from this handler's (possibly overridden) options.
@@ -400,20 +415,24 @@ class ModelContextHandler(StatusLineHandlerBase):
             else "unknown outside a live session"
         )
         return SegmentExplanation(
-            glyphs=("🤖", "▌", "◔", "◑", "◕", "●", "🛑"),
+            glyphs=("🤖", "▌", "🛑"),
             name="Model & Context",
             what_it_is=(
                 "The model name (colour-coded), an effort-level signal bar, and the "
-                "colour-coded context-window usage percentage."
+                "tokens the context holds, in K (e.g. 400K), coloured by tier. It is "
+                "a token count, not a percentage, so Claude Code's auto-compact setting "
+                "does not change it."
             ),
             how_to_read=(
                 "Model: blue=Haiku, green=Sonnet, orange=Opus. Effort bar: 1-5 lit "
-                "segments for low/medium/high/xhigh/max. Context icon: ◔ green (low) "
-                "→ ◑ yellow → ◕ orange → ● red (high) → 🛑 COMPACT NOW (critical); "
-                "thresholds tighten for 1M-token windows."
+                "segments for low/medium/high/xhigh/max. Token figure colour: green "
+                "(low) → yellow → orange → red (high) → 🛑 COMPACT NOW (critical). "
+                "On a 1M window the tiers start at 150K (yellow), 300K (orange), 400K "
+                "(red) and 600K (critical); on a 200K window at 50K, 102K, 152K and "
+                "180K. When Claude Code sends no token count the figure is left out."
             ),
             current_value=(
-                "Not shown fully here — model name and context % require the live "
+                "Not shown fully here — model name and context tokens require the live "
                 f"session's render payload. Effort level {effort_note}."
             ),
         )

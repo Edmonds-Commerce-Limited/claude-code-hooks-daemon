@@ -950,6 +950,9 @@ class PlanWorkflowQaConfig(BaseModel):
 
 _DOT_GIT: Final = ".git"
 
+#: The file names the daemon accepts under ``.claude/``, in lookup order.
+PROJECT_CONFIG_FILE_NAMES: Final[tuple[str, ...]] = ("hooks-daemon.yaml", "hooks-daemon.yml")
+
 
 class PlanWorkflowScriptsConfig(BaseModel):
     """Configuration for the `planlib` operator-script safety library (Plan 00213 Phase 2).
@@ -3870,6 +3873,21 @@ class ReferenceReposConfig(BaseModel):
         return normalised
 
 
+class ReleaseAuthoriseConfig(BaseModel):
+    """Which teams' humans may start a release by a teamchat ``/release`` message (Plan 00643).
+
+    Attributes:
+        teams: Teamchat team names; empty (the default) leaves the route off
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    teams: list[str] = Field(
+        default_factory=list,
+        description="Teams whose human /release message may start a release; empty = off",
+    )
+
+
 class TeamSeatConfig(BaseModel):
     """The teamchat role probe (Plan 00631; utils/teamchat_seat).
 
@@ -3959,6 +3977,8 @@ class Config(BaseModel):
             the handler-promotion policy (Plan 00116 Decision I)
         team_seat: The teamchat role probe's detection and TTL (Plan 00631)
         project_census: The project-census switch and defaults (Plan 00646)
+        release_authorise: Teams whose human may start a release from teamchat
+            (Plan 00643)
         release_call: The coordinator release-call gate (Plan 00643), a
             property read from its own write-protected file, never from here
     """
@@ -3989,6 +4009,7 @@ class Config(BaseModel):
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
     claude_md: ClaudeMdConfig = Field(default_factory=ClaudeMdConfig)
     team_seat: TeamSeatConfig = Field(default_factory=TeamSeatConfig)
+    release_authorise: ReleaseAuthoriseConfig = Field(default_factory=ReleaseAuthoriseConfig)
     hosts: dict[str, HostConfig] = Field(
         default_factory=dict,
         description="Per-host settings keyed by label (Plan 00479)",
@@ -4295,6 +4316,21 @@ class Config(BaseModel):
                 pass
         return cls()
 
+    @staticmethod
+    def project_config_path(project_root: str | Path) -> Path:
+        """The config file under ``project_root/.claude``: ``.yaml``, else ``.yml`` if only it exists.
+
+        Single resolver for a known project root (no upward search). When
+        neither exists the ``.yaml`` path is returned, so a caller's
+        ``load_or_default`` falls back to the defaults.
+        """
+        claude_dir = Path(project_root) / ".claude"
+        for filename in PROJECT_CONFIG_FILE_NAMES:
+            candidate = claude_dir / filename
+            if candidate.exists():
+                return candidate
+        return claude_dir / PROJECT_CONFIG_FILE_NAMES[0]
+
     @classmethod
     def find_and_load(cls, start_dir: str | Path = ".") -> "Config":
         """Find and load configuration by searching upward.
@@ -4310,7 +4346,7 @@ class Config(BaseModel):
         current = Path(start_dir).resolve()
 
         for parent in [current, *current.parents]:
-            for filename in ("hooks-daemon.yaml", "hooks-daemon.yml"):
+            for filename in PROJECT_CONFIG_FILE_NAMES:
                 config_path = parent / ".claude" / filename
                 if config_path.exists():
                     return cls.load(config_path)

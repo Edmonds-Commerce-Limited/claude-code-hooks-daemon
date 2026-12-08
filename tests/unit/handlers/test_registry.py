@@ -930,6 +930,21 @@ class TestIsDiscoverableHandler:
     def test_an_unrelated_class_is_not(self) -> None:
         assert not is_discoverable_handler(dict)
 
+    def test_defined_in_accepts_a_class_from_that_module(self) -> None:
+        assert is_discoverable_handler(MockHandler, MockHandler.__module__)
+
+    def test_defined_in_rejects_a_class_imported_from_elsewhere(self) -> None:
+        assert not is_discoverable_handler(MockHandler, "some.other.module")
+
+    def test_defined_in_still_rejects_abstract_and_private_classes(self) -> None:
+        from claude_code_hooks_daemon.core.handler_bases import AdvisoryHandler
+
+        class _PrivateHandler(MockHandler):
+            pass
+
+        assert not is_discoverable_handler(AdvisoryHandler, AdvisoryHandler.__module__)
+        assert not is_discoverable_handler(_PrivateHandler, _PrivateHandler.__module__)
+
 
 class TestProjectExcludePathsReachDocsPolicy:
     """Plan 00362 Task 2.9: ``daemon.exclude_paths`` travels WITH the docs policy,

@@ -1,7 +1,7 @@
 ---
 name: release-agent
 description: Prepare release files including version updates, changelog generation, and release notes. Validates prerequisites and prepares for Opus review. Does NOT commit or publish.
-tools: Read, Edit, Write, Bash, Glob, Grep
+tools: Read, Edit, Write, Bash, Glob, Grep, REPL
 model: sonnet
 ---
 

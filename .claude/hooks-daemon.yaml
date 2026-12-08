@@ -1537,13 +1537,15 @@ handlers:
 
   # Status line handlers (format daemon-based status display)
   status_line:
-    model_context:  # Shows model name and color-coded context percentage
+    model_context:  # Shows model name and the context token count, colour-coded by tier
       enabled: true
       priority: 10
       # options:
-      #   # Context thresholds by window size (in thousands of tokens).
-      #   # Larger windows get tighter % thresholds — 400k tokens is enormous
-      #   # to push back and forth, quality degrades, latency spikes, costs balloon.
+      #   # Context thresholds by window size, as a percentage of the tier's
+      #   # window (200k or 1M) that the status line turns into a token count:
+      #   # 1000k_red_pct 40 means 400K tokens. Larger windows get tighter
+      #   # percentages — 400k tokens is enormous to push back and forth,
+      #   # quality degrades, latency spikes, costs balloon.
       #   200k_orange_pct: 51    # default: 51 (standard models)
       #   200k_red_pct: 76       # default: 76
       #   1000k_orange_pct: 30   # default: 30 (1M context models)
@@ -2040,6 +2042,12 @@ scratch:
 # handlers' guidance stays in the generated CLAUDE.md block.
 team_seat:
   teams_in_use: true
+
+# Plan 00643: a human's `/release` message in this team's teamchat may start a
+# release, accepted by `bin/hooks-daemon release-authorise`.
+release_authorise:
+  teams:
+    - hooks-daemon
 
 # Pseudo-events: synthetic events triggered by real events with frequency control
 pseudo_events:

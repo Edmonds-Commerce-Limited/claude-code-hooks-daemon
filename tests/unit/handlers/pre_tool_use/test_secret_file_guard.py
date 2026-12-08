@@ -192,6 +192,31 @@ class TestReadTools:
         handler = _handler()
         assert not handler.matches(_hook_input("Glob", {"pattern": "**/.vault-pass"}))
 
+    @pytest.mark.parametrize(
+        "tool_input",
+        [
+            {"pattern": "**/*"},
+            {"pattern": "**/.vault-pass", "path": "/proj"},
+            {"pattern": "*", "path": "/proj/.vault-pass"},
+            {"pattern": "/proj/.claude/block-words.sec" + "ret"},
+        ],
+    )
+    def test_glob_listing_a_protected_name_is_allowed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_input: dict[str, str]
+    ) -> None:
+        """Plan 00650 Task 2.3: a Glob returns NAMES, never content, so it is not a read.
+
+        Pinned against an indexed project holding a protected file, the case a
+        directory-rooted Grep is denied for: listing the name is the presence
+        check this guard's documentation promises stays available.
+        """
+        (tmp_path / ".vault-pass").write_text("x\n")
+        _index_project(tmp_path, monkeypatch)
+        payload = {**_hook_input("Glob", tool_input), "cwd": str(tmp_path)}
+        assert not _handler().matches(payload)
+        rooted = {**payload, "tool_input": {**tool_input, "path": str(tmp_path)}}
+        assert not _handler().matches(rooted)
+
 
 class TestBash:
     def test_cat_of_protected_path_is_denied(self) -> None:

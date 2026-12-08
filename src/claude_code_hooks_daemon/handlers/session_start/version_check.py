@@ -11,7 +11,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.constants import (
     HandlerID,
@@ -24,11 +24,6 @@ from claude_code_hooks_daemon.core import AdvisoryResult, ProjectContext
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.daemon.metadata import read_daemon_metadata
-from claude_code_hooks_daemon.install.auto_upgrade import (
-    Eligibility,
-    check_eligibility,
-    project_authorises_auto_upgrade,
-)
 from claude_code_hooks_daemon.install.background_sync import (
     SyncStatus,
     log_path,
@@ -41,6 +36,9 @@ from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 from claude_code_hooks_daemon.version import __version__
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.install.auto_upgrade import Eligibility
 
 logger = logging.getLogger(__name__)
 
@@ -335,7 +333,7 @@ class VersionCheckHandler(SessionStartHandlerBase):
             logger.error("Version check failed: %s", e, exc_info=True)
             return AdvisoryResult(decision=Decision.ALLOW, reason=None, context=[])
 
-    def _auto_upgrade_eligibility(self, current: str, latest: str) -> Eligibility | None:
+    def _auto_upgrade_eligibility(self, current: str, latest: str) -> "Eligibility | None":
         """The pre-check verdict, or None when the project has not opted in.
 
         An opt-in that cannot be read is no opt-in (None: today's wording). For
@@ -344,6 +342,9 @@ class VersionCheckHandler(SessionStartHandlerBase):
         """
         if not self._project_opted_in():
             return None
+        # Loaded when an upgrade is judged, not when the handler is registered (startup budget).
+        from claude_code_hooks_daemon.install.auto_upgrade import Eligibility, check_eligibility
+
         try:
             return check_eligibility(
                 installed=current,
@@ -390,6 +391,8 @@ class VersionCheckHandler(SessionStartHandlerBase):
                 level=logging.DEBUG,
             )
             return False
+        from claude_code_hooks_daemon.install.auto_upgrade import project_authorises_auto_upgrade
+
         return project_authorises_auto_upgrade(config_path)
 
     def _outdated_context(self, current: str, latest: str) -> list[str]:

@@ -61,7 +61,7 @@ def _run(
         project_root=str(_main(tree)),
         base_branch="main",
         reap=True,
-        only=name,
+        only=[name],
         reap_branches=False,
     )
     now = time.time() + 2 * 86400

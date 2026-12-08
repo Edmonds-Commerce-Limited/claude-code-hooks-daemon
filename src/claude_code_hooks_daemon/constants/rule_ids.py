@@ -350,6 +350,13 @@ class RuleID:
     GH_PR_VIEW_NO_COMMENTS: str = "R-GH-PR-VIEW-NO-COMMENTS"
 
     # ------------------------------------------------------------------
+    # worktree_create handler
+    # ------------------------------------------------------------------
+
+    #: a WorktreeCreate the handler refuses: an unplaceable seed entry or the branch cap.
+    WORKTREE_CREATE_REFUSED: str = "R-WORKTREE-CREATE-REFUSED"
+
+    # ------------------------------------------------------------------
     # worktree_file_copy handler
     # ------------------------------------------------------------------
 

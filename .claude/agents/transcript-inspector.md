@@ -1,7 +1,7 @@
 ---
 name: transcript-inspector
 description: Specialist agent for diagnosing stop hook failures by reading Claude Code session transcripts. Use when the stop hook is not blocking as expected, Claude keeps stopping without required explanation, or preventedContinuation is false when it should be true.
-tools: Read, Bash, Glob, Grep
+tools: Read, Bash, Glob, Grep, REPL
 model: sonnet
 ---
 

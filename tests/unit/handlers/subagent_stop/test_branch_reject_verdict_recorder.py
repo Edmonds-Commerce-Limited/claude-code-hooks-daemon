@@ -17,7 +17,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerTag, Priority
-from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core import Decision, branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
     DECISION_NO_VALUE,
     REVIEWER_AGENT_TYPE,
@@ -272,7 +272,7 @@ class TestHandle:
         def _raise(*_args: object, **_kwargs: object) -> str:
             raise error
 
-        monkeypatch.setattr(recorder, "record_review_stop", _raise)
+        monkeypatch.setattr(branch_reject, "record_review_stop", _raise)
         result = handler.handle(_event(transcript, reply))
         assert result.decision == Decision.ALLOW
         assert _state_files(root, "verdicts") == []
@@ -434,7 +434,7 @@ class TestFailsClosed:
         def unreadable(_path: Path) -> Any:
             raise RejectError("too big")
 
-        monkeypatch.setattr(recorder, "read_review_transcript", unreadable)
+        monkeypatch.setattr(branch_reject, "read_review_transcript", unreadable)
         assert handler.handle(_event(transcript, reply)).decision == Decision.ALLOW
         assert _state_files(root, "verdicts") == []
 
@@ -452,7 +452,7 @@ class TestFailsClosed:
         def broken(*_args: Any, **_kwargs: Any) -> str:
             raise exc
 
-        monkeypatch.setattr(recorder, "record_review_stop", broken)
+        monkeypatch.setattr(branch_reject, "record_review_stop", broken)
         assert handler.handle(_event(transcript, reply)).decision == Decision.ALLOW
         assert _state_files(root, "verdicts") == []
 

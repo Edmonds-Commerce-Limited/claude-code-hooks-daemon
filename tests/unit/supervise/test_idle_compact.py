@@ -331,6 +331,55 @@ class TestTierGate:
         assert _decide(tmp_path, machine, now=_NOW + 60.0).payload is not None
 
 
+class TestCompactRelativeTokenFloor:
+    """``pct`` is progress to the auto-compact trigger, so it cannot size the context alone."""
+
+    @staticmethod
+    def _reading(*, total_input_tokens: int):
+        return _mod.SidecarReading(
+            red=False,
+            critical=False,
+            compact_urgent=False,
+            tier="orange",
+            pct=71.0,
+            session_id=_SESSION,
+            ts=_NOW,
+            seq=1,
+            writer_pid=1,
+            compacting=False,
+            stale=False,
+            window_size=_WINDOW,
+            total_input_tokens=total_input_tokens,
+        )
+
+    def _due(self, reading, **policy: object) -> str | None:
+        machine = _mod.CompactStateMachine(_policy(idle_compact_min_tokens=300_000, **policy))
+        machine.note_true_idle(True, now=_NOW)
+        return machine.idle_compact_due(reading, now=_NOW + 60.0)
+
+    def test_real_token_count_holds_below_the_floor(self) -> None:
+        """71% of a 400K window is 284K tokens, below a 300K floor (71% of 1M would be 710K)."""
+        assert self._due(self._reading(total_input_tokens=284_000)) is None
+
+    def test_real_token_count_fires_above_the_floor(self) -> None:
+        reason = self._due(self._reading(total_input_tokens=350_000))
+        assert reason is not None
+        assert "350k of 1000k tokens" in reason
+
+    def test_absent_token_count_falls_back_to_pct_of_window(self) -> None:
+        assert self._due(self._reading(total_input_tokens=0)) is not None
+
+    def test_sidecar_total_input_tokens_is_read(self, tmp_path: Path) -> None:
+        sidecar = tmp_path / f"{_SESSION}.json"
+        _write_sidecar(tmp_path)
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+        data["total_input_tokens"] = 284000.0
+        sidecar.write_text(json.dumps(data), encoding="utf-8")
+        reading = _mod.load_freshest_sidecar(tmp_path, now=_NOW, freshness_seconds=120.0)
+        assert reading is not None
+        assert reading.total_input_tokens == 284_000
+
+
 class TestShippedSettle:
     """The shipped settle period is ten minutes of unbroken true idle."""
 

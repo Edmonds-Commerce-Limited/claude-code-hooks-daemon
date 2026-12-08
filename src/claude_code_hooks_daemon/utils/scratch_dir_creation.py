@@ -486,7 +486,7 @@ def scratch_roots(project_root: Path) -> tuple[Path, ...]:
 
     default = project_root / "untracked" / "scratch"
     try:
-        config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+        config = Config.load_or_default(Config.project_config_path(project_root))
     except (OSError, ValueError):
         return (default,)
     resolved = resolve_sweep_root(

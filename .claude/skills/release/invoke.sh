@@ -5,6 +5,7 @@
 set -euo pipefail
 
 EXIT_USAGE=2
+EXIT_REFUSED=3
 
 # Arguments, in any order: a version or bump type, `accept-wip`, `hotfix`.
 # Plan 00359: `accept-wip` is the ONLY way to proceed over in-flight work, and
@@ -14,12 +15,18 @@ EXIT_USAGE=2
 VERSION=""
 WIP_MODE=""
 RELEASE_MODE="standard"
+# Plan 00643: `teamchat:<event-id>` is not a release argument. It names the
+# teamchat route, and `release-authorise` prints it as the last token.
+TEAMCHAT_EVENT=""
+RELEASE_ARGS=()
 for arg in "$@"; do
     case "${arg}" in
+        teamchat:*) TEAMCHAT_EVENT="${arg#teamchat:}" ; continue ;;
         accept-wip) WIP_MODE="accept-wip" ;;
         hotfix) RELEASE_MODE="hotfix" ;;
         *) VERSION="${arg}" ;;
     esac
+    RELEASE_ARGS+=("${arg}")
 done
 
 if [[ "${RELEASE_MODE}" == "hotfix" ]]; then
@@ -33,6 +40,87 @@ if [[ "${RELEASE_MODE}" == "hotfix" ]]; then
 fi
 VERSION="${VERSION:-auto}"
 
+# Teamchat route (Plan 00643): `bin/hooks-daemon release-authorise` leaves
+# untracked/release-authorisation.json at the MAIN checkout and prints an
+# invocation ending in `teamchat:<event-id>`. Only that explicit token makes
+# this script read the file: a plain terminal `/release` never touches it. The
+# file authorises only when its event id is the token's, its args equal the
+# args given here, and now lies within [sent_ms, valid_until_ms) -- the
+# window is written by release-authorise, not restated here. It is moved aside
+# once consumed so it can never authorise a second release.
+#
+# A token that does not authorise is REFUSED: one reason line on stderr, a
+# non-zero exit and no prompt, so a printed line re-run after use starts
+# nothing. The one exception is a resumed release (untracked/release-state.json
+# exists): the token is ignored, the file left alone, and the prompt printed.
+refuse() {
+    echo "release refused: teamchat:${TEAMCHAT_EVENT} -- $1" >&2
+    exit "${EXIT_REFUSED}"
+}
+
+AUTHORISED_BY="terminal"
+if [[ -n "${TEAMCHAT_EVENT}" ]]; then
+    AUTH_COMMON_DIR=""
+    if ! AUTH_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+        refuse "not inside a git repository, so no authorisation file can be found"
+    fi
+    MAIN_ROOT="$(dirname "${AUTH_COMMON_DIR}")"
+    AUTH_FILE="${MAIN_ROOT}/untracked/release-authorisation.json"
+    if [[ -e "${MAIN_ROOT}/untracked/release-state.json" ]]; then
+        echo "teamchat:${TEAMCHAT_EVENT} ignored: a release is in flight (untracked/release-state.json exists); resuming it" >&2
+    elif [[ ! -f "${AUTH_FILE}" ]]; then
+        refuse "untracked/release-authorisation.json is missing (already used, or never written)"
+    else
+        # The daemon's own interpreter, through the canonical resolver; a bare
+        # `python3` from PATH may be older than the project supports.
+        # Resolved from the repository this skill lives in (the daemon's own),
+        # not from the working directory, which may be another checkout.
+        AUTH_PYTHON=""
+        SKILL_REPO="$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")/../../..")"
+        # shellcheck source=scripts/lib/resolve_venv.sh
+        if ! source "${SKILL_REPO}/scripts/lib/resolve_venv.sh" \
+            || ! AUTH_PYTHON="$(resolve_venv_python "${SKILL_REPO}")" \
+            || [[ -z "${AUTH_PYTHON}" ]]; then
+            refuse "the daemon's Python interpreter could not be resolved"
+        fi
+        VERDICT=""
+        # The checker prints `ok` or `refuse:<one-line reason>`; any other
+        # outcome (including a crash) refuses.
+        if ! VERDICT="$("${AUTH_PYTHON}" -I -c '
+import json, sys, time
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        state = json.load(handle)
+    sent = state["sent_ms"]
+    until = state["valid_until_ms"]
+    for value in (sent, until):
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise TypeError("a timestamp is not an integer")
+    event_id = state["event_id"]
+    args = state["args"]
+except (OSError, ValueError, KeyError, TypeError) as exc:
+    print("refuse:authorisation file unreadable (%s)" % str(exc).replace("\n", " "))
+    sys.exit(0)
+now = int(time.time() * 1000)
+if not sent <= now < until:
+    print("refuse:now is outside the authorisation validity window")
+elif event_id != sys.argv[2]:
+    print("refuse:the authorisation file is for another event")
+elif args != sys.argv[3:]:
+    print("refuse:the args differ from those the authorisation was written for")
+else:
+    print("ok")
+' "${AUTH_FILE}" "${TEAMCHAT_EVENT}" ${RELEASE_ARGS[@]+"${RELEASE_ARGS[@]}"})"; then
+            refuse "the authorisation checker failed to run"
+        fi
+        if [[ "${VERDICT}" != "ok" ]]; then
+            refuse "${VERDICT#refuse:}"
+        fi
+        AUTHORISED_BY="teamchat:${TEAMCHAT_EVENT}"
+        mv -- "${AUTH_FILE}" "${AUTH_FILE%.json}.used.json"
+    fi
+fi
+
 SLATE_ACCEPT_FLAG=""
 if [[ "${WIP_MODE}" == "accept-wip" || "${RELEASE_MODE}" == "hotfix" ]]; then
     SLATE_ACCEPT_FLAG="--accept"
@@ -45,6 +133,10 @@ cat <<PROMPT
 Overview", "The release state file" and "The Release Pull Request and the
 Merge Freeze" now, then follow its numbered steps in order.** This prompt adds
 only what depends on this invocation.
+
+authorised_by: ${AUTHORISED_BY}
+
+Record that exact value as the \`authorised_by\` field of the state file.
 
 ## Resuming?
 

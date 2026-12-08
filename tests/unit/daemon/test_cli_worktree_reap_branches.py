@@ -182,5 +182,5 @@ class TestNarrowingToOneWorktree:
         self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """`--only` names a worktree, so branches are not what was asked about."""
-        _reap(_args(only="agent-attached-1"), run_fn=git)
+        _reap(_args(only=["agent-attached-1"]), run_fn=git)
         assert "ORPHAN" not in capsys.readouterr().out

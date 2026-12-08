@@ -29,7 +29,11 @@ def _payload(
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "model": {"id": "claude-opus-4-8"},
-        "context_window": {"used_percentage": used_pct, "context_window_size": window_size},
+        "context_window": {
+            "used_percentage": used_pct,
+            "context_window_size": window_size,
+            "total_input_tokens": int(used_pct * window_size / 100),
+        },
         "session_id": SESSION,
     }
     if five_hour_pct is not None:

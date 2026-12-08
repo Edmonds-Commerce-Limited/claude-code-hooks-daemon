@@ -18,18 +18,24 @@ from claude_code_hooks_daemon.handlers.status_line.context_sidecar import (
 
 def _hook_input(
     *,
-    used_pct: float | None = 10.0,
+    tokens: float | None = 20_000,
+    used_pct: float | None = None,
     window_size: int | None = 200_000,
     session_id: str | None = "sess-abc",
     model_id: str = "claude-opus-4-8",
     cost_usd: float | None = None,
     effort: Any = None,
+    version: str | None = None,
 ) -> dict[str, Any]:
     """Build a minimal Status-event payload for the sidecar handler."""
     payload: dict[str, Any] = {"model": {"id": model_id}}
     if effort is not None:
         payload["effort"] = effort
+    if version is not None:
+        payload["version"] = version
     ctx: dict[str, Any] = {}
+    if tokens is not None:
+        ctx["total_input_tokens"] = tokens
     if used_pct is not None:
         ctx["used_percentage"] = used_pct
     if window_size is not None:
@@ -114,11 +120,42 @@ class TestContextSidecarHandler:
         handler.handle(_hook_input(session_id="s"))
         assert self._read_sidecar("s")["schema_version"] == 1
 
-    def test_sidecar_records_pct_and_window(self, handler: ContextSidecarHandler) -> None:
-        handler.handle(_hook_input(used_pct=42.5, window_size=200_000, session_id="s"))
+    def test_sidecar_records_tokens_window_and_the_share_of_it(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        """``pct`` is the tokens' share of the full window, whatever the auto-compact setting."""
+        handler.handle(
+            _hook_input(tokens=85_000, used_pct=100.0, window_size=200_000, session_id="s")
+        )
         data = self._read_sidecar("s")
+        assert data["total_input_tokens"] == 85_000
         assert data["pct"] == 42.5
         assert data["window_size"] == 200_000
+
+    def test_older_payload_records_tokens_derived_from_the_percentage(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        handler.handle(
+            _hook_input(
+                tokens=None, used_pct=40.0, window_size=1_000_000, version="2.1.90", session_id="s"
+            )
+        )
+        data = self._read_sidecar("s")
+        assert data["total_input_tokens"] == 400_000
+        assert data["red"] is True
+
+    def test_unknown_tokens_fail_closed(self, handler: ContextSidecarHandler) -> None:
+        """A current payload with no token count: no figure, no trigger flag."""
+        handler.handle(
+            _hook_input(
+                tokens=None, used_pct=99.0, window_size=1_000_000, version="2.1.400", session_id="s"
+            )
+        )
+        data = self._read_sidecar("s")
+        assert data["total_input_tokens"] is None
+        assert data["pct"] == 0.0
+        assert (data["red"], data["critical"], data["compact_urgent"]) == (False, False, False)
+        assert data["tier"] == "green"
 
     def test_sidecar_records_model_and_session(self, handler: ContextSidecarHandler) -> None:
         handler.handle(_hook_input(model_id="claude-opus-4-8", session_id="s"))
@@ -128,22 +165,66 @@ class TestContextSidecarHandler:
 
     # ---- handle: the `red` trigger signal (Decision J) ------------------
 
-    def test_low_pct_is_not_red(self, handler: ContextSidecarHandler) -> None:
-        handler.handle(_hook_input(used_pct=10.0, window_size=200_000, session_id="s"))
+    def test_low_tokens_are_not_red(self, handler: ContextSidecarHandler) -> None:
+        handler.handle(_hook_input(tokens=20_000, window_size=200_000, session_id="s"))
         data = self._read_sidecar("s")
         assert data["red"] is False
         assert data["tier"] == "green"
 
-    def test_high_pct_is_red_at_200k(self, handler: ContextSidecarHandler) -> None:
-        handler.handle(_hook_input(used_pct=80.0, window_size=200_000, session_id="s"))
+    def test_high_tokens_are_red_at_200k(self, handler: ContextSidecarHandler) -> None:
+        handler.handle(_hook_input(tokens=160_000, window_size=200_000, session_id="s"))
         data = self._read_sidecar("s")
         assert data["red"] is True
         assert data["tier"] == "red"
 
+    # ---- handle: flags are absolute token thresholds -----------------------
+
+    def test_one_million_window_flags_at_absolute_tokens(
+        self, handler: ContextSidecarHandler
+    ) -> None:
+        """1M tier: red from 400k, compact-urgent from 500k, critical from 600k."""
+        flags: dict[int, tuple[bool, bool, bool]] = {}
+        for tokens in (399_999, 400_000, 499_999, 500_000, 599_999, 600_000):
+            handler.handle(_hook_input(tokens=tokens, window_size=1_000_000, session_id="s"))
+            data = self._read_sidecar("s")
+            flags[tokens] = (data["red"], data["compact_urgent"], data["critical"])
+        assert flags == {
+            399_999: (False, False, False),
+            400_000: (True, False, False),
+            499_999: (True, False, False),
+            500_000: (True, True, False),
+            599_999: (True, True, False),
+            600_000: (True, True, True),
+        }
+
+    def test_auto_compact_setting_makes_no_difference(self, handler: ContextSidecarHandler) -> None:
+        """Compact window 400K (pct 100) or auto-compact off (pct 40): identical flags."""
+        handler.handle(
+            _hook_input(
+                tokens=400_000,
+                used_pct=100.0,
+                window_size=1_000_000,
+                version="2.1.400",
+                session_id="on",
+            )
+        )
+        handler.handle(
+            _hook_input(
+                tokens=400_000,
+                used_pct=40.0,
+                window_size=1_000_000,
+                version="2.1.400",
+                session_id="off",
+            )
+        )
+        on, off = self._read_sidecar("on"), self._read_sidecar("off")
+        for key in ("red", "critical", "compact_urgent", "tier", "pct", "total_input_tokens"):
+            assert on[key] == off[key]
+
     # ---- handle: the `critical` escalation signal (Plan 00151) ----------
 
-    def test_critical_pct_is_critical_at_200k(self, handler: ContextSidecarHandler) -> None:
-        handler.handle(_hook_input(used_pct=95.0, window_size=200_000, session_id="s"))
+    def test_critical_tokens_are_critical_at_200k(self, handler: ContextSidecarHandler) -> None:
+        handler.handle(_hook_input(tokens=190_000, window_size=200_000, session_id="s"))
         data = self._read_sidecar("s")
         assert data["critical"] is True
         # Still red: critical is the band ABOVE red, so the compact trigger holds.
@@ -151,67 +232,67 @@ class TestContextSidecarHandler:
         assert data["tier"] == "critical"
 
     def test_red_but_not_critical_at_200k(self, handler: ContextSidecarHandler) -> None:
-        handler.handle(_hook_input(used_pct=80.0, window_size=200_000, session_id="s"))
+        handler.handle(_hook_input(tokens=160_000, window_size=200_000, session_id="s"))
         data = self._read_sidecar("s")
         assert data["critical"] is False
         assert data["red"] is True
 
     def test_critical_defaults_false_when_low(self, handler: ContextSidecarHandler) -> None:
-        handler.handle(_hook_input(used_pct=10.0, window_size=200_000, session_id="s"))
+        handler.handle(_hook_input(tokens=20_000, window_size=200_000, session_id="s"))
         assert self._read_sidecar("s")["critical"] is False
 
     def test_critical_respects_config_override(self, handler: ContextSidecarHandler) -> None:
-        # Lower the 200k critical threshold (as shares_options_with would from
-        # config). Kept above the red threshold (76) so critical stays reachable.
+        # 85% of 200k = 170k; the default critical is 180k.
         handler._200k_critical_pct = 85
-        handler.handle(_hook_input(used_pct=88.0, window_size=200_000, session_id="s"))
+        handler.handle(_hook_input(tokens=176_000, window_size=200_000, session_id="s"))
         assert self._read_sidecar("s")["critical"] is True
 
     # ---- handle: the `compact_urgent` midpoint signal (Plan 00152) ------
 
     def test_compact_urgent_true_in_upper_red_band(self, handler: ContextSidecarHandler) -> None:
-        # 85% at 200k is red AND at/above the 83% midpoint -> compact-urgent.
-        handler.handle(_hook_input(used_pct=85.0, window_size=200_000, session_id="s"))
+        # 170k at 200k is red AND at/above the 83% (166k) midpoint -> compact-urgent.
+        handler.handle(_hook_input(tokens=170_000, window_size=200_000, session_id="s"))
         data = self._read_sidecar("s")
         assert data["compact_urgent"] is True
         assert data["red"] is True
         assert data["critical"] is False
 
     def test_compact_urgent_false_in_lower_red_band(self, handler: ContextSidecarHandler) -> None:
-        # 78% at 200k is red but below the 83% midpoint -> patient band.
-        handler.handle(_hook_input(used_pct=78.0, window_size=200_000, session_id="s"))
+        # 156k at 200k is red but below the 166k midpoint -> patient band.
+        handler.handle(_hook_input(tokens=156_000, window_size=200_000, session_id="s"))
         data = self._read_sidecar("s")
         assert data["compact_urgent"] is False
         assert data["red"] is True
 
     def test_compact_urgent_true_when_critical(self, handler: ContextSidecarHandler) -> None:
-        handler.handle(_hook_input(used_pct=95.0, window_size=200_000, session_id="s"))
+        handler.handle(_hook_input(tokens=190_000, window_size=200_000, session_id="s"))
         assert self._read_sidecar("s")["compact_urgent"] is True
 
     def test_compact_urgent_defaults_false_when_low(self, handler: ContextSidecarHandler) -> None:
-        handler.handle(_hook_input(used_pct=10.0, window_size=200_000, session_id="s"))
+        handler.handle(_hook_input(tokens=20_000, window_size=200_000, session_id="s"))
         assert self._read_sidecar("s")["compact_urgent"] is False
 
     def test_red_respects_window_tier(self, handler: ContextSidecarHandler) -> None:
-        # 40% is RED for a 1M window but only ORANGE for a 200k window.
-        handler.handle(_hook_input(used_pct=40.0, window_size=1_000_000, session_id="big"))
-        handler.handle(_hook_input(used_pct=40.0, window_size=200_000, session_id="std"))
-        assert self._read_sidecar("big")["red"] is True
-        assert self._read_sidecar("std")["red"] is False
+        # 400k tokens is RED for a 1M window but CRITICAL-band for a 200k one.
+        handler.handle(_hook_input(tokens=160_000, window_size=1_000_000, session_id="big"))
+        handler.handle(_hook_input(tokens=160_000, window_size=200_000, session_id="std"))
+        assert self._read_sidecar("big")["red"] is False
+        assert self._read_sidecar("std")["red"] is True
 
     def test_red_respects_config_override(self, handler: ContextSidecarHandler) -> None:
-        # Lower the 200k red threshold (as shares_options_with would from config).
+        # 50% of 200k = 100k (as shares_options_with would carry from config).
         handler._200k_red_pct = 50
-        handler.handle(_hook_input(used_pct=55.0, window_size=200_000, session_id="s"))
+        handler.handle(_hook_input(tokens=110_000, window_size=200_000, session_id="s"))
         assert self._read_sidecar("s")["red"] is True
 
     # ---- handle: missing / nullable fields ------------------------------
 
     def test_missing_context_window_defaults(self, handler: ContextSidecarHandler) -> None:
-        handler.handle(_hook_input(used_pct=None, window_size=None, session_id="s"))
+        handler.handle(_hook_input(tokens=None, window_size=None, session_id="s"))
         data = self._read_sidecar("s")
         assert data["pct"] == 0.0
         assert data["window_size"] == 0
+        assert data["total_input_tokens"] is None
         assert data["red"] is False
 
     def test_cost_usd_null_when_absent(self, handler: ContextSidecarHandler) -> None:

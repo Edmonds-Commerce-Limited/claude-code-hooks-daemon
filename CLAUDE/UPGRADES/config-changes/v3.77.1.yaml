@@ -1,0 +1,26 @@
+# Drafted by Plan 00643 (release_authorise).
+version: "3.77.1"
+date: "2026-12-07"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: release_authorise
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (Plan 00643 Task 1.7). The teams whose humans may start a release
+        by posting a /release message in teamchat. `bin/hooks-daemon
+        release-authorise --teamchat <event-id> --team <team>` accepts such a
+        message only when `teamchat verify` shows a declared human, the team
+        is listed here, the message is under 24 hours old and has not been
+        used before, and its first line starts with /release. Empty (the
+        default) leaves the route off; only the daemon's own repository
+        releases, so a client project has no use for it.
+      migration_note: >-
+        Nothing to do. A client project leaves it unset.
+      example_yaml: |
+        release_authorise:
+          teams:
+            - hooks-daemon

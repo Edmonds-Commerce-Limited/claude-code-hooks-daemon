@@ -78,6 +78,7 @@ STATUS_WRAP_MARGIN = 8
 # the raw path (Claude Code parses the WorktreeCreate hook's stdout as a path).
 _WORKTREE_CREATE_EVENT_NAME = "WorktreeCreate"
 _WORKTREE_PATH_KEY = "worktreePath"
+_WORKTREE_CREATE_DENY_NO_REASON = "a handler refused the worktree creation and gave no reason"
 
 # Wired-extra blockable events (Plan 00271 item 9). The docs give each a real
 # blocking mechanism; before this table a DENY on any of them fell through to
@@ -142,6 +143,7 @@ REFUSAL_CAPABLE_EVENTS: Final[dict[Decision, frozenset[str]]] = {
             "TeammateIdle",  # exit 2 or continue: false
             "TaskCompleted",  # exit 2 or continue: false
             "PreCompact",  # decision: block (Plan 00271 item 7)
+            "WorktreeCreate",  # no worktreePath + systemMessage: the hook exits 1
         }
     ),
     Decision.ASK: frozenset(
@@ -629,8 +631,17 @@ class HookResult(BaseModel, Generic[DecisionT]):
         # Code parses this hook's stdout as a raw path, so an empty {} would be
         # taken literally as the path "/<cwd>/{}" and fail creation (Plan 00188).
         # The forwarder extracts .worktreePath and prints it raw.
-        if event_name == _WORKTREE_CREATE_EVENT_NAME and self.worktree_path:
-            return {_WORKTREE_PATH_KEY: self.worktree_path}
+        #
+        # A WorktreeCreate refusal is the absence of a path: the forwarder prints
+        # the reason on stderr and exits 1, so Claude Code does not create the
+        # worktree. The reason travels as-is (#462). The deny is judged FIRST: a
+        # path on a deny (the chain copies one onto it) would exit 0 and create
+        # the worktree the handler refused.
+        if event_name == _WORKTREE_CREATE_EVENT_NAME:
+            if self.decision == Decision.DENY:
+                return {"systemMessage": self.reason or _WORKTREE_CREATE_DENY_NO_REASON}
+            if self.worktree_path:
+                return {_WORKTREE_PATH_KEY: self.worktree_path}
 
         # Silent allow with no context - valid for all events. An allow that
         # carries updatedInput is NOT silent: the rewrite is the payload.

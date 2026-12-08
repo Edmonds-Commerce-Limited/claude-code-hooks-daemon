@@ -468,6 +468,98 @@ class TestAllows:
         assert not result.context
 
 
+class TestIssue491:
+    """The two reported commands cannot self-match, and the rewrite must keep their meaning."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps -o pid,etimes,pcpu,args --forest -g $$ | cut -c1-400 | grep -v snapshot",
+            "ps -o pid,etimes,pcpu,args --forest -g 4242 | cut -c1-400 | grep -v snapshot",
+            "ps -o args= -p 4242 | grep -o -E 'gh run watch [0-9]+|cd [^ ]+'",
+            "ps -o args= --pid 4242 | grep run_02",
+            "ps aux | grep -iv run_02",
+            "ps aux | grep --invert-match run_02",
+        ],
+    )
+    def test_the_reported_shapes_are_allowed_silently(
+        self, handler: SelfMatchingProcessProbeHandler, command: str
+    ) -> None:
+        assert handler.matches(_bash(command)) is False
+        assert handler.handle(_bash(command)).decision == Decision.ALLOW
+
+    def test_a_positive_grep_beside_an_inverted_one_is_still_denied(
+        self, handler: SelfMatchingProcessProbeHandler
+    ) -> None:
+        result = handler.handle(_bash("ps aux | grep -v snapshot | grep run_02"))
+        assert result.decision == Decision.DENY
+
+    def test_the_rewrite_keeps_the_inverted_stage_and_the_selection(
+        self, handler: SelfMatchingProcessProbeHandler
+    ) -> None:
+        command = "ps -o pid,args --forest -g $$ | cut -c1-400 | grep -v snapshot | grep run_02"
+        result = handler.handle(_bash(command))
+        assert result.decision == Decision.DENY
+        assert result.reason is not None
+        assert (
+            "REWRITE THIS COMMAND AS: ps -o pid,args --forest -g $$ | cut -c1-400 "
+            '| grep -v snapshot | grep "[r]un_02"'
+        ) in result.reason
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps aux | grep -F run_02",
+            # PR #492 review: the fallback still spells the pattern, so the
+            # bracketed probe alone would be a wrong suggestion.
+            'pgrep -f myjob || echo "no myjob"',
+            'ps aux | grep myjob || echo "no myjob"',
+        ],
+    )
+    def test_no_rewrite_is_offered_when_none_is_faithful(
+        self, handler: SelfMatchingProcessProbeHandler, command: str
+    ) -> None:
+        result = handler.handle(_bash(command))
+        assert result.decision == Decision.DENY
+        assert result.reason is not None
+        assert "REWRITE THIS COMMAND AS" not in result.reason
+
+    def test_the_rewrite_is_the_whole_command(
+        self, handler: SelfMatchingProcessProbeHandler
+    ) -> None:
+        result = handler.handle(_bash("pgrep -f myjob && echo up"))
+        assert result.reason is not None
+        assert 'REWRITE THIS COMMAND AS: pgrep -f "[m]yjob" && echo up' in result.reason
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ps aux | grep -v '^grep' | grep myjob",
+            "ps -eo args | grep -v '^grep' | grep myjob",
+            "ps aux | grep -E -v '^(grep|sed) ' | grep myjob",
+            "ps aux | grep -v -x 'grep myjob' | grep myjob",
+        ],
+    )
+    def test_an_exclusion_that_misses_a_self_line_is_denied(
+        self, handler: SelfMatchingProcessProbeHandler, command: str
+    ) -> None:
+        """PR #492 review: these self-match on real ps output, as main judged."""
+        assert handler.handle(_bash(command)).decision == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'ps aux | grep -v "$skip" | grep myjob',
+            "ps aux | grep -v -f skip.txt | grep myjob",
+        ],
+    )
+    def test_an_unreadable_exclusion_is_never_denied(
+        self, handler: SelfMatchingProcessProbeHandler, command: str
+    ) -> None:
+        """PR #492 review: an expansion must never cause a deny."""
+        assert handler.handle(_bash(command)).decision == Decision.ALLOW
+
+
 class TestDeclaredSurface:
     def test_get_rules_declares_every_rule_id(
         self, handler: SelfMatchingProcessProbeHandler

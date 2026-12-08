@@ -165,6 +165,7 @@ def test_a_keep_fetched_by_the_sweep_lifts_the_stale_mark_preflight_reads(
     keep_branch(
         other,
         [tip],
+        branch="rc/1.0",
         reason="clients still run this rc",
         remote="origin",
         user="Tess",
@@ -189,7 +190,13 @@ def test_a_lapsed_keep_fetched_by_the_sweep_does_not_lift_the_stale_mark(
     max_age_days = branches.effective_pool_max_age(Pool.MERGED)
     lapsed_at = time.time() - (max_age_days + 1) * _SECONDS_PER_DAY
     keep_branch(
-        other, [tip], reason="clients ran this rc", remote="origin", user="Tess", now=lapsed_at
+        other,
+        [tip],
+        branch="rc/1.0",
+        reason="clients ran this rc",
+        remote="origin",
+        user="Tess",
+        now=lapsed_at,
     )
     clean_sweep(work, branches, dry_run=True, remote=True)
     assert _run(work, "fresh") == EXIT_CREATION_REFUSED, capsys.readouterr().out
@@ -223,7 +230,13 @@ def test_a_keep_on_one_branch_does_not_lift_the_mark_of_an_unkept_sibling_at_its
         ],
     )
     keep_branch(
-        other, [tip], reason="clients run this rc", remote="origin", user="Tess", now=time.time()
+        other,
+        [tip],
+        branch="rc/1.0",
+        reason="clients run this rc",
+        remote="origin",
+        user="Tess",
+        now=time.time(),
     )
     clean_sweep(
         work,

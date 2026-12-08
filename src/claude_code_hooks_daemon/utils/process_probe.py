@@ -64,6 +64,7 @@ Deliberately a classifier, not a shell parser. It reports; the handler decides.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -72,6 +73,7 @@ from typing import Final
 
 from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.command_evasion import normalise_line_continuations
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     END_OF_OPTIONS,
     FLAG_PREFIX,
@@ -79,6 +81,8 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     peel_command_wrappers,
     strip_quoted_heredoc_bodies,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ProbeKind(StrEnum):
@@ -124,14 +128,6 @@ _CONSTRUCT_PRECEDENCE: Final[tuple[WaitConstruct, ...]] = (
     WaitConstruct.TIMEOUT,
 )
 
-#: How each self-matching kind is spelt once rewritten with the bracket trick.
-#: A mapping rather than a branch, so a new kind adds a row and nothing else.
-_REWRITE_TEMPLATES: Final[dict[ProbeKind, str]] = {
-    ProbeKind.PGREP: 'pgrep -f "{pattern}"',
-    ProbeKind.PKILL: 'pkill -f "{pattern}"',
-    ProbeKind.PS_GREP: 'ps aux | grep "{pattern}"',
-}
-
 
 @dataclass(frozen=True, slots=True)
 class ProcessProbe:
@@ -157,6 +153,15 @@ class ProcessProbe:
             rather than recommend a rewrite that has already been applied.
             ``None`` for every other verdict, and for the ordinary case where
             the probe's own text is what matches.
+        rewrite: The WHOLE command exactly as typed — every flag, selector,
+            pipeline stage, fallback and redirect kept — with only the
+            offending pattern word of every self-matching probe
+            bracket-tricked, and only once re-classifying that whole text has
+            confirmed nothing in it self-matches any more. The same text for
+            every self-matching probe in one command. ``None`` when no such
+            faithful rewrite exists: a generic template would change what the
+            command means (issue #491 had one drop a ``grep -v`` and a
+            ``ps -g`` selection), so no suggestion beats a wrong one.
     """
 
     kind: ProbeKind
@@ -166,6 +171,7 @@ class ProcessProbe:
     signals: bool
     wait_construct: WaitConstruct | None
     external_match: str | None = None
+    rewrite: str | None = None
 
     @property
     def is_self_matching(self) -> bool:
@@ -179,14 +185,10 @@ class ProcessProbe:
 
     @property
     def safe_rewrite(self) -> str | None:
-        """The bracket-trick spelling of this probe, when one can be offered."""
-        if not self.is_self_matching or self.pattern is None:
+        """The bracket-trick spelling of this probe, when a faithful one exists."""
+        if not self.is_self_matching:
             return None
-        template = _REWRITE_TEMPLATES.get(self.kind)
-        tricked = bracket_trick(self.pattern)
-        if template is None or tricked is None:
-            return None
-        return template.format(pattern=tricked)
+        return self.rewrite
 
 
 def bracket_trick(pattern: str) -> str | None:
@@ -292,8 +294,26 @@ def classify_process_probes(command: str) -> tuple[ProcessProbe, ...]:
     """
     if not command.strip():
         return ()
-    normalised = _normalise(command)
-    return tuple(_analyse(normalised, subject=normalised, inherited=None))
+    normalised, found = _found_in(command)
+    rewrite = _whole_command_rewrite(normalised, found)
+    return tuple(
+        replace(item.probe, rewrite=rewrite) if item.probe.is_self_matching else item.probe
+        for item in found
+    )
+
+
+def _found_in(command: str) -> tuple[str, list[_Found]]:
+    """``command`` normalised, and every probe in it with its rewrite targets.
+
+    Targets are placed only when the normalised text is still a faithful copy
+    of what will run. Joining line continuations changes nothing bash sees,
+    but a quoted heredoc body blanked by normalisation would be lost from a
+    rewrite of the whole command, so such a command offers none.
+    """
+    joined = normalise_line_continuations(command)
+    normalised = strip_quoted_heredoc_bodies(joined)
+    base = 0 if normalised == joined else None
+    return normalised, list(_analyse(normalised, subject=normalised, inherited=None, base=base))
 
 
 def classify_liveness_loops(command: str) -> tuple[LivenessLoop, ...]:
@@ -605,7 +625,9 @@ def _describe_loop(structure: _LoopStructure, text: str) -> LivenessLoop:
         text=text[structure.keyword.start : structure.end],
         condition=condition,
         body=body,
-        probes=tuple(_analyse(condition, subject=text, inherited=None)),
+        probes=tuple(
+            item.probe for item in _analyse(condition, subject=text, inherited=None, base=None)
+        ),
         body_only_sleeps=_body_only_sleeps(body),
         bounded=any(marker in condition or marker in body for marker in _COUNTER_MARKERS),
     )
@@ -689,6 +711,8 @@ def _spans(words: list[_Word]) -> list[_Span]:
 
 _INTERPRETERS: Final[frozenset[str]] = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 _INTERPRETER_SCRIPT_FLAG: Final = "-c"
+#: As a parsed option, so ``bash -lc '…'`` is read as a script too.
+_INTERPRETER_SCRIPT_FLAGS: Final[frozenset[str]] = frozenset({_INTERPRETER_SCRIPT_FLAG})
 
 _GREP_FAMILY: Final[frozenset[str]] = frozenset({"grep", "egrep", "fgrep", "ugrep"})
 _KILLERS: Final[frozenset[str]] = frozenset({"kill", "pkill", "killall"})
@@ -699,51 +723,211 @@ _KILL: Final = "kill"
 _PGREP: Final = "pgrep"
 _PKILL: Final = "pkill"
 
-#: `pgrep`/`pkill` options whose FOLLOWING token is a value rather than the
-#: pattern. Missing one would read a uid or a terminal name as the pattern.
-_SELECTOR_VALUE_FLAGS: Final[frozenset[str]] = frozenset(
+
+@dataclass(frozen=True, slots=True)
+class _OptionSpec:
+    """Which of one command's options take a value, so that value is not an operand.
+
+    Per command, because the tools disagree: ``-s`` is a session selector to
+    ``pgrep`` and ``ps`` but a flag-only "suppress errors" to ``grep``, and
+    ``-F`` is ``pgrep``'s pidfile but ``grep``'s fixed-string switch. Reading
+    grep through pgrep's table made ``grep -s name`` swallow its own pattern.
+    """
+
+    long_values: frozenset[str]
+    short_values: frozenset[str]
+
+
+#: `pgrep`/`pkill`. Missing one would read a uid or a terminal name as the
+#: pattern. Also the default for commands with no table of their own.
+_PGREP_OPTIONS: Final = _OptionSpec(
+    long_values=frozenset(
+        {
+            "--delimiter",
+            "--pgroup",
+            "--group",
+            "--parent",
+            "--session",
+            "--terminal",
+            "--euid",
+            "--uid",
+            "--pidfile",
+            "--signal",
+            "--ns",
+            "--nslist",
+        }
+    ),
+    short_values=frozenset("dgGPstuUF"),
+)
+
+#: GNU grep. ``-e``/``-f`` carry the PATTERN, which then is not an operand.
+_GREP_OPTIONS: Final = _OptionSpec(
+    long_values=frozenset(
+        {
+            "--regexp",
+            "--file",
+            "--max-count",
+            "--after-context",
+            "--before-context",
+            "--context",
+            "--directories",
+            "--devices",
+            "--label",
+            "--include",
+            "--exclude",
+            "--exclude-from",
+            "--exclude-dir",
+            "--group-separator",
+        }
+    ),
+    short_values=frozenset("efmABCdD"),
+)
+
+#: procps-ng ``ps`` (``ps --help all``).
+_PS_OPTIONS: Final = _OptionSpec(
+    long_values=frozenset(
+        {
+            "--pid",
+            "--ppid",
+            "--quick-pid",
+            "--sid",
+            "--group",
+            "--Group",
+            "--user",
+            "--User",
+            "--tty",
+            "--format",
+            "--sort",
+            "--cols",
+            "--columns",
+            "--width",
+            "--rows",
+            "--lines",
+        }
+    ),
+    short_values=frozenset("CDGOgopqstuU"),
+)
+
+#: ``bash -o pipefail -c '…'``: the option value is not the script.
+_INTERPRETER_OPTIONS: Final = _OptionSpec(
+    long_values=frozenset({"--rcfile", "--init-file"}),
+    short_values=frozenset("oO"),
+)
+
+#: Each command's own grammar. Anything unlisted keeps the pgrep table, which
+#: is what every command was read with before the tables were split.
+_OPTION_SPECS: Final[dict[str, _OptionSpec]] = {
+    **dict.fromkeys(_GREP_FAMILY, _GREP_OPTIONS),
+    **dict.fromkeys(_INTERPRETERS, _INTERPRETER_OPTIONS),
+    _PS: _PS_OPTIONS,
+}
+
+_FULL_MATCH_FLAGS: Final[frozenset[str]] = frozenset({"-f", "--full"})
+_EXACT_FLAGS: Final[frozenset[str]] = frozenset({"-x", "--exact"})
+
+_GREP_INVERT_SHORT: Final = "-v"
+_GREP_INVERT_LONG: Final = "--invert-match"
+#: The shortest prefix of ``--invert-match`` GNU getopt accepts: ``--in`` is
+#: shared with ``--include`` and ``--initial-tab``.
+_GREP_INVERT_MIN_PREFIX: Final = len("--inv")
+
+
+def _is_invert_option(name: str) -> bool:
+    """Whether a parsed grep option is ``-v`` or an accepted spelling of ``--invert-match``."""
+    if name == _GREP_INVERT_SHORT:
+        return True
+    return len(name) >= _GREP_INVERT_MIN_PREFIX and _GREP_INVERT_LONG.startswith(name)
+
+
+#: Regex anchors. An anchored exclusion depends on where ``ps`` starts a line.
+_ANCHORS: Final[frozenset[str]] = frozenset("^$")
+_GREP_EXPLICIT_PATTERN: Final[frozenset[str]] = frozenset({"-e", "--regexp"})
+_GREP_PATTERN_FILE: Final[frozenset[str]] = frozenset({"-f", "--file"})
+_GREP_FIXED: Final[frozenset[str]] = frozenset({"-F", "--fixed-strings"})
+_GREP_IGNORE_CASE: Final[frozenset[str]] = frozenset({"-i", "-y", "--ignore-case"})
+_GREP_WORD: Final[frozenset[str]] = frozenset({"-w", "--word-regexp"})
+_GREP_LINE: Final[frozenset[str]] = frozenset({"-x", "--line-regexp"})
+_FGREP: Final = "fgrep"
+
+#: ``ps`` selectors that, given a literal NUMBER, cannot name this pipeline.
+#: A ``ps`` carrying one with no grep stage is a pid probe in its own right.
+#:
+#: The processes a ``ps … | grep`` can wrongly find are the probing shell (whose
+#: argv holds the whole command) and the pipeline stages (its children). All of
+#: them are created FOR this Bash call, so their pids are fresh and no number
+#: written into the command beforehand can be one of them: ``-p``/``-q``.
+#:
+#: ``-s`` and a numeric ``-g`` select by SESSION (procps reads a wholly numeric
+#: ``-g`` list as sessions, otherwise as effective group names). The Bash tool
+#: starts each command's shell as its own session and process-group leader
+#: (observed: pid == pgid == sid for the ``bash -c`` shell), so that session id
+#: is also fresh and a literal cannot name it. ``-g $$`` / ``-s $$`` DO name it,
+#: which is why only a literal number qualifies — an expansion may be ``$$``.
+#:
+#: ASSUMPTION this whole exemption rests on: every Bash tool call runs in a
+#: FRESH shell that leads its own session and process group. A harness that
+#: kept one persistent shell across calls would give a literal from an earlier
+#: call's ``$$`` the power to name this pipeline, and the exemption would then
+#: be a false allow.
+#:
+#: Deliberately absent: ``--ppid`` — the shell's PARENT is a long-lived,
+#: knowable process (``$PPID`` from any earlier call), so ``--ppid <that>``
+#: lists the probing shell, whose argv holds the pattern. ``--group`` — despite
+#: the shared help line it selects by effective group, which this shell shares.
+_PS_NUMBER_SELECTORS: Final[frozenset[str]] = frozenset(
+    {"-p", "--pid", "-q", "--quick-pid", "-g", "-s", "--sid"}
+)
+
+#: ``ps`` options that only shape the OUTPUT. Selection in procps is ADDITIVE,
+#: so any option outside this set and the selectors above might widen the
+#: listing back to the probing shell — an unknown option forfeits the exemption.
+_PS_DISPLAY_ONLY: Final[frozenset[str]] = frozenset(
     {
-        "-d",
-        "--delimiter",
-        "-g",
-        "--pgroup",
-        "-G",
-        "--group",
-        "-P",
-        "--parent",
-        "-s",
-        "--session",
-        "-t",
-        "--terminal",
-        "-u",
-        "--euid",
-        "-U",
-        "--uid",
+        "-o",
+        "-O",
+        "--format",
+        "-f",
         "-F",
-        "--pidfile",
-        "--signal",
-        "--ns",
-        "--nslist",
+        "-l",
+        "-j",
+        "-y",
+        "-c",
+        "-L",
+        "-T",
+        "-m",
+        "-M",
+        "-H",
+        "-P",
+        "-w",
+        "-D",
+        "--forest",
+        "--width",
+        "--cols",
+        "--columns",
+        "--rows",
+        "--lines",
+        "--headers",
+        "--no-headers",
+        "--no-heading",
+        "--sort",
+        "--context",
+        "--cumulative",
+        "--signames",
     }
 )
 
-#: The single-letter spellings of the above, for a clustered ``-fu root``.
-_SELECTOR_VALUE_LETTERS: Final[frozenset[str]] = frozenset("dgGPstuUF")
+#: ``ps`` invocations that print help or a version, never a process.
+_PS_NO_LISTING: Final[frozenset[str]] = frozenset({"--help", "-V", "--version", "--info"})
 
-_FULL_MATCH_FLAGS: Final[frozenset[str]] = frozenset({"-f", "--full"})
-_FULL_MATCH_LETTER: Final = "f"
-_EXACT_FLAGS: Final[frozenset[str]] = frozenset({"-x", "--exact"})
-_EXACT_LETTER: Final = "x"
+#: A selector value naming processes or sessions by number only: ``4242``,
+#: ``4242,4243`` or a quoted ``'4242 4243'``.
+_NUMBER_LIST: Final[re.Pattern[str]] = re.compile(r"^\d+(?:[,\s]+\d+)*$")
 
-_INVERT_FLAGS: Final[frozenset[str]] = frozenset({"-v", "--invert-match"})
-_PID_SELECTORS: Final[frozenset[str]] = frozenset({"-p", "--pid", "-q", "--quick-pid"})
 _SIGNAL_ZERO: Final = "-0"
 
 #: The shell variable that holds the current shell's own PID, so excluding it
 #: is a self-exclusion however it is quoted.
 _OWN_PID: Final = "$$"
-
-_SHORT_CLUSTER: Final[re.Pattern[str]] = re.compile(r"^-[A-Za-z0-9]+$")
 
 
 #: Punctuation bash strips off the front of a command word while deciding what
@@ -794,13 +978,47 @@ def _is_bare_redirect(text: str) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class _Option:
+    """One parsed option, a short cluster's letters each counting as their own.
+
+    Attributes:
+        name: ``-v`` or ``--invert-match``; ``-iv`` yields ``-i`` and ``-v``.
+        value: The option's value as bash passes it, when it takes one.
+        raw_value: The value as written, quotes included.
+        value_word: The word holding the value when it is a word of its own
+            (``-e pat``), which is what lets a rewrite replace it in place.
+            ``None`` when the value is glued on (``-epat``, ``--regexp=pat``).
+    """
+
+    name: str
+    value: str | None = None
+    raw_value: str | None = None
+    value_word: _Word | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class _Invocation:
-    """A resolved command: its name, its flags and its positional operands."""
+    """A resolved command: its name, its flags and its positional operands.
+
+    Attributes:
+        name: The command bash resolves the first word to.
+        flags: Every option word exactly as written.
+        options: The same words parsed with this command's own grammar.
+        operands: Positional operands, quotes removed.
+        raw_operands: Positional operands as written.
+        operand_words: Positional operands as lexed words, with offsets.
+        arguments: Every argument after the name, quotes removed and
+            redirects dropped — the process's own argv as ``ps`` prints it.
+        construct: The wait construct a peeled wrapper establishes.
+    """
 
     name: str
     flags: tuple[str, ...]
+    options: tuple[_Option, ...]
     operands: tuple[str, ...]
     raw_operands: tuple[str, ...]
+    operand_words: tuple[_Word, ...]
+    arguments: tuple[str, ...]
     construct: WaitConstruct | None
 
 
@@ -822,62 +1040,101 @@ def _strip_wrappers(words: list[_Word]) -> tuple[list[_Word], WaitConstruct | No
 
 def _resolve(span: _Span) -> tuple[list[_Word], _Invocation] | None:
     """Resolve a span to the command it actually runs, or None if it runs none."""
-    words = [word for word in span.words if not _ASSIGNMENT.match(word.text)]
-    words, construct = _strip_wrappers(words)
+    # Only LEADING assignments prefix a command. One further in is an argument:
+    # dropping it turned `ps -o args= -p 1` into `-o` swallowing `-p`.
+    words, construct = _strip_wrappers(span.words[_skip_assignments(span.words, 0) :])
+    words = words[_skip_assignments(words, 0) :]
     if not words:
         return None
 
+    name = _basename(words[0].text)
+    spec = _OPTION_SPECS.get(name, _PGREP_OPTIONS)
     flags: list[str] = []
-    operands: list[str] = []
-    raw_operands: list[str] = []
+    options: list[_Option] = []
+    operand_words: list[_Word] = []
+    arguments: list[str] = []
+    options_ended = False
     index = 1
-    argv = [word.text for word in words]
-    while index < len(argv):
-        argument = argv[index]
+    while index < len(words):
+        word = words[index]
+        argument = word.text
         if _is_redirect(argument):
             index += 2 if _is_bare_redirect(argument) else 1
             continue
+        arguments.append(_unquote(argument))
+        index += 1
+        if options_ended:
+            operand_words.append(word)
+            continue
         if argument == END_OF_OPTIONS:
-            index += 1
+            options_ended = True
             continue
         if argument.startswith(FLAG_PREFIX) and argument != LONE_DASH:
             flags.append(argument)
-            if _takes_a_value(argument):
-                index += 2
-                continue
-            index += 1
+            following = words[index] if index < len(words) else None
+            parsed, consumed = _parse_option(argument, following, spec)
+            options.extend(parsed)
+            if consumed and following is not None:
+                arguments.append(_unquote(following.text))
+                index += 1
             continue
-        raw_operands.append(argument)
-        operands.append(_unquote(argument))
-        index += 1
+        operand_words.append(word)
 
     return words, _Invocation(
-        name=_basename(argv[0]),
+        name=name,
         flags=tuple(flags),
-        operands=tuple(operands),
-        raw_operands=tuple(raw_operands),
+        options=tuple(options),
+        operands=tuple(_unquote(word.text) for word in operand_words),
+        raw_operands=tuple(word.text for word in operand_words),
+        operand_words=tuple(operand_words),
+        arguments=tuple(arguments),
         construct=construct,
     )
 
 
-def _takes_a_value(flag: str) -> bool:
-    """Whether ``flag``'s following word is this flag's value."""
-    if flag in _SELECTOR_VALUE_FLAGS:
-        return True
-    if _SHORT_CLUSTER.match(flag) is None:
-        return False
-    return flag[-1] in _SELECTOR_VALUE_LETTERS
+def _parse_option(
+    text: str, following: _Word | None, spec: _OptionSpec
+) -> tuple[list[_Option], bool]:
+    """Parse one option word with getopt's rules; say whether it took the next word.
+
+    A short cluster is read letter by letter: the first letter that takes a
+    value takes the REST of the cluster as that value, or the next word when
+    nothing is left — so ``-vE`` is two flags, ``-p4242`` is ``-p 4242``, and
+    ``-ve pat`` is ``-v`` then ``-e pat``.
+    """
+    if text.startswith("--"):
+        name, separator, inline = text.partition("=")
+        if separator:
+            return [_Option(name, _unquote(inline), inline)], False
+        if name in spec.long_values and following is not None:
+            return [_value_option(name, following)], True
+        return [_Option(name)], False
+    parsed: list[_Option] = []
+    for offset, letter in enumerate(text[1:], start=2):
+        name = f"{FLAG_PREFIX}{letter}"
+        if letter not in spec.short_values:
+            parsed.append(_Option(name))
+            continue
+        rest = text[offset:]
+        if rest:
+            parsed.append(_Option(name, rest, rest))
+            return parsed, False
+        if following is None:
+            parsed.append(_Option(name))
+            return parsed, False
+        parsed.append(_value_option(name, following))
+        return parsed, True
+    return parsed, False
 
 
-def _has_flag(invocation: _Invocation, names: frozenset[str], letter: str | None = None) -> bool:
-    """Whether a flag is present, as a lone option or inside a short cluster."""
-    if any(flag in names for flag in invocation.flags):
-        return True
-    if letter is None:
-        return False
-    return any(
-        _SHORT_CLUSTER.match(flag) is not None and letter in flag[1:] for flag in invocation.flags
-    )
+def _value_option(name: str, word: _Word) -> _Option:
+    """An option whose value is the separate ``word``."""
+    return _Option(name, _unquote(word.text), word.text, word)
+
+
+def _has_option(invocation: _Invocation, names: frozenset[str]) -> bool:
+    """Whether any of ``names`` was given, alone or inside a short cluster."""
+    return any(option.name in names for option in invocation.options)
 
 
 # --------------------------------------------------------------------------
@@ -951,7 +1208,28 @@ def _matches_own_command_line(pattern: str, subject: str) -> bool:
 # --------------------------------------------------------------------------
 
 
-def _analyse(text: str, *, subject: str, inherited: WaitConstruct | None) -> Iterator[ProcessProbe]:
+@dataclass(frozen=True, slots=True)
+class _Found:
+    """One classified probe, and the pattern words a rewrite would bracket.
+
+    Attributes:
+        probe: The probe as reported, before any rewrite is attached.
+        targets: The pattern words that make it self-match, placed in the
+            OUTERMOST command's text. ``None`` when one of them cannot be
+            placed there, which rules out a rewrite of the whole command.
+    """
+
+    probe: ProcessProbe
+    targets: tuple[_GrepPattern, ...] | None = ()
+
+
+def _analyse(
+    text: str,
+    *,
+    subject: str,
+    inherited: WaitConstruct | None,
+    base: int | None,
+) -> Iterator[_Found]:
     """Yield every probe in ``text``, in order of appearance.
 
     Args:
@@ -961,11 +1239,13 @@ def _analyse(text: str, *, subject: str, inherited: WaitConstruct | None) -> Ite
             the OUTERMOST command, because that is what sits in the shell's
             argv whatever depth the probe was written at.
         inherited: The wait construct enclosing ``text``, when it is nested.
+        base: Where ``text`` starts inside the outermost command, so a target
+            word can be placed there. ``0`` for the outermost command itself,
+            ``None`` when ``text`` is not a verbatim slice of it.
     """
     words = _scan_words(text)
     regions = _wait_regions(words, len(text))
-    spans = _spans(words)
-    resolved = [(span, _resolve(span)) for span in spans]
+    resolved = [(span, _resolve(span)) for span in _spans(words)]
     pipelines = _pipeline_index(resolved)
 
     for span, resolution in resolved:
@@ -975,17 +1255,44 @@ def _analyse(text: str, *, subject: str, inherited: WaitConstruct | None) -> Ite
         construct = invocation.construct or _construct_at(regions, span.start) or inherited
         nested = _nested_script(remaining, invocation)
         if nested is not None:
-            yield from _analyse(nested, subject=subject, inherited=construct)
+            script, holder = nested
+            yield from _analyse(
+                script,
+                subject=subject,
+                inherited=construct,
+                base=_nested_base(holder, base),
+            )
             continue
         yield from _probes_for(
             _ProbeContext(
                 invocation=invocation,
-                span_text=text[span.start : _span_end(span)],
+                text=text,
+                span_extent=(span.start, _span_end(span)),
                 subject=subject,
                 construct=construct,
                 downstream=pipelines.get(span.pipeline, ()),
+                base=base,
             )
         )
+
+
+def _nested_base(holder: _Word, base: int | None) -> int | None:
+    """Where a nested script's text starts in the outermost command, if it is verbatim.
+
+    Only a single-quoted script is a verbatim slice: bash changes nothing
+    inside single quotes, so the script's offsets are the word's plus one.
+    Double quotes and backslashes rewrite the text on the way in.
+    """
+    raw = holder.text
+    verbatim = (
+        len(raw) >= 2
+        and raw[0] == _SINGLE_QUOTE
+        and raw[-1] == _SINGLE_QUOTE
+        and _SINGLE_QUOTE not in raw[1:-1]
+    )
+    if base is None or not verbatim:
+        return None
+    return base + holder.start + 1
 
 
 def _span_end(span: _Span) -> int:
@@ -1003,16 +1310,18 @@ def _pipeline_index(
     return {pipeline: tuple(items) for pipeline, items in grouped.items()}
 
 
-def _nested_script(words: list[_Word], invocation: _Invocation) -> str | None:
-    """The script text an interpreter span runs, or None if it runs no script.
+def _nested_script(words: list[_Word], invocation: _Invocation) -> tuple[str, _Word] | None:
+    """The script an interpreter span runs and the word holding it, or None.
 
     Two shapes reach here: ``bash -c '<script>'`` and a wrapper handed a quoted
     command (``watch 'pgrep -f x'``), whose first remaining word IS the script.
     """
-    if invocation.name in _INTERPRETERS and _INTERPRETER_SCRIPT_FLAG in invocation.flags:
-        return invocation.operands[0] if invocation.operands else None
+    if invocation.name in _INTERPRETERS and _has_option(invocation, _INTERPRETER_SCRIPT_FLAGS):
+        if not invocation.operand_words:
+            return None
+        return invocation.operands[0], invocation.operand_words[0]
     if invocation.construct is not None and words and _is_quoted_script(words[0].text):
-        return _unquote(words[0].text)
+        return _unquote(words[0].text), words[0]
     return None
 
 
@@ -1026,30 +1335,59 @@ class _ProbeContext:
 
     Attributes:
         invocation: The resolved command, flags and operands.
-        span_text: The probe's own text, quoted back to the caller.
+        text: The analysed text every word offset points into.
+        span_extent: Where the probe's own command sits in ``text``.
         subject: The command line a pattern is tested against.
         construct: The wait construct enclosing the probe, if any.
         downstream: The other invocations in the same pipeline.
+        base: Where ``text`` starts in the outermost command, or None when it
+            is not a verbatim slice of it (see :func:`_analyse`).
     """
 
     invocation: _Invocation
-    span_text: str
+    text: str
+    span_extent: tuple[int, int]
     subject: str
     construct: WaitConstruct | None
     downstream: tuple[_Invocation, ...]
+    base: int | None
+
+    @property
+    def span_text(self) -> str:
+        """The probe's own text, quoted back to the caller."""
+        start, end = self.span_extent
+        return self.text[start:end]
+
+    def placed(self, targets: list[_GrepPattern]) -> tuple[_GrepPattern, ...] | None:
+        """``targets`` with their words moved to outermost-command offsets.
+
+        None when any of them cannot be placed: the text is not a verbatim
+        slice, or a pattern is glued to its option and has no word of its own.
+        A non-zero base means the text sits inside a single-quoted script.
+        """
+        if self.base is None:
+            return None
+        placed: list[_GrepPattern] = []
+        for target in targets:
+            if target.word is None:
+                return None
+            word = target.word
+            moved = _Word(word.start + self.base, word.end + self.base, word.text)
+            placed.append(replace(target, word=moved, in_single_quotes=self.base > 0))
+        return tuple(placed)
 
 
-_ProbeBuilder = Callable[[_ProbeContext], "ProcessProbe | None"]
+_ProbeBuilder = Callable[[_ProbeContext], "_Found | None"]
 
 
-def _probes_for(context: _ProbeContext) -> Iterator[ProcessProbe]:
+def _probes_for(context: _ProbeContext) -> Iterator[_Found]:
     """Yield the probes a single resolved invocation carries."""
     builder = _PROBE_BUILDERS.get(context.invocation.name)
     if builder is None:
         return
-    probe = builder(context)
-    if probe is not None:
-        yield probe
+    found = builder(context)
+    if found is not None:
+        yield found
 
 
 def _pattern_verdict(
@@ -1071,9 +1409,9 @@ def _pattern_verdict(
     so a caller can point at what actually needs to change instead of
     recommending a rewrite that has already been applied.
     """
-    if not _has_flag(invocation, _FULL_MATCH_FLAGS, _FULL_MATCH_LETTER):
+    if not _has_option(invocation, _FULL_MATCH_FLAGS):
         return None, ProbeVerdict.SAFE, None
-    if _has_flag(invocation, _EXACT_FLAGS, _EXACT_LETTER):
+    if _has_option(invocation, _EXACT_FLAGS):
         return None, ProbeVerdict.SAFE, None
     if not invocation.operands:
         return None, ProbeVerdict.SAFE, None
@@ -1087,104 +1425,491 @@ def _pattern_verdict(
     return pattern, ProbeVerdict.SELF_MATCHING, _located_match(pattern, subject)
 
 
-def _build_pgrep(context: _ProbeContext) -> ProcessProbe | None:
+def _build_pgrep(context: _ProbeContext) -> _Found | None:
     """``pgrep`` reports matches; a pipeline stage may then act on them."""
-    pattern, verdict, external = _pattern_verdict(
-        context.invocation, context.subject, context.span_text
-    )
-    return ProcessProbe(
-        kind=ProbeKind.PGREP,
-        text=context.span_text,
-        pattern=pattern,
-        verdict=verdict,
-        signals=_pipeline_kills(context.downstream),
-        wait_construct=context.construct,
-        external_match=external,
-    )
+    return _pattern_probe(context, ProbeKind.PGREP, signals=_pipeline_kills(context.downstream))
 
 
-def _build_pkill(context: _ProbeContext) -> ProcessProbe | None:
+def _build_pkill(context: _ProbeContext) -> _Found | None:
     """``pkill -f`` signals every match, so a self-match kills the caller."""
-    pattern, verdict, external = _pattern_verdict(
-        context.invocation, context.subject, context.span_text
-    )
-    return ProcessProbe(
-        kind=ProbeKind.PKILL,
+    return _pattern_probe(context, ProbeKind.PKILL, signals=True)
+
+
+def _pattern_probe(context: _ProbeContext, kind: ProbeKind, *, signals: bool) -> _Found:
+    """The probe a ``pgrep``/``pkill`` carries, and the word a rewrite would bracket."""
+    invocation = context.invocation
+    pattern, verdict, external = _pattern_verdict(invocation, context.subject, context.span_text)
+    targets: tuple[_GrepPattern, ...] | None = ()
+    if verdict is ProbeVerdict.SELF_MATCHING:
+        targets = context.placed(
+            [
+                _GrepPattern(
+                    invocation.operands[0], invocation.raw_operands[0], invocation.operand_words[0]
+                )
+            ]
+        )
+    probe = ProcessProbe(
+        kind=kind,
         text=context.span_text,
         pattern=pattern,
         verdict=verdict,
-        signals=True,
+        signals=signals,
         wait_construct=context.construct,
         external_match=external,
     )
+    return _Found(probe, targets)
 
 
-def _build_ps(context: _ProbeContext) -> ProcessProbe | None:
+def _build_ps(context: _ProbeContext) -> _Found | None:
     """``ps`` is a probe only once something filters it, or it names a PID."""
+    if _has_option(context.invocation, _PS_NO_LISTING):
+        return None
     filters = tuple(item for item in context.downstream if item.name in _GREP_FAMILY)
     if not filters:
-        if not _has_flag(context.invocation, _PID_SELECTORS):
+        if not _has_option(context.invocation, _PS_NUMBER_SELECTORS):
             return None
-        return ProcessProbe(
-            kind=ProbeKind.PS_PID,
+        return _Found(
+            ProcessProbe(
+                kind=ProbeKind.PS_PID,
+                text=context.span_text,
+                pattern=None,
+                verdict=ProbeVerdict.SAFE,
+                signals=False,
+                wait_construct=context.construct,
+            )
+        )
+    judged = _grep_verdict(tuple(_grep_stage(item) for item in filters), context.subject)
+    if judged.verdict is ProbeVerdict.SELF_MATCHING and _selects_only_by_number(context.invocation):
+        judged = replace(judged, verdict=ProbeVerdict.SAFE, targets=[], external=None)
+    probe = ProcessProbe(
+        kind=ProbeKind.PS_GREP,
+        text=context.span_text,
+        pattern=judged.pattern,
+        verdict=judged.verdict,
+        signals=False,
+        wait_construct=context.construct,
+        external_match=judged.external,
+    )
+    return _Found(probe, context.placed(judged.targets) if judged.targets else ())
+
+
+def _selects_only_by_number(invocation: _Invocation) -> bool:
+    """Whether this ``ps`` lists only processes named by a literal number.
+
+    See :data:`_PS_NUMBER_SELECTORS` for which selectors qualify and why. Every
+    other option must be display-only, because procps unions selections: one
+    ``-e`` or ``-u`` beside a ``-p`` lists the probing shell again. A bare
+    operand is a BSD option list (``aux``) unless it is itself a pid list.
+    """
+    selectors = [o for o in invocation.options if o.name in _PS_NUMBER_SELECTORS]
+    if not selectors:
+        return False
+    if any(o.name not in _PS_NUMBER_SELECTORS | _PS_DISPLAY_ONLY for o in invocation.options):
+        return False
+    values = [o.raw_value for o in selectors] + list(invocation.raw_operands)
+    return all(
+        value is not None
+        and not _is_expanded(value)
+        and _NUMBER_LIST.match(_unquote(value)) is not None
+        for value in values
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _GrepPattern:
+    """One pattern a probe searches for, and the word a rewrite would replace.
+
+    ``word`` is None when the pattern is glued to its option (``-epat``,
+    ``--regexp=pat``): there is no clean word to replace, so no rewrite.
+    ``in_single_quotes`` is set once the word is placed inside a single-quoted
+    ``bash -c`` script, where a single-quoted replacement would end the script.
+    """
+
+    text: str
+    raw: str
+    word: _Word | None = None
+    in_single_quotes: bool = False
+
+    @property
+    def expanded(self) -> bool:
+        return _is_expanded(self.raw)
+
+
+@dataclass(frozen=True, slots=True)
+class _GrepStage:
+    """One ``grep`` in a ``ps`` pipeline, read with grep's own options.
+
+    Attributes:
+        inverted: ``-v``/``--invert-match``, alone or in a cluster.
+        patterns: Every pattern given on the command line.
+        unreadable: Some pattern cannot be read here — built by expansion, or
+            read from a file with ``-f``.
+        own_line: This grep's own argv as ``ps`` prints it.
+        flavour: The regex syntax the patterns are written in (BRE by default).
+        fixed, ignore_case, word, whole_line: grep's matching modes.
+    """
+
+    inverted: bool
+    patterns: tuple[_GrepPattern, ...]
+    unreadable: bool
+    own_line: str
+    flavour: str
+    fixed: bool
+    ignore_case: bool
+    word: bool
+    whole_line: bool
+
+    def _python_regex(self, pattern: _GrepPattern) -> str | None:
+        """``pattern`` as a Python regex meaning what grep reads, or None if unsure."""
+        if self.fixed:
+            return re.escape(pattern.text)
+        if self.flavour == _PERL:
+            # PCRE and Python's engine part ways in too many corners to vouch for.
+            return None
+        translated = _posix_to_python(pattern.text, basic=self.flavour == _BASIC)
+        return None if translated is None else _as_python_regex(translated)
+
+    def _selects(self, regex: str, line: str) -> bool | None:
+        """Whether ``regex`` selects ``line`` in this stage's modes; None if it won't compile."""
+        if self.word:
+            regex = rf"(?<!\w)(?:{regex})(?!\w)"
+        compiled: re.Pattern[str] | None
+        try:
+            compiled = re.compile(regex, re.IGNORECASE if self.ignore_case else 0)
+        except re.error as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a grep pattern Python cannot compile is never credited with selecting or dropping a line, so the probe is judged as if this stage did not filter",
+            )
+            compiled = None
+        if compiled is None:
+            return None
+        found = compiled.fullmatch(line) if self.whole_line else compiled.search(line)
+        return found is not None
+
+    def matches(self, pattern: _GrepPattern, line: str) -> bool:
+        """Whether this stage's ``pattern`` selects ``line``, in grep's own syntax.
+
+        Used where a match is what leads to a DENY, so a pattern that cannot be
+        translated with certainty falls back to the ERE reading, and one that
+        will not compile to its literal text.
+        """
+        regex = self._python_regex(pattern)
+        selected = None if regex is None else self._selects(regex, line)
+        if selected is None:
+            selected = self._selects(_as_python_regex(pattern.text), line)
+        return pattern.text in line if selected is None else selected
+
+    def drops_wherever_printed(self, pattern: _GrepPattern, line: str) -> bool:
+        """Whether this exclusion drops ``line`` however ``ps`` prefixes it.
+
+        ``line`` is the bare text, but ``ps`` prints user and pid columns in
+        front of it for most formats. Only a match that survives ANY prefix
+        counts: an unanchored search does, while ``^``/``$`` anchors and a
+        ``-x`` whole-line match are judged against text ``ps`` never prints
+        alone (PR #492 review: ``grep -v '^grep'`` looked like it dropped
+        ``grep myjob`` and drops nothing in ``ps aux``). A pattern whose
+        translation to Python is not certain, or that will not compile, is
+        never credited: crediting it is what produces a false allow.
+        """
+        if self.whole_line or pattern.expanded:
+            return False
+        if not self.fixed and _ANCHORS.intersection(pattern.text):
+            return False
+        regex = self._python_regex(pattern)
+        return regex is not None and self._selects(regex, line) is True
+
+    def passes(self, line: str) -> bool | None:
+        """Whether ``line`` gets through this stage; None when that cannot be read.
+
+        A positive stage keeps a line a readable pattern selects. An inverted
+        stage drops a line only when it certainly does on real ``ps`` output
+        (see :meth:`drops_wherever_printed`), or when it excludes ``$$`` — the
+        documented ``grep -v $$`` remedy. Any OTHER unreadable exclusion makes
+        the answer unknown: it might name the line, and an expansion must
+        never be what turns a probe into a deny.
+        """
+        if self.inverted:
+            if any(_OWN_PID in p.raw for p in self.patterns):
+                return False
+            if any(self.drops_wherever_printed(p, line) for p in self.patterns):
+                return False
+            return None if self.unreadable else True
+        if any(self.matches(p, line) for p in self.patterns if not p.expanded):
+            return True
+        if self.unreadable:
+            return None
+        return not self.patterns
+
+
+def _grep_stage(invocation: _Invocation) -> _GrepStage:
+    """Read one grep invocation: its patterns, its modes, and its own line."""
+    explicit = [o for o in invocation.options if o.name in _GREP_EXPLICIT_PATTERN]
+    from_file = _has_option(invocation, _GREP_PATTERN_FILE)
+    patterns: list[_GrepPattern] = [
+        _GrepPattern(o.value, o.raw_value, o.value_word)
+        for o in explicit
+        if o.value is not None and o.raw_value is not None
+    ]
+    if not explicit and not from_file and invocation.operand_words:
+        patterns.append(
+            _GrepPattern(
+                invocation.operands[0], invocation.raw_operands[0], invocation.operand_words[0]
+            )
+        )
+    return _GrepStage(
+        inverted=any(_is_invert_option(option.name) for option in invocation.options),
+        patterns=tuple(patterns),
+        unreadable=from_file or any(p.expanded for p in patterns),
+        own_line=" ".join([invocation.name, *invocation.arguments]),
+        flavour=_regex_flavour(invocation),
+        fixed=invocation.name == _FGREP or _has_option(invocation, _GREP_FIXED),
+        ignore_case=_has_option(invocation, _GREP_IGNORE_CASE),
+        word=_has_option(invocation, _GREP_WORD),
+        whole_line=_has_option(invocation, _GREP_LINE),
+    )
+
+
+_BASIC: Final = "basic"
+_EXTENDED: Final = "extended"
+_PERL: Final = "perl"
+
+#: grep's syntax-selecting options. The LAST one given wins, as in GNU grep.
+_GREP_FLAVOURS: Final[dict[str, str]] = {
+    "-G": _BASIC,
+    "--basic-regexp": _BASIC,
+    "-E": _EXTENDED,
+    "--extended-regexp": _EXTENDED,
+    "-P": _PERL,
+    "--perl-regexp": _PERL,
+}
+
+_EGREP: Final = "egrep"
+
+#: Characters BRE and ERE swap: an operator bare in ERE, only escaped in BRE.
+_BRE_SWAPPED: Final[frozenset[str]] = frozenset("+?|(){}")
+
+#: GNU word-edge escapes, which Python spells ``\b``.
+_GNU_WORD_EDGES: Final[frozenset[str]] = frozenset("<>")
+
+#: Escaped letters and digits Python reads exactly as GNU grep does. Any other
+#: (``\d``, ``\0``, ``\Q``…) differs between them, so the pattern is unsure.
+_SHARED_ESCAPES: Final[frozenset[str]] = frozenset("wWsSbB123456789")
+
+
+def _regex_flavour(invocation: _Invocation) -> str:
+    """Which regex syntax this grep reads its patterns in."""
+    flavour = _EXTENDED if invocation.name == _EGREP else _BASIC
+    for option in invocation.options:
+        flavour = _GREP_FLAVOURS.get(option.name, flavour)
+    return flavour
+
+
+def _posix_to_python(pattern: str, *, basic: bool) -> str | None:
+    """A POSIX ``grep`` pattern re-spelt for Python's engine, or None if unsure.
+
+    BRE (plain ``grep``) reads ``+ ? | ( ) { }`` as LITERALS and only their
+    backslashed forms as operators; ERE and Python read them the other way
+    round, so a BRE pattern has the two swapped. ``\\<``/``\\>`` become
+    ``\\b``. A bracket expression is copied only when Python reads it the same
+    way: one holding a backslash or a nested ``[`` (``[[:alpha:]]``) is unsure.
+    """
+    result: list[str] = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == _ESCAPE:
+            if index + 1 >= len(pattern):
+                return None
+            escaped = pattern[index + 1]
+            index += 2
+            if escaped in _GNU_WORD_EDGES:
+                result.append(r"\b")
+            elif basic and escaped in _BRE_SWAPPED:
+                result.append(escaped)
+            elif escaped.isalnum() and escaped not in _SHARED_ESCAPES:
+                return None
+            else:
+                result.append(f"{_ESCAPE}{escaped}")
+            continue
+        if char == "[":
+            end = _bracket_end(pattern, index)
+            if end is None:
+                return None
+            body = pattern[index : end + 1]
+            if _ESCAPE in body or "[" in body[1:]:
+                return None
+            result.append(body)
+            index = end + 1
+            continue
+        result.append(f"{_ESCAPE}{char}" if basic and char in _BRE_SWAPPED else char)
+        index += 1
+    return "".join(result)
+
+
+def _bracket_end(pattern: str, start: int) -> int | None:
+    """Index of the ``]`` closing the bracket expression opened at ``start``.
+
+    A ``]`` straight after ``[`` or ``[^`` is a member, not the close.
+    """
+    index = start + 1
+    if pattern[index : index + 1] == "^":
+        index += 1
+    if pattern[index : index + 1] == "]":
+        index += 1
+    end = pattern.find("]", index)
+    return None if end < 0 else end
+
+
+def _survives(line: str, stages: tuple[_GrepStage, ...]) -> bool | None:
+    """Whether ``line`` gets through EVERY stage; None when some stage is unreadable."""
+    fates = [stage.passes(line) for stage in stages]
+    if False in fates:
+        return False
+    if None in fates:
+        return None
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class _GrepVerdict:
+    """What a ``ps`` pipeline's grep stages amount to.
+
+    Attributes:
+        pattern: The pattern reported back: the first one at fault, else the
+            first positive one.
+        verdict: Whether a line of this pipeline's own reaches its end.
+        targets: The patterns that let such a line through.
+        external: Set when only the probing shell's line gets through, so the
+            fault lies in text outside the grep stages (an ``echo`` fallback).
+    """
+
+    pattern: str | None
+    verdict: ProbeVerdict
+    targets: list[_GrepPattern]
+    external: str | None
+
+
+def _grep_verdict(stages: tuple[_GrepStage, ...], subject: str) -> _GrepVerdict:
+    """Classify a ``ps`` pipeline's grep stages, and name the patterns at fault.
+
+    The self-match is a line of this pipeline's own reaching the end of it.
+    Only a NON-inverted stage can put one there: a pipeline whose only
+    matching greps are inverted (issue #491) excludes lines, so its own lines
+    appearing can only make it drop them, never report a false "found".
+
+    Once a positive stage exists, EVERY line that could carry its pattern is
+    run through every stage: each positive grep's own line, and the probing
+    shell's ``bash -c '<command>'`` line, which holds the whole command. One
+    of them getting through is a self-match. An exclusion is credited with
+    dropping a line only when it does so on real ``ps`` output — so the
+    classic unanchored ``grep -v grep`` still exempts, and ``grep -v '^grep'``
+    does not.
+    """
+    positives = [s for s in stages if not s.inverted and (s.patterns or s.unreadable)]
+    named = next((s.patterns[0].text for s in positives if s.patterns), None)
+    lines = [(stage.own_line, True) for stage in positives]
+    if positives:
+        lines.append((subject, False))
+    surviving: list[tuple[str, bool]] = []
+    unresolved = False
+    for line, own in lines:
+        fate = _survives(line, stages)
+        if fate is True:
+            surviving.append((line, own))
+        unresolved = unresolved or fate is None
+    if surviving:
+        targets = [
+            pattern
+            for stage in positives
+            for pattern in stage.patterns
+            if not pattern.expanded and any(stage.matches(pattern, line) for line, _ in surviving)
+        ]
+        first = targets[0].text if targets else named
+        external = None
+        if first is not None and not any(own for _, own in surviving):
+            external = _located_match(first, subject)
+        return _GrepVerdict(first, ProbeVerdict.SELF_MATCHING, targets, external)
+    verdict = ProbeVerdict.UNRESOLVED if unresolved else ProbeVerdict.SAFE
+    return _GrepVerdict(named, verdict, [], None)
+
+
+#: Characters a double-quoted rewrite would let bash expand or end early.
+_DOUBLE_QUOTE_UNSAFE: Final[frozenset[str]] = frozenset('"$`\\!')
+
+
+def _requote(value: str) -> str | None:
+    """``value`` quoted so bash passes it unchanged, or None if no plain quoting does."""
+    if not _DOUBLE_QUOTE_UNSAFE.intersection(value):
+        return f"{_DOUBLE_QUOTE}{value}{_DOUBLE_QUOTE}"
+    if _SINGLE_QUOTE not in value:
+        return f"{_SINGLE_QUOTE}{value}{_SINGLE_QUOTE}"
+    return None
+
+
+def _whole_command_rewrite(command: str, found: list[_Found]) -> str | None:
+    """``command`` with every self-matching probe's pattern bracket-tricked in place.
+
+    The WHOLE command is rewritten, because the whole command is what sits on
+    the probing shell's line: a rewrite of the probe alone dropped a
+    ``|| echo "no <name>"`` fallback, and keeping that fallback still
+    self-matched (PR #492 review). Everything but the pattern words is kept
+    byte for byte. The result is judged again, as a whole, by the same
+    classifier, and dropped if it still self-matches — a fallback spelling the
+    pattern, or a ``grep -F`` that reads the brackets literally — because no
+    suggestion beats a wrong one.
+    """
+    targets: dict[int, _GrepPattern] = {}
+    for item in found:
+        if not item.probe.is_self_matching:
+            continue
+        if not item.targets:
+            return None
+        for target in item.targets:
+            if target.word is None:
+                return None
+            targets[target.word.start] = target
+    if not targets:
+        return None
+    pieces: list[str] = []
+    cursor = 0
+    for start in sorted(targets):
+        target = targets[start]
+        replacement = _bracketed_word(target)
+        if target.word is None or replacement is None or start < cursor:
+            return None
+        pieces.extend([command[cursor:start], replacement])
+        cursor = target.word.end
+    pieces.append(command[cursor:])
+    candidate = "".join(pieces)
+    if any(item.probe.is_self_matching for item in _found_in(candidate)[1]):
+        return None
+    return candidate
+
+
+def _bracketed_word(target: _GrepPattern) -> str | None:
+    """The quoted, bracket-tricked word to put where ``target`` was, if one is safe."""
+    tricked = bracket_trick(target.text)
+    quoted = None if tricked is None else _requote(tricked)
+    if quoted is None or (target.in_single_quotes and quoted.startswith(_SINGLE_QUOTE)):
+        return None
+    return quoted
+
+
+def _build_kill(context: _ProbeContext) -> _Found | None:
+    """Only ``kill -0`` probes. Any other signal ACTS, and is not this module's."""
+    if _SIGNAL_ZERO not in context.invocation.flags:
+        return None
+    return _Found(
+        ProcessProbe(
+            kind=ProbeKind.KILL_PID,
             text=context.span_text,
             pattern=None,
             verdict=ProbeVerdict.SAFE,
             signals=False,
             wait_construct=context.construct,
         )
-    pattern, verdict = _grep_verdict(filters)
-    return ProcessProbe(
-        kind=ProbeKind.PS_GREP,
-        text=context.span_text,
-        pattern=pattern,
-        verdict=verdict,
-        signals=False,
-        wait_construct=context.construct,
-    )
-
-
-def _grep_verdict(filters: tuple[_Invocation, ...]) -> tuple[str | None, ProbeVerdict]:
-    """Classify a ``ps`` pipeline's grep stages.
-
-    The self-match here is the grep process's OWN line in the ps output, so the
-    subject is the grep invocation rather than the whole command. Any stage
-    that inverts on ``grep`` or on ``$$`` removes that line, which is the
-    documented remedy and stands the whole pipeline down.
-    """
-    if any(_excludes_itself(item) for item in filters):
-        return None, ProbeVerdict.SAFE
-    for item in filters:
-        if not item.operands:
-            continue
-        pattern = item.operands[0]
-        if _is_expanded(item.raw_operands[0]):
-            return pattern, ProbeVerdict.UNRESOLVED
-        rendered = f"{item.name} {' '.join(item.raw_operands)}"
-        if _matches_own_command_line(pattern, rendered):
-            return pattern, ProbeVerdict.SELF_MATCHING
-        return pattern, ProbeVerdict.SAFE
-    return None, ProbeVerdict.SAFE
-
-
-def _excludes_itself(invocation: _Invocation) -> bool:
-    """Whether this grep stage removes its own line from the ps output."""
-    if not _has_flag(invocation, _INVERT_FLAGS):
-        return False
-    return any(operand in _GREP_FAMILY or _OWN_PID in operand for operand in invocation.operands)
-
-
-def _build_kill(context: _ProbeContext) -> ProcessProbe | None:
-    """Only ``kill -0`` probes. Any other signal ACTS, and is not this module's."""
-    if _SIGNAL_ZERO not in context.invocation.flags:
-        return None
-    return ProcessProbe(
-        kind=ProbeKind.KILL_PID,
-        text=context.span_text,
-        pattern=None,
-        verdict=ProbeVerdict.SAFE,
-        signals=False,
-        wait_construct=context.construct,
     )
 
 
@@ -1416,14 +2141,13 @@ def _shell_script_head(words: list[_Word], index: int) -> str | None:
     name = _basename(words[index].text)
     if name not in _INTERPRETERS:
         return None
-    for word in words[index + 1 :]:
-        if not word.text.startswith(FLAG_PREFIX):
-            return None
-        if word.text == _INTERPRETER_SCRIPT_FLAG or (
-            _SHORT_CLUSTER.match(word.text) is not None
-            and _INTERPRETER_SCRIPT_FLAG[1] in word.text[1:]
-        ):
+    position = index + 1
+    while position < len(words) and words[position].text.startswith(FLAG_PREFIX):
+        following = words[position + 1] if position + 1 < len(words) else None
+        parsed, consumed = _parse_option(words[position].text, following, _INTERPRETER_OPTIONS)
+        if any(option.name in _INTERPRETER_SCRIPT_FLAGS for option in parsed):
             return name
+        position += 2 if consumed else 1
     return None
 
 

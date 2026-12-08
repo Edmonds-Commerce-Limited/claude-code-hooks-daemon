@@ -7,8 +7,8 @@ settings.json / forwarder sources drift from the single source of truth, so the
 class of bug can never silently reappear:
 
 - ``install.py::_DAEMON_FORWARDER_HOOKS`` (root installer generator/registrar)
-- the tracked ``.claude/settings.json`` template (copied verbatim by the shell
-  installers on install AND upgrade)
+- the tracked ``.claude/settings.template.json`` (the version-blind template the
+  shell installers deploy on install AND upgrade)
 - ``scripts/install/hooks_deploy.sh::_DAEMON_HOOK_BASENAMES`` (forwarder files the
   installer deploys + owns)
 
@@ -27,9 +27,12 @@ from pathlib import Path
 
 from claude_code_hooks_daemon.constants.events import STATUS_LINE_JSON_KEY, wired_event_metas
 from claude_code_hooks_daemon.utils.hook_registration import (
+    _BASH_KEYS_FAILING_CLOSED,
     _BASH_KEYS_WITH_TIMEOUT,
     _DEFAULT_HOOK_TIMEOUT_SECONDS,
     HOOK_COMMAND_TEMPLATE,
+    HOOK_EVENTS_IN_SETTINGS,
+    canonical_hook_entry,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -61,7 +64,7 @@ def test_install_py_forwarder_hooks_match_catalogue() -> None:
 
 
 def test_tracked_settings_json_matches_catalogue() -> None:
-    settings = json.loads((_REPO_ROOT / ".claude" / "settings.json").read_text())
+    settings = json.loads((_REPO_ROOT / ".claude" / "settings.template.json").read_text())
     assert set(settings["hooks"].keys()) == _wired_json_keys_excluding_status_line()
 
 
@@ -95,6 +98,47 @@ def test_install_py_timeout_value_matches_reconciler() -> None:
     match = re.search(r'command\["timeout"\]\s*=\s*(\d+)', text)
     assert match is not None, "could not locate the timeout assignment in install.py"
     assert int(match.group(1)) == _DEFAULT_HOOK_TIMEOUT_SECONDS
+
+
+def _forwarders(settings: dict, json_key: str, bash_key: str) -> list[dict]:
+    return [
+        inner
+        for group in settings["hooks"][json_key]
+        for inner in group["hooks"]
+        if inner.get("command", "").endswith(f"/.claude/hooks/{bash_key}")
+    ]
+
+
+def test_tracked_settings_json_forwarders_are_canonical() -> None:
+    # The tracked template is copied VERBATIM to clients whose Claude Code
+    # version nobody has read, so every forwarder in it must be the version-blind
+    # canonical entry: no `onFailure`, which an older Claude Code may reject
+    # (Plan 00650 Task 2.2). Only the version-aware settings merge adds it.
+    settings = json.loads((_REPO_ROOT / ".claude" / "settings.template.json").read_text())
+    for json_key, bash_key in HOOK_EVENTS_IN_SETTINGS.items():
+        assert _forwarders(settings, json_key, bash_key) == [canonical_hook_entry(bash_key)]
+
+
+def test_install_version_sh_fallback_forwarders_are_canonical() -> None:
+    # The last-resort heredoc in generate_settings_json() writes settings.json
+    # with no daemon venv and so no version probe: it must match the version-
+    # blind canonical entry for every event it registers.
+    text = (_REPO_ROOT / "scripts" / "install_version.sh").read_text()
+    match = re.search(r"<<'SETTINGS_EOF'\n(.*?)^SETTINGS_EOF$", text, re.DOTALL | re.MULTILINE)
+    assert match is not None, "could not locate the SETTINGS_EOF heredoc in install_version.sh"
+    settings = json.loads(match.group(1))
+    assert settings["hooks"], "the fallback registers no hooks"
+    for json_key in settings["hooks"]:
+        bash_key = HOOK_EVENTS_IN_SETTINGS[json_key]
+        assert _forwarders(settings, json_key, bash_key) == [canonical_hook_entry(bash_key)]
+
+
+def test_install_py_never_emits_on_failure() -> None:
+    # install.py writes settings.json without reading the Claude Code version,
+    # so it must not emit the version-gated field at all.
+    text = (_REPO_ROOT / "install.py").read_text()
+    assert "onFailure" not in text
+    assert set(_BASH_KEYS_FAILING_CLOSED) == {"pre-tool-use", "permission-request"}
 
 
 def test_install_py_command_template_matches_reconciler() -> None:

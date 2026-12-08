@@ -37,12 +37,6 @@ from claude_code_hooks_daemon.constants import (
 from claude_code_hooks_daemon.core import BlockingResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import PostToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
-from claude_code_hooks_daemon.core.scratch_liveness import (
-    PID_KEY,
-    PID_START_KEY,
-    RECORDED_AT_KEY,
-    process_start_ticks,
-)
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.handlers.utils.session_advice_counter import (
     SessionAdviceCounter,
@@ -207,6 +201,14 @@ def _process_fields(hook_input: dict[str, Any]) -> dict[str, Any]:
     what usually decides; a pid is recorded, with its start time to tell a
     reused pid apart, only when the tool response carries one.
     """
+    # Loaded when a record is made, not when the handler is registered (startup budget).
+    from claude_code_hooks_daemon.core.scratch_liveness import (
+        PID_KEY,
+        PID_START_KEY,
+        RECORDED_AT_KEY,
+        process_start_ticks,
+    )
+
     fields: dict[str, Any] = {RECORDED_AT_KEY: time.time()}
     response = hook_input.get(HookInputField.TOOL_RESPONSE)
     if not isinstance(response, dict):

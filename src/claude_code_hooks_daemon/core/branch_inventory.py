@@ -49,11 +49,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from claude_code_hooks_daemon.config.models import DEFAULT_STACK_MAX_DEPTH, BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core.branch_keep import read_keeps
+from claude_code_hooks_daemon.core.branch_keep import read_branch_keeps
 from claude_code_hooks_daemon.core.branch_park import (
     ParkRecord,
     park_covers_tip,
@@ -71,11 +71,6 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     reflogs_args,
 )
 from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
-from claude_code_hooks_daemon.core.worktree_side import (
-    ClassifiedWorktree,
-    classify_listing,
-    read_common_git_dir,
-)
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -88,6 +83,9 @@ from claude_code_hooks_daemon.utils.remote_refs import (
     made_listing,
     resolve_source,
 )
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree
 
 logger = logging.getLogger(__name__)
 
@@ -532,6 +530,9 @@ def _worktree_listing(repo: Path) -> tuple[dict[str, Path], dict[str, str]] | No
     common git dir. The listing is classified ONCE here (Plan 00646): a path
     recorded by the other side of a shared checkout looks missing from this one.
     """
+    # Loaded when an inventory is read, not when a handler is registered (startup budget).
+    from claude_code_hooks_daemon.core.worktree_side import classify_listing, read_common_git_dir
+
     result = run_git(repo, "worktree", "list", "--porcelain", timeout=branch_metadata_timeout())
     if result.returncode != 0:
         logger.info("branch_inventory: worktree list failed: %s", result.stderr.strip())
@@ -1614,13 +1615,19 @@ def _with_merged_pool(
     merged = {name: r for name, r in records.items() if pool_of(r.state) == Pool.MERGED}
     if not merged or not run.within_budget():
         return dict(records)
-    tips = {t for r in merged.values() for t in (r.local_tip, r.remote_tip) if t is not None}
-    keeps = read_keeps(run.repo, tips, config.remote)
+    # By name AND tip (issue #487): a keep of one branch never covers another at its tip.
+    keeps = read_branch_keeps(
+        run.repo,
+        {
+            name: [t for t in (r.local_tip, r.remote_tip) if t is not None]
+            for name, r in merged.items()
+        },
+        config.remote,
+    )
     max_age = config.effective_pool_max_age(Pool.MERGED)
     updated = dict(records)
     for name, record in merged.items():
-        held = [keeps[t] for t in (record.local_tip, record.remote_tip) if t in keeps]
-        keep = max(held, key=lambda candidate: candidate.at, default=None)
+        keep = keeps.get(name)
         if keep is not None:
             # A keep stamped by a fast clock counts as made now: its age is never negative.
             lapsed = max(0.0, moment - keep.at) / _SECONDS_PER_DAY >= max_age

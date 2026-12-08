@@ -151,7 +151,7 @@ def _reap(
         project_root=str(_main(tree)),
         base_branch="main",
         reap=reap,
-        only=only,
+        only=[only],
         reap_branches=False,
     )
     return cmd_worktree_reap(
@@ -826,7 +826,7 @@ class TestProperty:
                 project_root=str(_main(tree)),
                 base_branch="main",
                 reap=True,
-                only=_NAME,
+                only=[_NAME],
                 reap_branches=False,
             )
 

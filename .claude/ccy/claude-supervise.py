@@ -237,7 +237,7 @@ if TYPE_CHECKING:
 # (see CLAUDE/development/RELEASING.md). Display-only for the banner and the
 # runtime status file; staleness detection (Plan 00164 Phase 3) uses a content
 # hash of THIS file so it is correct even between version bumps.
-__version__ = "3.76.0"
+__version__ = "3.77.1"
 
 # Absolute path to THIS running script — hashed for staleness detection so the
 # daemon can tell when the on-disk supervisor differs from the running one.
@@ -2770,6 +2770,11 @@ class SidecarReading:
     # Plan 00603: the context window in tokens, for the idle-compaction token
     # floor. 0 when the sidecar predates the field, which fails that gate closed.
     window_size: int = 0
+    # Tokens the context holds (the payload's ``total_input_tokens``). 0 when the
+    # sidecar predates the field or the daemon could not know it. ``pct`` is these
+    # tokens' share of ``window_size`` (the full window, whatever the auto-compact
+    # setting).
+    total_input_tokens: int = 0
     # Plan 00479 Task 9.3: None when absent (an older daemon) or malformed.
     compact_before_limit: CompactBeforeLimit | None = None
 
@@ -3761,6 +3766,7 @@ def _build_sidecar_reading(
         stale=(now - ts) > freshness_seconds,
         model_id=str(data.get("model_id", "")),
         window_size=_coerce_int(data.get("window_size")),
+        total_input_tokens=_coerce_int(data.get("total_input_tokens")),
         compact_before_limit=_parse_compact_before_limit(data.get("compact_before_limit"), now=now),
     )
 
@@ -7178,7 +7184,9 @@ class CompactStateMachine:
             if not _tier_at_or_above(reading.tier, policy.idle_compact_tier):
                 return None
             gate = f"tier {reading.tier}"
-        tokens = int(reading.pct / 100.0 * reading.window_size)
+        # The token count the daemon recorded; ``pct`` is its share of the full
+        # window, so pct * window only recovers it for a sidecar without the field.
+        tokens = reading.total_input_tokens or int(reading.pct / 100.0 * reading.window_size)
         if reading.window_size <= 0 or tokens < policy.idle_compact_min_tokens:
             return None
         last = max(

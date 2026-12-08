@@ -26,6 +26,15 @@ entries:
       so no vendored input_example can ever document it; the read is
       deliberate and correct.
     link: "CLAUDE/Plan/00273-hook-input-payload-validation/PLAN.md"
+  - id: "unknown-input-field:(shared):version"
+    reason: >-
+      StatusLine-payload field (the Claude Code version) read by
+      core/context_tokens.py to decide whether total_input_tokens is the
+      current context (2.1.132 and later) and whether used_percentage is
+      relative to the auto-compact window (2.1.336 and later). StatusLine is
+      out-of-contract by design (Plan 00271 Task 3.2), so no vendored
+      input_example can ever document it; the read is deliberate and correct.
+    link: "CLAUDE/Plan/00273-hook-input-payload-validation/PLAN.md"
   - id: "unknown-input-field:(shared):hooks_daemon_hostname"
     reason: >-
       Not sent by Claude Code: the daemon's own transport stamps it. init.sh

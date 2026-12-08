@@ -351,14 +351,9 @@ def test_a_script_of_command_names_after_a_computed_cd_is_allowed(
     assert _script_denial(unscanned, "run.sh", body) is None
 
 
-def test_a_shebang_beside_a_computed_cd_keeps_its_verdict_and_is_not_named(
-    unscanned: Project,
-) -> None:
-    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R" && pwd\n')
-    assert reason is not None
-    assert 'cd "$R" && pwd' in reason
-    assert "#!" not in reason
-    assert "No word after it could be singled out" in reason
+def test_a_shebang_beside_a_computed_cd_is_not_a_read(unscanned: Project) -> None:
+    """The shebang line is a comment to the shell: it opens no path (v3.77.1)."""
+    assert _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R" && pwd\n') is None
 
 
 # ── A quoted word never carries a secret-list term (GitHub #421) ─────────────

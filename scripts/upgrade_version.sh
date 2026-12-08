@@ -418,6 +418,9 @@ abort_before_deploy() {
     PATH="$(_gate_trusted_path)"
     local exit_code="$1"
     local reason="$2"
+    # This stop does its own restore and says so; the EXIT trap must not
+    # repeat it.
+    RESTORE_CHECKOUT_ON_EARLY_EXIT=false
     if [ "$UPGRADE_STARTED" = true ]; then
         print_error "Upgrade $reason. Rolling back to the pre-upgrade state; nothing new was deployed."
         exit "$exit_code"
@@ -852,13 +855,25 @@ _record_tracking() {
 _read_installed_version
 
 EXAMPLE_CONFIG="$DAEMON_DIR/.claude/hooks-daemon.yaml.example"
-SETTINGS_JSON_SOURCE="$DAEMON_DIR/.claude/settings.json"
+SETTINGS_JSON_SOURCE="$DAEMON_DIR/.claude/settings.template.json"
 TARGET_CONFIG="$PROJECT_ROOT/.claude/hooks-daemon.yaml"
 
 # Rollback state
 SNAPSHOT_ID=""
 ROLLBACK_REF=""
 UPGRADE_STARTED=false
+
+# Layer 1 hard-resets the daemon dir onto the target BEFORE it runs this script,
+# so a failure before the first change (the venv build on the idempotent path,
+# UPGRADE_STARTED on the other) would leave the target's source running on the
+# installed version's venv. While this is true, the EXIT trap puts the daemon
+# dir back on the installed version (_restore_target), as abort_before_deploy
+# does for a gate stop (issue #483). It starts OFF and is armed in Step 1 only
+# once the daemon dir is known to be its own repository's root: before that,
+# `git -C "$DAEMON_DIR"` can answer for the PARENT repository (self-install, a
+# plain directory inside the project), and a reset there destroys the user's
+# own work.
+RESTORE_CHECKOUT_ON_EARLY_EXIT=false
 
 # Self-replacement detection.
 #
@@ -900,6 +915,81 @@ _write_unattended_halt() {
     fi
 }
 
+# _early_restore_refusal() - Print why the daemon dir must NOT be reset, or
+# nothing when it may be. A reset is allowed only on a daemon dir that is the
+# root of its own repository, separate from the project's, with no tracked
+# change a reset would discard. Every check fails closed.
+# shellcheck disable=SC2317  # Invoked indirectly by EXIT trap
+_early_restore_refusal() {
+    local prefix toplevel daemon_real project_top
+    if ! prefix="$(git -C "$DAEMON_DIR" rev-parse --show-prefix)"; then
+        echo "git cannot read $DAEMON_DIR as a repository"
+        return 0
+    fi
+    if [ -n "$prefix" ]; then
+        echo "$DAEMON_DIR is not the root of its own repository (it sits ${prefix%/} inside one rooted above it)"
+        return 0
+    fi
+    if ! toplevel="$(git -C "$DAEMON_DIR" rev-parse --show-toplevel)" \
+        || ! toplevel="$(realpath -- "$toplevel")" \
+        || ! daemon_real="$(realpath -- "$DAEMON_DIR")"; then
+        echo "the repository root of $DAEMON_DIR cannot be resolved"
+        return 0
+    fi
+    if [ "$toplevel" != "$daemon_real" ]; then
+        echo "the repository root of $DAEMON_DIR is $toplevel, not the daemon dir itself"
+        return 0
+    fi
+    # A project that is not a repository at all (the refusal this restore
+    # exists for) has no repository to collide with; git says so on stderr.
+    if project_top="$(git -C "$PROJECT_ROOT" rev-parse --show-toplevel)"; then
+        if ! project_top="$(realpath -- "$project_top")"; then
+            echo "the project's repository root cannot be resolved"
+            return 0
+        fi
+        if [ "$project_top" = "$toplevel" ]; then
+            echo "$DAEMON_DIR is the project's own repository"
+            return 0
+        fi
+    fi
+    local changes
+    if ! changes="$(git -C "$DAEMON_DIR" status --porcelain --untracked-files=no)"; then
+        echo "git cannot tell whether $DAEMON_DIR has uncommitted changes"
+        return 0
+    fi
+    if [ -n "$changes" ]; then
+        echo "$DAEMON_DIR has uncommitted changes that a reset would discard"
+        return 0
+    fi
+}
+
+# _restore_checkout_after_early_exit() - Put the daemon dir back on the
+# installed version after a failure before anything changed. Runs inside the
+# EXIT trap, so it reports instead of exiting.
+# shellcheck disable=SC2317  # Invoked indirectly by EXIT trap
+_restore_checkout_after_early_exit() {
+    local PATH
+    PATH="$(_gate_trusted_path)"
+    local restore_ref refusal
+    restore_ref="$(_restore_target)"
+    if [ -z "$restore_ref" ]; then
+        print_warning "The upgrade stopped before anything was deployed, but the version this project had installed cannot be told (no venv stamp, no version in .claude/HOOKS-DAEMON.md, no ref from Layer 1), so the daemon dir was left where it is. If it is not on the release you had installed, put it back: git -C \"$DAEMON_DIR\" reset --hard <that release's tag>"
+        return 0
+    fi
+    refusal="$(_early_restore_refusal)"
+    if [ -n "$refusal" ]; then
+        print_error "NOT RESTORING THE DAEMON DIR: $refusal. The upgrade stopped before anything was deployed; check the daemon dir by hand and, only if it is the daemon's own clone, put it back on the installed version: git -C \"$DAEMON_DIR\" reset --hard $restore_ref"
+        return 0
+    fi
+    if [ "$(git -C "$DAEMON_DIR" rev-parse "${restore_ref}^{commit}")" = "$(git -C "$DAEMON_DIR" rev-parse HEAD)" ]; then
+        print_info "The daemon dir is on the installed version ($restore_ref)."
+    elif git -C "$DAEMON_DIR" reset --hard --quiet "$restore_ref"; then
+        print_success "Upgrade stopped before anything was deployed; daemon dir restored to the installed version ($restore_ref)."
+    else
+        print_error "Upgrade stopped before anything was deployed, and the daemon dir could not be restored to $restore_ref (git's error is above). Restore it with: git -C \"$DAEMON_DIR\" reset --hard $restore_ref"
+    fi
+}
+
 # shellcheck disable=SC2317  # Invoked indirectly by EXIT trap
 cleanup_on_failure() {
     local exit_code=$?
@@ -911,6 +1001,11 @@ cleanup_on_failure() {
     # cleanup_old_default_config declines a path it did not create, so this is
     # safe on the Layer 1 path where the baseline belongs to the caller.
     cleanup_old_default_config "${OLD_DEFAULT_CONFIG:-}"
+
+    if [ "$exit_code" -ne 0 ] && [ "$UPGRADE_STARTED" != true ] \
+        && [ "${RESTORE_CHECKOUT_ON_EARLY_EXIT:-false}" = true ]; then
+        _restore_checkout_after_early_exit
+    fi
 
     if [ "$exit_code" -ne 0 ] && [ "$UPGRADE_STARTED" = true ]; then
         echo ""
@@ -991,9 +1086,6 @@ log_step "1" "Safety checks"
 # question is actually about (Plan 00455).
 ensure_normal_mode_only "$PROJECT_ROOT"
 
-# Validate project structure
-validate_project_structure "$PROJECT_ROOT" "true"
-
 # Validate the daemon dir is the ROOT of its own git repository.
 #
 # `[ -d "$DAEMON_DIR/.git" ]` was safe but too narrow, and Layer 1
@@ -1019,6 +1111,17 @@ DAEMON_DIR_PREFIX="$(git -C "$DAEMON_DIR" rev-parse --show-prefix 2>/dev/null)" 
 if [ -n "$DAEMON_DIR_PREFIX" ]; then
     fail_fast "Daemon directory is not the root of its own git repository: $DAEMON_DIR (it sits ${DAEMON_DIR_PREFIX%/} inside a repository rooted above it, so upgrading here would modify THAT repository). Reinstall the daemon into $DAEMON_DIR."
 fi
+
+# Not self-install, and the daemon dir is its own repository's root: only now
+# may a failure reset it (see RESTORE_CHECKOUT_ON_EARLY_EXIT). A second pass
+# runs after a completed deploy, where the installed version is the target.
+if [ -z "${HOOKS_DAEMON_UPGRADE_SECOND_PASS:-}" ]; then
+    RESTORE_CHECKOUT_ON_EARLY_EXIT=true
+fi
+
+# Validate project structure. After the two checks above so that its refusal
+# (a project that is not a git repository) restores the daemon dir.
+validate_project_structure "$PROJECT_ROOT" "true"
 
 # ============================================================
 # Step 2: Pre-upgrade checks
@@ -1088,6 +1191,10 @@ if [ "$ROLLBACK_REF" = "$TARGET_VERSION" ] || { [ -n "$TARGET_COMMIT" ] && [ "$T
     # runs now, before ensure_venv touches anything, so a stop leaves only the
     # checkout to restore.
     run_pre_deploy_phase
+
+    # From the venv build on, a failure no longer leaves only the checkout to
+    # undo, so the EXIT trap stops restoring it.
+    RESTORE_CHECKOUT_ON_EARLY_EXIT=false
 
     # Plan 00099: ensure_venv uses a fingerprint-keyed venv path so concurrent
     # environments (container vs host, different Pythons) don't clobber each
@@ -1288,8 +1395,11 @@ else
     print_warning "Could not create snapshot - upgrade will proceed without rollback capability"
 fi
 
-# Mark upgrade as started (enables rollback on failure)
+# Mark upgrade as started (enables rollback on failure). The snapshot rollback
+# owns every failure from here, including after a later step clears
+# UPGRADE_STARTED to keep the new code, so the early-exit restore is off for good.
 UPGRADE_STARTED=true
+RESTORE_CHECKOUT_ON_EARLY_EXIT=false
 
 # ============================================================
 # Step 4: Stop daemon

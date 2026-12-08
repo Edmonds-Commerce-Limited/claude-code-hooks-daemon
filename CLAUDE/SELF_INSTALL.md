@@ -185,13 +185,18 @@ export HOOKS_DAEMON_ROOT_DIR="$PROJECT_PATH"
 
 This file is sourced by `.claude/init.sh` before any daemon operations.
 
-### Claude Code Settings: `.claude/settings.json` Ships to Every Client
+### Claude Code Settings: `.claude/settings.template.json` Ships to Every Client
 
-This repository's tracked `.claude/settings.json` is ALSO the template every
-client receives. The shell installers name it as `SETTINGS_JSON_SOURCE`: a
-fresh install copies it whole, and an upgrade's three-way merge delivers any
-top-level key that is new in it. So a key you add there for this checkout
-reaches every client on the next release.
+The tracked `.claude/settings.template.json` is the template every client
+receives. The shell installers name it as `SETTINGS_JSON_SOURCE`: a fresh
+install copies it whole, and an upgrade's three-way merge delivers any
+top-level key that is new in it. So a key you add there reaches every client on
+the next release. It is version-blind and never carries `onFailure`.
+
+This repository's live `.claude/settings.json` is that template plus the
+`onFailure` field the version-gated `settings-merge` adds. Edit the template,
+then re-run `scripts/bootstrap-self-install.sh` (or the `settings-merge` it
+runs) to refresh the live file; a test fails when the two drift.
 
 Put a setting that describes only this checkout in the tracked
 `.claude/settings.local.json` instead. Claude Code merges it over
@@ -200,6 +205,29 @@ Put a setting that describes only this checkout in the tracked
 and `plansDirectory` (this repository's own plan directory).
 `tests/unit/install/test_shipped_settings_carry_no_dogfood_keys.py` fails
 when any of the three reaches a client by any install or upgrade route.
+
+### Code Mode (Dogfooded Here)
+
+This repository runs Claude Code's Code Mode in every ccy session. The tracked
+`.claude/ccy/ccy.env` sets `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` to `1` as a
+default, so the setting reaches this repo's sessions and no client's. It takes
+effect at the next session launch, never in a running session.
+
+- **Off for one session**: set `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` on the
+  host before launching; a host value overrides the file's default. Keep it
+  at `1` to resume (`--resume`, `--continue`) a session that was started in
+  Code Mode: Claude Code refuses that resume while Code Mode is off.
+- **Off for the repo**: remove the `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` line
+  from `.claude/ccy/ccy.env`.
+
+The daemon's guards register their decision hooks (`PreToolUse` and
+`PermissionRequest`) with `"onFailure": "block"` whenever the installed Claude
+Code honours that field, so a forwarder crash refuses a script's tool call
+instead of letting it through. The agents that run long multi-step Bash and
+search work (`python-developer`, `qa-fixer`, `release-agent`,
+`transcript-inspector`) list `REPL` in their `tools:` so they run inside Code
+Mode. The reviewers and the QA runners keep their narrow lists. Background:
+Plan 00650.
 
 ### Source Code
 

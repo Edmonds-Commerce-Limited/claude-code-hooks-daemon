@@ -88,7 +88,10 @@ from claude_code_hooks_daemon.utils.git_repo import (
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir, path_is_file
-from claude_code_hooks_daemon.utils.shell_segmentation import command_word
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    blank_leading_cd_operand,
+    command_word,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -180,8 +183,12 @@ def _scan_segments(command: str) -> tuple[str, ...]:
     """The scan target of ``command`` (see ``DestructiveGitHandler._scan_target``), cached."""
     return tuple(
         remove_word_quoting(_decode_ansi_c(segment))
+        # A message piped to a bare teamchat message verb is posted, never run
+        # (Plan 00651 P1, GitHub #486).
         for segment in command_position_argument_segments(
-            blank_printed_substitutions(command), awk_dollar_is_data=True
+            blank_printed_substitutions(blank_leading_cd_operand(command)),
+            awk_dollar_is_data=True,
+            message_receivers=True,
         )
     )
 
@@ -552,6 +559,12 @@ _PUSH_DELETE_VERBOSE: Final[str] = (
     "`branches.protected_names`), an unmerged branch (an integration line not yet merged "
     "into the default branch included) and anything the check cannot establish are "
     "denied.\n\n"
+    "An unmerged verdict is judged from remote-tracking refs as of the last fetch, and the guard "
+    "never fetches. A branch merged on the remote since then is still denied, but the denial "
+    "says so when `git ls-remote` shows the remote default differs from "
+    "`refs/remotes/<remote>/<default>` (or is gone), and says the result rests on the last "
+    "fetch when that live check cannot run: run `git fetch <remote>` and retry before asking "
+    "the human.\n\n"
     "Otherwise do not run it, and do not look for another spelling of it. Stop and ask the "
     "human to run it themselves: tell them the remote, the ref and why it should go.\n\n"
     "Local clean-up is not affected: `git tag -d <tag>` and `git branch -d <name>` only touch "
@@ -2445,7 +2458,7 @@ def _deletes_a_tag(command: str) -> bool:
 
 def _deletes_a_ref_outside_git(command: str) -> bool:
     """A ref deleted through the GitHub API, or by removing its file."""
-    for segment in command_position_segments(command):
+    for segment in command_position_segments(command, message_receivers=True):
         if all(pattern.search(segment) for pattern in _GH_API_REF_DELETE):
             return True
         if _RM_REF_FILE.search(segment):
@@ -2530,7 +2543,8 @@ def _remote_delete_note(command: str, cwd: Path, branches: BranchesConfig) -> st
         "may be deleted by an agent (`delete-branch --remote-only <name>` is the leased route: "
         "it holds a lease on the proven tip and prints the restore line); a branch holding content found nowhere else, an "
         "integration line not yet merged into the default, the default, an exempt "
-        "or protected name (or any tag) is human-only, so ask the human to run it."
+        "or protected name (or any tag) is human-only, so ask the human to run it (after "
+        "a `git fetch` and a retry, where the reason above names a stale fetch)."
     )
 
 

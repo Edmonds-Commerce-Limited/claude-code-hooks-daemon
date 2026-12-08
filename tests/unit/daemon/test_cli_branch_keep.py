@@ -64,6 +64,7 @@ def test_keep_writes_note_and_reports_a_failed_push(
     assert _run(project, "done", "--reason", "audit") == 0
     out = capsys.readouterr().out
     assert "Kept done" in out and "Retry: git push origin refs/notes/hooks-daemon/keep" in out
+    assert "follows the name done: renaming the branch drops it" in out
     tip = _git(project, "rev-parse", "done")
     assert "Kept-Reason: audit" in _git(
         project, "notes", "--ref=refs/notes/hooks-daemon/keep", "show", tip
@@ -105,29 +106,41 @@ def _stale_names(project: Path) -> set[str]:
     return {name for name, label in labels.items() if label.get("stale")}
 
 
-def test_keep_clears_the_stale_label_of_every_name_at_the_kept_tip(project: Path) -> None:
-    """Plan 00594: a keep is a note on the tip, so it keeps a same-tip sibling too;
-    the creation guard must stop calling that sibling stale."""
+def test_keep_clears_the_stale_label_of_the_named_branch_only(project: Path) -> None:
+    """Issue #487: a keep names its branch, so a same-tip sibling stays unkept and stale."""
     _git(project, "branch", "done-twin", "done")
     age_branch_reflog(project, "done-twin")
     _stale_labels(project, ["done", "done-twin"])
 
     assert _run(project, "done", "--reason", "audit") == 0
 
-    assert _stale_names(project) == set()
+    assert _stale_names(project) == {"done-twin"}
+
+
+def test_a_keep_does_not_keep_a_same_tip_sibling(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Issue #487: the note records the branch, and the sibling has no keep to lift."""
+    _git(project, "branch", "done-twin", "done")
+    age_branch_reflog(project, "done-twin")
+    assert _run(project, "done", "--reason", "audit") == 0
+    tip = _git(project, "rev-parse", "done")
+    body = _git(project, "notes", "--ref=refs/notes/hooks-daemon/keep", "show", tip)
+    assert "Kept-Branch: done" in body
+    capsys.readouterr()
+
+    assert _run(project, "done-twin", "--lift", "--reason", "x") == 2
 
 
 def test_a_same_reason_rekeep_still_clears_the_named_label(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The tip is kept, so the guard must agree even when the re-keep is refused."""
-    _git(project, "branch", "done-twin", "done")
-    age_branch_reflog(project, "done-twin")
+    """The branch is kept, so the guard must agree even when the re-keep is refused."""
     assert _run(project, "done", "--reason", "w") == 0
-    _stale_labels(project, ["done-twin"])
+    _stale_labels(project, ["done"])
     capsys.readouterr()
 
-    assert _run(project, "done-twin", "--reason", "w") == 2
+    assert _run(project, "done", "--reason", "w") == 2
 
     assert _stale_names(project) == set()
 
@@ -148,7 +161,8 @@ def test_lift_unkeeps_and_reports(project: Path, capsys: pytest.CaptureFixture[s
     assert "Retry: git push origin refs/notes/hooks-daemon/keep" in out
     tip = _git(project, "rev-parse", "done")
     body = _git(project, "notes", "--ref=refs/notes/hooks-daemon/keep", "show", tip)
-    assert "Lifted-Reason: audit finished" in body
+    assert "Unkept-Reason: audit finished" in body
+    assert "Unkept-Branch: done" in body
 
 
 def test_lift_works_on_an_unmerged_branch(

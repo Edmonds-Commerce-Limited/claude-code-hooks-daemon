@@ -21,7 +21,7 @@ import time
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.config.models import Config, ScratchCapsConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
@@ -29,13 +29,6 @@ from claude_code_hooks_daemon.constants.paths import DaemonPath, ProjectPath
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
-from claude_code_hooks_daemon.core.scratch_caps import CapLevel
-from claude_code_hooks_daemon.core.scratch_inventory import (
-    INVENTORY_FILE,
-    InventoryReading,
-    inventory_caps,
-    read_inventory,
-)
 from claude_code_hooks_daemon.core.scratch_session import (
     SessionError,
     check_session_id,
@@ -50,6 +43,9 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import GitRepo
 from claude_code_hooks_daemon.utils.git_sync import current_branch
 from claude_code_hooks_daemon.utils.scratch_dir import ensure_scratch_dir
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.scratch_inventory import InventoryReading
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +90,7 @@ def _linked_component(checkout: Path) -> str | None:
 def _caps_config(project_root: Path) -> ScratchCapsConfig:
     """The project's ``scratch.caps``; the defaults when the config cannot be read."""
     try:
-        config = Config.load_or_default(project_root / ".claude" / "hooks-daemon.yaml")
+        config = Config.load_or_default(Config.project_config_path(project_root))
     except (OSError, ValueError) as exc:
         logger.info("scratch caps: config unreadable (%s); using defaults", type(exc).__name__)
         return ScratchCapsConfig()
@@ -131,6 +127,10 @@ def render_inventory_report(
     inventory = reading.inventory
     if inventory is None:
         return lines
+    # The inventory readers load when a session starts, not when the daemon does.
+    from claude_code_hooks_daemon.core.scratch_caps import CapLevel
+    from claude_code_hooks_daemon.core.scratch_inventory import inventory_caps
+
     overdue = [entry for entry in inventory.entries if entry.due and entry.filing_command]
     expiring = [
         archive
@@ -175,6 +175,9 @@ def sweep_action_required(reading: InventoryReading, caps: ScratchCapsConfig) ->
         return False
     if any(entry.due for entry in inventory.entries):
         return True
+    from claude_code_hooks_daemon.core.scratch_caps import CapLevel
+    from claude_code_hooks_daemon.core.scratch_inventory import inventory_caps
+
     return bool(inventory_caps(inventory, caps).at_or_above(CapLevel.WARN))
 
 
@@ -216,8 +219,10 @@ class ScratchSweepHandler(SessionStartVerifiable, SessionStartHandlerBase):
 
     def verify_still_needed(self) -> bool:
         """True while an entry is due or a cap is at warn; reads the cached inventory only."""
+        from claude_code_hooks_daemon.core.scratch_inventory import inventory_path, read_inventory
+
         project_root = self._get_project_root()
-        reading = read_inventory(project_root / DaemonPath.UNTRACKED_DIR / INVENTORY_FILE)
+        reading = read_inventory(inventory_path(project_root))
         return sweep_action_required(reading, _caps_config(project_root))
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
@@ -253,9 +258,11 @@ class ScratchSweepHandler(SessionStartVerifiable, SessionStartHandlerBase):
                 decision=Decision.ALLOW,
                 context=[f"{_ICON} Scratch session directory not created: {reason}"],
             )
+        from claude_code_hooks_daemon.core.scratch_inventory import inventory_path, read_inventory
+
         command = daemon_cli_command_for_docs("scratch", "new")
         project_root = self._get_project_root()
-        reading = read_inventory(project_root / DaemonPath.UNTRACKED_DIR / INVENTORY_FILE)
+        reading = read_inventory(inventory_path(project_root))
         report = render_inventory_report(reading, _caps_config(project_root), now=time.time())
         _start_refresh(project_root)
         return AdvisoryResult(

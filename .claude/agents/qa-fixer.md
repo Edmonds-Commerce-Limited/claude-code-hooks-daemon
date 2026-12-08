@@ -1,7 +1,7 @@
 ---
 name: qa-fixer
 description: Fix QA failures from qa-runner results. Resolves issues using proper fixes (never suppressions), maintains QA pattern documentation.
-tools: Read, Edit, Write, Bash, Glob, Grep
+tools: Read, Edit, Write, Bash, Glob, Grep, REPL
 model: sonnet
 ---
 

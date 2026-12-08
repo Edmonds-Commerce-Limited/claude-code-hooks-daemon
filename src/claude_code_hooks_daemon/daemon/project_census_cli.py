@@ -193,7 +193,7 @@ def run_census(
     """Run one census and print it; see the module docstring for the exit codes."""
     try:
         census_config: ProjectCensusConfig = Config.load_or_default(
-            project_root / ".claude" / "hooks-daemon.yaml"
+            Config.project_config_path(project_root)
         ).project_census
         detection = load_team_seat_config(project_root).detection_enabled
     except ValueError as exc:

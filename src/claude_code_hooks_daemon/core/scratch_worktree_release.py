@@ -6,7 +6,9 @@ holds a merged branch, so a detached one was held for ever. It may be released, 
 loose files archived first, when nothing about it can be lost:
 
 - no branch is checked out (a branch is ``branch-sweep``'s to remove once merged);
-- its HEAD commit is reachable from some ref, so no commit goes with it;
+- its HEAD commit, and every commit its HEAD reflog names, is reachable from a shared
+  ref, so no commit goes with the record (the reflog is deleted with it);
+- git has not locked it (``git worktree lock``);
 - no tracked file has a staged or unstaged change, and none is a gitlink (whose state
   ``status`` does not report);
 
@@ -33,6 +35,11 @@ from claude_code_hooks_daemon.utils.git_repo import GitResult
 
 #: Runs git in the worktree: ``run("status", ...)``.
 WorktreeGit = Callable[..., GitResult]
+#: Whether git has locked the worktree record in a directory; raises ``OSError`` if unreadable.
+LockReader = Callable[[Path], bool]
+
+#: Reflog commits handed to one ``rev-list`` (40-64 bytes each, far below the argument limit).
+_REFLOG_BATCH: Final[int] = 500
 
 _HEADS: Final[str] = "refs/heads/"
 _SHORT_SHA: Final[int] = 12
@@ -52,6 +59,15 @@ UNHELD_HEAD_HOLD: Final[str] = (
     "run `git branch <name> {sha}` in it so a ref holds it, and the scratch sweep then "
     "releases it"
 )
+REFLOG_HOLD: Final[str] = (
+    "has commits only its own HEAD reflog holds (first {sha}), and the reflog is deleted "
+    "with its record: run `git branch <name> {sha}` in it so a ref holds them, and the "
+    "scratch sweep then releases it"
+)
+LOCKED_HOLD: Final[str] = (
+    "is locked by git (`git worktree lock`): run `git worktree unlock` on it and the "
+    "scratch sweep then releases it"
+)
 DIRTY_HOLD: Final[str] = (
     "is detached but has uncommitted tracked changes ({first}): commit or discard "
     "them in it, and the scratch sweep then releases it"
@@ -62,21 +78,85 @@ GITLINK_HOLD: Final[str] = (
 )
 #: Added to the reasons of an actionable entry that holds a releasable worktree.
 RELEASE_REASON: Final[str] = (
-    "holds a detached worktree whose HEAD a ref holds and with no tracked change: "
-    "its files are archived first, then its registration is pruned"
+    "holds a detached worktree that git has not locked, whose HEAD and every HEAD-reflog "
+    "commit a shared ref holds, and with no tracked change: its files are archived first, "
+    "then its registration is pruned"
 )
 POINTER_HOLD: Final[str] = (
     "has a .git pointer that names no worktree record of this project: not released"
 )
 
 
-def worktree_hold(run: WorktreeGit) -> str:
-    """What holds the worktree ``run`` operates in, or ``""`` when the sweep may release it."""
+def _reflog_hold(run: WorktreeGit) -> str:
+    """A hold when a commit only the worktree's HEAD reflog keeps would go with its record."""
+    reflog = run("log", "-g", "--format=%H", "HEAD")
+    if reflog.returncode != 0:
+        return UNREADABLE_HOLD.format(what="log -g HEAD")
+    shas = list(dict.fromkeys(line for line in reflog.stdout.split() if line))
+    # The runner takes arguments only, so the commits go in bounded batches: one command
+    # line holding every entry of a long reflog could overflow the OS argument limit.
+    # The reflog is newest first, so the first batch with a loss names the newest tip.
+    for start in range(0, len(shas), _REFLOG_BATCH):
+        batch = shas[start : start + _REFLOG_BATCH]
+        lost = _unreachable(run, batch)
+        if lost is None:
+            return UNREADABLE_HOLD.format(what="rev-list of the HEAD reflog")
+        if lost:
+            return REFLOG_HOLD.format(sha=lost[0][:_SHORT_SHA])
+    return ""
+
+
+def _unreachable(run: WorktreeGit, shas: list[str]) -> list[str] | None:
+    """The commits among ``shas`` no shared ref reaches, newest first; None when unreadable.
+
+    A reflog entry whose object is gone holds nothing that could be lost, so it is
+    dropped; any other failure of git is unreadable.
+    """
+    command = ("--not", *(f"--exclude={prefix}*" for prefix in _PER_WORKTREE_REFS), "--all")
+    unheld = run("rev-list", *shas, *command)
+    if unheld.returncode == 0:
+        return unheld.stdout.split()
+    present = [sha for sha in shas if run("cat-file", "-e", f"{sha}^{{commit}}").returncode == 0]
+    if len(present) == len(shas):
+        return None
+    if not present:
+        return []
+    return _unreachable(run, present)
+
+
+def _lock_present(admin: Path) -> bool:
+    """Whether git has locked the worktree record at ``admin``.
+
+    Raises:
+        OSError: If the lock file cannot be inspected for a reason other than its absence.
+    """
+    try:
+        (admin / "locked").lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def worktree_hold(run: WorktreeGit, read_lock: LockReader = _lock_present) -> str:
+    """What holds the worktree ``run`` operates in, or ``""`` when the sweep may release it.
+
+    ``read_lock`` answers whether git has locked a worktree record; one that raises
+    ``OSError`` (a lock state that cannot be read) holds the worktree.
+    """
     head = run("symbolic-ref", "-q", "HEAD")
     if head.returncode == 0:
         return BRANCH_HOLD.format(branch=head.stdout.strip().removeprefix(_HEADS))
     if head.returncode != 1:
         return UNREADABLE_HOLD.format(what="symbolic-ref HEAD")
+    admin = run("rev-parse", "--absolute-git-dir")
+    if admin.returncode != 0 or not admin.stdout.strip():
+        return UNREADABLE_HOLD.format(what="rev-parse --absolute-git-dir")
+    try:
+        locked = read_lock(Path(admin.stdout.strip()))
+    except OSError:
+        return UNREADABLE_HOLD.format(what="the worktree lock state")
+    if locked:
+        return LOCKED_HOLD
     revision = run("rev-parse", "--verify", "-q", "HEAD^{commit}")
     sha = revision.stdout.strip()
     if revision.returncode != 0 or not sha:
@@ -90,6 +170,9 @@ def worktree_hold(run: WorktreeGit) -> str:
         ref and not ref.startswith(_PER_WORKTREE_REFS) for ref in holders.stdout.splitlines()
     ):
         return UNHELD_HEAD_HOLD.format(sha=sha[:_SHORT_SHA])
+    unheld = _reflog_hold(run)
+    if unheld:
+        return unheld
     status = run("status", "--porcelain=v1", "-z", "--untracked-files=no")
     if status.returncode != 0:
         return UNREADABLE_HOLD.format(what="status")
@@ -151,10 +234,13 @@ __all__ = [
     "BRANCH_HOLD",
     "DIRTY_HOLD",
     "GITLINK_HOLD",
+    "LOCKED_HOLD",
     "POINTER_HOLD",
+    "REFLOG_HOLD",
     "RELEASE_REASON",
     "UNHELD_HEAD_HOLD",
     "UNREADABLE_HOLD",
+    "LockReader",
     "WorktreeGit",
     "WorktreeRelease",
     "worktree_hold",

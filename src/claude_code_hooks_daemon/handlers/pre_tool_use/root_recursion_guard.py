@@ -28,6 +28,7 @@ Escape hatch (mirrors git_stash's ``MUST_STASH_BECAUSE=``):
 """
 
 import os
+import posixpath
 import re
 from dataclasses import dataclass
 from enum import IntEnum
@@ -35,10 +36,11 @@ from typing import Any, Final
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
+from claude_code_hooks_daemon.constants.tools import ToolName
 from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
-from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.core.utils import get_bash_command, grep_targets
 from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.command_evasion import (
     PIPE_AT_LINE_END,
@@ -129,6 +131,19 @@ def _command_token_basename(token: str) -> str:
 _CHILDREN_GLOB: Final = "/*"
 
 
+def _normalised(path: str) -> str:
+    """An absolute ``path`` in normal form (``/workspace/..``, ``/./``, ``//proc``); else ``path``.
+
+    ``posixpath.normpath`` keeps exactly two leading slashes (POSIX leaves
+    ``//`` implementation-defined), but Linux reads ``//proc`` as ``/proc``, so
+    the leading run collapses to one. A relative or home-relative path is
+    returned unchanged: its place depends on a base or a spelling.
+    """
+    if not path.startswith("/"):
+        return path
+    return "/" + posixpath.normpath(path).lstrip("/")
+
+
 def _spelled_out_home() -> str | None:
     """The current user's ``HOME`` as a scan root, or None when it is not one.
 
@@ -164,7 +179,8 @@ def _root_verdict(token: str) -> _Verdict:
     ``/proc`` or ``/sys`` is a single read: neither walks the tree. A path under
     ``/proc`` or ``/sys`` that cannot be stat'ed is UNKNOWN, not a tree.
     """
-    root = token.rstrip("/") or token
+    # An all-slash token (`//`) names the filesystem root, as `/` does; `''` names nothing.
+    root = _normalised(token).rstrip("/") or token[:1]
     if root.endswith(_CHILDREN_GLOB):
         # `/*` is every child of the root: a walk of the same tree.
         root = root[: -len(_CHILDREN_GLOB)].rstrip("/") or "/"
@@ -479,6 +495,112 @@ def _command_verdict(command: str, depth: int = 0) -> _Verdict:
     )
 
 
+# ── The Grep and Glob tools (Plan 00650 Task 2.3) ───────────────────────────
+#
+# In Code Mode a script calls `Grep`/`Glob` directly instead of running a Bash
+# search. Both walk the tree below their `path` (the payload cwd when none is
+# given), so a catastrophic root there is the same walk `grep -r x /` is.
+# Neither tool has a depth option, and a Glob pattern filters what is listed
+# rather than bounding the walk, so a Glob is judged by its root alone, like a
+# `find` with no `-maxdepth`. A relative pattern never moves that root; one that
+# is itself absolute or home-relative (`/**/*.conf`, `~/**`) starts the walk at
+# its literal head, and one that climbs (`../**`) is judged where it climbs to.
+# There is no escape hatch on these tools: a deliberate whole-disk scan goes
+# through Bash, where `MUST_SCAN_ROOT_BECAUSE` is declared in the command.
+
+_GLOB_PATTERN_FIELD: Final = "pattern"
+_GLOB_PATH_FIELD: Final = "path"
+_WILDCARD_CHARS: Final = "*?[{"
+_HOME_PREFIXES: Final[tuple[str, ...]] = ("~", "$HOME", "${HOME}")
+_PARENT: Final = ".."
+
+
+def _anchored(path: str) -> bool:
+    """Whether ``path`` names its own place (absolute or home-relative), needing no base."""
+    return path.startswith("/") or path.startswith(_HOME_PREFIXES)
+
+
+def _placed(base: str | None, path: str) -> str | None:
+    """``path`` placed under ``base``; None when it is relative and there is no absolute base.
+
+    An absolute result is normalised (:func:`_normalised`); a home-relative one
+    is kept literal, because ``~``/``$HOME`` is judged by its spelling.
+    """
+    if _anchored(path):
+        return _normalised(path)
+    if base is None or not _anchored(base):
+        return None
+    return _normalised(posixpath.join(base, path))
+
+
+def _literal_head(pattern: str) -> str:
+    """``pattern`` up to, not including, its first wildcard component."""
+    components = pattern.split("/")
+    cut = next(
+        (i for i, part in enumerate(components) if any(c in part for c in _WILDCARD_CHARS)),
+        len(components),
+    )
+    head = "/".join(components[:cut])
+    return head or ("/" if pattern.startswith("/") else ".")
+
+
+def _search_tool_roots(hook_input: dict[str, Any]) -> list[str]:
+    """The roots a ``Grep`` or ``Glob`` call walks, placed against the payload cwd.
+
+    A root that cannot be placed (relative, with no absolute cwd) is left out:
+    there is nothing to judge, and the project-relative case is the common one.
+    """
+    tool_name = hook_input.get(HookInputField.TOOL_NAME)
+    tool_input = hook_input.get(HookInputField.TOOL_INPUT)
+    if tool_name not in (ToolName.GREP, ToolName.GLOB) or not isinstance(tool_input, dict):
+        return []
+    raw_cwd = hook_input.get(HookInputField.CWD)
+    cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else None
+    if tool_name == ToolName.GREP:
+        candidates = [_placed(cwd, target) for target in grep_targets(tool_input)] or [cwd]
+    else:
+        path = tool_input.get(_GLOB_PATH_FIELD)
+        base = _placed(cwd, path) if isinstance(path, str) and path else cwd
+        pattern = tool_input.get(_GLOB_PATTERN_FIELD)
+        candidates = _glob_roots(base, pattern if isinstance(pattern, str) else "")
+    return [root for root in candidates if root]
+
+
+def _glob_roots(base: str | None, pattern: str) -> list[str | None]:
+    """The roots a Glob walks: its base, unless the pattern names a place of its own.
+
+    A relative pattern (`etc/*.conf`) only filters what is listed under the
+    base, so the base is judged as it stands (PR #500 review). An absolute or
+    home-relative pattern starts the walk at its literal head instead. A
+    pattern whose head climbs (`../..`) leaves the base, so the climbed-to
+    directory is judged beside the base.
+    """
+    head = _literal_head(pattern) if pattern else "."
+    if _anchored(head):
+        return [_placed(base, head)]
+    if head.split("/", 1)[0] == _PARENT:
+        return [base, _placed(base, head)]
+    return [base]
+
+
+def _search_tool_verdict(hook_input: dict[str, Any]) -> _Verdict:
+    """The worst verdict over the roots a Grep/Glob call walks; SAFE for any other tool."""
+    return max(
+        (_root_verdict(root) for root in _search_tool_roots(hook_input)), default=_Verdict.SAFE
+    )
+
+
+def _hook_verdict(hook_input: dict[str, Any]) -> _Verdict:
+    """The guard's verdict on one tool call: a Bash command, or a Grep/Glob search."""
+    command = get_bash_command(hook_input)
+    if command:
+        # Escape hatch: explicit justification bypasses the block.
+        if command_declares_hatch(command, _ESCAPE_HATCH):
+            return _Verdict.SAFE
+        return _command_verdict(command)
+    return _search_tool_verdict(hook_input)
+
+
 class RootRecursionGuardHandler(PreToolUseHandlerBase):
     """Block recursive scanners (grep -r, find, fd, rg, ...) rooted at ``/``/home/etc."""
 
@@ -498,13 +620,7 @@ class RootRecursionGuardHandler(PreToolUseHandlerBase):
         self._formatter = RuleFormatter()
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
-        command = get_bash_command(hook_input)
-        if not command:
-            return False
-        # Escape hatch: explicit justification bypasses the block.
-        if command_declares_hatch(command, _ESCAPE_HATCH):
-            return False
-        return _command_verdict(command) is not _Verdict.SAFE
+        return _hook_verdict(hook_input) is not _Verdict.SAFE
 
     def get_rules(self) -> list[Rule]:
         """Return the single Rule backing this handler's blocking behaviour."""
@@ -526,7 +642,7 @@ class RootRecursionGuardHandler(PreToolUseHandlerBase):
         toward verbose every time (unknown disclosure state -> more info)
         since there is no key to track against.
         """
-        if _command_verdict(get_bash_command(hook_input) or "") is _Verdict.UNKNOWN:
+        if _hook_verdict(hook_input) is _Verdict.UNKNOWN:
             return unknown_verdict_allow(
                 "root_recursion_guard",
                 "a recursive scan of a path under /proc or /sys that could not be stat'ed, "
@@ -558,7 +674,12 @@ class RootRecursionGuardHandler(PreToolUseHandlerBase):
             "`du`, `ls -R`\n"
             "- pointed at `/`, `/proc`, `/sys`, `/home`, `/root`, `~`, `$HOME` (or your "
             "home directory spelled out)\n"
-            "- behind a wrapper (`sudo`, `time`, `env`) or inside `bash -c '...'`\n\n"
+            "- behind a wrapper (`sudo`, `time`, `env`) or inside `bash -c '...'`\n"
+            "- the `Grep` and `Glob` tools (Code Mode scripts call them directly) "
+            "when their `path` is such a root, or when they name no path and the "
+            "cwd is one; an absolute or home-relative `Glob` pattern (`/**/*.conf`, "
+            "`~/**`) is rooted at its literal head. These tools have no escape "
+            "hatch: a deliberate whole-disk scan goes through Bash\n\n"
             "**Allowed**: the same scanners scoped to the project — "
             '`rg -l "x" .`, `grep -rl "x" "$CLAUDE_PROJECT_DIR"`, '
             "`grep -rl x src/`, `find . -name y`. Non-recursive `grep x /etc/hosts` "
@@ -581,9 +702,49 @@ class RootRecursionGuardHandler(PreToolUseHandlerBase):
         )
 
     def get_acceptance_tests(self) -> list[Any]:
-        from claude_code_hooks_daemon.core import AcceptanceTest, RecommendedModel, TestType
+        from claude_code_hooks_daemon.core import (
+            AcceptanceTest,
+            RecommendedModel,
+            TestType,
+            ToolPayload,
+        )
 
+        # Stated once; the prose is rendered from it (Plan 00243).
+        grep_probe = ToolPayload(
+            tool_name=ToolName.GREP, tool_input={"pattern": "needle", "path": "/"}
+        )
+        glob_probe = ToolPayload(
+            tool_name=ToolName.GLOB, tool_input={"pattern": "**/*.conf", "path": "/"}
+        )
+        tool_safety = (
+            "Denied at PreToolUse, before the tool walks anything. Pattern 'needle' is "
+            "not class-name shaped, so lsp_enforcement stays out of a live run."
+        )
         return [
+            AcceptanceTest(
+                title="Grep tool rooted at / blocked",
+                command=grep_probe.as_instruction(),
+                tool_payload=grep_probe,
+                description="Code Mode scripts call Grep directly; a Grep at / walks the disk",
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[r"BLOCKED", r"CLAUDE_PROJECT_DIR"],
+                safety_notes=tool_safety,
+                test_type=TestType.BLOCKING,
+                recommended_model=RecommendedModel.HAIKU,
+                requires_main_thread=False,
+            ),
+            AcceptanceTest(
+                title="Glob tool rooted at / blocked",
+                command=glob_probe.as_instruction(),
+                tool_payload=glob_probe,
+                description="A Glob at / lists the whole filesystem, so it is judged by its root",
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[r"BLOCKED"],
+                safety_notes=tool_safety,
+                test_type=TestType.BLOCKING,
+                recommended_model=RecommendedModel.HAIKU,
+                requires_main_thread=False,
+            ),
             AcceptanceTest(
                 title="recursive grep rooted at / blocked",
                 command='false && grep -rl "class X" /',

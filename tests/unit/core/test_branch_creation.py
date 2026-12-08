@@ -431,8 +431,7 @@ class TestWriteLabelsHelper:
         branch_creation.clear_label_stage(path, "a")
         branch_creation.clear_label_stale(path, "a")
         write_labels(path, [{**record, "local_tip": "t1"}])
-        branch_creation.clear_label_stale_at_tips(path, ["t1"])
-        assert len(calls) == 4
+        assert len(calls) == 3
 
     def test_an_unwritable_snapshot_is_logged_not_raised(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.core import branch_creation

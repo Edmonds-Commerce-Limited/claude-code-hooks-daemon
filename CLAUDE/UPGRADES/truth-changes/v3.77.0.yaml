@@ -1,4 +1,5 @@
-# Drafted by Plan 00621 and Plan 00644.
+# Drafted by Plan 00621 and Plan 00644; the git-safety entry added by the
+# v3.77.0 Step 7 documentation review (Plan 00646 release notes 151, 152, 162).
 version: "3.77.0"
 
 truth_changes:
@@ -30,3 +31,21 @@ truth_changes:
       is not. Every block message filed under a rule carries its Fix and the
       `explain-rule <ID>` pointer after the handler's own text, followed only
       by the `To disable:` line. `list` and `table` are kept for one release.
+  - topic: git-safety
+    id: worktree-prune-route
+    was: >
+      A leftover or interrupted git worktree is cleaned up by running
+      `git worktree prune`, or by deleting the worktree folder (`rm -rf
+      <worktree>`) and then pruning; an unresponsive teammate's worktree is
+      cleared with `git worktree remove --force` and `git branch -D`.
+    now: >
+      Prune with `bin/hooks-daemon worktree-prune`, which spares worktree
+      records that may be live on the other side of a checkout shared by a
+      container and its host. A bare `git worktree prune` is denied
+      (`R-GIT-WORKTREE-PRUNE-OTHER-SIDE`) while any such record is unlocked,
+      and so is `git worktree remove` of a record the other side made; a
+      worktree made from the other side is removed only from that side. To
+      remove a worktree, run `bin/hooks-daemon worktree-reap` for one verdict
+      per worktree and `worktree-reap --reap --only <name>`, which removes it
+      only when nothing would be lost and otherwise names what keeps it. Never
+      `rm -rf` a worktree.

@@ -33,7 +33,6 @@ from claude_code_hooks_daemon.core.branch_inventory import (
 from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding, judge_stop
 from claude_code_hooks_daemon.core.branch_sweep import dormant_action
-from claude_code_hooks_daemon.core.worktree_judging import worktree_summary_lines
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_load import (
@@ -202,6 +201,9 @@ def _worktree_context(
     if isinstance(last, (int, float)) and now - last < NOISY_INTERVAL_SECONDS:
         return ()
     state[_WORKTREES_KEY] = now
+    # Loaded when the worktrees are read, not when the stop handler is registered (startup budget).
+    from claude_code_hooks_daemon.core.worktree_judging import worktree_summary_lines
+
     return tuple(
         worktree_summary_lines(
             repo,
@@ -528,7 +530,9 @@ def decide_stop(
         if not (f.check == StopCheck.DIRTY and f.branch in flying)
     ]
     context: list[str] = [
-        f"Branch left behind (advisory): {f.branch}: {f.check.value}" for f in advisory
+        f"Branch left behind (advisory): {f.branch}: {f.check.value}"
+        + (f" ({f.note})" if f.note else "")
+        for f in advisory
     ]
     over = sorted({f.branch for f in judgement.findings if f.branch in handed})
     if over:
