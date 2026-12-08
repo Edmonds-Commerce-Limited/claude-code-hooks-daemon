@@ -624,6 +624,21 @@ _write_journal_entry() {
 # and NEVER touches $COUNTER_KEY (D6a) -- a journal append happens far more
 # often than a plan is created, and must not contend with, or be confused
 # for, plan-number assignment.
+# Append a plan folder to the caller's `matches` array when its numeric prefix
+# equals NUMBER by VALUE (so a legacy 3-digit folder 022-old matches 22, 022 and
+# 00022) and, when SLUG is given, the rest of its name equals SLUG exactly.
+#   $1 folder path   $2 number   $3 slug (may be empty)
+_journal_note_plan_match() {
+    local folder="$1" number="$2" slug="$3" name
+    name="${folder##*/}"
+    [[ "$name" =~ ^([0-9]+)-(.*)$ ]] || return 0
+    (( 10#${BASH_REMATCH[1]} == 10#$number )) || return 0
+    if [[ -n "$slug" && "${BASH_REMATCH[2]}" != "$slug" ]]; then
+        return 0
+    fi
+    matches+=( "$folder/" )
+}
+
 run_journal_mode() {
     shift # drop the leading --journal
 
@@ -709,26 +724,30 @@ run_journal_mode() {
         nullglob_was_set=1
     fi
     shopt -s nullglob
-    if [[ -n "$plan_slug" ]]; then
-        # A full folder name must match the folder exactly, not by prefix.
-        # The first candidate has no wildcard, so nullglob keeps it when absent.
-        local candidate
-        for candidate in "$plan_dir/$padded_number-$plan_slug"/ "$plan_dir"/*/"$padded_number-$plan_slug"/; do
-            [[ -d "$candidate" ]] && matches+=( "$candidate" )
-        done
-    else
-        matches=( "$plan_dir/$padded_number-"*/ "$plan_dir"/*/"$padded_number-"*/ )
-    fi
+    local top sub
+    for top in "$plan_dir"/*/; do
+        # A numbered top-level folder is a plan; any other is a container
+        # (Completed, archive) whose children are plans.
+        if [[ "${top%/}" =~ /[0-9]+-[^/]*$ ]]; then
+            _journal_note_plan_match "${top%/}" "$plan_number" "$plan_slug"
+        else
+            for sub in "$top"*/; do
+                _journal_note_plan_match "${sub%/}" "$plan_number" "$plan_slug"
+            done
+        fi
+    done
     if (( ! nullglob_was_set )); then
         shopt -u nullglob
     fi
     if [[ ${#matches[@]} -eq 0 ]]; then
-        die "no plan folder found for '$plan_arg' (number $padded_number${plan_slug:+, name $plan_slug}) under $plan_dir"
+        die "no plan folder found for '$plan_arg' (number $plan_number${plan_slug:+, name $plan_slug}) under $plan_dir -- accepted: the number in any zero-padding (22, 022, 00022) or the full folder name (022-old, 00022-my-plan)"
     fi
     if [[ ${#matches[@]} -gt 1 ]]; then
-        die "multiple plan folders match number $padded_number: ${matches[*]}"
+        die "multiple plan folders match number $plan_number: ${matches[*]} -- name one by its full folder name"
     fi
     local plan_folder="${matches[0]%/}"
+    local folder_number="${plan_folder##*/}"
+    folder_number="${folder_number%%-*}"
 
     local journal_template_file="$plan_dir/$JOURNAL_TEMPLATE_BASENAME"
     if [[ ! -f "$journal_template_file" ]]; then
@@ -753,7 +772,7 @@ run_journal_mode() {
     # dangling reference writes nothing (D5).
     if [[ -n "$corrected_time" ]]; then
         local corrected_yy="${corrected_day:-$journal_day}"
-        if ! _journal_day_has_entry_at "$journal_dir" "$padded_number" "$corrected_yy" "$corrected_time"; then
+        if ! _journal_day_has_entry_at "$journal_dir" "$folder_number" "$corrected_yy" "$corrected_time"; then
             die "--ref $ref names no entry: there is no '## $corrected_time' entry for $corrected_yy in ${journal_dir#"$repo_root"/}"
         fi
     fi
