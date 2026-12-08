@@ -5,6 +5,11 @@ image or other binary blob as a violation: it carries nothing to judge. The test
 is the one git uses: a NUL byte within the first 8 KiB. A file that is genuinely
 text but not valid UTF-8 has no NUL, so it is NOT binary here and still reaches
 the reader, which reports it.
+
+Accepted gap: a text file that carries a NUL early (UTF-16 text, or a file with
+a stray NUL) is treated as binary and its content is not scanned. Git makes the
+same call: it will not diff or grep such a file either. The secret scanners
+still judge the file's NAME, and producing such a file takes a deliberate act.
 """
 
 from __future__ import annotations
