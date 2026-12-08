@@ -8,6 +8,7 @@ settings write via a single ``CONFIG SYNC: ...`` line.
 
 The full audit (``_run_checks()``) covers:
 1. Agent Teams env var (CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1)
+1b. Code Mode (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1; informational, off still passes)
 2. Effort Source (warns when anything pins one effort level on every model,
    overriding settings.json's per-model levels; never recommends a level)
 3. Extended Thinking (alwaysThinkingEnabled)
@@ -39,6 +40,14 @@ from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 logger = logging.getLogger(__name__)
 
 DOCS_URL = "https://code.claude.com/docs/en/settings"
+
+# ── Code Mode check (informational; experimental opt-in) ─────────────────────
+_CODE_MODE_ENV_VAR = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
+_CODE_MODE_CHECK_NAME = "Code Mode"
+_CODE_MODE_CHECK_WHY = (
+    "Code Mode is an experimental opt-in. Off is not a problem and does not "
+    "count against your config."
+)
 
 # ── Effort source check (Plan 00466 N47) ─────────────────────────────────────
 _EFFORT_ENV_VAR = "CLAUDE_CODE_EFFORT_LEVEL"
@@ -276,6 +285,19 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
                 "for parallel work, code review, and complex orchestration."
             ),
             "fix": 'Set environment variable: export CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS="1"',
+            "where": "~/.bashrc, ~/.zshrc, or settings.json env section",
+            "docs": DOCS_URL,
+        }
+
+    def _check_code_mode(self) -> dict[str, Any]:
+        """Report whether Code Mode is on. Informational: off still passes."""
+        enabled = os.environ.get(_CODE_MODE_ENV_VAR, "") == "1"
+        return {
+            "name": _CODE_MODE_CHECK_NAME,
+            "passed": True,
+            "current": f"On ({_CODE_MODE_ENV_VAR}=1)" if enabled else "Off (experimental opt-in)",
+            "why": _CODE_MODE_CHECK_WHY,
+            "fix": f'To try it: export {_CODE_MODE_ENV_VAR}="1"',
             "where": "~/.bashrc, ~/.zshrc, or settings.json env section",
             "docs": DOCS_URL,
         }
@@ -674,6 +696,7 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
         """
         return [
             self._check_agent_teams(),
+            self._check_code_mode(),
             self._check_effort_source(project_root),
             self._check_extended_thinking(),
             self._check_max_output_tokens(),
