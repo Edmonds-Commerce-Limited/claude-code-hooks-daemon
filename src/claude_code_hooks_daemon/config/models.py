@@ -2564,9 +2564,9 @@ class BranchRejectConfig(BaseModel):
     With ``n`` removals already in the window, the next needs two reviewers when
     ``n >= two_reviewer_after`` and is refused when ``n >= refuse_after``.
     ``ledger_path`` (the human-readable record) is relative to the checkout the
-    delete runs in; ``bundle_dir`` and ``state_dir`` are relative to the MAIN
-    checkout, so a removed linked worktree never takes a bundle or a verdict with
-    it, and single use and the rate (kept in ``state_dir``) hold across worktrees.
+    delete runs in; ``state_dir`` is relative to the MAIN checkout, so a removed
+    linked worktree never takes a verdict with it, and single use and the rate
+    (kept in ``state_dir``) hold across worktrees. No recovery copy is written.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2584,10 +2584,9 @@ class BranchRejectConfig(BaseModel):
         default=10, description="Removals in the window after which the route refuses"
     )
     ledger_path: str = Field(default=".claude/branch-removals.jsonl")
-    bundle_dir: str = Field(default="untracked/branch-rejects")
     state_dir: str = Field(default="untracked/branch-reject-state")
 
-    @field_validator("ledger_path", "bundle_dir", "state_dir")
+    @field_validator("ledger_path", "state_dir")
     @classmethod
     def _relative_inside_repo(cls, value: str) -> str:
         normalised = _normalise_repo_relative_path(value, "branches.reject path")

@@ -1,10 +1,10 @@
 """The no-value removal route's pure core (Plan 00620, DESIGN.md).
 
 An ``unproven`` branch is never deleted on an agent's word. This route lets one go
-only when TWO independent facts hold at delete time: a verdict written by a separate,
-at-least-Opus reviewer agent (judging every unique commit and content-unique path),
-and a recovery bundle the guard itself wrote and verified. Neither is sufficient
-alone (RULINGS.md section 1).
+only on a verdict written by a separate, at-least-Opus reviewer agent (judging every
+unique commit and content-unique path), bound to the tip it judged. The guard keeps
+no recovery copy: the votes, the tip-bound lease and the ledger line (branch, tip,
+verdicts, the requester's reasons) are the record (Plan 00637 Phase 4, D8).
 
 This module answers questions and writes the records; it grants nothing. It holds:
 
@@ -14,8 +14,6 @@ This module answers questions and writes the records; it grants nothing. It hold
   empty list is the only pass and every failure to read is a problem, never a pass;
 - request admission from the keep history, the removal rate and the unresolved review
   attempts (:func:`admit_request`, :func:`unresolved_attempts`);
-- the recovery bundle, always under the MAIN checkout (:func:`write_bundle`,
-  :func:`bundle_problems`);
 - the append-only removal ledger (:func:`append_ledger`, :func:`read_ledger`).
 
 Slice 2 wires it into ``delete-branch`` (via :class:`RejectRoute`), the
@@ -29,7 +27,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -53,10 +50,13 @@ from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.model_fallback_records import parse_fallback_payload
 from claude_code_hooks_daemon.utils.model_tiers import OPUS, family_rank, resolve_model_family
-from claude_code_hooks_daemon.utils.path_predicates import path_exists
 
-#: The tier ``delete-branch`` reports for a removal this route made (slice 2).
-TIER_REJECTED_BUNDLED = "rejected-bundled"
+#: The tier ``delete-branch`` reports for a removal this route made: the votes, not a
+#: recovery copy, are what justify it (Plan 00637 Phase 4, D8).
+TIER_REJECTED_VOTED = "rejected-voted"
+
+#: The longest requester's reasons text a request stores (Plan 00637 Phase 4, D1).
+MAX_REASONS_CHARS = 1000
 
 DECISION_NO_VALUE = "no-value"
 DECISION_KEEP = "keep"
@@ -77,15 +77,9 @@ OUTCOME_GIT_REFUSED = "git-refused"
 _ID = re.compile(r"[0-9a-f]{32}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _OBJECT = re.compile(r"[0-9a-f]{7,64}")
-_SLUG_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 _ID_BYTES = 16
-_TIP_IN_NAME = 12
 _SECONDS_PER_HOUR = 3600.0
 _SECONDS_PER_DAY = 86_400.0
-_HASH_CHUNK = 1 << 20
-_HEADER_LIMIT = 1 << 20
-_FILTER_CAPABILITY = b"@filter"
-_SIDECAR_SUFFIX = ".sha256"
 _LEDGER_MODE = 0o644
 _GIT_DIR_NAME = ".git"
 _HEADS = "refs/"
@@ -93,9 +87,6 @@ _REMOTES = "refs/remotes/"
 #: A review's remote scope: one path component, never ``.``-led, no ``/`` (N763).
 _REMOTE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _REMOTE_KEY = "remote"
-#: The directory, under ``bundle_dir``, holding remote-scope bundles. A local bundle
-#: name is a slug with no ``/``, so no local branch can land in it.
-_REMOTE_BUNDLE_DIR = "remotes"
 
 _REQUESTS = "requests"
 _DISPATCHES = "dispatches"
@@ -164,8 +155,8 @@ def subject_ref(branch: str, remote: str = "") -> str:
     """The ref a review judges: ``refs/heads/<b>``, or ``refs/remotes/<remote>/<b>``.
 
     ``remote`` is the review's SCOPE (ledger N763): empty for the local route. A remote
-    name that is not one plain path component raises RejectError, since it becomes both
-    a ref and a directory of the recovery bundle's path.
+    name that is not one plain path component raises RejectError, since it becomes part
+    of a ref and of the review records' paths.
     """
     if not remote:
         return branch_ref(branch)
@@ -187,6 +178,11 @@ def _str(data: Mapping[str, Any], key: str) -> str:
     if not isinstance(value, str):
         raise RejectError(f"record field {key!r} is not a string")
     return value
+
+
+def _optional_str(data: Mapping[str, Any], key: str) -> str:
+    """A string field a record written before the field existed may lack: absent is ""."""
+    return _str(data, key) if key in data else ""
 
 
 def _remote(data: Mapping[str, Any]) -> str:
@@ -408,6 +404,8 @@ class RejectRequest:
     created_at: float
     #: The review's scope: empty for a local branch, else the remote (N763).
     remote: str = ""
+    #: Vote 1: the requester's sanitised reasons for removing the branch (D1).
+    reasons: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -420,6 +418,7 @@ class RejectRequest:
             "reviewers_required": self.reviewers_required,
             "prompt_sha256": self.prompt_sha256,
             "created_at": self.created_at,
+            "reasons": self.reasons,
         }
         return _with_remote(payload, self.remote)
 
@@ -436,6 +435,7 @@ class RejectRequest:
             prompt_sha256=_str(data, "prompt_sha256"),
             created_at=_float(data, "created_at"),
             remote=_remote(data),
+            reasons=_optional_str(data, "reasons"),
         )
 
 
@@ -1668,6 +1668,28 @@ def record_review_stop(
     return STOP_RECORDED
 
 
+def clean_reasons(text: str) -> str:
+    """The requester's reasons for removing a branch, validated (vote 1, Plan 00637 D1).
+
+    Surrounding whitespace is dropped. Raises RejectRefusedError, naming the fix, for
+    empty text, text over ``MAX_REASONS_CHARS`` characters, or any control character
+    (a newline included), so the stored reasons can be quoted on one line.
+    """
+    reasons = text.strip()
+    if not reasons:
+        raise RejectRefusedError(
+            "no reasons given; say why this branch should be deleted "
+            "(`branch-reject request <name> --reasons '<why>'`)"
+        )
+    if len(reasons) > MAX_REASONS_CHARS:
+        raise RejectRefusedError(
+            f"the reasons are {len(reasons)} characters; shorten them to at most "
+            f"{MAX_REASONS_CHARS}"
+        )
+    _check_quotable("reasons", reasons)
+    return reasons
+
+
 def _check_quotable(label: str, text: str) -> None:
     for char in text:
         if unicodedata.category(char) in _REFUSED_CATEGORIES:
@@ -1716,7 +1738,7 @@ def compose_prompt(
             "",
             "The whole unmerged change, read-only: "
             f"`git log --patch {default_sha}..{tip}`. Removing this work deletes the "
-            "remote branch; only the recovery bundle the guard writes keeps it.",
+            "remote branch, and the daemon keeps no copy of it.",
         ]
     for sha, subject in commits:
         _check_quotable("commit subject", subject)
@@ -1802,11 +1824,16 @@ def issue_requests(
     branch: str,
     route: RejectRoute,
     *,
+    reasons: str,
     remote: str = "",
     pr_number: int | None = None,
     retire: bool = False,
 ) -> list[IssuedRequest]:
     """Admit a review of ``branch`` and store one request per reviewer required.
+
+    ``reasons`` is vote 1, the requester's own statement of why the branch should be
+    deleted (:func:`clean_reasons`); empty, over-long or control-character text
+    refuses before anything is read or stored.
 
     One nonce binds one reviewer agent, so a review needing two reviewers mints two
     requests. The caller must already have classified the branch as ``unproven`` with
@@ -1814,6 +1841,7 @@ def issue_requests(
     RejectRefusedError when admission refuses and RejectError when a fact cannot be
     read; nothing is stored in either case. Never touches the ledger.
     """
+    stated = clean_reasons(reasons)
     if route.default_ref is None:
         raise RejectError("a review request needs the resolved default branch")
     default_ref = route.default_ref
@@ -1864,6 +1892,7 @@ def issue_requests(
             prompt_sha256=prompt_digest(prompt),
             created_at=route.now,
             remote=remote,
+            reasons=stated,
         )
         issued.append(IssuedRequest(request=request, prompt=prompt))
     for item in issued:
@@ -1871,7 +1900,7 @@ def issue_requests(
     return issued
 
 
-# --- the recovery bundle -------------------------------------------------------------
+# --- the main checkout ---------------------------------------------------------------
 
 
 def main_checkout(repo: Path) -> Path:
@@ -1882,186 +1911,6 @@ def main_checkout(repo: Path) -> Path:
     if common.name != _GIT_DIR_NAME:
         raise RejectError(f"the git common directory {common} is not a checkout's .git")
     return common.parent.resolve()
-
-
-def bundle_path_for(
-    repo: Path, config: BranchRejectConfig, branch: str, tip: str, *, remote: str = ""
-) -> Path:
-    """``<main>/<bundle_dir>/<branch-slug>-<tip12>.bundle``.
-
-    A remote scope's bundle lives in ``<bundle_dir>/remotes/<remote>/``, a directory no
-    local slug can name, so a local and a remote bundle never share a path.
-    """
-    subject_ref(branch, remote)
-    slug = _SLUG_UNSAFE.sub("-", branch)
-    directory = main_checkout(repo) / config.bundle_dir
-    if remote:
-        directory = directory / _REMOTE_BUNDLE_DIR / remote
-    return directory / f"{slug}-{tip[:_TIP_IN_NAME]}.bundle"
-
-
-def sha256_of(path: Path) -> str:
-    """The file's sha256; raises RejectError when it cannot be read."""
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(_HASH_CHUNK), b""):
-                digest.update(chunk)
-    except OSError as exc:
-        raise RejectError(f"could not read {path}: {exc}") from exc
-    return digest.hexdigest()
-
-
-@dataclass(frozen=True)
-class BundleRecord:
-    """A bundle the guard wrote, and what it recorded about it at write time.
-
-    ``base`` is the default-branch commit the bundle was cut against: every
-    prerequisite the bundle names must be an ancestor of it, or the bundle leans on
-    a commit only the branch holds and restores nothing once the branch is gone.
-    """
-
-    path: Path
-    sha256: str
-    tip: str
-    base: str
-
-
-def bundle_prerequisites(path: Path) -> tuple[str, ...]:
-    """The commits a bundle requires the receiving repository to hold already.
-
-    Read from the bundle header (``-<oid>`` lines before the blank line). Raises
-    RejectError when the file cannot be read or holds no complete header.
-    """
-    try:
-        with path.open("rb") as handle:
-            head = handle.read(_HEADER_LIMIT)
-    except OSError as exc:
-        raise RejectError(f"could not read {path}: {exc}") from exc
-    end = head.find(b"\n\n")
-    if end < 0:
-        raise RejectError(f"{path} holds no complete bundle header")
-    prerequisites: list[str] = []
-    for raw in head[:end].split(b"\n")[1:]:
-        if raw.startswith(_FILTER_CAPABILITY):
-            raise RejectError(f"{path} is a filtered bundle, which omits objects")
-        if not raw.startswith(b"-"):
-            continue
-        oid = raw[1:].split(b" ", 1)[0].decode("ascii", errors="replace")
-        if not _OBJECT.fullmatch(oid):
-            raise RejectError(f"{path} names a prerequisite that is not an object id")
-        prerequisites.append(oid)
-    return tuple(prerequisites)
-
-
-def _prerequisite_problems(repo: Path, record: BundleRecord) -> list[str]:
-    try:
-        prerequisites = bundle_prerequisites(record.path)
-    except RejectError as exc:
-        return [f"the bundle header is not acceptable: {exc}"]
-    return [
-        f"the bundle prerequisite {oid[:12]} is not on the default branch at "
-        f"{record.base[:12]}, so the bundle restores nothing once the branch is gone"
-        for oid in prerequisites
-        if not _git_ok(repo, "merge-base", "--is-ancestor", oid, record.base)
-    ]
-
-
-def bundle_problems(
-    repo: Path, record: BundleRecord, branch: str, *, remote: str = ""
-) -> list[str]:
-    """Every reason the bundle cannot back a removal; an empty list is the only pass."""
-    ref = subject_ref(branch, remote)
-    if not record.path.is_file():
-        return [f"the bundle file is missing: {record.path}"]
-    problems: list[str] = []
-    if sha256_of(record.path) != record.sha256:
-        problems.append("the bundle's sha256 differs from the one recorded when it was written")
-    verify = run_git(repo, "bundle", "verify", str(record.path), timeout=_git_budget())
-    if verify.returncode != 0:
-        problems.append(f"git bundle verify failed: {verify.stderr.strip() or 'no detail'}")
-    heads = run_git(repo, "bundle", "list-heads", str(record.path), timeout=_git_budget())
-    wanted = f"{record.tip} {ref}"
-    if heads.returncode != 0 or wanted not in heads.stdout.splitlines():
-        problems.append(f"the bundle does not list {record.tip[:12]} as {ref}")
-    problems += _prerequisite_problems(repo, record)
-    return problems
-
-
-def write_bundle(
-    repo: Path,
-    branch: str,
-    tip: str,
-    default_sha: str,
-    config: BranchRejectConfig,
-    *,
-    remote: str = "",
-) -> BundleRecord:
-    """Write (or reuse) the branch's recovery bundle in the main checkout and verify it.
-
-    Never overwrites: an existing file at the path is verified and reused, and one
-    that does not verify refuses. ``remote`` names the scope (:func:`subject_ref`), and
-    the bundle then holds the tracking ref. Raises RejectError on every failure.
-    """
-    current = branch_tip(repo, branch, remote=remote)
-    if current != tip:
-        raise RejectError(f"{branch} is at {current[:12]}, not the expected {tip[:12]}")
-    path = bundle_path_for(repo, config, branch, tip, remote=remote)
-    # An unreadable path counts as present: it is then hashed, which raises, so the
-    # removal is refused rather than a bundle written over something unseen.
-    if not path_exists(path, unreadable_means=True):
-        _create_bundle(repo, subject_ref(branch, remote), default_sha, path)
-    record = BundleRecord(path=path, sha256=sha256_of(path), tip=tip, base=default_sha)
-    problems = bundle_problems(repo, record, branch, remote=remote)
-    if problems:
-        raise RejectError(f"the bundle at {path} is not sound: {'; '.join(problems)}")
-    if _written_sha256(path) != record.sha256:
-        # `git bundle verify` reads the header, not the pack, so a planted or altered
-        # file can pass every check above. Only bytes the guard wrote are trusted.
-        raise RejectError(
-            f"the bundle at {path} was not written by the guard, or changed since; "
-            "move it aside to let the guard write its own"
-        )
-    return record
-
-
-def _sha256_sidecar(path: Path) -> Path:
-    return path.with_name(f"{path.name}{_SIDECAR_SUFFIX}")
-
-
-def _written_sha256(path: Path) -> str | None:
-    sidecar = _sha256_sidecar(path)
-    if not sidecar.is_file():
-        return None
-    try:
-        return sidecar.read_text(encoding="utf-8").strip()
-    except OSError as exc:
-        raise RejectError(f"could not read {sidecar}: {exc}") from exc
-
-
-def _create_bundle(repo: Path, ref: str, default_sha: str, path: Path) -> None:
-    """Create the bundle of ``ref``, never overwriting, and record its sha256 beside it."""
-    tmp = path.with_name(f".{path.name}.{new_id()}.tmp")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _git_out(repo, "bundle", "create", str(tmp), ref, f"^{default_sha}")
-        path.hardlink_to(tmp)
-        _sha256_sidecar(path).write_text(sha256_of(path) + "\n", encoding="utf-8")
-    except OSError as exc:
-        raise RejectError(f"could not write the bundle {path}: {exc}") from exc
-    finally:
-        with suppress(FileNotFoundError, NotADirectoryError):
-            tmp.unlink()
-
-
-def restore_commands(branch: str, tip: str, bundle: Path, *, remote: str = "") -> tuple[str, str]:
-    """The fetch from the bundle, then ``git branch <name> <tip>`` (local scope) or
-    ``git push <remote> <tip>:refs/heads/<name>`` (remote scope)."""
-    full = subject_ref(branch, remote)
-    fetch = f"git fetch {shlex.quote(str(bundle))} {shlex.quote(f'{full}:{full}')}"
-    if remote:
-        return fetch, f"git push {remote} {tip}:{shlex.quote(branch_ref(branch))}"
-    return fetch, f"git branch {shlex.quote(branch)} {tip}"
 
 
 # --- the ledger ----------------------------------------------------------------------
@@ -2078,12 +1927,11 @@ class LedgerLine:
     reviewer_agent_ids: tuple[str, ...]
     reviewer_models: tuple[str, ...]
     reply_sha256s: tuple[str, ...]
-    bundle_path: str
-    bundle_sha256: str
-    restore_commands: tuple[str, ...]
     removed_at: float
     #: The removal's scope: empty for a local branch, else the remote (N763).
     remote: str = ""
+    #: Vote 1: why the requester wanted the branch gone (Plan 00637 Phase 4, D1).
+    reasons: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return _with_remote(self._payload(), self.remote)
@@ -2098,9 +1946,7 @@ class LedgerLine:
             "reviewer_agent_ids": list(self.reviewer_agent_ids),
             "reviewer_models": list(self.reviewer_models),
             "reply_sha256s": list(self.reply_sha256s),
-            "bundle_path": self.bundle_path,
-            "bundle_sha256": self.bundle_sha256,
-            "restore_commands": list(self.restore_commands),
+            "reasons": self.reasons,
             "removed_at": self.removed_at,
         }
 
@@ -2115,11 +1961,9 @@ class LedgerLine:
             reviewer_agent_ids=_strs(data, "reviewer_agent_ids"),
             reviewer_models=_strs(data, "reviewer_models"),
             reply_sha256s=_strs(data, "reply_sha256s"),
-            bundle_path=_str(data, "bundle_path"),
-            bundle_sha256=_str(data, "bundle_sha256"),
-            restore_commands=_strs(data, "restore_commands"),
             removed_at=_float(data, "removed_at"),
             remote=_remote(data),
+            reasons=_optional_str(data, "reasons"),
         )
 
 
@@ -2311,18 +2155,16 @@ def used_state(
 
 @dataclass(frozen=True)
 class RemovalApproval:
-    """Everything the guard recomputed that lets one ``unproven`` branch go.
-
-    ``bundle`` is None only on a dry run, which validates and writes nothing.
-    """
+    """Everything the guard recomputed that lets one ``unproven`` branch go."""
 
     branch: str
     tip: str
     default_sha: str
     verdicts: tuple[Verdict, ...]
-    bundle: BundleRecord | None
     #: The removal's scope: empty for a local branch, else the remote (N763).
     remote: str = ""
+    #: Vote 1: the requester's reasons, read from the requests the verdicts answer.
+    reasons: str = ""
 
 
 def _verdict_refusal(verdicts: Sequence[Verdict], problems: Mapping[str, list[str]]) -> str:
@@ -2342,7 +2184,6 @@ def approve_removal(
     route: RejectRoute,
     *,
     default_ref: str,
-    write: bool,
     pending: int = 0,
     remote: str = "",
 ) -> RemovalApproval:
@@ -2353,8 +2194,7 @@ def approve_removal(
     from the request) give the number of reviewers, so an older no-value verdict
     cannot meet a count a later failed review raised; any stored verdict for this tip judging ``keep`` refuses outright;
     the remaining verdicts each validate in full; the valid set meets the number from
-    distinct agents; and, unless ``write`` is False, the bundle is written and
-    verified against the default as it stands now.
+    distinct agents. The approval carries the requester's reasons from the requests.
 
     ``pending`` is the number of removals this same batch has already approved: none
     of them is in the ledger yet, and the rate must count them all the same.
@@ -2385,6 +2225,7 @@ def approve_removal(
     consumed = used.verdict_ids
     consumed_agents = used.agent_ids
     valid: list[Verdict] = []
+    stated: list[str] = []
     problems: dict[str, list[str]] = {}
     for verdict in verdicts:
         found = verdict_problems(
@@ -2405,36 +2246,35 @@ def approve_removal(
             raise RejectError(f"the request {verdict.nonce[:12]} vanished during the check")
         required = max(required, request.reviewers_required)
         valid.append(verdict)
+        if request.reasons and request.reasons not in stated:
+            stated.append(request.reasons)
     if not valid:
         raise RejectRefusedError(_verdict_refusal(verdicts, problems))
     set_problems = verdict_set_problems(valid, required=required)
     if set_problems:
         raise RejectRefusedError("; ".join(set_problems))
-    bundle = (
-        write_bundle(repo, branch, tip, default_sha, route.config, remote=remote) if write else None
-    )
+    if not stated:
+        raise RejectRefusedError(
+            "no reasons were stated for removing this branch (its request predates vote 1); "
+            "lodge a fresh branch-reject request that states why it should go"
+        )
     return RemovalApproval(
         branch=branch,
         tip=tip,
         default_sha=default_sha,
         verdicts=tuple(valid),
-        bundle=bundle,
         remote=remote,
+        reasons=" | ".join(stated),
     )
 
 
-def record_removal(repo: Path, approval: RemovalApproval, route: RejectRoute) -> LedgerLine:
-    """Re-verify the bundle and the verdicts' single use, then append the ledger line.
+def record_removal(approval: RemovalApproval, route: RejectRoute) -> LedgerLine:
+    """Re-check the verdicts' single use, then append the ledger line.
 
     Called after the tip re-check and BEFORE git is asked to delete (RULINGS.md
     section 1 item 5). Raises RejectError when anything no longer holds; the branch
     is then left in place.
     """
-    if approval.bundle is None:
-        raise RejectError("a dry-run approval cannot record a removal")
-    problems = bundle_problems(repo, approval.bundle, approval.branch, remote=approval.remote)
-    if problems:
-        raise RejectError(f"the bundle no longer verifies: {'; '.join(problems)}")
     ids = tuple(v.verdict_id for v in approval.verdicts)
     agents = tuple(v.reviewer.agent_id for v in approval.verdicts)
     entries = read_ledger_entries(route.ledger_path)
@@ -2450,13 +2290,9 @@ def record_removal(repo: Path, approval: RemovalApproval, route: RejectRoute) ->
         reviewer_agent_ids=tuple(v.reviewer.agent_id for v in approval.verdicts),
         reviewer_models=tuple(m for v in approval.verdicts for m in v.reviewer.models),
         reply_sha256s=tuple(v.reviewer.reply_sha256 for v in approval.verdicts),
-        bundle_path=str(approval.bundle.path),
-        bundle_sha256=approval.bundle.sha256,
-        restore_commands=restore_commands(
-            approval.branch, approval.tip, approval.bundle.path, remote=approval.remote
-        ),
         removed_at=route.now,
         remote=approval.remote,
+        reasons=approval.reasons,
     )
     # The exclusive claim is the single-use decision; the read above only names the
     # common case early. Of two checkouts racing on one verdict, exactly one claims it.

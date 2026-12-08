@@ -63,7 +63,11 @@ def _request(
     project: Path, capsys: pytest.CaptureFixture[str], **extra: Any
 ) -> tuple[int, str, str]:
     args = argparse.Namespace(
-        project_root=project, branch="novel", format="json", remote_only=True, **extra
+        project_root=project,
+        branch="novel",
+        format="json",
+        remote_only=True,
+        **{"reasons": "superseded by the merged rewrite", **extra},
     )
     code = cmd_branch_reject_request(args)
     out, err = capsys.readouterr()
@@ -114,9 +118,29 @@ def _verdict_for(store: RejectStore, nonce: str) -> None:
 
 
 def test_the_flag_is_parsed() -> None:
-    args = build_parser().parse_args(["branch-reject", "request", "novel", "--remote-only"])
+    args = build_parser().parse_args(
+        ["branch-reject", "request", "novel", "--remote-only", "--reasons", "why"]
+    )
     assert args.remote_only is True
-    assert build_parser().parse_args(["branch-reject", "request", "x"]).remote_only is False
+    assert args.reasons == "why"
+    plain = build_parser().parse_args(["branch-reject", "request", "x", "--reasons", "why"])
+    assert plain.remote_only is False
+
+
+def test_a_request_without_reasons_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as raised:
+        build_parser().parse_args(["branch-reject", "request", "novel"])
+    assert raised.value.code == 2
+    assert "--reasons" in capsys.readouterr().err
+
+
+def test_empty_reasons_are_refused_with_the_fix(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _gh(monkeypatch, FakeGh([_pr(oid=_tip(project))]))
+    code, _out, err = _request(project, capsys, reasons="  ")
+    assert code == 1
+    assert "--reasons" in err
 
 
 def test_a_closed_pr_branch_gets_a_remote_scope_request(
@@ -183,7 +207,8 @@ def test_a_no_value_verdict_unlocks_the_leased_remote_delete(
     assert code == 0, err
     assert "refs/heads/novel" not in _heads(project)
     assert f"git push {REMOTE} {tip}:refs/heads/novel" in out
-    assert "recovery bundle" in out
+    assert "requester's reasons: superseded by the merged rewrite" in out
+    assert "bundle" not in out
     (line,) = read_ledger(project / BranchesConfig().reject.ledger_path)
     assert line.remote == REMOTE
     digest = argparse.Namespace(project_root=project, format="text", mark_read=False)
