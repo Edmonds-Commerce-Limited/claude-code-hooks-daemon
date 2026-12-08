@@ -7,8 +7,8 @@ settings.json / forwarder sources drift from the single source of truth, so the
 class of bug can never silently reappear:
 
 - ``install.py::_DAEMON_FORWARDER_HOOKS`` (root installer generator/registrar)
-- the tracked ``.claude/settings.json`` template (copied verbatim by the shell
-  installers on install AND upgrade)
+- the tracked ``.claude/settings.template.json`` (the version-blind template the
+  shell installers deploy on install AND upgrade)
 - ``scripts/install/hooks_deploy.sh::_DAEMON_HOOK_BASENAMES`` (forwarder files the
   installer deploys + owns)
 

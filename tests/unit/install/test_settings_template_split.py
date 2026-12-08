@@ -107,3 +107,11 @@ def test_self_install_bootstrap_applies_the_gated_merge() -> None:
     text = (SCRIPTS / "bootstrap-self-install.sh").read_text(encoding="utf-8")
     assert "settings-merge" in text
     assert "--new-default .claude/settings.template.json" in text
+
+
+def test_bootstrap_warns_on_an_escalated_merge_and_aborts_on_other_failures() -> None:
+    """Exit 3 means nothing was written and a human should look; it must not stop the restart."""
+    text = (SCRIPTS / "bootstrap-self-install.sh").read_text(encoding="utf-8")
+    assert "merge_status=$?" in text
+    assert '"$merge_status" -eq 3' in text
+    assert 'exit "$merge_status"' in text

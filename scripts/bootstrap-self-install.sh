@@ -81,9 +81,18 @@ echo "Wrote .claude/hooks-daemon.env"
 # template through the gated merge adds `onFailure: "block"` to the decision
 # hooks only when the installed Claude Code is known to honour it, and is a
 # no-op otherwise or when the file is already current.
+#
+# Exit 3 means the merge refused and wrote nothing (a human should look); that
+# is a warning, not a reason to skip the daemon restart. Any other failure stops.
+merge_status=0
 "$VENV_DIR/bin/python" -m claude_code_hooks_daemon.daemon.cli settings-merge \
     --client .claude/settings.json --new-default .claude/settings.template.json \
-    --old-default .claude/settings.template.json
+    --old-default .claude/settings.template.json || merge_status=$?
+if [ "$merge_status" -eq 3 ]; then
+    echo "WARNING: .claude/settings.json was left unchanged and needs attention (see above)." >&2
+elif [ "$merge_status" -ne 0 ]; then
+    exit "$merge_status"
+fi
 
 ./bin/hooks-daemon restart
 ./bin/hooks-daemon status

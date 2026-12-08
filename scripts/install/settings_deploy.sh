@@ -72,6 +72,48 @@ _sd_omit_permission_surface() {
 }
 
 #
+# _sd_gated_merge() - Pass a file that equals the template through the version gate
+#
+# The shipped template never carries `onFailure` (Plan 00650): only the merge
+# knows the installed Claude Code and adds the field when that version is known
+# to honour it. A verbatim copy, or a client file that already equals the
+# template, would otherwise never meet that gate. With the template as its own
+# baseline the merge changes nothing but what the gate decides. Without an
+# interpreter the file stays version-blind, which every Claude Code accepts.
+#
+# Args:
+#   $1 - source: the template
+#   $2 - target: the client's settings.json
+#   $3 - venv_python: interpreter that can import the daemon, or ""
+# Returns: 0 when merged or nothing to do; SETTINGS_MERGE_ESCALATED (with a
+#   warning) when the merge refused; 1 when it failed.
+#
+_sd_gated_merge() {
+    local source="$1"
+    local target="$2"
+    local venv_python="$3"
+    if [ -z "$venv_python" ] || [ ! -x "$venv_python" ]; then
+        print_verbose "No daemon interpreter; settings.json left without a version-gated merge"
+        return 0
+    fi
+    local merge_status=0
+    "$venv_python" -m claude_code_hooks_daemon.daemon.cli settings-merge \
+        --client "$target" --new-default "$source" --old-default "$source" ||
+        merge_status=$?
+    case "$merge_status" in
+        0) return 0 ;;
+        "$SETTINGS_MERGE_ESCALATED")
+            print_warning "settings.json needs a human; see the message above."
+            return "$SETTINGS_MERGE_ESCALATED"
+            ;;
+        *)
+            print_error "Could not apply the version-gated merge to $target - aborting"
+            return 1
+            ;;
+    esac
+}
+
+#
 # deploy_settings_json() - Merge settings.json, reporting anything it changes
 #
 # The daemon owns the wired-hook block; the client owns everything else in the
@@ -124,7 +166,8 @@ deploy_settings_json() {
             return 1
         fi
         print_success "Installed settings.json"
-        return 0
+        _sd_gated_merge "$source" "$target" "$venv_python"
+        return $?
     fi
 
     # An identical file has nothing to merge INTO and nothing to lose, so this
@@ -133,7 +176,8 @@ deploy_settings_json() {
     # never needed.
     if [ "$omit_surface" -eq 0 ] && cmp -s "$source" "$target"; then
         print_verbose "settings.json already matches the daemon's"
-        return 0
+        _sd_gated_merge "$source" "$target" "$venv_python"
+        return $?
     fi
 
     # A first install under the switch has no client file to back up or merge
