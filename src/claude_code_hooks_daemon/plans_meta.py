@@ -418,8 +418,9 @@ def mount(meta: PlansMeta) -> MountReport:
             number is already a real folder in the tree.
     """
     _require_enabled(meta)
-    created_branch = _create_or_fetch_branch(meta)
-    created_worktree = _ensure_worktree(meta)
+    with _plans_lock(meta):
+        created_branch = _create_or_fetch_branch(meta)
+        created_worktree = _ensure_worktree(meta)
     _ensure_worktree_ignored(meta)
     linked, unlinked = _sync_links(meta)
     hook = _install_hook(meta)

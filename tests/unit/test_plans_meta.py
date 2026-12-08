@@ -6,6 +6,7 @@ what git does, so a mock would prove nothing (see TRIALS.md T17, T18).
 
 from __future__ import annotations
 
+import fcntl
 import os
 import subprocess
 import threading
@@ -105,6 +106,19 @@ class TestMount:
         gitattributes = (meta.worktree / ".gitattributes").read_text()
         assert "/README.md merge=union" in gitattributes
         assert _git(meta.worktree, "status", "--porcelain").stdout == ""
+
+    def test_mount_waits_for_the_plans_lock(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("claude_code_hooks_daemon.plans_meta._LOCK_WAIT_SECONDS", 0.2)
+        meta = _meta_for(project)
+        with (project / ".git" / "hooksdaemon-plans.lock").open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            with pytest.raises(PlansError, match="timed out waiting for the plans lock"):
+                mount(meta)
+        assert (
+            _git(project, "rev-parse", "--verify", "--quiet", "plans", check=False).returncode == 1
+        )
 
     def test_second_mount_changes_nothing(self, project: Path) -> None:
         meta = _meta_for(project)
