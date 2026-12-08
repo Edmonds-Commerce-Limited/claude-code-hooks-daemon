@@ -214,16 +214,20 @@ default, so the setting reaches this repo's sessions and no client's. It takes
 effect at the next session launch, never in a running session.
 
 - **Off for one session**: set `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` on the
-  host before launching; a host value overrides the file's default.
+  host before launching; a host value overrides the file's default. Keep it
+  at `1` to resume (`--resume`, `--continue`) a session that was started in
+  Code Mode: Claude Code refuses that resume while Code Mode is off.
 - **Off for the repo**: remove the `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` line
   from `.claude/ccy/ccy.env`.
 
 The daemon's guards register their decision hooks (`PreToolUse` and
 `PermissionRequest`) with `"onFailure": "block"` whenever the installed Claude
 Code honours that field, so a forwarder crash refuses a script's tool call
-instead of letting it through. Agent definitions that do real work list `REPL`
-in their `tools:` so they run inside Code Mode; read-only reviewers keep their
-narrow lists. Background: Plan 00650.
+instead of letting it through. The agents that run long multi-step Bash and
+search work (`python-developer`, `qa-fixer`, `release-agent`,
+`transcript-inspector`) list `REPL` in their `tools:` so they run inside Code
+Mode. The reviewers and the QA runners keep their narrow lists. Background:
+Plan 00650.
 
 ### Source Code
 
