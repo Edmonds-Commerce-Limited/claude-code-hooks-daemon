@@ -19,7 +19,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -33,6 +33,12 @@ from claude_code_hooks_daemon.constants.branch_guard import (
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.branch_block import (
+    BranchBlockError,
+    blocker_resolved,
+    default_lookups,
+    read_block_records,
+)
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
     DormancyStage,
@@ -54,9 +60,11 @@ from claude_code_hooks_daemon.core.branch_keep import (
     completion_state,
 )
 from claude_code_hooks_daemon.core.branch_park import (
+    EXPIRED_PARK_ROUTES,
     ParkRecord,
     is_park_residue,
     park_covers_tip,
+    park_expired,
     park_marked_refs,
     read_park_records,
 )
@@ -397,7 +405,34 @@ def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     return result.returncode == 0
 
 
-def _with_standing_parks(repo: Path, config: BranchesConfig, refs: list[_Ref]) -> list[_Ref]:
+def expired_park_names(
+    records: Mapping[str, ParkRecord], config: BranchesConfig, *, now: float | None = None
+) -> frozenset[str]:
+    """Branches whose park record has used up ``parked.max_age_days`` in total (D9).
+
+    ``parked.mode: off`` watches no park, so nothing expires then.
+    """
+    if config.parked.mode == "off":
+        return frozenset()
+    moment = time.time() if now is None else now
+    max_age = config.effective_pool_max_age(Pool.PARKED)
+    return frozenset(
+        name for name, record in records.items() if park_expired(record, max_age, now=moment)
+    )
+
+
+def expired_park_lines(names: Sequence[str]) -> tuple[str, ...]:
+    """The creation guard's naming of expired parks: each counts as open work, two routes."""
+    return tuple(
+        f"{name}: parked past branches.parked.max_age_days in total, so it counts as open "
+        f"work. {EXPIRED_PARK_ROUTES[0].upper()}{EXPIRED_PARK_ROUTES[1:]}."
+        for name in sorted(names)
+    )
+
+
+def _with_standing_parks(
+    repo: Path, config: BranchesConfig, refs: list[_Ref], records: Mapping[str, ParkRecord]
+) -> list[_Ref]:
     """``refs`` with each remote copy that sits behind a standing local park marked parked.
 
     A park whose push was rejected leaves the park commit only in the local
@@ -408,8 +443,11 @@ def _with_standing_parks(repo: Path, config: BranchesConfig, refs: list[_Ref]) -
     copy is then the park's own past, because its tip is an ancestor of the park
     commit.
     """
-    records = read_park_records(repo)
     max_age = config.effective_pool_max_age(Pool.PARKED)
+    expired = expired_park_names(records, config)
+    # Past its total parked time the work is open, whatever its tip says (Plan 00637 D9).
+    refs = [replace(ref, parked=False) if ref.name in expired else ref for ref in refs]
+    records = {name: record for name, record in records.items() if name not in expired}
     standing = {
         ref.name: record
         for ref in refs
@@ -1083,23 +1121,59 @@ def _kept_lines(kept: list[_KeptWork], config: BranchesConfig) -> list[str]:
     return lines
 
 
+def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
+    """Branches blocked on a blocker that has not resolved: in no capped pool (Plan 00637 D10).
+
+    A blocker that cannot be read counts as resolved, so the branch stays counted as open.
+    """
+    standing: frozenset[str] = frozenset()
+    try:
+        records = read_block_records(repo)
+        if records:
+            lookups = default_lookups(repo, default)
+            standing = frozenset(
+                name
+                for name, record in records.items()
+                if not blocker_resolved(repo, record, lookups, blocks=records)
+            )
+    except BranchBlockError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch_creation: the blocks could not be read, so every branch is counted "
+            "as open work rather than hidden from the pool",
+        )
+    return standing
+
+
 def _pool_groups(
     repo: Path,
     config: BranchesConfig,
     refs: list[_Ref],
     default: str | None,
     labels: Labels,
+    parks: Mapping[str, ParkRecord],
     kept: frozenset[str] = frozenset(),
 ) -> list[_Work]:
     """Every connected piece of work with its pool: the one builder verdict and report use.
 
+    ``parks`` is the park records, read once by the caller (one git config process).
     A branch in ``kept`` (a vote-3 ``complete`` holds it, D7) is open work even when
     parked: completion work counts in the open pool until it merges.
     """
+    blocked = _standing_blocks(repo, default)
     work_refs = _with_standing_parks(
         repo,
         config,
-        _owned_refs(repo, [ref for ref in refs if is_work_branch(ref.name, config, default)]),
+        _owned_refs(
+            repo,
+            [
+                ref
+                for ref in refs
+                if is_work_branch(ref.name, config, default) and ref.name not in blocked
+            ],
+        ),
+        parks,
     )
     work_refs = [replace(ref, parked=False) if ref.name in kept else ref for ref in work_refs]
     merged = _merged_refnames(repo, config, refs, default)
@@ -1150,7 +1224,8 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     keeps, _ = _completion_keeps(repo, config)
     kept_work = _kept_work(repo, keeps, default, config, time.time())
     kept = frozenset(work.keep.branch for work in kept_work)
-    for work in _pool_groups(repo, config, refs, default, labels or {}, kept):
+    parks = read_park_records(repo)
+    for work in _pool_groups(repo, config, refs, default, labels or {}, parks, kept):
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
@@ -1228,8 +1303,15 @@ def creation_report(
     moment = time.time() if now is None else now
     keeps, keeps_unread = _completion_keeps(repo, config)
     kept_work = _kept_work(repo, keeps, default, config, moment)
+    parks = read_park_records(repo)
     all_groups = _pool_groups(
-        repo, config, refs, default, labels, frozenset(work.keep.branch for work in kept_work)
+        repo,
+        config,
+        refs,
+        default,
+        labels,
+        parks,
+        frozenset(work.keep.branch for work in kept_work),
     )
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)
@@ -1254,8 +1336,18 @@ def creation_report(
     kept_lines = _kept_lines(kept_work, config)
     if keeps_unread:
         kept_lines.append(f"  completion records could not be read: {keeps_unread}")
+    expired_lines = expired_park_lines(
+        sorted({work.name for work in groups} & expired_park_names(parks, config, now=moment))
+    )
     if not (
-        over_cap or duplicates or blocking or noisy or over_parked or over_merged or kept_lines
+        over_cap
+        or duplicates
+        or blocking
+        or noisy
+        or over_parked
+        or over_merged
+        or kept_lines
+        or expired_lines
     ):
         return CreationReport()
     worktrees = worktrees_by_branch(repo)
@@ -1266,6 +1358,8 @@ def creation_report(
             "merged, and counts as open work until it does:"
         )
         sections.append(ReportSection(None, False, True, (header, *kept_lines)))
+    if expired_lines:
+        sections.append(ReportSection(None, False, True, expired_lines))
     if duplicates:
         duplicate_lines = tuple(
             f"A branch for this work may already exist: {_detail(work, moment, worktrees)}"

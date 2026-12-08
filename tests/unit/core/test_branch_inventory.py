@@ -137,7 +137,7 @@ def fixture_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     _branch_from(repo, "parked")
     _commit(repo, "pk", 40, lines=3)
-    _park(repo, 35)
+    _park(repo, 20)
 
     _branch_from(repo, "dormant-nowhere")
     _commit(repo, "dn", 31)

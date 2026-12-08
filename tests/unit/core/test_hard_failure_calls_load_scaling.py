@@ -107,6 +107,7 @@ class TestParkAndKeepRemoteCalls:
             patch.object(branch_park, "run_git", _recorder(seen)),
             patch.object(branch_park, "_write_park_commit", return_value="n" * 40),
             patch.object(branch_park, "_refuse_same_reason"),
+            patch.object(branch_park, "_note_park_history"),
             patch(_LOAD_PATH, return_value=_SATURATED),
         ):
             branch_park._park_remote_only(

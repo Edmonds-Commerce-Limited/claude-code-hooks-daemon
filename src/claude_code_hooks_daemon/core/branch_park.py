@@ -20,8 +20,8 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -36,6 +36,8 @@ from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 logger = logging.getLogger(__name__)
 
 _SECONDS_PER_DAY = 86400
+#: The remote whose HEAD names the default branch when a caller does not say.
+_DEFAULT_REMOTE = "origin"
 _HEADS = "refs/heads/"
 _REMOTES = "refs/remotes/"
 
@@ -70,6 +72,52 @@ class BranchParkSameReason(BranchParkError):
     """The tip already carries this exact ``Parked-Reason``; a re-park needs a new one."""
 
 
+class BranchParkExpired(BranchParkError):
+    """The park clock of this work ran out; it can no longer be re-parked (Plan 00637 D9)."""
+
+
+#: The two ways out of an expired park, said the same by every guard that names it.
+EXPIRED_PARK_ROUTES = (
+    "resume and complete it, or request its removal with `branch-reject request <branch>` "
+    "(an adversarial review decides whether it holds value)"
+)
+
+#: The park history of one piece of work is a ``[hooksdaemon "park-<first tip>"]`` section of
+#: git config, so it depends on neither a branch name nor the branch existing: copying a
+#: branch, deleting the original and parking the copy is the same work with the same clock.
+_HISTORY_SECTION = "hooksdaemon"
+_HISTORY_PREFIX = "park-"
+_FIRST_AT = "firstat"
+_PAUSED = "paused"
+_BLOCKED_AT = "blockedat"
+_NAMES = "names"
+_COMMITS = "commits"
+_HISTORY_LEAVES = (_FIRST_AT, _PAUSED, _BLOCKED_AT, _NAMES, _COMMITS)
+#: The most unique commits a history remembers (the newest ones).
+_MAX_HISTORY_COMMITS = 200
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class ParkHistory:
+    """The park clock of one piece of work: first park, paused time, and who has carried it.
+
+    Outlives an unpark and a branch delete (only a merge ends it): parking, resuming and
+    parking again is one piece of work with one clock. ``first_tip`` is the tip the work
+    stood at when it was first parked, ``names`` every branch name it was parked under and
+    ``commits`` its unique commits then. ``paused_seconds`` is the time blocked work
+    (Plan 00637 D10) did not run the clock, and ``blocked_at`` the start of a block that
+    still stands.
+    """
+
+    first_parked_at: int
+    first_tip: str
+    paused_seconds: int = 0
+    names: tuple[str, ...] = ()
+    commits: tuple[str, ...] = ()
+    blocked_at: int | None = None
+
+
 @dataclass(frozen=True)
 class ParkResult:
     """The new tip and whether the fast-forward push landed."""
@@ -90,6 +138,12 @@ class ParkRecord:
     reason: str
     parked_at: int
     parked_by: str
+    #: When the work was first parked (:class:`ParkHistory`); None reads as ``parked_at``.
+    first_parked_at: int | None = None
+    #: Seconds a block (Plan 00637 D10) paused the park clock.
+    paused_seconds: int = 0
+    #: Start of a block that still stands: the clock is frozen there.
+    blocked_at: int | None = None
 
 
 def _record_key(name: str, key: str) -> str:
@@ -115,32 +169,127 @@ def read_park_record(repo: Path, name: str) -> ParkRecord | None:
     return read_park_records(repo).get(name)
 
 
-def read_park_records(repo: Path) -> dict[str, ParkRecord]:
-    """Every complete, readable park record in ``repo``, by branch name, in ONE git process.
+def read_park_records(repo: Path, remote: str = _DEFAULT_REMOTE) -> dict[str, ParkRecord]:
+    """Every complete, readable park record in ``repo``, by branch name.
+
+    Costs one git process to read the config fields, plus a few more per record that has
+    park history (one to relate each history to the branch tip).
 
     A branch with an incomplete record, or one whose ``ParkedAt`` is not an integer,
     is left out: an unreadable record is not a park, so every guard judges that
     branch as unparked, which is never laxer than the record it could not read.
+
+    A record carries the clock of a history only when the work at the branch's tip (the
+    park commit, when the branch is gone) is that history's work (`_history_relates`):
+    a reused branch name inherits nothing.
     """
-    pattern = rf"^branch\..+\.({'|'.join(k.lower() for k in _RECORD_KEYS)})$"
+    branch_fields, section_fields = _read_config_fields(repo)
+    histories = _histories_from_sections(section_fields)
+    records: dict[str, ParkRecord] = {}
+    for name, found in branch_fields.items():
+        record = _record_from_fields(name, found)
+        if record is None:
+            continue
+        history = _related_history(repo, histories.values(), name, record, remote)
+        if history is not None:
+            record = replace(
+                record,
+                first_parked_at=history.first_parked_at,
+                paused_seconds=history.paused_seconds,
+                blocked_at=history.blocked_at,
+            )
+        records[name] = record
+    return records
+
+
+def read_park_histories(repo: Path) -> dict[str, ParkHistory]:
+    """Every readable park history in ``repo``, by the work's first tip."""
+    return _histories_from_sections(_read_config_fields(repo)[1])
+
+
+def park_history_for(repo: Path, name: str) -> ParkHistory | None:
+    """The park history of the work ``name`` was parked as, or None when it never was."""
+    return _history_carrying(read_park_histories(repo).values(), name)
+
+
+def _related_history(
+    repo: Path, histories: Iterable[ParkHistory], name: str, record: ParkRecord, remote: str
+) -> ParkHistory | None:
+    """The oldest history that carried ``name`` and whose work ``name``'s tip still holds."""
+    carried = [history for history in histories if name in history.names]
+    if not carried:
+        return None
+    verified = run_git(repo, "rev-parse", "--verify", "--quiet", f"{_HEADS}{name}^{{commit}}")
+    tip = verified.stdout.strip() if verified.returncode == 0 else record.sha
+    commits = _unique_commits(repo, tip, remote)
+    default = default_ref_of(repo, remote)
+    related = [h for h in carried if _history_relates(repo, h, tip, commits, default)]
+    return min(related, key=lambda history: history.first_parked_at, default=None)
+
+
+def _history_carrying(histories: Iterable[ParkHistory], name: str) -> ParkHistory | None:
+    """The oldest history that ``name`` was parked under."""
+    carried = [history for history in histories if name in history.names]
+    return min(carried, key=lambda history: history.first_parked_at, default=None)
+
+
+_SECTION_KEY = re.compile(
+    rf"{_HISTORY_SECTION}\.{_HISTORY_PREFIX}(?P<tip>[0-9a-f]+)\.(?P<leaf>[a-z]+)"
+)
+
+
+def _read_config_fields(
+    repo: Path,
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+    """The park record leaves by branch and the history leaves by first tip, in ONE git process."""
+    leaves = "|".join(key.lower() for key in _RECORD_KEYS)
+    history_leaves = "|".join(_HISTORY_LEAVES)
+    pattern = (
+        rf"^(branch\..+\.({leaves})|{_HISTORY_SECTION}\.{_HISTORY_PREFIX}[0-9a-f]+"
+        rf"\.({history_leaves}))$"
+    )
     result = run_git(repo, "config", "-z", "--get-regexp", pattern)
     if result.returncode == _CONFIG_KEY_ABSENT:
-        return {}
+        return {}, {}
     if result.returncode != 0:
         raise BranchParkError(f"git config --get-regexp failed: {result.stderr.strip()}")
-    fields: dict[str, dict[str, str]] = {}
+    branches: dict[str, dict[str, str]] = {}
+    sections: dict[str, dict[str, str]] = {}
     for entry in result.stdout.split("\0"):
         key, _sep, value = entry.partition("\n")
-        if not key.startswith("branch."):
+        if key.startswith("branch."):
+            name, _dot, leaf = key[len("branch.") :].rpartition(".")
+            branches.setdefault(name, {})[leaf] = value
+        elif (matched := _SECTION_KEY.fullmatch(key)) is not None:
+            sections.setdefault(matched["tip"], {})[matched["leaf"]] = value
+    return branches, sections
+
+
+def _histories_from_sections(sections: dict[str, dict[str, str]]) -> dict[str, ParkHistory]:
+    """The histories the lower-cased config leaves in ``sections`` hold, by first tip.
+
+    An incomplete history, or one with a non-integer time, is logged and ignored: the
+    clock then runs from the record's own park time.
+    """
+    histories: dict[str, ParkHistory] = {}
+    for tip, found in sections.items():
+        at, paused = found.get(_FIRST_AT, "").strip(), found.get(_PAUSED, "0").strip()
+        blocked = found.get(_BLOCKED_AT, "").strip()
+        if _INTEGER.fullmatch(at) is None or _INTEGER.fullmatch(paused) is None:
+            logger.warning("park history of %s has a non-integer time; ignored", tip)
             continue
-        name, _dot, leaf = key[len("branch.") :].rpartition(".")
-        fields.setdefault(name, {})[leaf] = value
-    records: dict[str, ParkRecord] = {}
-    for name, found in fields.items():
-        record = _record_from_fields(name, found)
-        if record is not None:
-            records[name] = record
-    return records
+        if blocked and _INTEGER.fullmatch(blocked) is None:
+            logger.warning("park history of %s has a non-integer block time; ignored", tip)
+            continue
+        histories[tip] = ParkHistory(
+            int(at),
+            tip,
+            int(paused),
+            tuple(found.get(_NAMES, "").split()),
+            tuple(found.get(_COMMITS, "").split()),
+            int(blocked) if blocked else None,
+        )
+    return histories
 
 
 def _record_from_fields(name: str, found: dict[str, str]) -> ParkRecord | None:
@@ -153,6 +302,83 @@ def _record_from_fields(name: str, found: dict[str, str]) -> ParkRecord | None:
         logger.warning("park record of %s has a non-integer %s; ignored", name, _AT_KEY)
         return None
     return ParkRecord(sha.strip(), reason.strip(), int(at.strip()), by.strip())
+
+
+def _history_key(first_tip: str, leaf: str) -> str:
+    return f"{_HISTORY_SECTION}.{_HISTORY_PREFIX}{first_tip}.{leaf}"
+
+
+def write_park_history(repo: Path, history: ParkHistory) -> None:
+    """Write one work's park history into git config (the section is named by its first tip)."""
+    values = {
+        _FIRST_AT: str(history.first_parked_at),
+        _PAUSED: str(history.paused_seconds),
+        _NAMES: " ".join(history.names),
+        _COMMITS: " ".join(history.commits),
+    }
+    for leaf, value in values.items():
+        _config_write(repo, _history_key(history.first_tip, leaf), value)
+    if history.blocked_at is None:
+        if park_history_blocked(repo, history.first_tip):
+            _config_write(repo, "--unset-all", _history_key(history.first_tip, _BLOCKED_AT))
+    else:
+        _config_write(repo, _history_key(history.first_tip, _BLOCKED_AT), str(history.blocked_at))
+
+
+def park_history_blocked(repo: Path, first_tip: str) -> bool:
+    """Whether the history of ``first_tip`` carries a block start in git config."""
+    result = run_git(repo, "config", "--get", _history_key(first_tip, _BLOCKED_AT))
+    return result.returncode == 0
+
+
+def clear_park_history(repo: Path, name: str) -> None:
+    """Remove the park history of the work ``name`` carried: it merged, so the work is done."""
+    history = park_history_for(repo, name)
+    if history is not None:
+        _remove_history(repo, history)
+
+
+def _remove_history(repo: Path, history: ParkHistory) -> None:
+    """Unset every config leaf of ``history``."""
+    for leaf in _HISTORY_LEAVES:
+        key = _history_key(history.first_tip, leaf)
+        if run_git(repo, "config", "--get", key).returncode == 0:
+            _config_write(repo, "--unset-all", key)
+
+
+def begin_park_block(repo: Path, name: str, *, now: float) -> None:
+    """Freeze the park clock of the work ``name`` carried: a block starts (Plan 00637 D10)."""
+    history = park_history_for(repo, name)
+    if history is not None and history.blocked_at is None:
+        write_park_history(repo, replace(history, blocked_at=int(now)))
+
+
+def end_park_block(repo: Path, name: str, *, now: float) -> None:
+    """Resume the park clock where it left off: the blocked time joins ``paused_seconds``."""
+    history = park_history_for(repo, name)
+    if history is not None and history.blocked_at is not None:
+        paused = history.paused_seconds + max(0, int(now) - history.blocked_at)
+        write_park_history(repo, replace(history, paused_seconds=paused, blocked_at=None))
+
+
+def park_age_days(record: ParkRecord, *, now: float) -> float:
+    """Days the park clock has run: from the FIRST park of the work, minus paused time.
+
+    A block that still stands (Plan 00637 D10) freezes the clock at its start. A block whose
+    blocker has resolved is still "standing" here until ``announce_ended_blocks`` (the
+    SessionStart sweep and ``branch-sweep``) or ``branch-block --clear`` ends it: the moment
+    an issue, PR or plan resolved is not recorded, so no honest pause end can be computed
+    before then. The pause therefore runs to the sweep, which errs toward the owner of the
+    work, and the sweep adds the full blocked time to ``paused_seconds``.
+    """
+    start = record.parked_at if record.first_parked_at is None else record.first_parked_at
+    end = now if record.blocked_at is None else min(now, record.blocked_at)
+    return max(0.0, end - start - record.paused_seconds) / _SECONDS_PER_DAY
+
+
+def park_expired(record: ParkRecord, max_age_days: int, *, now: float) -> bool:
+    """Whether the work's total parked time is past ``max_age_days`` (Plan 00637 D9)."""
+    return park_age_days(record, now=now) > max_age_days
 
 
 def clear_park_record(repo: Path, name: str) -> ParkRecord | None:
@@ -213,7 +439,9 @@ def park_covers_tip(
     return is_ancestor(park.sha, tip)
 
 
-def announce_ended_parks(repo: Path, *, max_age_days: int) -> list[str]:
+def announce_ended_parks(
+    repo: Path, *, max_age_days: int, remote: str = _DEFAULT_REMOTE
+) -> list[str]:
     """Report each park that has ended, then remove its record, so it is said once.
 
     A park ends when the branch is gone, its tip does not build on the park
@@ -230,6 +458,9 @@ def announce_ended_parks(repo: Path, *, max_age_days: int) -> list[str]:
         return probe.returncode == 0
 
     lines: list[str] = []
+    # A history is cleared only once the default holds all of its work: a branch that is gone
+    # but not merged leaves its work parked, and the same work parked under another name
+    # keeps the clock.
     for name in _recorded_park_names(repo):
         record = read_park_record(repo, name)
         if record is None:
@@ -241,7 +472,18 @@ def announce_ended_parks(repo: Path, *, max_age_days: int) -> list[str]:
             continue
         clear_park_record(repo, name)
         lines.append(f"Park cleared: {name} ({record.reason})")
+    _clear_merged_histories(repo, remote)
     return lines
+
+
+def _clear_merged_histories(repo: Path, remote: str) -> None:
+    """Remove every park history whose work the default branch already contains."""
+    default = default_ref_of(repo, remote)
+    if default is None:
+        return
+    for history in read_park_histories(repo).values():
+        if _history_merged(repo, history, default):
+            _remove_history(repo, history)
 
 
 def _config_write(repo: Path, *args: str) -> None:
@@ -559,6 +801,146 @@ def _refuse_same_reason(repo: Path, tip: str, name: str, reason: str) -> None:
         )
 
 
+def default_ref_of(repo: Path, remote: str) -> str | None:
+    """The ref a branch's unique commits are counted from: the remote's HEAD, else a local main."""
+    head = run_git(repo, "symbolic-ref", "--quiet", f"{_REMOTES}{remote}/HEAD")
+    if head.returncode == 0 and head.stdout.strip():
+        return head.stdout.strip()
+    for candidate in ("main", "master"):
+        found = run_git(repo, "rev-parse", "--verify", "--quiet", f"{_HEADS}{candidate}")
+        if found.returncode == 0:
+            return f"{_HEADS}{candidate}"
+    return None
+
+
+def _unique_commits(repo: Path, tip: str, remote: str) -> tuple[str, ...]:
+    """The commits ``tip`` holds beyond the default branch (the newest ``_MAX_HISTORY_COMMITS``).
+
+    A tip the default already holds has none: it is not work of its own, so it matches no
+    history. When the default cannot be found or git cannot list them, the tip alone stands
+    for the work.
+    """
+    default = default_ref_of(repo, remote)
+    if default is None:
+        return (tip,)
+    listing = run_git(
+        repo, "rev-list", f"--max-count={_MAX_HISTORY_COMMITS}", tip, "--not", default
+    )
+    if listing.returncode != 0:
+        return (tip,)
+    return tuple(listing.stdout.split())
+
+
+def _history_of_same_work(
+    repo: Path, tip: str, remote: str
+) -> tuple[ParkHistory | None, tuple[str, ...]]:
+    """The park history of the work at ``tip`` belongs to, and the tip's unique commits.
+
+    A history relates to a branch only through work the default branch does not hold: a
+    commit the tip has beyond the default that the history remembers, or a tip built on a
+    first-parked tip the default does not contain. A name match alone relates nothing, and
+    a history whose work already merged relates to no later branch. The histories are keyed
+    by the work, not a branch name, so deleting or renaming the branch changes nothing. The
+    oldest related history is the work's clock. None when the work was never parked.
+    """
+    commits = _unique_commits(repo, tip, remote)
+    default = default_ref_of(repo, remote)
+    related = [
+        history
+        for history in read_park_histories(repo).values()
+        if _history_relates(repo, history, tip, commits, default)
+    ]
+    found = min(related, key=lambda history: history.first_parked_at, default=None)
+    return found, commits
+
+
+def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    """Whether ``ancestor`` is reachable from ``descendant``; False when git cannot say."""
+    return run_git(repo, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
+
+
+def _history_relates(
+    repo: Path, history: ParkHistory, tip: str, commits: Iterable[str], default: str | None
+) -> bool:
+    """Whether the work at ``tip`` (its unmerged ``commits``) is the work ``history`` clocks.
+
+    ``commits`` are beyond the default, so a shared one is unmerged work by construction. The
+    first-parked tip counts only while the default does not contain it.
+    """
+    if set(commits) & set(history.commits):
+        return True
+    if default is not None and _is_ancestor(repo, history.first_tip, default):
+        return False
+    return _is_ancestor(repo, history.first_tip, tip)
+
+
+def _unmerged(repo: Path, commits: Iterable[str], default: str | None) -> tuple[str, ...]:
+    """The ``commits`` the default does not contain, in order (all of them when git cannot say)."""
+    wanted = tuple(dict.fromkeys(commits))
+    if default is None or not wanted:
+        return wanted
+    listing = run_git(repo, "rev-list", *wanted, "--not", default)
+    if listing.returncode != 0:
+        return wanted
+    beyond = set(listing.stdout.split())
+    return tuple(sha for sha in wanted if sha in beyond)
+
+
+def _history_merged(repo: Path, history: ParkHistory, default: str) -> bool:
+    """Whether the default holds the whole work of ``history`` (git unable to say is no)."""
+    if not _is_ancestor(repo, history.first_tip, default):
+        return False
+    return not _unmerged(repo, history.commits, default)
+
+
+def _total_elapsed_days(history: ParkHistory) -> float:
+    """Days the work has been parked, the paused time left out, a block's freeze honoured."""
+    end = time.time() if history.blocked_at is None else history.blocked_at
+    return max(0.0, end - history.first_parked_at - history.paused_seconds) / _SECONDS_PER_DAY
+
+
+def _refuse_expired(repo: Path, name: str, tip: str, max_age_days: int, remote: str) -> None:
+    """Raise when the work at ``tip`` has been parked, in total, longer than ``max_age_days``."""
+    history, _commits = _history_of_same_work(repo, tip, remote)
+    if history is None:
+        standing = read_park_record(repo, name)
+        if standing is None or not _standing_is_this_work(repo, standing, tip, remote):
+            return
+        # A park written before histories were kept: its own time is the first park.
+        history = ParkHistory(standing.parked_at, standing.sha)
+    days = _total_elapsed_days(history)
+    if days > max_age_days:
+        raise BranchParkExpired(
+            f"{name} has been parked for {days:.0f} days in total "
+            f"(first parked {history.first_parked_at}), past branches.parked.max_age_days "
+            f"{max_age_days}; it cannot be parked again. Either {EXPIRED_PARK_ROUTES}"
+        )
+
+
+def _standing_is_this_work(repo: Path, standing: ParkRecord, tip: str, remote: str) -> bool:
+    """Whether the standing record parks work that ``tip`` carries and the default lacks."""
+    default = default_ref_of(repo, remote)
+    if default is not None and _is_ancestor(repo, standing.sha, default):
+        return False
+    return _is_ancestor(repo, standing.sha, tip)
+
+
+def _note_park_history(repo: Path, name: str, old_tip: str, remote: str) -> None:
+    """Record the first park of the work, or add this name and its commits to the clock."""
+    found, commits = _history_of_same_work(repo, old_tip, remote)
+    if found is None:
+        standing = read_park_record(repo, name)
+        own = standing is not None and _standing_is_this_work(repo, standing, old_tip, remote)
+        started = standing.parked_at if standing is not None and own else int(time.time())
+        found = ParkHistory(started, old_tip)
+    names = found.names if name in found.names else (*found.names, name)
+    kept = _unmerged(repo, (*found.commits, *commits), default_ref_of(repo, remote))
+    merged = kept[-_MAX_HISTORY_COMMITS:]
+    updated = replace(found, names=names, commits=merged)
+    if updated != found or park_history_for(repo, name) is None:
+        write_park_history(repo, updated)
+
+
 def _write_park_commit(repo: Path, parent: str, reason: str, *, clear: bool) -> str:
     """A trailer commit on ``parent``'s own tree; returns its sha."""
     tree = _git_out(repo, "rev-parse", f"{parent}^{{tree}}")
@@ -641,6 +1023,7 @@ def _park_remote_only(
     reason: str,
     *,
     clear: bool,
+    max_age_days: int | None = None,
 ) -> ParkResult:
     """Park a branch only ``remote`` holds, with no local branch.
 
@@ -650,8 +1033,11 @@ def _park_remote_only(
     record (``_keep_refused_remote_park``).
     """
     if not clear:
+        _check_clock(repo, name, old, max_age_days, remote)
         _refuse_same_reason(repo, old, name, reason)
     new = _write_park_commit(repo, old, reason, clear=clear)
+    if not clear:
+        _note_park_history(repo, name, old, remote)
     pushed = run_git(
         repo,
         "push",
@@ -684,8 +1070,17 @@ def _is_record_only_park(repo: Path, name: str, tip: str) -> bool:
     return trailers.returncode == 0 and not trailers.stdout.strip()
 
 
-def _park_record_only(repo: Path, name: str, tip: str, reason: str) -> ParkResult:
+def _check_clock(repo: Path, name: str, tip: str, max_age_days: int | None, remote: str) -> None:
+    """Refuse a park whose work has used up ``max_age_days``; a None limit checks nothing."""
+    if max_age_days is not None:
+        _refuse_expired(repo, name, tip, max_age_days, remote)
+
+
+def _park_record_only(
+    repo: Path, name: str, tip: str, reason: str, max_age_days: int | None, remote: str
+) -> ParkResult:
     """Record the park of ``name`` at its unchanged ``tip``: no commit, no push."""
+    _check_clock(repo, name, tip, max_age_days, remote)
     existing = read_park_record(repo, name)
     if existing is not None and existing.sha == tip and existing.reason == reason:
         raise BranchParkSameReason(
@@ -694,6 +1089,7 @@ def _park_record_only(repo: Path, name: str, tip: str, reason: str) -> ParkResul
         )
     _refuse_same_reason(repo, tip, name, reason)
     _record_park(repo, name, tip, reason, clear=False)
+    _note_park_history(repo, name, tip, remote)
     return ParkResult(tip, False, None, None, local_only=True)
 
 
@@ -706,6 +1102,7 @@ def park_branch(
     clear: bool = False,
     commit: bool = True,
     push: bool = True,
+    max_age_days: int | None = None,
 ) -> ParkResult:
     """Park (or, with ``clear``, unpark) branch ``name`` and push it.
 
@@ -717,10 +1114,15 @@ def park_branch(
     local to this clone. With ``push=False`` the trailer commit is written but the
     branch is not pushed. Clearing a record-only park just removes the record.
 
+    ``max_age_days`` is ``branches.parked.max_age_days``: the park clock runs from the
+    FIRST park of the same work, so a park past it is refused whatever its reason
+    (:class:`BranchParkExpired`). None checks no clock.
+
     Raises:
         BranchParkError: The reason is unusable, the branch is missing, the tip
             moved while the park commit was written, or a record-only park was
             asked of a branch no local ref holds.
+        BranchParkExpired: The work's total parked time is past ``max_age_days``.
     """
     stripped = reason.strip() if reason is not None else ""
     if not clear and (not stripped or "\n" in stripped):
@@ -737,15 +1139,23 @@ def park_branch(
         if remote_tip.returncode != 0:
             raise BranchParkError(f"no local branch {name} and no {remote}/{name}")
         return _park_remote_only(
-            repo, name, remote, remote_ref, remote_tip.stdout.strip(), stripped, clear=clear
+            repo,
+            name,
+            remote,
+            remote_ref,
+            remote_tip.stdout.strip(),
+            stripped,
+            clear=clear,
+            max_age_days=max_age_days,
         )
     old = verified.stdout.strip()
     if clear and _is_record_only_park(repo, name, old):
         clear_park_record(repo, name)
         return ParkResult(old, False, None, None, local_only=True)
     if not clear and not commit:
-        return _park_record_only(repo, name, old, stripped)
+        return _park_record_only(repo, name, old, stripped, max_age_days, remote)
     if not clear:
+        _check_clock(repo, name, old, max_age_days, remote)
         _refuse_same_reason(repo, old, name, stripped)
     new = _write_park_commit(repo, old, stripped, clear=clear)
     moved = run_git(repo, "update-ref", ref, new, old)
@@ -755,6 +1165,8 @@ def park_branch(
         )
     try:
         _record_park(repo, name, new, stripped, clear=clear)
+        if not clear:
+            _note_park_history(repo, name, old, remote)
     except BranchParkError as exc:
         raise _restore_tip(repo, ref, name, old, new, exc) from exc
     if not push:

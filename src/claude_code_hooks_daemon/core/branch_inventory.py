@@ -53,10 +53,19 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from claude_code_hooks_daemon.config.models import DEFAULT_STACK_MAX_DEPTH, BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.branch_block import (
+    BlockRecord,
+    BranchBlockError,
+    Lookups,
+    blocker_resolved,
+    default_lookups,
+    read_block_records,
+)
 from claude_code_hooks_daemon.core.branch_keep import read_branch_keeps
 from claude_code_hooks_daemon.core.branch_park import (
     ParkRecord,
     park_covers_tip,
+    park_expired,
     read_park_records,
     walk_park_range,
 )
@@ -176,6 +185,9 @@ class BranchState(StrEnum):
     #: ``prove_content`` (``branch-sweep --clean``); every other pass calls it LIVE.
     CONTENT_PRESERVED = "content-preserved"
     PARKED = "parked"
+    #: Waiting on a blocker the daemon can check (``branch-block``, Plan 00637 D10): in no
+    #: capped pool, no park clock, own line in the report; open work again once it resolves.
+    BLOCKED = "blocked"
     DORMANT = "dormant"
     LIVE = "live"
     UNCLASSIFIED = "not yet classified"
@@ -309,6 +321,11 @@ class BranchRecord:
     #: when built with ``prove_content``), so ``--clean --remote`` can still delete
     #: it, gated by the live remote-delete proof: proof matters more than ownership.
     proof_state: BranchState | None = None
+    #: The branch's work was parked past ``parked.max_age_days`` in total (Plan 00637 D9):
+    #: it counts as open work, and only resuming it or a branch-reject request ends it.
+    expired_park: bool = False
+    #: The blocker a ``BLOCKED`` branch waits on (``issue:5``, ``plan:637``, ``branch:dep``).
+    blocked_on: str | None = None
 
     @property
     def cleanup_state(self) -> BranchState:
@@ -964,6 +981,8 @@ class _Pass:
         #: Why a (tip, target sha) pair went unmeasured this pass: the budget, or a git failure.
         self.unmeasured: dict[tuple[str, str], str] = {}
         self._park_records: dict[str, ParkRecord] | None = None
+        self._block_records: dict[str, BlockRecord] | None = None
+        self._block_lookups: Lookups | None = None
         self._common_dir: Path | None = None
         self._reflogs: _ReflogRead | None = None
         self._common_dir_known = False
@@ -994,6 +1013,34 @@ class _Pass:
         if self._park_records is None:
             self._park_records = read_park_records(self.repo)
         return self._park_records
+
+    def standing_block(self, name: str, default: str | None) -> str | None:
+        """The blocker ``name`` still waits on, or None when it is not blocked or it resolved.
+
+        The records are read once per pass; a blocker is looked up only for a blocked
+        branch, and an unreadable lookup reads as resolved (the branch stays open work).
+        """
+        standing: str | None = None
+        try:
+            if self._block_records is None:
+                self._block_records = read_block_records(self.repo)
+            record = self._block_records.get(name)
+            if record is not None:
+                if self._block_lookups is None:
+                    self._block_lookups = default_lookups(self.repo, default)
+                if not blocker_resolved(
+                    self.repo, record, self._block_lookups, blocks=self._block_records
+                ):
+                    standing = record.blocker
+        except BranchBlockError as exc:
+            # An unreadable blocker leaves the branch counted as open work, never crashes.
+            log_and_continue(
+                logger,
+                exc,
+                reason="branch_inventory: the block of a branch could not be read, so it is "
+                "judged as open work rather than hidden from the pool",
+            )
+        return standing
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         """Whether ``ancestor`` is in ``descendant``'s history; False when git cannot say."""
@@ -1373,7 +1420,21 @@ def _classify(
     if verdict.unstarted:
         # Its tip is the default's, so the tip's age says nothing about the branch.
         return BranchRecord(state=BranchState.LIVE, reason=verdict.reason, **fixed, **facts, **own)
-    if row.parked_reason is None and isinstance(local, _RefRow) and local.sha == row.sha:
+    waiting_on = run.standing_block(name, context.default)
+    if waiting_on is not None:
+        return BranchRecord(
+            state=BranchState.BLOCKED, blocked_on=waiting_on, **fixed, **facts, **own
+        )
+    expired = _park_clock_expired(run, name, row, context.moment)
+    if expired:
+        # Past the total parked time the work is open: the parked pool is a short pause.
+        facts = {**facts, "parked_reason": None}
+    if (
+        not expired
+        and row.parked_reason is None
+        and isinstance(local, _RefRow)
+        and local.sha == row.sha
+    ):
         # A park with no trailer commit lives only in the record; its age is the record's.
         standing = run.park_records().get(name)
         if standing is not None and park_covers_tip(
@@ -1385,8 +1446,9 @@ def _classify(
             facts["parked_reason"] = standing.reason
             facts["age_days"] = (context.moment - standing.parked_at) / _SECONDS_PER_DAY
             return BranchRecord(state=BranchState.PARKED, **fixed, **facts, **own)
-    if row.parked_reason is not None:
+    if row.parked_reason is not None and not expired:
         return BranchRecord(state=BranchState.PARKED, **fixed, **facts, **own)
+    own = {**own, "expired_park": expired}
     stage = _stage(facts["age_days"], run.config)
     if stage is None:
         return BranchRecord(state=BranchState.LIVE, **fixed, **facts, **own)
@@ -1400,6 +1462,22 @@ def _classify(
         **facts,
         **own,
     )
+
+
+def _park_clock_expired(run: _Pass, name: str, row: _RefRow, moment: float) -> bool:
+    """Whether ``name``'s park has used up ``parked.max_age_days`` in total (D9).
+
+    Judged only for a branch the parked pool's mode watches; ``off`` keeps the old rule.
+    A park carried only by its trailer commit (made in another clone, no local record)
+    runs its clock from that commit's date.
+    """
+    if run.config.parked.mode == "off":
+        return False
+    max_age = run.config.effective_pool_max_age(Pool.PARKED)
+    standing = run.park_records().get(name)
+    if standing is None and row.parked_reason is not None:
+        standing = ParkRecord(row.sha, row.parked_reason, row.committed_at, "")
+    return standing is not None and park_expired(standing, max_age, now=moment)
 
 
 def _unstarted_verdict(

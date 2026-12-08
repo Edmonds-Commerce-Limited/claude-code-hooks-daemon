@@ -36,7 +36,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     build_inventory,
     pool_of,
 )
-from claude_code_hooks_daemon.core.branch_keep import keep_branch
+from claude_code_hooks_daemon.core.branch_keep import keep_branch, read_branch_keeps
 from claude_code_hooks_daemon.core.branch_sweep import (
     group_records,
     open_work_count,
@@ -431,7 +431,7 @@ class TestParkedPool:
 
     def test_inventory_marks_a_stale_parked_branch(self, repo: Path) -> None:
         _unique(repo, "old")
-        _park(repo, "old", days_ago=31)
+        _park(repo, "old", days_ago=30)
         _unique(repo, "new")
         _park(repo, "new", days_ago=1)
         records = build_inventory(repo, _config(), now=NOW).records
@@ -454,18 +454,18 @@ class TestParkedPool:
 
     def test_sweep_report_flags_stale_and_reparks(self, repo: Path) -> None:
         _unique(repo, "held")
-        _park(repo, "held", days_ago=31, reason="one")
+        _park(repo, "held", days_ago=30, reason="one")
         inventory = build_inventory(repo, _config(), now=NOW)
         text = "\n".join(render_report(inventory, _config(), cap=10))
         assert "STALE (past branches.parked.max_age_days 30)" in text
-        _park(repo, "held", days_ago=31, reason="two")
+        _park(repo, "held", days_ago=30, reason="two")
         inventory = build_inventory(repo, _config(), now=NOW)
         text = "\n".join(render_report(inventory, _config(), cap=10))
         assert "re-parked 2 times" in text
 
     def test_json_carries_stale_and_park_count(self, repo: Path) -> None:
         _unique(repo, "held")
-        _park(repo, "held", days_ago=31)
+        _park(repo, "held", days_ago=30)
         document = report_json(build_inventory(repo, _config(), now=NOW), cap=10, config=_config())
         record = next(r for r in document["branches"] if r["name"] == "held")
         assert record["stale"] is True and record["park_count"] == 1
@@ -741,7 +741,7 @@ class TestPoolPassHonoursTheBudget:
         _merged_distinct(repo, "done")
         calls: list[str] = []
         real_park_count = branch_inventory._park_count
-        real_read_keeps = branch_inventory.read_branch_keeps
+        real_read_keeps = read_branch_keeps
 
         def park_count(*args: Any, **kwargs: Any) -> int | None:
             calls.append("park_count")
@@ -763,7 +763,7 @@ class TestPoolPassHonoursTheBudget:
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _unique(repo, "held")
-        _park(repo, "held", days_ago=31)
+        _park(repo, "held", days_ago=1)
         first = build_inventory(repo, _config(), now=NOW)
         assert first.records["held"].park_count == 1
 
@@ -776,7 +776,7 @@ class TestPoolPassHonoursTheBudget:
 
     def test_a_cached_park_count_survives_an_exhausted_budget(self, repo: Path) -> None:
         _unique(repo, "held")
-        _park(repo, "held", days_ago=31)
+        _park(repo, "held", days_ago=1)
         build_inventory(repo, _config(), now=NOW)
         inventory = build_inventory(repo, _config(sweep={"budget_ms": 0}), now=NOW)
         assert inventory.records["held"].park_count == 1

@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     Pool,
     pool_of,
 )
+from claude_code_hooks_daemon.core.branch_park import EXPIRED_PARK_ROUTES
 from claude_code_hooks_daemon.core.branch_stacks import (
     WorkStack,
     WorkUnit,
@@ -125,6 +126,7 @@ class SweepGroups:
     never_work: tuple[BranchRecord, ...]
     bot_owned: tuple[BranchRecord, ...] = ()
     foreign: tuple[BranchRecord, ...] = ()
+    blocked: tuple[BranchRecord, ...] = ()
 
 
 def _group_name(record: BranchRecord) -> str:
@@ -148,6 +150,8 @@ def _group_name(record: BranchRecord) -> str:
         return "dormant"
     if state == BranchState.PARKED:
         return "parked"
+    if state == BranchState.BLOCKED:
+        return "blocked"
     if state == BranchState.LIVE:
         return "live"
     return "unclassified"
@@ -175,6 +179,7 @@ def group_records(inventory: BranchInventory) -> SweepGroups:
         never_work=take("not-work"),
         bot_owned=take("bot-owned"),
         foreign=take("foreign"),
+        blocked=take("blocked"),
     )
 
 
@@ -448,7 +453,13 @@ def _dormant_section(records: Sequence[BranchRecord]) -> list[str]:
 def _work_line(record: BranchRecord) -> str:
     ahead = "" if record.ahead is None else f", {record.ahead} ahead"
     twins = f", same tip as {', '.join(record.same_tip_as)}" if record.same_tip_as else ""
-    return f"  {record.name}: {_age(record)}{ahead}{twins}{_where(record)}"
+    line = f"  {record.name}: {_age(record)}{ahead}{twins}{_where(record)}"
+    if record.expired_park:
+        line += (
+            ", PARK EXPIRED (parked past branches.parked.max_age_days in total, so it counts "
+            f"as open work): {EXPIRED_PARK_ROUTES}"
+        )
+    return line
 
 
 def _parked_line(record: BranchRecord, config: BranchesConfig) -> str:
@@ -567,6 +578,11 @@ def render_report(
     out += _section(
         "Parked:",
         [_parked_line(r, config) for r in groups.parked],
+    )
+    out += _section(
+        "Blocked (waiting on a checkable blocker; in no capped pool, no park clock; open work "
+        "again when it resolves):",
+        [f"{_work_line(r)}, blocked on {r.blocked_on}" for r in groups.blocked],
     )
     out += _section(
         "Not yet classified:",
