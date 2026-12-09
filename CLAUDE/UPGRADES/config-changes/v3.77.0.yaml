@@ -133,7 +133,6 @@ config_changes:
           reject:
             verdict_lifetime_hours: 24
             window_days: 7
-            two_reviewer_after: 3
             refuse_after: 10
             ledger_path: .claude/branch-removals.jsonl
             state_dir: untracked/branch-reject-state
