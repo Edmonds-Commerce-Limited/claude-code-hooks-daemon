@@ -126,7 +126,7 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   input; `bash` handler time outside H1 down by at least 30%.
 - [ ] ⬜ **Task 2.6 (H6, H7)**: reuse a dispatch thread instead of starting one per chain if the timeout contract
   holds; cache `_to_snake_case`. Acceptance: `read` request p50 down by at least 1 ms; one config load at least 40%
-  cheaper.
+  cheaper. H7 done: one config load 61.35 to 25.73 ms CPU (MEASUREMENTS.md section 9); H6 open.
 
 ### Phase 3: Re-baseline
 
