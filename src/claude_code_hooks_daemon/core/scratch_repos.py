@@ -65,6 +65,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     ROUTE_KEY,
     TOUCHED_KEY,
 )
+from claude_code_hooks_daemon.core.scratch_review_markers import worktree_route_advice
 from claude_code_hooks_daemon.core.scratch_worktree_release import (
     POINTER_HOLD,
     UNREADABLE_HOLD,
@@ -153,7 +154,13 @@ _ALLOWED_CONFIG: Final[tuple[tuple[str, bool, frozenset[str]], ...]] = (
     (
         "remote",
         True,
-        frozenset({"url", "pushurl", "fetch", "push", "mirror", "tagopt", "prune"}),
+        # gh-resolved (written by `gh repo clone`) and the partial-clone keys are data git
+        # never runs; a promisor's lazy fetch cannot reach the network from a nested call,
+        # which sets GIT_NO_LAZY_FETCH and protocol.allow=never (issue #608).
+        frozenset(
+            {"url", "pushurl", "fetch", "push", "mirror", "tagopt", "prune"}
+            | {"gh-resolved", "promisor", "partialclonefilter"}
+        ),
     ),
     (
         "branch",
@@ -165,7 +172,7 @@ _ALLOWED_CONFIG: Final[tuple[tuple[str, bool, frozenset[str]], ...]] = (
         ),
     ),
     ("user", False, frozenset({"name", "email"})),
-    ("extensions", False, frozenset({"objectformat"})),
+    ("extensions", False, frozenset({"objectformat", "partialclone"})),
     ("init", False, frozenset({"defaultbranch"})),
     ("pull", False, frozenset({"rebase", "ff"})),
 )
@@ -546,7 +553,8 @@ def _locate(root: Path, entry: Path, marker: str, project: ProjectGit) -> _Repo:
             raise _Decided(
                 RepoKind.REGISTERED_WORKTREE,
                 f"{marker} is a registered worktree of the project and {hold}; or remove it "
-                f"with `git worktree remove {shlex.quote(str(path.parent))}`, never a tree delete",
+                f"with `git worktree remove {shlex.quote(str(path.parent))}`, never a tree delete; "
+                f"{worktree_route_advice()}",
             )
         gitdir = _target(path.parent, _read_pointer(path, _GITDIR_PREFIX), entry, marker)
     elif stat.S_ISDIR(info.st_mode):
@@ -695,6 +703,14 @@ def _is_related(
         return "it is a shallow clone"
     if os.path.lexists(repo.common / "objects" / "info" / "alternates"):
         return "it borrows objects from another repository"
+    return _SHARED_HISTORY if _shares_history(repo, project, refs) else ""
+
+
+_SHARED_HISTORY: Final[str] = "it shares history with the project"
+
+
+def _shares_history(repo: _Repo, project: ProjectGit, refs: Mapping[str, str]) -> bool:
+    """Whether a root commit or ref tip of the repository is in the project's object store."""
     roots = _shas(
         _checked(
             _nested(repo, project, "rev-list", "--max-parents=0", "--all"),
@@ -705,12 +721,27 @@ def _is_related(
         raise _Broken(f"{repo.marker}: unparseable root-commit listing")
     candidates = sorted({*roots, *refs.values()})
     if not candidates:
-        return ""
+        return False
     held = project.runner(project.root, "rev-list", "--no-walk", "--ignore-missing", *candidates)
     present = _shas(_checked(held, "the project's object lookup"))
     if present is None:
         raise _Broken("the project's object lookup was unparseable")
-    return "it shares history with the project" if present else ""
+    return bool(present)
+
+
+def _held_by_own_remote(sha: str, repo: _Repo, project: ProjectGit) -> bool:
+    """Whether a remote-tracking ref of the clone ITSELF contains ``sha`` (issue #608).
+
+    A clone of another repository can never be proved against the project's remote.
+    Its own ``refs/remotes/`` record what its remote held at the last fetch; this
+    asks git inside the clone, under the nested isolation, so nothing is fetched.
+    """
+    result = _nested(
+        repo, project, "for-each-ref", "--contains", sha, "--format=%(refname)", _REMOTES
+    )
+    return result.returncode == 0 and any(
+        line and not line.endswith("/HEAD") for line in result.stdout.splitlines()
+    )
 
 
 def _held_by_verified(sha: str, project: ProjectGit) -> bool:
@@ -994,8 +1025,14 @@ def _related_problems(
     refs: Mapping[str, str],
     root: Path,
     worktree_heads: Sequence[str] = (),
+    *,
+    foreign: bool = False,
 ) -> list[str]:
-    """R6: why a related repository holds work that exists nowhere else."""
+    """R6: why a related repository holds work that exists nowhere else.
+
+    A ``foreign`` clone (its history is not the project's) is proved against its own
+    remote-tracking refs instead of the project's live-verified remote.
+    """
     problems = _dirty_problems(repo, project, root)
     if _STASH_REF in refs:
         problems.append("a stash")
@@ -1012,7 +1049,15 @@ def _related_problems(
         tips.add(head_sha[0])
     elif head.returncode != 1 or head.stdout.strip():
         raise _Broken(f"{repo.marker}: HEAD could not be read ({head.returncode})")
-    if not project.verified:
+    if len(tips) > MAX_TIPS:
+        problems.append(f"{len(tips)} ref tips, more than {MAX_TIPS} are proved")
+    elif foreign:
+        unheld = [sha for sha in sorted(tips) if not _held_by_own_remote(sha, repo, project)]
+        if unheld:
+            problems.append(
+                f"{len(unheld)} commit tip(s) none of its own remote-tracking refs contains"
+            )
+    elif not project.verified:
         problems.append(f"no live-verified remote tip ({project.verified_note or 'none'})")
     elif len(tips) > MAX_TIPS:
         problems.append(f"{len(tips)} ref tips, more than {MAX_TIPS} are proved")
@@ -1151,9 +1196,14 @@ def _classify_one(
                 # Another tree depends on this git directory: a human decides.
                 raise _Decided(RepoKind.OUTSIDE_POINTING, "; ".join(worktree_problems))
             return RepoKind.STANDALONE, [], _standalone_roots(repo, root)
+        foreign = (
+            related != _SHARED_HISTORY
+            and any(ref.startswith(_REMOTES) for ref in refs)
+            and not _shares_history(repo, project, refs)
+        )
         problems = [
             *worktree_problems,
-            *_related_problems(repo, project, refs, root, worktree_heads),
+            *_related_problems(repo, project, refs, root, worktree_heads, foreign=foreign),
         ]
         if problems:
             return (

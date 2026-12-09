@@ -7110,6 +7110,10 @@ def cmd_scratch_sweep(
     )
     if action == "status" and not applying:
         return _scratch_status(args, sources)
+    if action == "worktrees" and not applying:
+        return _scratch_worktrees(args, sources)
+    if action == "request" and not applying and getattr(args, "worktree", False):
+        return _scratch_worktree_request(args, sources)
     if action == "request" and not applying:
         return _scratch_review_request(args, sources, sweep_root)
     if action == "apply" and not applying:
@@ -8034,6 +8038,38 @@ def _scratch_apply_core(
     return result, sessions
 
 
+def _scratch_worktrees(args: argparse.Namespace, sources: _ScratchSources) -> int:
+    """``scratch-sweep worktrees [--apply]``: the detached-worktree route (issue #608 step 4)."""
+    import dataclasses
+
+    from claude_code_hooks_daemon.daemon.scratch_worktrees_cli import run_worktrees
+
+    main = _scratch_checkout(sources.repo, sources.repo)[1]
+    sources = dataclasses.replace(sources, store_checkout=main)
+    return run_worktrees(
+        sources,
+        apply=bool(getattr(args, "worktrees_apply", False)),
+        regenerable=sources.config.branches.cleanup_after_merge.regenerable,
+    )
+
+
+def _scratch_worktree_request(args: argparse.Namespace, sources: _ScratchSources) -> int:
+    """``scratch-sweep request --worktree ID... --reason R`` (issue #608 step 4)."""
+    import dataclasses
+
+    from claude_code_hooks_daemon.daemon.scratch_worktrees_cli import run_worktree_request
+
+    main = _scratch_checkout(sources.repo, sources.repo)[1]
+    sources = dataclasses.replace(sources, store_checkout=main)
+    return run_worktree_request(
+        sources,
+        _scratch_review_store(sources),
+        list(args.entries),
+        args.reason,
+        regenerable=sources.config.branches.cleanup_after_merge.regenerable,
+    )
+
+
 def _scratch_review_store(sources: _ScratchSources) -> Any:
     """The scratch review state, in the main checkout (issue #608)."""
     from claude_code_hooks_daemon.core.scratch_review import STATE_DIR_PARTS, ReviewStore
@@ -8200,7 +8236,7 @@ def _scratch_review_apply(
         OUTCOME_ARCHIVED,
         RESTORE_COMMAND,
     )
-    from claude_code_hooks_daemon.core.scratch_review import ReviewError
+    from claude_code_hooks_daemon.core.scratch_review import WORKTREE_ROOT, ReviewError
 
     request_id: str = args.reviewed
 
@@ -8224,7 +8260,7 @@ def _scratch_review_apply(
     relative = _scratch_relative_root(sources, sweep_root)[1]
     if request is None:
         return refused(f"no such request {request_id}")
-    if request.root != relative:
+    if request.root not in (relative, WORKTREE_ROOT):
         return refused(f"request {request_id} names {request.root}, not {relative}")
     if withdrawn:
         return refused(f"the verdict of {request_id} was withdrawn")
@@ -8241,6 +8277,10 @@ def _scratch_review_apply(
     sources = dataclasses.replace(
         sources, store_checkout=_scratch_checkout(sources.repo, sources.repo)[1]
     )
+    if request.root == WORKTREE_ROOT:
+        from claude_code_hooks_daemon.daemon.scratch_worktrees_cli import run_worktree_apply
+
+        return run_worktree_apply(sources, store, request, approved)
     pressure = _scratch_review_pressure(sources, sweep_root, request)
     outcome = _scratch_apply_core(sources, sweep_root, pressure, only=approved)
     if isinstance(outcome, str):
@@ -16639,6 +16679,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_scratch_request.add_argument(
         "--reason", required=True, help="Why these entries can go (one line, at most 1000 chars)"
+    )
+    parser_scratch_request.add_argument(
+        "--worktree",
+        action="store_true",
+        help="The ENTRY arguments are detached worktree ids `scratch-sweep worktrees` "
+        "printed for review (issue #608)",
+    )
+    parser_scratch_worktrees = scratch_actions.add_parser(
+        "worktrees",
+        help="Judge every detached worktree under scratch and untracked/wt*, one progress "
+        "line each; --apply removes each proven safe (git worktree remove, never forced) "
+        "and prints the review request for the rest (issue #608)",
+    )
+    parser_scratch_worktrees.add_argument(
+        "--apply",
+        dest="worktrees_apply",
+        action="store_true",
+        help="Remove the proven worktrees (the default only reports)",
     )
     parser_scratch_apply = scratch_actions.add_parser(
         "apply",

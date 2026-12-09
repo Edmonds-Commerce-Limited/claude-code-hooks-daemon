@@ -44,6 +44,19 @@ def reviewed_route_advice() -> str:
     )
 
 
+def worktree_route_advice() -> str:
+    """The agent command that clears detached worktrees and nested clones (issue #608 step 4).
+
+    It removes each proven one and prints the reviewed-route request for the rest, so no
+    step of it waits for a human.
+    """
+    route = daemon_cli_command_for_docs("scratch-sweep", "worktrees", "--apply")
+    return (
+        f"run `{route}` (an agent step: it removes each detached worktree proven safe and "
+        "prints the reviewed-route request that archives the rest restorably)"
+    )
+
+
 def is_scratch_review_dispatch(subagent_type: str, prompt: str) -> bool:
     """Whether a dispatch is a scratch review: the reviewer type, or a review prompt."""
     return subagent_type == REVIEWER_AGENT_TYPE or prompt.startswith(PROMPT_MARKER)

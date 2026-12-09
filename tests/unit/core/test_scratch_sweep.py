@@ -815,7 +815,8 @@ class TestCrossEntryDependencies:
         _old(gp.tree, now)
         report = _git_sweep(gp, now)
         text = " ".join(report.incomplete_reasons)
-        assert "repair or delete that pointer" in text
+        assert "scratch-sweep worktrees --apply" in text
+        assert "by hand" not in text
 
     def test_n859_an_evacuation_judges_around_an_unreadable_pointer(self, tmp_path: Path) -> None:
         """Evacuation archives every entry restorably, so an unread pointer needs no refusal.
@@ -873,7 +874,7 @@ class TestCrossEntryDependencies:
         now = _now()
         _old(gp.tree, now)
         text = " ".join(_git_sweep(gp, now).incomplete_reasons)
-        assert "repair or delete that pointer" in text
+        assert "scratch-sweep worktrees --apply" in text
         assert "evacuate the worktree" not in text
 
     def test_n1_an_entry_lending_its_objects_is_protected(self, tmp_path: Path) -> None:
