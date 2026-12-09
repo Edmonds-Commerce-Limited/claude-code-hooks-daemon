@@ -2027,7 +2027,12 @@ class DispatchCall:
     definition_current: bool
 
 
-def _call_problems(call: DispatchCall, expected_type: str) -> list[str]:
+def call_problems(call: DispatchCall, expected_type: str) -> list[str]:
+    """The call-shape problems shared by every daemon-gated review dispatch.
+
+    Exact agent type, a session and tool_use_id to bind, Opus or above, a fresh agent,
+    and the shipped definition. The scratch-sweep review gate reuses it (issue #608).
+    """
     problems: list[str] = []
     if call.subagent_type != expected_type:
         problems.append(
@@ -2062,7 +2067,7 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
     nonce = prompt_nonce(call.prompt)
     if nonce is None:
         known = call.subagent_type in REVIEW_AGENT_TYPES
-        problems = _call_problems(call, call.subagent_type if known else REVIEWER_AGENT_TYPE)
+        problems = call_problems(call, call.subagent_type if known else REVIEWER_AGENT_TYPE)
         problems.append(
             "the prompt is not a daemon-composed review prompt; dispatch the reviewer only "
             "with the exact prompt `hooks-daemon branch-reject request <branch>` prints"
@@ -2073,12 +2078,12 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
         dispatched = store.read_dispatch(nonce)
     except RejectError as exc:
         return [
-            *_call_problems(call, REVIEWER_AGENT_TYPE),
+            *call_problems(call, REVIEWER_AGENT_TYPE),
             f"the review state is unreadable: {exc}",
         ]
     # The request's vote names the one agent type its prompt runs on (Plan 00637 D4).
     expected = REVIEWER_AGENT_TYPE if request is None else agent_type_for(request.vote)
-    problems = _call_problems(call, expected)
+    problems = call_problems(call, expected)
     if request is None:
         problems.append(f"no outstanding request carries nonce {nonce}")
     elif prompt_digest(call.prompt) != request.prompt_sha256:
