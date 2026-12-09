@@ -127,6 +127,32 @@ class TestAnAuthoredScriptWhoseScanGivesUp:
         assert rule == _SCRIPT_RULE
         assert named in text
 
+    def test_unreadable_brace_quoting_on_a_script_denies_as_not_parsed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def give_up(*_args: object, **_kwargs: object) -> None:
+            raise shell_expansion.UnresolvableBraceQuotingError("synthetic")
+
+        monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", give_up)
+        decision, text, rule = _verdict(_write(tmp_path / "b.bash", _BENIGN_SCRIPT))
+        assert decision == Decision.DENY, text
+        assert rule == _SCRIPT_RULE
+        assert "could not be parsed" in text
+
+    def test_an_internal_error_on_a_non_script_write_denies_in_file_wording(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def give_up(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("synthetic failure")
+
+        monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", give_up)
+        decision, text, rule = _verdict(_write(tmp_path / "notes.txt", "plain text\n"))
+        assert decision == Decision.DENY, text
+        assert rule != _SCRIPT_RULE
+        assert "this script" not in text
+        assert "this file" in text
+        assert "an internal error (RuntimeError)" in text
+
     def test_a_non_script_write_is_not_scanned_so_a_deadline_cannot_deny_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -274,6 +274,13 @@ _SCRIPT_NOT_JUDGED_CAUSE: Final[str] = (
     "each command is judged on its own. When the deadline passed, the host may only be "
     "busy: retry the same write once the load drops."
 )
+#: The pattern of a finding for a Write/Edit of a non-script whose path check gave up.
+_FILE_NOT_JUDGED_PATTERN: Final[str] = "<file-not-judged>"
+_FILE_NOT_JUDGED_CAUSE: Final[str] = (
+    "Denied because the check of this file's path stopped before it finished, so the "
+    "guard could not tell whether the file is protected. Retry the same write; if it "
+    "fails again, the daemon may be overloaded or faulty."
+)
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the "
     "index of protected files is not available yet (the daemon has just started, or the "
@@ -282,6 +289,7 @@ _NO_INDEX_REASON: Final[str] = (
 #: The deny cause of each finding whose word no protected pattern matched, by its pattern.
 _UNPLACED_CAUSES: Final[dict[str, str]] = {
     _SCRIPT_NOT_JUDGED_PATTERN: _SCRIPT_NOT_JUDGED_CAUSE,
+    _FILE_NOT_JUDGED_PATTERN: _FILE_NOT_JUDGED_CAUSE,
     _UNRESOLVED_LINK_PATTERN: _UNRESOLVED_LINK_CAUSE,
     _UNSCANNED_WORD_PATTERN: _UNSCANNED_WORD_CAUSE,
 }
@@ -1723,9 +1731,19 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if not patterns:
             return None
         if hook_input.get(HookInputField.TOOL_NAME) in (ToolName.WRITE, ToolName.EDIT):
-            # GitHub #516: only an authored script's content is scanned on these
-            # tools, and nothing judges it again when it runs: fail closed.
-            return (_SCRIPT_NOT_JUDGED_PATTERN, reason, "script")
+            # GitHub #516: an authored script's content is scanned on these tools, and
+            # nothing judges it again when it runs: fail closed. Any other file only
+            # had its path checked: fail closed too, in file wording.
+            tool_input = hook_input.get(HookInputField.TOOL_INPUT)
+            fields = tool_input if isinstance(tool_input, dict) else {}
+            path = str(
+                fields.get(
+                    _PATH_FIELD_BY_TOOL.get(str(hook_input.get(HookInputField.TOOL_NAME)), ""), ""
+                )
+            )
+            if self._is_script_like(path, fields):
+                return (_SCRIPT_NOT_JUDGED_PATTERN, reason, "script")
+            return (_FILE_NOT_JUDGED_PATTERN, reason, "read")
         found = self._literal_finding_or_advisory(hook_input, reason)
         if found is None or found[2] != _ADVISORY_ROUTE or not _holds_search_or_glob(hook_input):
             return found
@@ -2027,6 +2045,17 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         """
         return encrypted_at_rest.is_encrypted_at_rest(absolute_path, resolve_project_root())
 
+    @staticmethod
+    def _is_script_like(path: str, tool_input: dict[str, Any]) -> bool:
+        """Is the Write/Edit at ``path`` one whose content is scanned as a script?"""
+        content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
+        return (
+            any(path.endswith(extension) for extension in _SCRIPT_EXTENSIONS)
+            or _is_makefile_path(path)
+            or _is_ci_yaml_path(path)
+            or (_may_be_shebang_script(path) and _has_shell_shebang(content))
+        )
+
     def _script_content_mention(
         self,
         path: str,
@@ -2087,11 +2116,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         everything else in the file unchanged.
         """
         content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
-        is_extension_script = any(path.endswith(extension) for extension in _SCRIPT_EXTENSIONS)
         is_makefile = _is_makefile_path(path)
         is_ci_yaml = _is_ci_yaml_path(path)
         is_shebang_shell = _may_be_shebang_script(path) and _has_shell_shebang(content)
-        if not (is_extension_script or is_makefile or is_ci_yaml or is_shebang_shell):
+        if not self._is_script_like(path, tool_input):
             return None
         if handler_excludes_path(
             path,
@@ -2210,10 +2238,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         rule_route = "read" if route == _SEARCH_ROUTE else route
         rule = _rules_by_route()[rule_route]
         message = self._disclosed(hook_input, rule)
-        if pattern == _SCRIPT_NOT_JUDGED_PATTERN:
+        if pattern in (_SCRIPT_NOT_JUDGED_PATTERN, _FILE_NOT_JUDGED_PATTERN):
             return GatingResult(
                 decision=Decision.DENY,
-                reason=f"{message}\n\n{_SCRIPT_NOT_JUDGED_CAUSE}\nNot judged: {token}.",
+                reason=f"{message}\n\n{_UNPLACED_CAUSES[pattern]}\nNot judged: {token}.",
                 rule=rule.rule_id,
             )
         if token in _CAUSE_BY_TOKEN:
