@@ -112,7 +112,9 @@ where = ["src"]
 # import resolves to Any and silently loses type checking. The repo's own
 # scripts/ were the first victims — 12 `import-untyped` errors surfaced the
 # moment the type gate was widened past src/.
-"claude_code_hooks_daemon" = ["py.typed", "schemas/*.json"]
+# config_surfaces/: each release's config surface (Plan 00645), read to judge a
+# config against the release its daemon.expected_version pins.
+"claude_code_hooks_daemon" = ["py.typed", "schemas/*.json", "config_surfaces/*.json"]
 
 [tool.pytest.ini_options]
 minversion = "7.0"

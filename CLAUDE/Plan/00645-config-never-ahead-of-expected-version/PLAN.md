@@ -65,23 +65,36 @@ code.
   widening markers (`case_insensitive`, `nullable`, `accepts_non_mapping`,
   reasoned `exclude_paths` entries), each listed in `REVIEWED_COERCIONS`;
   Literal values keep their type; keys are the YAML alias; unions are sorted.
-- [ ] ⬜ **Task 1.1b**: Add each event's known handler names to the surface,
+- [x] ✅ **Task 1.1b**: Add each event's known handler names to the surface,
   from the handler registry (not the models). Needed by Task 2.1: an unknown
   handler name passes the models and is reported by `ConfigValidator`, which
-  puts the pinned daemon in degraded mode (confirmed below).
-- [ ] ⬜ **Task 1.2**: Ship surfaces in the package
+  puts the pinned daemon in degraded mode (confirmed below). Shipped:
+  `release_handler_names()` and `build_surface(..., handler_names=)`
+  (`handler_names` per event, `unknown_keys: degraded` on `handlers`).
+- [x] ✅ **Task 1.2**: Ship surfaces in the package
   (`config_surfaces/vX.Y.Z.json`). Add a test that `HEAD`'s surface equals the
   file for the current version, and add the step to the `/release` skill and
   RELEASING.md. Shrink the file first: today's surface is about 88 KB because
   the `HandlerConfig` block is repeated under every event; record it once and
-  refer to it.
-- [ ] ⬜ **Task 1.3**: Backfill script: build each released tag's surface in a
+  refer to it. Shipped: this tree's surface is `config_surfaces/current.json`
+  (the release step, RELEASING.md Step 3, copies it to `vX.Y.Z.json` with
+  `scripts/release/write_config_surface.py --release`; the `/release` skill
+  delegates every step to RELEASING.md). Format 4: `HandlerConfig` is one
+  `definitions` entry (kind `def`), the retired handler names are one
+  `retired_handler_names` list on `handlers`, and the JSON is indented by one
+  space: 62 KB, from 123 KB once handler names were added.
+- [x] ✅ **Task 1.3**: Backfill script: build each released tag's surface in a
   throwaway worktree from that tag's own models. A tag that cannot import gets
   no file. Walk a release older than the handler tag filters with
   `build_surface(..., handler_tag_filter_keys=())`, so the surface does not
   reserve `enable_tags`/`disable_tags` for a release that never accepted them.
   Commit the generated files. The three unverified items were
-  confirmed during Task 1.1; see "Confirmed against v3.73.1" below.
+  confirmed during Task 1.1; see "Confirmed against v3.73.1" below. Shipped:
+  `scripts/release/backfill_config_surfaces.py` (`git archive` of the tag's
+  `src/`, this tree's `surface.py` copied in, `--emit` run against it; models
+  are named, not imported, and `coercing_validators()` refuses a tag with an
+  unreviewed coercion). All fifteen tags v3.68.0 to v3.78.0 built; v3.73.2
+  lacks `branches.home`, v3.74.0 has it.
 - [ ] ⬜ **Task 1.4**: Manifest cross-check test: each manifest `added` key is
   absent at V-1 and present at V. Enforced from this release on, reported for
   older releases.
@@ -150,6 +163,9 @@ The release's `src/` was extracted with `git archive v3.73.1` and its own
   `ConfigValidator` with no message.
 
 ## Owner Decisions
+
+Both are ruled as proposed (coordinator ruling under owner overnight
+instruction; owner may overrule; see the journal).
 
 - **D1**: A pin with no surface (older than the backfill reaches, or newer
   than the running daemon) cannot be judged. The proposal is to allow the

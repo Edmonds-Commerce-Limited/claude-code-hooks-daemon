@@ -617,6 +617,16 @@ there.
 
 **Re-lock `uv.lock` after the `pyproject.toml` version bump** (self-install mode tracks `uv.lock`): run `uv lock`. The dependency QA check runs `uv lock --check` and will FAIL the Step 8 CI gate with a lockfile-out-of-date error until the lock is regenerated. Stage `uv.lock` with the release commit (Step 7.1).
 
+**Write the release's config surface after the version bump**: run
+`scripts/release/write_config_surface.py --release X.Y.Z` (the new version). It
+regenerates `src/claude_code_hooks_daemon/config_surfaces/current.json` and
+writes the same text as `vX.Y.Z.json` beside it: the record of which config keys,
+values and handler names this release accepts, against which a client's config is
+judged when its `daemon.expected_version` pins this release (Plan 00645). Stage
+both files with the release commit (Step 7.1). `current.json` going stale fails
+`tests/unit/config/test_shipped_config_surface.py` on any branch, so the step
+only adds the versioned copy.
+
 ### 4. Changelog Generation
 
 [Keep a Changelog](https://keepachangelog.com/) format with Added/Changed/Fixed/Removed sections. Parses commits since last tag, groups by prefix, highlights BREAKING and SECURITY.

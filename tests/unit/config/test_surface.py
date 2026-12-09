@@ -14,6 +14,7 @@ byte-stable so a stored surface can be compared with a regenerated one.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import pytest
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from claude_code_hooks_daemon.config import models
 from claude_code_hooks_daemon.config.models import Config
@@ -31,8 +32,14 @@ from claude_code_hooks_daemon.config.surface import (
     REVIEWED_COERCIONS,
     SURFACE_FORMAT_VERSION,
     build_surface,
+    coercing_validators,
+    release_handler_names,
+    release_retired_handler_names,
+    release_surface,
     render_surface,
+    resolve_shape,
 )
+from claude_code_hooks_daemon.constants.handlers import HANDLER_KEY_ALIASES, RETIRED_HANDLERS
 
 _SCALAR_TYPES: dict[str, tuple[type, ...]] = {
     "str": (str,),
@@ -51,7 +58,13 @@ def _node(surface: dict[str, Any], *path: str) -> dict[str, Any]:
     return node
 
 
-def _admits(shape: dict[str, Any], value: Any) -> bool:
+def _handler_block(surface: dict[str, Any]) -> dict[str, Any]:
+    """The one recorded ``HandlerConfig`` block every handler entry refers to."""
+    definitions: dict[str, Any] = surface["definitions"]
+    return definitions["HandlerConfig"]
+
+
+def _admits(shape: dict[str, Any], value: Any, definitions: dict[str, Any]) -> bool:
     """Whether ``value`` lies inside ``shape``, honouring every leniency marker.
 
     A deliberately small reference reading of the shape vocabulary in
@@ -59,6 +72,8 @@ def _admits(shape: dict[str, Any], value: Any) -> bool:
     """
     if value is None and shape.get("nullable"):
         return True
+    if shape["kind"] == "def":
+        shape = resolve_shape(shape, definitions)
     kind = shape["kind"]
     if kind in ("any", "ref"):
         return True
@@ -76,27 +91,38 @@ def _admits(shape: dict[str, Any], value: Any) -> bool:
             return False
         return isinstance(value, allowed)
     if kind == "list":
-        return isinstance(value, list) and all(_admits(shape["items"], v) for v in value)
+        return isinstance(value, list) and all(
+            _admits(shape["items"], v, definitions) for v in value
+        )
     if kind == "map":
         if not isinstance(value, dict):
             return False
         reserved = shape.get("reserved", {})
         return all(
-            _admits(reserved[k] if k in reserved else shape["values"], v) for k, v in value.items()
+            _admits(reserved[k] if k in reserved else shape["values"], v, definitions)
+            for k, v in value.items()
         )
     if kind == "union":
-        return any(_admits(option, value) for option in shape["options"])
+        return any(_admits(option, value, definitions) for option in shape["options"])
     if kind == "model":
         if not isinstance(value, dict):
             return bool(shape.get("accepts_non_mapping"))
         for key, child in value.items():
             if key in shape["fields"]:
-                if not _admits(shape["fields"][key], child):
+                if not _admits(shape["fields"][key], child, definitions):
                     return False
             elif not shape["open"]:
                 return False
         return True
     raise AssertionError(f"unknown shape kind {kind!r}")
+
+
+def _surface_models(surface: dict[str, Any]) -> dict[str, bool]:
+    """Every model name in a surface (its root and its definitions), mapped to ``open``."""
+    found = _reachable_models(surface["root"], {})
+    for definition in surface["definitions"].values():
+        _reachable_models(definition, found)
+    return found
 
 
 def _reachable_models(shape: dict[str, Any], found: dict[str, bool]) -> dict[str, bool]:
@@ -115,30 +141,6 @@ def _reachable_models(shape: dict[str, Any], found: dict[str, bool]) -> dict[str
     elif kind == "union":
         for child in shape["options"]:
             _reachable_models(child, found)
-    return found
-
-
-def _reachable_classes(cls: type[BaseModel], seen: set[type[BaseModel]]) -> set[type[BaseModel]]:
-    """Every model class reachable from ``cls`` by field annotations (and handler blocks)."""
-    if cls in seen:
-        return seen
-    seen.add(cls)
-    if cls is models.HandlersConfig:
-        _reachable_classes(models.HandlerConfig, seen)
-    for field in cls.model_fields.values():
-        for candidate in _classes_in(field.annotation):
-            _reachable_classes(candidate, seen)
-    return seen
-
-
-def _classes_in(annotation: Any) -> list[type[BaseModel]]:
-    from typing import get_args
-
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return [annotation]
-    found: list[type[BaseModel]] = []
-    for arg in get_args(annotation):
-        found.extend(_classes_in(arg))
     return found
 
 
@@ -166,7 +168,7 @@ class TestRealConfigSurface:
     def test_every_reachable_model_is_open_exactly_when_it_allows_extras(
         self, surface: dict[str, Any]
     ) -> None:
-        reachable = _reachable_models(surface["root"], {})
+        reachable = _surface_models(surface)
         for name, is_open in reachable.items():
             if name == "ExceptionEntry":
                 continue
@@ -178,7 +180,7 @@ class TestRealConfigSurface:
         # from Config (each HandlersConfig event field is a plain dict), so
         # eight appear; the generic test above covers it if it ever becomes
         # reachable.
-        reachable = _reachable_models(surface["root"], {})
+        reachable = _surface_models(surface)
         open_nodes = {name for name, is_open in reachable.items() if is_open}
         assert open_nodes == {
             "Config",
@@ -195,7 +197,12 @@ class TestRealConfigSurface:
     def test_handler_blocks_are_closed_handler_config(self, surface: dict[str, Any]) -> None:
         event = _node(surface, "handlers", "pre_tool_use")
         assert event["kind"] == "map"
-        block = event["values"]
+        assert event["values"] == {
+            "kind": "def",
+            "def": "HandlerConfig",
+            "accepts_non_mapping": True,
+        }
+        block = _handler_block(surface)
         assert block["model"] == "HandlerConfig"
         assert block["open"] is False
         assert set(block["fields"]) == {"enabled", "priority", "scope", "options"}
@@ -211,12 +218,12 @@ class TestRealConfigSurface:
         assert "reserved" not in event["fields"]["stop"]
 
     def test_handler_options_are_open(self, surface: dict[str, Any]) -> None:
-        options = _node(surface, "handlers", "pre_tool_use")["values"]["fields"]["options"]
+        options = _handler_block(surface)["fields"]["options"]
         assert options["kind"] == "map"
         assert options["values"] == {"kind": "any"}
 
     def test_handler_scope_records_its_value_set(self, surface: dict[str, Any]) -> None:
-        scope = _node(surface, "handlers", "pre_tool_use")["values"]["fields"]["scope"]
+        scope = _handler_block(surface)["fields"]["scope"]
         assert scope["kind"] == "enum"
         assert scope["values"] == ["ALL", "MAIN", "SUB"]
         assert scope["nullable"] is True
@@ -242,6 +249,31 @@ class TestRealConfigSurface:
 
     def test_private_attributes_are_not_fields(self, surface: dict[str, Any]) -> None:
         assert not any(key.startswith("_") for key in surface["root"]["fields"])
+
+
+class TestDefinitions:
+    """The handler block is recorded once and referred to (Task 1.2).
+
+    Repeated under every event it made up over a third of the shipped file.
+    """
+
+    def test_the_handler_block_is_recorded_once(self, surface: dict[str, Any]) -> None:
+        assert set(surface["definitions"]) == {"HandlerConfig"}
+        rendered = render_surface(surface)
+        assert rendered.count('"model": "HandlerConfig"') == 1
+
+    def test_resolving_a_reference_keeps_its_markers(self, surface: dict[str, Any]) -> None:
+        reference = _node(surface, "handlers", "stop")["values"]
+        resolved = resolve_shape(reference, surface["definitions"])
+        assert resolved == {**_handler_block(surface), "accepts_non_mapping": True}
+
+    def test_resolving_a_plain_shape_returns_it(self, surface: dict[str, Any]) -> None:
+        branches = _node(surface, "branches")
+        assert resolve_shape(branches, surface["definitions"]) is branches
+
+    def test_an_unknown_definition_fails_loudly(self) -> None:
+        with pytest.raises(KeyError, match="NoSuchModel"):
+            resolve_shape({"kind": "def", "def": "NoSuchModel"}, {})
 
 
 # Each case is a value the models accept only through a before-validator
@@ -270,6 +302,79 @@ _COERCED_DOCUMENTS: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
+class TestHandlerNames:
+    """Each event's known handler names (Task 1.1b).
+
+    An unknown handler name passes the models; the release's
+    ``ConfigValidator`` then reports it and the daemon starts DEGRADED. So
+    the names come from the handler registry, not the models, and they are
+    recorded only when the caller supplies them.
+    """
+
+    def test_names_are_absent_unless_supplied(self, surface: dict[str, Any]) -> None:
+        handlers = _node(surface, "handlers")
+        assert "unknown_keys" not in handlers
+        assert "handler_names" not in handlers["fields"]["pre_tool_use"]
+
+    def test_supplied_names_are_recorded_sorted_per_event(self) -> None:
+        built = build_surface(Config, handler_names={"pre_tool_use": ["b_gate", "a_gate"]})
+        handlers = built["root"]["fields"]["handlers"]
+        assert handlers["fields"]["pre_tool_use"]["handler_names"] == ["a_gate", "b_gate"]
+        assert "handler_names" not in handlers["fields"]["stop"]
+
+    def test_an_unknown_event_key_is_marked_degraded_when_names_are_supplied(self) -> None:
+        built = build_surface(Config, handler_names={"pre_tool_use": []})
+        assert built["root"]["fields"]["handlers"]["unknown_keys"] == "degraded"
+
+    def test_release_names_come_from_the_registry(self) -> None:
+        names = release_handler_names()
+        assert set(names) == set(models.HandlersConfig.model_fields)
+        assert "destructive_git" in names["pre_tool_use"]
+        assert "guard_config_commit_gate" in names["pre_tool_use"]
+        assert "destructive_git" not in names["stop"]
+
+    def test_release_names_include_aliases(self) -> None:
+        names = release_handler_names()
+        for event, aliases in HANDLER_KEY_ALIASES.items():
+            assert set(aliases) <= set(names[event])
+
+    def test_retired_names_are_recorded_once_on_the_handlers_node(self) -> None:
+        handlers = release_surface()["root"]["fields"]["handlers"]
+        assert handlers["retired_handler_names"] == sorted(set(RETIRED_HANDLERS))
+        assert handlers["retired_handler_names"] == release_retired_handler_names()
+        for event in handlers["fields"].values():
+            assert not set(RETIRED_HANDLERS) & set(event.get("handler_names", []))
+
+    def test_retired_names_are_absent_from_a_models_only_surface(
+        self, surface: dict[str, Any]
+    ) -> None:
+        assert "retired_handler_names" not in _node(surface, "handlers")
+
+    def test_release_names_are_sorted_and_unique(self) -> None:
+        names = release_handler_names()
+        for event_names in names.values():
+            assert event_names == sorted(set(event_names))
+
+    def test_the_release_surface_carries_the_registry_names(self) -> None:
+        handlers = release_surface()["root"]["fields"]["handlers"]
+        assert handlers["unknown_keys"] == "degraded"
+        assert "destructive_git" in handlers["fields"]["pre_tool_use"]["handler_names"]
+
+    def test_a_registry_failure_degrades_to_the_models_only_surface(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from claude_code_hooks_daemon.config.validator import ConfigValidator
+
+        def _broken(_event: str) -> list[str]:
+            raise RuntimeError("handler package failed to import")
+
+        monkeypatch.setattr(ConfigValidator, "get_available_handlers", staticmethod(_broken))
+        with caplog.at_level(logging.WARNING):
+            built = release_surface()
+        assert "handler package failed to import" in caplog.text
+        assert built == build_surface(Config)
+
+
 class TestNeverStricterThanTheModels:
     @pytest.mark.parametrize(
         "document", [doc for _, doc in _COERCED_DOCUMENTS], ids=[n for n, _ in _COERCED_DOCUMENTS]
@@ -278,26 +383,35 @@ class TestNeverStricterThanTheModels:
         self, surface: dict[str, Any], document: dict[str, Any]
     ) -> None:
         Config.model_validate(document)
-        assert _admits(surface["root"], document)
+        assert _admits(surface["root"], document, surface["definitions"])
 
     def test_a_value_outside_a_closed_node_is_still_outside(self, surface: dict[str, Any]) -> None:
-        assert not _admits(surface["root"], {"branches": {"no_such_key": 1}})
+        definitions = surface["definitions"]
+        assert not _admits(surface["root"], {"branches": {"no_such_key": 1}}, definitions)
         bad_scope = {"handlers": {"pre_tool_use": {"x": {"scope": "nobody"}}}}
-        assert not _admits(surface["root"], bad_scope)
+        assert not _admits(surface["root"], bad_scope, definitions)
 
     def test_every_coercing_validator_has_been_reviewed(self) -> None:
         # A new mode="before"/"wrap"/"plain" validator can widen what the
         # models accept beyond the declared types. It fails here until it is
         # added to REVIEWED_COERCIONS with how the surface records it.
-        found: set[tuple[str, str]] = set()
-        for cls in _reachable_classes(Config, set()):
-            decorators = cls.__pydantic_decorators__
-            modes = [(n, d.info.mode) for n, d in decorators.field_validators.items()]
-            modes += [(n, d.info.mode) for n, d in decorators.model_validators.items()]
-            for name, mode in modes:
-                if mode in ("before", "wrap", "plain"):
-                    found.add((cls.__name__, name))
-        assert found == set(REVIEWED_COERCIONS)
+        assert coercing_validators(Config) == set(REVIEWED_COERCIONS)
+
+    def test_coercing_validators_finds_a_before_validator(self) -> None:
+        class _Coerced(BaseModel):
+            value: int = 0
+
+            @field_validator("value", mode="before")
+            @classmethod
+            def _strip(cls, raw: Any) -> Any:
+                return raw.strip() if isinstance(raw, str) else raw
+
+            @field_validator("value", mode="after")
+            @classmethod
+            def _check(cls, value: int) -> int:
+                return value
+
+        assert coercing_validators(_Coerced) == {("_Coerced", "_strip")}
 
 
 class TestDeterminism:
