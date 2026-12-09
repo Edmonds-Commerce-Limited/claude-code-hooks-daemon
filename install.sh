@@ -57,8 +57,9 @@ _ok "git found"
 
 # Step 2: Validate project root
 _info "Validating project root..."
-[ -d ".claude" ] || _fail "No .claude directory found. Run from a Claude Code project root."
 [ -d ".git" ]    || _fail "No .git directory found. Run from a git repository root."
+# A fresh repository has no .claude/ yet; the installer owns creating it.
+mkdir -p .claude || _fail "Could not create the .claude directory."
 git remote get-url origin 2>/dev/null || _fail "No git remote 'origin' configured.
   The daemon requires a remote named 'origin'.
   Fix: git remote add origin <your-repo-url>"
