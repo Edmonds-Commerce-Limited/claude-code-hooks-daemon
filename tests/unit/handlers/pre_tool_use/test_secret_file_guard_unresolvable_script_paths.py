@@ -109,7 +109,7 @@ ALLOWED_CONTENT = [
     (
         "Write",
         "scripts/test-e.bash",
-        "f() { local n; n=\"$(git -C \"${ROOT}\" show \"${SHA}:x\")\"; printf '%s\\n' \"${n}\"; }\n",
+        'f() { local n; n="$(git -C "${ROOT}" show "${SHA}:x")"; printf \'%s\\n\' "${n}"; }\n',
     ),
     (
         "Write",

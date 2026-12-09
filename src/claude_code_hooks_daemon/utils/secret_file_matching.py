@@ -6968,7 +6968,9 @@ def _note_plain_segment(segment: str, walk: _DirectoryWalk, *, output_is_run: bo
         words = words[syntax:]
     git_at = _plain_git_index(words)
     subcommand_at = (
-        _git_subcommand_index([_CLOSED_SUBSTITUTION_TAIL.sub("", word) for word in words], git_at + 1)
+        _git_subcommand_index(
+            [_CLOSED_SUBSTITUTION_TAIL.sub("", word) for word in words], git_at + 1
+        )
         if git_at >= 0
         else -1
     )
