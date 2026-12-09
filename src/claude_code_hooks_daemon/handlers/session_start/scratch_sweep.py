@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.constants.paths import DaemonPath, ProjectPath
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.scratch_review_markers import reviewed_route_advice
 from claude_code_hooks_daemon.core.scratch_session import (
     SessionError,
     check_session_id,
@@ -160,6 +161,8 @@ def render_inventory_report(
             f"(warn {check.warn}, block {check.block}){enforced}; run "
             f"`{daemon_cli_command_for_docs('scratch-sweep')} --apply`."
         )
+    if any(check.level >= CapLevel.BLOCK for check in over):
+        lines.append(f"   {reviewed_route_advice()}")
     return lines
 
 

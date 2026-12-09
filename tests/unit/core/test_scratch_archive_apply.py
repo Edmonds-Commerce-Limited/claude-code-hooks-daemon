@@ -669,6 +669,59 @@ class TestResumeReclaimExpireOrder:
 SESSION = "s-20261101T000000Z-abcdefgh"
 
 
+def deferring(*, referenced: frozenset[str] = frozenset()) -> ApplyFacts:
+    """Facts whose classification defers ``zbig`` (its walk did not finish) and blocks nothing."""
+    zbig = dataclasses.replace(row("zbig", Verdict.STUCK), walk_complete=False)
+    report = SweepReport(
+        "root", (zbig,), False, ("zbig was not walked to the end",), (), blocking=()
+    )
+    return ApplyFacts(
+        classify=lambda: report, entry_live=lambda name: False, referenced=referenced.__contains__
+    )
+
+
+class TestExpiryWithADeferredEntry:
+    """Review of #608: a deferred entry changes nothing about expiry, and is never lost."""
+
+    def _run(
+        self, root: Path, store: ArchiveStore, tar: TarTool, facts: ApplyFacts
+    ) -> apply_mod.ApplyResult:
+        entry(root, "zbig")
+        before = snapshot(root / "zbig")
+        result = apply_sweep(store, facts, settings(root, tar, later(13)))
+        assert snapshot(root / "zbig") == before
+        assert outcome_of(result, "zbig").outcome == "not-actionable"
+        assert result.deferred == ("zbig",)
+        archived = {record.original_path for record in store.read_index().records}
+        assert "untracked/scratch/zbig" not in archived
+        return result
+
+    def test_an_archive_past_retention_still_expires(
+        self, root: Path, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        archive_id = archive_e1(root, store, tar)
+        result = self._run(root, store, tar, deferring())
+        assert [(o.archive_id, o.outcome) for o in result.expired] == [(archive_id, "expired")]
+
+    def test_a_present_claim_still_holds_its_archive(
+        self, root: Path, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        archive_id = archive_e1(root, store, tar)
+        claimed = _mkdir_on_an_unrecorded_inode(root, store, CLAIM_PREFIX + "e1")
+        (claimed / "a.txt").write_text("alpha e1")
+        result = self._run(root, store, tar, deferring())
+        assert [(o.archive_id, o.outcome) for o in result.expired] == [(archive_id, "held")]
+        assert archive_id not in expired_ids(store.read_events())
+
+    def test_a_tracked_reference_still_holds_its_archive(
+        self, root: Path, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        archive_id = archive_e1(root, store, tar)
+        result = self._run(root, store, tar, deferring(referenced=frozenset({"e1"})))
+        assert [(o.archive_id, o.outcome) for o in result.expired] == [(archive_id, "held")]
+        assert archive_id not in expired_ids(store.read_events())
+
+
 @dataclass
 class SessionWorld:
     """A parent report holding one session sub-report, with facts a test controls."""

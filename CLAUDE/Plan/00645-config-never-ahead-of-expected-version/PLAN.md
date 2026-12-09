@@ -95,13 +95,20 @@ code.
   are named, not imported, and `coercing_validators()` refuses a tag with an
   unreviewed coercion). All fifteen tags v3.68.0 to v3.78.0 built; v3.73.2
   lacks `branches.home`, v3.74.0 has it.
-- [ ] ⬜ **Task 1.4**: Manifest cross-check test: each manifest `added` key is
+- [x] ✅ **Task 1.4**: Manifest cross-check test: each manifest `added` key is
   absent at V-1 and present at V. Enforced from this release on, reported for
-  older releases.
+  older releases. Shipped: `config/surface_keys.py` `key_status(surface, key)`
+  (KNOWN, IGNORED, OPAQUE, DEGRADED, UNKNOWN; reads the manifests' `[]`,
+  `<placeholder>` and quoted segments) and
+  `tests/integration/test_config_changes_manifest_surfaces.py`. Staged
+  manifests and releases after v3.78.0 are enforced; the four older
+  disagreements are recorded exactly (one real: `workflow_linter_advisor`
+  first shipped in v3.77.0, its manifest says v3.76.0). A key under a
+  handler's `options` is OPAQUE and skipped.
 
 ### Phase 2: The check and the gate
 
-- [ ] ⬜ **Task 2.1**: `config/pin_check.py` `check_against_pin(config, pin)`.
+- [x] ✅ **Task 2.1**: `config/pin_check.py` `check_against_pin(config, pin)`.
   It reports FATAL (unknown under a closed node, or a value outside a pinned
   value set), IGNORED (new key under an open node) or UNJUDGEABLE (no surface
   for the pin). An unknown handler name is a fourth outcome, DEGRADED (the
@@ -110,7 +117,11 @@ code.
   `accepts_non_mapping`, union options), so `scope: main` or a reasoned
   `exclude_paths` entry is never reported FATAL; `test_surface.py`'s
   `_admits` is the reference reading. Tests use the N798 shape:
-  `branches.home` at v3.73.1 is FATAL.
+  `branches.home` at v3.73.1 is FATAL. Shipped: `check_against_pin(config, pin, surfaces_dir=)` returns a `PinCheckResult` (`judgeable`, `findings`,
+  `fatal`/`degraded`/`ignored`); `check_against_surface` judges one surface.
+  Value types are not judged (pydantic's lax mode accepts `"7"` for an int);
+  a union takes the option that fits the value's container kind with fewest
+  findings. A malformed pin raises `ValueError`.
 - [ ] ⬜ **Task 2.2**: `expected_version_commit_gate` (PreToolUse,
   `git commit`). It reuses `recorded_config_source`
   (`guard_config_commit_gate.py:83`) and takes the pin and the fields from the

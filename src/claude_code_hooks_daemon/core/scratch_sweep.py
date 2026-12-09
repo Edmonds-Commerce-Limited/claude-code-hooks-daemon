@@ -28,10 +28,12 @@ from __future__ import annotations
 import dataclasses
 import enum
 import os
+import re
 import stat
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from claude_code_hooks_daemon.config.models import ScratchConfig
@@ -81,6 +83,7 @@ from claude_code_hooks_daemon.core.scratch_verdict import (
 )
 from claude_code_hooks_daemon.core.scratch_walk import (
     EntryStats,
+    Node,
     NodeKind,
     ScandirFn,
     WalkBudget,
@@ -235,6 +238,32 @@ class SweepReport:
     sessions: tuple[SweepReport, ...] = ()
     #: A session sub-report's ``(st_dev, st_ino)``: the directory it listed, checked by apply.
     identity: tuple[int, int] | None = None
+    #: The incomplete reasons that stop every action (issue #608). The rest only defer
+    #: the entries whose walk did not finish, which are never actionable anyway. None:
+    #: every reason blocks (fail closed for a report built without the split).
+    blocking: tuple[str, ...] | None = None
+
+
+def blocking_reasons(report: SweepReport) -> tuple[str, ...]:
+    """Why no entry of ``report`` may be acted on; empty when only some entries were deferred."""
+    return report.incomplete_reasons if report.blocking is None else report.blocking
+
+
+def unwalked_rows(report: SweepReport) -> tuple[str, ...]:
+    """``report``'s own entries (not its session children) whose walk did not finish."""
+    return tuple(row.name for row in report.rows if not row.walk_complete)
+
+
+def deferred_entries(report: SweepReport) -> tuple[str, ...]:
+    """Every entry, root and session children (``session/child``), whose walk did not finish.
+
+    Such an entry is kept for this run: it is never actionable, and it is the
+    reason a report can be incomplete while its other entries may still be swept.
+    """
+    children = [
+        f"{Path(sub.root).name}/{name}" for sub in report.sessions for name in unwalked_rows(sub)
+    ]
+    return (*unwalked_rows(report), *children)
 
 
 @dataclass(frozen=True)
@@ -412,7 +441,8 @@ def _run(
         )
         for name in names
     ]
-    rows, dependency_unknown, depended_on = _with_dependencies(judged)
+    dependencies = _with_dependencies(judged)
+    rows, dependency_unknown = dependencies.rows, dependencies.unknown
     sessions: list[SweepReport] = []
     if container is None:
         for row in rows:
@@ -421,9 +451,10 @@ def _run(
                 held = _container_holds(
                     root,
                     row.name,
-                    _Parent(resolved_root, relative_root, references, depended_on),
+                    _Parent(resolved_root, relative_root, references, dependencies.depended_on),
                     inputs,
-                    dependency_unknown,
+                    dependency_unknown
+                    or (dependencies.deferred if row.name in dependencies.exposed else ""),
                 )
                 held = dataclasses.replace(held, identity=identity)
                 sub_root = dataclasses.replace(sweep_root, path=root / row.name, skip=(), notes=())
@@ -438,11 +469,16 @@ def _run(
         notes.append(NO_BIRTH_NOTE)
     stopped = sum(not row.walk_complete for row in rows)
     reasons: list[str] = []
+    # Reasons that only defer the entries not walked to the end (issue #608).
+    deferring: list[str] = []
     if stopped:
         noun = "entry" if stopped == 1 else "entries"
-        reasons.append(f"{stopped} {noun} not walked to the end")
+        deferring.append(f"{stopped} {noun} not walked to the end")
     if budget.spent_reason:
-        reasons.append(budget.spent_reason)
+        deferring.append(budget.spent_reason)
+    if dependencies.deferred:
+        notes.append(dependencies.deferred)
+    reasons.extend(deferring)
     if liveness_unknown:
         reasons.append(liveness_unknown)
     if tracked is None:
@@ -458,11 +494,11 @@ def _run(
             notes.append(dependency_unknown)
         else:
             reasons.append(dependency_unknown)
-    reasons.extend(
-        f"session directory {Path(sub.root).name} is incomplete"
-        for sub in sessions
-        if not sub.complete
-    )
+    for sub in sessions:
+        if not sub.complete:
+            reasons.append(f"session directory {Path(sub.root).name} is incomplete")
+            if not blocking_reasons(sub):
+                deferring.append(reasons[-1])
     return SweepReport(
         str(root),
         tuple(rows),
@@ -471,6 +507,7 @@ def _run(
         tuple(notes),
         sessions=tuple(sessions),
         identity=None if container is None else container.identity,
+        blocking=tuple(reason for reason in reasons if reason not in deferring),
     )
 
 
@@ -481,6 +518,60 @@ class _Pointers:
     #: ``(target entry name, pointing path from the scratch root)``.
     into: tuple[tuple[str, str], ...] = ()
     unknown: tuple[str, ...] = ()
+    #: The entry was not walked to the end, so where its pointers lead is unknown.
+    unwalked: bool = False
+    #: The entry holds a path a git pointer can name (:func:`_holds_git_data`).
+    holds_git_data: bool = False
+
+
+#: Names of what a ``gitdir:``, ``commondir`` or ``alternates`` pointer leads into: a
+#: git directory, a repository's own files, or an object store. An entry holding none
+#: of them cannot be what an unwalked entry's pointer depends on (issue #608).
+_GIT_DATA_NAMES = frozenset(
+    {".git", "objects", "pack", "HEAD", "commondir", "gitdir", "refs", "packed-refs"}
+)
+#: An object store's own directories: an ``alternates`` line names the store
+#: itself, whatever it is called, so these mark one under any name.
+_OBJECT_STORE_DIRS = frozenset({"info", "pack"})
+#: A loose object: ``<2 hex>/<38 hex>`` (SHA-1) or ``<2 hex>/<62 hex>`` (SHA-256).
+_LOOSE_OBJECT = re.compile(r"[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})")
+
+
+def _holds_git_data(nodes: Iterable[Node]) -> bool:
+    """True when any node is something a git pointer can lead into.
+
+    A git name (:data:`_GIT_DATA_NAMES`), an object store's ``info/`` or
+    ``pack/`` directory, or a loose object file inside a two-hex-character
+    directory below the entry root (review of issue #608: a store of loose
+    objects alone carries no git name).
+    """
+    for node in nodes:
+        path = PurePosixPath(node.path)
+        if path.name in _GIT_DATA_NAMES:
+            return True
+        if node.kind is NodeKind.DIRECTORY and path.name in _OBJECT_STORE_DIRS:
+            return True
+        if (
+            node.kind is NodeKind.FILE
+            and len(path.parts) >= 3
+            and _LOOSE_OBJECT.fullmatch(f"{path.parent.name}/{path.name}")
+        ):
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class _Dependencies:
+    """What the pointer post-pass found across one root's entries."""
+
+    rows: list[EntryRow]
+    #: Why dependencies are unknown because a pointer could not be read; blocks the run.
+    unknown: str
+    depended_on: frozenset[str]
+    #: Why entries holding git data are held because some entry was not walked to the end.
+    deferred: str
+    #: The entries that hold git data while ``deferred`` is set: held this run.
+    exposed: frozenset[str]
 
 
 _GITDIR_PREFIX = "gitdir:"
@@ -517,8 +608,9 @@ def _entry_pointers(
     text itself is never reported, only the path of the file holding it.
     """
     if not walk.complete:
-        return _Pointers((), (f"{name} was not walked to the end",))
+        return _Pointers(unwalked=True)
     nodes = {node.path for node in walk.value.nodes}
+    holds_git_data = _holds_git_data(walk.value.nodes)
     into: set[tuple[str, str]] = set()
     unknown: list[str] = []
     for marker in walk.value.git_markers:
@@ -549,7 +641,7 @@ def _entry_pointers(
             objects = (root / node.path).parent.parent
             for line in lines:
                 into.update(_into(root, resolved_root, name, objects, line, node.path))
-    return _Pointers(tuple(sorted(into)), tuple(unknown))
+    return _Pointers(tuple(sorted(into)), tuple(unknown), holds_git_data=holds_git_data)
 
 
 #: A repository's list of other object stores it borrows from (N1).
@@ -589,16 +681,27 @@ def _into(
     return {(target, source) for target in targets if target and target != name}
 
 
-def _with_dependencies(
-    judged: list[tuple[EntryRow, _Pointers]],
-) -> tuple[list[EntryRow], str, frozenset[str]]:
+def _with_dependencies(judged: list[tuple[EntryRow, _Pointers]]) -> _Dependencies:
     """F-BYPS 2: protect an entry another entry's repository depends on.
 
-    Returns the rows, the incomplete reason when some pointer could not be read,
-    and every entry name some pointer leads into (whatever that entry's verdict).
+    An unreadable pointer leaves every dependency unknown: each actionable row is
+    STUCK and the reason blocks the run. An entry not walked to the end (issue #608)
+    only defers: its pointers could lead into an entry holding git data, so each such
+    actionable row is STUCK this run, while an entry holding none stays as judged.
     """
     dependents: dict[str, list[str]] = {}
     unknown: list[str] = []
+    unwalked = [row.name for row, pointers in judged if pointers.unwalked]
+    deferred = ""
+    if unwalked:
+        more = f" (and {len(unwalked) - 1} more)" if len(unwalked) > 1 else ""
+        deferred = (
+            f"{unwalked[0]}{more} was not walked to the end and may point into an entry "
+            "holding git data, so such entries are held this run"
+        )
+    exposed = frozenset(
+        row.name for row, pointers in judged if deferred and pointers.holds_git_data
+    )
     for _row, pointers in judged:
         unknown.extend(pointers.unknown)
         for target, source in pointers.into:
@@ -624,8 +727,10 @@ def _with_dependencies(
             # UNCERTAIN too: a repository's object store is never proved, so a
             # possible lender is UNCERTAIN, and an unread pointer may name it.
             row = _overruled(row, Verdict.STUCK, f"not judged: {reason}")
+        elif row.name in exposed and pending_verdict(row) in _ACTIONABLE:
+            row = _overruled(row, Verdict.STUCK, f"not judged: {deferred}")
         rows.append(row)
-    return rows, reason, frozenset(dependents)
+    return _Dependencies(rows, reason, frozenset(dependents), deferred, exposed)
 
 
 @dataclass(frozen=True)
@@ -1174,6 +1279,8 @@ __all__ = [
     "EntryRow",
     "HashBudget",
     "SweepReport",
+    "blocking_reasons",
+    "deferred_entries",
     "pending_verdict",
     "render_table",
     "report_json",

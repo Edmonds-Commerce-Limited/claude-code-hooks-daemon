@@ -255,3 +255,15 @@ def test_the_scan_catches_each_hand_read_shape() -> None:
         "block['options'] = {}\n"
     )
     assert _hand_reads_of_options(ast.parse(source)) == [1, 2, 3, 4]
+
+
+def test_a_union_shapes_members_are_not_a_handler_block() -> None:
+    """A config-surface ``union`` lists its members under the JSON-schema key
+    ``options``, which is not a handler's options block. Its readers go through
+    ``config.surface.union_members``, which the scan does not report; a literal
+    read of the key stays reported wherever it is written.
+    """
+    accessor = "members = union_members(shape)\n"
+    assert _hand_reads_of_options(ast.parse(accessor)) == []
+    by_hand = "members = shape['options']\n"
+    assert _hand_reads_of_options(ast.parse(by_hand)) == [1]

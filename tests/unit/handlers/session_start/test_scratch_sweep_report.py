@@ -17,6 +17,7 @@ from claude_code_hooks_daemon.core.scratch_inventory import (
     InventoryReading,
     write_inventory,
 )
+from claude_code_hooks_daemon.core.scratch_review_markers import REVIEWER_AGENT_TYPE
 from claude_code_hooks_daemon.handlers.session_start import scratch_sweep as module
 from claude_code_hooks_daemon.handlers.session_start.scratch_sweep import (
     ScratchSweepHandler,
@@ -96,6 +97,21 @@ def test_caps_at_warn_are_reported() -> None:
         )
     )
     assert "entries" in text and "WARN" in text
+    assert "apply --reviewed" not in text
+
+
+def test_a_cap_at_block_names_the_reviewed_route() -> None:
+    """Issue #608: over the block cap the advice names request, reviewer and apply."""
+    text = "\n".join(
+        _render(
+            InventoryReading(_inv(_entry("a"), _entry("b"), _entry("c")), ""),
+            entries={"warn": 2, "block": 3},
+        )
+    )
+    assert "BLOCK" in text
+    assert "scratch-sweep request <entry...> --reason" in text
+    assert REVIEWER_AGENT_TYPE in text
+    assert "scratch-sweep apply --reviewed <request-id>" in text
 
 
 def test_handler_starts_a_refresh_and_appends_the_report(

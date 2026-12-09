@@ -123,11 +123,11 @@ class TestReadOnly:
             assert verdicts["locked"] == "STUCK"
             assert verdicts["clone"] == "STUCK"
             reasons = {row["name"]: row["reasons"] for row in document["entries"]}
-            # The unwalked ``locked`` entry leaves cross-entry dependencies unknown,
-            # which turns a DISPOSABLE row STUCK (F-BYPS 2); the clone itself was judged.
+            # The unwalked ``locked`` entry may point into an entry holding git data,
+            # which turns such a row STUCK this run (F-BYPS 2, issue #608).
             realclone = (verdicts["realclone"], reasons["realclone"][:1])
             assert realclone[0] in {"PROTECTED", "UNCERTAIN"} or (
-                realclone[0] == "STUCK" and "other entries depend on" in realclone[1][0]
+                realclone[0] == "STUCK" and "not walked to the end" in realclone[1][0]
             ), reasons
         else:
             assert "INCOMPLETE" in out

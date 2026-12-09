@@ -1318,8 +1318,11 @@ def _explain_worktree_refusal(
 
     The refusal itself never changes: git will not delete a checked-out branch, and
     the delete re-proves with the worktree gone. ``proof`` is the same classification
-    made with ``ignore_worktree``; only a SAFE one earns a ``git worktree remove``
-    step, and never for the main checkout, which cannot be removed.
+    made with ``ignore_worktree``; only a SAFE one earns a removal step, and never for
+    the main checkout, which cannot be removed. The step is ``worktree-reap --reap
+    --only <name>``, not a bare ``git worktree remove``: the reaper accepts the same
+    proof, archives the worktree's ``untracked/scratch/`` (which the force-removal
+    guard blocks a bare remove on), and deletes the branch with the same engine (#596).
     """
     if not proof.is_safe:
         return refused
@@ -1332,7 +1335,13 @@ def _explain_worktree_refusal(
     if is_main:
         step = f"switch the main checkout {path} to another branch, then run `{rerun}`"
     else:
-        step = f"run `git worktree remove {shlex.quote(str(path))}`, then `{rerun}`"
+        reap = daemon_cli_command_for_docs(
+            "worktree-reap", "--reap", "--only", shlex.quote(path.name)
+        )
+        step = (
+            f"run `{reap}`, which archives its untracked/scratch/, removes the worktree "
+            f"and deletes the branch (if it keeps the branch, run `{rerun}`)"
+        )
     return replace(refused, detail=f"{refused.detail} ({path}); {proven}; to delete it, {step}")
 
 
