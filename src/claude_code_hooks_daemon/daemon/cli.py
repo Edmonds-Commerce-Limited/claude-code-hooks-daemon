@@ -14155,10 +14155,19 @@ def main() -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     """The CLI's argument parser, every subcommand included."""
+    from claude_code_hooks_daemon.version import __version__
+
     parser = argparse.ArgumentParser(
         description="Claude Code Hooks Daemon - Lifecycle Management\n"
         "Run from project root or any subdirectory.",
         prog="claude-hooks-daemon",
+    )
+
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+        help="Print the installed daemon version and exit",
     )
 
     # Global arguments, shared with the proof that reads a daemon's own
