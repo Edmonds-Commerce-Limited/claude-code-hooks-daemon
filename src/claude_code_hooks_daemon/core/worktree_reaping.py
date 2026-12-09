@@ -22,6 +22,15 @@ first time an agent staged something that mattered. A reaper that is
 occasionally too cautious wastes disk; one that is occasionally too eager
 destroys work that exists nowhere else.
 
+**#596: the commit rules defer to `delete-branch`'s proof.** When commits
+are ahead of the base, the collector asks the same engine `delete-branch` uses
+(:func:`branch_safety.classify_branch`, the worktree ignored, no content tier):
+ancestry of a target, patch-id equivalence with no merge commit, or a remote ref
+holding the tip. A proof for the tip the worktree is at clears the commits-ahead
+and `git cherry` rules; nothing else is cleared. The base is the remote-tracking
+default (:func:`proof_base_ref`), with the local branch as a second target, so a
+stale local `main` never reads a merged branch as unmerged.
+
 **Plan 00372: a worktree with no history of its own is not evidence that it
 is finished.** A worktree created moments earlier for an actively-working
 agent has no uncommitted paths, no commits ahead and no unlanded patches — it
@@ -37,6 +46,7 @@ true about it.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -65,9 +75,16 @@ from claude_code_hooks_daemon.core.worktree_verdict import (
     proof_change,
     read_proof,
 )
-from claude_code_hooks_daemon.daemon.branch_safety import checked_out_refusal, delete_branches
+from claude_code_hooks_daemon.daemon.branch_safety import (
+    BranchClassification,
+    checked_out_refusal,
+    classify_branch,
+    delete_branches,
+)
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     AGENT_BRANCH_PREFIX,
+    GIT_COMMAND_ERRORS,
     GIT_TIMED_OUT,
     parse_worktree_porcelain,
     run_git,
@@ -77,6 +94,9 @@ from claude_code_hooks_daemon.utils.git_repo import (
 )
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
+
+logger = logging.getLogger(__name__)
 
 
 class GitResult(Protocol):
@@ -204,6 +224,91 @@ def default_worktree_age(path: Path) -> float | None:
 
 
 @dataclass(frozen=True)
+class LandedProof:
+    """`delete-branch`'s proof that a branch's commits are held elsewhere (#596).
+
+    Attributes:
+        tier: The proof tier (``patch-equivalent``, ``remote-held``, ...).
+        detail: The engine's description of the tier, for the report.
+        tip: The branch tip the proof was made at; it clears only that tip.
+        targets: The refs the proof measured against, reused for the branch delete.
+        remote: The remote asked for ``remote-held``, or None when none was asked.
+    """
+
+    tier: str
+    detail: str
+    tip: str
+    targets: tuple[str, ...]
+    remote: str | None
+
+
+#: The proof for a branch name, or None when nothing proves it.
+LandedFn = Callable[[str], "LandedProof | None"]
+
+
+def proof_base_ref(
+    repo_root: Path, base_branch: str, *, remote: str, run_fn: RunGit = run_git
+) -> str:
+    """The ref worktrees are judged against: ``refs/remotes/<remote>/<base>`` when it exists.
+
+    The remote-tracking ref is what has actually landed; a local base can lag it by
+    any number of commits. Nothing is fetched: with no such ref (no remote, or never
+    fetched) the local branch is the base.
+    """
+    remote_ref = f"refs/remotes/{remote}/{base_branch}"
+    probe = run_fn(repo_root, "show-ref", "--verify", "--quiet", remote_ref)
+    return remote_ref if probe.returncode == 0 else base_branch
+
+
+def landed_proof_fn(repo_root: Path, targets: Sequence[str], *, remote: str | None) -> LandedFn:
+    """A :data:`LandedFn` asking `delete-branch`'s engine, with the worktree ignored.
+
+    ``remote`` None makes no network call, so ``remote-held`` is never proven. The
+    reaper deletes no remote ref, so every ref the listing holds survives the reap.
+    Any git failure is no proof (fails closed), logged with the branch it was for.
+
+    Raises:
+        ValueError: ``targets`` is empty.
+    """
+    if not targets:
+        raise ValueError("landed_proof_fn needs at least one target ref")
+    listing = LazyRemoteRefs(repo_root, remote) if remote is not None else None
+
+    def landed(branch: str) -> LandedProof | None:
+        verdict: BranchClassification | None = None
+        try:
+            verdict = classify_branch(
+                repo_root,
+                branch,
+                protected_ref=targets[0],
+                targets=targets,
+                ignore_worktree=True,
+                content_tier=False,
+                remote_listing=listing,
+            )
+        except GIT_COMMAND_ERRORS as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=(
+                    f"worktree-reap: the delete-branch proof for {branch} failed, so it stays "
+                    "unproven and the worktree is kept; an unread proof never clears a reap"
+                ),
+            )
+        if verdict is None or not verdict.is_safe or verdict.tier is None or not verdict.tip:
+            return None
+        return LandedProof(
+            tier=verdict.tier,
+            detail=verdict.detail,
+            tip=verdict.tip,
+            targets=tuple(targets),
+            remote=remote,
+        )
+
+    return landed
+
+
+@dataclass(frozen=True)
 class WorktreeState:
     """What a collector observed about one worktree.
 
@@ -254,6 +359,18 @@ class WorktreeState:
     #: something the verdict judged.
     tip: str | None = None
     side: WorktreeSide = WorktreeSide.LIVE
+    #: `delete-branch`'s proof for the branch, read only when commits are ahead.
+    landed: LandedProof | None = None
+
+    def landed_at_tip(self) -> bool:
+        """Whether :attr:`landed` proves the tip this state was read at, with counts read."""
+        return (
+            self.landed is not None
+            and self.tip is not None
+            and self.landed.tip == self.tip
+            and self.commits_ahead_of_base >= 0
+            and self.unlanded_patches >= 0
+        )
 
 
 def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
@@ -275,15 +392,19 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
     # A negative count cannot come from git; it means the collector failed and
     # substituted a sentinel. Reading that as "zero commits ahead" would turn a
     # collection failure into a deletion.
-    if state.commits_ahead_of_base != 0:
+    # A delete-branch proof for this exact tip clears both commit rules (#596).
+    proven = state.landed_at_tip()
+    if state.commits_ahead_of_base != 0 and not proven:
         problems.append(
             Problem(
                 KeepReason.UNMERGED,
-                f"{state.commits_ahead_of_base} commit(s) not on the base branch",
+                f"{state.commits_ahead_of_base} commit(s) not on the base branch, and "
+                "no delete-branch proof (ancestry, patch-id, a remote ref holding the tip) "
+                "covers them",
             )
         )
 
-    if state.unlanded_patches != 0:
+    if state.unlanded_patches != 0 and not proven:
         problems.append(
             Problem(
                 KeepReason.UNMERGED,
@@ -325,9 +446,10 @@ _REFUSAL_ADVICE = (
     "whoever is reading this — agent or human — can inspect, deal with each "
     "listed path, and remove it. It is accounted for when "
     "`git log --oneline <base>..<branch>` is empty AND every path listed "
-    "above is generated output or a change already on the base. The reason "
-    "this command will not decide that for you is that a rebased commit "
-    "which already landed looks exactly like one that did not."
+    "above is generated output or a change already on the base. This command "
+    "accepts every proof `delete-branch` accepts (ancestry, patch-id equivalence, "
+    "a remote ref holding the tip); a rebased commit those proofs cannot match "
+    "looks exactly like one that did not land, so it will not decide that for you."
 )
 
 
@@ -509,8 +631,12 @@ def collect_worktree_states(
     run_fn: RunGit = run_git,
     process_cwds_fn: ProcessCwdsFn = default_process_cwds,
     age_fn: WorktreeAgeFn = default_worktree_age,
+    landed_fn: LandedFn | None = None,
 ) -> tuple[WorktreeState, ...]:
     """Read each agent worktree's state from git, `/proc` and the filesystem.
+
+    ``landed_fn`` (see :func:`landed_proof_fn`) is asked only for a branch with
+    commits ahead of the base or patches git cherry cannot find; None asks nothing.
 
     Read-only: this asks questions and removes nothing. Pair it with
     :func:`is_reapable` to decide, and leave acting to an explicit caller.
@@ -555,19 +681,25 @@ def collect_worktree_states(
         allowed = worktree_status_seconds_allowed()
         status = run_worktree_status(run_fn, path)
         uncommitted = _work_paths(status, repo_root, run_fn, allowed)
+        ahead = _count(run_fn(path, "rev-list", "--count", f"{base_branch}..HEAD"))
+        unlanded = _unlanded(run_fn(path, "cherry", base_branch, "HEAD"))
+        diverged = ahead != 0 or unlanded != 0
         states.append(
             WorktreeState(
                 name=path.name,
                 path=path,
                 branch=entry.branch,
                 uncommitted_paths=uncommitted,
-                commits_ahead_of_base=_count(
-                    run_fn(path, "rev-list", "--count", f"{base_branch}..HEAD")
-                ),
-                unlanded_patches=_unlanded(run_fn(path, "cherry", base_branch, "HEAD")),
+                commits_ahead_of_base=ahead,
+                unlanded_patches=unlanded,
                 live_process_pids=live_pids_under(path, process_cwds),
                 age_seconds=age_fn(path),
                 tip=head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None,
+                landed=(
+                    landed_fn(entry.branch)
+                    if landed_fn is not None and entry.branch is not None and diverged
+                    else None
+                ),
             )
         )
     return tuple(states)
@@ -739,6 +871,8 @@ def reap_worktree(
             branch_removed=False,
             detail=f"removed {state.path}{audit}, but kept the branch {state.branch}: {held}",
         )
+    if state.landed is not None:
+        return _delete_landed_branch(repo_root, state, state.landed, audit)
     branch = run_fn(
         repo_root,
         "branch",
@@ -762,6 +896,47 @@ def reap_worktree(
         removed=True,
         branch_removed=True,
         detail=f"removed {state.path} and its branch {state.branch}{audit}",
+    )
+
+
+def _delete_landed_branch(
+    repo_root: Path, state: WorktreeState, landed: LandedProof, audit: str
+) -> ReapOutcome:
+    """Delete a reaped worktree's branch through `delete-branch`'s engine (#596).
+
+    ``git branch -d`` refuses a patch-equivalent or remote-held branch: it is not
+    merged into HEAD. The engine proves the branch again against the same targets
+    and remote, then deletes it with the flag its tier needs, printing a restore line.
+    """
+    branch = state.branch or ""
+    kept = f"removed {state.path}{audit}, but kept the branch {branch}"
+    try:
+        report = delete_branches(
+            repo_root,
+            [branch],
+            protected_ref=landed.targets[0],
+            targets=landed.targets,
+            content_tier=False,
+            remote=landed.remote,
+        )
+    except GIT_COMMAND_ERRORS as exc:
+        return ReapOutcome(
+            state.name, removed=True, branch_removed=False, detail=f"{kept}: git failed ({exc})"
+        )
+    if branch not in report.deleted:
+        reasons = "; ".join(report.blockers) or "not deleted"
+        return ReapOutcome(
+            state.name, removed=True, branch_removed=False, detail=f"{kept}: {reasons}"
+        )
+    restore = "; ".join(report.restore_commands)
+    suffix = f" (restore: {restore})" if restore else ""
+    return ReapOutcome(
+        state.name,
+        removed=True,
+        branch_removed=True,
+        detail=(
+            f"removed {state.path} and its branch {branch}, proven {landed.tier}{audit}{suffix}"
+        ),
     )
 
 

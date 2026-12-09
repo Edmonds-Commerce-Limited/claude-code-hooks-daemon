@@ -1,10 +1,10 @@
-"""``worktree-reap`` says when its base branch is behind its remote-tracking ref (#536).
+"""``worktree-reap`` judges against the remote-tracking default, not a stale local base.
 
-The reap predicate measures a worktree's commits against the LOCAL base branch.
-A local default branch that has fallen behind origin makes every worktree merged
-only on origin look unmerged, and the refusals alone give no hint why. The run
-names the base commit and how far behind it is, so the operator knows to
-fast-forward it before believing the refusals.
+A local default branch that has fallen behind origin made every worktree merged
+only on origin look unmerged (#536). The reap now measures against
+``refs/remotes/<remote>/<default>`` (#596), so the lag no longer matters and no
+note about it is printed. The reaping itself is covered in
+``test_cli_worktree_reap_landed_proofs.py``.
 """
 
 from __future__ import annotations
@@ -79,10 +79,10 @@ def _args(repo: Path, **overrides: Any) -> argparse.Namespace:
     return argparse.Namespace(**defaults)
 
 
-class TestStaleBaseIsNamed:
-    """A base behind its remote-tracking ref is reported with its commit and the gap."""
+class TestAStaleLocalBaseIsNotTheProof:
+    """The base is the remote-tracking default, so a lagging local base changes nothing (#596)."""
 
-    def test_base_behind_origin_is_named_with_commit_and_count(
+    def test_base_behind_origin_prints_no_stale_note(
         self,
         tmp_path: Path,
         remote_and_clone: tuple[Path, Path],
@@ -91,35 +91,6 @@ class TestStaleBaseIsNamed:
         remote, clone = remote_and_clone
         _advance_remote(tmp_path, remote, commits=3)
         _git(clone, "fetch", "origin")
-        base_tip = _git(clone, "rev-parse", "main")
-
-        cmd_worktree_reap(_args(clone))
-
-        out = capsys.readouterr().out
-        assert "main" in out
-        assert base_tip[:12] in out
-        assert "3 commits behind origin/main" in out
-
-    def test_one_commit_behind_is_singular(
-        self,
-        tmp_path: Path,
-        remote_and_clone: tuple[Path, Path],
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        remote, clone = remote_and_clone
-        _advance_remote(tmp_path, remote, commits=1)
-        _git(clone, "fetch", "origin")
-
-        cmd_worktree_reap(_args(clone))
-
-        assert "1 commit behind origin/main" in capsys.readouterr().out
-
-    def test_base_in_sync_says_nothing_about_staleness(
-        self,
-        remote_and_clone: tuple[Path, Path],
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        _, clone = remote_and_clone
 
         assert cmd_worktree_reap(_args(clone)) == 0
 
