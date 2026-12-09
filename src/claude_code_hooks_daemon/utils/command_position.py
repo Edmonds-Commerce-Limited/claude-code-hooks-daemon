@@ -97,6 +97,12 @@ _EXPANSION_MARKERS: tuple[str, ...] = ("$", "`", "<(", ">(")
 _GH_PROSE_SUBCOMMANDS: frozenset[str] = frozenset({"pr", "issue", "release"})
 _GH_PROSE_FLAGS: frozenset[str] = frozenset({"--title", "--body", "--notes", "-t", "-b", "-n"})
 
+#: The daemon's own CLI, and the option whose value every subcommand taking it
+#: records as one line of prose and never runs (`branch-park`, `branch-keep`,
+#: `scratch keep`, `cron-pause`, `branch-reject extend`; GitHub #546).
+_DAEMON_CLI = "hooks-daemon"
+_DAEMON_PROSE_FLAGS: frozenset[str] = frozenset({"--reason"})
+
 #: Commands that run what follows as root; a shell they run elevates its whole `-c` body.
 _ELEVATORS: frozenset[str] = frozenset({"sudo", "doas"})
 _ELEVATOR_PREFIX = "sudo "
@@ -1011,6 +1017,8 @@ def _narrow(
         return blank_quoted_text_arguments(segment)
     if head == "gh":
         return _narrow_gh_prose(segment)
+    if head == _DAEMON_CLI:
+        return _narrow_daemon_prose(segment)
     return segment
 
 
@@ -1105,25 +1113,44 @@ def _elevate_later_segments(body_view: str) -> str:
 def _narrow_gh_prose(segment: str) -> str:
     """Blank the title/body/notes values of `gh pr|issue|release ...`."""
     spans = shell_word_spans(segment)
-    words = [segment[start:end] for start, end in spans]
-    resolved = [resolve_shell_word(word) for word in words]
+    resolved = [resolve_shell_word(segment[start:end]) for start, end in spans]
     subcommand = next(
         (value for value in resolved[1:] if value is not None and not value.startswith("-")),
         None,
     )
     if subcommand not in _GH_PROSE_SUBCOMMANDS:
         return segment
+    return _blank_flag_values(segment, spans, resolved, _GH_PROSE_FLAGS)
+
+
+def _narrow_daemon_prose(segment: str) -> str:
+    """Blank the `--reason` value of a `hooks-daemon` call (GitHub #546)."""
+    spans = shell_word_spans(segment)
+    resolved = [resolve_shell_word(segment[start:end]) for start, end in spans]
+    return _blank_flag_values(segment, spans, resolved, _DAEMON_PROSE_FLAGS)
+
+
+def _blank_flag_values(
+    segment: str,
+    spans: list[tuple[int, int]],
+    resolved: list[str | None],
+    flags: frozenset[str],
+) -> str:
+    """``segment`` with the literal value of each of ``flags`` blanked.
+
+    A value bash would expand or substitute does not resolve, so it is kept and judged.
+    """
     replacements: list[tuple[int, int, str]] = []
     for index, value in enumerate(resolved):
         if value is None:
             continue
-        if value in _GH_PROSE_FLAGS:
-            if index + 1 < len(words) and resolved[index + 1] is not None:
+        if value in flags:
+            if index + 1 < len(spans) and resolved[index + 1] is not None:
                 start, end = spans[index + 1]
                 replacements.append((start, end, _DATA_PLACEHOLDER))
         else:
             flag, equals, _rest = value.partition("=")
-            if equals and flag in _GH_PROSE_FLAGS and flag.startswith("--"):
+            if equals and flag in flags and flag.startswith("--"):
                 start, end = spans[index]
                 replacements.append((start, end, f"{flag}={_DATA_PLACEHOLDER}"))
     for start, end, text in reversed(replacements):
