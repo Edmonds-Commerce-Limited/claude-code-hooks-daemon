@@ -33,8 +33,10 @@ from claude_code_hooks_daemon.config.surface import (
     SURFACE_FORMAT_VERSION,
     build_surface,
     release_handler_names,
+    release_retired_handler_names,
     release_surface,
     render_surface,
+    resolve_shape,
 )
 from claude_code_hooks_daemon.constants.handlers import HANDLER_KEY_ALIASES, RETIRED_HANDLERS
 
@@ -55,7 +57,13 @@ def _node(surface: dict[str, Any], *path: str) -> dict[str, Any]:
     return node
 
 
-def _admits(shape: dict[str, Any], value: Any) -> bool:
+def _handler_block(surface: dict[str, Any]) -> dict[str, Any]:
+    """The one recorded ``HandlerConfig`` block every handler entry refers to."""
+    definitions: dict[str, Any] = surface["definitions"]
+    return definitions["HandlerConfig"]
+
+
+def _admits(shape: dict[str, Any], value: Any, definitions: dict[str, Any]) -> bool:
     """Whether ``value`` lies inside ``shape``, honouring every leniency marker.
 
     A deliberately small reference reading of the shape vocabulary in
@@ -63,6 +71,8 @@ def _admits(shape: dict[str, Any], value: Any) -> bool:
     """
     if value is None and shape.get("nullable"):
         return True
+    if shape["kind"] == "def":
+        shape = resolve_shape(shape, definitions)
     kind = shape["kind"]
     if kind in ("any", "ref"):
         return True
@@ -80,27 +90,38 @@ def _admits(shape: dict[str, Any], value: Any) -> bool:
             return False
         return isinstance(value, allowed)
     if kind == "list":
-        return isinstance(value, list) and all(_admits(shape["items"], v) for v in value)
+        return isinstance(value, list) and all(
+            _admits(shape["items"], v, definitions) for v in value
+        )
     if kind == "map":
         if not isinstance(value, dict):
             return False
         reserved = shape.get("reserved", {})
         return all(
-            _admits(reserved[k] if k in reserved else shape["values"], v) for k, v in value.items()
+            _admits(reserved[k] if k in reserved else shape["values"], v, definitions)
+            for k, v in value.items()
         )
     if kind == "union":
-        return any(_admits(option, value) for option in shape["options"])
+        return any(_admits(option, value, definitions) for option in shape["options"])
     if kind == "model":
         if not isinstance(value, dict):
             return bool(shape.get("accepts_non_mapping"))
         for key, child in value.items():
             if key in shape["fields"]:
-                if not _admits(shape["fields"][key], child):
+                if not _admits(shape["fields"][key], child, definitions):
                     return False
             elif not shape["open"]:
                 return False
         return True
     raise AssertionError(f"unknown shape kind {kind!r}")
+
+
+def _surface_models(surface: dict[str, Any]) -> dict[str, bool]:
+    """Every model name in a surface (its root and its definitions), mapped to ``open``."""
+    found = _reachable_models(surface["root"], {})
+    for definition in surface["definitions"].values():
+        _reachable_models(definition, found)
+    return found
 
 
 def _reachable_models(shape: dict[str, Any], found: dict[str, bool]) -> dict[str, bool]:
@@ -170,7 +191,7 @@ class TestRealConfigSurface:
     def test_every_reachable_model_is_open_exactly_when_it_allows_extras(
         self, surface: dict[str, Any]
     ) -> None:
-        reachable = _reachable_models(surface["root"], {})
+        reachable = _surface_models(surface)
         for name, is_open in reachable.items():
             if name == "ExceptionEntry":
                 continue
@@ -182,7 +203,7 @@ class TestRealConfigSurface:
         # from Config (each HandlersConfig event field is a plain dict), so
         # eight appear; the generic test above covers it if it ever becomes
         # reachable.
-        reachable = _reachable_models(surface["root"], {})
+        reachable = _surface_models(surface)
         open_nodes = {name for name, is_open in reachable.items() if is_open}
         assert open_nodes == {
             "Config",
@@ -199,7 +220,12 @@ class TestRealConfigSurface:
     def test_handler_blocks_are_closed_handler_config(self, surface: dict[str, Any]) -> None:
         event = _node(surface, "handlers", "pre_tool_use")
         assert event["kind"] == "map"
-        block = event["values"]
+        assert event["values"] == {
+            "kind": "def",
+            "def": "HandlerConfig",
+            "accepts_non_mapping": True,
+        }
+        block = _handler_block(surface)
         assert block["model"] == "HandlerConfig"
         assert block["open"] is False
         assert set(block["fields"]) == {"enabled", "priority", "scope", "options"}
@@ -215,12 +241,12 @@ class TestRealConfigSurface:
         assert "reserved" not in event["fields"]["stop"]
 
     def test_handler_options_are_open(self, surface: dict[str, Any]) -> None:
-        options = _node(surface, "handlers", "pre_tool_use")["values"]["fields"]["options"]
+        options = _handler_block(surface)["fields"]["options"]
         assert options["kind"] == "map"
         assert options["values"] == {"kind": "any"}
 
     def test_handler_scope_records_its_value_set(self, surface: dict[str, Any]) -> None:
-        scope = _node(surface, "handlers", "pre_tool_use")["values"]["fields"]["scope"]
+        scope = _handler_block(surface)["fields"]["scope"]
         assert scope["kind"] == "enum"
         assert scope["values"] == ["ALL", "MAIN", "SUB"]
         assert scope["nullable"] is True
@@ -246,6 +272,31 @@ class TestRealConfigSurface:
 
     def test_private_attributes_are_not_fields(self, surface: dict[str, Any]) -> None:
         assert not any(key.startswith("_") for key in surface["root"]["fields"])
+
+
+class TestDefinitions:
+    """The handler block is recorded once and referred to (Task 1.2).
+
+    Repeated under every event it made up over a third of the shipped file.
+    """
+
+    def test_the_handler_block_is_recorded_once(self, surface: dict[str, Any]) -> None:
+        assert set(surface["definitions"]) == {"HandlerConfig"}
+        rendered = render_surface(surface)
+        assert rendered.count('"model": "HandlerConfig"') == 1
+
+    def test_resolving_a_reference_keeps_its_markers(self, surface: dict[str, Any]) -> None:
+        reference = _node(surface, "handlers", "stop")["values"]
+        resolved = resolve_shape(reference, surface["definitions"])
+        assert resolved == {**_handler_block(surface), "accepts_non_mapping": True}
+
+    def test_resolving_a_plain_shape_returns_it(self, surface: dict[str, Any]) -> None:
+        branches = _node(surface, "branches")
+        assert resolve_shape(branches, surface["definitions"]) is branches
+
+    def test_an_unknown_definition_fails_loudly(self) -> None:
+        with pytest.raises(KeyError, match="NoSuchModel"):
+            resolve_shape({"kind": "def", "def": "NoSuchModel"}, {})
 
 
 # Each case is a value the models accept only through a before-validator
@@ -305,12 +356,22 @@ class TestHandlerNames:
         assert "guard_config_commit_gate" in names["pre_tool_use"]
         assert "destructive_git" not in names["stop"]
 
-    def test_release_names_include_aliases_and_retired_names(self) -> None:
+    def test_release_names_include_aliases(self) -> None:
         names = release_handler_names()
         for event, aliases in HANDLER_KEY_ALIASES.items():
             assert set(aliases) <= set(names[event])
-        for event_names in names.values():
-            assert set(RETIRED_HANDLERS) <= set(event_names)
+
+    def test_retired_names_are_recorded_once_on_the_handlers_node(self) -> None:
+        handlers = release_surface()["root"]["fields"]["handlers"]
+        assert handlers["retired_handler_names"] == sorted(set(RETIRED_HANDLERS))
+        assert handlers["retired_handler_names"] == release_retired_handler_names()
+        for event in handlers["fields"].values():
+            assert not set(RETIRED_HANDLERS) & set(event.get("handler_names", []))
+
+    def test_retired_names_are_absent_from_a_models_only_surface(
+        self, surface: dict[str, Any]
+    ) -> None:
+        assert "retired_handler_names" not in _node(surface, "handlers")
 
     def test_release_names_are_sorted_and_unique(self) -> None:
         names = release_handler_names()
@@ -345,12 +406,13 @@ class TestNeverStricterThanTheModels:
         self, surface: dict[str, Any], document: dict[str, Any]
     ) -> None:
         Config.model_validate(document)
-        assert _admits(surface["root"], document)
+        assert _admits(surface["root"], document, surface["definitions"])
 
     def test_a_value_outside_a_closed_node_is_still_outside(self, surface: dict[str, Any]) -> None:
-        assert not _admits(surface["root"], {"branches": {"no_such_key": 1}})
+        definitions = surface["definitions"]
+        assert not _admits(surface["root"], {"branches": {"no_such_key": 1}}, definitions)
         bad_scope = {"handlers": {"pre_tool_use": {"x": {"scope": "nobody"}}}}
-        assert not _admits(surface["root"], bad_scope)
+        assert not _admits(surface["root"], bad_scope, definitions)
 
     def test_every_coercing_validator_has_been_reviewed(self) -> None:
         # A new mode="before"/"wrap"/"plain" validator can widen what the

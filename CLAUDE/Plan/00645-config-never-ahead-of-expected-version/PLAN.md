@@ -71,12 +71,18 @@ code.
   puts the pinned daemon in degraded mode (confirmed below). Shipped:
   `release_handler_names()` and `build_surface(..., handler_names=)`
   (`handler_names` per event, `unknown_keys: degraded` on `handlers`).
-- [ ] ⬜ **Task 1.2**: Ship surfaces in the package
+- [x] ✅ **Task 1.2**: Ship surfaces in the package
   (`config_surfaces/vX.Y.Z.json`). Add a test that `HEAD`'s surface equals the
   file for the current version, and add the step to the `/release` skill and
   RELEASING.md. Shrink the file first: today's surface is about 88 KB because
   the `HandlerConfig` block is repeated under every event; record it once and
-  refer to it.
+  refer to it. Shipped: this tree's surface is `config_surfaces/current.json`
+  (the release step, RELEASING.md Step 3, copies it to `vX.Y.Z.json` with
+  `scripts/release/write_config_surface.py --release`; the `/release` skill
+  delegates every step to RELEASING.md). Format 4: `HandlerConfig` is one
+  `definitions` entry (kind `def`), the retired handler names are one
+  `retired_handler_names` list on `handlers`, and the JSON is indented by one
+  space: 62 KB, from 123 KB once handler names were added.
 - [ ] ⬜ **Task 1.3**: Backfill script: build each released tag's surface in a
   throwaway worktree from that tag's own models. A tag that cannot import gets
   no file. Walk a release older than the handler tag filters with
