@@ -6837,6 +6837,74 @@ def _set_option_values(words: list[str]) -> frozenset[int]:
     )
 
 
+#: Commands whose arguments are text or variable names, never a path they open.
+_PRINT_COMMANDS: Final[frozenset[str]] = frozenset(
+    {"echo", "printf", "local", "declare", "typeset", "readonly", "export", "unset"}
+)
+#: Git subcommands whose `REV:path` words name an object in the repository, not a file read.
+_GIT_REVISION_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"show", "log", "diff", "rev-parse"})
+
+
+def _revision_word_indexes(words: list[str], subcommand_at: int) -> frozenset[int]:
+    """Indexes of the `REV:path` words after a git subcommand that reads them from its object store."""
+    if subcommand_at < 0 or _CLOSED_SUBSTITUTION_TAIL.sub("", words[subcommand_at]) not in (
+        _GIT_REVISION_SUBCOMMANDS
+    ):
+        return frozenset()
+    return frozenset(
+        index
+        for index in range(subcommand_at + 1, len(words))
+        if ":" in words[index]
+        and not any(char in _REDIRECT_CHARACTERS for char in words[index])
+        and _bare_word(words[index]).lstrip("\"'")[:1] not in ("-", "/", ".", "~")
+    )
+
+
+def _leading_syntax_count(words: list[str]) -> int:
+    """How many words open a plain segment as syntax: `name()`, `{`, `}`."""
+    count = 0
+    while count < len(words) and (
+        words[count] in _GROUP_RESERVED_WORDS
+        or (
+            words[count].endswith(("()", "("))
+            and _CLEAN_COMMAND_NAME.fullmatch(words[count].removesuffix("(").removesuffix(")"))
+        )
+    ):
+        count += 1
+    return count
+_REDIRECT_CHARACTERS: Final[frozenset[str]] = frozenset("<>|&")
+
+
+def _plain_git_index(words: list[str]) -> int:
+    """Index of the `git` command word of a plain segment (first word, or one a `$(` opens), else -1."""
+    for index, word in enumerate(words):
+        if index == 0 and word == "git":
+            return index
+        for opener in _SUBSTITUTION_OPENERS:
+            if opener in word and word.rpartition(opener)[2] == "git":
+                return index
+    return -1
+
+
+def _data_argument_indexes(words: list[str]) -> frozenset[int]:
+    """Indexes of the arguments of a leading `echo`/`printf` that are only printed.
+
+    A word that holds a redirect character, or follows one, is a file the
+    command opens (and a link there is a real write): it is not data.
+    """
+    if not words or words[0] not in _PRINT_COMMANDS:
+        return frozenset()
+    data: set[int] = set()
+    for index in range(1, len(words)):
+        word = words[index]
+        if any(char in _REDIRECT_CHARACTERS for char in word) or words[index - 1] in (
+            _REDIRECTION_OPERATORS
+        ):
+            continue
+        data.add(index)
+    return frozenset(data)
+
+
 def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
     """Record the words of a segment that moves nowhere: its first is a command name, the rest are read.
 
@@ -6860,14 +6928,36 @@ def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
         # A shebang line is a comment to the shell: its interpreter and argument are names.
         walk.named_only.update(_bare_word(word) for word in words)
         return
-    subcommand_at = _git_subcommand_index(words, 1) if words and words[0] == "git" else -1
+    syntax = _leading_syntax_count(words)
+    if syntax:
+        walk.named_only.update(_bare_word(word) for word in words[:syntax])
+        walk.named_only.update(
+            word.removesuffix("(").removesuffix(")") for word in words[:syntax] if "(" in word
+        )
+        words = words[syntax:]
+    git_at = _plain_git_index(words)
+    subcommand_at = (
+        _git_subcommand_index([_CLOSED_SUBSTITUTION_TAIL.sub("", word) for word in words], git_at + 1)
+        if git_at >= 0
+        else -1
+    )
     option_values = _set_option_values(words)
+    data_only = _data_argument_indexes(words) | _revision_word_indexes(
+        [_CLOSED_SUBSTITUTION_TAIL.sub("", word) for word in words], subcommand_at
+    )
     # Only words in front of the command word may be assignments; tracked as a running flag
     # so the cost stays linear in the segment's length.
     only_assignments_before = True
     for index, word in enumerate(words):
         if index in option_values:
             walk.named_only.add(_bare_word(word))
+            continue
+        if index in data_only:
+            _note_data_word(walk, word)
+            continue
+        if word.startswith("-") and _CLOSED_SUBSTITUTION_TAIL.search(word):
+            # `--show-toplevel)"`: an option that ends the quoted substitution it sits in.
+            walk.named_only.update((_bare_word(word), _CLOSED_SUBSTITUTION_TAIL.sub("", word)))
             continue
         if words[0] == "set" and _SHORT_OPTION_CLUSTER.fullmatch(word):
             # `set -euo`: the scan judges a run of letters of the cluster as a word of its
@@ -6882,7 +6972,7 @@ def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
             walk.named_only.add(word)
             continue
         if index == subcommand_at:
-            walk.named_only.add(_bare_word(word))
+            walk.named_only.update((_bare_word(word), _CLOSED_SUBSTITUTION_TAIL.sub("", word)))
             continue
         _note_word_role(
             walk,
@@ -6986,6 +7076,54 @@ def _note_variable_reference(walk: _DirectoryWalk, word: str) -> bool:
     return True
 
 
+_EXPANSION_TAIL_SPLIT: Final[re.Pattern[str]] = re.compile(r"(?<=\})")
+
+
+def _note_data_word(walk: _DirectoryWalk, word: str) -> None:
+    """Record ``word`` as text a command prints or a revision it looks up, in every spelling the scan judges.
+
+    The scan reads a word once with its quotes and once with its ``$`` removed and
+    cut after each ``}``, so each of those spellings is a name here too.
+    """
+    spellings = {word, _bare_word(word), word.strip("\"'"), _CLOSED_SUBSTITUTION_TAIL.sub("", word)}
+    for spelling in tuple(spellings):
+        plain = spelling.replace("$", "")
+        spellings.add(plain)
+        spellings.update(_EXPANSION_TAIL_SPLIT.split(plain))
+    walk.named_only.update(spelling for spelling in spellings if spelling)
+
+
+#: Reserved words that open or close a command group; only in command position, never as an argument.
+_GROUP_RESERVED_WORDS: Final[frozenset[str]] = frozenset({"{", "}"})
+
+
+def _note_substituted_command(walk: _DirectoryWalk, word: str) -> bool:
+    """Record the command a word opens with `$(` or a backtick (`"$(git`) and say whether it did.
+
+    The word after the opener is looked up on PATH, never opened as a relative
+    path, so it is a name. Only a clean name counts, and only when nothing but
+    quotes or a `NAME=` assignment precedes the opener: `dir/$(date` still reads
+    `dir/`.
+    """
+    for opener in _SUBSTITUTION_OPENERS:
+        if opener not in word:
+            continue
+        prefix, _, command = word.rpartition(opener)
+        assignment = _ASSIGNMENT_NAME.match(prefix)
+        if assignment is not None:
+            walk.named_only.update((assignment.group(1), assignment.group(0)))
+            prefix = prefix[assignment.end() :]
+        if prefix.strip("\"'"):
+            return False
+        if _CLEAN_COMMAND_NAME.fullmatch(command):
+            walk.named_only.add(command)
+            return True
+        # A whole quoted substitution (`"$(git -C "$r" show x)"`) read as one word: its own
+        # words are walked on their own, and its value is the output of a command.
+        return " " in word
+    return False
+
+
 def _bare_word(word: str) -> str:
     """``word`` without the operator characters the split leaves glued to it."""
     return word.strip(_WORD_EDGE_CHARACTERS)
@@ -7018,6 +7156,12 @@ def _note_word_role(
     bare = _bare_word(word)
     if _note_variable_reference(walk, bare):
         return
+    if is_head and not loose and bare in _GROUP_RESERVED_WORDS:
+        # `{ cmd; }`: the braces of a group or function body are syntax in command position.
+        walk.named_only.add(bare)
+        return
+    if _note_substituted_command(walk, bare):
+        return
     assignment = (
         _ASSIGNMENT_NAME.match(bare) if (is_head if may_assign is None else may_assign) else None
     )
@@ -7025,7 +7169,10 @@ def _note_word_role(
         # `NAME=value`: the name is assigned, never opened; the value is judged as a word.
         walk.named_only.update((assignment.group(1), assignment.group(0)))
         value = bare[assignment.end() :]
-        if value:
+        if value == "$":
+            # `n="$(cmd`: the split leaves the opener alone; a value is assigned, never opened.
+            walk.named_only.add(value)
+        elif value:
             _note_word_role(
                 walk,
                 value,
@@ -7366,6 +7513,7 @@ def _walk_words(
     prefix_value = False
     wrapped_at = -1
     subcommand_at = -1
+    revision_words: frozenset[int] = frozenset()
     after_operator = False
     operands: list[str] = []
     for index, word in enumerate(words):
@@ -7417,6 +7565,10 @@ def _walk_words(
             walk.named_only.add(_bare_word(word))
             at_start = False
             continue
+        if index in revision_words:
+            # `git show "$sha:x"`: git reads the object from its store, it opens no path.
+            _note_data_word(walk, word)
+            continue
         _note_word_role(
             walk,
             word,
@@ -7443,6 +7595,7 @@ def _walk_words(
                 moves.extend(chdir_wrapper_targets(name, words, index + 1))
             if name == "git":
                 subcommand_at = _git_subcommand_index(words, index + 1)
+                revision_words = _revision_word_indexes(words, subcommand_at)
             for move in moves:
                 walk.change(move)
                 if loose:

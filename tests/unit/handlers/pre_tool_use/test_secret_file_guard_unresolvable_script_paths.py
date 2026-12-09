@@ -108,6 +108,21 @@ ALLOWED_CONTENT = [
     ),
     (
         "Write",
+        "scripts/test-e.bash",
+        "f() { local n; n=\"$(git -C \"${ROOT}\" show \"${SHA}:x\")\"; printf '%s\\n' \"${n}\"; }\n",
+    ),
+    (
+        "Write",
+        "scripts/test-g.bash",
+        SHEBANG + 'ROOT="$(git rev-parse --show-toplevel)"\ncd "${ROOT}"\ngit -C "$ROOT" status\n',
+    ),
+    (
+        "Write",
+        "scripts/test-h.bash",
+        SHEBANG + 'scriptDir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"\ncd "$scriptDir"\n',
+    ),
+    (
+        "Write",
         "scripts/test-d.bash",
         SHEBANG + f'printf "0 1000 1" >{_MAPS[0]}\nprintf "0 1000 1" >{_MAPS[1]}\n'
         f"echo deny >{_MAPS[2]}\n",
@@ -156,3 +171,22 @@ def test_a_word_read_after_a_computed_cd_stays_denied_when_it_is_also_a_name(
     denied = _denied(project, "Write", "scripts/test-y.bash", content)
     # Only the unfinished link scan cannot tell where `status` leads: the others place it.
     assert denied is (project.variant == "unscanned")
+
+
+def test_a_redirect_target_after_a_computed_cd_is_still_a_read_of_an_unplaced_word(
+    project: Project,
+) -> None:
+    """`printf` opens no argument, but its redirect target is opened (and may be a link)."""
+    content = SHEBANG + 'cd "$dir"\nprintf "%s" "$x" > out.txt\n'
+    assert _denied(project, "Write", "scripts/test-z.bash", content) is (
+        project.variant == "unscanned"
+    )
+
+
+def test_a_substituted_command_name_is_not_a_read_but_its_arguments_still_are(
+    project: Project,
+) -> None:
+    content = SHEBANG + 'cd "$dir"\nn="$(cat notes.txt)"\n'
+    assert _denied(project, "Write", "scripts/test-w.bash", content) is (
+        project.variant == "unscanned"
+    )
