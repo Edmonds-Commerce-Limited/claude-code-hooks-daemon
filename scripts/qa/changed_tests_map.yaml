@@ -15,6 +15,12 @@
 # cannot see it: declare it here with a `path_glob` per pattern it reads.
 # tests/unit/qa/test_glob_readers_are_declared.py fails on an undeclared one.
 rules:
+  - path_glob: "src/claude_code_hooks_daemon/skills/**/*.md"
+    tests: [tests/unit/scripts/test_shipped_skill_docs_no_concrete_paths.py]
+    why: it checks no shipped skill doc names a concrete checkout path
+  - path_glob: ".claude/skills/**/*.md"
+    tests: [tests/unit/scripts/test_shipped_skill_docs_no_concrete_paths.py]
+    why: it checks no deployed skill doc names a concrete checkout path
   - path_glob: "README.md"
     tests: [tests/integration/test_documented_commands_are_not_self_denied.py]
     why: it checks every command in these documents (DOCUMENT_GLOBS)

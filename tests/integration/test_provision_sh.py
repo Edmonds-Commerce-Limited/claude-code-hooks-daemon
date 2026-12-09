@@ -1315,11 +1315,26 @@ def _sync_dir(p: Provisioning) -> Path:
     return p.clone / "untracked" / SYNC_STATE_DIR_NAME
 
 
+def _recorded_state(p: Provisioning, version: str) -> dict[str, str] | None:
+    """The key=value state the sync to ``version`` recorded, or ``None`` while none is there.
+
+    Read in one step, never checked first: the switch renames the live clone
+    aside before the stage takes its place, so the path is briefly absent while
+    a sync runs, and a separate existence check can be stale by the read.
+    """
+    path = _sync_dir(p) / f"v{version}.state"
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None
+    return dict(line.split("=", 1) for line in text.splitlines())
+
+
 def _state(p: Provisioning, version: str) -> dict[str, str]:
     """The key=value state the background sync to ``version`` recorded."""
-    path = _sync_dir(p) / f"v{version}.state"
-    assert path.is_file(), f"no state recorded at {path}"
-    return dict(line.split("=", 1) for line in path.read_text().splitlines())
+    state = _recorded_state(p, version)
+    assert state is not None, f"no state recorded at {_sync_dir(p) / f'v{version}.state'}"
+    return state
 
 
 def _a_dead_pid() -> int:
@@ -1559,13 +1574,11 @@ class TestTheBackgroundSync:
 
 def _outcome(p: Provisioning, version: str, timeout: float = 60.0) -> dict[str, str]:
     """The state a background sync recorded once it stopped running."""
-    path = _sync_dir(p) / f"v{version}.state"
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if path.is_file():
-            state = _state(p, version)
-            if state.get("status") != "running":
-                return state
+        state = _recorded_state(p, version)
+        if state is not None and state.get("status") != "running":
+            return state
         time.sleep(0.1)
     raise AssertionError(f"the background sync to {version} did not finish within {timeout}s")
 
@@ -1627,10 +1640,8 @@ class TestTheSessionStartHookStartsIt:
             timeout=TIMEOUT_SECONDS,
             check=False,
         )
-        state_after_hook = _sync_dir(fresh) / f"v{MAIN_VERSION}.state"
-        answered_first = (
-            not state_after_hook.exists() or _state(fresh, MAIN_VERSION)["status"] == "running"
-        )
+        state_after_hook = _recorded_state(fresh, MAIN_VERSION)
+        answered_first = state_after_hook is None or state_after_hook["status"] == "running"
 
         assert hook.returncode == 0, hook.stdout + hook.stderr
         assert answered_first, "the hook waited for the sync instead of answering"
