@@ -138,7 +138,8 @@ _AUTO_COMPACT_ENV_VAR = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 # Vendored remote-docs/code.claude.com/docs/en/env-vars.md: "a token count of
 # 100000 or more". The docs name no ceiling, so none is asserted.
 _AUTO_COMPACT_FLOOR = 100000
-_AUTO_COMPACT_SUFFIX = re.compile(r"\d+[kKmM]")
+_AUTO_COMPACT_SUFFIX = re.compile(r"(\d+)([kKmM])")
+_AUTO_COMPACT_SUFFIX_MULTIPLIER = {"k": 1000, "m": 1000000}
 _AUTO_COMPACT_WHY = (
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW is a token count of 100000 or more; a k or M "
     "suffix (200k, 1M) needs Claude Code "
@@ -718,7 +719,19 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
             return {**report, "fix": "", "current": "Not set (Claude Code default window)"}
         value, source = found
         value = value.strip()
-        if _AUTO_COMPACT_SUFFIX.fullmatch(value):
+        suffixed = _AUTO_COMPACT_SUFFIX.fullmatch(value)
+        if suffixed:
+            expanded = (
+                int(suffixed.group(1)) * _AUTO_COMPACT_SUFFIX_MULTIPLIER[suffixed.group(2).lower()]
+            )
+            # The value is wrong on any version, so the floor is reported ahead
+            # of the version and the version is not probed.
+            if expanded < _AUTO_COMPACT_FLOOR:
+                return {
+                    **warning,
+                    "current": f"{value} ({source}) is {expanded} tokens, below the documented "
+                    f"{_AUTO_COMPACT_FLOOR} floor; Claude Code will not honour it",
+                }
             support = claude_code_at_least(
                 self.installed_version_reader(), MIN_CLAUDE_CODE_VERSION_FOR_COMPACT_WINDOW_SUFFIX
             )

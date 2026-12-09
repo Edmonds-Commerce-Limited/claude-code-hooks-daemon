@@ -1435,6 +1435,41 @@ class TestAutoCompactWindowCheck:
         assert check["warn"] is True
         assert "2.1.304" in check["current"]
 
+    def test_suffix_at_the_floor_is_ok(self, handler: Any) -> None:
+        handler.installed_version_reader = lambda: "2.1.304"
+        check = self._check(handler, {"env": {self.VAR: "100k"}})
+        assert check["passed"] is True
+        assert check.get("warn") is not True
+
+    @pytest.mark.parametrize("value", ["50k", "99k", "0k", "0M"])
+    def test_suffix_expanding_below_floor_warns(self, handler: Any, value: str) -> None:
+        handler.installed_version_reader = lambda: "2.1.304"
+        check = self._check(handler, {"env": {self.VAR: value}})
+        assert check["passed"] is False
+        assert check["warn"] is True
+        assert "below the documented 100000 floor" in check["current"]
+
+    def test_below_floor_suffix_reports_the_floor_without_probing_the_version(
+        self, handler: Any
+    ) -> None:
+        def reader() -> str | None:
+            raise AssertionError("the value is wrong on any version; do not probe")
+
+        handler.installed_version_reader = reader
+        check = self._check(handler, {"env": {self.VAR: "50k"}})
+        assert check["warn"] is True
+        assert "50000 tokens" in check["current"]
+        assert "100000 floor" in check["current"]
+
+    @pytest.mark.parametrize("value", ["0.5M", "1.5k", "kk", "2G"])
+    def test_fractional_or_unknown_suffix_is_not_a_token_count(
+        self, handler: Any, value: str
+    ) -> None:
+        handler.installed_version_reader = lambda: "2.1.304"
+        check = self._check(handler, {"env": {self.VAR: value}})
+        assert check["warn"] is True
+        assert "not honour" in check["current"]
+
     def test_suffix_with_unknown_version_reports_without_warning(self, handler: Any) -> None:
         check = self._check(handler, {"env": {self.VAR: "200k"}})
         assert check["passed"] is True

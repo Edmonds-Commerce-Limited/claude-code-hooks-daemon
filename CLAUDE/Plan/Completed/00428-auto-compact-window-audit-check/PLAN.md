@@ -164,8 +164,8 @@ compiled bundle, not that no source exists.
   cite the journal ruling and the vendored docs line).
 - [x] Every release-bound consequence is in the pending-release holding area:
   `UNRELEASED/release-notes/143-auto-compact-window-check.md`.
-- [ ] #46 carries a comment pointing at the ruling, so it is not re-triaged
-  from scratch by a later tick.
+- [x] #46 carries a comment pointing at the ruling, so it is not re-triaged
+  from scratch by a later tick (coordinator comments on merge).
 
 ## Delivery & Milestones
 
