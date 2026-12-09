@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.config.models import BranchRejectConfig
+from claude_code_hooks_daemon.config.models import BranchesConfig, BranchRejectConfig
 from claude_code_hooks_daemon.core import branch_reject
 from claude_code_hooks_daemon.core.branch_reject import (
     DECISION_COMPLETE,
@@ -54,6 +54,7 @@ from claude_code_hooks_daemon.core.branch_reject_markers import (
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
 from claude_code_hooks_daemon.install.agent_assets import BRANCH_REJECT_DECIDER_AGENT_NAME
 from tests.unit.core.test_branch_reject import (
+    DAY,
     NOW,
     OPUS,
     REASONS,
@@ -440,7 +441,9 @@ class TestOneDeciderPerTip:
             issue_requests(repo, "feat", route, reasons=REASONS)
 
 
-def _stop_reviewer(store: RejectStore, request: RejectRequest, prompt: str, decision: str) -> str:
+def _stop_reviewer(
+    store: RejectStore, request: RejectRequest, prompt: str, decision: str, *, now: float = NOW
+) -> str:
     """Dispatch (once) and stop the request's agent with the decision; the stop outcome."""
     decider = request.vote == VOTE_DECIDE
     agent_type = DECIDER_AGENT_TYPE if decider else REVIEWER_AGENT_TYPE
@@ -455,7 +458,7 @@ def _stop_reviewer(store: RejectStore, request: RejectRequest, prompt: str, deci
         reply = _verdict_reply(request, decision=decision)
     stop = ReviewStop("s2", "agent", agent_type, agent_type, "toolu_d", False, reply)
     facts = TranscriptFacts(prompt, 1, (OPUS,), False, reply, False)
-    return record_review_stop(store, stop, facts, now=NOW)
+    return record_review_stop(store, stop, facts, now=now)
 
 
 class TestAWithdrawnDefence:
@@ -650,3 +653,161 @@ class TestTheDispatchGate:
         (issued,) = issue_requests(repo, "feat", _route(repo, store, config), reasons=REASONS)
         problems = dispatch_problems(self._call(issued.prompt, DECIDER_AGENT_TYPE, "sonnet"), store)
         assert any("below Opus" in problem for problem in problems)
+
+
+class TestCompletionFinality:
+    """A vote-3 ``complete`` writes a completion record; while it is live the decision is
+    final for the same WORK, and once it is overdue the branch returns to the vote
+    (Plan 00637 Task 4.4, D7)."""
+
+    @staticmethod
+    def _complete_with_prompt(
+        repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> tuple[RejectRequest, str]:
+        _keep(repo, store)
+        (issued,) = issue_requests(repo, "feat", _route(repo, store, config), reasons=REASONS)
+        assert _stop_reviewer(store, issued.request, issued.prompt, DECISION_COMPLETE) == (
+            STOP_RECORDED
+        )
+        return issued.request, issued.prompt
+
+    @classmethod
+    def _complete(cls, repo: Path, store: RejectStore, config: BranchRejectConfig) -> RejectRequest:
+        return cls._complete_with_prompt(repo, store, config)[0]
+
+    def test_only_a_vote_three_complete_writes_the_record(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        _keep(repo, store)
+        assert store.completions() == []
+        request = self._complete(repo, store, config)
+        (record,) = store.completions()
+        assert (record.verdict_id, record.branch, record.tip) == (
+            request.nonce,
+            "feat",
+            _tip(repo),
+        )
+        assert record.recorded_at == NOW
+        assert record.citation == ""
+
+    def test_a_remove_writes_no_record(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        _keep(repo, store)
+        (issued,) = issue_requests(repo, "feat", _route(repo, store, config), reasons=REASONS)
+        _stop_reviewer(store, issued.request, issued.prompt, DECISION_REMOVE)
+        assert store.completions() == []
+
+    def test_an_empty_commit_after_complete_is_refused_as_the_same_work(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        self._complete(repo, store, config)
+        _git(repo, "switch", "-q", "feat")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "empty: earns no new vote")
+        _git(repo, "switch", "-q", "main")
+        with pytest.raises(RejectRefusedError, match="same work") as refused:
+            issue_requests(
+                repo, "feat", _route(repo, store, config, now=NOW + DAY), reasons=REASONS
+            )
+        assert "human" not in str(refused.value)
+        assert store.completions()[0].branch in str(refused.value)
+
+    @pytest.mark.parametrize("moved", [False, True])
+    def test_past_the_date_the_work_returns_to_vote_two_with_the_record_as_evidence(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig, moved: bool
+    ) -> None:
+        self._complete(repo, store, config)
+        if moved:
+            _git(repo, "switch", "-q", "feat")
+            _git(repo, "commit", "-q", "--allow-empty", "-m", "a token commit")
+            _git(repo, "switch", "-q", "main")
+        days = BranchesConfig().effective_pool_max_age("merged")
+        late = NOW + days * DAY
+        (issued,) = issue_requests(
+            repo, "feat", _route(repo, store, config, now=late), reasons=REASONS
+        )
+        assert issued.request.vote == VOTE_DEFEND
+        assert "not completed" in issued.prompt
+        assert "kept on " in issued.prompt
+
+    def test_after_the_lapse_the_old_decider_is_no_rival(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        self._complete(repo, store, config)
+        late = NOW + BranchesConfig().effective_pool_max_age("merged") * DAY
+        route = _route(repo, store, config, now=late)
+        (defence,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        _stop_reviewer(store, defence.request, defence.prompt, DECISION_KEEP, now=late)
+        (decider,) = issue_requests(repo, "feat", route, reasons=REASONS)
+        assert decider.request.vote == VOTE_DECIDE
+
+    def test_the_old_complete_still_refuses_a_delete_before_the_date(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        self._complete(repo, store, config)
+        with pytest.raises(RejectRefusedError, match="final"):
+            _approve(repo, _route(repo, store, config, now=NOW + DAY))
+
+    @pytest.mark.parametrize("merged", [True, False])
+    def test_a_reused_name_is_new_work_and_is_voted_on(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig, merged: bool
+    ) -> None:
+        self._complete(repo, store, config)
+        if merged:
+            _git(repo, "merge", "-q", "--no-ff", "--no-edit", "feat")
+        _git(repo, "branch", "-q", "-D", "feat")
+        _git(repo, "switch", "-q", "-c", "feat")
+        _commit(repo, "src/other.py", "z = 3\n", "unrelated work under the old name")
+        _git(repo, "switch", "-q", "main")
+        # Well inside the old record's date: only a name links the two, so it is no refusal.
+        (issued,) = issue_requests(
+            repo, "feat", _route(repo, store, config, now=NOW + DAY), reasons=REASONS
+        )
+        assert issued.request.vote == VOTE_DEFEND
+        assert "not completed" not in issued.prompt
+
+    def test_cite_and_extend_refuse_a_record_whose_work_ended(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        self._complete(repo, store, config)
+        refs = ("refs/heads/main",)
+        cited = branch_reject.cite_kept_branch(store, repo, "feat", "#12", default_refs=refs)
+        assert cited.citation == "#12"
+        _git(repo, "merge", "-q", "--no-ff", "--no-edit", "feat")
+        with pytest.raises(RejectRefusedError, match="no standing completion record"):
+            branch_reject.cite_kept_branch(store, repo, "feat", "#13", default_refs=refs)
+        with pytest.raises(RejectRefusedError, match="no standing completion record"):
+            branch_reject.extend_kept_branch(
+                store, repo, "feat", "more", default_refs=refs, now=NOW + DAY, days=7
+            )
+
+    def test_a_withdrawn_complete_leaves_no_completion_record(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        request, prompt = self._complete_with_prompt(repo, store, config)
+        # Resumed and stopped again: the complete is withdrawn.
+        assert _stop_reviewer(store, request, prompt, DECISION_COMPLETE) == STOP_WITHDRAWN
+        assert store.completions() == []
+        # Vote 3 stays closed on the tip: the withdrawal, not the record, closes it.
+        with pytest.raises(RejectRefusedError, match="withdrawn"):
+            issue_requests(
+                repo, "feat", _route(repo, store, config, now=NOW + DAY), reasons=REASONS
+            )
+
+    def test_a_crash_mid_withdrawal_still_voids_the_completion_record(
+        self,
+        repo: Path,
+        store: RejectStore,
+        config: BranchRejectConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        request, prompt = self._complete_with_prompt(repo, store, config)
+
+        def crash(_verdict_id: str) -> bool:
+            raise branch_reject.RejectError("simulated crash after the withdrawal was recorded")
+
+        monkeypatch.setattr(store, "withdraw_completion", crash)
+        with pytest.raises(branch_reject.RejectError, match="simulated crash"):
+            _stop_reviewer(store, request, prompt, DECISION_COMPLETE)
+        # The record file survived the crash, but its verdict is recorded as withdrawn.
+        assert store.completions() == []

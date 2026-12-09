@@ -235,7 +235,12 @@ from .init_config import generate_config
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.core.branch_cleanup import WorktreeBlockersFn
-    from claude_code_hooks_daemon.core.branch_reject import Digest, IssuedRequest, RejectRoute
+    from claude_code_hooks_daemon.core.branch_reject import (
+        Digest,
+        IssuedRequest,
+        RejectRoute,
+        RejectStore,
+    )
     from claude_code_hooks_daemon.core.branch_reject_remote import RemoteRemoval
     from claude_code_hooks_daemon.core.release_slate import (
         CiRunState,
@@ -8448,6 +8453,7 @@ def _delete_reject_route(
         config=config,
         now=time.time(),
         default_ref=default_ref,
+        completion_days=branch_reject.completion_days(branches),
     )
     return route, ""
 
@@ -8751,6 +8757,94 @@ def cmd_branch_reject_digest(args: argparse.Namespace) -> int:
         print(f"ERROR: the branch-reject digest cannot be read: {exc}", file=sys.stderr)
         return 2
     print(rendered)
+    return 0
+
+
+def _kept_branch_store(repo: Path, branches: BranchesConfig) -> "RejectStore":
+    from claude_code_hooks_daemon.core import branch_reject
+
+    return branch_reject.RejectStore(branch_reject.main_checkout(repo) / branches.reject.state_dir)
+
+
+def _kept_branch_default_refs(repo: Path, branches: BranchesConfig) -> tuple[str, ...]:
+    """The refs a kept branch's work counts as merged into (none when no default resolves)."""
+    from claude_code_hooks_daemon.core.branch_keep import completion_default_refs
+    from claude_code_hooks_daemon.utils import git_sync
+
+    return completion_default_refs(
+        git_sync.resolve_default_branch(branches, repo) or "", branches.remote
+    )
+
+
+def cmd_branch_reject_cite(args: argparse.Namespace) -> int:
+    """File a kept branch's completion work under a plan task or issue (Plan 00637 D7).
+
+    A vote-3 ``complete`` keeps the branch as completion work; until that work is cited
+    the creation guard names it as "kept, no completion work".
+
+    Returns:
+        0 when cited; 1 when there is no completion record or the citation is not a
+        plan task or issue; 2 when the store cannot be read.
+    """
+    from claude_code_hooks_daemon.core import branch_reject
+
+    repo = get_project_path(getattr(args, "project_root", None))
+    branches = _branches_config(repo)
+    remote = branches.remote if args.remote_only else ""
+    try:
+        cited = branch_reject.cite_kept_branch(
+            _kept_branch_store(repo, branches),
+            repo,
+            args.branch,
+            args.work,
+            remote=remote,
+            default_refs=_kept_branch_default_refs(repo, branches),
+        )
+    except branch_reject.RejectRefusedError as exc:
+        print(f"REFUSED: {args.branch}: {exc}", file=sys.stderr)
+        return 1
+    except branch_reject.RejectError as exc:
+        print(f"ERROR: {args.branch}: {exc}", file=sys.stderr)
+        return 2
+    print(f"{args.branch}: completion work cited as {cited.citation}")
+    return 0
+
+
+def cmd_branch_reject_extend(args: argparse.Namespace) -> int:
+    """Grant a kept branch's one extension: its date restarts today (Plan 00637 D7).
+
+    Returns:
+        0 when extended; 1 when there is no record, it was extended already, it is
+        overdue or the reason is unusable; 2 when the store cannot be read.
+    """
+    from claude_code_hooks_daemon.core import branch_reject
+    from claude_code_hooks_daemon.core.branch_keep import completion_due
+
+    repo = get_project_path(getattr(args, "project_root", None))
+    branches = _branches_config(repo)
+    remote = branches.remote if args.remote_only else ""
+    days = branch_reject.completion_days(branches)
+    try:
+        extended = branch_reject.extend_kept_branch(
+            _kept_branch_store(repo, branches),
+            repo,
+            args.branch,
+            args.reason,
+            remote=remote,
+            default_refs=_kept_branch_default_refs(repo, branches),
+            now=time.time(),
+            days=days,
+        )
+    except branch_reject.RejectRefusedError as exc:
+        print(f"REFUSED: {args.branch}: {exc}", file=sys.stderr)
+        return 1
+    except branch_reject.RejectError as exc:
+        print(f"ERROR: {args.branch}: {exc}", file=sys.stderr)
+        return 2
+    due = datetime.datetime.fromtimestamp(
+        completion_due(extended, max_age_days=days), tz=datetime.UTC
+    )
+    print(f"{args.branch}: completion keep extended once; due {due:%Y-%m-%d}. No further extension")
     return 0
 
 
@@ -15991,6 +16085,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format: text (default) or json",
     )
     parser_reject_report.set_defaults(func=cmd_branch_reject_report)
+    parser_reject_cite = reject_sub.add_parser(
+        "cite",
+        help="File a kept branch's completion work (a vote-3 complete) under a plan task "
+        "or a GitHub issue; until cited, the creation guard names it",
+    )
+    parser_reject_cite.add_argument("branch", help="The branch vote 3 kept for completion")
+    parser_reject_cite.add_argument(
+        "--work",
+        required=True,
+        help="Where the completion work is filed: 'Plan NNNNN Task X.Y', 'Plan NNNNN' or '#N'",
+    )
+    parser_reject_cite.add_argument(
+        "--remote-only",
+        dest="remote_only",
+        action="store_true",
+        help="The keep is of the remote copy (branches.remote)",
+    )
+    parser_reject_cite.set_defaults(func=cmd_branch_reject_cite)
+    parser_reject_extend = reject_sub.add_parser(
+        "extend",
+        help="Grant a kept branch's ONE extension: its completion date restarts today. "
+        "Refused once extended, or once overdue",
+    )
+    parser_reject_extend.add_argument("branch", help="The branch vote 3 kept for completion")
+    parser_reject_extend.add_argument(
+        "--reason", required=True, help="Why the work needs more time (one line)"
+    )
+    parser_reject_extend.add_argument(
+        "--remote-only",
+        dest="remote_only",
+        action="store_true",
+        help="The keep is of the remote copy (branches.remote)",
+    )
+    parser_reject_extend.set_defaults(func=cmd_branch_reject_extend)
 
     # branch-sweep command (Plan 00558 Task 2.2)
     from claude_code_hooks_daemon.core.branch_cleanup import BULK_BATCH_SIZE

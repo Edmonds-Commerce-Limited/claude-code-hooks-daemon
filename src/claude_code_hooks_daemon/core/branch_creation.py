@@ -50,6 +50,15 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     read_merge_proofs,
     worktrees_by_branch,
 )
+from claude_code_hooks_daemon.core.branch_keep import (
+    COMPLETION_ENDED,
+    COMPLETION_OVERDUE,
+    BranchKeepError,
+    CompletionKeep,
+    completion_default_refs,
+    completion_due,
+    completion_state,
+)
 from claude_code_hooks_daemon.core.branch_park import (
     EXPIRED_PARK_ROUTES,
     ParkRecord,
@@ -1015,6 +1024,103 @@ def _duplicates(new_name: str, groups: list[_Work], remote: str) -> list[_Work]:
 # --- the verdict ----------------------------------------------------------------------
 
 
+def _completion_keeps(repo: Path, config: BranchesConfig) -> tuple[list[CompletionKeep], str]:
+    """The completion records vote 3's ``complete`` wrote (Plan 00637 D7), or why unread.
+
+    Function-local import: handler discovery must not load ``branch_reject``
+    (pinned by ``test_branch_reject_markers``), and this module loads with the guard.
+    """
+    from claude_code_hooks_daemon.core.branch_reject import RejectError, RejectStore, main_checkout
+
+    try:
+        store = RejectStore(main_checkout(repo) / config.reject.state_dir)
+        return store.completions(), ""
+    except RejectError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch_creation: the completion records are unreadable, so kept branches "
+            "are neither named nor counted open; the report says so",
+        )
+        return [], str(exc)
+
+
+def _date(timestamp: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(timestamp))
+
+
+@dataclass(frozen=True)
+class _KeptWork:
+    """A kept branch whose work has not ended: its newest standing record and state."""
+
+    keep: CompletionKeep
+    #: ``live`` or ``overdue``; empty when git could not answer (``error`` says why).
+    state: str
+    error: str = ""
+
+
+def _kept_work(
+    repo: Path,
+    keeps: list[CompletionKeep],
+    default: str | None,
+    config: BranchesConfig,
+    now: float,
+) -> list[_KeptWork]:
+    """The kept branches still holding completion work (D7), newest record per scope.
+
+    A record whose work has ended (merged, deleted, or the name now holds other work:
+    :func:`completion_ended`) holds nothing, so a reused name is never named or counted
+    by an earlier keep. A record git cannot judge is kept, with the error, so an
+    unanswered read is reported rather than read as ended. With no default branch
+    nothing can be judged and nothing is returned.
+    """
+    from claude_code_hooks_daemon.core.branch_reject import completion_days
+
+    if default is None:
+        return []
+    days = completion_days(config)
+    refs = completion_default_refs(default, config.remote)
+    newest: dict[tuple[str, str], _KeptWork] = {}
+    for keep in sorted(keeps, key=lambda candidate: candidate.recorded_at):
+        try:
+            state = completion_state(repo, keep, default_refs=refs, now=now, max_age_days=days)
+        except BranchKeepError as exc:
+            newest[(keep.branch, keep.remote)] = _KeptWork(keep, "", str(exc))
+            continue
+        if state != COMPLETION_ENDED:
+            newest[(keep.branch, keep.remote)] = _KeptWork(keep, state)
+    return list(newest.values())
+
+
+def _kept_lines(kept: list[_KeptWork], config: BranchesConfig) -> list[str]:
+    """One line per kept branch that needs action: uncited, overdue, or unreadable (D7)."""
+    from claude_code_hooks_daemon.core.branch_reject import cite_command, completion_days
+
+    days = completion_days(config)
+    lines: list[str] = []
+    for work in kept:
+        keep = work.keep
+        if work.error:
+            lines.append(f"  {keep.branch}: kept, but its state could not be read ({work.error})")
+            continue
+        due = _date(completion_due(keep, max_age_days=days))
+        kept_on = _date(keep.recorded_at)
+        if work.state == COMPLETION_OVERDUE:
+            request = daemon_cli_command_for_docs("branch-reject", "request", keep.branch)
+            lines.append(
+                f"  {keep.branch}: kept and overdue (vote 3 kept it for completion on {kept_on}, "
+                f"due {due}): finish and merge it, or put it to the vote again: "
+                f"{request} --reasons '<why it should go>'"
+            )
+        elif not keep.citation:
+            lines.append(
+                f"  {keep.branch}: kept, no completion work (vote 3 answered complete on "
+                f"{kept_on}, due {due}): file the work under a plan task or issue and cite it: "
+                f"{cite_command(keep.branch)}"
+            )
+    return lines
+
+
 def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
     """Branches blocked on a blocker that has not resolved: in no capped pool (Plan 00637 D10).
 
@@ -1047,10 +1153,13 @@ def _pool_groups(
     default: str | None,
     labels: Labels,
     parks: Mapping[str, ParkRecord],
+    kept: frozenset[str] = frozenset(),
 ) -> list[_Work]:
     """Every connected piece of work with its pool: the one builder verdict and report use.
 
     ``parks`` is the park records, read once by the caller (one git config process).
+    A branch in ``kept`` (a vote-3 ``complete`` holds it, D7) is open work even when
+    parked: completion work counts in the open pool until it merges.
     """
     blocked = _standing_blocks(repo, default)
     work_refs = _with_standing_parks(
@@ -1066,6 +1175,7 @@ def _pool_groups(
         ),
         parks,
     )
+    work_refs = [replace(ref, parked=False) if ref.name in kept else ref for ref in work_refs]
     merged = _merged_refnames(repo, config, refs, default)
     carried = _carried_refnames(repo, config, work_refs, refs, default, merged)
     return _work_groups(work_refs, merged, labels, carried)
@@ -1111,7 +1221,11 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
         raise RuntimeError(f"git for-each-ref failed: {read}")
     refs, default = read
     groups: dict[Pool, list[_Work]] = {pool: [] for pool in Pool}
-    for work in _pool_groups(repo, config, refs, default, labels or {}, read_park_records(repo)):
+    keeps, _ = _completion_keeps(repo, config)
+    kept_work = _kept_work(repo, keeps, default, config, time.time())
+    kept = frozenset(work.keep.branch for work in kept_work)
+    parks = read_park_records(repo)
+    for work in _pool_groups(repo, config, refs, default, labels or {}, parks, kept):
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
@@ -1186,12 +1300,22 @@ def creation_report(
         if not is_work_branch(new_name, config, default):
             return CreationReport()
     labels = labels or {}
+    moment = time.time() if now is None else now
+    keeps, keeps_unread = _completion_keeps(repo, config)
+    kept_work = _kept_work(repo, keeps, default, config, moment)
     parks = read_park_records(repo)
-    all_groups = _pool_groups(repo, config, refs, default, labels, parks)
+    all_groups = _pool_groups(
+        repo,
+        config,
+        refs,
+        default,
+        labels,
+        parks,
+        frozenset(work.keep.branch for work in kept_work),
+    )
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)
     open_count = charge_streams(stacks, config.wip.stack_max_depth)
-    moment = time.time() if now is None else now
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
     duplicates = (
         _duplicates(new_name, all_groups, config.remote)
@@ -1209,15 +1333,31 @@ def creation_report(
     over_merged = config.merged.mode != "off" and (
         len(merged) >= config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)
     )
+    kept_lines = _kept_lines(kept_work, config)
+    if keeps_unread:
+        kept_lines.append(f"  completion records could not be read: {keeps_unread}")
     expired_lines = expired_park_lines(
         sorted({work.name for work in groups} & expired_park_names(parks, config, now=moment))
     )
     if not (
-        over_cap or duplicates or blocking or noisy or over_parked or over_merged or expired_lines
+        over_cap
+        or duplicates
+        or blocking
+        or noisy
+        or over_parked
+        or over_merged
+        or kept_lines
+        or expired_lines
     ):
         return CreationReport()
     worktrees = worktrees_by_branch(repo)
     sections: list[ReportSection] = []
+    if kept_lines:
+        header = (
+            "Kept branches (vote 3 answered complete): each is completion work that must end "
+            "merged, and counts as open work until it does:"
+        )
+        sections.append(ReportSection(None, False, True, (header, *kept_lines)))
     if expired_lines:
         sections.append(ReportSection(None, False, True, expired_lines))
     if duplicates:

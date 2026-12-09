@@ -15,9 +15,16 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core import branch_stop_guard as stop_guard_module
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
-from claude_code_hooks_daemon.core.branch_keep import keep_branch
+from claude_code_hooks_daemon.core.branch_keep import CompletionKeep, keep_branch
 from claude_code_hooks_daemon.core.branch_park import park_branch, park_history_for
 from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY, touched_by_session
+from claude_code_hooks_daemon.core.branch_reject import (
+    Inventory,
+    RejectRequest,
+    RejectStore,
+    main_checkout,
+    new_id,
+)
 from claude_code_hooks_daemon.core.branch_stop_guard import (
     StopCheck,
     StopJudgement,
@@ -550,3 +557,109 @@ class TestBudget:
 
     def test_budget_fits_inside_the_chain_deadline(self) -> None:
         assert Timeout.GIT_STOP_GUARD_BUDGET < Timeout.CHAIN_DEADLINE_DEFAULT
+
+
+def _kept_for_completion(
+    repo: Path, name: str, *, age_days: float, remote: str = "", tip: str | None = None
+) -> None:
+    """A vote-3 ``complete`` on ``name``'s tip, recorded ``age_days`` ago."""
+    tip = tip or _git(repo, "rev-parse", f"refs/heads/{name}").strip()
+    store = RejectStore(main_checkout(repo) / BranchesConfig().reject.state_dir)
+    store.write_completion(
+        CompletionKeep(
+            verdict_id=new_id(),
+            branch=name,
+            tip=tip,
+            commits=(tip,),
+            remote=remote,
+            recorded_at=time.time() - age_days * 86_400.0,
+        )
+    )
+
+
+class TestOverdueKeep:
+    """An overdue completion record blocks the owning or touching session only (D7)."""
+
+    _DAYS = BranchesConfig().effective_pool_max_age("merged")
+
+    def test_an_overdue_keep_blocks_the_session_that_touched_it(self, repo: Path) -> None:
+        _branch(repo, "kept", push=True)
+        _touch(repo, "kept")
+        _kept_for_completion(repo, "kept", age_days=self._DAYS + 1)
+        judgement = _judge(repo)
+        (finding,) = [f for f in judgement.findings if f.check == StopCheck.OVERDUE_KEEP]
+        assert finding.branch == "kept"
+        assert not finding.advisory
+        assert any("branch-reject request" in command for command in finding.commands)
+        assert not any("delete" in command for command in finding.commands)
+
+    def test_a_coordinator_is_blocked_on_its_sub_agent_s_overdue_keep(self, repo: Path) -> None:
+        _branch(repo, "kept", push=True)
+        _touch(repo, "kept", AGENT)
+        _kept_for_completion(repo, "kept", age_days=self._DAYS + 1)
+        assert ("kept", StopCheck.OVERDUE_KEEP) in _checks(_judge(repo))
+
+    def test_another_session_is_not_blocked(self, repo: Path) -> None:
+        _branch(repo, "kept", push=True)
+        _git(repo, "config", "--add", f"branch.kept.{TOUCHED_KEY}", "other-session:")
+        _kept_for_completion(repo, "kept", age_days=self._DAYS + 1)
+        assert ("kept", StopCheck.OVERDUE_KEEP) not in _checks(_judge(repo))
+
+    def test_a_live_keep_does_not_block(self, repo: Path) -> None:
+        _branch(repo, "kept", push=True)
+        _touch(repo, "kept")
+        _kept_for_completion(repo, "kept", age_days=1)
+        assert ("kept", StopCheck.OVERDUE_KEEP) not in _checks(_judge(repo))
+
+    @pytest.mark.parametrize("merged", [True, False])
+    def test_a_reused_name_is_not_held_by_the_old_record(self, repo: Path, merged: bool) -> None:
+        _branch(repo, "kept", push=True)
+        _kept_for_completion(repo, "kept", age_days=self._DAYS + 1)
+        if merged:
+            _git(repo, "merge", "-q", "--no-ff", "--no-edit", "kept")
+            _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "branch", "-q", "-D", "kept")
+        _git(repo, "push", "-q", "origin", "--delete", "kept")
+        tree = _git(repo, "rev-parse", "main^{tree}").strip()
+        new = _git(repo, "commit-tree", tree, "-p", "main", "-m", "new work, old name").strip()
+        _git(repo, "update-ref", "refs/heads/kept", new)
+        _git(repo, "push", "-q", "origin", "kept")
+        _touch(repo, "kept")
+        assert ("kept", StopCheck.OVERDUE_KEEP) not in _checks(_judge(repo))
+
+    def test_a_remote_only_keep_holds_the_local_branch_carrying_its_work(self, repo: Path) -> None:
+        _branch(repo, "kept", push=True)
+        _touch(repo, "kept")
+        _kept_for_completion(repo, "kept", age_days=self._DAYS + 1, remote="origin")
+        assert ("kept", StopCheck.OVERDUE_KEEP) in _checks(_judge(repo))
+
+    def test_a_remote_only_keep_on_other_work_does_not_hold_the_local_branch(
+        self, repo: Path
+    ) -> None:
+        _branch(repo, "kept", push=True)
+        _touch(repo, "kept")
+        tree = _git(repo, "rev-parse", "main^{tree}").strip()
+        other = _git(repo, "commit-tree", tree, "-p", "main", "-m", "the remote's work").strip()
+        _kept_for_completion(repo, "kept", age_days=self._DAYS + 1, remote="origin", tip=other)
+        assert ("kept", StopCheck.OVERDUE_KEEP) not in _checks(_judge(repo))
+
+    def test_a_removal_request_lodged_after_the_date_releases_the_stop(self, repo: Path) -> None:
+        _branch(repo, "kept", push=True)
+        _touch(repo, "kept")
+        _kept_for_completion(repo, "kept", age_days=self._DAYS + 1)
+        tip = _git(repo, "rev-parse", "refs/heads/kept").strip()
+        store = RejectStore(main_checkout(repo) / BranchesConfig().reject.state_dir)
+        store.write_request(
+            RejectRequest(
+                nonce=new_id(),
+                branch="kept",
+                tip=tip,
+                default_sha=tip,
+                inventory=Inventory(commits=(tip,), paths=()),
+                reviewers_required=1,
+                prompt_sha256="b" * 64,
+                created_at=time.time(),
+                reasons="kept and never finished",
+            )
+        )
+        assert ("kept", StopCheck.OVERDUE_KEEP) not in _checks(_judge(repo))

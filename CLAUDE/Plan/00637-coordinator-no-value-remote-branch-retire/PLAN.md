@@ -131,7 +131,7 @@ session.
   agent; unresolved threads are evidence (`open_review_evidence`), not a
   refusal. `two_reviewer_after` still asks two defenders (D5 says it should
   not; left for Task 4.9 with the config change).
-- [ ] ⬜ **Task 4.4** (D7): KEEP creates completion work that must end. Only a
+- [x] ✅ **Task 4.4** (D7): KEEP creates completion work that must end. Only a
   vote-3 `complete` writes the completion record (`branch-keep` machinery, Plan
   00641 date rule) citing a plan task or issue; uncited keeps are named by the
   creation guard; kept branches count in the open pool; while the record is
@@ -145,6 +145,15 @@ session.
   keep for the owning session only),
   `tests/unit/handlers/pre_tool_use/test_branch_creation_guard.py`.
   Acceptance: creation guard entry naming an uncited kept branch.
+  Built: `CompletionKeep` and its date rule in `core/branch_keep.py` (due
+  `branches.merged.max_age_days` from the record or its one extension;
+  ended on merge or deletion), stored in the branch-reject state dir by
+  `record_review_stop`; `vote_epoch` gives per-work finality and the lapse
+  round; `branch-reject cite` and `branch-reject extend`; the stop guard's
+  `OVERDUE_KEEP` check. Open for Task 4.9: a citation is checked for shape
+  only (the plan or issue is not resolved); the sweep's inventory pools do
+  not yet count a parked kept branch as open (the creation guard does); the
+  acceptance entry runs only in a live session.
 - [x] ✅ **Task 4.5** (D8): remove recovery bundles. Delete `write_bundle`,
   `bundle_problems`, `restore_commands`, the ledger bundle field and
   `branches.reject.bundle_dir`; tier `rejected-voted`. Daily report and
