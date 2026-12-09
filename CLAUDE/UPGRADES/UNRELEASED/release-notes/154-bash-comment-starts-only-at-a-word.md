@@ -1,4 +1,4 @@
-# Fix: a `#` inside a word no longer ends the line for the Bash guards
+# Callout: a `#` inside a word no longer ends the line for the Bash guards
 
 **Plan**: 00474
 **Audience**: operators
