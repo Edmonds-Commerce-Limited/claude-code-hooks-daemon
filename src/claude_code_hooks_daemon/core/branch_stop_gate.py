@@ -463,13 +463,15 @@ def decide_stop(
     now: float,
     transcript_path: str = "",
     background_tasks: object = None,
+    agent_cwd: Path | None = None,
 ) -> StopDecision:
     """Judge a stop; every failure to judge allows the stop rather than holding it.
 
     ``transcript_path`` and ``background_tasks`` come from the stop payload and feed
     :func:`live_session_agents`: a branch a live sub-agent of the session touched is
     in flight (reported, never held or recorded as abandoned), and while any such
-    agent is live no remedy stages a whole worktree.
+    agent is live no remedy stages a whole worktree. ``agent_cwd`` locates a stopping
+    sub-agent's own worktree (:func:`judge_stop`).
     """
     allow = StopDecision(None, ())
     if branches.stop_guard.mode == "off" or (untracked / RELEASE_STATE_FILENAME).exists():
@@ -491,6 +493,7 @@ def decide_stop(
         session_id=session_id,
         agent_id=agent_id,
         handoff=handoff,
+        agent_cwd=agent_cwd,
     )
     state_file = state_path(untracked, session_id, STATE_KIND, agent_id or _MAIN_KEY)
     state = read_state(state_file)

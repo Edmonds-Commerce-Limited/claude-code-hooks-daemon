@@ -10685,3 +10685,23 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. A local-only commit reaches origin through an unrelated PR.
 
 **Status**: ⬜ Open. Wanted: seed agent worktrees from `origin/main` (or refuse to seed when local main is ahead of it, naming the commits); fixing N915 removes the source.
+
+### N924 — The emptied-UNRELEASED batch test blames UNRELEASED for any failure, so it misdirects the fixer
+
+**Source**: coordinator seat, 9 December 2026, main CI run 48203519966.
+
+**Evidence**: `tests/integration/test_suite_passes_on_a_released_unreleased_tree.py::test_the_holding_area_readers_pass_with_nothing_staged` runs a batch of tests against an emptied `CLAUDE/UPGRADES/UNRELEASED/`. ANY failure or timeout in that batch produces "A test needs content staged in CLAUDE/UPGRADES/UNRELEASED/ ... Give it its own fixture." In the run above the real cause was a race in `tests/integration/test_provision_sh.py`, which has no UNRELEASED dependency (fixed on PR #567, commit 543808bc2). The message sent the reader after the wrong test.
+
+**Severity**: LOW. The failure itself is real; the message points the fixer at the wrong place.
+
+**Status**: ⬜ Open. Wanted: the message names the test that failed and says the cause may be unrelated to UNRELEASED, with the staged-content advice only when the failing test reads UNRELEASED.
+
+### N925 — Provision's sync state file lives inside the clone that is renamed aside during the switch
+
+**Source**: coordinator seat, 9 December 2026, main CI run 48203519966. Related: N924.
+
+**Evidence**: provision writes its sync state `v<version>.state` under the clone's `untracked/`, and the clone is renamed aside during the switch. Any tool or hook that reads the state while a sync is running sees it missing. The race in `tests/integration/test_provision_sh.py` (PR #567) was only made tolerable by having the test accept the absence.
+
+**Severity**: LOW. A reader sees "no state" during a sync.
+
+**Status**: ⬜ Open. Wanted: keep the state outside the swapped tree, or document that it can be absent while a sync runs.

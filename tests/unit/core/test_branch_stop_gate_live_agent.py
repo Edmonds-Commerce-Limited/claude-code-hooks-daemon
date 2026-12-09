@@ -528,11 +528,27 @@ class TestOnlyTheTranscriptsThatCanMatterAreRead:
         assert read == []
 
 
+def _dirty_linked_branch(repo: Path, *agents: str) -> None:
+    """``shared`` in a linked worktree with a half-written file, touched by the lead and ``agents``.
+
+    A sub-agent is judged on a linked worktree; the main checkout is the coordinator's
+    (issue 540), so its dirt never holds a sub-agent stop.
+    """
+    _git(repo, "branch", BRANCH, "main")
+    _git(repo, "push", "-q", "-u", "origin", BRANCH)
+    tree = repo.parent / "shared-wt"
+    _git(repo, "worktree", "add", "-q", str(tree), BRANCH)
+    (tree / "half_done.py").write_text("x = (\n")
+    _touch(repo, BRANCH, "")
+    for agent in agents:
+        _touch(repo, BRANCH, agent)
+
+
 class TestASubAgentStop:
     def test_its_own_transcript_never_keeps_its_branch_in_flight(
         self, repo: Path, untracked: Path, transcript: str
     ) -> None:
-        _dirty_shared_branch(repo, WORKER)
+        _dirty_linked_branch(repo, WORKER)
         _agent(transcript, WORKER)
         decision = _decide(repo, untracked, transcript=transcript, agent=WORKER)
         assert decision.reason is not None
@@ -542,7 +558,7 @@ class TestASubAgentStop:
     def test_a_live_sibling_on_its_branch_keeps_it_in_flight(
         self, repo: Path, untracked: Path, transcript: str
     ) -> None:
-        _dirty_shared_branch(repo, WORKER, OTHER)
+        _dirty_linked_branch(repo, WORKER, OTHER)
         _agent(transcript, WORKER)
         _agent(transcript, OTHER, name="sibling")
         decision = _decide(repo, untracked, transcript=transcript, agent=WORKER)

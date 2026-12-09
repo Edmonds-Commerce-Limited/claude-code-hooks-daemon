@@ -135,6 +135,13 @@ jobs:
           ./bin/hooks-daemon restart
           ./bin/hooks-daemon status
 
+      # The daemon exits after daemon.idle_timeout_seconds (600) with no connection;
+      # this job runs far longer than that before the harness reaches it. The shared
+      # script pings it every 60 s and restarts it if it is gone. Dies with the job.
+      - name: Keep the daemon alive during the run
+        run: |
+          bash scripts/ci/keep_daemon_alive.bash > untracked/daemon-keepalive.log 2>&1 &
+
       - name: Build the relay (for the transport gates)
         run: |
           rustup target add x86_64-unknown-linux-musl
