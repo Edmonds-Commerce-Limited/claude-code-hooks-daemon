@@ -55,6 +55,7 @@ not the models, so they are recorded only when the caller supplies them.
 from __future__ import annotations
 
 import json
+import logging
 import types
 from collections.abc import Callable, Iterable, Mapping
 from enum import Enum
@@ -69,6 +70,9 @@ from claude_code_hooks_daemon.config.models import (
     HandlersConfig,
     ScratchConfig,
 )
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+
+_LOGGER = logging.getLogger(__name__)
 
 #: Bumped when the shape vocabulary above changes incompatibly.
 SURFACE_FORMAT_VERSION: Final[int] = 3
@@ -167,13 +171,18 @@ def build_surface(
     }
 
 
-def release_handler_names() -> dict[str, list[str]]:
+def release_handler_names() -> dict[str, list[str]] | None:
     """Every handler name the running release's ``ConfigValidator`` accepts, per event.
 
     The validator's own discovery (outside strict mode, as at daemon start),
     plus the retired names and the aliased old names it exempts. Keyed by
     every ``HandlersConfig`` field, so an event with no handler package
     records an empty list: every name there is unknown to the release.
+
+    Returns None when the handler registry cannot be read, which
+    :func:`build_surface` turns into the models-only surface: a surface with
+    no handler names judges no handler name, where a partial list would call
+    a real handler unknown.
     """
     from claude_code_hooks_daemon.config.models import HandlersConfig
     from claude_code_hooks_daemon.config.validator import (
@@ -184,7 +193,18 @@ def release_handler_names() -> dict[str, list[str]]:
 
     names: dict[str, list[str]] = {}
     for event in HandlersConfig.model_fields:
-        known = set(ConfigValidator.get_available_handlers(event))
+        try:
+            known = set(ConfigValidator.get_available_handlers(event))
+        except Exception as exc:
+            log_and_continue(
+                _LOGGER,
+                exc,
+                reason=(
+                    f"handler registry unreadable for {event}; the config surface "
+                    "records no handler names"
+                ),
+            )
+            return None
         known |= set(RETIRED_HANDLERS)
         known |= set(HANDLER_KEY_ALIASES.get(event, {}))
         names[event] = sorted(known)

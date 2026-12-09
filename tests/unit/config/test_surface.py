@@ -14,6 +14,7 @@ byte-stable so a stored surface can be compared with a regenerated one.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -298,6 +299,7 @@ class TestHandlerNames:
 
     def test_release_names_come_from_the_registry(self) -> None:
         names = release_handler_names()
+        assert names is not None
         assert set(names) == set(models.HandlersConfig.model_fields)
         assert "destructive_git" in names["pre_tool_use"]
         assert "guard_config_commit_gate" in names["pre_tool_use"]
@@ -305,14 +307,33 @@ class TestHandlerNames:
 
     def test_release_names_include_aliases_and_retired_names(self) -> None:
         names = release_handler_names()
+        assert names is not None
         for event, aliases in HANDLER_KEY_ALIASES.items():
             assert set(aliases) <= set(names[event])
         for event_names in names.values():
             assert set(RETIRED_HANDLERS) <= set(event_names)
 
     def test_release_names_are_sorted_and_unique(self) -> None:
-        for event_names in release_handler_names().values():
+        names = release_handler_names()
+        assert names is not None
+        for event_names in names.values():
             assert event_names == sorted(set(event_names))
+
+    def test_a_registry_failure_degrades_to_the_models_only_surface(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from claude_code_hooks_daemon.config.validator import ConfigValidator
+
+        def _broken(_event: str) -> list[str]:
+            raise RuntimeError("handler package failed to import")
+
+        monkeypatch.setattr(ConfigValidator, "get_available_handlers", staticmethod(_broken))
+        with caplog.at_level(logging.WARNING):
+            names = release_handler_names()
+        assert names is None
+        assert "handler package failed to import" in caplog.text
+        handlers = build_surface(Config, handler_names=names)["root"]["fields"]["handlers"]
+        assert "unknown_keys" not in handlers
 
 
 class TestNeverStricterThanTheModels:
