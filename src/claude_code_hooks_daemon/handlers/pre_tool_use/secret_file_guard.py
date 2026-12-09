@@ -264,6 +264,16 @@ _GAVE_UP_CAUSE: Final[str] = (
     "heredoc, `*`, `?` and `[` count as glob characters wherever they appear, code "
     "included: write the program to a file and run the file."
 )
+#: The pattern of a finding for authored script content whose scan gave up (GitHub #516).
+_SCRIPT_NOT_JUDGED_PATTERN: Final[str] = "<script-not-judged>"
+_SCRIPT_NOT_JUDGED_CAUSE: Final[str] = (
+    "Denied because the scan of this script stopped before it finished, so the guard "
+    "could not judge all of it. The content of a script is not judged again when it is "
+    "run, so a script the guard cannot judge in full is denied rather than written. "
+    "Split the script into smaller files, or run its commands directly with Bash, where "
+    "each command is judged on its own. When the deadline passed, the host may only be "
+    "busy: retry the same write once the load drops."
+)
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the "
     "index of protected files is not available yet (the daemon has just started, or the "
@@ -271,6 +281,7 @@ _NO_INDEX_REASON: Final[str] = (
 )
 #: The deny cause of each finding whose word no protected pattern matched, by its pattern.
 _UNPLACED_CAUSES: Final[dict[str, str]] = {
+    _SCRIPT_NOT_JUDGED_PATTERN: _SCRIPT_NOT_JUDGED_CAUSE,
     _UNRESOLVED_LINK_PATTERN: _UNRESOLVED_LINK_CAUSE,
     _UNSCANNED_WORD_PATTERN: _UNSCANNED_WORD_CAUSE,
 }
@@ -1633,7 +1644,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         the call is then judged on the literal paths in its text alone, and if
         none is found it is allowed with an advisory (the ``advisory`` route).
         Any of those beside a recursive search or a glob is denied instead
-        (review 614c P2): only the full scan can judge what those read.
+        (review 614c P2): only the full scan can judge what those read. A
+        Write or Edit has no literal re-check and its script is not judged
+        when run, so a give-up there is always denied (GitHub #516).
         """
         try:
             # The project's link scan is reused within this call only (review D5).
@@ -1709,6 +1722,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         patterns = self._patterns()
         if not patterns:
             return None
+        if hook_input.get(HookInputField.TOOL_NAME) in (ToolName.WRITE, ToolName.EDIT):
+            # GitHub #516: only an authored script's content is scanned on these
+            # tools, and nothing judges it again when it runs: fail closed.
+            return (_SCRIPT_NOT_JUDGED_PATTERN, reason, "script")
         found = self._literal_finding_or_advisory(hook_input, reason)
         if found is None or found[2] != _ADVISORY_ROUTE or not _holds_search_or_glob(hook_input):
             return found
@@ -2193,6 +2210,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         rule_route = "read" if route == _SEARCH_ROUTE else route
         rule = _rules_by_route()[rule_route]
         message = self._disclosed(hook_input, rule)
+        if pattern == _SCRIPT_NOT_JUDGED_PATTERN:
+            return GatingResult(
+                decision=Decision.DENY,
+                reason=f"{message}\n\n{_SCRIPT_NOT_JUDGED_CAUSE}\nNot judged: {token}.",
+                rule=rule.rule_id,
+            )
         if token in _CAUSE_BY_TOKEN:
             return GatingResult(
                 decision=Decision.DENY,
