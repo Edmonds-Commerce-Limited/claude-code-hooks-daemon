@@ -62,6 +62,43 @@ def test_a_whole_tree_pathspec_is_denied(tmp_path: Path, command: str) -> None:
     assert _matches(tmp_path, MIXED, command) is True
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git rm '*.pyc'",
+        "git rm '*.py'",
+        "git rm '*.txt'",
+        "git rm 'docs/*.md'",
+        "git rm 'src/*.py'",
+        "git rm ':(glob)src/*.py'",
+        "git restore -- src ':!src/gen'",
+        "git -C sub restore src ':!src/gen'",
+    ],
+)
+@pytest.mark.parametrize(
+    "paths", [["**/.env"], ["**/.env", *MIXED]], ids=["recursive-only", "recursive-mixed"]
+)
+def test_an_unrelated_pathspec_is_allowed_with_a_recursive_env_glob(
+    tmp_path: Path, paths: list[str], command: str
+) -> None:
+    assert _matches(tmp_path, paths, command) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git rm 'sub/.env'", "git rm '*/.env'", "git rm '**/.env'", "git rm '.env*'"],
+)
+def test_a_git_rm_pathspec_that_could_match_a_recursive_env_glob_is_denied(
+    tmp_path: Path, command: str
+) -> None:
+    assert _matches(tmp_path, ["**/.env", *MIXED], command) is True
+
+
+def test_an_exclusion_alone_after_a_subcommand_is_still_the_whole_tree(tmp_path: Path) -> None:
+    assert _matches(tmp_path, MIXED, "git restore -- ':!src/gen'") is True
+    assert _matches(tmp_path, MIXED, "git -C sub restore ':!src/gen'") is True
+
+
 def test_an_icase_pathspec_is_matched_without_regard_to_case(tmp_path: Path) -> None:
     assert _matches(tmp_path, MIXED, "git rm ':(icase).ENV.X.LOCAL'") is True
 

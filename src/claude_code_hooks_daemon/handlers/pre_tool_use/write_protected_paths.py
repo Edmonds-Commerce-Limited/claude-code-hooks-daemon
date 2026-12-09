@@ -644,6 +644,22 @@ def _strip_pathspec_magic(operand: str) -> _Pathspec:
     return _Pathspec(operand, False)
 
 
+#: ``git`` options whose value is the next word.
+_GIT_VALUE_OPTIONS: Final[frozenset[str]] = frozenset({"-C", "-c", "--work-tree", "--git-dir"})
+
+
+def _narrows_a_pathspec(command: SimpleCommand) -> bool:
+    """Whether a ``git`` command names a positive pathspec besides its subcommand."""
+    positives = 0
+    previous = ""
+    for operand, _raw in command.file_operand_words:
+        if not operand.startswith("-") and previous not in _GIT_VALUE_OPTIONS:
+            if not _strip_pathspec_magic(operand).exclude:
+                positives += 1
+        previous = operand
+    return positives > 1
+
+
 def _names_chain(written: Sequence[str], glob: str) -> bool:
     """Do the last components of ``written`` name ``glob``'s file, or a directory above
     it together with the whole chain of directories that leads to it?
@@ -1094,8 +1110,15 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         bases = list(dict.fromkeys(directory for _, directory in runs))
         unresolved: list[str] = []
         unreadable: str | None = None
+        pathspecs: set[str] = set()
         for run, base in runs:
             text = command if run is None else run
+            pathspecs.update(
+                operand
+                for found in simple_commands(text, known_verbs=_KNOWN_VERBS)
+                if found.verb == _GIT
+                for operand, _raw in found.file_operand_words
+            )
             glob, tokens, unread = self._scan_text(text, base, hook_input, roots, untrusted)
             if glob is not None:
                 return glob
@@ -1106,7 +1129,10 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 return glob
         # What the scan could not place is unknown, not nothing: it is denied
         # only when it visibly names a listed path.
+        # A ``git`` pathspec was judged as one, by ``_git_operand_naming``.
         for token in unresolved:
+            if token in pathspecs:
+                continue
             glob = self._token_naming(token, roots, bases)
             if glob is not None:
                 return glob
@@ -1522,7 +1548,9 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 skip_value = not equals
                 continue
             if command.verb == _GIT:
-                glob = self._git_operand_naming(operand, roots, base, untrusted)
+                glob = self._git_operand_naming(
+                    operand, roots, base, untrusted, narrowed=_narrows_a_pathspec(command)
+                )
                 if glob is not None:
                     return glob
                 continue
@@ -1542,15 +1570,24 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 return glob
         # A verb the scan knows, run by a command this handler does not: the
         # directories it would remove count as well.
+        # (`git rm` is not that verb: its operands are pathspecs, judged above.)
         for position, word in enumerate(command.words[1:], start=1):
-            if unquote(word) in SCAN_JUDGED_VERBS:
+            if command.verb != _GIT and unquote(word) in SCAN_JUDGED_VERBS:
                 return self._rescanned(text_from(command.words, position), where)
         return None
 
     def _git_operand_naming(
-        self, operand: str, roots: Sequence[str], base: str, untrusted: bool
+        self,
+        operand: str,
+        roots: Sequence[str],
+        base: str,
+        untrusted: bool,
+        narrowed: bool = False,
     ) -> str | None:
         """The glob a ``git`` operand names, read as git reads a pathspec.
+
+        With ``narrowed`` a positive pathspec is present, so an exclusion only
+        narrows it and names nothing itself.
 
         Git expands a pathspec itself, so a quoted wildcard still selects files
         and one ``*`` matches a leading dot. A magic prefix (``:(glob)``, ``:/``) is
@@ -1560,6 +1597,8 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         if operand.startswith(_PATHSPEC_FROM_FILE):
             return next(iter(self._globs()), None)
         spec = _strip_pathspec_magic(operand)
+        if spec.exclude and narrowed:
+            return None
         # An exclusion, or nothing at all, leaves the rest of the tree selected.
         pathspec = spec.text if spec.text and not spec.exclude else "."
         if not spec.icase:
