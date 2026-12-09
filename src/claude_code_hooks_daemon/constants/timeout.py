@@ -32,6 +32,9 @@ class Timeout:
     # Unit conversion. Named so that a constant declared in one unit can be
     # re-expressed in another without a bare 1000 tripping the magic-value gate.
     MILLISECONDS_PER_SECOND = 1_000
+    SECONDS_PER_MINUTE = 60
+    MINUTES_PER_HOUR = 60
+    SECONDS_PER_HOUR = SECONDS_PER_MINUTE * MINUTES_PER_HOUR
 
     # Daemon timeouts (seconds, for daemon configuration)
     DAEMON_IDLE = 600  # 10 minutes (daemon idle before shutdown)

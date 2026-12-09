@@ -139,6 +139,9 @@ class TestHandle:
         assert result.decision == Decision.DENY
         assert RuleID.BRANCH_REJECT_DISPATCH in (result.reason or "")
         assert "scratch-sweep request" in (result.reason or "")
+        headline = (result.reason or "").splitlines()[0]
+        assert "scratch-sweep reviewer dispatch" in headline
+        assert "branch-reject" not in headline
         assert _store(root).read_dispatch(request_id) is None
 
     def test_a_scratch_prompt_under_another_type_is_denied(

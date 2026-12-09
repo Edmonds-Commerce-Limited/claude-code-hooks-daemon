@@ -111,6 +111,8 @@ _RULE: Final[Rule] = Rule(
     ),
 )
 
+#: The headline of a refused scratch-sweep dispatch: the rule's own names branch-reject.
+_SCRATCH_BLOCKED: Final[str] = "a scratch-sweep reviewer dispatch the gate cannot admit"
 _SCRATCH_FIX: Final[str] = (
     "Run `hooks-daemon scratch-sweep request <entry...> --reason R` and dispatch the "
     f"printed prompt to {SCRATCH_REVIEWER_AGENT_TYPE}, byte for byte, with no model parameter"
@@ -204,10 +206,12 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
             )
             scratch_review.admit_dispatch(call, store)
         except scratch_review.ReviewRefusedError as exc:
-            return self._deny(str(exc), fix=_SCRATCH_FIX)
+            return self._deny(str(exc), fix=_SCRATCH_FIX, blocked=_SCRATCH_BLOCKED)
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             return self._deny(
-                f"the gate could not judge the dispatch, so it is refused: {exc}", fix=_SCRATCH_FIX
+                f"the gate could not judge the dispatch, so it is refused: {exc}",
+                fix=_SCRATCH_FIX,
+                blocked=_SCRATCH_BLOCKED,
             )
         return GatingResult(decision=Decision.ALLOW)
 
@@ -256,8 +260,9 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         )
 
     @staticmethod
-    def _deny(detail: str, *, fix: str = _RULE.fix) -> GatingResult:
-        return GatingResult.deny(f"{RuleFormatter().headline(_RULE)}\n\n{detail}\n\n{fix}.")
+    def _deny(detail: str, *, fix: str = _RULE.fix, blocked: str | None = None) -> GatingResult:
+        headline = RuleFormatter().headline(_RULE, blocked=blocked)
+        return GatingResult.deny(f"{headline}\n\n{detail}\n\n{fix}.")
 
     def get_claude_md(self) -> str | None:
         """Resident guidance: how to dispatch a reviewer so the gate admits it."""

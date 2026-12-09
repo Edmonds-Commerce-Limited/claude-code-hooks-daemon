@@ -43,6 +43,7 @@ from pathlib import Path, PurePosixPath
 from typing import Final, Protocol
 
 from claude_code_hooks_daemon.config.models import ScratchCapsConfig
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core.scratch_archive import (
     AdoptEvent,
     ArchiveRecord,
@@ -204,7 +205,9 @@ def pressure_for(
     """
     if caps.mode != "block" or level < CapLevel.BLOCK or ttl_hours is None:
         return None
-    return Pressure(idle_hours=caps.pressure_idle_minutes / 60, ttl_hours=ttl_hours)
+    return Pressure(
+        idle_hours=caps.pressure_idle_minutes / Timeout.MINUTES_PER_HOUR, ttl_hours=ttl_hours
+    )
 
 
 def _pressured_paths(report: SweepReport, pressure: Pressure | None) -> frozenset[str]:
