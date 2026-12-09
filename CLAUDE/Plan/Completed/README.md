@@ -254,6 +254,8 @@ Plans older than the 30 highest-numbered completed plans (see [../README.md](../
 
 - [00429: format markdown crosses repo boundaries](00429-format-markdown-crosses-repo-boundaries/PLAN.md) - Complete at `50c27581`…`cd15122c` + the archiving commit (from issue #47: the walk applied no exclusion at all, so `format-markdown .` rewrote markdown inside vendored nested checkouts; review caught the config being read from the WALK root, which made every exclusion match nothing below it)
 
+- [00428: auto compact window audit check](00428-auto-compact-window-audit-check/PLAN.md) - Complete at the archiving commit (GitHub #46: `cli check` audits CLAUDE_CODE_AUTO_COMPACT_WINDOW against its documented grammar only, no ceiling, unset does not warn; coordinator ruling in the plan journal; release note 143; presence-only advisories from #543 shipped earlier in Phase 3)
+
 - [00427: journal timestamps agent authored and timezone naive](00427-journal-timestamps-agent-authored-and-timezone-naive/PLAN.md) - Complete at `c631d4dc`…`a208959e` + the archiving commit (from issue #45: a correct writer was not enough — `--journal` stamps UTC, but the future-dated check still read a naive LOCAL clock, so a correct entry looked 239 minutes ahead on `America/New_York`)
 
 - [00426: shipped plugins examples do not validate](00426-shipped-plugins-examples-do-not-validate/PLAN.md) - Complete at `904d63ed`…`fd414e5e` + the archiving commit (from issue #44, which asked which of two documented `plugins:` schemas is real: neither, because the required `event_type` appears in no example — and both YAML copies are commented out, so no config-loading test could ever have seen them)

@@ -438,6 +438,10 @@ ON_FAILURE_BLOCK = "block"
 # every hook; the field is therefore emitted only for a version known to be at
 # least this one.
 MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE = "2.1.295"
+# The first Claude Code that accepts a k/M suffix (`200k`, `1M`) on
+# CLAUDE_CODE_AUTO_COMPACT_WINDOW: vendored remote-docs/code.claude.com/docs/en/
+# env-vars.md ("Suffixed values such as 200k require v2.1.304 or later").
+MIN_CLAUDE_CODE_VERSION_FOR_COMPACT_WINDOW_SUFFIX = "2.1.304"
 # The two DECISION hooks fail closed: a guard daemon whose forwarder crashes
 # must refuse the call, not wave it through. Every other event keeps Claude
 # Code's default, because a failed advisory hook should not stop the session
@@ -458,6 +462,15 @@ def _semver(version: str | None) -> tuple[int, ...] | None:
     return tuple(int(part) for part in parts)
 
 
+def claude_code_at_least(claude_code_version: str | None, minimum_version: str) -> bool | None:
+    """Three-way answer: True (at least ``minimum_version``), False (known older), None (unknown)."""
+    installed = _semver(claude_code_version)
+    minimum = _semver(minimum_version)
+    if installed is None or minimum is None:
+        return None
+    return installed >= minimum
+
+
 def on_failure_support(claude_code_version: str | None) -> bool | None:
     """Three-way answer: True (honours onFailure), False (known older), None (unknown).
 
@@ -466,11 +479,7 @@ def on_failure_support(claude_code_version: str | None) -> bool | None:
     where ``claude`` is merely off PATH (CI, a bare terminal) would turn a
     fail-closed install back to fail-open with nothing said.
     """
-    installed = _semver(claude_code_version)
-    minimum = _semver(MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE)
-    if installed is None or minimum is None:
-        return None
-    return installed >= minimum
+    return claude_code_at_least(claude_code_version, MIN_CLAUDE_CODE_VERSION_FOR_ON_FAILURE)
 
 
 @dataclass(frozen=True)
