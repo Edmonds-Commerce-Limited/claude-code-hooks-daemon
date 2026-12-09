@@ -7,7 +7,9 @@ DESIGN.md section 5.2. One run, under the store lock, in this order:
 3. Every other entry is fingerprinted BEFORE it is classified, so a change made
    while classification runs is caught at the claim.
 4. The classification is taken fresh, inside this call (a report is never an
-   input). An incomplete report claims nothing new.
+   input). An incomplete report claims nothing new, except that an entry whose
+   walk did not finish only defers itself (issue #608): it is never claimed, and
+   the others are judged as usual.
 5. Only a due DISPOSABLE or UNCERTAIN entry is claimed; the claim re-checks
    the fingerprint, a fresh liveness reading and a fresh reference reading.
 6. It is packed and verified, its record appended, and the claimed tree is
@@ -92,7 +94,13 @@ from claude_code_hooks_daemon.core.scratch_session import (
     is_session_dir_name,
     remove_empty_session_dir,
 )
-from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport, pending_verdict
+from claude_code_hooks_daemon.core.scratch_sweep import (
+    EntryRow,
+    SweepReport,
+    blocking_reasons,
+    pending_verdict,
+    unwalked_rows,
+)
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
 from claude_code_hooks_daemon.utils.birth_time import BirthStamp, birth_stamp
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -320,6 +328,13 @@ class ApplySettings:
     #: ``mark`` before the entry is claimed, ``prune`` once after a pass that archived one.
     #: None: registrations are left (a worktree evacuation never sets it).
     release_worktrees: WorktreeReleaser | None = None
+    #: The reviewed route (issue #608): only these top-level names may be archived, each
+    #: bound by ``pressure.identities`` whether due or not. None: every actionable row.
+    only: frozenset[str] | None = None
+
+
+#: Why a row outside :attr:`ApplySettings.only` was left.
+NOT_REVIEWED: Final[str] = "not in the reviewed set"
 
 
 @dataclass(frozen=True)
@@ -346,6 +361,9 @@ class ApplyResult:
     unfinished_adoptions: tuple[AdoptEvent, ...]
     audit: StoreAudit
     notes: tuple[str, ...]
+    #: Entries this run's own classification could not walk to the end: kept, never
+    #: claimed (issue #608). The run's report, never an earlier one, names them.
+    deferred: tuple[str, ...] = ()
 
 
 def _no_step(step: str, name: str) -> None:
@@ -388,12 +406,16 @@ def apply_sweep(
         report = _same_directory(root_fd, facts.classify())
         entries = [
             (
-                foreign[row.name]
-                if row.name in foreign
-                and report.complete
-                and _actionable(row, settings.pressure, settings.root)
-                else _apply_row(
-                    root_fd, row, report, fingerprints, store, facts, settings, after_step
+                EntryOutcome(row.name, "not-actionable", NOT_REVIEWED)
+                if settings.only is not None and row.name not in settings.only
+                else (
+                    foreign[row.name]
+                    if row.name in foreign
+                    and not blocking_reasons(report)
+                    and _actionable(row, settings.pressure, settings.root)
+                    else _apply_row(
+                        root_fd, row, report, fingerprints, store, facts, settings, after_step
+                    )
                 )
             )
             for row in _pressure_order(report.rows)
@@ -425,6 +447,7 @@ def apply_sweep(
         unfinished_adoptions=adoptions,
         audit=audit,
         notes=tuple(notes),
+        deferred=unwalked_rows(report),
     )
 
 
@@ -493,7 +516,7 @@ def session_facts(
     def classify() -> SweepReport:
         report = parent.classify()
         found = [sub for sub in report.sessions if Path(sub.root).name == session]
-        if len(found) == 1 and report.complete:
+        if len(found) == 1 and not blocking_reasons(report):
             return found[0]
         reason = f"session directory {session} is not listed by a complete fresh classification"
         return SweepReport(session, (), False, (reason,), ())
@@ -797,12 +820,14 @@ def _apply_row(
     after_step: Callable[[str, str], None],
 ) -> EntryOutcome:
     name = row.name
-    if not report.complete or not _actionable(row, settings.pressure, settings.root):
+    # An entry whose walk did not finish only defers itself (issue #608); _actionable keeps it.
+    if blocking_reasons(report) or not _actionable(row, settings.pressure, settings.root):
         return EntryOutcome(name, "not-actionable", _skip_reason(row))
     expected = fingerprints.get(name)
     if expected is None:
         return EntryOutcome(name, "not-fingerprinted", "no fingerprint taken before classification")
-    if not row.due and not _consent_holds(root_fd, settings, name):
+    bound = not row.due or settings.only is not None
+    if bound and not _consent_holds(root_fd, settings, name):
         # record_claim then ties this inode to the fingerprint, so the chain holds to the claim.
         return EntryOutcome(name, "refused", "not the entry consented to (replaced or unproven)")
     if settings.release_worktrees is not None:

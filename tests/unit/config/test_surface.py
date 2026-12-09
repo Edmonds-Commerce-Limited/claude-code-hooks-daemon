@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.config.surface import (
     release_surface,
     render_surface,
     resolve_shape,
+    union_members,
 )
 from claude_code_hooks_daemon.constants.handlers import HANDLER_KEY_ALIASES, RETIRED_HANDLERS
 
@@ -538,6 +539,17 @@ class TestWalkerShapes:
             "kind": "union",
             "options": [{"kind": "scalar", "type": "int"}, {"kind": "scalar", "type": "str"}],
         }
+
+    def test_union_members_reads_the_members_a_union_records(self) -> None:
+        either = build_surface(_Toy)["root"]["fields"]["either"]
+        assert union_members(either) == [
+            {"kind": "scalar", "type": "int"},
+            {"kind": "scalar", "type": "str"},
+        ]
+
+    def test_union_members_refuses_a_shape_that_is_not_a_union(self) -> None:
+        with pytest.raises(ValueError, match="not a union shape"):
+            union_members({"kind": "scalar", "type": "int"})
 
     def test_default_extra_is_open(self) -> None:
         assert build_surface(_DefaultExtra)["root"]["open"] is True

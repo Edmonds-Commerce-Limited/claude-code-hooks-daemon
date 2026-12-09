@@ -5086,6 +5086,9 @@ LINK_SCAN_DIRECTORY_CAP: Final[int] = 512
 INDEXED_DIRECTORY_LINK_CAP: Final[int] = 512
 #: Past LINK_SCAN_DIRECTORY_CAP, at most this many link paths are judged by name.
 INDEXED_LINK_CAP: Final[int] = 65_536
+#: Past INDEXED_DIRECTORY_LINK_CAP, at most this many directory links are resolved to show
+#: they stay inside the project, so a word can still be judged by name (GitHub #607).
+INDEXED_INSIDE_CHECK_CAP: Final[int] = 4096
 #: Ledger 00474 N710: the most distinct directories one command's globbed words list or
 #: probe, shared by every word (a read already made is reused, not counted again).
 #: Measured: a listing costs about 40 us and a probe about 14 us warm, so the cap is
@@ -5201,13 +5204,42 @@ class LinkNames:
             parts = tuple(part for part in link.split("/") if part)
             if parts:
                 self._tails.setdefault(parts[-1], []).append(parts[:-1])
+        self._components: frozenset[str] | None = None
+
+    def names(self, word: str) -> bool:
+        """Is ``word`` the name of a link, or of a directory on the way to one (GitHub #607)?
+
+        Every component of every indexed link path counts, so a word naming a
+        directory a recursive read descends into towards a link counts too.
+        """
+        if self._components is None:
+            self._components = frozenset(
+                part for parents in self._tails.values() for path in parents for part in path
+            ) | frozenset(self._tails)
+        return word in self._components
+
+    def link_names(self) -> Iterable[str]:
+        """Every name :meth:`names` knows."""
+        self.names("")
+        return self._components or frozenset()
 
     @staticmethod
     def _component_matches(name: str, component: str) -> bool:
         if component == name:
             return True
-        if any(char in _UNREADABLE_PATTERN_CHARACTERS for char in component):
+        if any(
+            char in _UNREADABLE_PATTERN_CHARACTERS
+            for char in component
+            if char in _UNOPENED_PATTERN_CHARACTERS
+        ):
             return True
+        if _BACKSLASH in component:
+            # GitHub #607: an escape is read both ways, as the backslash a quoted word
+            # keeps and as the character it escapes (wider: that one may be a wildcard).
+            unescaped = component.replace(_BACKSLASH, "")
+            return unescaped == name or (
+                _component_is_pattern(unescaped) and _component_spells(unescaped, name)
+            )
         # Read as bash reads it ([^z] negates, POSIX classes widen), not as fnmatch does.
         return _component_is_pattern(component) and _component_spells(component, name)
 
@@ -6213,7 +6245,9 @@ def _scan_from_index(root: str) -> Bounded[LinkScan] | None:
     every package) only the directory links stay bases, bounded by
     :data:`INDEXED_DIRECTORY_LINK_CAP` since each is a place a ``cd`` can land
     outside the index; every link path, bounded by :data:`INDEXED_LINK_CAP`,
-    judges a word by name (:class:`LinkNames`). Past either bound the scan stops.
+    judges a word by name (:class:`LinkNames`). Past either bound the scan stops;
+    past only the directory-link bound it still carries every link path's name
+    (GitHub #607), so a word after a computed move is judged by name.
     """
     indexed = link_index.link_scan_for(root)
     if indexed is None:
@@ -6227,11 +6261,52 @@ def _scan_from_index(root: str) -> Bounded[LinkScan] | None:
         return stopped(found, indexed.reason)
     if len(found.directories) <= LINK_SCAN_DIRECTORY_CAP:
         return finished(found)
-    if len(links) > INDEXED_DIRECTORY_LINK_CAP or len(indexed.value.links) > INDEXED_LINK_CAP:
+    if len(indexed.value.links) > INDEXED_LINK_CAP:
         return stopped(found, _SCAN_PAST_CAP)
+    if len(links) > INDEXED_DIRECTORY_LINK_CAP:
+        if not _directory_links_stay_inside(root, links):
+            # Each one out is a place a `cd` can land outside the index, holding links
+            # no name in it accounts for.
+            return stopped(found, _SCAN_PAST_CAP)
+        # GitHub #607: every link path a `cd` can land among is still known, so a word
+        # is judged by name (:func:`_unscanned_word_may_reach`); the scan stays
+        # stopped, as the directory links past their bound are no bases.
+        return stopped(
+            LinkScan(
+                directories=found.directories,
+                directory_links=links,
+                named=LinkNames(indexed.value.links),
+            ),
+            _SCAN_PAST_CAP,
+        )
     return finished(
         LinkScan(directories=links, directory_links=links, named=LinkNames(indexed.value.links))
     )
+
+
+def _directory_links_stay_inside(root: str, links: Sequence[str]) -> bool:
+    """Does each of ``links`` lead to a directory inside ``root``, whose links the index holds?
+
+    Bounded by :data:`INDEXED_INSIDE_CHECK_CAP`; past it, or for a link that
+    does not resolve, the answer is no (fail closed).
+    """
+    if len(links) > INDEXED_INSIDE_CHECK_CAP:
+        return False
+    real_root = os.path.realpath(root)
+    for link in links:
+        try:
+            real = os.path.realpath(link, strict=True)
+        except OSError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a directory link that does not resolve may lead outside the index (fail closed)",
+                level=logging.DEBUG,
+            )
+            return False
+        if real != real_root and not real.startswith(real_root.rstrip("/") + "/"):
+            return False
+    return True
 
 
 def _walk_project_links(root: str) -> Bounded[LinkScan]:
@@ -6392,6 +6467,19 @@ class CwdSet(tuple[str, ...]):
         instance._existing = tuple(existing)
         instance._listings = {}
         return instance
+
+    def names_link(self, word: str) -> bool:
+        """Is ``word`` the name of a scanned link-holding directory, a directory link or an indexed link?
+
+        GitHub #607: past an unfinished scan these are the names the guard
+        knows a link by; a plain word naming one is still judged a read of it.
+        """
+        return word in self._by_name or (self.named is not None and self.named.names(word))
+
+    def link_names(self) -> Iterable[str]:
+        """Every name :meth:`names_link` is true of."""
+        named: Iterable[str] = () if self.named is None else self.named.link_names()
+        return itertools.chain(self._by_name, named)
 
     def bases_above_scanned(self, token: str) -> list[str]:
         """Where a computed move could leave ``token`` passing through a scanned directory.
@@ -7660,6 +7748,113 @@ def _walk_words(
             at_start = opened and not head
 
 
+#: The grep family whose arguments are only ever data: none runs a command (`rg --pre` does).
+_DATA_ONLY_GREP_COMMANDS: Final[frozenset[str]] = frozenset({"grep", "egrep", "fgrep"})
+#: The words after which a word starts a command (`&& grep`, `then grep`).
+_COMMAND_LEADING_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "&&",
+        "||",
+        "|",
+        "|&",
+        "&",
+        ";",
+        "(",
+        "{",
+        "!",
+        "then",
+        "do",
+        "else",
+        "elif",
+        "if",
+        "while",
+        "until",
+    }
+)
+#: The characters that, unquoted in a word, may end a command or run one.
+_COMMAND_ENDING_CHARACTERS: Final[frozenset[str]] = frozenset(";&|()<>`$")
+#: Text that may give `grep` another meaning (an alias or a function), so nothing is blanked.
+_REDEFINING_MARKERS: Final[tuple[str, ...]] = ("alias", "function", "()")
+_SINGLE_QUOTE: Final[str] = "'"
+_DOUBLE_QUOTE: Final[str] = '"'
+_BACKSLASH: Final[str] = "\\"
+
+
+def _single_quoted_spans(word: str) -> list[tuple[int, int]] | None:
+    """The interiors of ``word``'s single-quoted spans; None when an unquoted character may end the command.
+
+    Read as bash reads quotes: a backslash escapes the next character outside
+    quotes, a single quote inside a double-quoted span is literal.
+    """
+    spans: list[tuple[int, int]] = []
+    index = 0
+    while index < len(word):
+        char = word[index]
+        if char == _BACKSLASH:
+            index += 2
+            continue
+        if char == _SINGLE_QUOTE:
+            close = word.find(_SINGLE_QUOTE, index + 1)
+            if close < 0:
+                return None
+            spans.append((index + 1, close))
+            index = close + 1
+            continue
+        if char == _DOUBLE_QUOTE:
+            index += 1
+            while index < len(word) and word[index] != _DOUBLE_QUOTE:
+                if word[index] in "`$":
+                    return None
+                index += 2 if word[index] == _BACKSLASH else 1
+            index += 1
+            continue
+        if char in _COMMAND_ENDING_CHARACTERS:
+            return None
+        index += 1
+    return spans
+
+
+def _blank_grep_quoted_operands(text: str) -> str:
+    """``text`` with each single-quoted argument of a top-level `grep` blanked (GitHub #607).
+
+    GNU `grep` runs none of its arguments, and nothing is substituted in a
+    single-quoted span, so a `cd` in a pattern (`grep -nE 'cd |pushd' f`)
+    moves nothing; left in, the operator-split walk read it as a computed move.
+    Only a plain `grep` word at the start of a command is taken: a wrapper, a
+    path, a nested body or a command that may redefine `grep` is left alone,
+    and an unquoted operator or expansion in a word ends the blanking (fail
+    closed: what is not blanked is walked as before).
+    """
+    if _SINGLE_QUOTE not in text or not any(name in text for name in _DATA_ONLY_GREP_COMMANDS):
+        return text
+    if _HEREDOC_OPERATOR in text or any(marker in text for marker in _REDEFINING_MARKERS):
+        return text
+    blanked = list(text)
+    in_grep = False
+    previous: str | None = None
+    previous_end = 0
+    for start, end in shell_word_spans(text):
+        word = text[start:end]
+        starts_command = (
+            previous is None
+            or "\n" in text[previous_end:start]
+            or previous in _COMMAND_LEADING_WORDS
+            or previous.endswith((";", "&&", "||", "|", "("))
+        )
+        if starts_command:
+            in_grep = word in _DATA_ONLY_GREP_COMMANDS
+        elif in_grep:
+            spans = _single_quoted_spans(word)
+            if spans is None:
+                in_grep = False
+            else:
+                for span_start, span_end in spans:
+                    for index in range(start + span_start, start + span_end):
+                        blanked[index] = " "
+        previous, previous_end = word, end
+    return "".join(blanked)
+
+
 @fails_closed
 def effective_cwds(command: str, cwd: str | None) -> CwdSet:
     """The directories ``command`` may run in: the hook's ``cwd``, then each literal move.
@@ -7692,6 +7887,7 @@ def effective_cwds(command: str, cwd: str | None) -> CwdSet:
     """
     walk = _DirectoryWalk(cwd, cdpath=CDPATH_VARIABLE in command, command=command)
     run_text = strip_never_run_heredoc_bodies(command) if _HEREDOC_OPERATOR in command else command
+    run_text = _blank_grep_quoted_operands(run_text)
     # One scan for the command's many computed moves, even outside a guard's scope.
     with link_scan_scope():
         _walk_directory_changes(run_text, walk, 0)
@@ -7828,6 +8024,77 @@ def _links_resolve(path: str) -> bool:
     return True
 
 
+@functools.lru_cache(maxsize=_COMPONENT_REGEX_CACHE_SIZE)
+def _protected_components(patterns: tuple[str, ...]) -> tuple[str, ...]:
+    """Every path component the protected ``patterns`` spell, ``**`` aside.
+
+    A word read from an unknown directory names a protected file (or a
+    directory a recursive read reaches one through) only when it spells one of
+    these: the place the shell stands in supplies the components before it.
+    """
+    parts = (
+        part
+        for pattern in patterns
+        for part in pattern.removeprefix("!").split("/")
+        if part and part != _GLOBSTAR
+    )
+    return tuple(dict.fromkeys(parts))
+
+
+def _spelling_may_name(spelling: str, cwds: CwdSet, patterns: tuple[str, ...]) -> bool:
+    """Could one bracket-expanded spelling of a word name a protected component or a known link?
+
+    Two patterns are taken to overlap (fail closed): whether two globs share a
+    match is not worked out.
+    """
+    pattern = _component_is_pattern(spelling)
+    for component in _protected_components(patterns):
+        if _component_is_pattern(component):
+            if pattern or _component_spells(component, spelling):
+                return True
+        elif pattern:
+            if _component_spells(spelling, component):
+                return True
+        elif spelling.casefold() == component.casefold():
+            return True
+    if pattern:
+        return _component_regex(spelling) is None or any(
+            _component_spells(spelling, name) for name in cwds.link_names()
+        )
+    return cwds.names_link(spelling)
+
+
+def _unscanned_word_may_reach(token: str, cwds: CwdSet, patterns: tuple[str, ...]) -> bool:
+    """Could relative ``token``, read where an unfinished scan cannot place, reach a protected file?
+
+    GitHub #607. Only when the link index named every link path in the project
+    (:attr:`CwdSet.named`) can a word be cleared by name: before it is built,
+    or past :data:`INDEXED_LINK_CAP`, every relative word stays suspect, as a
+    link may be called anything. A word with a ``/`` (or a ``..``) walks through directories
+    the scan never saw, and a brace list or an extglob may spell anything, so both are suspect (fail closed). Any other
+    word reaches a protected file only by spelling a protected component, or
+    a link the scan or the index knows by name. Residual risk, accepted: a
+    bare word naming a link the stopped scan never reached is not found by
+    name, as no listing of it exists to find it in.
+    """
+    if cwds.named is None or "/" in token or token == _PARENT:
+        # Without the index's names a link may be called anything (a cold or overflowed index).
+        return True
+    if any(char in _UNOPENED_PATTERN_CHARACTERS for char in token):
+        return True
+    # An escape is read both ways: as the character it is, and as what it escapes.
+    forms = dict.fromkeys((token, token.replace(_BACKSLASH, "")))
+    return any(
+        _spelling_may_name(spelling, cwds, patterns)
+        for form in forms
+        for spelling in _expand_bracket_expressions(form)
+    )
+
+
+#: A brace list or an extglob may spell any name, so a word holding one is never cleared by name.
+_UNOPENED_PATTERN_CHARACTERS: Final[frozenset[str]] = frozenset("({")
+
+
 def _overflow_mention(
     token: str,
     cwds: tuple[str, ...],
@@ -7846,9 +8113,13 @@ def _overflow_mention(
     :class:`LinkUnresolvedError`, which the guard denies with its own reason
     (GitHub #394): no protected pattern matched it, so none is claimed.
 
-    Review D2: after a computed move whose link scan did not finish, any
-    relative word may lie on a link the scan never reached, so it raises
-    :class:`UnscannedWordError`, which the guard denies naming the word.
+    Review D2: after a computed move whose link scan did not finish, a
+    relative word that could name a path reaching a protected file
+    (:func:`_unscanned_word_may_reach`) may lie on a link the scan never
+    reached, so it raises :class:`UnscannedWordError`, which the guard denies
+    naming the word. GitHub #607: a word of no path shape that names no
+    protected file and no known link (a number, a flag value, a plain name)
+    is not denied for that alone.
     GitHub #406: a word that is only a command's name or a ``cd`` operand
     (:attr:`CwdSet.not_read`) is no such read and is not judged here.
     """
@@ -7859,6 +8130,7 @@ def _overflow_mention(
         and token not in cwds.not_read
         and not token.startswith("#!")  # a shebang line is a comment: no shell opens it
         and _may_be_relative_path(token)
+        and _unscanned_word_may_reach(token, cwds, patterns)
     ):
         raise UnscannedWordError(
             token, "a computed directory change's link scan stopped before it finished"
