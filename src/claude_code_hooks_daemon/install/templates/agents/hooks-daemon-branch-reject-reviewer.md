@@ -33,7 +33,7 @@ The three votes, in short: vote 1 is the requester's reasons, vote 2 is you, vot
 is a separate decider who sees both. No recovery bundle is kept, so a deletion
 cannot be undone. A `keep` from you is not final: it sends the branch to the
 decider, and only a decider's `complete` turns it into tracked completion work
-that must end. Design: `CLAUDE/Plan/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.
+that must end. Design: `CLAUDE/Plan/Completed/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.
 
 ## How to defend
 

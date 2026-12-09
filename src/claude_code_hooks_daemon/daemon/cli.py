@@ -8822,10 +8822,12 @@ def cmd_branch_reject_cite(args: argparse.Namespace) -> int:
     the creation guard names it as "kept, no completion work".
 
     Returns:
-        0 when cited; 1 when there is no completion record or the citation is not a
-        plan task or issue; 2 when the store cannot be read.
+        0 when cited; 1 when there is no completion record, or the citation is not an
+        existing plan or issue (or gh cannot say); 2 when the store cannot be read.
     """
     from claude_code_hooks_daemon.core import branch_reject
+    from claude_code_hooks_daemon.core.branch_block import default_lookups
+    from claude_code_hooks_daemon.utils import git_sync
 
     repo = get_project_path(getattr(args, "project_root", None))
     branches = _branches_config(repo)
@@ -8838,6 +8840,7 @@ def cmd_branch_reject_cite(args: argparse.Namespace) -> int:
             args.work,
             remote=remote,
             default_refs=_kept_branch_default_refs(repo, branches),
+            lookups=default_lookups(repo, git_sync.resolve_default_branch(branches, repo)),
         )
     except branch_reject.RejectRefusedError as exc:
         print(f"REFUSED: {args.branch}: {exc}", file=sys.stderr)

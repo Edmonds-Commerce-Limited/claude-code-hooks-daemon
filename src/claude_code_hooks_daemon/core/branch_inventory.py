@@ -61,7 +61,7 @@ from claude_code_hooks_daemon.core.branch_block import (
     default_lookups,
     read_block_records,
 )
-from claude_code_hooks_daemon.core.branch_keep import read_branch_keeps
+from claude_code_hooks_daemon.core.branch_keep import kept_branch_names, read_branch_keeps
 from claude_code_hooks_daemon.core.branch_park import (
     ParkRecord,
     park_covers_tip,
@@ -981,6 +981,7 @@ class _Pass:
         #: Why a (tip, target sha) pair went unmeasured this pass: the budget, or a git failure.
         self.unmeasured: dict[tuple[str, str], str] = {}
         self._park_records: dict[str, ParkRecord] | None = None
+        self._kept_names: frozenset[str] | None = None
         self._block_records: dict[str, BlockRecord] | None = None
         self._block_lookups: Lookups | None = None
         self._common_dir: Path | None = None
@@ -1013,6 +1014,16 @@ class _Pass:
         if self._park_records is None:
             self._park_records = read_park_records(self.repo)
         return self._park_records
+
+    def kept(self, name: str, default: str | None, moment: float) -> bool:
+        """Whether a standing completion record holds ``name`` (D7), read once per pass.
+
+        Kept work is open work, parked or not: the same reading the creation guard's
+        pools take (:func:`branch_keep.kept_branch_names`).
+        """
+        if self._kept_names is None:
+            self._kept_names = kept_branch_names(self.repo, self.config, default, moment)
+        return name in self._kept_names
 
     def standing_block(self, name: str, default: str | None) -> str | None:
         """The blocker ``name`` still waits on, or None when it is not blocked or it resolved.
@@ -1426,11 +1437,13 @@ def _classify(
             state=BranchState.BLOCKED, blocked_on=waiting_on, **fixed, **facts, **own
         )
     expired = _park_clock_expired(run, name, row, context.moment)
-    if expired:
-        # Past the total parked time the work is open: the parked pool is a short pause.
+    # Past the total parked time, or held by a completion record, the work is open:
+    # the parked pool is a short pause, and kept work is forced to an end (D7, D9).
+    unparked = expired or run.kept(name, context.default, context.moment)
+    if unparked:
         facts = {**facts, "parked_reason": None}
     if (
-        not expired
+        not unparked
         and row.parked_reason is None
         and isinstance(local, _RefRow)
         and local.sha == row.sha
@@ -1446,7 +1459,7 @@ def _classify(
             facts["parked_reason"] = standing.reason
             facts["age_days"] = (context.moment - standing.parked_at) / _SECONDS_PER_DAY
             return BranchRecord(state=BranchState.PARKED, **fixed, **facts, **own)
-    if row.parked_reason is not None and not expired:
+    if row.parked_reason is not None and not unparked:
         return BranchRecord(state=BranchState.PARKED, **fixed, **facts, **own)
     own = {**own, "expired_park": expired}
     stage = _stage(facts["age_days"], run.config)

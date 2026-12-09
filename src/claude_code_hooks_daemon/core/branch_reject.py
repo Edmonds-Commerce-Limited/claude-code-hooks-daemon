@@ -39,14 +39,20 @@ from typing import Any
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchRejectConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.branch_block import BranchBlockError, Lookups
 from claude_code_hooks_daemon.core.branch_keep import (
+    CITED_PLAN,
     BranchKeepError,
     CompletionKeep,
+    citation_target,
     cite_completion,
     completion_due,
     completion_ended,
     completion_lapsed,
     extend_completion,
+)
+from claude_code_hooks_daemon.core.branch_keep import (
+    completion_days as completion_days,  # re-export: callers name it here
 )
 from claude_code_hooks_daemon.core.branch_records import branch_identities, identity
 from claude_code_hooks_daemon.core.branch_reject_markers import (
@@ -60,6 +66,7 @@ from claude_code_hooks_daemon.core.branch_reject_markers import (
     is_reviewer_dispatch as is_reviewer_dispatch,  # re-export: callers name it here
 )
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
+from claude_code_hooks_daemon.utils.github_issue_validity import GhError
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.model_fallback_records import parse_fallback_payload
 from claude_code_hooks_daemon.utils.model_tiers import OPUS, family_rank, resolve_model_family
@@ -131,6 +138,8 @@ _CONSUMED = "consumed"
 _CONSUMED_AGENTS = "consumed-agents"
 _CANCELLED = "cancelled"
 _FAILURES = "failures"
+#: Agreed votes the removal-rate window deferred, by verdict id (D5).
+_DEFERRALS = "deferrals"
 _DIGEST_FILE = "digest.json"
 _ENTRY_KEY = re.compile(r"[0-9a-f]{64}")
 
@@ -613,6 +622,9 @@ class ConsumedRecord:
 FAILURE_DAMAGED_TRANSCRIPT = "damaged-transcript"
 FAILURE_REPLY_MISMATCH = "reply-mismatch"
 FAILURE_UNPARSEABLE_REPLY = "unparseable-reply"
+#: A vote-3 ``complete`` whose cited completion work is no existing plan or issue (or
+#: could not be checked): a KEEP is only ever recorded with cited work (Plan 00637 D7).
+FAILURE_UNCITED_COMPLETE = "uncited-complete"
 #: A verdict given and then withdrawn by a later stop of the same reviewer (it was
 #: resumed). Unlike the others it is final evidence: see withdrawn_requests().
 FAILURE_WITHDRAWN_VERDICT = "withdrawn-verdict"
@@ -650,6 +662,39 @@ class FailureRecord:
             branch=_str(data, "branch"),
             tip=_str(data, "tip"),
             recorded_at=_float(data, "recorded_at"),
+        )
+
+
+@dataclass(frozen=True)
+class Deferral:
+    """An agreed vote the removal-rate window deferred: it stays usable until it reopens.
+
+    Bound to the verdict's tip, so it never carries a vote over to moved work, and
+    honoured only within one window of when it was written (:meth:`RejectStore.held_until`).
+    """
+
+    verdict_id: str
+    tip: str
+    reopens_at: float
+    deferred_at: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": SCHEMA_VERSION,
+            "verdict_id": self.verdict_id,
+            "tip": self.tip,
+            "reopens_at": self.reopens_at,
+            "deferred_at": self.deferred_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Deferral:
+        _schema(data)
+        return cls(
+            verdict_id=_str(data, "verdict_id"),
+            tip=_str(data, "tip"),
+            reopens_at=_float(data, "reopens_at"),
+            deferred_at=_float(data, "deferred_at"),
         )
 
 
@@ -948,6 +993,66 @@ class RejectStore:
             agents.update(record.reviewer_agent_ids)
         return frozenset(agents)
 
+    def record_deferral(self, deferral: Deferral) -> None:
+        """Record that the rate window deferred a verdict; the FIRST deferral stands.
+
+        A retry while the window stays full never moves it, so a vote's validity runs
+        from the first reopening after it was first deferred and cannot be renewed.
+        """
+        held = self.deferral(deferral.verdict_id)
+        if held is not None and held.tip == deferral.tip:
+            return
+        self._write(_DEFERRALS, deferral.verdict_id, deferral.to_dict())
+
+    def discard_deferrals(self, verdict_ids: Iterable[str]) -> None:
+        """Remove the deferral records of executed verdicts; raises RejectError on failure."""
+        for verdict_id in verdict_ids:
+            path = self._path(_DEFERRALS, verdict_id)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise RejectError(f"could not remove {path}: {exc}") from exc
+
+    def prune_deferrals(self, *, now: float, lifetime_hours: int, window_days: int) -> None:
+        """Remove every deferral that can no longer hold a vote, keeping the store bounded.
+
+        One is spent when its vote's lifetime has run from its reopening, and void when
+        it reopens later than one window after it was written (:meth:`held_until`).
+        Raises RejectError on damage.
+        """
+        spent: list[str] = []
+        for path, data in self._all_with_paths(_DEFERRALS):
+            record = Deferral.from_dict(data)
+            if record.verdict_id != path.stem:
+                raise RejectError(f"the deferral record {path} is not named by its verdict id")
+            void = record.reopens_at > record.deferred_at + window_days * _SECONDS_PER_DAY
+            if void or now >= record.reopens_at + lifetime_hours * _SECONDS_PER_HOUR:
+                spent.append(record.verdict_id)
+        self.discard_deferrals(spent)
+
+    def deferral(self, verdict_id: str) -> Deferral | None:
+        """The verdict's deferral record, or None; raises RejectError on damage."""
+        data = self._read(_DEFERRALS, verdict_id)
+        if data is None:
+            return None
+        record = Deferral.from_dict(data)
+        if record.verdict_id != verdict_id:
+            raise RejectError(f"the deferral record of {verdict_id} names {record.verdict_id}")
+        return record
+
+    def held_until(self, verdict: Verdict, *, window_days: int) -> float | None:
+        """When the rate window that deferred ``verdict`` reopens, or None when none holds it.
+
+        A record for another tip, or one reopening later than one window after it was
+        written (no real deferral can), holds nothing.
+        """
+        record = self.deferral(verdict.verdict_id)
+        if record is None or record.tip != verdict.tip:
+            return None
+        if record.reopens_at > record.deferred_at + window_days * _SECONDS_PER_DAY:
+            return None
+        return record.reopens_at
+
     def cancel_removal(self, removal: str) -> None:
         """Record that git refused the removal keyed ``removal``: it then counts as none."""
         self._create(_CANCELLED, removal, {"schema": SCHEMA_VERSION, "removal": removal})
@@ -1171,11 +1276,17 @@ def _citation_problems(verdict: Verdict, repo: Path, default_ref: str) -> list[s
     return problems
 
 
-def _time_problems(verdict: Verdict, now: float, config: BranchRejectConfig) -> list[str]:
+def _time_problems(
+    verdict: Verdict, now: float, config: BranchRejectConfig, *, held_until: float | None = None
+) -> list[str]:
+    """The verdict's lifetime runs from its issue, or from when a rate deferral reopens."""
     if verdict.issued_at > now:
         return ["the verdict is issued in the future"]
-    if now >= verdict.issued_at + config.verdict_lifetime_hours * _SECONDS_PER_HOUR:
-        return ["the verdict has expired"]
+    start = verdict.issued_at if held_until is None else max(verdict.issued_at, held_until)
+    if now >= start + config.verdict_lifetime_hours * _SECONDS_PER_HOUR:
+        if held_until is None:
+            return ["the verdict has expired"]
+        return [f"the verdict has expired (its rate deferral reopened at {_utc(held_until)})"]
     return []
 
 
@@ -1256,7 +1367,8 @@ def verdict_problems(
         problems += _coverage_problems(verdict)
         problems += _citation_problems(verdict, repo, default_ref)
     problems += _git_problems(verdict, repo, default_ref)
-    problems += _time_problems(verdict, now, config)
+    held = store.held_until(verdict, window_days=config.window_days)
+    problems += _time_problems(verdict, now, config, held_until=held)
     if verdict.verdict_id in consumed or verdict.nonce in consumed:
         problems.append("the verdict was already used for a removal")
     if verdict.reviewer.agent_id in consumed_agents:
@@ -1340,11 +1452,6 @@ def related_keeps(
 
 
 # --- completion records: a vote-3 ``complete`` is work that must end (Plan 00637 D7) ---
-
-
-def completion_days(branches: BranchesConfig) -> int:
-    """How long a vote-3 ``complete`` stays final: the keep date rule (Plan 00641)."""
-    return branches.effective_pool_max_age("merged")
 
 
 def _date(timestamp: float) -> str:
@@ -1457,6 +1564,52 @@ def _named_completion(
     return max(named, key=lambda keep: keep.recorded_at)
 
 
+#: A ``gh`` failure that means the issue does not exist, not that gh could not answer.
+_GH_NOT_FOUND = ("HTTP 404", "Not Found")
+
+
+def resolve_citation(citation: str, lookups: Lookups) -> None:
+    """Refuse a citation whose plan folder (live or Completed/) or issue does not exist.
+
+    Fails closed: a plan tree or a ``gh`` that cannot answer refuses with the reason,
+    never crashes and never reads as "exists". Raises RejectRefusedError.
+    """
+    try:
+        kind, number = citation_target(citation)
+    except BranchKeepError as exc:
+        raise RejectRefusedError(str(exc)) from exc
+    if kind == CITED_PLAN:
+        try:
+            status = lookups.plan_status(number)
+        except BranchBlockError as exc:
+            raise RejectRefusedError(
+                f"plan {number:05d} could not be checked, so it cannot be cited: {exc}"
+            ) from exc
+        if status is None:
+            raise RejectRefusedError(
+                f"no plan {number:05d} exists (live or Completed/): file the completion work "
+                "under a plan that exists, or under an issue"
+            )
+        return
+    try:
+        answer = lookups.gh(["api", f"repos/{{owner}}/{{repo}}/issues/{number}", "--jq", ".number"])
+    except GhError as exc:
+        if any(marker in str(exc) for marker in _GH_NOT_FOUND):
+            raise RejectRefusedError(
+                f"no issue #{number} exists: file the completion work under an issue that "
+                "exists, or under a plan task"
+            ) from exc
+        raise RejectRefusedError(
+            f"issue #{number} could not be checked, so it cannot be cited ({exc}); cite it "
+            "again once gh answers, or cite the plan task that holds the work"
+        ) from exc
+    if answer.strip() != str(number):
+        raise RejectRefusedError(
+            f"issue #{number} could not be checked, so it cannot be cited: gh answered "
+            f"{answer.strip()[:80]!r}"
+        )
+
+
 def cite_kept_branch(
     store: RejectStore,
     repo: Path,
@@ -1465,17 +1618,20 @@ def cite_kept_branch(
     *,
     remote: str = "",
     default_refs: Sequence[str],
+    lookups: Lookups,
 ) -> CompletionKeep:
     """Cite the plan task or issue that holds the newest completion work of ``branch``.
 
-    Raises RejectRefusedError when there is no standing record or the citation is not a
-    plan task or issue, and RejectError on a damaged store or an unanswered git read.
+    The citation must resolve (:func:`resolve_citation`). Raises RejectRefusedError when
+    there is no standing record or the citation is not an existing plan or issue, and
+    RejectError on a damaged store or an unanswered git read.
     """
     keep = _named_completion(store, repo, branch, remote=remote, default_refs=default_refs)
     try:
         cited = cite_completion(keep, citation)
     except BranchKeepError as exc:
         raise RejectRefusedError(str(exc)) from exc
+    resolve_citation(cited.citation, lookups)
     store.write_completion(cited)
     return cited
 
@@ -2157,11 +2313,13 @@ def parse_verdict_reply(reply: str, request: RejectRequest) -> tuple[tuple[Item,
     return items, DECISION_KEEP if keep else DECISION_CONCEDE
 
 
-def parse_decision_reply(reply: str, request: RejectRequest) -> tuple[str, str]:
-    """Vote 3's decision and its reason; raises RejectRefusedError (Plan 00637 D4).
+def parse_decision_reply(reply: str, request: RejectRequest) -> tuple[str, str, str]:
+    """Vote 3's decision, its reason and its cited work; raises RejectRefusedError (D4, D7).
 
     The reply must end with exactly one decision block naming the request's nonce and
-    tip, holding exactly a non-empty ``reason`` line and a ``decision remove|complete`` line.
+    tip, holding exactly a non-empty ``reason`` line and a ``decision remove|complete``
+    line; a ``complete`` adds a non-empty ``work`` line naming the plan task or issue that
+    holds the completion work (resolved by :func:`record_review_stop`), a ``remove`` none.
     """
     lines = [line.rstrip() for line in reply.rstrip().split("\n")]
     header = f"{DECISION_BLOCK_START} nonce={request.nonce} tip={request.tip}"
@@ -2171,7 +2329,7 @@ def parse_decision_reply(reply: str, request: RejectRequest) -> tuple[str, str]:
     if lines[-1] != DECISION_BLOCK_END or lines.count(DECISION_BLOCK_END) != 1:
         raise RejectRefusedError("the decision block is not the end of the reply")
     body = lines[starts[0] + 1 : -1]
-    if len(body) != 2 or not body[0].startswith("reason ") or not body[1].startswith("decision "):
+    if len(body) < 2 or not body[0].startswith("reason ") or not body[1].startswith("decision "):
         raise RejectRefusedError("the decision block is not one reason line and one decision line")
     reason = body[0][len("reason ") :].strip()
     decision = body[1][len("decision ") :]
@@ -2179,7 +2337,16 @@ def parse_decision_reply(reply: str, request: RejectRequest) -> tuple[str, str]:
         raise RejectRefusedError("the decision block gives no reason")
     if decision not in DECIDER_DECISIONS:
         raise RejectRefusedError(f"decision {decision!r} is neither remove nor complete")
-    return decision, reason
+    if decision == DECISION_REMOVE:
+        if len(body) != 2:
+            raise RejectRefusedError("a remove decision block holds only a reason and a decision")
+        return decision, reason, ""
+    if len(body) != 3 or not body[2].startswith("work "):
+        raise RejectRefusedError("a complete decision block must end with a work line")
+    work = body[2][len("work ") :].strip()
+    if not work:
+        raise RejectRefusedError("the complete decision cites no completion work")
+    return decision, reason, work
 
 
 def _identified(
@@ -2240,7 +2407,7 @@ def _withdraw(store: RejectStore, request: RejectRequest, *, now: float) -> str:
 
 
 def record_review_stop(
-    store: RejectStore, stop: ReviewStop, facts: TranscriptFacts, *, now: float
+    store: RejectStore, stop: ReviewStop, facts: TranscriptFacts, *, now: float, lookups: Lookups
 ) -> str:
     """Record a reviewer's verdict from its stop; returns a ``STOP_*`` outcome.
 
@@ -2251,7 +2418,9 @@ def record_review_stop(
     the withdrawal closes vote 3 on the tip and makes vote 2 count as keep. The verdict id is the nonce, so a nonce has
     at most one verdict. A keep record is never withdrawn: it only restricts. A first
     stop with a damaged transcript, a reply that differs from it, or an unparseable
-    reply writes a ``failures/<nonce>`` record, which also only restricts.
+    reply writes a ``failures/<nonce>`` record, which also only restricts. So does a
+    vote-3 ``complete`` whose cited work does not resolve through ``lookups``
+    (:func:`resolve_citation`): every KEEP that holds a branch has cited completion work.
 
     Never writes the dispatch record's agent id and never touches the ledger. Raises
     RejectError when a record cannot be read or written.
@@ -2267,15 +2436,22 @@ def record_review_stop(
         _record_failure(store, request, reason, now=now)
         return STOP_IGNORED
     reason = ""
+    work = ""
     try:
         if request.vote == VOTE_DECIDE:
             items: tuple[Item, ...] = ()
-            overall, reason = parse_decision_reply(stop.reply, request)
+            overall, reason, work = parse_decision_reply(stop.reply, request)
         else:
             items, overall = parse_verdict_reply(stop.reply, request)
     except RejectRefusedError:
         _record_failure(store, request, FAILURE_UNPARSEABLE_REPLY, now=now)
         return STOP_IGNORED
+    if work:
+        try:
+            resolve_citation(work, lookups)
+        except RejectRefusedError:
+            _record_failure(store, request, FAILURE_UNCITED_COMPLETE, now=now)
+            return STOP_IGNORED
     verdict = Verdict(
         verdict_id=request.nonce,
         nonce=request.nonce,
@@ -2323,6 +2499,7 @@ def record_review_stop(
                 commits=request.inventory.commits,
                 remote=request.remote,
                 recorded_at=now,
+                citation=work,
             )
         )
     return STOP_RECORDED
@@ -2579,7 +2756,10 @@ def compose_decider_prompt(
         "value worth finishing and merging, and `remove` if it does not. Your decision is "
         "final for this tip: `remove` deletes the branch, local and remote, and the "
         "daemon keeps no copy; `complete` makes finishing it tracked work. Doubt means "
-        "complete.",
+        "complete. A `complete` must cite where that work is tracked, on a `work` line: "
+        "an existing plan (`Plan NNNNN Task X.Y`) or GitHub issue (`#N`); one that names "
+        "neither, or names one that does not exist, is not recorded. Omit the `work` line "
+        "on `remove`.",
         "",
         _read_only_line(default_sha, tip),
         *subject.route_lines,
@@ -2589,6 +2769,7 @@ def compose_decider_prompt(
         f"{DECISION_BLOCK_START} nonce={nonce} tip={tip}",
         "reason <why, on one line>",
         "decision remove|complete",
+        "work <only on complete: the plan task or issue holding the completion work>",
         DECISION_BLOCK_END,
     ]
     return "\n".join(lines)
@@ -3171,6 +3352,11 @@ def approve_removal(
     of them is in the ledger yet, and the rate must count them all the same.
     ``remote`` is the scope: only verdicts of exactly that scope are offered (N763).
     """
+    route.store.prune_deferrals(
+        now=route.now,
+        lifetime_hours=route.config.verdict_lifetime_hours,
+        window_days=route.config.window_days,
+    )
     entries = read_ledger_entries(route.ledger_path)
     used = used_state(entries, route.store, now=route.now, config=route.config)
     used = replace(used, removals=used.removals + pending)
@@ -3196,6 +3382,9 @@ def approve_removal(
         )
     if used.removals >= route.config.refuse_after:
         reopens = window_reopens_at(used.removal_times, pending, now=route.now, config=route.config)
+        for verdict in valid:
+            # The agreed votes stay usable until the window reopens, on this tip only.
+            route.store.record_deferral(Deferral(verdict.verdict_id, tip, reopens, route.now))
         raise RejectDeferredError(
             f"the votes agreed, but the removal is deferred: {used.removals} removals in "
             f"{route.config.window_days} days reach refuse_after {route.config.refuse_after}. "
@@ -3260,6 +3449,8 @@ def record_removal(approval: RemovalApproval, route: RejectRoute) -> LedgerLine:
     except RejectRefusedError as exc:
         raise RejectError(f"verdict(s) {exc} (a concurrent removal)") from exc
     append_ledger(route.ledger_path, line)
+    # An executed vote's deferral can hold nothing more: the claim above consumed it.
+    route.store.discard_deferrals(ids)
     return line
 
 

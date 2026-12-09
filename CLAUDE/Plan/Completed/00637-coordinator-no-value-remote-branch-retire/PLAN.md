@@ -1,6 +1,7 @@
 # Plan 00637: coordinator no-value remote branch retire
 
-**Status**: In Progress
+**Status**: Complete
+**Completed**: 2026-12-09
 **Created**: 2026-11-23
 **Owner**: joseph
 **Priority**: Medium
@@ -9,8 +10,8 @@
 
 ## Overview
 
-Child (g) of umbrella [Plan 00630](../00630-coordinator-level-skills-ccy-teams-aware/PLAN.md);
-design in its [DESIGN.md](../00630-coordinator-level-skills-ccy-teams-aware/DESIGN.md)
+Child (g) of umbrella [Plan 00630](../../00630-coordinator-level-skills-ccy-teams-aware/PLAN.md);
+design in its [DESIGN.md](../../00630-coordinator-level-skills-ccy-teams-aware/DESIGN.md)
 section 21. The owner settled Q17 (lts-infra Q66 (a), yes): a coordinator may
 delete an UNMERGED remote branch it has judged to hold no value, provided it
 logs the verdict, lists the branch in the daily report, and never deletes a
@@ -149,10 +150,8 @@ session.
   ended on merge or deletion), stored in the branch-reject state dir by
   `record_review_stop`; `vote_epoch` gives per-work finality and the lapse
   round; `branch-reject cite` and `branch-reject extend`; the stop guard's
-  `OVERDUE_KEEP` check. Open for Task 4.9: a citation is checked for shape
-  only (the plan or issue is not resolved); the sweep's inventory pools do
-  not yet count a parked kept branch as open (the creation guard does); the
-  acceptance entry runs only in a live session.
+  `OVERDUE_KEEP` check. The citation and the sweep's pools were finished in
+  Task 4.9's follow-ups. Open: the acceptance entry runs only in a live session.
 - [x] ✅ **Task 4.5** (D8): remove recovery bundles. Delete `write_bundle`,
   `bundle_problems`, `restore_commands`, the ledger bundle field and
   `branches.reject.bundle_dir`; tier `rejected-voted`. Daily report and
@@ -198,11 +197,18 @@ session.
   the digest reports `deferring`); the park clock is Task 4.6's work-keyed
   `ParkHistory` (paused by a block, Task 4.7), which the docs describe; the tier pin derives what deletes unproven work from
   `delete_branches` itself, and `delete_branches` now refuses any reported
-  tier that is neither a proof nor routed through the votes. Follow-ups, not
-  small: a delayed decider `remove` can
-  expire before the rate window reopens; citations are checked for shape
-  only; the sweep counts a parked kept branch as parked. The independent
-  review remains.
+  tier that is neither a proof nor routed through the votes. Opus reviewed
+  and approved #559 and #560. Follow-ups built: a rate-deferred agreed vote
+  writes a `Deferral` record (verdict id, tip, reopening time), so its
+  lifetime runs from the reopening and the tip binding still refuses moved
+  work (`test_branch_reject_decider.py` `TestADeferredRemoveStaysActionable`);
+  `branch-reject cite` resolves its citation (`resolve_citation`: a plan
+  folder live or in `Completed/` through the block lookups' plan reader, an
+  issue through `gh api`; missing refuses, an unanswering `gh` refuses with
+  the reason; `TestACitationResolves`); `branch_keep.kept_branch_names` is
+  the one kept-work reading the creation guard's pools and the inventory use,
+  so a parked kept branch is open work in the sweep too
+  (`tests/unit/core/test_branch_inventory_kept.py`).
 
 ## Dependencies
 
@@ -221,7 +227,7 @@ session.
 - [x] Release-bound items recorded in the pending-release holding area
   (`CLAUDE/UPGRADES/UNRELEASED/release-notes/002-coordinator-remote-branch-retire.md`;
   no config key added).
-- [ ] Phase 4: no unmerged branch whose work no proof tier clears is deleted
+- [x] Phase 4: no unmerged branch whose work no proof tier clears is deleted
   without vote 1 plus a vote-2 concession or a vote-3 `remove` (pinned by the
   Task 4.9 tier test); a deletion needs no seat role and no human; every
   deletion has a ledger and report line (branch, tip, votes, reasons) and no
@@ -229,7 +235,16 @@ session.
   `branches.parked.max_age_days` for the same work; BLOCKED names a
   resolvable blocker; no message asks a human to delete a branch (pinned by
   tests); config change and release note in the holding area
-  (`CLAUDE/UPGRADES/UNRELEASED/`).
+  (`CLAUDE/UPGRADES/UNRELEASED/`). Every clause is pinned by a test; "every
+  KEEP has cited completion work" by `TestEveryKeepIsCited` in
+  `tests/unit/core/test_branch_reject_decider.py`: the recorder writes a
+  vote-3 `complete` only with a `work` citation that resolves to an existing
+  plan or issue.
+
+## Completion Notes
+
+- Completed 2026-12-09. Every task and success criterion is ticked.
+- The live acceptance runs (Tasks 4.5-4.8, each marked "Acceptance: live ...") have NOT run: they are pending a live session after release. The unit and integration tests pin every clause; the live runs are the post-release check.
 
 ## Delivery & Milestones
 
