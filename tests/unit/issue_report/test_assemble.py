@@ -167,3 +167,22 @@ class TestARefusedReport:
         reasons = " ".join(p.reason for p in assemble_report(_fields(summary="")).problems)
 
         assert reasons.strip()
+
+
+class TestCodeModeRow:
+    """Plan 00650 Task 5.3: the environment table says whether Code Mode was in play."""
+
+    def test_the_row_carries_the_stated_facts(self) -> None:
+        report = assemble_report(
+            _fields(
+                code_mode="requested (env); REPL tool last seen by this project's daemon 4 min ago (session 0a1b2c3d)"
+            )
+        )
+
+        assert (
+            "| Code Mode | requested (env); REPL tool last seen by this project's daemon 4 min ago (session 0a1b2c3d) |"
+            in report.document
+        )
+
+    def test_an_unstated_code_mode_says_so(self) -> None:
+        assert "| Code Mode | _not stated_ |" in assemble_report(_base()).document

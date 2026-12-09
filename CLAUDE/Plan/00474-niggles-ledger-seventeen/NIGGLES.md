@@ -10735,3 +10735,155 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. Throttles every merge.
 
 **Status**: ⬜ Open. Wanted: shard the unit leg further, or find the slow tests with `pytest --durations` and speed or split them.
+
+### N929 — The teamchat role probe is not proved to work from inside the daemon process
+
+**Source**: Plan 00631 close-out (WIP clear-down), 9 December 2026. Carried from 00631 Task 1.1.
+
+**Evidence**: `utils/teamchat_seat.py` runs `$TEAMCHAT_KIT/bin/teamchat whoami --json` from the daemon. Nobody has shown that the daemon shares the session's mount namespace and user, so that the stamped `TEAMCHAT_RUNTIME` run directory resolves there. Also unrecorded: the F44 merge hash of the `whoami --json` contract, and a reproduction of exit 65 (exit 69 is recorded at v2 branch `fe67f23c3`).
+
+**Severity**: LOW. The failure is safe: when `whoami` cannot run, role and duty read `unknown` and every guard stays armed. The cost is that coordinator or host behaviours may stay off in a seat that should have them.
+
+**Status**: ⬜ Open. Wanted: run `hooks-daemon team-seat` in a live team seat and compare it with the daemon's own resolved context; if they differ, move the `whoami` call hook-side and stamp its JSON (00630 DESIGN.md section 5). Record the F44 hash in that DESIGN.md section 2.
+
+### N930 — `dispatch_declaration` still accepts the gitignored fallback as a non-plan destination
+
+**Source**: Plan 00560 close-out (superseded by 00627), 9 December 2026. Carried from 00560 Task 3.1; GitHub #155.
+
+**Evidence**: `handlers/pre_tool_use/dispatch_declaration.py` (around lines 227-306) treats a destination under `untracked/` or `/tmp` as valid. Owner ruling Q1 on 00560: there is no fallback store.
+
+**Severity**: MEDIUM. A dispatch can name an ignored path as its only destination, so its output is an unrecorded asset.
+
+**Status**: ⬜ Open. Wanted: a "not plan work" dispatch whose only destination is under `untracked/` or `/tmp` is undeclared, in advisory and strict mode, tested in `tests/unit/handlers/pre_tool_use/test_dispatch_declaration.py`.
+
+### N931 — `subagent_report_path_verifier` does not check a plan-folder file named in the dispatch prompt
+
+**Source**: Plan 00560 close-out (superseded by 00627), 9 December 2026. Carried from 00560 Task 3.2.
+
+**Evidence**: `handlers/subagent_stop/subagent_report_path_verifier.py` checks paths the final message claims to have written, not a plan-folder file the dispatch prompt asked for.
+
+**Severity**: LOW. A sub-agent can stop without writing the plan-folder file it was sent to write.
+
+**Status**: ⬜ Open. Wanted: a SubagentStop whose dispatch named a plan-folder file that does not exist is refused, tested in `tests/unit/handlers/subagent_stop/test_subagent_report_path_verifier.py`.
+
+### N932 — `subagent_report_persistence` guidance does not say it is only a crash net
+
+**Source**: Plan 00560 close-out (superseded by 00627), 9 December 2026. Carried from 00560 Task 3.3.
+
+**Evidence**: the handler keeps every sub-agent reply in an ignored, pruned store, and its guidance reads as if that store were where reports live.
+
+**Severity**: LOW. Wording only; it steers agents to treat a pruned store as a record.
+
+**Status**: ⬜ Open. Wanted: the guidance says the store is a crash net and that anything worth keeping goes where git carries it.
+
+### N933 — No consume-then-remove deny for scratch body files (`scratch_consume_chain`)
+
+**Source**: Plan 00560 close-out (superseded by 00627), 9 December 2026. Carried from 00560 Task 4.3; it needs an owner ruling first.
+
+**Evidence**: nothing denies `git commit -F <scratch file>`, `gh ... --body-file`, `gh release --notes-file` or `mkplan.bash --journal` when the command does not chain `&& rm` of the body file. 00627's scratch TTL sweep now removes such files, which may make the deny unnecessary.
+
+**Severity**: LOW. Body files linger until the sweep.
+
+**Status**: ⬜ Open. Wanted: an owner ruling on whether the deny is still wanted given the 00627 sweep; if yes, deny each listed consumer without the chained `rm` and never judge a tracked `-F` file, tested per consumer.
+
+### N934 — `markdown_organization` still offers `./untracked/` as a home for ad-hoc docs
+
+**Source**: Plan 00560 close-out (superseded by 00627), 9 December 2026. Carried from 00560 Task 2.2.
+
+**Evidence**: `handlers/pre_tool_use/markdown_organization.py` (around lines 58 and 73) lists "./untracked/ - Ad-hoc temporary docs" among the allowed locations.
+
+**Severity**: LOW. Guidance steers markdown into an ignored tree, against the scratch rule 00627 shipped.
+
+**Status**: ⬜ Open. Wanted: the wording points at the session scratch directory for consumed files and at a plan folder or issue for anything kept; test in `tests/unit/handlers/pre_tool_use/test_markdown_organization.py`.
+
+### N935 — `examples/basic_setup/hooks-daemon.yaml` puts handler options inline, outside `options:`, so the file fails the config models
+
+**Source**: Coordinator sweep, 2026-12-09 (Plan 00474). Found in the PR 594 review.
+
+**Evidence**: `examples/basic_setup/hooks-daemon.yaml` writes handler options directly under the handler key instead of under `options:`. The config models reject it, so the example is invalid as shipped.
+
+**Severity**: LOW. A user who copies the example starts from a config the daemon refuses.
+
+**Status**: ⬜ Open. Wanted: move the inline options under `options:` and add a test that loads the example through the config models.
+
+### N936 — `secret_file_guard` scan deadline false-denies harmless commands under host load
+
+**Source**: Coordinator sweep, 2026-12-09 (Plan 00474). Related: N352 (the same deadline on a Python heredoc).
+
+**Evidence**: under host load, a plain `gh pr view --jq` whose filter contains `[]` was denied as R-SECRET-BASH-MENTION with "scan stopped before it finished". Nothing in the command touches a protected path, so the deny is the deadline firing, not a finding.
+
+**Severity**: MEDIUM. Harmless read-only commands are blocked whenever the host is busy.
+
+**Status**: ⬜ Open. Wanted: a deadline that cannot end in a deny for a command with no protected-path token, or a deadline scaled to load; a regression test with a stubbed slow clock.
+
+### N937 — pytest hangs at exit after a passing run (seen on main and on branches)
+
+**Source**: Coordinator sweep, 2026-12-09 (Plan 00474).
+
+**Evidence**: a pytest run reports all tests passing, then the process does not exit. Seen on main and on feature branches. The cause is a non-daemon thread or an `atexit` callback that keeps the interpreter alive after the session closes.
+
+**Severity**: MEDIUM. CI and local runs stall until killed, and a timeout reads as a failure.
+
+**Status**: ⬜ Open. Wanted: reproduce with `faulthandler.dump_traceback_later` or `py-spy dump` at exit to name the thread or callback, then make it daemon or join it with a bound.
+
+### N938 — teamchat has no `post` verb, so a coordinator status update had to be a reply in an existing thread
+
+**Source**: Coordinator sweep, 2026-12-09 (Plan 00474).
+
+**Evidence**: a coordinator status update could not be sent as a new message. The teamchat verbs offer ask-human and reply, and no `post`, so the update had to be a reply in an existing thread.
+
+**Severity**: LOW. The update lands, but in the wrong thread, which makes it easy to miss.
+
+**Status**: ⬜ Open. Wanted: a `post` verb for a one-way status message that opens no thread, or a documented rule for when a reply is the right form.
+
+### N939 — `ContractStalenessHandler()` is constructed only to reach `installed_version_reader`
+
+**Source**: Coordinator sweep, 2026-12-09 (Plan 00474).
+
+**Evidence**: `cli.py` (twice) and `optimal_config_checker` build a `ContractStalenessHandler()` just to call `installed_version_reader`. The `claude --version` probe lives on the handler, so every caller pays for a handler it does not use. The `_DEFAULTS_ARE_INTENDED` entry exists to excuse this shape.
+
+**Severity**: LOW. Code smell with a standing exemption attached.
+
+**Status**: ⬜ Open. Wanted: extract the `claude --version` probe into a utility, point the three callers at it, and drop the `_DEFAULTS_ARE_INTENDED` entry.
+
+### N940 — `tests/unit/core/test_chain.py::test_a_budget_that_runs_out_in_the_commit_after_a_terminal_deny_names_nobody` flakes in CI
+
+**Source**: Coordinator sweep, 2026-12-09 (Plan 00474).
+
+**Evidence**: CI run 48284403525 on PR #594 failed with 0 notes where 1 was expected. The same test passes 3 of 3 runs locally.
+
+**Severity**: MEDIUM. A flake on a gate test erodes trust in CI results.
+
+**Status**: ⬜ Open. Wanted: find the ordering or timing dependency (the budget and the terminal-deny commit both read shared state) and pin it, or make the assertion independent of the race.
+
+### N941 — session-actions lists `[ACTION_REQUIRED] scratch_sweep` with no reason or fix, and still lists it after a successful apply
+
+Related: [N910](#n910) records the same scratch_sweep symptom; fix them together.
+
+**Source**: Coordinator sweep, 2026-12-09 (Plan 00474). Related: N910 (the refusal side of the same item).
+
+**Evidence**: after `scratch-sweep-apply` removed 10 entries and held the rest as not due, session-actions still printed `[ACTION_REQUIRED] scratch_sweep`. The line carries neither the failing condition nor a fix, so the reader cannot tell what to do.
+
+**Severity**: LOW. The item is noise after a successful run, and an opaque one before it.
+
+**Status**: ⬜ Open. Wanted: print the verifier's failing condition and the command that clears it, and stop listing the item once the verifier passes.
+
+### N942 — pingbus is not installed in this container
+
+**Source**: Coordinator sweep, 2026-12-09 (Plan 00474).
+
+**Evidence**: `pingbus` is absent in this container, so any step that calls it fails or is skipped. Nothing reports the absence up front.
+
+**Severity**: LOW. A missing tool in one container, not a daemon defect.
+
+**Status**: ⬜ Open. Wanted: decide whether the container provisioning installs pingbus or the callers degrade with a stated reason.
+
+### N943 — release-slate-check counts stale In Progress plans
+
+**Source**: Coordinator sweep, 2026-12-09 (Plan 00474).
+
+**Evidence**: `release-slate-check` counts plans still marked In Progress even when their work has shipped, so the slate reports blockers that are already done.
+
+**Severity**: MEDIUM. A release can look blocked when it is not.
+
+**Status**: ⬜ Open. Wanted: count only plans whose status is live, or flag a stale In Progress with its own message rather than counting it as a blocker.

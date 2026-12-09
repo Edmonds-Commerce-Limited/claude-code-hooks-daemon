@@ -135,19 +135,31 @@ Mode on for this repo's own sessions and proves the guards hold there.
   17/21 main-thread tests pass in Code Mode; every failure is environmental
   or playbook drift, none Code-Mode-specific; see
   `subagent-reports/261208-acceptance-code-mode-opus.md`
-- [ ] ⬜ **Task 4.2**: Fault injection: forwarder crash and forwarder timeout
-  must refuse a script's call. Attempt 2026-12-08 NOT MEASURED: the nested
-  `claude -p` has no credentials in this container ("Not logged in"), so no
-  tool call was made; rig and rerun recipe in
-  [RESEARCH-fault-injection.md](RESEARCH-fault-injection.md). Partial live
-  evidence exists (the timeout cell): journal entry
-  `JOURNAL/2026-12-08/221819Z-finding-d0cd80.md`
-- [x] ✅ **Task 4.3**: Record the release consequences under
-  `CLAUDE/UPGRADES/UNRELEASED/`: the callout
-  `release-notes/001-decision-hooks-fail-closed.md`. No config-changes
-  manifest: `onFailure` is a `.claude/settings.json` field the settings merge
-  writes, not a daemon config key, and turning Code Mode on is this repo's own
-  `.claude/ccy/ccy.env`, which reaches no client
+- [ ] ⬜ **Task 4.2**: Fault injection: forwarder crash and Claude Code hook
+  timeout must refuse a script's call. The nested-CLI route is dropped by the
+  owner (`JOURNAL/2026-12-09/090015Z-decision-7eb019.md`); both cells are re-scoped to be measured by a teammate
+  session in a throwaway project. Partial live evidence for the timeout cell:
+  `JOURNAL/2026-12-08/221819Z-finding-d0cd80.md`; rig notes in
+  [RESEARCH-fault-injection.md](RESEARCH-fault-injection.md)
+
+### Phase 5: Both modes
+
+Owner direction (`JOURNAL/2026-12-09/090015Z-decision-7eb019.md`): Code Mode and non-Code-Mode are both supported for
+now, so acceptance runs in both.
+
+- [ ] ⬜ **Task 5.1**: Non-Code-Mode teammate seat, for acceptance and for
+  triaging non-Code-Mode reports. Launch requested from lts-ops; its host env
+  sets `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0`, because `.claude/ccy/ccy.env`
+  defaults it on
+- [ ] ⬜ **Task 5.2**: The Task 5.1 seat runs the acceptance playbook in
+  non-Code-Mode
+- [x] ✅ **Task 5.3**: The bug reporters record Code Mode: `bug-report` and
+  `issue-report` carry a "Code Mode" line: requested from the env var (shared
+  `utils/code_mode.py`), and when this project's daemon last saw a `REPL`
+  PreToolUse, with a session id prefix. The daemon keeps that sighting in one
+  overwritten file, written off the hot path and skipped for the same session
+  within a minute (`daemon/repl_sighting.py`); callout
+  `CLAUDE/UPGRADES/UNRELEASED/release-notes/144-bug-reporter-records-code-mode.md`
 
 ## Success Criteria
 
@@ -156,6 +168,9 @@ Mode on for this repo's own sessions and proves the guards hold there.
 - [x] Every blocking guard that covers searches covers `Grep` and `Glob` too
   (Task 2.3).
 - [x] Acceptance tests pass in a Code Mode session of this repo.
+- [ ] Acceptance tests pass in a non-Code-Mode teammate session (Tasks 5.1, 5.2).
+- [x] `bug-report` and `issue-report` bodies state whether Code Mode was
+  requested and when the daemon last saw a REPL tool call (Task 5.3).
 - [x] `REPL` hook payload contracts are committed
   (`contracts/claude-code-hooks/PreToolUse.json`, `PostToolUse.json`, `PostToolBatch.json`).
 - [x] The release consequences are written in the pending-release holding area

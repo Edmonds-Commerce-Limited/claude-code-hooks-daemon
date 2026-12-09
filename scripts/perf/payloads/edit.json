@@ -1,0 +1,15 @@
+{
+  "event": "PreToolUse",
+  "hook_input": {
+    "hook_event_name": "PreToolUse",
+    "session_id": "perf-bench-session",
+    "synthetic_source": "manual-probe",
+    "cwd": "${PROJECT}",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "${PROJECT}/src/claude_code_hooks_daemon/core/chain.py",
+      "old_string": "from __future__ import annotations\n",
+      "new_string": "from __future__ import annotations  \n"
+    }
+  }
+}

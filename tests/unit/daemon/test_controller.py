@@ -241,6 +241,38 @@ class TestDaemonController:
         assert result.result is not None
         assert result.execution_time_ms >= 0
 
+    def test_process_event_reports_the_tool_to_the_repl_sighting_recorder(
+        self, controller: DaemonController, workspace_root: Path
+    ) -> None:
+        """Plan 00650 Task 5.3: every PreToolUse is offered to the REPL recorder."""
+        with patch("subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                Mock(returncode=0, stdout="/tmp/test\n"),
+                Mock(returncode=0, stdout="git@github.com:test/repo.git\n"),
+                Mock(returncode=0, stdout="/tmp/test\n"),
+            ]
+            controller.initialise(workspace_root=workspace_root)
+        recorder = Mock()
+        controller._repl_sighting = recorder
+
+        from claude_code_hooks_daemon.core.event import HookInput
+
+        event = HookEvent(
+            event_type=EventType.PRE_TOOL_USE,
+            hook_input=HookInput(
+                tool_name="REPL",
+                tool_input={"code": "1"},
+                session_id="session-xyz",
+                transcript_path="/tmp/transcript.jsonl",
+            ),
+        )
+
+        controller.process_event(event)
+
+        recorder.observe.assert_called_once_with(
+            event_type=EventType.PRE_TOOL_USE, tool_name="REPL", session_id="session-xyz"
+        )
+
     def test_process_event_auto_initialise_fails_without_workspace(
         self, controller: DaemonController
     ) -> None:

@@ -42,6 +42,7 @@ from claude_code_hooks_daemon.daemon.relay_unused_warning import (
     add_relay_unused_warning,
     is_relay_eligible_event,
 )
+from claude_code_hooks_daemon.daemon.repl_sighting import ReplSightingRecorder
 from claude_code_hooks_daemon.daemon.source_fingerprint import (
     HEALTH_KEY_CONFIG_FINGERPRINT,
     HEALTH_KEY_SOURCE_FINGERPRINT,
@@ -177,6 +178,7 @@ class DaemonController:
         "_project_handler_load_failures",
         "_pseudo_dispatcher",
         "_registry",
+        "_repl_sighting",
         "_router",
         "_source_fingerprint",
         "_stats",
@@ -209,6 +211,9 @@ class DaemonController:
         # Chain dispatch options (Plan 00242): same narrow-slice DI idiom.
         # Defaults keep the deny short-circuit (collect_all_violations=False).
         self._chain_config: ChainConfig = ChainConfig()
+        # Plan 00650 Task 5.3: the newest REPL PreToolUse, for the bug
+        # reporters' Code Mode line. Writes off the hot path, throttled.
+        self._repl_sighting = ReplSightingRecorder(dir_resolver=ProjectContext.daemon_untracked_dir)
         # Why the chain deadline cannot beat the deployed client timeout
         # (Plan 00466 N40 review 2 mA4): reported in health, not rejected.
         self._chain_deadline_problems: list[str] = []
@@ -1335,6 +1340,11 @@ class DaemonController:
             # was burnt by another handler's deny.
             data_layer = get_data_layer()
             tool_name = event.hook_input.tool_name or ""
+            self._repl_sighting.observe(
+                event_type=event.event_type,
+                tool_name=tool_name,
+                session_id=event.hook_input.session_id,
+            )
             for verdict in result.decisions:
                 data_layer.history.record(
                     handler_id=verdict.handler,

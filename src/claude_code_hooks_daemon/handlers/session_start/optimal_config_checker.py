@@ -18,6 +18,8 @@ The full audit (``_run_checks()``) covers:
 7. Idle Compaction (idleCompaction not false, and no disabler; Plan 00557)
 8. Idle Compaction Threshold (CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS at the 100000
    floor; warns when unset or higher, never auto-written)
+9. Auto Compact Window (CLAUDE_CODE_AUTO_COMPACT_WINDOW; documented grammar only,
+   unset and any value of 100000 or more are informational, no ceiling; Plan 00428)
 
 ``handle()`` also writes ``alwaysThinkingEnabled: true`` and
 ``idleCompaction: true`` to the user settings when those keys are ABSENT; an
@@ -27,6 +29,8 @@ explicit value, including ``idleCompaction: false``, is never overwritten.
 import json
 import logging
 import os
+import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +38,12 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, Priority
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.handlers.status_line.settings_reader import get_settings_path
+from claude_code_hooks_daemon.utils.code_mode import CODE_MODE_ENV_VAR, code_mode_requested
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.hook_registration import (
+    MIN_CLAUDE_CODE_VERSION_FOR_COMPACT_WINDOW_SUFFIX,
+    claude_code_at_least,
+)
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 
 logger = logging.getLogger(__name__)
@@ -42,7 +51,6 @@ logger = logging.getLogger(__name__)
 DOCS_URL = "https://code.claude.com/docs/en/settings"
 
 # ── Code Mode check (informational; experimental opt-in) ─────────────────────
-_CODE_MODE_ENV_VAR = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 _CODE_MODE_CHECK_NAME = "Code Mode"
 _CODE_MODE_CHECK_WHY = (
     "Code Mode is an experimental opt-in. Off is not a problem and does not "
@@ -121,6 +129,29 @@ _IDLE_THRESHOLD_FIX = (
 )
 _IDLE_THRESHOLD_WHERE = (
     f"{_IDLE_THRESHOLD_ENV_VAR} in the environment or the env section of "
+    "~/.claude/settings.json, .claude/settings.json or .claude/settings.local.json"
+)
+
+# ── Auto compact window check (Plan 00428; informational, documented grammar only) ──
+_AUTO_COMPACT_NAME = "Auto Compact Window"
+_AUTO_COMPACT_ENV_VAR = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+# Vendored remote-docs/code.claude.com/docs/en/env-vars.md: "a token count of
+# 100000 or more". The docs name no ceiling, so none is asserted.
+_AUTO_COMPACT_FLOOR = 100000
+_AUTO_COMPACT_SUFFIX = re.compile(r"(\d+)([kKmM])")
+_AUTO_COMPACT_SUFFIX_MULTIPLIER = {"k": 1000, "m": 1000000}
+_AUTO_COMPACT_WHY = (
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW is a token count of 100000 or more; a k or M "
+    "suffix (200k, 1M) needs Claude Code "
+    f"{MIN_CLAUDE_CODE_VERSION_FOR_COMPACT_WINDOW_SUFFIX} or later. A value Claude Code "
+    "does not honour is ignored, so the session runs on its default window."
+)
+_AUTO_COMPACT_FIX = (
+    'Set it to a plain token count of at least 100000 in the "env" section of '
+    '~/.claude/settings.json, e.g. {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}'
+)
+_AUTO_COMPACT_WHERE = (
+    f"{_AUTO_COMPACT_ENV_VAR} in the environment or the env section of "
     "~/.claude/settings.json, .claude/settings.json or .claude/settings.local.json"
 )
 
@@ -214,6 +245,18 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
                 HandlerTag.ENVIRONMENT,
             ],
         )
+        #: Injection point for tests; production probes `claude --version` (cached).
+        self.installed_version_reader: Callable[[], str | None] = (
+            self._read_installed_claude_version
+        )
+
+    def _read_installed_claude_version(self) -> str | None:
+        """Installed Claude Code version via the contract-staleness probe, or None."""
+        from claude_code_hooks_daemon.handlers.session_start.contract_staleness import (
+            ContractStalenessHandler,
+        )
+
+        return ContractStalenessHandler().installed_version_reader()
 
     def _get_settings_path(self) -> Path:
         """Get path to Claude global settings file.
@@ -296,19 +339,19 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
         The env var is a request only (a resumed session can ignore it), so the
         wording never claims Code Mode is on; the session itself confirms it.
         """
-        enabled = os.environ.get(_CODE_MODE_ENV_VAR, "") == "1"
+        enabled = code_mode_requested()
         return {
             "name": _CODE_MODE_CHECK_NAME,
             "passed": True,
             "current": (
-                f"requested ({_CODE_MODE_ENV_VAR}=1); only the session itself can "
+                f"requested ({CODE_MODE_ENV_VAR}=1); only the session itself can "
                 "confirm the REPL tool is offered"
                 if enabled
                 else "not requested (experimental opt-in)"
             ),
             "info": True,
             "why": _CODE_MODE_CHECK_WHY,
-            "fix": "" if enabled else f'To try it: export {_CODE_MODE_ENV_VAR}="1"',
+            "fix": "" if enabled else f'To try it: export {CODE_MODE_ENV_VAR}="1"',
             "where": "~/.bashrc, ~/.zshrc, or settings.json env section",
             "docs": DOCS_URL,
         }
@@ -620,13 +663,17 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
         }
 
     def _idle_threshold_value(self, project_root: Path) -> tuple[str, str] | None:
-        """Return ``(value, source)`` of the threshold setting, or None if unset.
+        """Return ``(value, source)`` of the idle threshold setting, or None if unset."""
+        return self._env_setting_value(project_root, _IDLE_THRESHOLD_ENV_VAR)
+
+    def _env_setting_value(self, project_root: Path, var: str) -> tuple[str, str] | None:
+        """Return ``(value, source)`` of env var ``var``, or None if unset.
 
         Precedence: shell environment, then project local settings, project
         settings, user settings. An unreadable project file is skipped.
         """
-        if _IDLE_THRESHOLD_ENV_VAR in os.environ:
-            return os.environ[_IDLE_THRESHOLD_ENV_VAR], "environment"
+        if var in os.environ:
+            return os.environ[var], "environment"
         sources: list[tuple[str, dict[str, Any]]] = []
         for name in reversed(_PROJECT_SETTINGS_FILES):
             path = project_root / ".claude" / name
@@ -648,9 +695,72 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
         sources.append(("~/.claude/settings.json", self._read_global_settings()))
         for location, data in sources:
             env_obj = data.get("env")
-            if isinstance(env_obj, dict) and _IDLE_THRESHOLD_ENV_VAR in env_obj:
-                return str(env_obj[_IDLE_THRESHOLD_ENV_VAR]).strip(), location
+            if isinstance(env_obj, dict) and var in env_obj:
+                return str(env_obj[var]).strip(), location
         return None
+
+    def _check_auto_compact_window(self, project_root: Path) -> dict[str, Any]:
+        """Audit CLAUDE_CODE_AUTO_COMPACT_WINDOW against its documented grammar only.
+
+        Unset is not a warning and no ceiling is asserted (Plan 00428 ruling).
+        A warning means the docs say Claude Code will not honour the value.
+        """
+        base: dict[str, Any] = {
+            "name": _AUTO_COMPACT_NAME,
+            "why": _AUTO_COMPACT_WHY,
+            "fix": _AUTO_COMPACT_FIX,
+            "where": _AUTO_COMPACT_WHERE,
+            "docs": DOCS_URL,
+        }
+        report = {**base, "passed": True, "info": True}
+        warning = {**base, "passed": False, "warn": True}
+        found = self._env_setting_value(project_root, _AUTO_COMPACT_ENV_VAR)
+        if found is None:
+            return {**report, "fix": "", "current": "Not set (Claude Code default window)"}
+        value, source = found
+        value = value.strip()
+        suffixed = _AUTO_COMPACT_SUFFIX.fullmatch(value)
+        if suffixed:
+            expanded = (
+                int(suffixed.group(1)) * _AUTO_COMPACT_SUFFIX_MULTIPLIER[suffixed.group(2).lower()]
+            )
+            # The value is wrong on any version, so the floor is reported ahead
+            # of the version and the version is not probed.
+            if expanded < _AUTO_COMPACT_FLOOR:
+                return {
+                    **warning,
+                    "current": f"{value} ({source}) is {expanded} tokens, below the documented "
+                    f"{_AUTO_COMPACT_FLOOR} floor; Claude Code will not honour it",
+                }
+            support = claude_code_at_least(
+                self.installed_version_reader(), MIN_CLAUDE_CODE_VERSION_FOR_COMPACT_WINDOW_SUFFIX
+            )
+            minimum = MIN_CLAUDE_CODE_VERSION_FOR_COMPACT_WINDOW_SUFFIX
+            if support is False:
+                return {
+                    **warning,
+                    "current": f"{value!r} ({source}): a k/M suffix needs Claude Code {minimum} "
+                    "or later and the installed version is older, so it will not honour it",
+                }
+            note = (
+                f"installed Claude Code version unknown, suffix needs {minimum}"
+                if support is None
+                else "suffix supported"
+            )
+            return {**report, "fix": "", "current": f"{value} ({source}); {note}"}
+        tokens = _whole_number(value)
+        if tokens is None:
+            return {
+                **warning,
+                "current": f"{value!r} ({source}) is not a token count; Claude Code will not honour it",
+            }
+        if tokens < _AUTO_COMPACT_FLOOR:
+            return {
+                **warning,
+                "current": f"{value} ({source}) is below the documented {_AUTO_COMPACT_FLOOR} "
+                "floor; Claude Code will not honour it",
+            }
+        return {**report, "fix": "", "current": f"{value} ({source})"}
 
     def _check_idle_threshold(self, project_root: Path) -> dict[str, Any]:
         """Encourage the lowest idle compaction threshold (100000).
@@ -715,6 +825,7 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
             self._check_bash_working_dir(),
             self._check_idle_compaction(project_root),
             self._check_idle_threshold(project_root),
+            self._check_auto_compact_window(project_root),
         ]
 
     def matches(self, hook_input: dict[str, Any]) -> bool:

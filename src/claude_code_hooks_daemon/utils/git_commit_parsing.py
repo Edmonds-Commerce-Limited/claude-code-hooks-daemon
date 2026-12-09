@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     normalise_line_continuations,
 )
 from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
+from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import command_word
 
 #: The commit message flags recognised as a WHOLE token (own token). The
@@ -427,6 +428,7 @@ def _lexable_text(command: str) -> str:
     return "".join(out)
 
 
+@request_memoised(copy_list)
 def command_words(command: str) -> list[str]:
     """``command`` as the words and operators bash reads, or ``[]`` when unparseable.
 
@@ -968,6 +970,7 @@ class SimpleCommand:
     reads_input: bool = False
 
 
+@request_memoised(copy_list)
 def simple_commands(command: str, *, bodies_follow_cd: bool = False) -> list[SimpleCommand]:
     """The simple commands of ``command`` (a string run by ``eval``/``sh -c`` is inlined).
 
@@ -997,6 +1000,7 @@ def simple_commands(command: str, *, bodies_follow_cd: bool = False) -> list[Sim
     ]
 
 
+@request_memoised(copy_list)
 def git_invocations(command: str) -> list[GitInvocation]:
     """Every ``git <subcommand>`` ``command`` runs, with its directory.
 

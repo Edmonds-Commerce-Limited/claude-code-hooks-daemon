@@ -49,6 +49,7 @@ from claude_code_hooks_daemon.utils.heredoc_operators import (
     HeredocScan,
     scan_heredocs,
 )
+from claude_code_hooks_daemon.utils.request_memo import copy_dict, copy_list, request_memoised
 
 # Bash quoting characters. Inside single quotes NOTHING is special except the
 # closing quote -- in particular a backslash is a literal backslash, which is
@@ -1329,6 +1330,7 @@ def _is_message_heredoc_idiom(value: str) -> bool:
     )
 
 
+@request_memoised()
 def strip_message_bodies(command: str) -> str:
     """Blank every ``-m``/``--message``/``-F``/``--file`` VALUE bash cannot run,
     and the ``-b``/``--body`` value of ``gh pr|issue|release|gist|api``.
@@ -1599,6 +1601,7 @@ def _without_heredoc_operators(command: str) -> str:
     return "".join(pieces)
 
 
+@request_memoised()
 def strip_quoted_heredoc_bodies(
     command: str, *, text_readers_only: bool = False, prose_sinks: bool = False
 ) -> str:
@@ -2592,6 +2595,7 @@ def _variable_command_word(stage: str, known: dict[str, str]) -> str | None:
     return value.rsplit("/", 1)[-1] or None
 
 
+@request_memoised(copy_dict)
 def known_variables(command: str) -> dict[str, str]:
     """Each variable ``command`` sets to a literal by a plain top-level
     statement, with its value (Plan 00466 N101 round 12, N212 and N215).
@@ -2885,6 +2889,7 @@ def _segment_command_word(segment: str) -> str | None:
     return None if chain is None else chain[-1].rsplit("/", 1)[-1]
 
 
+@request_memoised()
 def segment_command_chain(segment: str) -> tuple[str, ...] | None:
     """The words in command position of ``segment``, after quote removal
     and NOT reduced to a basename: each wrapper it runs through, then the
@@ -2993,6 +2998,7 @@ def _short_option_cluster_width(grammar: _WrapperGrammar, letters: str) -> int |
     return 1
 
 
+@request_memoised(copy_list)
 def split_unquoted(text: str, separators: Sequence[str]) -> list[str]:
     """Split ``text`` on ``separators`` that appear outside quotes.
 
@@ -3066,6 +3072,7 @@ class _Nesting:
         return 0
 
 
+@request_memoised(copy_list)
 def split_unquoted_spans(
     text: str, separators: Sequence[str], *, comments_end_at_newline: bool = False
 ) -> list[tuple[int, int]]:

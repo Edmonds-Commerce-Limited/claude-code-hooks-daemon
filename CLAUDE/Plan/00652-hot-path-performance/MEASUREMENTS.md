@@ -144,6 +144,78 @@ still show about 1 ms because the command parse in `creates_directory_under` now
 and latches (`resolve_configured_patterns`), its other two loaders run only at snapshot write and strict-check
 time, and `session_action_items` is SessionStart only.
 
+## 8. Task 1.2: the stored baseline (example config)
+
+`scripts/perf/hot_path_bench.py run --rounds 15` over a throwaway project carrying `.claude/hooks-daemon.yaml.example`,
+load average 46 on 16 cores. Median CPU ms per request; the budget in `CLAUDE/Performance/hot-path-budget.json`
+leaves about three times this for a slower CI runner.
+
+| Payload     | Request CPU | Slowest handler                  |
+| ----------- | ----------- | -------------------------------- |
+| `bash`      | 13.10       | block-secret-file-read 2.07      |
+| `edit`      | 5.75        | block-secret-file-read 1.24      |
+| `post_bash` | 4.06        | scratch-inventory-refresher 0.78 |
+| `read`      | 3.04        | block-secret-file-read 0.33      |
+| `write1k`   | 12.43       | block-secret-file-read 7.09      |
+| `write4k`   | 41.22       | block-secret-file-read 34.46     |
+| `write16k`  | 108.75      | block-secret-file-read 99.68     |
+
+## 9. H7: config-key conversion cached
+
+`Config.load_or_default` of this repository's `.claude/hooks-daemon.yaml` (2,073 lines), median CPU of 30 after one
+warm-up, same host and load, back to back. `validate_handler_dependencies` now shares the registry's
+`_to_snake_case`, which is `functools.cache`d (a pure function of a class name, so nothing config-dependent is
+cached).
+
+| Metric                | Before | After |
+| --------------------- | ------ | ----- |
+| One config load (CPU) | 61.35  | 25.73 |
+
+58% cheaper (acceptance: at least 40%). This is daemon start and every `load_config_cached` miss; the Bash hot
+path no longer loads the config per event since H1.
+
+## 10. H5: one parse per distinct input per request
+
+`scripts/perf/hot_path_bench.py run --rounds 15` over a throwaway project carrying the example config, before and
+after on the same host, back to back, load average about 45 on 16 cores. Median CPU ms. The pure shell helpers
+(`split_unquoted_spans`, `split_unquoted`, `scan_heredocs`, `known_variables`, `strip_quoted_heredoc_bodies`,
+`strip_message_bodies`, `segment_command_chain`, `command_position_view`, `_segment_spans`, `command_words`,
+`simple_commands`, `git_invocations`, `scan_bash_write_destinations`) are memoised by `utils/request_memo.py` for
+the length of one chain run only; a mutable result is handed out as a copy.
+
+| Payload     | Request CPU before | after | Handler sum before | after |
+| ----------- | ------------------ | ----- | ------------------ | ----- |
+| `bash`      | 14.17              | 8.00  | 11.64              | 5.96  |
+| `post_bash` | 4.24               | 3.55  | 2.15               | 1.68  |
+
+`bash` handler time down 49% (acceptance: 30%). cProfile of 23 `bash` requests, per request: `split_unquoted_spans`
+93 calls to 11 real runs, `command_position_view` 10 to 4. Verdict equivalence:
+`tests/integration/test_request_memo_equivalence.py` runs 43 events through two controllers, one with the memo
+scope replaced by a no-op, and every response is identical.
+
+## 11. H4: one decode and one environment read per event-socket request
+
+Two steps came out of `_handle_event_client`: the `json.dumps` of the envelope and the `json.loads` of it again
+in `_process_request` (which now takes the decoded envelope), and the second `/proc/<pid>/environ` read (one read
+now serves the hostname and teamchat stamps). Median CPU of each removed step, 2,000 runs, this host:
+
+| Payload    | dumps and loads removed | environ read removed | Saved per event |
+| ---------- | ----------------------- | -------------------- | --------------- |
+| `read`     | 0.010 ms                | 0.052 ms             | 0.06 ms         |
+| `bash`     | 0.010 ms                | 0.052 ms             | 0.06 ms         |
+| `write4k`  | 0.035 ms                | 0.052 ms             | 0.09 ms         |
+| `write16k` | 0.092 ms                | 0.052 ms             | 0.14 ms         |
+
+Socket path, daemon side only: a stub controller behind `_handle_event_client` on a real Unix socket, one connect,
+send, half-close and read per sample, 1,000 samples after 50 warm-up, three runs each, median wall ms (load about
+40): `read` 1.47 to 1.50 before, 1.31 to 1.41 after; `write16k` 1.59 to 1.86 before, 1.47 to 1.62 after.
+
+Acceptance (socket-minus-in-process gap for `read` halved) is NOT met by this change: what it removes is about
+0.06 ms of a gap measured at about 5 ms. The rest of the transport floor (about 1.4 ms with no handlers at all) is
+the connection itself and the executor hop, outside H4's two named steps. Verdict equivalence:
+`tests/unit/daemon/test_event_socket_single_decode.py` sends every standard payload through both forms and
+compares the responses and the request the controller saw.
+
 ## Tools
 
 - py-spy 0.4.4 and pyinstrument 5.1.4, installed from PyPI into a throwaway venv under the worktree's `untracked/`.

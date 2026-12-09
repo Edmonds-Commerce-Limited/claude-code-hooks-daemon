@@ -207,10 +207,12 @@ def coercing_validators(root: type[BaseModel]) -> set[tuple[str, str]]:
     found: set[tuple[str, str]] = set()
     for cls in _reachable_classes(root, set()):
         decorators = cls.__pydantic_decorators__
-        validators = [*decorators.field_validators.items(), *decorators.model_validators.items()]
-        for name, decorator in validators:
-            if decorator.info.mode in _COERCING_MODES:
-                found.add((cls.__name__, name))
+        for field_name, field_decorator in decorators.field_validators.items():
+            if field_decorator.info.mode in _COERCING_MODES:
+                found.add((cls.__name__, field_name))
+        for model_name, model_decorator in decorators.model_validators.items():
+            if model_decorator.info.mode in _COERCING_MODES:
+                found.add((cls.__name__, model_name))
     return found
 
 

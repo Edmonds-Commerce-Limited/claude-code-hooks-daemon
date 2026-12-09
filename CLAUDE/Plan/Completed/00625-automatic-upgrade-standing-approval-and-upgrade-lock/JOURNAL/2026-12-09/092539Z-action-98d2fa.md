@@ -1,0 +1,3 @@
+## 09:25 · action · — — plan closed in the WIP clear-down
+
+Closed Complete (descoped) in the WIP clear-down (owner request, teamchat 2026-12-09 09:06Z; triage report B). What shipped, PR #309 (`900cd4604`): the authorisation shipped off, the shared upgrade lock in `upgrade.sh` and `provision.sh`, unattended refusals and rollback, with both signature-gate switches off so nothing is loosened. The open work (Tasks 8.2, 8.3, 9.1-9.23, 10.1-10.4 and the rollout) moved to GitHub #586, which addresses it; it waits on R2.0's open fact and owner ruling 1 (lts-ops Q27). Holding area: release note 138 and the v3.77.0 config-changes entry.

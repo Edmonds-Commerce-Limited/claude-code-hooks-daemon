@@ -37,6 +37,7 @@ import pytest
 from claude_code_hooks_daemon.constants.tags import HandlerTag
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import chain as chain_module
+from claude_code_hooks_daemon.core.bounded_dispatch import BoundedDispatcher, DispatchTimeout
 from claude_code_hooks_daemon.core.chain import ChainExecutionResult, HandlerChain
 from claude_code_hooks_daemon.core.handler import Handler
 from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
@@ -144,6 +145,56 @@ class _GatedHandler(MockHandler):
         self.handle_called += 1
         self._release.wait(timeout=DispatchTestTimeout.GENEROUS)
         return self._result
+
+
+class _CommitWaiter(MockHandler):
+    """A handler whose post-decision commit signals that it began, then waits."""
+
+    def __init__(
+        self, name: str, entered: threading.Event, release: threading.Event, **kwargs: Any
+    ) -> None:
+        super().__init__(name, **kwargs)
+        self._entered = entered
+        self._release = release
+
+    def commit_side_effects(self, hook_input: dict[str, Any], chain_decision: Decision) -> None:
+        self._entered.set()
+        self._release.wait(timeout=DispatchTestTimeout.GENEROUS)
+
+
+class _ExpiresInTheCommitDispatcher(BoundedDispatcher[object]):
+    """Gives up on the chain exactly when its handler loop has reached the commit.
+
+    A wall-clock budget (sleep in the commit, a fraction of a second of
+    deadline) also needs the loop itself to finish inside that fraction, which
+    a loaded runner does not promise: there the budget expired before the loop
+    did, and the reply named nobody as cut short. Expiring on the commit's own
+    signal makes "the budget ran out in the commit" the case under test on any
+    host.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.worker: threading.Thread | None = None
+
+    def commit_handler(self, name: str, **kwargs: Any) -> MockHandler:
+        """A handler whose commit is where this dispatcher gives up."""
+        return _CommitWaiter(name, self.entered, self.release, **kwargs)
+
+    def run(self, fn: Any, *, timeout: float, label: str, capacity_exempt: bool = False) -> Any:
+        start = time.perf_counter()
+        self.worker = threading.Thread(target=fn, daemon=True)
+        self.worker.start()
+        assert self.entered.wait(timeout=DispatchTestTimeout.GENEROUS), "commit never began"
+        return DispatchTimeout(waited=time.perf_counter() - start)
+
+    def finish(self) -> None:
+        """Let the abandoned commit end and wait for its thread."""
+        self.release.set()
+        if self.worker is not None:
+            self.worker.join(timeout=DispatchTestTimeout.GENEROUS)
 
 
 class _ManualClock:
@@ -1300,15 +1351,10 @@ class TestHandlerChain:
         in the post-decision commit. Neither that handler nor the ones behind it
         (which were never going to run) did not finish."""
 
-        class SlowCommit(MockHandler):
-            def commit_side_effects(
-                self, hook_input: dict[str, Any], chain_decision: Decision
-            ) -> None:
-                time.sleep(5.0)
-
+        dispatcher = _ExpiresInTheCommitDispatcher()
         chain = HandlerChain()
         chain.add(
-            SlowCommit(
+            dispatcher.commit_handler(
                 "terminal-denier",
                 priority=10,
                 terminal=True,
@@ -1317,7 +1363,12 @@ class TestHandlerChain:
         )
         chain.add(MockHandler("never-reached", priority=20))
 
-        result = chain.execute({"tool_name": "Bash"}, deadline_seconds=0.3)
+        try:
+            result = chain.execute(
+                {"tool_name": "Bash"}, deadline_seconds=5.0, dispatcher=dispatcher
+            )
+        finally:
+            dispatcher.finish()
 
         notes = [ctx for ctx in result.result.context if "Chain cut short" in ctx]
         assert len(notes) == 1
@@ -1329,17 +1380,17 @@ class TestHandlerChain:
     def test_a_budget_that_runs_out_after_every_handler_ran_names_nobody(self) -> None:
         """All handlers ran; the budget ran out afterwards, in the commit."""
 
-        class SlowCommit(MockHandler):
-            def commit_side_effects(
-                self, hook_input: dict[str, Any], chain_decision: Decision
-            ) -> None:
-                time.sleep(5.0)
-
+        dispatcher = _ExpiresInTheCommitDispatcher()
         chain = HandlerChain()
         chain.add(MockHandler("first", priority=10))
-        chain.add(SlowCommit("last", priority=20))
+        chain.add(dispatcher.commit_handler("last", priority=20))
 
-        result = chain.execute({"tool_name": "Bash"}, deadline_seconds=0.3)
+        try:
+            result = chain.execute(
+                {"tool_name": "Bash"}, deadline_seconds=5.0, dispatcher=dispatcher
+            )
+        finally:
+            dispatcher.finish()
 
         notes = [ctx for ctx in result.result.context if "Chain cut short" in ctx]
         assert len(notes) == 1
