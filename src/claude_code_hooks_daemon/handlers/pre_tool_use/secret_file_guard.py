@@ -1768,6 +1768,19 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     return found
         return None
 
+    @staticmethod
+    def _spelling_is_protected(spelling: str, patterns: tuple[str, ...], cwd: str | None) -> bool:
+        """True when a word spelled from assigned variables names a protected path.
+
+        A spelling the strict reading cannot place is judged in its command by
+        the full scan, which owns the verdict for an unplaceable word.
+        """
+        try:
+            return sfm.find_protected_mention_strict(spelling, patterns, cwd) is not None
+        except ResolutionFailedError:
+            logger.info("secret_file_guard: a spelled word could not be placed; judging it in full")
+            return True
+
     def _gave_up_finding_or_advisory(
         self, hook_input: dict[str, Any], reason: str
     ) -> tuple[str, str, str] | None:
@@ -1881,7 +1894,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return found
             # GitHub #484: a name split across variables the command assigns
             # (`x=<part>; y=<rest>; cat $x$y`) is judged as the joined word.
-            for view in assigned_variable_views(command):
+            # Only a spelling that names a protected path is judged in place,
+            # so a counter assigned many times costs one cheap test per value.
+            views = assigned_variable_views(
+                command, lambda spelling: self._spelling_is_protected(spelling, patterns, cwd)
+            )
+            for view in views:
                 in_view = self._judge_bash_with_views(hook_input, view, patterns, cwd)
                 if in_view is not None and in_view[2] != _ADVISORY_ROUTE:
                     return in_view

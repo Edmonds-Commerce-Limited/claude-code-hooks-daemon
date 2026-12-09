@@ -1,46 +1,76 @@
-"""Views of a Bash command with its own literal variable assignments substituted.
+"""Spellings of the words a Bash command builds from its own literal variables.
 
 GitHub #484: ``x=<first part>; y=<rest>; cat $x$y`` reads a file no single word
 of the command spells, because each assignment holds only part of the name.
-:func:`assigned_variable_views` returns copies of the command with every
-``$NAME`` / ``${NAME}`` whose NAME the command itself assigns a plain literal
-replaced by that value, so the joined word is judged like any other.
+:func:`assigned_variable_views` finds each word built from ``$NAME`` /
+``${NAME}`` references to variables the command itself assigns a plain
+literal, spells the word with those values, and returns a copy of the command
+with the word replaced for each spelling the caller's ``keep`` test accepts.
 
 Every literal assignment counts, wherever it sits: the reading never decides
-which one bash would have used, so a name assigned twice yields a view per
-value. Past :data:`MAX_ASSIGNED_VIEWS` combinations it raises
-:class:`AssignedViewsCapError`, a resolution failure the caller denies.
-A value that is not a plain literal (a substitution, a glob, whitespace) is
-not substituted: the command is still judged as written, as before.
+which one bash would have used, so a name assigned twice yields a spelling per
+value. ``NAME=value``, ``NAME+=value`` (appended to the name's latest value),
+``printf -v NAME value`` (a value with no format directive) and the default
+word of ``${NAME:-word}`` / ``${NAME:=word}`` are read. A value that is not
+a plain literal (a substitution, a glob, whitespace) is not substituted: the
+command is still judged as written.
+
+The work is bounded and never fails. A word whose distinct names give at most
+:data:`MAX_WORD_SPELLINGS` combinations is spelled in full; past that, each
+reference and each adjacent pair of references is spelled on its own with the
+literal text around it, which is polynomial in the values. At most
+:data:`MAX_SPELLINGS` spellings are made per command. Reaching a bound only
+stops spelling; it never denies, so a counter assigned many times is ordinary.
 """
 
 import itertools
 import re
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from typing import Final
 
-from claude_code_hooks_daemon.utils.resolution_failure import ResolutionFailedError
 from claude_code_hooks_daemon.utils.shell_expansion import normalise_word
 
-#: Combinations of assigned values judged before the reading gives up and denies.
-MAX_ASSIGNED_VIEWS: Final[int] = 16
+#: Combinations of values above which a word is spelled a reference or a pair at a time.
+MAX_WORD_SPELLINGS: Final[int] = 16
+
+#: Spellings made for one command; past it no further word is spelled.
+MAX_SPELLINGS: Final[int] = 4096
 
 _NAME: Final[str] = r"[A-Za-z_][A-Za-z0-9_]*"
 
-#: ``NAME=`` at the start of a shell word.
-_ASSIGNMENT_RE: Final[re.Pattern[str]] = re.compile(rf"(?:^|(?<=[\s;&|(`]))({_NAME})=")
-
-#: ``$NAME`` or ``${NAME}``; a name runs as far as name characters do, as in bash.
-_REFERENCE_RE: Final[re.Pattern[str]] = re.compile(rf"\$(?:\{{({_NAME})\}}|({_NAME}))")
-
 #: A value substituted into the command: no quoting, expansion, glob or blank.
-_PLAIN_VALUE_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._/~+@%,:=-]*")
+_PLAIN: Final[str] = r"[A-Za-z0-9._/~+@%,:=-]*"
+_PLAIN_VALUE_RE: Final[re.Pattern[str]] = re.compile(_PLAIN)
+
+#: ``NAME=`` or ``NAME+=`` at the start of a shell word.
+_ASSIGNMENT_RE: Final[re.Pattern[str]] = re.compile(rf"(?:^|(?<=[\s;&|(\x60]))({_NAME})(\+?)=")
+
+#: ``printf -v NAME `` at the start of a command; the value word follows.
+_PRINTF_V_RE: Final[re.Pattern[str]] = re.compile(
+    rf"(?:^|(?<=[\s;&|(\x60]))printf[ \t]+-v[ \t]*({_NAME})[ \t]+"
+)
+
+#: ``$NAME``, ``${NAME}`` or ``${NAME:-word}`` / ``${NAME:=word}`` with a plain word.
+_REFERENCE_RE: Final[re.Pattern[str]] = re.compile(
+    rf"\$(?:\{{({_NAME})(?::?[-=]({_PLAIN}))?\}}|({_NAME}))"
+)
 
 #: What ends an unquoted shell word.
 _WORD_END_CHARS: Final[frozenset[str]] = frozenset(" \t\n;&|()<>")
 
+#: What a spelled word does not run across: a word end, a quote or another expansion.
+_WORD_STOP_CHARS: Final[frozenset[str]] = _WORD_END_CHARS | frozenset("'\"\x60$")
 
-class AssignedViewsCapError(ResolutionFailedError):
-    """More combinations of assigned values than :data:`MAX_ASSIGNED_VIEWS`; deny."""
+
+@dataclass(frozen=True)
+class _Reference:
+    """One expansion bash would perform, with the values it may take."""
+
+    start: int
+    end: int
+    name: str
+    values: tuple[str, ...]
 
 
 def _quoted_end(command: str, start: int, quote: str) -> int:
@@ -87,23 +117,41 @@ def _value_end(command: str, start: int) -> int:
     return len(command)
 
 
+def _plain_value(command: str, start: int) -> str | None:
+    """The literal value of the word starting at ``start``, or None when it is not plain."""
+    value = normalise_word(command[start : _value_end(command, start)])
+    return value if _PLAIN_VALUE_RE.fullmatch(value) is not None else None
+
+
 def _assigned_values(command: str) -> dict[str, list[str]]:
     """Each name the command assigns a plain literal, with every such value in order."""
     values: dict[str, list[str]] = {}
+    latest: dict[str, str] = {}
+    events: list[tuple[int, str, bool, str | None]] = []
     for match in _ASSIGNMENT_RE.finditer(command):
-        raw = command[match.end() : _value_end(command, match.end())]
-        value = normalise_word(raw)
-        if _PLAIN_VALUE_RE.fullmatch(value) is None:
+        appended = match.group(2) == "+"
+        events.append((match.start(), match.group(1), appended, _plain_value(command, match.end())))
+    for match in _PRINTF_V_RE.finditer(command):
+        value = _plain_value(command, match.end())
+        events.append(
+            (match.start(), match.group(1), False, None if value is None or "%" in value else value)
+        )
+    for _at, name, appended, value in sorted(events, key=lambda event: event[0]):
+        if value is None:
+            latest.pop(name, None)
             continue
-        seen = values.setdefault(match.group(1), [])
+        if appended:
+            value = latest.get(name, "") + value
+        latest[name] = value
+        seen = values.setdefault(name, [])
         if value not in seen:
             seen.append(value)
     return values
 
 
-def _references(command: str, names: frozenset[str]) -> list[tuple[int, int, str]]:
-    """``(start, end, name)`` of each expansion of one of ``names`` bash would expand."""
-    found: list[tuple[int, int, str]] = []
+def _references(command: str, values: dict[str, list[str]]) -> list[_Reference]:
+    """Each expansion bash would perform of a name with a known value, in order."""
+    found: list[_Reference] = []
     in_double = False
     i = 0
     while i < len(command):
@@ -123,42 +171,118 @@ def _references(command: str, names: frozenset[str]) -> list[tuple[int, int, str
             continue
         reference = _REFERENCE_RE.match(command, i) if ch == "$" else None
         if reference is not None:
-            name = reference.group(1) or reference.group(2)
-            if name in names:
-                found.append((reference.start(), reference.end(), name))
+            name = reference.group(1) or reference.group(3)
+            default = reference.group(2)
+            options = list(values.get(name, []))
+            if default is not None and default not in options:
+                options.append(default)
+            if options:
+                found.append(_Reference(reference.start(), reference.end(), name, tuple(options)))
             i = reference.end()
             continue
         i += 1
     return found
 
 
-def assigned_variable_views(command: str) -> list[str]:
-    """Copies of ``command`` with its literally assigned variables substituted.
+def _words(command: str, references: list[_Reference]) -> list[tuple[int, int, list[_Reference]]]:
+    """``(start, end, references)`` of each word the references build with literal text."""
+    words: list[tuple[int, int, list[_Reference]]] = []
+    for reference in references:
+        if words and _is_literal_run(command, words[-1][2][-1].end, reference.start):
+            words[-1][2].append(reference)
+            continue
+        words.append((reference.start, reference.end, [reference]))
+    spans: list[tuple[int, int, list[_Reference]]] = []
+    for _start, _end, refs in words:
+        start = refs[0].start
+        while start > 0 and command[start - 1] not in _WORD_STOP_CHARS:
+            start -= 1
+        end = refs[-1].end
+        while end < len(command) and command[end] not in _WORD_STOP_CHARS:
+            end += 1
+        spans.append((start, end, refs))
+    return spans
 
-    Empty when no expansion names a variable the command assigns a plain
-    literal. Raises :class:`AssignedViewsCapError` past
-    :data:`MAX_ASSIGNED_VIEWS` combinations.
+
+def _is_literal_run(command: str, start: int, end: int) -> bool:
+    """True when ``command[start:end]`` is literal text inside one word."""
+    return all(ch not in _WORD_STOP_CHARS for ch in command[start:end])
+
+
+def _spell(
+    command: str, start: int, end: int, refs: Sequence[_Reference], chosen: Sequence[str]
+) -> str:
+    """``command[start:end]`` with each of ``refs`` replaced by its chosen value."""
+    parts: list[str] = []
+    at = start
+    for reference, value in zip(refs, chosen, strict=True):
+        parts.append(command[at : reference.start])
+        parts.append(value)
+        at = reference.end
+    parts.append(command[at:end])
+    return "".join(parts)
+
+
+def _full_spellings(
+    command: str, start: int, end: int, refs: list[_Reference]
+) -> Iterator[tuple[int, int, str]]:
+    """Every spelling of the word, one value per distinct name."""
+    names = sorted({reference.name for reference in refs})
+    options = {reference.name: reference.values for reference in refs}
+    for chosen in itertools.product(*(options[name] for name in names)):
+        by_name = dict(zip(names, chosen, strict=True))
+        yield start, end, _spell(command, start, end, refs, [by_name[r.name] for r in refs])
+
+
+def _window_spellings(
+    command: str, start: int, end: int, refs: list[_Reference]
+) -> Iterator[tuple[int, int, str]]:
+    """Each reference, then each adjacent pair, spelled with the literal text around it."""
+    for size in (1, 2):
+        for first in range(len(refs) - size + 1):
+            window = refs[first : first + size]
+            low = refs[first - 1].end if first > 0 else start
+            high = refs[first + size].start if first + size < len(refs) else end
+            for chosen in itertools.product(*(reference.values for reference in window)):
+                yield low, high, _spell(command, low, high, window, chosen)
+
+
+def _spellings(command: str) -> Iterator[tuple[int, int, str]]:
+    """``(start, end, spelling)`` of each word span the command's variables build."""
+    references = _references(command, _assigned_values(command))
+    for start, end, refs in _words(command, references):
+        combinations = 1
+        for name in {reference.name for reference in refs}:
+            combinations *= len(next(r.values for r in refs if r.name == name))
+        if combinations <= MAX_WORD_SPELLINGS:
+            yield from _full_spellings(command, start, end, refs)
+        else:
+            yield from _window_spellings(command, start, end, refs)
+
+
+def _keep_all(_spelling: str) -> bool:
+    """The default test: every spelling is worth a view."""
+    return True
+
+
+def assigned_variable_views(command: str, keep: Callable[[str], bool] = _keep_all) -> list[str]:
+    """Copies of ``command`` with one word spelled from its literally assigned variables.
+
+    ``keep`` is asked once per distinct spelling; only a spelling it accepts
+    yields a view. Empty when no expansion names a variable with a known
+    value. Never raises for size: past :data:`MAX_SPELLINGS` it stops spelling.
     """
     if "$" not in command:
         return []
-    values = _assigned_values(command)
-    references = _references(command, frozenset(values))
-    if not references:
-        return []
-    names = sorted({name for _start, _end, name in references})
-    combinations = 1
-    for name in names:
-        combinations *= len(values[name])
-    if combinations > MAX_ASSIGNED_VIEWS:
-        raise AssignedViewsCapError(
-            f"{combinations} combinations of assigned values exceed {MAX_ASSIGNED_VIEWS}"
-        )
+    verdicts: dict[str, bool] = {}
     views: list[str] = []
-    for chosen in itertools.product(*(values[name] for name in names)):
-        by_name = dict(zip(names, chosen, strict=True))
-        view = command
-        for start, end, name in reversed(references):
-            view = view[:start] + by_name[name] + view[end:]
-        if view not in views:
-            views.append(view)
+    for count, (start, end, spelling) in enumerate(_spellings(command)):
+        if count >= MAX_SPELLINGS:
+            break
+        if spelling not in verdicts:
+            verdicts[spelling] = keep(spelling)
+        if verdicts[spelling]:
+            view = command[:start] + spelling + command[end:]
+            if view not in views:
+                views.append(view)
     return views

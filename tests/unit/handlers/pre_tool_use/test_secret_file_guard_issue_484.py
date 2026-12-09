@@ -6,6 +6,7 @@ the twins over a clean file must stay allowed.
 """
 
 import shlex
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.load_scaling import scaled_seconds
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -20,6 +22,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
 from claude_code_hooks_daemon.utils import protected_file_index
+from claude_code_hooks_daemon.utils.assigned_variables import MAX_WORD_SPELLINGS
 
 # Assembled so this file never spells a protected name itself.
 _SUFFIX = "sec" + "ret"
@@ -110,6 +113,45 @@ class TestNameSplitAcrossVariables:
     )
     def test_clean_twin_stays_allowed(self, project: Path, command: str) -> None:
         assert _verdict(project, command) is Decision.ALLOW
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"x=demo; x+=.{_SUFFIX[:3]}; x+={_TAIL}; cat $x",
+            f"cat ${{x:-{_HEAD}}}{_TAIL}",
+            f"x={_SUFFIX[:3]}; cat demo.${{x:={_SUFFIX[:3]}}}{_TAIL}",
+            f"printf -v x {_HEAD}; cat ${{x}}{_TAIL}",
+        ],
+    )
+    def test_appends_defaults_and_printf_v_are_denied(self, project: Path, command: str) -> None:
+        assert _verdict(project, command) is Decision.DENY
+
+    def test_the_split_name_is_denied_past_the_word_cap(self, project: Path) -> None:
+        noise = "; ".join(f"x=n{n}" for n in range(MAX_WORD_SPELLINGS + 4))
+        command = f"{noise}; x={_HEAD}; y={_TAIL}; cat $x$y"
+        assert _verdict(project, command) is Decision.DENY
+
+
+class TestOrdinaryReassignmentIsAllowed:
+    """A cap on spellings bounds the work; it never denies a command on its own."""
+
+    def test_a_counter_assigned_seventeen_times_is_allowed(self, project: Path) -> None:
+        command = "; ".join(f"i={n}" for n in range(17)) + "; echo $i"
+        assert _verdict(project, command) is Decision.ALLOW
+
+    def test_five_names_assigned_twice_are_allowed(self, project: Path) -> None:
+        names = ["a", "b", "c", "d", "e"]
+        assignments = "; ".join(f"{name}=1; {name}=2" for name in names)
+        command = assignments + "; echo " + "".join("$" + name for name in names)
+        assert _verdict(project, command) is Decision.ALLOW
+
+    def test_a_hundred_assignments_are_judged_fast(self, project: Path) -> None:
+        command = "; ".join(f"i={n}" for n in range(100)) + "; echo $i"
+        _verdict(project, "echo warm")
+        started = time.monotonic()
+        verdict = _verdict(project, command)
+        assert time.monotonic() - started < scaled_seconds(0.2)
+        assert verdict is Decision.ALLOW
 
 
 class TestDeepNestingInAuthoredContent:
