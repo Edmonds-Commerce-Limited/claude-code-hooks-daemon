@@ -4,6 +4,12 @@ Plans older than the 30 highest-numbered completed plans (see [../README.md](../
 
 ## Completed Plans (Archive)
 
+- [00606: Plan 00605 follow-up daemon fixes](00606-plan-00605-follow-up-daemon-fixes/PLAN.md) - Complete at merge `0fb70b7c6` (main CI run 43752399610 green) + the archiving commit (`work-queue done` drops the issue it finished from the workable cache; acceptance socket discovery uses the daemon's resolver; the branch-creation guard sees `scripts/setup_worktree.sh` through wrappers; release note 077)
+
+- [00605: branch sweep classifies no merge base branches](00605-branch-sweep-classifies-no-merge-base-branches/PLAN.md) - Complete at merge `3b39560f9` (main CI run 43620790845 green on attempt 2) + the archiving commit (GitHub #203, closed: a no-merge-base branch is measured as unmerged work, never patch-equivalent; reasons name the real cause; `branch-sweep --budget-ms`; release note 073)
+
+- [00604: claude code internal state research](00604-claude-code-internal-state-research/PLAN.md) - Complete at the archiving commit (research only, `RESEARCH.md` merged in `2fb13a279`; Plan 00603 consumed its composite true-idle reader; the payload half of Task 1.2 cancelled as no longer needed; no shipped code, so no release note)
+
 - [00603: supervisor idle compact at 30 percent](00603-supervisor-idle-compact-at-30-percent/PLAN.md) - Complete at the archiving commit (owner ruling Q7: built and shipped, idle compaction not armed by default, reopen if wanted; release note 004 in the holding area `CLAUDE/UPGRADES/UNRELEASED`)
 
 - [00602: long running command guard](00602-long-running-command-guard/PLAN.md) - Complete at merge `eaa1f829e` + the archiving commit (main-thread Bash that may exceed 30 seconds must run in the background or carry a timeout; shipped in v3.75.0, default-off for clients; Task 1.1 (transcript mining) cancelled as out of scope for v1; release notes 057 and 060)
@@ -72,6 +78,8 @@ Plans older than the 30 highest-numbered completed plans (see [../README.md](../
 
 - [00561: worktree sub-agents load the root CLAUDE.md twice](00561-worktree-claudemd-duplicate-load/PLAN.md) - Complete at merge `3d50b7077` + the archiving commit (#156: `claudeMdExcludes` skips the worktree-root `CLAUDE.md` copies, so a worktree agent loads the root file once; a test derives every worktree root from the code; no release-bound consequence; owner question Q1, whether to recommend or install it for clients, stays open)
 
+- [00560: scratch directory unrecorded assets](00560-scratch-directory-unrecorded-assets/PLAN.md) - Superseded by Plan 00627 + the archiving commit (GitHub #155: no code shipped; 00627 built the scratch rule; the five items it does not cover are niggles N930-N934 in Plan 00474)
+
 - [00558: branch WIP limit and hygiene](00558-git-branch-hygiene-sweep/PLAN.md) - Complete at the Plan 00558 merges + `0c75cfa0b`, `42502078a`, `bce4f829c` + the archiving commit (GitHub #152: a blocking WIP cap of 10 over every branch, dormancy limits, park and lossless delete, a Stop/SubagentStop guard against abandoned branches, lossless cleanup after merge and worktree removal; release notes 023-032)
 
 - [00557: Claude Code idle compact enforcement](00557-claude-code-idle-compact-enforcement/PLAN.md) - Complete at merge `5577aee1d` + the archiving commit (owner request: idle compaction defaults on and only autoCompactEnabled:false, DISABLE_AUTO_COMPACT, DISABLE_COMPACT and FORCE_PROMPT_CACHING_5M switch it off; the optimal config check reports any disabler and the SessionStart sync writes idleCompaction:true only when absent; release note 011)
@@ -123,6 +131,8 @@ Plans older than the 30 highest-numbered completed plans (see [../README.md](../
 - [00527: go development handler fit](00527-go-development-handler-fit/PLAN.md) - Complete at merges `86ec79011`, `agent-af51ee2ff28e8bc9b-580be854` and `agent-a20fee8441f62dcd7-b0782f70` + the archiving commit (owner request via the desktop team: idiomatic Go draws no false deny from the TDD, error-hiding, lint, suppression and LSP handlers, assuming only the Go toolchain; release notes 059, 061, 062, 063; field confirmation by the seats waits on the next release)
 
 - [00525: staged lint gate runs go vet from the module root](00525-staged-lint-gate-runs-go-vet-from-the-module-root/PLAN.md) - Complete at merge `132ca087e` + the archiving commit (#118: the commit gate vets a Go file from its `go.mod` directory on its package, through the resolver `lint_on_edit` shares, so a correct nested-module package commits and a real finding still blocks; release note 059)
+
+- [00523: supervisor answers the rate limit menu](00523-supervisor-answers-the-rate-limit-menu/PLAN.md) - Complete (descoped) at merges `42486817b` (PR 223) + `05233fa0f` (PR 231) + the archiving commit (the ccy supervisor answers the rate-limit menu and sends one `continue` after the reset; live capture, hard-limit pause writer, back-off and live verify moved to GitHub #587; release notes 025, 101)
 
 - [00522: the pytest text report reads pytest's final summary line](00522-pytest-text-report-reads-the-final-summary-line/PLAN.md) - Complete at merge `413432043` + the archiving commit (#115: every count comes from pytest's own final totals line, so a nested summary quoted in a failure message no longer replaces them; QA-script only, no release note)
 

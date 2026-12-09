@@ -393,14 +393,7 @@ class HandlersConfig(BaseModel):
             ValueError: If child handler is enabled but parent is disabled
         """
         # Import here to avoid circular dependency
-        import re
-
-        from claude_code_hooks_daemon.handlers.registry import HandlerRegistry
-
-        def _to_snake_case(name: str) -> str:
-            """Convert class name to snake_case config key."""
-            s1 = re.sub("(.)([A-Z][a-z]+)", r"\1_\2", name)
-            return re.sub("([a-z0-9])([A-Z])", r"\1_\2", s1).lower().removesuffix("_handler")
+        from claude_code_hooks_daemon.handlers.registry import HandlerRegistry, _to_snake_case
 
         # Discover all handlers to check their shares_options_with attribute
         registry = HandlerRegistry()

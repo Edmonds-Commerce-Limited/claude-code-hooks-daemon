@@ -4,6 +4,7 @@ This module provides functionality for discovering handler classes
 in the handlers directory and registering them with the event router.
 """
 
+import functools
 import importlib
 import inspect
 import logging
@@ -1029,8 +1030,12 @@ class HandlerRegistry:
         return count
 
 
+@functools.cache
 def _to_snake_case(name: str) -> str:
     """Convert CamelCase to snake_case.
+
+    Cached: a pure function of a class name, called for every handler class on every
+    config validation (Plan 00652 H7), so a name is converted once per process.
 
     Args:
         name: CamelCase string

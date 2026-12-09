@@ -12,8 +12,6 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00627: scratch management ttl and filing](00627-scratch-management-ttl-and-filing/PLAN.md) - In Progress (owner request: a 24-hour TTL per scratch entry, then filed, archived or kept only on machine proof; `scratch-sweep`, caps, per-session directories; Phases 1-5, 6.1, 6.2 and 7 on main at `e769e01f8`; open: Tasks 0.2, 0.3, 3.9, 6.3 (blocked on Plan 00623), Phase 8, owner call on the keep-marker guard and unparseable commands; takes over Plan 00560's sweep)
 
-- [00625: automatic upgrade standing approval and upgrade lock](00625-automatic-upgrade-standing-approval-and-upgrade-lock/PLAN.md) - In Progress (owner request: a `daemon-auto-upgrade` standing authorisation, off by default and rolled out one project at a time, `upgrade.sh --unattended` that only adds refusals and rolls back on a failed health check, and one cross-namespace-safe upgrade lock shared by upgrade and provision)
-
 - [00623: secret guard structural fail closed walks and link index](00623-secret-guard-structural-fail-closed-walks-and-link-index/PLAN.md) - In Progress (one shared finished-or-not result and fail-closed handler for every bounded walk in the secret and flaggable guards, plus an off-hot-path link index so the 512 directory cap stops over-denying; Plan 00614's branch is merged and shipped in v3.76.0; open: re-measure usability here and ledger the final review's escapes; no loosening)
 
 - [00650: code mode dogfood research](00650-code-mode-dogfood-research/PLAN.md) - In Progress (owner request: move this repo into Claude Code Code Mode to dogfood it; research done in RESEARCH-code-mode.md; implementation starts after v3.77.1; first gap: `onFailure: "block"` on the PreToolUse registration, then `Grep`/`Glob` coverage for search guards)
@@ -24,8 +22,6 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00600: user prompt quality scan](00600-user-prompt-quality-scan/PLAN.md) - Not Started (research done; narrow GO in RESEARCH.md: one advisory handler for three deterministic facts, a gated bare approval, a pasted credential with an opt-in block, and a command a guard will refuse; no model-backed quality judge; Phase 1 measures on recorded transcripts before anything ships)
 
-- [00560: scratch directory unrecorded assets](00560-scratch-directory-unrecorded-assets/PLAN.md) - In Progress (GitHub #155: scratch holds only files consumed in the same session; stop the steering, a scratch file-name whitelist, consume-then-remove for body files and a SessionStart sweep; ledger and stop gate dropped by the owner; Phase 1 design written, Q5 open for the owner)
-
 ### Next (ordered; work top to bottom)
 
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
@@ -33,8 +29,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 - [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - In Progress, High (Task 1.1 config surface walker done; 00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
 
 - [00630: coordinator-level skills, ccy-teams aware (umbrella)](00630-coordinator-level-skills-ccy-teams-aware/PLAN.md) - In Progress (owner order via the lts-infra coordinator: teamchat v2 only, per-team roles; coordinator skills, advisories and guards switch on only where a team seat says so; absent teams change nothing; roadmap over children 00631-00636; fedora-desktop vet dispositioned; open questions Q2-Q17 in DESIGN.md)
-
-- [00631: teamchat role probe core](00631-teamchat-role-probe-core/PLAN.md) - Not Started (child (a) of 00630: per-team role and duty from teamchat whoami --json, role gate; every sibling depends on it)
 
 - [00632: unattended readiness, GO gate, expiring mode](00632-unattended-readiness-gate-and-expiring-mode/PLAN.md) - Not Started (child (b) of 00630: readiness command, GO gate on set-mode unattended, mode that expires; depends on 00631 and 00634; limit answering is Plan 00523)
 
@@ -146,8 +140,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00502: merge requires approval](00502-merge-requires-approval/PLAN.md) - Not Started (owner rulings: the merge gate becomes "merge requires APPROVAL" with a configurable human or agent approver, default a clean sub-agent at minimum model `opus` or a named project review sub-agent; the core design is a daemon-written, tip-bound approval record the merging agent cannot forge, plus migration from the old human-approval boolean)
 
-- [00523: supervisor answers the rate limit menu](00523-supervisor-answers-the-rate-limit-menu/PLAN.md) - In Progress (owner request: answer Claude Code's rate-limit menu with "Stop and wait for limit to reset", then send one `continue` after the reset; merged via PR #223 (`42486817b`), live after the next ccy relaunch; open: live capture (Phase 1), Phase 2b, armed state (Task 2.4), live verify (Task 3.1), review follow-ups F1-F4)
-
 - [00524: foreground blocking wait goes to the background](00524-foreground-blocking-wait-goes-to-the-background/PLAN.md) - Not Started (#117, agent-needs-human: deny or advise a foreground wait-only Bash call; the existing liveness-loop fix text recommends one)
 
 - [00530: subagent tier enforcement follow up](00530-subagent-tier-enforcement-follow-up/PLAN.md) - Not Started (opened by the Plan 00472 build per its Fable rulings' section 3: confirm the Workflow advisor against a real payload, then decide the Workflow deny mode, `require_explicit` and the `CLAUDE_CODE_SUBAGENT_MODEL` flip from measured evidence)
@@ -226,6 +218,10 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00637: coordinator no-value remote branch retire](Completed/00637-coordinator-no-value-remote-branch-retire/PLAN.md) - Complete + the archiving commit (child (g) of 00630: removal of an unmerged branch on any seat by three votes, no recovery bundles, time-boxed parking, BLOCKED state, KEEP with cited completion work; release notes in the holding area `CLAUDE/UPGRADES/UNRELEASED`; the live acceptance runs of Tasks 4.5-4.8 are pending a live session after release)
 
+- [00631: teamchat role probe core](Completed/00631-teamchat-role-probe-core/PLAN.md) - Complete at merges `f3b2f74d8` (PR 222) + `94fe5584e` (PR 237) + the archiving commit (child (a) of 00630: per-team role and duty from `teamchat whoami --json`, the role gate and the `team-seat` command; the daemon-side proof is niggle N929; release note 086)
+
+- [00620: agent no value branch removal verdict](Completed/00620-agent-no-value-branch-removal-verdict/PLAN.md) - Complete at merge `69e375788` + `662750cf4` + the archiving commit (owner proposal: an Opus sub-agent verdict, bound to the tip, plus a recovery bundle the guard verifies, lets an agent remove unproven work; local delete only; reviews of 8260463ff/09e744603 signed off, main CI green at `61a916143`; release note 014; follow-up Plan 00629, niggle N688)
+
 - [00635: host-seat lane guard](Completed/00635-host-seat-lane-guard/PLAN.md) - Complete at the archiving commit (owner ruling Q7: `host_seat_lane_guard` stays advise-only for good; release note 091 already in the holding area `CLAUDE/UPGRADES/UNRELEASED`)
 
 - [00634: HUMAN-approval check with a cited questions id](Completed/00634-human-approval-check-cited-questions-id/PLAN.md) - Complete at the archiving commit (owner ruling Q7: the proposed defaults are final, only coordinator seats armed; release notes 087 and 103 and config-changes v3.77.0 already in the holding area `CLAUDE/UPGRADES/UNRELEASED`)
@@ -233,6 +229,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 - [00628: daemon socket path too long from init sh](Completed/00628-daemon-socket-path-too-long-from-init-sh/PLAN.md) - Complete at merge `2628d4965`, shipped in v3.76.0 (live defect: a long project path denied every tool call because init.sh forced an over-limit socket path; one path-fitting function now decides every socket and PID path, the discovery file is written after bind, the short fallback root is private; release note 006; follow-up N681)
 
 - [00626: remote delete proof cherry route and remote default ref](Completed/00626-remote-delete-proof-cherry-route-and-remote-default-ref/PLAN.md) - Complete at merge `201a17fae` + the archiving commit (client report: interleaved cherry-picks now prove a branch merged, and a remote delete is proven against the remote default's live tip only, never the local default or a cached positive; security review passed; release note 003; follow-up N674)
+
+- [00625: automatic upgrade standing approval and upgrade lock](Completed/00625-automatic-upgrade-standing-approval-and-upgrade-lock/PLAN.md) - Complete (descoped) at merge `900cd4604` (PR 309) + the archiving commit (shared upgrade lock in `upgrade.sh` and `provision.sh`, `daemon-auto-upgrade` shipped off, signature gates off; Phase 9, 10.x, canary and rollout moved to GitHub #586; release note 138)
 
 - [00624: branch park marker unsigned and reads unmerged](Completed/00624-branch-park-marker-unsigned-and-reads-unmerged/PLAN.md) - Complete at the archiving commit (GitHub #210 and #211, closed: both already fixed in v3.75.0, #210 by `d2e73d0e9` and #211 by Plans 00594 and 00622, confirmed by Phase 1 repro; the ref-based park design is not adopted and not built, kept as a record; docs only, no release note)
 
@@ -263,12 +261,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 - [00608: provision sh provisions the relay binary](Completed/00608-provision-sh-provisions-the-relay-binary/PLAN.md) - Complete at merge `71bc70cfd` (main CI run 43780371862 green) + the archiving commit (a foreground `provision.sh` provisions the relay binary through `relay_deploy --check`, a background run reports it; review fixes `a3707d629`; release note 078; follow-ups: repair at daemon startup, log the silent branch, repair state in `status`)
 
 - [00607: unblock the Dependabot-held packages](Completed/00607-dependabot-held-packages-unblock/PLAN.md) - Complete at `3076e216c` + fixes `8d82b3069` (anyio declared) and `55d78799c` (coverage held at 7.13.5) (main CI run 43766285856 green) + the archiving commit (open Dependabot alerts 19 to 0: the unused `safety` is dropped so `filelock` reaches 4.2.10; semgrep runs from a pinned `uv tool run` environment, so `mcp` and OpenTelemetry leave `uv.lock`; dev-only, no release note)
-
-- [00606: Plan 00605 follow-up daemon fixes](Completed/00606-plan-00605-follow-up-daemon-fixes/PLAN.md) - Complete at merge `0fb70b7c6` (main CI run 43752399610 green) + the archiving commit (`work-queue done` drops the issue it finished from the workable cache; acceptance socket discovery uses the daemon's resolver; the branch-creation guard sees `scripts/setup_worktree.sh` through wrappers; release note 077)
-
-- [00605: branch sweep classifies no merge base branches](Completed/00605-branch-sweep-classifies-no-merge-base-branches/PLAN.md) - Complete at merge `3b39560f9` (main CI run 43620790845 green on attempt 2) + the archiving commit (GitHub #203, closed: a no-merge-base branch is measured as unmerged work, never patch-equivalent; reasons name the real cause; `branch-sweep --budget-ms`; release note 073)
-
-- [00604: claude code internal state research](Completed/00604-claude-code-internal-state-research/PLAN.md) - Complete at the archiving commit (research only, `RESEARCH.md` merged in `2fb13a279`; Plan 00603 consumed its composite true-idle reader; the payload half of Task 1.2 cancelled as no longer needed; no shipped code, so no release note)
 
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
@@ -326,15 +318,15 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Total Plans Created**: 652 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 543 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 547 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 84 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 80 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 84 + 543 + 14 = **641 folders**, spanning
+- **Folder-to-number reconciliation**: 80 + 547 + 14 = **641 folders**, spanning
   **638 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names

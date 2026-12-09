@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     strip_reserved_word_prefix,
 )
 from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
+from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     DATA_SINKS,
     is_inert_pipeline_stage,
@@ -113,6 +114,7 @@ _MAX_NESTING = 3
 _PIPE = "|"
 
 
+@request_memoised(copy_list)
 def _segment_spans(text: str) -> list[tuple[int, int]]:
     """Offsets of the command segments of ``text``.
 
@@ -354,6 +356,7 @@ def runs_written_script(command: str) -> bool:
     return False
 
 
+@request_memoised()
 def command_position_view(
     command: str,
     _depth: int = 0,

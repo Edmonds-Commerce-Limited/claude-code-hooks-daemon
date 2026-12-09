@@ -19,7 +19,7 @@ This plan is design only until the owner or coordinator starts Phase 1. No exist
 
 ## Relationship to Plan 00560
 
-[Plan 00560](../00560-scratch-directory-unrecorded-assets/PLAN.md) covers what should not be written to scratch (GitHub #155). This plan covers what happens to what is there. DESIGN.md section 1 has the full table. In short:
+[Plan 00560](../Completed/00560-scratch-directory-unrecorded-assets/PLAN.md) covers what should not be written to scratch (GitHub #155). This plan covers what happens to what is there. DESIGN.md section 1 has the full table. In short:
 
 - 00560's final owner rulings stand: no fallback report store, no consumption ledger or stop gate, consume-then-remove.
 - 00560's Goal 7, Phase 6 Tasks 6.1 and 6.3 (the SessionStart sweep and the `find ... -delete` rewrite) move here.

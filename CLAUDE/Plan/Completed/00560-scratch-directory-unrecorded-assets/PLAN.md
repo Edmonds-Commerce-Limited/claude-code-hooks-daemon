@@ -1,6 +1,6 @@
 # Plan 00560: scratch directory unrecorded assets
 
-**Status**: In Progress
+**Status**: Superseded by Plan 00627
 **Created**: 2026-11-03
 **Owner**: dev
 **Priority**: High
@@ -80,6 +80,15 @@ The questions are in [DESIGN-QUESTIONS.md](DESIGN-QUESTIONS.md); the decisions a
 
 ## Tasks
 
+**Superseded by [Plan 00627](../../00627-scratch-management-ttl-and-filing/PLAN.md).**
+No code from this plan reached main. 00627 overturned this plan's non-goals and
+built the same ground: Tasks 2.1 and 2.3 are its Task 7.1, 5.0 its Tasks 1.2
+and 1.9, 6.1 its Task 5.2, 6.3 its Task 7.2, and 5.1/5.2 are replaced by its
+session-directory convention and `scratch_unowned_entry` (Tasks 4.1, 4.5).
+The five items 00627 does not cover (Tasks 2.2, 3.1, 3.2, 3.3 and 4.3) are
+niggles N930-N934 in the
+[Plan 00474 ledger](../../00474-niggles-ledger-seventeen/NIGGLES.md).
+
 ### Phase 1: Design
 
 - [x] ✅ **Task 1.1**: Settle D1 to D3 in [DESIGN.md](DESIGN.md). D1 and D2 dropped, D3 reduced to age-only, by owner ruling.
@@ -143,6 +152,9 @@ A plain-language version of these questions, for the owner to answer, is in [OWN
 
 ## Success Criteria
 
+Not met here: superseded by Plan 00627 (see Tasks). This plan has no
+release-bound consequences, since none of its code shipped.
+
 - [ ] `project_containment` and `markdown_organization` no longer call the scratch directory durable or a general markdown home. Tests in `tests/unit/handlers/pre_tool_use/test_project_containment.py` and `test_markdown_organization.py` assert the new wording, and assert that a non-shape `.md` under `untracked/` is denied while `untracked/scratch/journal-1.md` is allowed.
 - [ ] A "not plan work" dispatch whose only destination is under `untracked/` or `/tmp` is undeclared in advisory and strict mode. Tested in `tests/unit/handlers/pre_tool_use/test_dispatch_declaration.py`.
 - [ ] A SubagentStop whose dispatch named a plan-folder file that does not exist is refused. Tested in `tests/unit/handlers/subagent_stop/test_subagent_report_path_verifier.py`.
@@ -158,3 +170,5 @@ A plain-language version of these questions, for the owner to answer, is in [OWN
 
 - Plan written: issue #155 mapped, code facts in [CODE-FACTS.md](CODE-FACTS.md).
 - Phase 1 design written ([DESIGN.md](DESIGN.md)); Task 1.3 and Q5 open.
+- Superseded by Plan 00627 in the WIP clear-down; uncovered items are
+  niggles N930-N934 (Plan 00474).

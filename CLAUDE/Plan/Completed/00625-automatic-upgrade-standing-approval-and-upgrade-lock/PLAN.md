@@ -1,6 +1,7 @@
 # Plan 00625: automatic upgrade standing approval and upgrade lock
 
-**Status**: In Progress
+**Status**: Complete (descoped)
+**GitHub Issue**: #586 (carry-over of the open Phase 9, 10.x, canary and rollout work)
 **Created**: 2026-11-19
 **Owner**: joseph
 **Priority**: Medium
@@ -131,6 +132,13 @@ is the authorisation is inert (section above).
 
 ## Tasks
 
+**Descoped at close.** The plan closed on what shipped (PR #309, merge
+`900cd4604`): the lock, the provision lock, the inert authorisation and the
+rollback, with both signature-gate switches off so nothing is loosened. Every
+task still unticked below (8.2, 8.3, 9.1-9.23, 10.1-10.4) and the rollout
+moved to GitHub #586, which addresses them; the full task text stays here as
+the design record.
+
 ### Phase 1: Design
 
 - [x] ✅ **Task 1.1**: DESIGN.md: trigger, nevers, supply chain, lock, rollback, loop, self-install
@@ -234,12 +242,15 @@ review also classed each Phase 9 task:
 
 ## Success Criteria
 
+The unticked criteria below belong to the descoped signed-unattended work and
+moved with it to GitHub #586.
+
 - [ ] Every refusal in DESIGN.md section 4 has a test that fails without it
 - [ ] Two concurrent lock takers in a test: exactly one wins; a foreign-namespace holder with a fresh heartbeat is never taken over; an expired one is
 - [ ] Every test in DESIGN.md section 13 exists and was seen failing first
 - [ ] With no key in the project, no unattended run changes anything, in every test fixture that omits the key
 - [ ] Targeted tests and the full QA gate pass (the gate is run by the coordinator)
-- [x] Release note `138` and the `v3.77.0` config-changes entry in `CLAUDE/UPGRADES/UNRELEASED/` (the release-bound consequences of this plan)
+- [x] Release note `138` and the `v3.77.0` config-changes entry in `CLAUDE/UPGRADES/UNRELEASED/`, the pending-release holding area (the release-bound consequences of this plan; the descoped work adds none)
 - [ ] Rollout: each project in the owner's order took one real unattended upgrade cleanly before the next is switched on
 
 ## Delivery & Milestones
@@ -250,3 +261,5 @@ review also classed each Phase 9 task:
 - Lock and Layer 1: `ff8431cfd`, `b30fcc757`; provision lock and takeover fix: `e8f2bb710`
 - Docs and release: `bd6a05d27`, `7fe5b9645`, `825c7d135`
 - Phase reports: `subagent-reports/261119-p625-*.md`
+- Merged inert: PR #309, merge `900cd4604`.
+- Closed Complete (descoped) in the WIP clear-down; the rest is GitHub #586.

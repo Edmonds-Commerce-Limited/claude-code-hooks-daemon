@@ -77,6 +77,22 @@ about a CPU-second, and it counts CPU seconds so that other agents' test runs do
 measured again and the check fails only if both rounds are over, so load noise passes and a real slowdown does not. The
 budget is raised only by a decision recorded here with the new measurement, never to make a failing release pass.
 
+## Hot-path budget
+
+Set by Plan 00652 Task 1.2. `scripts/perf/hot_path_bench.py` sends the standard payloads
+(`scripts/perf/payloads/`: Bash pre and post, Edit, Read, and Writes of 1, 4 and 16 KB) through a controller
+built the way daemon start-up builds it, and times every PreToolUse and PostToolUse handler's `matches()` and
+`handle()` in CPU time. `CLAUDE/Performance/hot-path-budget.json` holds the budget: a median request CPU per
+payload, a 5 ms ceiling for any one handler (one full config load costs 20 ms on the measuring host since H7,
+so a ceiling of 10 let a planted load slip under it on faster CI hardware), and named overrides for a handler that is known to cost more
+(the secret-file guard's Write scan, until Plan 00652 H2 lands).
+
+The `perf_sweep` test `tests/integration/test_hot_path_budget.py` runs it over a throwaway project carrying the
+shipped example config, so it runs in CI's "Performance sweeps" job. A failing round is measured again and the
+check fails only when both are over, as the start-up budget does. The same test plants a full config load in a
+Bash handler's `matches()` and requires the check to name it. The budget is lowered as fixes land; it is raised
+only by a decision recorded here with the new measurement.
+
 ## Tuning backlog
 
 Ordered by measured impact. Full detail + magnitudes:
@@ -168,6 +184,16 @@ bash + ~18 ms CPython interpreter start for the transport — the point where th
 begin, and still not yet justified (no budget violation remains).
 
 ## Reproduce
+
+Hot path (Plan 00652): run the benchmark on a worktree or a throwaway project, never on a checkout whose daemon
+is serving (it writes the project's verdict log, and refuses a project whose daemon is live):
+
+```bash
+python scripts/perf/hot_path_bench.py run --project <worktree> --rounds 30 --json out.json
+python scripts/perf/hot_path_bench.py run --project <worktree> --only bash --profile bash.pstats
+py-spy record -o bash.svg -- python scripts/perf/hot_path_bench.py run --project <worktree> --only bash
+python scripts/perf/hot_path_bench.py check --project <throwaway project with the example config>
+```
 
 The Plan 00154 harness lives in
 [assets/](../Plan/Completed/00154-daemon-performance-rust-vs-python-research/assets/)
