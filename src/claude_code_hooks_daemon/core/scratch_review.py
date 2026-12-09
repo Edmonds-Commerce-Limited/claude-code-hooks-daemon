@@ -23,8 +23,19 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from claude_code_hooks_daemon.core.scratch_review_markers import PROMPT_MARKER
+from claude_code_hooks_daemon.core.branch_reject import (
+    DispatchCall,
+    ReviewStop,
+    TranscriptFacts,
+    call_problems,
+)
+from claude_code_hooks_daemon.core.scratch_review_markers import (
+    PROMPT_MARKER,
+    REVIEWER_AGENT_TYPE,
+    prompt_nonce,
+)
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.model_tiers import OPUS, family_rank, resolve_model_family
 
 #: Where the review state lives, under the main checkout.
 STATE_DIR_PARTS: Final[tuple[str, str]] = ("untracked", "scratch-review")
@@ -42,6 +53,16 @@ _SCHEMA: Final[int] = 1
 _NONCE_BYTES: Final[int] = 16
 _ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 _REQUESTS: Final[str] = "requests"
+_DISPATCHES: Final[str] = "dispatches"
+_STOPS: Final[str] = "stops"
+_VERDICTS: Final[str] = "verdicts"
+_WITHDRAWN: Final[str] = "withdrawn"
+_ENTRY_SEPARATOR: Final[str] = ": "
+
+#: The outcomes of :func:`record_review_stop`.
+STOP_RECORDED: Final[str] = "recorded"
+STOP_WITHDRAWN: Final[str] = "withdrawn"
+STOP_IGNORED: Final[str] = "ignored"
 _JSON_SUFFIX: Final[str] = ".json"
 _SHORT_SHA: Final[int] = 12
 _NO_REPOSITORY: Final[str] = "no repository at the entry's top"
@@ -295,6 +316,44 @@ class ReviewStore:
         data = self._read(self._file(_REQUESTS, request_id))
         return None if data is None else ReviewRequest.from_json(data)
 
+    def create_dispatch(self, record: DispatchRecord) -> bool:
+        """Record the request's one dispatch; False when it is already dispatched."""
+        return self._create(self._file(_DISPATCHES, record.request_id), record.to_json())
+
+    def read_dispatch(self, request_id: str) -> DispatchRecord | None:
+        """The request's dispatch record, or None when it was never dispatched."""
+        data = self._read(self._file(_DISPATCHES, request_id))
+        return None if data is None else DispatchRecord.from_json(data)
+
+    def mark_stop(self, request_id: str) -> bool:
+        """Take the request's one stop marker; False when a stop already took it."""
+        return self._create(self._file(_STOPS, request_id), {"request_id": request_id})
+
+    def create_verdict(self, verdict: ReviewVerdict) -> bool:
+        """Record the request's one verdict; False when one is already on file."""
+        return self._create(self._file(_VERDICTS, verdict.request_id), verdict.to_json())
+
+    def read_verdict(self, request_id: str) -> ReviewVerdict | None:
+        """The request's verdict, or None when none is on file."""
+        data = self._read(self._file(_VERDICTS, request_id))
+        return None if data is None else ReviewVerdict.from_json(data)
+
+    def withdraw(self, request_id: str) -> None:
+        """Withdraw the request's verdict for good: the marker first, then the verdict.
+
+        The marker is written before the verdict is removed, so a crash between the
+        two leaves a withdrawn request, never a verdict that still counts.
+        """
+        self._create(self._file(_WITHDRAWN, request_id), {"request_id": request_id})
+        try:
+            self._file(_VERDICTS, request_id).unlink(missing_ok=True)
+        except OSError as exc:
+            raise ReviewError(f"could not remove the verdict of {request_id}: {exc}") from exc
+
+    def withdrawn(self, request_id: str) -> bool:
+        """Whether the request's verdict was withdrawn."""
+        return self._file(_WITHDRAWN, request_id).exists()
+
 
 def entry_git_state(path: Path) -> str:
     """One line on the git state at ``path``'s top: HEAD, branch and uncommitted paths."""
@@ -312,3 +371,246 @@ def entry_git_state(path: Path) -> str:
         changed = [line for line in status.stdout.splitlines() if line.strip()]
         dirt = f"{len(changed)} uncommitted path(s)" if changed else "clean"
     return f"HEAD {head.stdout.strip()[:_SHORT_SHA]}, {named}, {dirt}"
+
+
+# --- the dispatch gate (PreToolUse `Agent`) ----------------------------------------
+
+
+@dataclass(frozen=True)
+class DispatchRecord:
+    """The one admitted dispatch of a request: the call the reviewer's stop must match."""
+
+    request_id: str
+    session_id: str
+    tool_use_id: str
+
+    def to_json(self) -> dict[str, Any]:
+        """A JSON-ready mapping."""
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, data: object) -> DispatchRecord:
+        """Rebuild from :meth:`to_json`; raises ReviewError when malformed."""
+        if not isinstance(data, dict):
+            raise ReviewError("dispatch record is not an object")
+        try:
+            return cls(
+                request_id=str(data["request_id"]),
+                session_id=str(data["session_id"]),
+                tool_use_id=str(data["tool_use_id"]),
+            )
+        except KeyError as exc:
+            raise ReviewError(f"malformed dispatch record: {exc}") from exc
+
+
+def dispatch_problems(call: DispatchCall, store: ReviewStore) -> list[str]:
+    """Every reason to deny a scratch reviewer dispatch; an empty list is the only pass.
+
+    The call must be the shipped reviewer type on Opus or above, fresh, with the
+    prompt byte-equal to an outstanding request's (its sha256), not yet dispatched.
+    """
+    problems = call_problems(call, REVIEWER_AGENT_TYPE)
+    nonce = prompt_nonce(call.prompt)
+    if nonce is None:
+        problems.append(
+            "the prompt is not a daemon-composed scratch review prompt; dispatch the "
+            "reviewer only with the exact prompt `hooks-daemon scratch-sweep request` prints"
+        )
+        return problems
+    try:
+        request = store.read_request(nonce)
+        dispatched = store.read_dispatch(nonce)
+    except ReviewError as exc:
+        return [*problems, f"the review state is unreadable: {exc}"]
+    if request is None:
+        problems.append(f"no outstanding scratch review request carries nonce {nonce}")
+    elif ReviewRequest.digest(call.prompt) != request.prompt_sha256:
+        problems.append(
+            "the prompt differs from the one the request printed; pass it byte for byte, "
+            "with nothing added or removed"
+        )
+    if dispatched is not None:
+        problems.append(
+            f"nonce {nonce} is already dispatched; run `scratch-sweep request` again for a "
+            "fresh prompt"
+        )
+    return problems
+
+
+def admit_dispatch(call: DispatchCall, store: ReviewStore) -> DispatchRecord:
+    """Admit a scratch reviewer dispatch and record it, or raise ReviewRefusedError.
+
+    The record is created exclusively, so of two parallel dispatches of one prompt
+    only one is admitted.
+    """
+    problems = dispatch_problems(call, store)
+    nonce = prompt_nonce(call.prompt)
+    if problems or nonce is None:
+        raise ReviewRefusedError("; ".join(problems))
+    record = DispatchRecord(
+        request_id=nonce, session_id=call.session_id, tool_use_id=call.tool_use_id
+    )
+    if not store.create_dispatch(record):
+        raise ReviewRefusedError(f"nonce {nonce} is already dispatched")
+    return record
+
+
+# --- the SubagentStop recorder ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EntryDecision:
+    """The reviewer's judgement of one entry."""
+
+    name: str
+    decision: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ReviewVerdict:
+    """A reviewer's recorded reply to one request, and who gave it."""
+
+    request_id: str
+    decisions: tuple[EntryDecision, ...]
+    session_id: str
+    agent_id: str
+    models: tuple[str, ...]
+    reply_sha256: str
+    recorded_at: float
+
+    @property
+    def approved(self) -> frozenset[str]:
+        """The entries the reviewer judged ARCHIVE."""
+        return frozenset(d.name for d in self.decisions if d.decision == DECISION_ARCHIVE)
+
+    def to_json(self) -> dict[str, Any]:
+        """A JSON-ready mapping, schema-stamped."""
+        data = asdict(self)
+        data["schema"] = _SCHEMA
+        return data
+
+    @classmethod
+    def from_json(cls, data: object) -> ReviewVerdict:
+        """Rebuild from :meth:`to_json`; raises ReviewError when malformed."""
+        if not isinstance(data, dict) or data.get("schema") != _SCHEMA:
+            raise ReviewError("verdict record has no known schema")
+        try:
+            return cls(
+                request_id=str(data["request_id"]),
+                decisions=tuple(
+                    EntryDecision(str(d["name"]), str(d["decision"]), str(d["reason"]))
+                    for d in data["decisions"]
+                ),
+                session_id=str(data["session_id"]),
+                agent_id=str(data["agent_id"]),
+                models=tuple(str(model) for model in data["models"]),
+                reply_sha256=str(data["reply_sha256"]),
+                recorded_at=float(data["recorded_at"]),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ReviewError(f"malformed verdict record: {exc}") from exc
+
+
+def parse_reply(reply: str, request: ReviewRequest) -> tuple[EntryDecision, ...]:
+    """The reviewer's decisions, strictly; raises ReviewRefusedError.
+
+    The reply must end with exactly one block: the header naming the request, one
+    `<name>: ARCHIVE|KEEP: <reason>` line per entry in the request's order, each with
+    a reason, then the end line as the last non-blank line.
+    """
+    lines = [line.rstrip() for line in reply.rstrip().split("\n")]
+    header = f"{REPLY_HEADER}{request.request_id}"
+    starts = [i for i, line in enumerate(lines) if line.startswith(REPLY_HEADER)]
+    if len(starts) != 1 or lines[starts[0]] != header:
+        raise ReviewRefusedError("the reply holds no single verdict block for this request")
+    if lines[-1] != REPLY_END or lines.count(REPLY_END) != 1:
+        raise ReviewRefusedError("the verdict block is not the end of the reply")
+    body = lines[starts[0] + 1 : -1]
+    if len(body) != len(request.entries):
+        raise ReviewRefusedError(
+            f"the verdict block judges {len(body)} line(s) for {len(request.entries)} entries"
+        )
+    decisions: list[EntryDecision] = []
+    for line, entry in zip(body, request.entries, strict=True):
+        prefix = f"{entry.name}{_ENTRY_SEPARATOR}"
+        if not line.startswith(prefix):
+            raise ReviewRefusedError(f"the line {line!r} does not judge {entry.name!r}")
+        decision, separator, reason = line[len(prefix) :].partition(_ENTRY_SEPARATOR)
+        if not separator or decision not in (DECISION_ARCHIVE, DECISION_KEEP):
+            raise ReviewRefusedError(f"the line {line!r} is neither ARCHIVE nor KEEP")
+        if not reason.strip():
+            raise ReviewRefusedError(f"the line {line!r} gives no reason")
+        decisions.append(EntryDecision(entry.name, decision, reason.strip()))
+    return tuple(decisions)
+
+
+def _identified(
+    store: ReviewStore, stop: ReviewStop, facts: TranscriptFacts
+) -> ReviewRequest | None:
+    """The request this stop is the dispatched reviewer of, or None."""
+    if {stop.agent_type, stop.meta_agent_type} != {REVIEWER_AGENT_TYPE}:
+        return None
+    if facts.first_user_text is None or not stop.session_id or not stop.meta_tool_use_id:
+        return None
+    nonce = prompt_nonce(facts.first_user_text)
+    if nonce is None:
+        return None
+    request = store.read_request(nonce)
+    dispatch = store.read_dispatch(nonce)
+    if request is None or dispatch is None:
+        return None
+    if ReviewRequest.digest(facts.first_user_text) != request.prompt_sha256:
+        return None
+    if (dispatch.session_id, dispatch.tool_use_id) != (stop.session_id, stop.meta_tool_use_id):
+        return None
+    return request
+
+
+def _ran_clean(facts: TranscriptFacts) -> bool:
+    """One human turn, no downgrade, and every model Opus or above."""
+    floor = family_rank(OPUS)
+    if facts.downgraded or facts.user_turns != 1 or not facts.models or floor is None:
+        return False
+    for model in facts.models:
+        resolved = resolve_model_family(model)
+        if resolved is None or resolved[1] < floor:
+            return False
+    return True
+
+
+def record_review_stop(
+    store: ReviewStore, stop: ReviewStop, facts: TranscriptFacts, *, now: float
+) -> str:
+    """Record a scratch reviewer's verdict from its stop; returns a `STOP_*` outcome.
+
+    Only the first, clean stop of the dispatched reviewer counts. A later stop, or one
+    a stop hook re-entered, withdraws the request for good. A damaged transcript, a
+    reply that differs from it, a model below Opus, a downgrade, a re-prompt or an
+    unparseable reply records nothing. Raises ReviewError when the state is unreadable.
+    """
+    request = _identified(store, stop, facts)
+    if request is None:
+        return STOP_IGNORED
+    if not store.mark_stop(request.request_id) or stop.stop_hook_active:
+        store.withdraw(request.request_id)
+        return STOP_WITHDRAWN
+    if facts.damaged or facts.last_assistant_text != stop.reply or not _ran_clean(facts):
+        return STOP_IGNORED
+    try:
+        decisions = parse_reply(stop.reply, request)
+    except ReviewRefusedError:
+        return STOP_IGNORED
+    verdict = ReviewVerdict(
+        request_id=request.request_id,
+        decisions=decisions,
+        session_id=stop.session_id,
+        agent_id=stop.agent_id,
+        models=facts.models,
+        reply_sha256=hashlib.sha256(stop.reply.encode("utf-8")).hexdigest(),
+        recorded_at=now,
+    )
+    if not store.create_verdict(verdict):
+        store.withdraw(request.request_id)
+        return STOP_WITHDRAWN
+    return STOP_RECORDED

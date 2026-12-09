@@ -9,5 +9,8 @@ fresh and refuses the whole request when any named entry is not a top-level DISP
 `.scratch-keep`, PROTECTED, REFERENCED, STUCK or in-use entry is never nominated. It records the request in the
 main checkout's `untracked/scratch-review/` and prints a fixed reviewer prompt naming each entry's size, age, idle
 time, whether a tracked file names it, and its git state. The request changes nothing in the scratch root. The
-reviewer agent, its dispatch gate and the `scratch-sweep apply --reviewed <request-id>` step that archives the
-approved entries are not in this release yet.
+prompt is dispatched to the new read-only `hooks-daemon-scratch-sweep-reviewer` agent (Opus, deployed everywhere).
+`branch_reject_dispatch_gate` admits it only byte for byte, once, fresh, on Opus or above, with the shipped
+definition, and `branch_reject_verdict_recorder` records the reviewer's ARCHIVE or KEEP line for each entry from its
+first clean stop. The `scratch-sweep apply --reviewed <request-id>` step that archives the approved entries is not
+in this release yet.
