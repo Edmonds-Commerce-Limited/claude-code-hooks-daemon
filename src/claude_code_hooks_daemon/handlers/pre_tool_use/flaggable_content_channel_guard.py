@@ -27,6 +27,7 @@ self-authorised exactly the disclosure this guard exists to prevent (the
 
 from __future__ import annotations
 
+import fnmatch
 import logging
 import posixpath
 import re
@@ -573,6 +574,16 @@ _COVER_OPTIONS: Final[frozenset[str]] = frozenset({"-g", "--glob", "--iglob", _E
 #: Their attached spellings; ``-g`` also takes its value glued on (``-g'!x'``).
 _COVER_ATTACHED_PREFIXES: Final[tuple[str, ...]] = ("--glob=", "--iglob=", "--exclude=", "-g")
 _PATH_SEPARATOR: Final[str] = "/"
+# grep options that can re-include a file an --exclude dropped (GNU: the last matching
+# --include/--exclude wins) or add exclusion rules the guard does not read. GNU grep accepts
+# unambiguous abbreviations, so these are prefixes of the spelled option.
+_GREP_COVER_VOIDING_PREFIXES: Final[tuple[str, ...]] = ("--inc", "--exclude-f")
+# rg options after which the guard does not trust a -g exclusion to keep a file unread.
+_RG_COVER_VOIDING_PREFIXES: Final[tuple[str, ...]] = ("--no-ignore", "--hidden", "--unrestricted")
+#: Root names that can only be a directory, never a file a flaggable glob names.
+_DIRECTORY_ONLY_NAMES: Final[frozenset[str]] = frozenset({"", ".", ".."})
+#: An rg short-flag cluster carrying -u (unrestricted) or -. (hidden).
+_RG_UNRESTRICTED_CLUSTER: Final[re.Pattern[str]] = re.compile(r"^-[A-Za-z.]*[u.][A-Za-z.]*$")
 _WILDCARD_CHARS: Final[str] = "*?[{"
 _SHELL_EXPANSION: Final[re.Pattern[str]] = re.compile(r"[$`]")
 # An unquoted `)` ending a segment closes a subshell (a quoted `')'` ends in a quote).
@@ -934,7 +945,13 @@ def _search_reaches(
             ):
                 continue
             if not flagged and _excludes_unrooted(
-                glob, scan, tool=tool, pathspec_globs=pathspec_globs, below_cwd=below_cwd
+                glob,
+                scan,
+                tool=tool,
+                pathspec_globs=pathspec_globs,
+                below_cwd=below_cwd,
+                arguments=words[start:],
+                search_root=search_root,
             ):
                 continue
             return _Reach(
@@ -1057,6 +1074,8 @@ def _excludes_unrooted(
     tool: str,
     pathspec_globs: list[str],
     below_cwd: bool,
+    arguments: list[str],
+    search_root: str,
 ) -> bool:
     """Whether the search excludes a flaggable glob that has no literal directory (issue #598).
 
@@ -1071,7 +1090,14 @@ def _excludes_unrooted(
       the root at or below the cwd the pathspec is relative to. Without
       ``glob`` magic, ``*`` crosses ``/`` and ``**/`` needs a directory, so a
       top-level match would stay searched.
+
+    Never for a root the glob could name itself (:func:`_root_may_match`): a path
+    given on the command line is searched whatever the exclusion says. Never for
+    grep beside ``--include``/``--exclude-from``, nor for rg beside an option
+    that widens what it reads (:func:`_cover_voided`).
     """
+    if _root_may_match(search_root, glob) or _cover_voided(arguments, tool=tool):
+        return False
     if tool == TOOL_GREP:
         name = _basename_pattern(glob)
         return name is not None and name in scan.excludes
@@ -1085,6 +1111,35 @@ def _excludes_unrooted(
     ):
         return False
     return any(entry.removeprefix(_NEGATION) in accepted for entry in scan.globs)
+
+
+def _root_may_match(search_root: str, glob: str) -> bool:
+    """Whether the named search root could itself be a file the glob matches.
+
+    A wildcard root is expanded (by the shell, or by git's pathspec) into names
+    the guard cannot see, so it may match. Otherwise the root's last component
+    is compared, case-folded, with the glob's last component; ``.``, ``..`` and the
+    filesystem root name directories only.
+    """
+    if _has_wildcard(search_root):
+        return True
+    name = posixpath.basename(posixpath.normpath(search_root)).casefold()
+    if name in _DIRECTORY_ONLY_NAMES:
+        return False
+    pattern = glob.rstrip(_PATH_SEPARATOR).rsplit(_PATH_SEPARATOR, 1)[-1].casefold()
+    return fnmatch.fnmatchcase(name, pattern)
+
+
+def _cover_voided(arguments: list[str], *, tool: str) -> bool:
+    """Whether an option among ``arguments`` could put an excluded file back in the search."""
+    if tool == TOOL_GREP:
+        return any(word.startswith(_GREP_COVER_VOIDING_PREFIXES) for word in arguments)
+    if tool == TOOL_RG:
+        return any(
+            word.startswith(_RG_COVER_VOIDING_PREFIXES) or _RG_UNRESTRICTED_CLUSTER.match(word)
+            for word in arguments
+        )
+    return False
 
 
 def _rg_cover_bodies(glob: str) -> set[str]:

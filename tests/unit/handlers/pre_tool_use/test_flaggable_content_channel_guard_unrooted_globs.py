@@ -303,3 +303,68 @@ class TestEveryFlaggedGlobMustBeCovered:
         assert handler.matches(_bash(both)) is False
         both_git = f"git grep foo -- ':(exclude,glob){_DETAIL}' ':(exclude,glob){_SECOND}'"
         assert handler.matches(_bash(both_git)) is False
+
+
+class TestReviewFindingsPr600:
+    """A cover is void when another filter or a named path can put the artefact back."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # GNU grep: the last matching --include/--exclude wins.
+            f"grep -r --exclude='{_BASENAME}' --include='*' foo .",
+            f"grep -r --include='*' --exclude='{_BASENAME}' foo .",
+            f"grep -r --include='*.md' --exclude='{_BASENAME}' foo .",
+            f"grep -r --include '*' --exclude='{_BASENAME}' foo .",
+            f"grep -r --incl='*' --exclude='{_BASENAME}' foo .",
+            f"grep -r --exclude='{_BASENAME}' --exclude-from=f foo .",
+            f"grep -r --exclude='{_BASENAME}' --exclude-from f foo .",
+        ],
+    )
+    def test_grep_include_or_exclude_from_voids_the_cover(self, command: str) -> None:
+        _denied(_handler(_DETAIL), _bash(command))
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # A later positive glob takes precedence in rg.
+            f"rg foo -g '!{_DETAIL}' -g '*'",
+            f"rg foo -g '!{_DETAIL}' --iglob '*'",
+            f"rg foo -g '!{_DETAIL}' --no-ignore",
+            f"rg foo -g '!{_DETAIL}' --no-ignore-vcs",
+            f"rg foo -g '!{_DETAIL}' --hidden",
+            f"rg foo -g '!{_DETAIL}' -uu",
+            f"rg foo -g '!{_DETAIL}' --unrestricted",
+        ],
+    )
+    def test_rg_override_flags_void_the_cover(self, command: str) -> None:
+        _denied(_handler(_DETAIL), _bash(command))
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # A path named on the command line is searched whatever -g says.
+            f"rg foo -g '!{_DETAIL}' src/*",
+            f"rg foo -g '!{_DETAIL}' docs/x-opus-security-DETAIL",
+            f"rg foo -g '!{_DETAIL}' docs/X-OPUS-SECURITY-DETAIL.md",
+            f"grep -r --exclude='{_BASENAME}' foo src/*",
+            f"grep -r --exclude='{_BASENAME}' foo docs/x-opus-security-DETAIL",
+            f"git grep foo -- 'src/*' ':(exclude,glob){_DETAIL}'",
+            f"git grep foo -- docs/x-opus-security-DETAIL ':(exclude,glob){_DETAIL}'",
+        ],
+    )
+    def test_a_path_the_glob_could_match_voids_the_cover(self, command: str) -> None:
+        _denied(_handler(_DETAIL), _bash(command))
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"rg foo -g '!{_DETAIL}' src docs",
+            f"rg foo -g '!{_DETAIL}' -t md",
+            f"rg foo -g '!{_DETAIL}' README.md",
+            f"grep -r --exclude='{_BASENAME}' --exclude-dir=.git foo src",
+            f"git grep foo -- src docs ':(exclude,glob){_DETAIL}'",
+        ],
+    )
+    def test_directory_roots_and_narrowing_filters_stay_allowed(self, command: str) -> None:
+        assert _handler(_DETAIL).matches(_bash(command)) is False
