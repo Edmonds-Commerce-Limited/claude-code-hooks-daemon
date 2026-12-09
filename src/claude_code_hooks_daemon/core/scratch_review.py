@@ -416,6 +416,9 @@ class ReviewStore:
         cutoff = now - REVIEW_LIFETIME_HOURS * Timeout.SECONDS_PER_HOUR
         expired: set[str] = set()
         for target in self._records(_REQUESTS):
+            if not target.exists():
+                # A concurrent prune took it after the listing.
+                continue
             created = self._request_time(target)
             if created is not None and created < cutoff:
                 target.unlink(missing_ok=True)
@@ -426,8 +429,7 @@ class ReviewStore:
             for target in self._records(kind):
                 if target.stem in live:
                     continue
-                written = _mtime(target)
-                if target.stem in expired or (written is not None and written < cutoff):
+                if target.stem in expired or (target.exists() and _mtime(target) < cutoff):
                     target.unlink(missing_ok=True)
                     removed += 1
         return removed
@@ -463,12 +465,9 @@ class ReviewStore:
         return {str(name): str(archive_id) for name, archive_id in archived.items()}
 
 
-def _mtime(target: Path) -> float | None:
-    """``target``'s mtime; None when it is gone (a concurrent prune took it)."""
-    try:
-        return target.stat().st_mtime
-    except FileNotFoundError:
-        return None
+def _mtime(target: Path) -> float:
+    """``target``'s mtime. Raises FileNotFoundError when it is gone (a concurrent prune took it)."""
+    return target.stat().st_mtime
 
 
 def entry_git_state(path: Path) -> str:
