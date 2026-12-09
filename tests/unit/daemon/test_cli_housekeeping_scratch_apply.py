@@ -262,13 +262,17 @@ class TestTheStepFailsClosed:
         assert "refused" in err
         assert "nothing was removed" in err
 
-    def test_an_unreadable_directory_removes_nothing(
+    def test_an_unreadable_git_pointer_removes_nothing(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
+        # Which entries depend on which is unknown, so no entry may go; an entry whose
+        # walk merely did not finish only defers itself (test_cli_scratch_deferred_walk).
         now = time.time() + 3 * _DAY
         _due(tree, "old", now)
-        _due(tree, "locked", now)
-        assert _step(tree, now=now, scandir=tree.refusing_scandir("locked")) == 1
+        _due(tree, "broken", now)
+        tree.file("broken/.git", b"not a pointer\n")
+        tree.set_tree_mtime("broken", now - 5 * _DAY)
+        assert _step(tree, now=now) == 1
         assert not _store(_project(tree)).exists()
         assert (tree.root / "old" / "a.txt").read_bytes() == b"alpha"
         err = capsys.readouterr().err

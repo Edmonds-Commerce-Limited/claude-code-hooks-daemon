@@ -7182,12 +7182,16 @@ def run_scratch_sweep_apply_step(
     verb's human confirmation. The config is read as the daemon reads it
     (``.yaml``, then ``.yml``).
     It fails closed: a store refusal, an unreadable config, or a classification
-    that could not read everything, removes nothing and says why. It prints entry names and archive
+    that could not read what every entry depends on, removes nothing and says why.
+    An entry whose own walk did not finish (the walk deadline, the inode cap, an
+    unreadable directory) only defers itself: it is kept this run and listed as
+    deferred, and the rest are swept (issue #608). It prints entry names and archive
     ids, never contents. The keyword parameters exist for tests.
 
     Returns:
         0 when the run completed (whatever it removed); 1 when it refused.
     """
+    from claude_code_hooks_daemon.core import scratch_sweep
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
     from claude_code_hooks_daemon.daemon.housekeeping import SCRATCH_SWEEP_APPLY_STEP
 
@@ -7223,17 +7227,23 @@ def run_scratch_sweep_apply_step(
         store_checkout=_scratch_checkout(repo, repo)[1],
     )
     fresh = sources.classify(sweep_root)
-    if not fresh.complete:
-        return refused("the classification is incomplete: " + "; ".join(fresh.incomplete_reasons))
+    blocking = scratch_sweep.blocking_reasons(fresh)
+    if blocking:
+        return refused("the classification is incomplete: " + "; ".join(blocking))
     # pressure=None: due entries only, never the in-TTL ones pressure mode would pack.
     outcome = _scratch_apply_core(sources, sweep_root, None)
     if isinstance(outcome, str):
         return refused(outcome)
     result, sessions = outcome
-    _record_scratch_inventory(sources, sources.classify(sweep_root))
+    after = sources.classify(sweep_root)
+    _record_scratch_inventory(sources, after)
     relative = _scratch_relative_root(sources, sweep_root)[1]
     parts = [(relative, result), *((f"{relative}/{name}", sub) for name, sub in sessions)]
     _print_unconfirmed_apply(parts)
+    # Issue #608: an entry the apply pass's own walk could not finish was kept, never archived.
+    for root, part in parts:
+        for name in part.deferred:
+            print(f"  deferred: {root}/{name} (its walk did not finish; kept this run)")
     return 0
 
 
@@ -8097,8 +8107,10 @@ def _scratch_review_request(
 
     Only a top-level entry the sweep finds DISPOSABLE or UNCERTAIN (due or inside its
     TTL) may be nominated: a ``.scratch-keep``, PROTECTED, REFERENCED, STUCK or in-use
-    entry refuses the whole request. Nothing in the scratch root is changed.
+    entry refuses the whole request. An entry whose walk did not finish is dropped from
+    the request and named as deferred (issue #608). Nothing in the scratch root is changed.
     """
+    from claude_code_hooks_daemon.core import scratch_sweep
     from claude_code_hooks_daemon.core.scratch_review import ReviewError, new_request
     from claude_code_hooks_daemon.core.scratch_review_markers import REVIEWER_AGENT_TYPE
 
@@ -8110,12 +8122,23 @@ def _scratch_review_request(
     if refusal:
         return refused(refusal)
     report = sources.classify(sweep_root)
-    if not report.complete:
-        return refused("the classification is incomplete: " + "; ".join(report.incomplete_reasons))
+    blocking = scratch_sweep.blocking_reasons(report)
+    if blocking:
+        return refused("the classification is incomplete: " + "; ".join(blocking))
     rows = {row.name: row for row in report.rows}
+    # Issue #608: an entry the walk could not finish is dropped from this request and named.
+    deferred = [name for name in args.entries if name in rows and not rows[name].walk_complete]
+    for name in deferred:
+        print(
+            f"scratch-sweep request: deferred: {name} (its walk did not finish; kept this run)",
+            file=sys.stderr,
+        )
+    nominated = [name for name in args.entries if name not in deferred]
+    if not nominated:
+        return refused("every nominated entry was deferred; nominate them again in a later run")
     problems = [
         f"{name}: {why}"
-        for name in args.entries
+        for name in nominated
         for why in [
             "no such top-level entry" if name not in rows else _scratch_review_refusal(rows[name])
         ]
@@ -8123,7 +8146,7 @@ def _scratch_review_request(
     ]
     if problems:
         return refused("; ".join(problems))
-    entries = _scratch_review_facts(sweep_root, rows, list(args.entries))
+    entries = _scratch_review_facts(sweep_root, rows, nominated)
     if isinstance(entries, str):
         return refused(entries)
     relative = _scratch_relative_root(sources, sweep_root)[1]
