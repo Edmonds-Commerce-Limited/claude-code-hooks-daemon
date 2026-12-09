@@ -15,13 +15,14 @@ set -euo pipefail
 lifetime="${1:-10800}"
 interval=60
 
-# `status` exits 0 only for a live daemon, and for one it queries the daemon over its
-# socket (cmd_status -> _query_daemon_health), which is the activity that resets the
-# idle timer. The wrapper resolves its own interpreter. Output is captured so the
-# job log stays quiet; the reason for a failure is printed when the probe fails.
+# `ping` exits 0 only when the daemon ANSWERS a request over its socket (a live PID
+# and socket file are not enough: `status` passes for a hung daemon). That request is
+# the activity that resets the idle timer, and a degraded daemon that still answers
+# passes, so it is not restarted. The wrapper resolves its own interpreter. Output is
+# captured so the job log stays quiet; the reason is printed when the probe fails.
 probe() {
   local output
-  if output=$(./bin/hooks-daemon status 2>&1); then
+  if output=$(./bin/hooks-daemon ping 2>&1); then
     return 0
   fi
   echo "$output"
