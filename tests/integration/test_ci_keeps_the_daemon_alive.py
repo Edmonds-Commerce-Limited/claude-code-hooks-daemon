@@ -48,4 +48,5 @@ def test_the_script_exists_and_is_strict() -> None:
     text = (_REPO_ROOT / _SCRIPT).read_text(encoding="utf-8")
     assert "set -euo pipefail" in text
     assert "hooks-daemon start" in text
-    assert "untracked/daemon-*.sock" in text
+    assert "hooks-daemon ping" in text
+    assert "python" not in text.replace("HOOKS_DAEMON_PYTHON", "")
