@@ -23,6 +23,8 @@ from claude_code_hooks_daemon.core.scratch_repos import build_project_git
 from claude_code_hooks_daemon.core.scratch_sweep import (
     HashBudget,
     SweepReport,
+    blocking_reasons,
+    deferred_entries,
     render_table,
     report_json,
     run_sweep,
@@ -949,17 +951,38 @@ class TestCrossEntryDependencies:
         assert not report.complete
         assert any("alternates" in reason for reason in report.incomplete_reasons)
 
-    def test_an_entry_not_walked_to_the_end_makes_disposable_rows_stuck(
+    def test_an_entry_not_walked_to_the_end_holds_only_entries_with_git_data(
         self, tmp_path: Path
     ) -> None:
+        # Issue #608: its pointers could only lead into an entry holding git data.
         tree = build_scratch_tree(tmp_path)
         now = _now()
         tree.file("box/inner/a.txt")
         tree.file("cache/__pycache__/m.pyc", b"pyc")
+        tree.file("store/objects/pack/p.pack", b"pack")
         _old(tree, now)
         report = _sweep(tree, now=now, refused=("box/inner",))
-        assert _verdicts(report) == {"box": "STUCK", "cache": "STUCK"}
-        assert any("box was not walked" in reason for reason in report.incomplete_reasons)
+        verdicts = _verdicts(report)
+        assert (verdicts["box"], verdicts["cache"], verdicts["store"]) == (
+            "STUCK",
+            "DISPOSABLE",
+            "STUCK",
+        )
+        store = next(row for row in report.rows if row.name == "store")
+        assert any("box was not walked" in reason for reason in store.reasons)
+        assert not report.complete
+        assert blocking_reasons(report) == ()
+        assert deferred_entries(report) == ("box",)
+
+    def test_an_unreadable_pointer_still_blocks_the_whole_report(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("broken/.git", b"not a pointer\n")
+        tree.file("cache/__pycache__/m.pyc", b"pyc")
+        _old(tree, now)
+        report = _sweep(tree, now=now)
+        assert _verdicts(report)["cache"] == "STUCK"
+        assert any("git pointer(s) unknown" in reason for reason in blocking_reasons(report))
 
 
 _SESSION = "s-20261101T000000Z-abcdefgh"
