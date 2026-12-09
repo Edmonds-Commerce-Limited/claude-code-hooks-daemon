@@ -171,7 +171,7 @@ def build_surface(
     }
 
 
-def release_handler_names() -> dict[str, list[str]] | None:
+def release_handler_names() -> dict[str, list[str]]:
     """Every handler name the running release's ``ConfigValidator`` accepts, per event.
 
     The validator's own discovery (outside strict mode, as at daemon start),
@@ -179,10 +179,8 @@ def release_handler_names() -> dict[str, list[str]] | None:
     every ``HandlersConfig`` field, so an event with no handler package
     records an empty list: every name there is unknown to the release.
 
-    Returns None when the handler registry cannot be read, which
-    :func:`build_surface` turns into the models-only surface: a surface with
-    no handler names judges no handler name, where a partial list would call
-    a real handler unknown.
+    Raises whatever the registry raises; :func:`release_surface` is the
+    caller that degrades.
     """
     from claude_code_hooks_daemon.config.models import HandlersConfig
     from claude_code_hooks_daemon.config.validator import (
@@ -193,22 +191,32 @@ def release_handler_names() -> dict[str, list[str]] | None:
 
     names: dict[str, list[str]] = {}
     for event in HandlersConfig.model_fields:
-        try:
-            known = set(ConfigValidator.get_available_handlers(event))
-        except Exception as exc:
-            log_and_continue(
-                _LOGGER,
-                exc,
-                reason=(
-                    f"handler registry unreadable for {event}; the config surface "
-                    "records no handler names"
-                ),
-            )
-            return None
+        known = set(ConfigValidator.get_available_handlers(event))
         known |= set(RETIRED_HANDLERS)
         known |= set(HANDLER_KEY_ALIASES.get(event, {}))
         names[event] = sorted(known)
     return names
+
+
+def release_surface() -> dict[str, Any]:
+    """The surface of the running release: its ``Config`` and its handler names.
+
+    A handler registry that cannot be read is logged and the models-only
+    surface returned: a surface with no handler names judges no handler name,
+    where a partial list would call a real handler unknown.
+    """
+    from claude_code_hooks_daemon.config.models import Config
+
+    try:
+        names: dict[str, list[str]] | None = release_handler_names()
+    except Exception as exc:
+        log_and_continue(
+            _LOGGER,
+            exc,
+            reason="handler registry unreadable; the config surface records no handler names",
+        )
+        names = None
+    return build_surface(Config, handler_names=names)
 
 
 def render_surface(surface: dict[str, Any]) -> str:

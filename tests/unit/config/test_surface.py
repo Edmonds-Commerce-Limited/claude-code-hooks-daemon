@@ -33,6 +33,7 @@ from claude_code_hooks_daemon.config.surface import (
     SURFACE_FORMAT_VERSION,
     build_surface,
     release_handler_names,
+    release_surface,
     render_surface,
 )
 from claude_code_hooks_daemon.constants.handlers import HANDLER_KEY_ALIASES, RETIRED_HANDLERS
@@ -299,7 +300,6 @@ class TestHandlerNames:
 
     def test_release_names_come_from_the_registry(self) -> None:
         names = release_handler_names()
-        assert names is not None
         assert set(names) == set(models.HandlersConfig.model_fields)
         assert "destructive_git" in names["pre_tool_use"]
         assert "guard_config_commit_gate" in names["pre_tool_use"]
@@ -307,7 +307,6 @@ class TestHandlerNames:
 
     def test_release_names_include_aliases_and_retired_names(self) -> None:
         names = release_handler_names()
-        assert names is not None
         for event, aliases in HANDLER_KEY_ALIASES.items():
             assert set(aliases) <= set(names[event])
         for event_names in names.values():
@@ -315,9 +314,13 @@ class TestHandlerNames:
 
     def test_release_names_are_sorted_and_unique(self) -> None:
         names = release_handler_names()
-        assert names is not None
         for event_names in names.values():
             assert event_names == sorted(set(event_names))
+
+    def test_the_release_surface_carries_the_registry_names(self) -> None:
+        handlers = release_surface()["root"]["fields"]["handlers"]
+        assert handlers["unknown_keys"] == "degraded"
+        assert "destructive_git" in handlers["fields"]["pre_tool_use"]["handler_names"]
 
     def test_a_registry_failure_degrades_to_the_models_only_surface(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -329,11 +332,9 @@ class TestHandlerNames:
 
         monkeypatch.setattr(ConfigValidator, "get_available_handlers", staticmethod(_broken))
         with caplog.at_level(logging.WARNING):
-            names = release_handler_names()
-        assert names is None
+            built = release_surface()
         assert "handler package failed to import" in caplog.text
-        handlers = build_surface(Config, handler_names=names)["root"]["fields"]["handlers"]
-        assert "unknown_keys" not in handlers
+        assert built == build_surface(Config)
 
 
 class TestNeverStricterThanTheModels:
