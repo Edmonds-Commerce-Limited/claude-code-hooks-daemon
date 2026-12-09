@@ -94,6 +94,26 @@ def test_a_git_rm_pathspec_that_could_match_a_recursive_env_glob_is_denied(
     assert _matches(tmp_path, ["**/.env", *MIXED], command) is True
 
 
+_DENIED_ENV_SPECS = [
+    "git rm '*/.env'",
+    "git rm '**/.env'",
+    "git rm ':(glob)**/.env'",
+    "git rm 'su?/.env'",
+]
+
+
+@pytest.mark.parametrize("command", _DENIED_ENV_SPECS)
+@pytest.mark.parametrize(
+    "paths",
+    [["**/.env"], [".env.*.local", "config/*.key", "secrets/**", "**/.env"]],
+    ids=["recursive-only", "all-four"],
+)
+def test_a_pathspec_wildcard_reaching_a_recursive_env_glob_is_denied(
+    tmp_path: Path, paths: list[str], command: str
+) -> None:
+    assert _matches(tmp_path, paths, command) is True
+
+
 def test_an_exclusion_alone_after_a_subcommand_is_still_the_whole_tree(tmp_path: Path) -> None:
     assert _matches(tmp_path, MIXED, "git restore -- ':!src/gen'") is True
     assert _matches(tmp_path, MIXED, "git -C sub restore ':!src/gen'") is True

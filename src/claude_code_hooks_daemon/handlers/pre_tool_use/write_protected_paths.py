@@ -600,14 +600,20 @@ def _could_match(token: Sequence[str], listed: Sequence[str], *, dotted: bool = 
     if not listed:
         return False
     if listed[0] == _RECURSIVE:
-        # A git pathspec's trailing wildcard names files, not a directory to search below.
-        absorbs = not (dotted and _WILDCARDS.search(token[0]))
+        # A git pathspec's trailing wildcard names files, not a directory to search below;
+        # a wildcard with more components after it can stand for any directory depth.
+        absorbs = not (dotted and len(token) == 1 and _WILDCARDS.search(token[0]))
         return _could_match(token, listed[1:], dotted=dotted) or (
             absorbs and _could_match(token[1:], listed, dotted=dotted)
         )
-    return _segment_could_match(token[0], listed[0], dotted=dotted) and _could_match(
-        token[1:], listed[1:], dotted=dotted
-    )
+    if not _segment_could_match(token[0], listed[0], dotted=dotted):
+        return False
+    if _could_match(token[1:], listed[1:], dotted=dotted):
+        return True
+    # Git's own pathspec `*` also crosses `/`: a wildcard with components after it may
+    # span several listed directories.
+    spans = dotted and len(token) > 1 and "*" in token[0]
+    return spans and _could_match(token, listed[1:], dotted=dotted)
 
 
 #: A git pathspec's magic prefix: ``:(glob,top)`` or the short form ``:/``, ``:!``, ``:^``.
