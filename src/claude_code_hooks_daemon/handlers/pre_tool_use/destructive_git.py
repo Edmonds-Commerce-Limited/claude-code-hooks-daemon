@@ -1094,13 +1094,15 @@ def _tracked_name(directory: Path, name: str) -> str | None:
 
 _WILDCARD_ONLY: Final[re.Pattern[str]] = re.compile(r"[*?\[\]!/]*")
 _RECURSIVE: Final[str] = "**"
+_GLOB_META: Final[re.Pattern[str]] = re.compile(r"[*?\[\]]")
 
 
 def generated_paths_problem(value: object) -> str | None:
     """Why ``value`` cannot be the `generated_paths` option, or None when it can.
 
     It must be a list of strings, each a repository-root-relative pattern holding at
-    least one literal character (so `*`, `**` and `**/*` are refused) and no `.` or `..`
+    least one literal character (so `*`, `**` and `**/*` are refused), a first segment with
+    no glob character (so every pattern is rooted in a literal name), and no `.` or `..`
     segment. `**` may only end a pattern.
     """
     if not isinstance(value, list):
@@ -1111,6 +1113,8 @@ def generated_paths_problem(value: object) -> str | None:
         segments = entry.strip("/").split(_PATH_SEPARATOR)
         if _WILDCARD_ONLY.fullmatch(entry):
             return f"entry {entry!r} would match every file"
+        if _GLOB_META.search(segments[0]):
+            return f"entry {entry!r} must start with a literal directory or file name"
         if any(part in _NON_NAMING_COMPONENTS for part in segments):
             return f"entry {entry!r} is not a clean repository-relative path"
         if _RECURSIVE in segments[:-1]:

@@ -192,3 +192,29 @@ class TestConfigHandling:
     def test_unclean_pattern_turns_the_allowance_off(self, repo: Path, pattern: str) -> None:
         handler = _handler([pattern, "config/ref.md"])
         assert _decision(handler, "git restore config/ref.md", repo) == Decision.DENY
+
+class TestPatternsRootedInALiteralName:
+    @pytest.mark.parametrize("pattern", ["[!.]*/**", "[a-z]*/**", "c*/ref.md", "?onfig/ref.md", "*.md"])
+    def test_glob_in_the_first_segment_turns_the_allowance_off(
+        self, repo: Path, pattern: str
+    ) -> None:
+        handler = _handler([pattern])
+        assert _decision(handler, "git checkout -- src/a.py", repo) == Decision.DENY
+        assert _decision(handler, "git restore config/ref.md", repo) == Decision.DENY
+
+    def test_glob_in_the_first_segment_logs_a_warning(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _decision(_handler(["[a-z]*/**"]), "git restore config/ref.md", repo)
+        assert "literal directory or file name" in caplog.text
+
+    def test_a_literal_directory_with_a_glob_below_it_still_works(self, repo: Path) -> None:
+        generated = repo / "docs" / "generated"
+        generated.mkdir(parents=True)
+        (generated / "ref.md").write_text("committed\n")
+        _git(repo, "add", "-f", "docs/generated/ref.md")
+        _git(repo, "commit", "-m", "generated")
+        (generated / "ref.md").write_text("regenerated\n")
+        handler = _handler(["docs/generated/*.md"])
+        assert _decision(handler, "git restore docs/generated/ref.md", repo) == Decision.ALLOW
+        assert _decision(handler, "git restore config/ref.md", repo) == Decision.DENY
