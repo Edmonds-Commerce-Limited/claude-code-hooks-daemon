@@ -43,6 +43,11 @@ from claude_code_hooks_daemon.core.branch_records import (
 )
 from claude_code_hooks_daemon.core.handler_bases import WorktreeCreateHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule
+from claude_code_hooks_daemon.core.single_branch import (
+    EPHEMERAL_EXPIRED_FIX,
+    expired_lines,
+    expired_unlanded,
+)
 from claude_code_hooks_daemon.core.worktree_naming import worktree_dir_name, worktree_path
 from claude_code_hooks_daemon.core.worktree_seed import (
     SEED_MODE_COPY,
@@ -348,21 +353,41 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 "every prune from this side until a human prunes it",
             )
 
+    @staticmethod
+    def _branch_rule_pointer(rule: str) -> str:
+        """The refusal's first line: which branch rule refused, and where its fix is."""
+        return (
+            f"Branch rule {rule} refused this; "
+            f"`{daemon_cli_command_for_docs('explain-rule', rule)}` names the fix."
+        )
+
     def _judge_branch_cap(self, root: Path, branch: str) -> None:
         """Refuse the creation at ``branches.wip.cap``; log any warning.
 
         The event's answer is a path and nothing else, so a refusal is a raise
         (a non-zero exit aborts creation) and a warning can only be logged.
         """
+        if self._branches.is_single_branch:
+            # Plan 00654: the pools do not apply; an expired, unlanded sub-agent
+            # branch is the one thing that holds the next one back.
+            expired = expired_unlanded(root, self._branches)
+            if expired:
+                raise BranchCapError(
+                    "\n".join(
+                        [
+                            self._branch_rule_pointer(RuleID.BRANCH_EPHEMERAL_EXPIRED),
+                            *expired_lines(expired),
+                            f"Fix: {EPHEMERAL_EXPIRED_FIX}.",
+                        ]
+                    ),
+                    RuleID.BRANCH_EPHEMERAL_EXPIRED,
+                )
+            return
         labels = read_labels(root / LABELS_RELATIVE_PATH)
         verdict = creation_verdict(root, self._branches, branch, labels=labels)
         if verdict.decision == "deny":
             rule = verdict.rule_id or RuleID.BRANCH_WIP_CAP
-            pointer = (
-                f"Branch rule {rule} refused this; "
-                f"`{daemon_cli_command_for_docs('explain-rule', rule)}` names the fix."
-            )
-            raise BranchCapError("\n".join([pointer, *verdict.lines]), rule)
+            raise BranchCapError("\n".join([self._branch_rule_pointer(rule), *verdict.lines]), rule)
         for line in verdict.lines:
             logger.warning("worktree_create: %s", line)
 

@@ -89,6 +89,13 @@ class RuleID:
     #: creating a branch while the merged-not-deleted pool is past its cap or holds a stale branch.
     BRANCH_MERGED_POOL: str = "R-BRANCH-MERGED-POOL"
 
+    #: creating a named branch while ``branches.mode`` is ``single-branch``.
+    BRANCH_SINGLE_BRANCH_MODE: str = "R-BRANCH-SINGLE-BRANCH-MODE"
+
+    #: a sub-agent worktree creation in single-branch mode while an earlier sub-agent branch
+    #: is past ``branches.ephemeral_ttl_hours`` and not landed.
+    BRANCH_EPHEMERAL_EXPIRED: str = "R-BRANCH-EPHEMERAL-EXPIRED"
+
     #: a stop that leaves a dirty worktree, unpushed commits or a merged branch behind.
     BRANCH_STOP_GUARD: str = "R-BRANCH-STOP-GUARD"
 

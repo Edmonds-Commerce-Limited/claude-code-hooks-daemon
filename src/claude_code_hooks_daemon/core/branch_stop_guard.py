@@ -48,6 +48,11 @@ from claude_code_hooks_daemon.core.branch_park import (
 from claude_code_hooks_daemon.core.branch_records import touched_by_session
 from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_reflog, reflog_args
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
+from claude_code_hooks_daemon.core.single_branch import (
+    EPHEMERAL_EXPIRED,
+    ephemeral_state,
+    is_ephemeral,
+)
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -102,6 +107,7 @@ class StopCheck(StrEnum):
     META_UNCOMMITTED = "uncommitted plan work in the meta worktree"
     META_UNPUSHED = "unpushed commits on the meta branch"
     OVERDUE_KEEP = "kept for completion and overdue"
+    EPHEMERAL_EXPIRED = "sub-agent worktree branch past its TTL and not landed"
 
 
 @dataclass(frozen=True)
@@ -224,7 +230,10 @@ def _scope(touches: dict[str, set[str]], agent_id: str | None) -> tuple[set[str]
 def _judgeable(record: BranchRecord | None, config: BranchesConfig) -> bool:
     if record is None or record.local_tip is None or record.state in _NEVER_JUDGED:
         return False
-    return config.stop_guard.include_default or record.state not in _LINES
+    # Plan 00654: in single-branch mode the default branch is where the work is.
+    return (
+        config.stop_guard.include_default or config.is_single_branch or record.state not in _LINES
+    )
 
 
 def _merged_commands(
@@ -684,6 +693,18 @@ def _judge_branch(
     return [replace(f, note=f.note or note) for f in found], finished
 
 
+def _ephemeral_findings(
+    repo: Path, record: BranchRecord, config: BranchesConfig
+) -> list[StopFinding]:
+    """An expired, unlanded ephemeral branch, with the landing that finishes it; else none."""
+    if ephemeral_state(repo, config, record.name) != EPHEMERAL_EXPIRED:
+        return []
+    command = f"git -C {shlex.quote(str(repo))} merge {shlex.quote(record.name)}"
+    return [
+        StopFinding(record.name, StopCheck.EPHEMERAL_EXPIRED, record.local_tip or "", (command,))
+    ]
+
+
 def _shared_main_finding(finding: StopFinding) -> StopFinding:
     """A finding in the main checkout a sub-agent shares: its dirt holds, worded neutrally.
 
@@ -757,6 +778,11 @@ def _branch_findings(
                     worktree=record.worktree,
                 )
             )
+    if config.is_single_branch and (subagent or not merged) and is_ephemeral(repo, record.name):
+        # Plan 00654: a sub-agent worktree branch is local by design, so it is never
+        # asked to push; it must land within its TTL, and worktree_remove deletes it.
+        findings.extend(_ephemeral_findings(repo, record, config))
+        return findings, finished
     if merged:
         if handoff or _is_kept(record, config):
             return findings, finished

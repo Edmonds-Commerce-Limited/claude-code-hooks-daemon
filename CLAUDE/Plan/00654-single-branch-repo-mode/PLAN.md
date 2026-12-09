@@ -133,14 +133,14 @@ evacuation path that exists today.
 - [x] ✅ **Task 2.1**: `human_approval_check`: a push to the default branch is not an act in
   single-branch mode. Tests cover `git push`, `git push origin main`, `HEAD:main`, a push of
   another branch (still an act), `--force` (still `destructive_git`), and a delete (still an act).
-- [ ] ⬜ **Task 2.2**: `branch_creation_guard` + rule `R-BRANCH-SINGLE-BRANCH-MODE`: every creation
+- [x] ✅ **Task 2.2**: `branch_creation_guard` + rule `R-BRANCH-SINGLE-BRANCH-MODE`: every creation
   route refused; isolated dispatch allowed; feature-branch mode unchanged (regression tests).
-- [ ] ⬜ **Task 2.3**: `worktree_create`: record ephemeral branches; refuse while an expired
+- [x] ✅ **Task 2.3**: `worktree_create`: record ephemeral branches; refuse while an expired
   unlanded one exists.
 
 ### Phase 3: Stop and hygiene
 
-- [ ] ⬜ **Task 3.1**: Stop guards: default branch judged; sub-agent ephemeral branch judged as
+- [x] ✅ **Task 3.1**: Stop guards: default branch judged; sub-agent ephemeral branch judged as
   landed-or-within-TTL, never "push it".
 - [ ] ⬜ **Task 3.2**: `branch_sweep`, pool advisors, `git_upstream_checker` mode default.
 

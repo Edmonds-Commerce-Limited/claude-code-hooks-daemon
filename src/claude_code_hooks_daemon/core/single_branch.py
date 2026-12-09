@@ -38,6 +38,17 @@ EPHEMERAL_LANDED: Final[str] = "landed"
 EPHEMERAL_LIVE: Final[str] = "live"
 EPHEMERAL_EXPIRED: Final[str] = "expired"
 
+#: How a named branch is avoided in single-branch mode (the creation deny's fix).
+SINGLE_BRANCH_FIX: Final[str] = (
+    "commit on the default branch and push it; for parallel work dispatch a sub-agent "
+    'with `isolation: "worktree"`, whose branch the daemon makes and lands'
+)
+#: How an expired ephemeral branch is cleared (the creation deny's fix).
+EPHEMERAL_EXPIRED_FIX: Final[str] = (
+    "land each listed branch on the default branch (a fast-forward or a true merge) and "
+    "remove its worktree, or evacuate it and delete it; only then dispatch the next one"
+)
+
 _SECONDS_PER_HOUR: Final[int] = 3600
 _BRANCH_PREFIX: Final[str] = "branch."
 _ROUTE_SUFFIX: Final[str] = "." + ROUTE_KEY.lower()
@@ -62,7 +73,8 @@ def _created(repo: Path, name: str) -> float | None:
         return None
 
 
-def _ref_exists(repo: Path, name: str) -> bool:
+def local_branch_exists(repo: Path, name: str) -> bool:
+    """Whether ``refs/heads/<name>`` exists in ``repo``."""
     return run_git(repo, "show-ref", "--verify", "--quiet", branch_ref(name)).returncode == 0
 
 
@@ -82,7 +94,7 @@ def ephemeral_branches(repo: Path) -> list[EphemeralBranch]:
         if value.strip() != WORKTREE_CREATE_ROUTE or not key.endswith(_ROUTE_SUFFIX):
             continue
         name = key[len(_BRANCH_PREFIX) : -len(_ROUTE_SUFFIX)]
-        if name and _ref_exists(repo, name):
+        if name and local_branch_exists(repo, name):
             names.append(name)
     return [EphemeralBranch(name, _created(repo, name)) for name in sorted(set(names))]
 
@@ -130,6 +142,15 @@ def ephemeral_state(
     branch = EphemeralBranch(name, _created(repo, name))
     default = resolve_default_branch(config, repo)
     return _state(repo, config, branch, default, time.time() if now is None else now)
+
+
+def expired_lines(branches: list[EphemeralBranch]) -> list[str]:
+    """One line per expired, unlanded ephemeral branch, for a deny or a report."""
+    return [
+        f"{branch.name}: sub-agent worktree branch past branches.ephemeral_ttl_hours, "
+        "not landed on the default branch"
+        for branch in branches
+    ]
 
 
 def expired_unlanded(

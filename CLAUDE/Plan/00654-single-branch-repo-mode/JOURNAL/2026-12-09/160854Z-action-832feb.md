@@ -1,0 +1,3 @@
+## 16:08 · action · — — Tasks 2.2, 2.3, 3.1
+
+Tasks 2.2, 2.3 and 3.1 landed. branch_creation_guard denies every named Bash creation in single-branch mode under R-BRANCH-SINGLE-BRANCH-MODE and admits an isolated dispatch unless an ephemeral branch is expired and unlanded (R-BRANCH-EPHEMERAL-EXPIRED); the pools are not judged in that mode. worktree_create raises the same expired refusal. The stop judgement reads the default branch in single-branch mode and judges an ephemeral branch as landed-or-within-TTL with a merge remedy, never a push. A hand-made branch is still asked to push. Context budget reached; HANDOFF.md lists Tasks 3.2, 4.1, 4.2.

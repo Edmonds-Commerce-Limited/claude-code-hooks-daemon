@@ -42,6 +42,13 @@ from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+from claude_code_hooks_daemon.core.single_branch import (
+    EPHEMERAL_EXPIRED_FIX,
+    SINGLE_BRANCH_FIX,
+    expired_lines,
+    expired_unlanded,
+    local_branch_exists,
+)
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_branch_creation import (
@@ -133,6 +140,32 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 "  `branches.merged.max_age_days`. A branch a worktree holds is not stale."
             ),
         )
+        self._single_branch_rule = Rule(
+            rule_id=RuleID.BRANCH_SINGLE_BRANCH_MODE,
+            blocked="creating a named branch while `branches.mode` is `single-branch`",
+            why="This repository's workflow is commit on the default branch and push; a "
+            "named branch is the branching the mode exists to avoid",
+            fix=SINGLE_BRANCH_FIX[0].upper() + SINGLE_BRANCH_FIX[1:],
+            verbose=(
+                "WHY:\n"
+                "  Only the daemon's own sub-agent worktree branch is allowed in this mode:\n"
+                "  it is local, never pushed, and lands on the default branch within\n"
+                "  `branches.ephemeral_ttl_hours`."
+            ),
+        )
+        self._ephemeral_rule = Rule(
+            rule_id=RuleID.BRANCH_EPHEMERAL_EXPIRED,
+            blocked="a sub-agent worktree dispatch in single-branch mode while an earlier "
+            "sub-agent branch is past `branches.ephemeral_ttl_hours` and not landed",
+            why="An ephemeral branch that outlives its TTL unlanded is work about to be lost "
+            "or forgotten; new parallel work waits until it is landed",
+            fix=EPHEMERAL_EXPIRED_FIX[0].upper() + EPHEMERAL_EXPIRED_FIX[1:],
+            verbose=(
+                "WHY:\n"
+                "  Landed means the default branch holds the branch tip (a fast-forward\n"
+                "  or a true merge). A branch with no recorded creation time is expired."
+            ),
+        )
         self._rules_by_id: dict[str, Rule] = {
             RuleID.BRANCH_DORMANT: self._dormant_rule,
             RuleID.BRANCH_PARKED_POOL: self._parked_rule,
@@ -142,7 +175,14 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
 
     def get_rules(self) -> list[Rule]:
         """Return the Rules backing this handler's deny paths."""
-        return [self._rule, self._dormant_rule, self._parked_rule, self._merged_rule]
+        return [
+            self._rule,
+            self._dormant_rule,
+            self._parked_rule,
+            self._merged_rule,
+            self._single_branch_rule,
+            self._ephemeral_rule,
+        ]
 
     def _project_root(self) -> Path:
         if self._project_root_override is not None:
@@ -215,8 +255,37 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     lines.append(nested)
         return lines
 
+    def _single_branch_result(self, hook_input: dict[str, Any]) -> GatingResult:
+        """Single-branch mode: refuse a named branch; let an isolated dispatch through
+        unless an earlier sub-agent branch expired unlanded. The pools are not judged."""
+        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        if self._is_isolated_dispatch(hook_input):
+            expired = expired_unlanded(cwd, self._branches)
+            if not expired:
+                return GatingResult(decision=Decision.ALLOW)
+            reason = "\n".join(
+                [self._formatter.headline(self._ephemeral_rule), "", *expired_lines(expired)]
+            )
+            return GatingResult(decision=Decision.DENY, reason=reason)
+        named = [
+            creation.name
+            for creation in created_branches(get_bash_command(hook_input) or "")
+            if not local_branch_exists(
+                self._creation_directory(creation.invocation, cwd), creation.name
+            )
+        ]
+        if not named:
+            return GatingResult(decision=Decision.ALLOW)
+        lines = [
+            f"{name}: a named branch; this repository works on its default branch" for name in named
+        ]
+        reason = "\n".join([self._formatter.headline(self._single_branch_rule), "", *lines])
+        return GatingResult(decision=Decision.DENY, reason=reason)
+
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny at the cap in block mode; otherwise allow with any warning lines."""
+        if self._branches.is_single_branch:
+            return self._single_branch_result(hook_input)
         verdicts = self._verdicts(hook_input)
         lines = [line for verdict in verdicts for line in verdict.lines]
         advice = self._practice_advisories(hook_input)
