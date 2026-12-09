@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Final
 
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+
 #: The shipped reviewer agent a scratch review prompt must be dispatched to.
 REVIEWER_AGENT_TYPE: Final[str] = "hooks-daemon-scratch-sweep-reviewer"
 
@@ -25,6 +27,21 @@ def prompt_nonce(prompt: str) -> str | None:
     """The nonce of a well-formed scratch review prompt's first line, else None."""
     match = _PROMPT_FIRST_LINE.fullmatch(prompt.split("\n", 1)[0])
     return match.group(1) if match else None
+
+
+def reviewed_route_advice() -> str:
+    """The reviewed clearing route as one sentence, for advice shown over the block cap.
+
+    ``scratch-sweep --apply`` waits for a human at a terminal; this route does not.
+    """
+    request = daemon_cli_command_for_docs("scratch-sweep", "request")
+    apply = daemon_cli_command_for_docs("scratch-sweep", "apply", "--reviewed")
+    return (
+        "With no human at a terminal, clear in-TTL entries through the reviewed route: "
+        f'`{request} <entry...> --reason "<why>"`, dispatch the prompt it prints to the '
+        f"{REVIEWER_AGENT_TYPE} agent, then `{apply} <request-id>` archives, restorably, "
+        "only the entries the reviewer approved."
+    )
 
 
 def is_scratch_review_dispatch(subagent_type: str, prompt: str) -> bool:

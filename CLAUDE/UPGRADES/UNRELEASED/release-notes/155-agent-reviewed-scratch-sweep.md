@@ -21,3 +21,7 @@ request read (device, inode and birth time), must have been idle for `scratch.ca
 judged again when claimed: a `.scratch-keep` added since, a process working inside it or a tracked file naming it
 keeps it. No other entry, no session directory and no archive expiry is touched. The archive ids are printed and
 recorded in `untracked/scratch-review/applied/`; each restores with `hooks-daemon scratch-sweep restore <archive-id>`.
+
+Over the block cap, the R-SCRATCH-CAP deny, its handler guidance and the session-start cap advice now name this
+route (request, the reviewer agent, then `apply --reviewed`) beside `scratch-sweep --apply`, which still needs a
+human at a terminal.
