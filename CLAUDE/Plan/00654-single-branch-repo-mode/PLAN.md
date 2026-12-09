@@ -1,6 +1,6 @@
 # Plan 00654: single branch repo mode
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-09
 **Owner**: dev
 **Priority**: Medium
@@ -121,16 +121,16 @@ evacuation path that exists today.
 
 ### Phase 1: Config
 
-- [ ] ⬜ **Task 1.1**: TDD: `branches.mode` (`feature-branch` | `single-branch`) and
+- [x] ✅ **Task 1.1**: TDD: `branches.mode` (`feature-branch` | `single-branch`) and
   `branches.ephemeral_ttl_hours` on `BranchesConfig`; validation refuses single-branch with
   `worktree.merge_to_main_requires_human_approval: true`. Tests in
   `tests/unit/config/` first.
-- [ ] ⬜ **Task 1.2**: Ephemeral-branch record (written by `worktree_create`, read by the guards),
+- [x] ✅ **Task 1.2**: Ephemeral-branch record (written by `worktree_create`, read by the guards),
   beside the existing branch touch records.
 
 ### Phase 2: Gates
 
-- [ ] ⬜ **Task 2.1**: `human_approval_check`: a push to the default branch is not an act in
+- [x] ✅ **Task 2.1**: `human_approval_check`: a push to the default branch is not an act in
   single-branch mode. Tests cover `git push`, `git push origin main`, `HEAD:main`, a push of
   another branch (still an act), `--force` (still `destructive_git`), and a delete (still an act).
 - [ ] ⬜ **Task 2.2**: `branch_creation_guard` + rule `R-BRANCH-SINGLE-BRANCH-MODE`: every creation

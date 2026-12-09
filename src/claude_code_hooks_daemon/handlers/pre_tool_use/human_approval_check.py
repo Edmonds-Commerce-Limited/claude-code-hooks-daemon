@@ -37,6 +37,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import (
     HandlerID,
     HandlerTag,
@@ -48,6 +49,7 @@ from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision, GatingResult
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule
+from claude_code_hooks_daemon.core.single_branch import is_ephemeral
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.handlers.pre_tool_use.dangerous_permissions import (
     sets_world_writable,
@@ -65,8 +67,8 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
 )
-from claude_code_hooks_daemon.utils.git_repo import GitRepo
-from claude_code_hooks_daemon.utils.git_sync import default_branch
+from claude_code_hooks_daemon.utils.git_repo import GitRepo, run_git
+from claude_code_hooks_daemon.utils.git_sync import default_branch, resolve_default_branch
 from claude_code_hooks_daemon.utils.human_approval import (
     DEFAULT_VERIFIER,
     ActClass,
@@ -311,16 +313,116 @@ def moves_main(command: str, cwd: Path) -> bool:
     return False
 
 
-def classify_acts(command: str, cwd: Path) -> frozenset[ActClass]:
+#: Push flags that change nothing about where the push lands (single-branch mode).
+_PLAIN_PUSH_FLAGS: Final[frozenset[str]] = frozenset(
+    {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--porcelain", "--progress"}
+)
+#: Merge flags a landing may carry; ``--squash`` and the rest keep the act.
+_LANDING_MERGE_FLAGS: Final[frozenset[str]] = frozenset(
+    {"--ff", "--ff-only", "--no-ff", "--no-edit", "-q", "--quiet", "--continue"}
+)
+
+
+def _checked_out(directory: Path) -> str | None:
+    result = run_git(directory, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def _push_lands_on_default(
+    run: GitInvocation, cwd: Path, branches: BranchesConfig, default: str
+) -> bool:
+    """Whether one ``git push`` run sends only the default branch to the configured remote.
+
+    No refspec pushes the checked-out branch, as does ``HEAD``; a refspec
+    names its destination after ``:``. A force (``--force``, a ``+`` refspec),
+    ``--all``/``--tags``/``--mirror``, a delete, another remote, an unreadable
+    word or an unplaceable directory keeps the act (fail closed).
+    """
+    if run.subcommand != "push" or placement_problem(run, cwd) is not None:
+        return False
+    if any(word.startswith("-") and word not in _PLAIN_PUSH_FLAGS for word in run.arguments):
+        return False
+    positionals = _positionals(run.arguments)
+    if any(_is_unreadable(word) for word in positionals):
+        return False
+    if positionals and positionals[0] != branches.remote:
+        return False
+    current = _checked_out(invocation_directory(run, cwd))
+    for spec in positionals[1:] or ["HEAD"]:
+        if spec.startswith("+"):
+            return False
+        source, sep, destination = spec.partition(":")
+        target = destination if sep else source
+        if not target or (sep and not source):
+            return False
+        if target == "HEAD":
+            target = current or ""
+        if target.removeprefix(_HEADS) != default:
+            return False
+    return True
+
+
+def _lands_ephemeral(run: GitInvocation, cwd: Path) -> bool:
+    """Whether one ``git merge`` run lands only daemon-made ephemeral branches."""
+    if run.subcommand != "merge" or placement_problem(run, cwd) is not None:
+        return False
+    if any(word.startswith("-") and word not in _LANDING_MERGE_FLAGS for word in run.arguments):
+        return False
+    names = _positionals(run.arguments)
+    directory = invocation_directory(run, cwd)
+    return bool(names) and all(
+        not _is_unreadable(name) and is_ephemeral(directory, name) for name in names
+    )
+
+
+def _single_branch_exempt(
+    command: str, cwd: Path, runs: list[GitInvocation], branches: BranchesConfig
+) -> frozenset[ActClass]:
+    """The acts ``branches.mode: single-branch`` takes off this command (Plan 00654).
+
+    PUSH when every push run lands on the default branch; MERGE_MAIN when the
+    only branch movers are merges of ephemeral branches. A command that switches
+    branches is not read past the switch, so it exempts nothing.
+    """
+    if not branches.is_single_branch or any(run.subcommand in _SWITCHERS for run in runs):
+        return frozenset()
+    default = resolve_default_branch(branches, cwd)
+    if default is None:
+        return frozenset()
+    exempt: set[ActClass] = set()
+    pushes = [run for run in runs if run.subcommand in _PUSH_SUBCOMMANDS]
+    if pushes and all(_push_lands_on_default(run, cwd, branches, default) for run in pushes):
+        exempt.add(ActClass.PUSH)
+    movers = [
+        run
+        for run in runs
+        if _moves_checked_out_branch(run.subcommand, run.arguments)
+        or _moves_named_main_ref(run.subcommand, run.arguments, frozenset({default}))
+    ]
+    plain_git = not is_pr_merge(command) and not any(
+        _GH_API_MERGE.search(segment) for segment in command_position_segments(command)
+    )
+    if movers and plain_git and all(_lands_ephemeral(run, cwd) for run in movers):
+        exempt.add(ActClass.MERGE_MAIN)
+    return frozenset(exempt)
+
+
+def classify_acts(
+    command: str, cwd: Path, branches: BranchesConfig | None = None
+) -> frozenset[ActClass]:
     """The act classes ``command`` runs. Text it only prints names none.
 
     A merge into main is ``gh pr merge`` (always: it lands on the pull
     request's base whatever the local checkout), a ``gh api`` merge, or
     anything :func:`moves_main` reports. A merge this reading names but
     cannot place in any git run still counts unless the checkout is a
-    definite no (fail closed).
+    definite no (fail closed). Under ``branches.mode: single-branch`` a push
+    of the default branch and an ephemeral branch's landing are not acts.
     """
     runs = git_invocations(command)
+    exempt = _single_branch_exempt(command, cwd, runs, branches) if branches else frozenset()
     acts: set[ActClass] = set()
     if any(run.subcommand in _PUSH_SUBCOMMANDS for run in runs):
         acts.add(ActClass.PUSH)
@@ -328,9 +430,9 @@ def classify_acts(command: str, cwd: Path) -> frozenset[ActClass]:
         acts.add(ActClass.DELETE)
     if sets_world_writable(command):
         acts.add(ActClass.PERMISSION)
-    if _merges_into_main(command, cwd, runs):
+    if ActClass.MERGE_MAIN not in exempt and _merges_into_main(command, cwd, runs):
         acts.add(ActClass.MERGE_MAIN)
-    return frozenset(acts)
+    return frozenset(acts - exempt)
 
 
 def _merges_into_main(command: str, cwd: Path, runs: list[GitInvocation]) -> bool:
@@ -401,6 +503,8 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
         )
         # Injected by the registry from the `team_seat:` block.
         self._team_seat: TeamSeatConfig | None = None
+        # Injected by the registry from the `branches:` block (Plan 00654 mode).
+        self._branches: BranchesConfig = BranchesConfig()
         self._resolver: _SeatResolver | None = None
         self._verifier: Verifier = DEFAULT_VERIFIER
         self._records: ApprovalRecords = _RECORDS
@@ -472,7 +576,11 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
         if not armed:
             return False
         try:
-            return bool(classify_acts(get_bash_command(hook_input) or "", self._cwd(hook_input)))
+            return bool(
+                classify_acts(
+                    get_bash_command(hook_input) or "", self._cwd(hook_input), self._branches
+                )
+            )
         except Exception as exc:
             log_and_continue(
                 logger,
@@ -503,7 +611,7 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
 
     def _judge(self, hook_input: dict[str, Any]) -> GatingResult:
         command = get_bash_command(hook_input) or ""
-        acts = classify_acts(command, self._cwd(hook_input))
+        acts = classify_acts(command, self._cwd(hook_input), self._branches)
         if not acts:
             return GatingResult(decision=Decision.ALLOW)
         signals = SessionSignals.from_hook_input(hook_input)
@@ -541,7 +649,10 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
             "line never counts. A sub-agent of a declared coordinator seat is judged as "
             "the seat and cites the same way. The cite is checked with `teamchat verify "
             "<id> --room questions`. `mode: advise` only reports (it allows every "
-            "refusal); `mode: block` denies. A session with no team seat is never affected."
+            "refusal); `mode: block` denies. A session with no team seat is never affected. "
+            "Under `branches.mode: single-branch` a push of the default branch to "
+            "`branches.remote` and the merge landing a daemon-made sub-agent worktree "
+            "branch need no cite; deletes, chmod and every other push still do."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

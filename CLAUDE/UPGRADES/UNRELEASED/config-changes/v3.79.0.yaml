@@ -5,6 +5,37 @@ date: "UNRELEASED"
 breaking: true
 
 config_changes:
+  added:
+    - key: branches.mode
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (Plan 00654). The repository's branch workflow. `feature-branch`
+        (the default) is unchanged. `single-branch` is for a repository whose
+        workflow is commit on the default branch and push: a coordinator seat's
+        push of the default branch needs no human-approval cite, nor does the
+        merge landing a daemon-made isolation: worktree sub-agent branch on the
+        default branch. Force push, history rewrite
+        and secret guards are unchanged. Cannot be combined with
+        worktree.merge_to_main_requires_human_approval: true.
+      migration_note: >-
+        Nothing to do. Set it only in a single-branch repository.
+      example_yaml: |
+        branches:
+          mode: single-branch
+    - key: branches.ephemeral_ttl_hours
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (Plan 00654). In single-branch mode, how long (hours, default 24) a
+        daemon-made sub-agent worktree branch may stay unlanded before it counts
+        as expired.
+      migration_note: >-
+        Nothing to do; read only in single-branch mode.
+      example_yaml: |
+        branches:
+          mode: single-branch
+          ephemeral_ttl_hours: 24
   removed:
     - key: branches.reject.bundle_dir
       description: >-
