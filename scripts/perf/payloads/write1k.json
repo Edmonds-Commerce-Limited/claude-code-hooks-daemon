@@ -1,0 +1,14 @@
+{
+  "event": "PreToolUse",
+  "hook_input": {
+    "hook_event_name": "PreToolUse",
+    "session_id": "perf-bench-session",
+    "synthetic_source": "manual-probe",
+    "cwd": "${PROJECT}",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "${PROJECT}/untracked/scratch/perf-hotpath/bench_target.py",
+      "content": "\"\"\"Event router for directing events to appropriate handler chains.\n\nThis module provides the EventRouter class that routes hook events\nto the correct handler chain based on event type.\n\"\"\"\n\nimport logging\nfrom typing import TYPE_CHECKING, Any, Final\n\nfrom claude_code_hooks_daemon.core.chain import ChainExecutionResult, HandlerChain\nfrom claude_code_hooks_daemon.core.event import EventType\nfrom claude_code_hooks_daemon.core.hook_result import Decision, HookResult\nfrom claude_code_hooks_daemon.core.session_start_tiers import prefix_context_with_tier\nfrom claude_code_hooks_daemon.utils.secret_redaction import redact_structure_active\n\nif TYPE_CHECKING:\n    from claude_code_hooks_daemon.core.handler import Handler\n\nlogger = logging.getLogger(__name__)\n\n# Events whose chain treats a terminal ALLOW as conclusive (Plan 00242). This\n# is an EVENT-level opt-in, never a handler flag: \"approve and stop\" is the\n# meaning of a PermissionRequest approval and of nothing else.\n"
+    }
+  }
+}

@@ -144,6 +144,22 @@ still show about 1 ms because the command parse in `creates_directory_under` now
 and latches (`resolve_configured_patterns`), its other two loaders run only at snapshot write and strict-check
 time, and `session_action_items` is SessionStart only.
 
+## 8. Task 1.2: the stored baseline (example config)
+
+`scripts/perf/hot_path_bench.py run --rounds 15` over a throwaway project carrying `.claude/hooks-daemon.yaml.example`,
+load average 46 on 16 cores. Median CPU ms per request; the budget in `CLAUDE/Performance/hot-path-budget.json`
+leaves about three times this for a slower CI runner.
+
+| Payload     | Request CPU | Slowest handler                  |
+| ----------- | ----------- | -------------------------------- |
+| `bash`      | 13.10       | block-secret-file-read 2.07      |
+| `edit`      | 5.75        | block-secret-file-read 1.24      |
+| `post_bash` | 4.06        | scratch-inventory-refresher 0.78 |
+| `read`      | 3.04        | block-secret-file-read 0.33      |
+| `write1k`   | 12.43       | block-secret-file-read 7.09      |
+| `write4k`   | 41.22       | block-secret-file-read 34.46     |
+| `write16k`  | 108.75      | block-secret-file-read 99.68     |
+
 ## Tools
 
 - py-spy 0.4.4 and pyinstrument 5.1.4, installed from PyPI into a throwaway venv under the worktree's `untracked/`.
