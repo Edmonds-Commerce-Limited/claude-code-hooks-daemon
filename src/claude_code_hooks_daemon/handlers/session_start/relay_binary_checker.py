@@ -38,6 +38,10 @@ from claude_code_hooks_daemon.install.relay_repair import (
     repair_unusable_relay,
     spawn_detached,
 )
+from claude_code_hooks_daemon.install.transport_toggle import (
+    pending_toggle_warning,
+    read_pending_toggle,
+)
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command
 from claude_code_hooks_daemon.utils.relay_host import relay_fix_subcommand
 from claude_code_hooks_daemon.version import __version__
@@ -111,25 +115,31 @@ class RelayBinaryCheckerHandler(SessionStartHandlerBase):
         return True
 
     def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
-        """One WARNING line when the configured relay binary is unusable; else nothing."""
+        """Warn about an unfinished transport toggle and an unusable relay binary."""
         root = self._project_root()
         if root is None:
             return AdvisoryResult(decision=Decision.ALLOW, context=[])
+        context: list[str] = []
+        pending = read_pending_toggle(root)
+        if pending is not None:
+            context.append(f"WARNING: {pending_toggle_warning(pending)}")
+        context.extend(self._relay_context(root))
+        return AdvisoryResult(decision=Decision.ALLOW, context=context)
+
+    def _relay_context(self, root: Path) -> list[str]:
+        """The relay-binary warning lines for this project; empty when nothing is wrong."""
         config_path = root / ".claude" / "hooks-daemon.yaml"
         if not config_path.is_file():
-            return AdvisoryResult(decision=Decision.ALLOW, context=[])
+            return []
         try:
             transport = Config.load_or_default(config_path).daemon.transport
         except (ValidationError, OSError, ValueError) as exc:
             reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-            return AdvisoryResult(
-                decision=Decision.ALLOW,
-                context=[
-                    f"WARNING: relay_binary_checker could not read daemon.transport from "
-                    f"{config_path} ({reason}), so whether the relay binary is usable "
-                    "is unknown."
-                ],
-            )
+            return [
+                f"WARNING: relay_binary_checker could not read daemon.transport from "
+                f"{config_path} ({reason}), so whether the relay binary is usable "
+                "is unknown."
+            ]
         outcome = repair_unusable_relay(
             root,
             transport,
@@ -138,14 +148,11 @@ class RelayBinaryCheckerHandler(SessionStartHandlerBase):
             spawn_fn=self.spawn_repair,
         )
         if outcome is None:
-            return AdvisoryResult(decision=Decision.ALLOW, context=[])
+            return []
         binary, notice = outcome
         fix = daemon_cli_command("transport", relay_fix_subcommand())
         warning = relay_binary_missing_warning(binary, fix)
-        return AdvisoryResult(
-            decision=Decision.ALLOW,
-            context=[f"WARNING: {warning}", _repair_line(notice, fix)],
-        )
+        return [f"WARNING: {warning}", _repair_line(notice, fix)]
 
     def get_acceptance_tests(self) -> list[Any]:
         """One CONTEXT case: an enabled relay with no binary is reported at session start."""

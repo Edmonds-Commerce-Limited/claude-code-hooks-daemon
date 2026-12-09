@@ -64,6 +64,33 @@ def _binary(path: Path, mode: int) -> Path:
     return path
 
 
+class TestPendingToggleWarning:
+    def test_reports_an_unfinished_transport_toggle(self, tmp_path: Path) -> None:
+        root = _project(tmp_path, "    relay_enabled: false\n")
+        marker = get_untracked_dir(root) / "transport-toggle-pending.json"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('{"action": "on", "timestamp": "2026-12-09T00:00:00+00:00"}')
+
+        text = "\n".join(_handler(root).handle(_session()).context)
+
+        assert "transport on" in text
+        assert "never reached a verified state" in text
+
+    def test_silent_without_a_marker(self, tmp_path: Path) -> None:
+        root = _project(tmp_path, "    relay_enabled: false\n")
+
+        assert _handler(root).handle(_session()).context == []
+
+    def test_reported_even_without_a_config_file(self, tmp_path: Path) -> None:
+        marker = get_untracked_dir(tmp_path) / "transport-toggle-pending.json"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('{"action": "off", "timestamp": "t"}')
+
+        text = "\n".join(_handler(tmp_path).handle(_session()).context)
+
+        assert "never reached a verified state" in text
+
+
 class TestRelayBinaryChecker:
     def test_matches_every_session_start_including_resume(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path)

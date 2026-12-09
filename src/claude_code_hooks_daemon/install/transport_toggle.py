@@ -294,6 +294,16 @@ def read_pending_toggle(project_root: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else {"action": "?", "timestamp": "?"}
 
 
+def pending_toggle_warning(pending: dict[str, Any]) -> str:
+    """One-line description of an unfinished toggle, shared by status and SessionStart."""
+    action = pending.get("action", "?")
+    return (
+        f"transport {action} started {pending.get('timestamp', '?')} never reached a "
+        "verified state; config and hook scripts may be half-changed — rerun "
+        f"`transport {action}` to converge and clear this"
+    )
+
+
 def _mark_toggle_pending(project_root: Path, action: str) -> None:
     path = pending_marker_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -468,6 +478,9 @@ def _converge_deployed_state(
         return outcome
 
     if not rewritten and provisioned.route is None:
+        # Config and deployment agree: any marker left by an interrupted or
+        # unverified toggle describes a state that no longer exists.
+        _clear_toggle_pending(project_root)
         return ToggleOutcome(action=action, changed=False, verified=None)
 
     failures: list[str] = []
@@ -498,6 +511,8 @@ def _converge_deployed_state(
         provisioned_binary=provisioned.binary,
     )
     _write_toggle_state(project_root, outcome)
+    if not failures:
+        _clear_toggle_pending(project_root)
     return outcome
 
 
@@ -743,13 +758,6 @@ def render_status(snapshot: dict[str, Any]) -> str:
     ]
     pending = snapshot.get("pending_toggle")
     if pending is not None:
-        rows.append(
-            (
-                "WARNING",
-                f"transport {pending.get('action', '?')} started "
-                f"{pending.get('timestamp', '?')} never reached a verified state; "
-                "config and hook scripts may be half-changed — rerun the toggle",
-            )
-        )
+        rows.append(("WARNING", pending_toggle_warning(pending)))
     width = max(len(label) for label, _ in rows)
     return "\n".join(f"{label:<{width}} : {value}" for label, value in rows)

@@ -507,6 +507,33 @@ class TestPendingMarker:
 
         assert pending_marker_path(project).is_file()
 
+    def test_rerun_clears_marker_when_forwarders_already_converged(self, project: Path) -> None:
+        run_toggle(project, enable=False, restart_fn=lambda: 0, verify_fn=_passing_probes)
+        pending_marker_path(project).write_text('{"action": "off", "timestamp": "t"}')
+
+        outcome = run_toggle(project, enable=False, restart_fn=lambda: 0, verify_fn=_passing_probes)
+
+        assert outcome.verified is None
+        assert not pending_marker_path(project).exists()
+
+    def test_rerun_clears_marker_after_verified_reconcile(self, project: Path) -> None:
+        _drift_the_forwarders(project, deployed_state=True)
+        pending_marker_path(project).write_text('{"action": "off", "timestamp": "t"}')
+
+        outcome = run_toggle(project, enable=False, restart_fn=lambda: 0, verify_fn=_passing_probes)
+
+        assert outcome.reconciled is True
+        assert outcome.verified is True
+        assert not pending_marker_path(project).exists()
+
+    def test_failed_reconcile_keeps_marker(self, project: Path) -> None:
+        _drift_the_forwarders(project, deployed_state=True)
+        pending_marker_path(project).write_text('{"action": "off", "timestamp": "t"}')
+
+        run_toggle(project, enable=False, restart_fn=lambda: 1, verify_fn=_passing_probes)
+
+        assert pending_marker_path(project).is_file()
+
     def test_clean_status_has_no_pending_toggle(self, project: Path) -> None:
         assert status_snapshot(project)["pending_toggle"] is None
         assert "WARNING" not in render_status(status_snapshot(project))
