@@ -482,7 +482,7 @@ class ConfigTemplate:
             "    optimal_config_checker: {enabled: true, priority: 52}  # Check Claude Code env for optimal settings\n"
             "    git_filemode_checker: {enabled: true, priority: 53}  # Warn when git core.fileMode=false\n"
             "    gitignore_safety_checker: {enabled: true, priority: 54}  # Warn when required .claude/ paths are not gitignored\n"
-            "    git_upstream_checker: {enabled: true, priority: 56, options: {mode: warn, auto_fetch: true}}  # Full fetch + advise pull when behind upstream\n"
+            "    git_upstream_checker: {enabled: true, priority: 56, options: {auto_fetch: true}}  # Full fetch + advise pull when behind upstream; options.mode unset = warn (auto-pull under branches.mode: single-branch)\n"
             "    branch_sweep: {enabled: true, priority: 56}  # Summarise branches contained nowhere, merged, dormant or over branches.wip.cap (non-blocking)\n"
             "    scratch_sweep: {enabled: true, priority: 56}  # Create and announce this session's scratch directory (non-blocking)\n"
             "    reference_repo_sweep: {enabled: true, priority: 71}  # Fetch governed reference clones; silent when all are current\n"

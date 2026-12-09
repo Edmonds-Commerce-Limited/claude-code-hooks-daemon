@@ -332,8 +332,11 @@ def ladder_notice(
     The ordering labels are the session-start snapshot under ``repo``, as the
     creation guard reads them. Context only, so it cannot fail: any error reading
     the pools or the labels yields no lines (silence), never an exception that a
-    caller, or the handler chain in strict mode, could turn into a deny.
+    caller, or the handler chain in strict mode, could turn into a deny. Silent in
+    ``branches.mode: single-branch`` (Plan 00654): that workflow has no pools.
     """
+    if config.is_single_branch:
+        return []
     try:
         labels = read_labels(repo / LABELS_RELATIVE_PATH)
         pressures = (

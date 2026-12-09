@@ -142,13 +142,13 @@ evacuation path that exists today.
 
 - [x] ✅ **Task 3.1**: Stop guards: default branch judged; sub-agent ephemeral branch judged as
   landed-or-within-TTL, never "push it".
-- [ ] ⬜ **Task 3.2**: `branch_sweep`, pool advisors, `git_upstream_checker` mode default.
+- [x] ✅ **Task 3.2**: `branch_sweep`, pool advisors, `git_upstream_checker` mode default.
 
 ### Phase 4: Docs and dogfood
 
-- [ ] ⬜ **Task 4.1**: Document the mode in the branch config docs and `explain-handler` text of
+- [x] ✅ **Task 4.1**: Document the mode in the branch config docs and `explain-handler` text of
   each changed handler; example config.
-- [ ] ⬜ **Task 4.2**: Acceptance tests for the push-allowed and branch-refused cases; a client-mode
+- [x] ✅ **Task 4.2**: Acceptance tests for the push-allowed and branch-refused cases; a client-mode
   test in a scratch single-branch repository.
 
 ## TDD notes

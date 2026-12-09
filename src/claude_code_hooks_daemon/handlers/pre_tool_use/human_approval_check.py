@@ -690,4 +690,21 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
                 recommended_model=RecommendedModel.HAIKU,
                 harness_cannot_produce=unseated,
             ),
+            AcceptanceTest(
+                title="human approval check - single-branch push of the default branch needs no cite",
+                command="git commit -m 'note' && git push",
+                description=(
+                    "Under branches.mode: single-branch a coordinator seat's commit and push "
+                    "of the default branch passes with no cite. Covered by "
+                    "tests/integration/test_single_branch_mode_scratch_repo.py and "
+                    "tests/unit/handlers/pre_tool_use/test_human_approval_check_single_branch.py."
+                ),
+                expected_decision=Decision.ALLOW,
+                expected_message_patterns=[],
+                safety_notes="Never pushes from the harness: it holds no seat and no single-branch config.",
+                test_type=TestType.BLOCKING,
+                recommended_model=RecommendedModel.HAIKU,
+                harness_cannot_produce=unseated
+                + " It also needs a project configured with branches.mode: single-branch.",
+            ),
         ]

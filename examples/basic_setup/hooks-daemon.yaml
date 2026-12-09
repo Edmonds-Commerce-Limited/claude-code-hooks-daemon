@@ -4,6 +4,12 @@ settings:
   logging_level: INFO
   log_file: .claude/hooks/daemon.log
 
+# A repository that works on its default branch only (no pull requests,
+# push after every commit) states it here; see docs/guides/CONFIGURATION.md.
+# branches:
+#   mode: single-branch      # default: feature-branch
+#   ephemeral_ttl_hours: 24  # how long a sub-agent worktree branch may stay unlanded
+
 handlers:
   pre_tool_use:
     # Block dangerous git operations

@@ -60,6 +60,7 @@ from claude_code_hooks_daemon.core.branch_sweep import (
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.ownership import OwnershipHint
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.single_branch import sweep_lines
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
@@ -238,6 +239,8 @@ class BranchSweepHandler(SessionStartHandlerBase):
     def _branch_lines(self, hook_input: dict[str, Any]) -> list[str]:
         """The branch summary lines, or none."""
         root = self._get_project_root()
+        if self._branches.is_single_branch:
+            return self._single_branch_lines(root)
         legacy = self._legacy_options()
         try:
             inventory = build_inventory(root, self._branches)
@@ -281,6 +284,20 @@ class BranchSweepHandler(SessionStartHandlerBase):
         ladder = ladder_notice(root, self._branches, session_id=None, throttle=None)
         return [*out, *self._pool_lines(report, owned_hint), *ladder]
 
+    def _single_branch_lines(self, root: Path) -> list[str]:
+        """Single-branch mode (Plan 00654): every stray branch and expired ephemeral one.
+
+        No pool, cap or ladder line: the mode has no pools. Nothing is written for
+        the creation guard, which denies by workflow there, not by pool order.
+        """
+        lines = sweep_lines(root, self._branches)
+        if not lines:
+            return []
+        return [
+            f"{_ICON}  GIT BRANCHES (branches.mode: single-branch):",
+            *(f"  - {line}" for line in lines),
+        ]
+
     def _pool_lines(
         self, report: CreationReport, owned_hint: Callable[[], str | None]
     ) -> list[str]:
@@ -323,6 +340,11 @@ class BranchSweepHandler(SessionStartHandlerBase):
             "(Plan 00620) the owner has not yet marked read, on every source, and points at "
             f"`{daemon_cli_command_for_docs('branch-reject', 'digest')}`; the count reads only, "
             "writes nothing, and says out loud when the ledger or its watermark is unreadable. "
+            "Under `branches.mode: single-branch` the branch part is replaced: every local "
+            "branch other than the default is named as a violation of the workflow with its "
+            "fix (commit on the default branch), a daemon-made sub-agent worktree branch past "
+            "`branches.ephemeral_ttl_hours` and not landed is named with the land-or-evacuate "
+            "fix, and no pool, cap or ladder line is printed. "
             "Advisory only."
         )
 

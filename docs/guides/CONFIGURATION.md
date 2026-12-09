@@ -462,6 +462,25 @@ branches:
   bot_owned: ["dependabot/*", "renovate/*"]
 ```
 
+### Single-branch repositories (`branches.mode`)
+
+`branches.mode` (default `feature-branch`) states the repository's workflow. Set `single-branch` for a repository that works on its default branch only: no pull requests, commit and push after every commit (a notes or coordination repository, say). In that mode:
+
+- A coordinator team seat's push of the default branch to `branches.remote` needs no human-approval cite, nor does the fast-forward or true merge that lands a daemon-made sub-agent worktree branch. Deletes, world-writable `chmod` and every other push are still gated.
+- Every named branch creation (`git branch x`, `switch -c`, `checkout -b`, `worktree add -b`) is denied under `R-BRANCH-SINGLE-BRANCH-MODE`, whatever the pools hold. Commit on the default branch instead.
+- An `isolation: "worktree"` sub-agent still gets its own branch, made by the `worktree_create` handler and recorded as ephemeral (the record, never the name, identifies it). It is never pushed: it lands on the default branch and is deleted with its worktree. One past `branches.ephemeral_ttl_hours` (default `24`, minimum `1`) and not landed blocks the next sub-agent worktree under `R-BRANCH-EPHEMERAL-EXPIRED` until it is landed or evacuated.
+- The stop guard always judges the default branch (an unpushed commit there is the finding), and a sub-agent's ephemeral branch is judged as landed or still inside its TTL, never told to push.
+- The session-start branch summary names every other local branch as a violation and every expired ephemeral branch with its fix, and prints no pool, cap or ladder line; the pool pressure advisors are silent.
+- `git_upstream_checker` with no `options.mode` set uses `auto-pull` (fast-forward only, on a clean tree) instead of `warn`.
+
+Force push, history rewrite, squash and rebase merges, the secret and sensitive-content guards and the project's own pre-commit hook are unchanged. The mode cannot be combined with `worktree.merge_to_main_requires_human_approval: true`: the config is refused.
+
+```yaml
+branches:
+  mode: single-branch
+  ephemeral_ttl_hours: 24
+```
+
 ### Other branch settings
 
 | Key                            | Values (default first)        | Effect                                                                                                                                                                                                                                                                   |

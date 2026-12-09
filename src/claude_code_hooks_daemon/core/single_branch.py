@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core.branch_records import (
     CREATED_KEY,
     ROUTE_KEY,
@@ -151,6 +152,48 @@ def expired_lines(branches: list[EphemeralBranch]) -> list[str]:
         "not landed on the default branch"
         for branch in branches
     ]
+
+
+def stray_branches(repo: Path, config: BranchesConfig) -> list[str]:
+    """Local branches that are neither the default nor a daemon-made ephemeral branch.
+
+    In single-branch mode each one is a violation of the workflow. An unresolvable
+    default branch, or a repository git cannot read, names none: the sweep cannot
+    tell a stray branch from the default one without it.
+    """
+    default = resolve_default_branch(config, repo)
+    if default is None:
+        logger.debug("single_branch: default branch unresolved; no stray branch reported")
+        return []
+    result = run_git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+    if result.returncode != 0:
+        return []
+    ephemeral = {branch.name for branch in ephemeral_branches(repo)}
+    return sorted(
+        name
+        for name in result.stdout.splitlines()
+        if name and name != default and name not in ephemeral
+    )
+
+
+def sweep_lines(repo: Path, config: BranchesConfig, *, now: float | None = None) -> list[str]:
+    """The single-branch SessionStart report: stray branches, then expired ephemeral ones.
+
+    Empty outside single-branch mode and when every branch is the default or a
+    live or landed ephemeral branch.
+    """
+    if not config.is_single_branch:
+        return []
+    strays = [
+        f"{name}: named branch in a single-branch repository "
+        f"[{RuleID.BRANCH_SINGLE_BRANCH_MODE}]; fix: {SINGLE_BRANCH_FIX}"
+        for name in stray_branches(repo, config)
+    ]
+    expired = [
+        f"{line} [{RuleID.BRANCH_EPHEMERAL_EXPIRED}]; fix: {EPHEMERAL_EXPIRED_FIX}"
+        for line in expired_lines(expired_unlanded(repo, config, now=now))
+    ]
+    return [*strays, *expired]
 
 
 def expired_unlanded(

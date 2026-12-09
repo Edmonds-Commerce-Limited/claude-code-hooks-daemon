@@ -62,7 +62,11 @@ class BranchStopGuardHandler(BranchStopGuardBase):
             "wait for it, stop it, or have it commit its own work. The coordinator also "
             "answers for its sub-agents' "
             "unpushed and merged leftovers. Configure with `branches.stop_guard` "
-            "(`mode`, `unpushed_subagent`, `include_default`).\n\n"
+            "(`mode`, `unpushed_subagent`, `include_default`). Under "
+            "`branches.mode: single-branch` the default branch is always judged (an unpushed "
+            "commit there is the finding), and a sub-agent's daemon-made worktree branch is "
+            "judged as landed on the default branch or still inside "
+            "`branches.ephemeral_ttl_hours`: it is merged, never pushed.\n\n"
             "IDs: R-BRANCH-STOP-GUARD, R-BRANCH-SUBAGENT-STOP-GUARD"
         )
 

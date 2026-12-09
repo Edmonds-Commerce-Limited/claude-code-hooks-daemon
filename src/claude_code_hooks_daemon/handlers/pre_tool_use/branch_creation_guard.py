@@ -334,7 +334,11 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "`*-backup`) is told to archive under `refs/archive/<name>` "
             "instead, since pools count only branches; a worktree created inside "
             "another worktree is told the main checkout is where it is created, never "
-            "nested."
+            "nested. Under `branches.mode: single-branch` there are no pools: every named "
+            "creation is denied (`R-BRANCH-SINGLE-BRANCH-MODE`; commit on the default branch "
+            'and push), and an `isolation: "worktree"` dispatch is allowed unless a '
+            "daemon-made sub-agent branch is past `branches.ephemeral_ttl_hours` and not "
+            "landed (`R-BRANCH-EPHEMERAL-EXPIRED`; land it or evacuate it first)."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
@@ -392,5 +396,25 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,
+            ),
+            AcceptanceTest(
+                title="branch creation guard - single-branch mode refuses a named branch",
+                command="git switch -c acceptance-single-branch-probe",
+                description=(
+                    "Under branches.mode: single-branch every named creation is denied with "
+                    "R-BRANCH-SINGLE-BRANCH-MODE, whatever the pools hold. Covered by "
+                    "tests/integration/test_single_branch_mode_scratch_repo.py and "
+                    "tests/unit/handlers/pre_tool_use/"
+                    "test_branch_creation_guard_single_branch.py."
+                ),
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[r"R-BRANCH-SINGLE-BRANCH-MODE"],
+                safety_notes="Denied before it runs; the harness never creates the branch.",
+                test_type=TestType.BLOCKING,
+                recommended_model=RecommendedModel.HAIKU,
+                harness_cannot_produce=(
+                    "This repository runs branches.mode: feature-branch, so the harness "
+                    "cannot see the single-branch deny without changing the project config."
+                ),
             ),
         ]

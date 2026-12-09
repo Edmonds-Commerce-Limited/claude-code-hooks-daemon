@@ -28,6 +28,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import (
     HandlerID,
     HandlerTag,
@@ -47,6 +48,9 @@ _MODE_AGENT_PULL = "agent-pull"
 _MODE_AUTO_PULL = "auto-pull"
 _VALID_MODES = frozenset({_MODE_WARN, _MODE_AGENT_PULL, _MODE_AUTO_PULL})
 _DEFAULT_MODE = _MODE_WARN
+#: The unset-mode default under ``branches.mode: single-branch`` (Plan 00654): the
+#: default branch is the only branch, so a clean fast-forward is always the right move.
+_SINGLE_BRANCH_DEFAULT_MODE = _MODE_AUTO_PULL
 
 _ICON = "⬇️"
 _GONE_ICON = "🧹"
@@ -74,7 +78,10 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
         )
         # Config options land here via the registry's ``setattr(instance,
         # f"_{key}", value)`` injection (matching git_branch's ``_auto_fetch``).
-        self._mode: str = _DEFAULT_MODE
+        # None until the option is set: the default then follows ``branches.mode``.
+        self._mode: str | None = None
+        # Injected by the registry from the top-level `branches:` block.
+        self._branches: BranchesConfig = BranchesConfig()
         self._auto_fetch: bool = True
 
     # ------------------------------------------------------------------
@@ -88,13 +95,22 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             logger.debug("ProjectContext not initialised; using cwd for upstream check")
             return Path.cwd()
 
+    def _default_mode(self) -> str:
+        """``auto-pull`` in single-branch mode, else ``warn``."""
+        if self._branches.is_single_branch:
+            return _SINGLE_BRANCH_DEFAULT_MODE
+        return _DEFAULT_MODE
+
     def _resolve_mode(self) -> str:
-        mode = getattr(self, "_mode", _DEFAULT_MODE)
+        default = self._default_mode()
+        mode = self._mode
+        if mode is None:
+            return default
         if mode not in _VALID_MODES:
             logger.warning(
-                "Unknown git_upstream_checker mode %r; falling back to '%s'", mode, _DEFAULT_MODE
+                "Unknown git_upstream_checker mode %r; falling back to '%s'", mode, default
             )
-            return _DEFAULT_MODE
+            return default
         return mode
 
     # ------------------------------------------------------------------
@@ -318,7 +334,9 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             "- `agent-pull`: instructs you to run `git pull` as your first action.\n"
             "- `auto-pull`: the daemon runs `git pull --ff-only` for you on a clean, "
             "non-diverged tree; if it cannot fast-forward (dirty tree or diverged history) "
-            "it degrades to a warning and you pull manually.\n\n"
+            "it degrades to a warning and you pull manually.\n"
+            "With the option unset and `branches.mode: single-branch`, the default is "
+            "`auto-pull` instead of `warn`: the default branch is the only branch.\n\n"
             "**If the upstream was REWRITTEN**, every mode above is overridden and NO pull "
             "is advised in any wording. The signal is a divergence whose two sides share no "
             "commit shas yet resolve to the SAME tree: identical content, so there is nothing "
