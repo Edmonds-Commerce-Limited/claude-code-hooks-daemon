@@ -159,3 +159,22 @@ class TestMalformedInput:
         report = _build(daemon_root, config_considered=[{"option": "some.key"}])
 
         assert report.problems
+
+
+class TestCodeMode:
+    """Plan 00650 Task 5.3: the Code Mode line reaches the document unchanged."""
+
+    def test_the_code_mode_line_is_carried(self, daemon_root: Path) -> None:
+        report = build_report(
+            _fields(),
+            project_root=daemon_root,
+            daemon_root=daemon_root,
+            daemon_version="3.28.0",
+            install_mode="normal",
+            platform_text="Linux x86_64, Python 3.12.3",
+            generated_at="2026-09-14",
+            release_notes={"3.28.0": "Docs only."},
+            code_mode="not requested (env), observed: unknown",
+        )
+
+        assert "| Code Mode | not requested (env), observed: unknown |" in report.document

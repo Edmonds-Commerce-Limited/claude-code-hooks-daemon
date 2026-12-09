@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, Priority
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.handlers.status_line.settings_reader import get_settings_path
+from claude_code_hooks_daemon.utils.code_mode import CODE_MODE_ENV_VAR, code_mode_requested
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 
@@ -42,7 +43,6 @@ logger = logging.getLogger(__name__)
 DOCS_URL = "https://code.claude.com/docs/en/settings"
 
 # ── Code Mode check (informational; experimental opt-in) ─────────────────────
-_CODE_MODE_ENV_VAR = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 _CODE_MODE_CHECK_NAME = "Code Mode"
 _CODE_MODE_CHECK_WHY = (
     "Code Mode is an experimental opt-in. Off is not a problem and does not "
@@ -296,19 +296,19 @@ class OptimalConfigCheckerHandler(SessionStartHandlerBase):
         The env var is a request only (a resumed session can ignore it), so the
         wording never claims Code Mode is on; the session itself confirms it.
         """
-        enabled = os.environ.get(_CODE_MODE_ENV_VAR, "") == "1"
+        enabled = code_mode_requested()
         return {
             "name": _CODE_MODE_CHECK_NAME,
             "passed": True,
             "current": (
-                f"requested ({_CODE_MODE_ENV_VAR}=1); only the session itself can "
+                f"requested ({CODE_MODE_ENV_VAR}=1); only the session itself can "
                 "confirm the REPL tool is offered"
                 if enabled
                 else "not requested (experimental opt-in)"
             ),
             "info": True,
             "why": _CODE_MODE_CHECK_WHY,
-            "fix": "" if enabled else f'To try it: export {_CODE_MODE_ENV_VAR}="1"',
+            "fix": "" if enabled else f'To try it: export {CODE_MODE_ENV_VAR}="1"',
             "where": "~/.bashrc, ~/.zshrc, or settings.json env section",
             "docs": DOCS_URL,
         }

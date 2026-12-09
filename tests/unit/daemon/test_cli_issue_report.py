@@ -181,3 +181,29 @@ class TestWhatIsNeverWritten:
 
         if len(hostname) >= 4:
             assert hostname not in report
+
+
+class TestCodeModeIsRecorded:
+    """Plan 00650 Task 5.3: whether the reporter ran in Code Mode is in the body.
+
+    The command does not locate the session transcript, so whether the REPL
+    tool was used is reported as unknown rather than guessed.
+    """
+
+    def test_requested(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "1")
+        cmd_issue_report(_args(project, _fields_file(tmp_path)))
+
+        report = (project / "report.md").read_text()
+        assert "| Code Mode | requested (env), observed: unknown |" in report
+
+    def test_not_requested(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "0")
+        cmd_issue_report(_args(project, _fields_file(tmp_path)))
+
+        report = (project / "report.md").read_text()
+        assert "| Code Mode | not requested (env), observed: unknown |" in report

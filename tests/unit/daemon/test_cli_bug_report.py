@@ -489,3 +489,27 @@ def _mock_daemon_responses(socket_path: Path, request: dict[str, Any]) -> dict[s
         }
 
     return {"result": {}}
+
+
+class TestBugReportCodeMode:
+    """Plan 00650 Task 5.3: the Environment section says whether Code Mode was in play."""
+
+    def test_requested(self, tmp_path: Path, monkeypatch: Any) -> None:
+        monkeypatch.setenv("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "1")
+        project = _make_project(tmp_path)
+        output_file = tmp_path / "report.md"
+
+        cmd_bug_report(_make_args(project, output=str(output_file)))
+
+        content = output_file.read_text()
+        assert "- **Code Mode:** requested (env), observed: unknown" in content
+
+    def test_not_requested(self, tmp_path: Path, monkeypatch: Any) -> None:
+        monkeypatch.delenv("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", raising=False)
+        project = _make_project(tmp_path)
+        output_file = tmp_path / "report.md"
+
+        cmd_bug_report(_make_args(project, output=str(output_file)))
+
+        content = output_file.read_text()
+        assert "- **Code Mode:** not requested (env), observed: unknown" in content

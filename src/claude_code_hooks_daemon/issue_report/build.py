@@ -128,6 +128,7 @@ def build_report(
     latest_version: str | None = None,
     home: Path | None = None,
     blocked_terms: tuple[str, ...] = (),
+    code_mode: str | None = None,
 ) -> AssembledReport:
     """Verify, then assemble — or refuse with every reason at once.
 
@@ -149,6 +150,9 @@ def build_report(
         home: The user's home directory, scrubbed out of the free text.
         blocked_terms: The project's gitignored block-word list. A match
             refuses the report, naming only the entry's index.
+        code_mode: The Code Mode line (see
+            :func:`...utils.code_mode.code_mode_report_line`), or None when
+            not stated.
 
     Returns:
         An :class:`AssembledReport`. On refusal the document is EMPTY — a file
@@ -202,6 +206,7 @@ def build_report(
         config_considered=parsed.considerations,
         handler=parsed.handler,
         source_citation=parsed.citation,
+        code_mode=code_mode,
     )
 
     # Assembly runs even when a gate already refused, so its field-level

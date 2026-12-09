@@ -13752,6 +13752,20 @@ _BUG_REPORT_ENV_VARS = (
 )
 
 
+def _report_code_mode_line() -> str:
+    """The Code Mode line both reporters print (Plan 00650 Task 5.3).
+
+    Neither reporter locates the reporting session's transcript, so whether
+    the REPL tool was used is reported as unknown rather than guessed.
+    """
+    from claude_code_hooks_daemon.utils.code_mode import (
+        code_mode_report_line,
+        code_mode_requested,
+    )
+
+    return code_mode_report_line(requested=code_mode_requested(), repl_observed=None)
+
+
 def cmd_bug_report(args: argparse.Namespace) -> int:
     """Generate comprehensive bug report with system diagnostics.
 
@@ -13934,6 +13948,7 @@ def cmd_bug_report(args: argparse.Namespace) -> int:
 
     # --- Environment ---
     sections.append("## Environment\n")
+    sections.append(f"- **Code Mode:** {_report_code_mode_line()}")
     for var_name in _BUG_REPORT_ENV_VARS:
         value = os.environ.get(var_name)
         display = value if value is not None else "(not set)"
@@ -14093,6 +14108,7 @@ def cmd_issue_report(args: argparse.Namespace) -> int:
         # that knows which strings matter. Resolved here rather than inside
         # assembly so assembly stays a pure function.
         blocked_terms=get_active_secret_terms(),
+        code_mode=_report_code_mode_line(),
     )
 
     if report.problems:
