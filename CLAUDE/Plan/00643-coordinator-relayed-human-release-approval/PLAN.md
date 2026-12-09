@@ -255,8 +255,9 @@ Open:
   verb is denied (tests).
 - [x] (cancelled, Q7) A human `/release`, run through RELEASING.md Steps 13-15 as written,
   passes the outward gate unchanged (test).
-- [ ] `release_call.enabled: true` is refused without the Task 0.4 marker
-  and the write protection, and no longer needs a ruleset file (test).
+- [ ] `release_call.enabled: true` no longer needs a ruleset file (test). Open:
+  delivered by Task 1.1d. The Task 0.4 marker part is cancelled by the Q7
+  ruling (the autonomous route is cancelled).
 - [x] (cancelled, Q7) A human `/release` behaves as today for the human (test).
 - [ ] Release-bound items recorded in the pending-release holding area
   (`CLAUDE/UPGRADES/UNRELEASED/release-notes/` and
