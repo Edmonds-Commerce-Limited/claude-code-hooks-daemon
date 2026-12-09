@@ -25,6 +25,15 @@ def test_fresh_git_repo_without_claude_dir_is_not_rejected(tmp_path: Path) -> No
     assert (tmp_path / ".claude").is_dir()
 
 
+def test_existing_claude_contents_are_left_untouched(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    claude = tmp_path / ".claude"
+    claude.mkdir()
+    (claude / "settings.json").write_text("{}", encoding="utf-8")
+    _run(tmp_path)
+    assert (claude / "settings.json").read_text(encoding="utf-8") == "{}"
+
+
 def test_non_git_directory_is_rejected_without_creating_claude(tmp_path: Path) -> None:
     result = _run(tmp_path)
     assert result.returncode != 0

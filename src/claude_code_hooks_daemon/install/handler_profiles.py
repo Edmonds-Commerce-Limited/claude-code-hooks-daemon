@@ -6,7 +6,8 @@ enabled flags while preserving all comments and formatting.
 Profiles:
 - minimal: Safety handlers only (default — config as-is from yaml.example)
 - recommended: Safety + code quality + plan workflow + linting
-- strict: All handlers enabled
+- strict: recommended plus lsp_enforcement, npm_command, british_english
+  and validate_eslint_on_write (not every handler)
 
 Profiles are a ONE-SHOT SEED of the user's config at fresh-install time only.
 Once ``apply_profile`` has flipped the chosen handlers to ``enabled: true`` in
@@ -34,7 +35,7 @@ logger = logging.getLogger(__name__)
 # Handler names to enable for each profile (cumulative).
 # Minimal enables nothing extra (base config already has safety handlers on).
 # Recommended adds quality, plan, and workflow handlers.
-# Strict adds everything else.
+# Strict adds only the four handlers in _STRICT_ONLY_HANDLERS.
 
 _RECOMMENDED_HANDLERS: Final[list[str]] = [
     # Code quality
