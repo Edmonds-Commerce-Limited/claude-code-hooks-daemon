@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.config.surface import (
     UNKNOWN_KEYS_DEGRADED,
     resolve_shape,
     surface_file_name,
+    union_members,
 )
 
 _SEPARATOR: Final[str] = "."
@@ -173,7 +174,7 @@ class _ConfigWalk:
         return []
 
     def _union(self, shape: Mapping[str, Any], value: Any, path: str) -> list[PinFinding]:
-        options = [resolve_shape(dict(o), self._definitions) for o in shape["options"]]
+        options = [resolve_shape(dict(o), self._definitions) for o in union_members(shape)]
         candidates = [self.findings(o, value, path) for o in options if _fits(o, value)]
         if not candidates:
             return []
