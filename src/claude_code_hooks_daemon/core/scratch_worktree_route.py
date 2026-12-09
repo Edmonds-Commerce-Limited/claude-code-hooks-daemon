@@ -131,7 +131,8 @@ def _place(main: Path, path: Path) -> bool:
     if real == untracked or not path_is_relative_to(real, untracked):
         return False
     parts = path_relative_to(real, untracked).parts
-    return (parts[0] == _SCRATCH and len(parts) > 1) or parts[0].startswith(_WT_PREFIX)
+    first = next(iter(parts), "")
+    return (first == _SCRATCH and len(parts) > 1) or first.startswith(_WT_PREFIX)
 
 
 def _record_id(path: Path) -> str:

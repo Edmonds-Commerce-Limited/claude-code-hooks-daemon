@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Sequence
 from pathlib import Path
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.temp_names import unique_temp_path
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ def write_cursor(path: Path, root: str, name: str | None) -> None:
         state.pop(root, None)
     else:
         state[root] = name
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary = unique_temp_path(path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")

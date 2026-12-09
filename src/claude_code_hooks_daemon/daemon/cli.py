@@ -8115,6 +8115,7 @@ def _scratch_worktree_pass(sources: _ScratchSources, config: Config) -> None:
         )
         if code != 0:
             failure = f"exit {code}"
+            logger.warning("%s: worktree pass failed: %s", SCRATCH_SWEEP_APPLY_STEP, failure)
     except (
         OSError,
         RuntimeError,
@@ -8123,8 +8124,8 @@ def _scratch_worktree_pass(sources: _ScratchSources, config: Config) -> None:
         subprocess.SubprocessError,
     ) as exc:
         failure = f"{type(exc).__name__}: {exc}"
-    if failure:
         logger.warning("%s: worktree pass failed: %s", SCRATCH_SWEEP_APPLY_STEP, failure)
+    if failure:
         print(
             f"{SCRATCH_SWEEP_APPLY_STEP}: worktree pass failed ({failure}); the scratch sweep "
             "still runs",
