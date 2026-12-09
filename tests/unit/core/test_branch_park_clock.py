@@ -372,3 +372,39 @@ class TestRecordsSurviveAnnounce:
         _git(repo, "branch", "-D", "work")
         announce_ended_parks(repo, max_age_days=_MAX_AGE)
         assert park_history_for(repo, "work") is not None
+
+
+class TestATrailerCommitParkKeepsTheClock:
+    """A park that writes a trailer commit keeps the first park's clock (ported from Task 4.9)."""
+
+    def _park_with_commit(self, repo: Path, reason: str) -> None:
+        park_branch(repo, "work", reason=reason, remote="origin", push=False, max_age_days=_MAX_AGE)
+
+    def test_a_trailer_re_park_with_a_new_reason_keeps_the_first_park_time(
+        self, repo: Path
+    ) -> None:
+        self._park_with_commit(repo, "waiting on review")
+        _backdate_first_park(repo, "work", 3)
+        first = _first_at(repo, "work")
+        self._park_with_commit(repo, "still waiting on review")
+        assert _first_at(repo, "work") == first
+        record = read_park_record(repo, "work")
+        assert record is not None
+        assert record.first_parked_at == first
+
+    def test_a_re_park_after_new_commits_on_the_same_branch_keeps_the_clock(
+        self, repo: Path
+    ) -> None:
+        self._park_with_commit(repo, "waiting on review")
+        _backdate_first_park(repo, "work", 3)
+        first = _first_at(repo, "work")
+        later = _git(repo, "commit-tree", "-p", "work", "-m", "more work", "work^{tree}")
+        _git(repo, "update-ref", "refs/heads/work", later)
+        self._park_with_commit(repo, "waiting after more work")
+        assert _first_at(repo, "work") == first
+
+    def test_a_trailer_re_park_past_the_total_is_refused(self, repo: Path) -> None:
+        self._park_with_commit(repo, "waiting on review")
+        _backdate_first_park(repo, "work", _MAX_AGE + 1)
+        with pytest.raises(BranchParkExpired):
+            self._park_with_commit(repo, "a brand new reason")

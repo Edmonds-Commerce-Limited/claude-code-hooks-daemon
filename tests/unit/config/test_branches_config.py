@@ -237,14 +237,16 @@ class TestReject:
         reject = BranchesConfig().reject
         assert reject.verdict_lifetime_hours == 24
         assert reject.window_days == 7
-        assert (reject.two_reviewer_after, reject.refuse_after) == (3, 10)
+        assert reject.refuse_after == 10
         assert reject.ledger_path == ".claude/branch-removals.jsonl"
         assert reject.state_dir == "untracked/branch-reject-state"
         assert not hasattr(reject, "bundle_dir")
+        assert not hasattr(reject, "two_reviewer_after")
 
-    def test_refuse_must_not_precede_two_reviewers(self) -> None:
-        with pytest.raises(ValidationError, match="refuse_after"):
-            BranchesConfig.model_validate({"reject": {"two_reviewer_after": 5, "refuse_after": 4}})
+    def test_the_removed_two_reviewer_after_key_is_rejected(self) -> None:
+        """Vote 2 is one defender (Plan 00637 D5), so the key that added one is gone."""
+        with pytest.raises(ValidationError, match="two_reviewer_after"):
+            BranchesConfig.model_validate({"reject": {"two_reviewer_after": 3}})
 
     def test_the_removed_bundle_dir_key_is_rejected(self) -> None:
         with pytest.raises(ValidationError, match="bundle_dir"):
