@@ -73,6 +73,36 @@ class TestWhatStillRuns:
         command = f"bin/hooks-daemon branch-park b --reason 'parked' && {_FORCE_DELETE} other"
         assert handler.matches(_input(command)) is True
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"bin/hooks-daemon branch-park b --reason <({_FORCE_DELETE} other)",
+            f"bin/hooks-daemon branch-park b --reason=<({_FORCE_DELETE} other)",
+            f"bin/hooks-daemon branch-park b --reason >({_FORCE_DELETE} other)",
+            f"bin/hooks-daemon branch-park b --reason=>({_FORCE_DELETE} other)",
+            f"bin/hooks-daemon branch-park b --reason x<({_FORCE_DELETE} other)",
+        ],
+    )
+    def test_a_process_substituted_reason_is_still_judged(
+        self, handler: DestructiveGitHandler, command: str
+    ) -> None:
+        """Bash runs a `<(...)` or `>(...)` word, so it is not prose to blank."""
+        assert handler.matches(_input(command)) is True
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"gh pr create --title t --body <({_FORCE_DELETE} other)",
+            f"gh pr create --title t --body=<({_FORCE_DELETE} other)",
+            f"gh issue comment 5 --body >({_FORCE_DELETE} other)",
+        ],
+    )
+    def test_a_process_substituted_gh_body_is_still_judged(
+        self, handler: DestructiveGitHandler, command: str
+    ) -> None:
+        """The gh prose narrowing shares the blanker, so it shares the fix."""
+        assert handler.matches(_input(command)) is True
+
     def test_another_command_named_like_a_flag_value_keeps_its_arguments(self) -> None:
         """Only the daemon CLI's reason is prose; `ssh host --reason ...` is not read so."""
         command = f"ssh host --reason '{_PROSE}'"

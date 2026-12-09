@@ -1138,7 +1138,9 @@ def _blank_flag_values(
 ) -> str:
     """``segment`` with the literal value of each of ``flags`` blanked.
 
-    A value bash would expand or substitute does not resolve, so it is kept and judged.
+    A value bash would expand or substitute -- a ``$(...)``, a variable, or a
+    ``<(...)``/``>(...)`` process substitution, in either the ``--flag value``
+    or the ``--flag=value`` form -- does not resolve, so it is kept and judged.
     """
     replacements: list[tuple[int, int, str]] = []
     for index, value in enumerate(resolved):
