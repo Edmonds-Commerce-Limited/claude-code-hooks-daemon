@@ -320,6 +320,13 @@ class ApplySettings:
     #: ``mark`` before the entry is claimed, ``prune`` once after a pass that archived one.
     #: None: registrations are left (a worktree evacuation never sets it).
     release_worktrees: WorktreeReleaser | None = None
+    #: The reviewed route (issue #608): only these top-level names may be archived, each
+    #: bound by ``pressure.identities`` whether due or not. None: every actionable row.
+    only: frozenset[str] | None = None
+
+
+#: Why a row outside :attr:`ApplySettings.only` was left.
+NOT_REVIEWED: Final[str] = "not in the reviewed set"
 
 
 @dataclass(frozen=True)
@@ -388,12 +395,16 @@ def apply_sweep(
         report = _same_directory(root_fd, facts.classify())
         entries = [
             (
-                foreign[row.name]
-                if row.name in foreign
-                and report.complete
-                and _actionable(row, settings.pressure, settings.root)
-                else _apply_row(
-                    root_fd, row, report, fingerprints, store, facts, settings, after_step
+                EntryOutcome(row.name, "not-actionable", NOT_REVIEWED)
+                if settings.only is not None and row.name not in settings.only
+                else (
+                    foreign[row.name]
+                    if row.name in foreign
+                    and report.complete
+                    and _actionable(row, settings.pressure, settings.root)
+                    else _apply_row(
+                        root_fd, row, report, fingerprints, store, facts, settings, after_step
+                    )
                 )
             )
             for row in _pressure_order(report.rows)
@@ -802,7 +813,8 @@ def _apply_row(
     expected = fingerprints.get(name)
     if expected is None:
         return EntryOutcome(name, "not-fingerprinted", "no fingerprint taken before classification")
-    if not row.due and not _consent_holds(root_fd, settings, name):
+    bound = not row.due or settings.only is not None
+    if bound and not _consent_holds(root_fd, settings, name):
         # record_claim then ties this inode to the fingerprint, so the chain holds to the claim.
         return EntryOutcome(name, "refused", "not the entry consented to (replaced or unproven)")
     if settings.release_worktrees is not None:

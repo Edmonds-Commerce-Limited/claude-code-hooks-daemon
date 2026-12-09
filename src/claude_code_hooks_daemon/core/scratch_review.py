@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -57,6 +58,7 @@ _DISPATCHES: Final[str] = "dispatches"
 _STOPS: Final[str] = "stops"
 _VERDICTS: Final[str] = "verdicts"
 _WITHDRAWN: Final[str] = "withdrawn"
+_APPLIED: Final[str] = "applied"
 _ENTRY_SEPARATOR: Final[str] = ": "
 
 #: The outcomes of :func:`record_review_stop`.
@@ -353,6 +355,24 @@ class ReviewStore:
     def withdrawn(self, request_id: str) -> bool:
         """Whether the request's verdict was withdrawn."""
         return self._file(_WITHDRAWN, request_id).exists()
+
+    def create_applied(self, request_id: str, archived: Mapping[str, str], at: float) -> bool:
+        """Record that the request was applied, naming each archived entry's archive id.
+
+        False when it was already applied: a request is applied once.
+        """
+        data = {"request_id": request_id, "archived": dict(archived), "applied_at": at}
+        return self._create(self._file(_APPLIED, request_id), data)
+
+    def read_applied(self, request_id: str) -> dict[str, str] | None:
+        """Entry name to archive id of the request's apply, or None when never applied."""
+        data = self._read(self._file(_APPLIED, request_id))
+        if data is None:
+            return None
+        archived = data.get("archived") if isinstance(data, dict) else None
+        if not isinstance(archived, dict):
+            raise ReviewError(f"applied record of {request_id} is malformed")
+        return {str(name): str(archive_id) for name, archive_id in archived.items()}
 
 
 def entry_git_state(path: Path) -> str:

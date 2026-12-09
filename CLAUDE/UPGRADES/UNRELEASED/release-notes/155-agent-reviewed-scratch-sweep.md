@@ -1,4 +1,4 @@
-# Callout: scratch-sweep request records a reviewed clearing request
+# Callout: agent-reviewed scratch clearing (scratch-sweep request and apply --reviewed)
 
 **Plan**: 00474
 **Audience**: operators
@@ -12,5 +12,12 @@ time, whether a tracked file names it, and its git state. The request changes no
 prompt is dispatched to the new read-only `hooks-daemon-scratch-sweep-reviewer` agent (Opus, deployed everywhere).
 `branch_reject_dispatch_gate` admits it only byte for byte, once, fresh, on Opus or above, with the shipped
 definition, and `branch_reject_verdict_recorder` records the reviewer's ARCHIVE or KEEP line for each entry from its
-first clean stop. The `scratch-sweep apply --reviewed <request-id>` step that archives the approved entries is not
-in this release yet.
+first clean stop.
+
+`hooks-daemon scratch-sweep apply --reviewed <request-id>` then archives, restorably, only the entries that
+verdict judged ARCHIVE. It refuses, archiving nothing, without a recorded verdict, after a withdrawal, a second time
+for the same request, or when the reviewer approved nothing. Each approved entry must still be the very directory the
+request read (device, inode and birth time), must have been idle for `scratch.caps.pressure_idle_minutes`, and is
+judged again when claimed: a `.scratch-keep` added since, a process working inside it or a tracked file naming it
+keeps it. No other entry, no session directory and no archive expiry is touched. The archive ids are printed and
+recorded in `untracked/scratch-review/applied/`; each restores with `hooks-daemon scratch-sweep restore <archive-id>`.

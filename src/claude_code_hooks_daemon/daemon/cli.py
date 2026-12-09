@@ -7113,6 +7113,8 @@ def cmd_scratch_sweep(
         return _scratch_status(args, sources)
     if action == "request" and not applying:
         return _scratch_review_request(args, sources, sweep_root)
+    if action == "apply" and not applying:
+        return _scratch_review_apply(args, sources, sweep_root)
     if action is None and not applying:
         report = sources.classify(sweep_root)
         others = _scratch_worktree_reports(sources) if args.root is None else []
@@ -7900,8 +7902,17 @@ def _scratch_apply(
     return 0
 
 
-def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any) -> Any:
-    """The apply core both entry points share: ``(result, [(session, result)])`` or a refusal.
+def _scratch_apply_core(
+    sources: _ScratchSources,
+    sweep_root: Any,
+    pressure: Any,
+    *,
+    only: frozenset[str] | None = None,
+) -> Any:
+    """The apply core every entry point shares: ``(result, [(session, result)])`` or a refusal.
+
+    ``only`` is the reviewed route's approved set (issue #608): only those top-level
+    entries are archived, no session directory is entered and no archive is expired.
 
     The root's own entries first, then each session directory's children (one
     archive per child, never the directory), all under one store lock. A
@@ -7985,17 +7996,19 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
         # A linked worktree shares the main checkout's `untracked/scratch` prefix,
         # so expiry here would judge the main checkout's archives by this
         # checkout's claims and references (Task 6.2 row): expire nothing.
-        expire=(sources.store_checkout or sources.repo).resolve() == sources.repo.resolve(),
+        expire=only is None
+        and (sources.store_checkout or sources.repo).resolve() == sources.repo.resolve(),
         # A detached worktree the sweep archives has its record pruned afterwards (N880).
         release_worktrees=WorktreeRelease(sources.repo),
+        only=only,
     )
-    if not settings.expire:
+    if not settings.expire and only is None:
         print(
             "scratch-sweep: this is a linked worktree: no archive is expired here; "
             "expiry runs only from the main checkout",
             file=sys.stderr,
         )
-    if settings.pressure is not None:
+    if settings.pressure is not None and only is None:
         print(
             "scratch-sweep: a scratch cap is at block: pressure mode also packs idle entries "
             "not yet due (largest first); their archives keep the TTL's remainder",
@@ -8004,7 +8017,9 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
     try:
         with ArchiveStore.open(sources.store_path) as store, store.lock():
             result = apply_sweep(store, facts, settings)
-            sessions = apply_sessions(store, facts, settings, for_session)
+            sessions = (
+                () if only is not None else apply_sessions(store, facts, settings, for_session)
+            )
     except (StoreRefused, StoreBusy, OSError) as exc:
         return str(exc)
     return result, sessions
@@ -8125,6 +8140,109 @@ def _scratch_review_request(
         f"then run: hooks-daemon scratch-sweep apply --reviewed {request.request_id}",
         file=sys.stderr,
     )
+    return 0
+
+
+def _scratch_review_pressure(sources: _ScratchSources, sweep_root: Any, request: Any) -> Any:
+    """The consent a review gives: each requested entry, bound by the stamp it was read with."""
+    from claude_code_hooks_daemon.core.scratch_archive_apply import Pressure
+    from claude_code_hooks_daemon.utils.birth_time import BirthStamp
+
+    root = Path(sweep_root.path)
+    identities = frozenset(
+        (str(root / entry.name), BirthStamp(entry.stamp[2], entry.stamp[1], entry.stamp[0]))
+        for entry in request.entries
+    )
+    return Pressure(
+        idle_hours=sources.config.scratch.caps.pressure_idle_minutes / SECONDS_PER_MINUTE,
+        ttl_hours=sweep_root.ttl_hours or 0.0,
+        consented=frozenset(key for key, _ in identities),
+        identities=identities,
+    )
+
+
+def _scratch_review_apply(
+    args: argparse.Namespace, sources: _ScratchSources, sweep_root: Any
+) -> int:
+    """``apply --reviewed ID``: archive only the entries the recorded verdict approved.
+
+    Refused without a recorded verdict, after a withdrawal, when already applied, or
+    when the reviewer approved nothing. Each approved entry must still be the inode
+    the request read (device, inode, birth), and is judged again at claim time: a
+    ``.scratch-keep``, a live process or a tracked-file reference keeps it. Every
+    archive is restorable with ``scratch-sweep restore``. Only the main checkout acts.
+    """
+    import dataclasses
+
+    from claude_code_hooks_daemon.core.scratch_archive_apply import (
+        OUTCOME_ARCHIVED,
+        RESTORE_COMMAND,
+    )
+    from claude_code_hooks_daemon.core.scratch_review import ReviewError
+
+    request_id: str = args.reviewed
+
+    def refused(reason: str) -> int:
+        print(f"scratch-sweep apply: refused: {reason}; nothing was archived", file=sys.stderr)
+        return 1
+
+    refusal = _scratch_store_refusal(sources.repo, sweep_root, applying=False, action=None)
+    if not refusal and sweep_root.apply_refusal:
+        refusal = str(sweep_root.apply_refusal)
+    if refusal:
+        return refused(refusal)
+    store = _scratch_review_store(sources)
+    try:
+        request = store.read_request(request_id)
+        verdict = store.read_verdict(request_id)
+        withdrawn = store.withdrawn(request_id)
+        applied = store.read_applied(request_id)
+    except ReviewError as exc:
+        return refused(str(exc))
+    relative = _scratch_relative_root(sources, sweep_root)[1]
+    if request is None:
+        return refused(f"no such request {request_id}")
+    if request.root != relative:
+        return refused(f"request {request_id} names {request.root}, not {relative}")
+    if withdrawn:
+        return refused(f"the verdict of {request_id} was withdrawn")
+    if applied is not None:
+        return refused(f"request {request_id} was already applied")
+    if verdict is None:
+        return refused(
+            f"request {request_id} has no recorded verdict; dispatch its prompt to the "
+            "reviewer and let it finish first"
+        )
+    approved = verdict.approved & frozenset(entry.name for entry in request.entries)
+    if not approved:
+        return refused(f"the reviewer approved no entry of {request_id}")
+    sources = dataclasses.replace(
+        sources, store_checkout=_scratch_checkout(sources.repo, sources.repo)[1]
+    )
+    pressure = _scratch_review_pressure(sources, sweep_root, request)
+    outcome = _scratch_apply_core(sources, sweep_root, pressure, only=approved)
+    if isinstance(outcome, str):
+        return refused(outcome)
+    result = outcome[0]
+    archived = {
+        entry.name: entry.archive_id
+        for entry in result.entries
+        if entry.outcome == OUTCOME_ARCHIVED
+    }
+    _print_apply(str(sweep_root.path), result)
+    try:
+        recorded = store.create_applied(request_id, archived, sources.wall_clock())
+    except OSError as exc:
+        print(f"scratch-sweep apply: the apply record was not written: {exc}", file=sys.stderr)
+        return 1
+    if not recorded:
+        print(f"scratch-sweep apply: {request_id} was applied by another run too", file=sys.stderr)
+    restore = RESTORE_COMMAND.format(archive_id="<archive id>")
+    print(
+        f"scratch-sweep apply: {request_id}: archived {len(archived)} of {len(approved)} "
+        f"approved, each restorable with `{restore}`"
+    )
+    _record_scratch_inventory(sources, sources.classify(sweep_root))
     return 0
 
 
@@ -16512,6 +16630,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_scratch_request.add_argument(
         "--reason", required=True, help="Why these entries can go (one line, at most 1000 chars)"
+    )
+    parser_scratch_apply = scratch_actions.add_parser(
+        "apply",
+        help="Archive, restorably, only the entries a recorded review verdict approved "
+        "(issue #608); refused without a verdict, after a withdrawal or a second time",
+    )
+    parser_scratch_apply.add_argument(
+        "--reviewed",
+        required=True,
+        metavar="REQUEST_ID",
+        help="The request id `scratch-sweep request` printed",
     )
     parser_scratch_status = scratch_actions.add_parser(
         "status",
