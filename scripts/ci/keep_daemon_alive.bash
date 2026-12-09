@@ -5,8 +5,8 @@
 # and a CI job runs far longer than that between daemon uses. There is no
 # environment or overlay route to that setting: it is read only from the TRACKED
 # .claude/hooks-daemon.yaml, and editing that on the runner dirties the tree the
-# tests read. So every INTERVAL seconds this opens a socket connection (which
-# counts as activity) and starts the daemon when no socket answers.
+# tests read. So every INTERVAL seconds this queries the daemon over its socket (which
+# counts as activity) and starts the daemon when it is not running.
 #
 # Run it in the background from a workflow step; bounded by LIFETIME seconds, and
 # it dies with the job. Usage: keep_daemon_alive.bash [LIFETIME_SECONDS]
@@ -15,23 +15,18 @@ set -euo pipefail
 lifetime="${1:-10800}"
 interval=60
 
+# `ping` exits 0 only when the daemon ANSWERS a request over its socket (a live PID
+# and socket file are not enough: `status` passes for a hung daemon). That request is
+# the activity that resets the idle timer, and a degraded daemon that still answers
+# passes, so it is not restarted. The wrapper resolves its own interpreter. Output is
+# captured so the job log stays quiet; the reason is printed when the probe fails.
 probe() {
-  python - <<'PY'
-import glob
-import socket
-import sys
-
-alive = False
-for path in glob.glob("untracked/daemon-*.sock"):
-    try:
-        with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(5)
-            sock.connect(path)
-        alive = True
-    except OSError as exc:
-        print(f"{path}: {exc}")
-sys.exit(0 if alive else 1)
-PY
+  local output
+  if output=$(./bin/hooks-daemon ping 2>&1); then
+    return 0
+  fi
+  echo "$output"
+  return 1
 }
 
 deadline=$((SECONDS + lifetime))
