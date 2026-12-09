@@ -190,3 +190,24 @@ def test_a_substituted_command_name_is_not_a_read_but_its_arguments_still_are(
     assert _denied(project, "Write", "scripts/test-w.bash", content) is (
         project.variant == "unscanned"
     )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'echo "$(< notes)"',
+        "echo `cat notes`",
+        "echo x >& notes",
+        "echo x >| notes",
+        "git diff --no-index a:b c:d",
+    ],
+    ids=["substitution-read", "backtick", "redirect-amp", "redirect-clobber", "diff-no-index"],
+)
+def test_a_word_that_opens_a_file_after_a_computed_cd_is_still_unplaced(
+    project: Project, line: str
+) -> None:
+    """A substituted command's argument, a `>&`/`>|` target and a `--no-index` path are reads."""
+    content = SHEBANG + 'cd "$dir"\n' + line + "\n"
+    assert _denied(project, "Write", "scripts/test-v.bash", content) is (
+        project.variant == "unscanned"
+    )

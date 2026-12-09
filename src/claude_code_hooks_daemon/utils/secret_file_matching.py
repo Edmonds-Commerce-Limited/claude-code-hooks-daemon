@@ -6851,6 +6851,9 @@ def _revision_word_indexes(words: list[str], subcommand_at: int) -> frozenset[in
         _GIT_REVISION_SUBCOMMANDS
     ):
         return frozenset()
+    if any(_bare_word(word).strip("\"'") == "--no-index" for word in words[subcommand_at + 1 :]):
+        # `git diff --no-index a:b c:d` compares two files on disk: its words are paths.
+        return frozenset()
     return frozenset(
         index
         for index in range(subcommand_at + 1, len(words))
@@ -6872,6 +6875,8 @@ def _leading_syntax_count(words: list[str]) -> int:
     ):
         count += 1
     return count
+
+
 _REDIRECT_CHARACTERS: Final[frozenset[str]] = frozenset("<>|&")
 
 
@@ -6890,13 +6895,19 @@ def _data_argument_indexes(words: list[str]) -> frozenset[int]:
     """Indexes of the arguments of a leading `echo`/`printf` that are only printed.
 
     A word that holds a redirect character, or follows one, is a file the
-    command opens (and a link there is a real write): it is not data.
+    command opens (and a link there is a real write): it is not data. Once a
+    substitution opens (`"$(< f)"`, a backtick) the words are another command's,
+    so none from there on is data. A segment that ends on a redirect operator
+    (`>&`, `>|` are cut at their `&`/`|`) lost its target to the next piece, so
+    nothing in it is data either.
     """
-    if not words or words[0] not in _PRINT_COMMANDS:
+    if not words or words[0] not in _PRINT_COMMANDS or words[-1][-1:] in ("<", ">"):
         return frozenset()
     data: set[int] = set()
     for index in range(1, len(words)):
         word = words[index]
+        if any(opener in word for opener in _SUBSTITUTION_OPENERS_IN_QUOTES):
+            break
         if any(char in _REDIRECT_CHARACTERS for char in word) or words[index - 1] in (
             _REDIRECTION_OPERATORS
         ):
