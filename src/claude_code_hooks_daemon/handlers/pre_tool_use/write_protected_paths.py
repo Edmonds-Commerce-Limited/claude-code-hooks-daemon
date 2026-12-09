@@ -382,6 +382,8 @@ _EXPANSION_CHARS: Final[str] = "$`"
 #: Verbs that never glob an operand themselves: a wildcard the shell left quoted
 #: reaches them as text (a jq program, a message), so it names no file. Every
 #: other verb (git, tar, unzip, rsync, find, interpreters) may expand it.
+_ANSI_C_OPEN: Final[str] = "$'"
+_PATHSPEC_FROM_FILE: Final[str] = "--pathspec-from-file"
 _NON_GLOBBING_VERBS: Final[frozenset[str]] = frozenset({"gh", "jq", "echo", "printf", "curl"})
 
 #: A command that builds a path from a substitution the scan reads as separate
@@ -559,17 +561,18 @@ def _is_ancestor(path: Sequence[str], glob: Sequence[str]) -> bool:
     return fnmatch.fnmatchcase(path[0], glob[0]) and _is_ancestor(path[1:], glob[1:])
 
 
-def _segment_could_match(token: str, listed: str) -> bool:
+def _segment_could_match(token: str, listed: str, *, dotted: bool = False) -> bool:
     """Could a path component written as ``token`` be one ``listed`` describes?
 
     Wildcards follow the shell: a wildcard component never matches a name that
-    starts with a dot unless it starts with one itself.
+    starts with a dot unless it starts with one itself. With ``dotted`` (a git
+    pathspec, which git matches itself) a wildcard matches a leading dot too.
     """
     token_wild = _WILDCARDS.search(token) is not None
     listed_wild = _WILDCARDS.search(listed) is not None
     if not token_wild and not listed_wild:
         return token == listed
-    if token_wild and listed.startswith(".") and not token.startswith("."):
+    if token_wild and not dotted and listed.startswith(".") and not token.startswith("."):
         return False
     if token_wild and not listed_wild:
         return fnmatch.fnmatchcase(listed, token)
@@ -583,7 +586,7 @@ def _segment_could_match(token: str, listed: str) -> bool:
     return longer.startswith(shorter)
 
 
-def _could_match(token: Sequence[str], listed: Sequence[str]) -> bool:
+def _could_match(token: Sequence[str], listed: Sequence[str], *, dotted: bool = False) -> bool:
     """Could a shell wildcard path, as components, expand to a listed path or to a
     directory that holds one? ``token`` may stop early: that is a directory."""
     if not token:
@@ -591,8 +594,33 @@ def _could_match(token: Sequence[str], listed: Sequence[str]) -> bool:
     if not listed:
         return False
     if listed[0] == _RECURSIVE:
-        return _could_match(token, listed[1:]) or _could_match(token[1:], listed)
-    return _segment_could_match(token[0], listed[0]) and _could_match(token[1:], listed[1:])
+        return _could_match(token, listed[1:], dotted=dotted) or _could_match(
+            token[1:], listed, dotted=dotted
+        )
+    return _segment_could_match(token[0], listed[0], dotted=dotted) and _could_match(
+        token[1:], listed[1:], dotted=dotted
+    )
+
+
+#: A git pathspec's magic prefix: ``:(glob,top)`` or the short form ``:/``, ``:!``, ``:^``.
+_LONG_MAGIC_RE: Final[re.Pattern[str]] = re.compile(r"^:\(([^)]*)\)")
+_SHORT_MAGIC_RE: Final[re.Pattern[str]] = re.compile(r"^:([!^/]*):?")
+
+
+def _strip_pathspec_magic(operand: str) -> tuple[str, bool]:
+    """``operand`` without a git pathspec's magic prefix, and whether it is from the top.
+
+    ``:(glob).env.*`` and ``:/.env.x`` name ``.env.*`` and ``.env.x``; the latter from
+    the top of the repository rather than from the working directory.
+    """
+    long = _LONG_MAGIC_RE.match(operand)
+    if long is not None:
+        words = long.group(1).split(",")
+        return operand[long.end() :], "top" in words
+    short = _SHORT_MAGIC_RE.match(operand)
+    if short is not None and operand != ":":
+        return operand[short.end() :], "/" in short.group(1)
+    return operand, False
 
 
 def _names_chain(written: Sequence[str], glob: str) -> bool:
@@ -785,7 +813,9 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         written = _segments(path)
         return next((glob for glob in self._globs() if _names_chain(written, glob)), None)
 
-    def _token_naming(self, token: str, roots: Sequence[str], bases: Sequence[str]) -> str | None:
+    def _token_naming(
+        self, token: str, roots: Sequence[str], bases: Sequence[str], *, dotted: bool = False
+    ) -> str | None:
         """The glob an unresolved destination ``token`` visibly names, else None.
 
         Where the token writes is unknown, so it is judged by what it SAYS. A
@@ -803,8 +833,29 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             written = _segments(os.path.normpath(str(Path(base) / token)))
             for root in roots:
                 for glob in self._globs():
-                    if _could_match(written, [*_segments(root), *_segments(glob)]):
+                    if _could_match(written, [*_segments(root), *_segments(glob)], dotted=dotted):
                         return glob
+        return None
+
+    def _pathspec_naming(
+        self, pathspec: str, roots: Sequence[str], bases: Sequence[str]
+    ) -> str | None:
+        """The glob a git pathspec's wildcard could select, else None.
+
+        Git matches the pathspec itself: ``*`` matches a leading dot and crosses
+        directories, so a pathspec that opens with a wildcard is also read from
+        every directory below the top.
+        """
+        glob = self._token_naming(pathspec, roots, bases, dotted=True)
+        written = _segments(pathspec)
+        if glob is not None or not written or _WILDCARDS.search(written[0]) is None:
+            return glob
+        for listed in self._globs():
+            parts = _segments(listed)
+            if any(
+                _could_match(written, parts[start:], dotted=True) for start in range(len(parts))
+            ):
+                return listed
         return None
 
     def _text_naming(
@@ -1447,6 +1498,11 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
             if option in read_options:
                 skip_value = not equals
                 continue
+            if command.verb == _GIT:
+                glob = self._git_operand_naming(operand, roots, base, untrusted)
+                if glob is not None:
+                    return glob
+                continue
             glob = self._operand_naming(
                 operand,
                 roots,
@@ -1456,6 +1512,8 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 # The shell never expands a quoted wildcard, but a verb that globs
                 # its own operands does: only a verb known not to may take it literally.
                 literal=command.verb in _NON_GLOBBING_VERBS and not has_unquoted_glob(raw),
+                # An escape that could not be decoded was read as any text at all.
+                dotted=_ANSI_C_OPEN in raw,
             )
             if glob is not None:
                 return glob
@@ -1464,6 +1522,31 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         for position, word in enumerate(command.words[1:], start=1):
             if unquote(word) in SCAN_JUDGED_VERBS:
                 return self._rescanned(text_from(command.words, position), where)
+        return None
+
+    def _git_operand_naming(
+        self, operand: str, roots: Sequence[str], base: str, untrusted: bool
+    ) -> str | None:
+        """The glob a ``git`` operand names, read as git reads a pathspec.
+
+        Git expands a pathspec itself, so a quoted wildcard still selects files
+        and one ``*`` matches a leading dot. A magic prefix (``:(glob)``, ``:/``) is
+        dropped. A list of pathspecs read from a file cannot be read here, so it
+        is taken to name a listed path.
+        """
+        if operand.startswith(_PATHSPEC_FROM_FILE):
+            return next(iter(self._globs()), None)
+        pathspec, from_top = _strip_pathspec_magic(operand)
+        for where in roots if from_top else [base]:
+            glob = (
+                self._pathspec_naming(pathspec, roots, [where])
+                if _WILDCARDS.search(pathspec)
+                else None
+            )
+            if glob is None:
+                glob = self._operand_naming(pathspec, roots, where, untrusted, parent=True)
+            if glob is not None:
+                return glob
         return None
 
     def _operand_naming(
@@ -1475,13 +1558,15 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         *,
         parent: bool = False,
         literal: bool = False,
+        dotted: bool = False,
     ) -> str | None:
         """The glob an operand of an unrecognised command names: the file itself, a
         wildcard that could expand to it, ``--option=VALUE`` or ``HOST:PATH`` naming
         it, and with ``parent`` the directory that holds it (a destination).
 
         With ``literal`` the operand's wildcard characters were quoted, so they
-        stand for themselves and the operand is judged as the path it spells."""
+        stand for themselves and the operand is judged as the path it spells. With
+        ``dotted`` a wildcard also stands for a name that starts with a dot."""
         candidates = [operand]
         if "=" in operand:
             candidates.append(operand.partition("=")[2])
@@ -1492,7 +1577,7 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
                 continue
             wild = not literal and _WILDCARDS.search(candidate) is not None
             if wild or any(char in candidate for char in _EXPANSION_CHARS):
-                glob = self._token_naming(candidate, roots, [base])
+                glob = self._token_naming(candidate, roots, [base], dotted=dotted)
             else:
                 path = str(Path(base) / candidate)
                 glob = self._protecting(path, roots, directories=False)

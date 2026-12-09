@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Final
 
 from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE,
@@ -110,17 +111,111 @@ _HEREDOC_OPERATOR = "<<"
 _JOIN = " "
 
 
+_ANSI_C_SIMPLE_ESCAPES: Final[dict[str, str]] = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+}
+#: How many digits each numeric ANSI-C escape reads, and in which base.
+_ANSI_C_NUMERIC: Final[dict[str, tuple[int, int]]] = {
+    "x": (2, 16),
+    "u": (4, 16),
+    "U": (8, 16),
+}
+_OCTAL_DIGITS = "01234567"
+_HEX_DIGITS = "0123456789abcdefABCDEF"
+#: What stands for text the shell would decode to something that cannot be spelled
+#: out (a NUL, which ends the word, or a code point past Unicode): any text.
+_UNDECODABLE = "*"
+_MAX_CODE_POINT = 0x10FFFF
+
+
+def _ansi_c_escape(body: str, index: int) -> tuple[str, int]:
+    """The text of the ANSI-C escape whose backslash is at ``index``, and where it ends.
+
+    Text the shell would not decode to a spellable character comes back as
+    :data:`_UNDECODABLE`; an escape bash does not know stays as written.
+    """
+    marker = body[index + 1 : index + 2]
+    if marker in _ANSI_C_SIMPLE_ESCAPES:
+        return _ANSI_C_SIMPLE_ESCAPES[marker], index + 2
+    if marker in _OCTAL_DIGITS and marker:
+        end = index + 1
+        while end < len(body) and end < index + 4 and body[end] in _OCTAL_DIGITS:
+            end += 1
+        return _code_point(int(body[index + 1 : end], 8)), end
+    if marker in _ANSI_C_NUMERIC:
+        width, base = _ANSI_C_NUMERIC[marker]
+        end = index + 2
+        while end < len(body) and end < index + 2 + width and body[end] in _HEX_DIGITS:
+            end += 1
+        if end == index + 2:
+            return body[index : index + 2], index + 2
+        return _code_point(int(body[index + 2 : end], base)), end
+    if marker == "c" and index + 2 < len(body):
+        return _code_point(ord(body[index + 2]) & 0x1F), index + 3
+    return body[index : index + 2], index + 2
+
+
+def _code_point(value: int) -> str:
+    """The character for ``value``, or :data:`_UNDECODABLE`."""
+    if value == 0 or value > _MAX_CODE_POINT or 0xD800 <= value <= 0xDFFF:
+        return _UNDECODABLE
+    return chr(value)
+
+
+def _ansi_c_span(word: str, index: int) -> tuple[str, int, bool]:
+    """Decode the ``$'...'`` span whose ``$`` is at ``index``.
+
+    Returns the text it spells, the index past its closing quote, and whether
+    every escape in it was decodable.
+    """
+    out: list[str] = []
+    cursor = index + 2
+    resolved = True
+    while cursor < len(word) and word[cursor] != "'":
+        if word[cursor] == "\\":
+            text, cursor = _ansi_c_escape(word, cursor)
+            resolved = resolved and text != _UNDECODABLE
+            out.append(text)
+        else:
+            out.append(word[cursor])
+            cursor += 1
+    return "".join(out), min(cursor + 1, len(word)), resolved
+
+
+def _starts_ansi_c(word: str, index: int) -> bool:
+    return word.startswith("$'", index)
+
+
 def unquote(word: str) -> str:
     """``word`` after quote and backslash removal; an expansion stays as written.
 
     ``"$X/y"`` is ``$X/y``: the caller judges what an unexpanded name could be.
+    An ANSI-C span (``$'.env\\x2elocal'``) is decoded to the name it spells; an
+    escape that cannot be decoded reads as a wildcard, so it is judged as any name.
     """
     out: list[str] = []
     index = 0
     length = len(word)
     while index < length:
         char = word[index]
-        if char == "\\":
+        if _starts_ansi_c(word, index):
+            text, index, _resolved = _ansi_c_span(word, index)
+            out.append(text)
+        elif word.startswith('$"', index):
+            index += 1
+        elif char == "\\":
             out.append(word[index + 1 : index + 2])
             index += 2
         elif char == "'":
@@ -157,6 +252,11 @@ def _unquoted_text(word: str) -> str:
     index = 0
     while index < len(word):
         char = word[index]
+        if not quote and _starts_ansi_c(word, index):
+            _text, index, resolved = _ansi_c_span(word, index)
+            if not resolved:
+                out.append(_UNDECODABLE)
+            continue
         if char == "\\" and quote != "'":
             index += 2
             continue
