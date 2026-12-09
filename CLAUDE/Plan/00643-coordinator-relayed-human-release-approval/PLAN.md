@@ -61,6 +61,8 @@ signing key are settled outside this plan. Revisions 1-3 are in
   seat IS this plan's work (O-S).
 - Changing the release pipeline's blocking gates or the `/release` steps.
 
+**Owner ruling Q7 (2026-12-09): the agent release route is cancelled; a human's teamchat `/release` (`release-authorise`) is enough. Only Task 1.1d stays open; the plan then closes. Urgent releases while the owner is away: GitHub issue #585.**
+
 ## Tasks
 
 ### Phase 0: Prerequisites
@@ -68,14 +70,14 @@ signing key are settled outside this plan. Revisions 1-3 are in
 - **Task 0.1**: Dropped by the owner's ruling, 2026-12-03 (Q30). It was the
   teamchat `verify`-a-seat's-line and roster-role contract for a cross-seat
   call; there is no cross-seat call.
-- [ ] ⬜ **Task 0.4**: BLOCKING prerequisite of enable. Close each
+- [x] ❌ **Task 0.4** (cancelled by the Q7 ruling): BLOCKING prerequisite of enable. Close each
   `.claude/init.sh` fail-open forwarder state (CI enforced, repo
   unconfigured, venv missing, not installed, version mismatch), one test per
   state; record completion as a write-protected marker (DESIGN.md section 7).
   Add this task's new source files to the protected list in the same PR that
   creates them. The marker itself is created by a human (it is already
   protected).
-- [ ] ⬜ **Task 0.5**: DEPENDENCY (the coordinator's separate PR): the
+- [x] ❌ **Task 0.5** (cancelled by the Q7 ruling): DEPENDENCY (the coordinator's separate PR): the
   human-prompt classifier accepts a human-typed slash command and rejects a
   Skill-tool one. Needed by Task 1.7 only.
 
@@ -100,15 +102,15 @@ own.
   instead of the repository's), so lifting an entry turns the route off. A
   refused block keeps the route off and is reported by daemon degraded mode,
   `config validate` and a CLI warning, never a startup failure.
-- [ ] ⬜ **Task 1.1a**: Later gates re-check at use time: Tasks 1.5 and 1.6
+- [x] ❌ **Task 1.1a** (cancelled by the Q7 ruling): Later gates re-check at use time: Tasks 1.5 and 1.6
   call `load_release_call` when they act, not only at config load (review of
   PR 345; the load-time check has a time-of-check gap).
-- [ ] ⬜ **Task 1.1b**: The `write_protected_paths` guard allows an
+- [x] ❌ **Task 1.1b** (cancelled by the Q7 ruling): The `write_protected_paths` guard allows an
   interpreter one-liner that opens a protected path for writing (a
   `python3 -c` string calling `open(path, 'w')`). Close it in that handler
   with a test, or record it as accepted (review of PR 345; niggles ledger
   00474).
-- [ ] ⬜ **Task 1.1c**: A non-regular file (a named pipe) at the release-call
+- [x] ❌ **Task 1.1c** (cancelled by the Q7 ruling): A non-regular file (a named pipe) at the release-call
   config path blocks the config read, and with it daemon startup. Refuse
   anything but a regular file before reading, with a test (re-review of PR
   345; niggles ledger 00474).
@@ -127,7 +129,7 @@ own.
   `write_protected_paths` list in `.claude/hooks-daemon.yaml` AND to
   `GATE_FILE_PATHS` in that module; without the second, enabling the route
   never requires it.
-- [ ] ⬜ **Task 1.2**: Version class from tags: strict-semver maximum over
+- [x] ❌ **Task 1.2** (cancelled by the Q7 ruling): Version class from tags: strict-semver maximum over
   `^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$` on `origin`; patch+1 or
   minor+1; version freeness as no such tag on `origin` (review 3 F4; no
   GitHub-release check). Pure library plus tests.
@@ -135,15 +137,15 @@ own.
   `release-tag.yml`, no `.github/rulesets/release-tags.json`, no
   `apply_rulesets.py`, no ruleset proof library, no `release-major`
   environment. Tags stay made in the seat by the existing flow.
-- [ ] ⬜ **Task 1.4**: Common-dir records and ledger under `fcntl.flock`;
+- [x] ❌ **Task 1.4** (cancelled by the Q7 ruling): Common-dir records and ledger under `fcntl.flock`;
   single use per version; any-worktree in-flight check.
-- [ ] ⬜ **Task 1.5**: Hook-bound caller identity: the PreToolUse one-shot
+- [x] ❌ **Task 1.5** (cancelled by the Q7 ruling): Hook-bound caller identity: the PreToolUse one-shot
   binding for an exact `bin/hooks-daemon release-start ...` Bash call, and
   the daemon-side `release-start` that consumes it (review 3 F3); then
   `release_state_gate` (agents cannot create the state file or records).
   Add this task's new source files to the protected list in the same PR that
   creates them.
-- [ ] ⬜ **Task 1.6**: `release_outward_gate`, now the whole outward
+- [x] ❌ **Task 1.6** (cancelled by the Q7 ruling): `release_outward_gate`, now the whole outward
   boundary: deny-by-default tag/publish verbs including `curl`/`wget` to
   `api.github.com`, bare tag pushes, `push.followTags` and tag refspec
   config, aliases, opaque scripts. With a release in flight it allows
@@ -152,7 +154,7 @@ own.
   denies everything else. A human `/release` must pass unchanged (test).
   Plus the `hooks-daemon stop` guard during a release. Add this task's new
   source files to the protected list in the same PR that creates them.
-- [ ] ⬜ **Task 1.7**: Human route through `release-start --human`: hook
+- [x] ❌ **Task 1.7** (cancelled by the Q7 ruling): Human route through `release-start --human`: hook
   input's own transcript scanned whole; records only until Task 0.5 lands,
   then gates.
   Partly delivered, minimal form (owner ruling 2026-12-07): the human-via-
@@ -165,19 +167,19 @@ own.
 - **Task 2.1**: Dropped by the owner's ruling, 2026-12-03 (Q30): no
   verification of another seat's call, team or role, no forgery/relay-text
   suites for a call.
-- [ ] ⬜ **Task 2.2**: Re-scoped: the agent route of `release-start` for a
+- [x] ❌ **Task 2.2** (cancelled by the Q7 ruling): Re-scoped: the agent route of `release-start` for a
   minor or patch, through the Task 1.5 binding, admitted only for the
   release seat (identity per O-S) and only with `release_call.enabled`; no
   `--call`, no pinned teams. Checks: DESIGN.md section 3. Add new source
   files to the protected list in the same PR.
-- [ ] ⬜ **Task 2.3**: Re-verification of the start (record valid, version
+- [x] ❌ **Task 2.3** (cancelled by the Q7 ruling): Re-verification of the start (record valid, version
   class and freeness, `origin/main` sha unchanged since the start, or the
   merged release PR on it) before the tag push and before the release PR's
   merge.
-- [ ] ⬜ **Task 2.4**: SKILL.md usage; RELEASING.md "A RELEASE IS
+- [x] ❌ **Task 2.4** (cancelled by the Q7 ruling): SKILL.md usage; RELEASING.md "A RELEASE IS
   HUMAN-GATED" for both routes, the `authorisation` block and the DESIGN.md
   section 9 table. No `team=`/`call=` arguments.
-- [ ] ⬜ **Task 2.5**: Re-scoped: amend Plan 00631's role-gate invariant and
+- [x] ❌ **Task 2.5** (cancelled by the Q7 ruling): Re-scoped: amend Plan 00631's role-gate invariant and
   Plan 00634's "role as approval" non-goal. This is in scope while O-S's
   proposal stands, because it recognises the release seat by its role,
   coordinator of team `hooks-daemon`. Drop the task if O-S settles on
@@ -185,15 +187,15 @@ own.
 
 ### Phase 3: Enable (human)
 
-- [ ] ⬜ **Task 3.1**: After Tasks 0.4, 1.1d and O-S: a human sets
+- [x] ❌ **Task 3.1** (cancelled by the Q7 ruling): After Tasks 0.4, 1.1d and O-S: a human sets
   `enabled: true` (with no `teams` entry unless O-S keeps it as the team
   pin, plus the role and signing-key pin O-S settles); a dry-run start against a test version,
   then abort. No ruleset step.
 
 ### Phase 4: Ship
 
-- [ ] ⬜ **Task 4.1**: Targeted QA per PR; full gate via the coordinator.
-- [ ] ⬜ **Task 4.2**: Release note and config-changes manifest per PR in
+- [x] ❌ **Task 4.1** (cancelled by the Q7 ruling): Targeted QA per PR; full gate via the coordinator.
+- [x] ❌ **Task 4.2** (cancelled by the Q7 ruling): Release note and config-changes manifest per PR in
   `CLAUDE/UPGRADES/UNRELEASED/`.
 
 ## Owner decisions
@@ -244,18 +246,19 @@ Open:
 
 ## Success Criteria
 
-- [ ] A sub-agent, a non-release seat, a file write or an unbound CLI call
+- [x] (cancelled, Q7) A sub-agent, a non-release seat, a file write or an unbound CLI call
   cannot start a release without a human (tests).
-- [ ] The agent route refuses a major, `hotfix` and `accept-wip`, including
+- [x] (cancelled, Q7) The agent route refuses a major, `hotfix` and `accept-wip`, including
   with a rogue pre-release tag present (tests).
-- [ ] With a release in flight, only the DESIGN.md section 6 allowlist for
+- [x] (cancelled, Q7) With a release in flight, only the DESIGN.md section 6 allowlist for
   the recorded version passes the outward gate; every other tag/publish
   verb is denied (tests).
-- [ ] A human `/release`, run through RELEASING.md Steps 13-15 as written,
+- [x] (cancelled, Q7) A human `/release`, run through RELEASING.md Steps 13-15 as written,
   passes the outward gate unchanged (test).
-- [ ] `release_call.enabled: true` is refused without the Task 0.4 marker
-  and the write protection, and no longer needs a ruleset file (test).
-- [ ] A human `/release` behaves as today for the human (test).
+- [ ] `release_call.enabled: true` no longer needs a ruleset file (test). Open:
+  delivered by Task 1.1d. The Task 0.4 marker part is cancelled by the Q7
+  ruling (the autonomous route is cancelled).
+- [x] (cancelled, Q7) A human `/release` behaves as today for the human (test).
 - [ ] Release-bound items recorded in the pending-release holding area
   (`CLAUDE/UPGRADES/UNRELEASED/release-notes/` and
   `CLAUDE/UPGRADES/UNRELEASED/config-changes/`).
@@ -268,3 +271,4 @@ Open:
 - Revision 6 (2026-12-03): re-scoped to the owner's Q30 ruling; Tasks 0.1,
   1.3 and 2.1 dropped, 2.2-2.5 re-scoped, Task 1.1d added.
 - Next: Task 1.1d, then Tasks 1.1a-c, 1.2, 1.4-1.7 and 0.4, one PR each.
+- Q7 (2026-12-09): agent route cancelled; only Task 1.1d remains. Urgent-release follow-up: GitHub issue #585.

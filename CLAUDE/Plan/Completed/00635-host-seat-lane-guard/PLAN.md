@@ -1,6 +1,6 @@
 # Plan 00635: host-seat lane guard
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-11-23
 **Owner**: joseph
 **Priority**: Medium
@@ -65,7 +65,7 @@ are accepted as won't-chase (the guard advises, it is not a sandbox).
 
 ### Phase 2: Handler
 
-- [ ] 🔄 **Task 2.1** (built, advise mode, targeted QA green; live verification
+- [x] ✅ **Task 2.1** (owner ruling Q7: stays advise-only for good) (built, advise mode, targeted QA green; live verification
   in a host-duty seat and the promote-to-block ruling remain): Handler reusing the slow-command
   classifier, with its lane list held per language in `strategies/lane_commands/`
   (`classify` and `FindingKind` in
@@ -116,3 +116,4 @@ are accepted as won't-chase (the guard advises, it is not a sandbox).
 ## Delivery & Milestones
 
 - Plan filed; revised for the fedora-desktop vet (duty, layer ownership).
+- Closed by the owner ruling Q7 (2026-12-09): `host_seat_lane_guard` stays advise-only. Journal: `JOURNAL/2026-12-09/`.

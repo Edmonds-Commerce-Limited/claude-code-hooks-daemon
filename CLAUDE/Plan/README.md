@@ -20,8 +20,6 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00652: hot path performance](00652-hot-path-performance/PLAN.md) - In Progress (owner request: measured per-tool-call hot path; Phase 0 done in MEASUREMENTS.md; top hot spot: two scratch handlers re-load the whole config on every Bash event, about 136 ms per Bash call; then the secret guard's content scan (N467) and the forwarder floor; permanent `scripts/perf/` tooling and a `perf_sweep` CPU budget)
 
-- [00603: supervisor idle compact at 30 percent](00603-supervisor-idle-compact-at-30-percent/PLAN.md) - In Progress (built, dry-run first: verify Claude Code's idleCompaction, and add a supervisor compaction at true idle once context reaches 30%)
-
 - [00600: user prompt quality scan](00600-user-prompt-quality-scan/PLAN.md) - Not Started (research done; narrow GO in RESEARCH.md: one advisory handler for three deterministic facts, a gated bare approval, a pasted credential with an opt-in block, and a command a guard will refuse; no model-backed quality judge; Phase 1 measures on recorded transcripts before anything ships)
 
 ### Next (ordered; work top to bottom)
@@ -32,13 +30,9 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00630: coordinator-level skills, ccy-teams aware (umbrella)](00630-coordinator-level-skills-ccy-teams-aware/PLAN.md) - In Progress (owner order via the lts-infra coordinator: teamchat v2 only, per-team roles; coordinator skills, advisories and guards switch on only where a team seat says so; absent teams change nothing; roadmap over children 00631-00636; fedora-desktop vet dispositioned; open questions Q2-Q17 in DESIGN.md)
 
-- [00634: HUMAN-approval check with a cited questions id](00634-human-approval-check-cited-questions-id/PLAN.md) - In Progress (child (d) of 00630: destructive acts need a cited questions id verified with teamchat verify (fedora-desktop issue 369); check merged in PR 246, advise mode; owner ruling on Q4/Q5 pending)
-
 - [00632: unattended readiness, GO gate, expiring mode](00632-unattended-readiness-gate-and-expiring-mode/PLAN.md) - Not Started (child (b) of 00630: readiness command, GO gate on set-mode unattended, mode that expires; depends on 00631 and 00634; limit answering is Plan 00523)
 
 - [00633: coordinator profile and peer-branch gate recipe](00633-coordinator-profile-and-peer-branch-gate-recipe/PLAN.md) - Not Started (child (c) of 00630: one-switch coordinator profile and a declared gate_command recorded per merged branch; depends on 00631)
-
-- [00635: host-seat lane guard](00635-host-seat-lane-guard/PLAN.md) - In Progress (child (e) of 00630: refuse QA, test and build where a held team has duty host; Q64 settled, guard merged in advise mode; owner to rule advise-only or block)
 
 - [00636: coordinator conduct advisories and board](00636-coordinator-conduct-advisories-and-board/PLAN.md) - In Progress (child (f) of 00630: B1/B4-B6 guidance and the retrospective's directives register, ask mirroring, ci-state, board, wind-down, carry-over, plus mkplan/find-plan fixes; depends on 00631)
 
@@ -88,7 +82,7 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00642: auto redactor and history scrub](00642-auto-redactor-and-history-scrub/PLAN.md) - Blocked on the owner, High (owner request after a private name reached a public repo: `hooks-daemon redact` tip sweep, a human-run `history-scrub`, auto-redact on deny, and closing the route the leak took; takes over 00516's journal redaction and #108) **Blocked on: the owner must answer Q1-Q7, including how item (1) squares with Plan 00514's no-recoverable-redaction ruling.**
 
-- [00643: release seat starts /release without a human typing it](00643-coordinator-relayed-human-release-approval/PLAN.md) - In Progress, High (the release seat starts minor and patch releases through the unchanged `/release` flow, major stays human-only; ships disabled, local hooks are the whole boundary; design revision 6, Task 1.1 built, Task 1.1d next; open O-H, O-W, O-R, O-S)
+- [00643: release seat starts /release without a human typing it](00643-coordinator-relayed-human-release-approval/PLAN.md) - In Progress, High (the release seat starts minor and patch releases through the unchanged `/release` flow, major stays human-only; ships disabled, local hooks are the whole boundary; design revision 6, Task 1.1d only open: owner ruling Q7 cancelled the agent route, a human release-authorise is enough; urgent releases tracked in GitHub #585)
 
 - [00515: per host handler overrides](00515-per-host-handler-overrides/PLAN.md) - Not Started, Medium (#93; awaiting owner decisions: per-host or per-role `handlers:` overlays in Plan 00479's top-level `hosts:` block, including whether an overlay may disable a guard) **Blocked on: the owner must decide whether a per-host overlay may disable a guard.**
 
@@ -230,9 +224,9 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00620: agent no value branch removal verdict](Completed/00620-agent-no-value-branch-removal-verdict/PLAN.md) - Complete at merge `69e375788` + `662750cf4` + the archiving commit (owner proposal: an Opus sub-agent verdict, bound to the tip, plus a recovery bundle the guard verifies, lets an agent remove unproven work; local delete only; reviews of 8260463ff/09e744603 signed off, main CI green at `61a916143`; release note 014; follow-up Plan 00629, niggle N688)
 
-- [00613: worktree link secret verb](Completed/00613-worktree-link-secret-verb/PLAN.md) - Complete at merge `69e375788` + `2f1c14e80` (live-daemon check) + the archiving commit (a protected file is seeded into a worktree as a link from the committed seed list, by the creation hook or `seed-worktree`; copy refused; reads through the link denied on a live daemon, N683 to N685 open; release notes 009, 019; peer reply drafted, owner to send)
+- [00635: host-seat lane guard](Completed/00635-host-seat-lane-guard/PLAN.md) - Complete at the archiving commit (owner ruling Q7: `host_seat_lane_guard` stays advise-only for good; release note 091 already in the holding area `CLAUDE/UPGRADES/UNRELEASED`)
 
-- [00621: actions qa ci advisory and workflow lint on edit](Completed/00621-actions-qa-ci-advisory-and-workflow-lint-on-edit/PLAN.md) - Complete at merge `4f97728de` + the archiving commit, shipping in v3.76.0 (a `.github/workflows/` file is run through the optional `actions-qa` linter on edit and at commit, and a session-start advisory suggests the linter; release note 013 and a truth-change entry recorded)
+- [00634: HUMAN-approval check with a cited questions id](Completed/00634-human-approval-check-cited-questions-id/PLAN.md) - Complete at the archiving commit (owner ruling Q7: the proposed defaults are final, only coordinator seats armed; release notes 087 and 103 and config-changes v3.77.0 already in the holding area `CLAUDE/UPGRADES/UNRELEASED`)
 
 - [00628: daemon socket path too long from init sh](Completed/00628-daemon-socket-path-too-long-from-init-sh/PLAN.md) - Complete at merge `2628d4965`, shipped in v3.76.0 (live defect: a long project path denied every tool call because init.sh forced an over-limit socket path; one path-fitting function now decides every socket and PID path, the discovery file is written after bind, the short fallback root is private; release note 006; follow-up N681)
 
@@ -244,6 +238,10 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00622: remote delete proof ignores empty and park marker commits](Completed/00622-remote-delete-proof-ignores-empty-and-park-marker-commits/PLAN.md) - Complete at merge `eba1de61f` + the archiving commit (empty commits over merged work no longer block a branch delete; reviews rounds 1 and 2 fixed, round 3 ledgered N665, N666; release note 002)
 
+- [00621: actions qa ci advisory and workflow lint on edit](Completed/00621-actions-qa-ci-advisory-and-workflow-lint-on-edit/PLAN.md) - Complete at merge `4f97728de` + the archiving commit, shipping in v3.76.0 (a `.github/workflows/` file is run through the optional `actions-qa` linter on edit and at commit, and a session-start advisory suggests the linter; release note 013 and a truth-change entry recorded)
+
+- [00620: agent no value branch removal verdict](Completed/00620-agent-no-value-branch-removal-verdict/PLAN.md) - Complete at merge `69e375788` + `662750cf4` + the archiving commit (owner proposal: an Opus sub-agent verdict, bound to the tip, plus a recovery bundle the guard verifies, lets an agent remove unproven work; local delete only; reviews of 8260463ff/09e744603 signed off, main CI green at `61a916143`; release note 014; follow-up Plan 00629, niggle N688)
+
 - [00619: branch pool graduated warnings](Completed/00619-branch-pool-graduated-warnings/PLAN.md) - Complete at merge `1dc7ca3e0` + the archiving commit (each branch pool warns at 60, 80 and 90 percent of the point where creation is refused; the 90 percent warning shows on every tool call and prompt until usage drops; session start and the stop report share the ladder; the block and every guard decision are unchanged; release note 001)
 
 - [00618: release 3 75 0 code review findings](Completed/00618-release-3-75-0-code-review-findings/PLAN.md) - Complete at tag `v3.75.0` (PR 209, `1e194b693`) + the archiving commit (the Step 10 review's 5 blocking findings and the re-run's S-1 fixed test-first; 17 non-blocking defects and 12 nits fixed; owner decisions D-1/D-2 yes, D-3 no, D-4 option A; release notes 089 to 095 shipped in v3.75.0; residuals ledgered N630 to N644 and N650 to N659, audit in CLOSEOUT-AUDIT.md)
@@ -254,21 +252,17 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00614: secret guard resolves links against hook cwd](Completed/00614-secret-guard-resolves-links-against-hook-cwd/PLAN.md) - Complete at the archiving commit (a relative Bash token, a directory-link grep and a glob under a directory link are judged against the hook cwd and denied; merged through Plan 00623's branch and shipped in v3.76.0; release note 007; residuals N661 and N662 open in the Plan 00474 ledger)
 
+- [00613: worktree link secret verb](Completed/00613-worktree-link-secret-verb/PLAN.md) - Complete at merge `69e375788` + `2f1c14e80` (live-daemon check) + the archiving commit (a protected file is seeded into a worktree as a link from the committed seed list, by the creation hook or `seed-worktree`; copy refused; reads through the link denied on a live daemon, N683 to N685 open; release notes 009, 019; peer reply drafted, owner to send)
+
 - [00612: secret guard dir glob false allows](Completed/00612-secret-guard-dir-glob-false-allows/PLAN.md) - Complete at merge `245b6d98f` + `fbbf9ca5f` (main CI 43862059384 green) + the archiving commit (POSIX bracket classes, symlinked directories and bare globs no longer let a recursive reader past `secret_file_guard`; release note 088)
 
-- [00609: tracked hook wrappers machine independent](Completed/00609-tracked-hook-wrappers-machine-independent/PLAN.md) - Complete at merge `8ea7c03c6` (CI run 43822592185 green) + the archiving commit (generated wrappers resolve the checkout root at run time and carry no machine-specific path; the daemon publishes an overflowing socket location in a file the wrapper trusts only for its own checkout; an older `init.sh` PID-path boundary defect fixed in the same merge; release note 085)
-
 - [00610: secret guard trailing slash glob](Completed/00610-secret-guard-trailing-slash-glob/PLAN.md) - Complete at merge `31a2cce4f` (main CI 43816232915 green) + the archiving commit (GitHub #204: a glob ending in `/` is judged as the directories it expands to, so `ls -d */` is allowed and `grep -r x */` still denied; release note 084; follow-ups in PLAN.md)
+
+- [00609: tracked hook wrappers machine independent](Completed/00609-tracked-hook-wrappers-machine-independent/PLAN.md) - Complete at merge `8ea7c03c6` (CI run 43822592185 green) + the archiving commit (generated wrappers resolve the checkout root at run time and carry no machine-specific path; the daemon publishes an overflowing socket location in a file the wrapper trusts only for its own checkout; an older `init.sh` PID-path boundary defect fixed in the same merge; release note 085)
 
 - [00608: provision sh provisions the relay binary](Completed/00608-provision-sh-provisions-the-relay-binary/PLAN.md) - Complete at merge `71bc70cfd` (main CI run 43780371862 green) + the archiving commit (a foreground `provision.sh` provisions the relay binary through `relay_deploy --check`, a background run reports it; review fixes `a3707d629`; release note 078; follow-ups: repair at daemon startup, log the silent branch, repair state in `status`)
 
 - [00607: unblock the Dependabot-held packages](Completed/00607-dependabot-held-packages-unblock/PLAN.md) - Complete at `3076e216c` + fixes `8d82b3069` (anyio declared) and `55d78799c` (coverage held at 7.13.5) (main CI run 43766285856 green) + the archiving commit (open Dependabot alerts 19 to 0: the unused `safety` is dropped so `filelock` reaches 4.2.10; semgrep runs from a pinned `uv tool run` environment, so `mcp` and OpenTelemetry leave `uv.lock`; dev-only, no release note)
-
-- [00606: Plan 00605 follow-up daemon fixes](Completed/00606-plan-00605-follow-up-daemon-fixes/PLAN.md) - Complete at merge `0fb70b7c6` (main CI run 43752399610 green) + the archiving commit (`work-queue done` drops the issue it finished from the workable cache; acceptance socket discovery uses the daemon's resolver; the branch-creation guard sees `scripts/setup_worktree.sh` through wrappers; release note 077)
-
-- [00605: branch sweep classifies no merge base branches](Completed/00605-branch-sweep-classifies-no-merge-base-branches/PLAN.md) - Complete at merge `3b39560f9` (main CI run 43620790845 green on attempt 2) + the archiving commit (GitHub #203, closed: a no-merge-base branch is measured as unmerged work, never patch-equivalent; reasons name the real cause; `branch-sweep --budget-ms`; release note 073)
-
-- [00604: claude code internal state research](Completed/00604-claude-code-internal-state-research/PLAN.md) - Complete at the archiving commit (research only, `RESEARCH.md` merged in `2fb13a279`; Plan 00603 consumed its composite true-idle reader; the payload half of Task 1.2 cancelled as no longer needed; no shipped code, so no release note)
 
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
@@ -326,15 +320,15 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Total Plans Created**: 652 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 543 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 546 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 84 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 81 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 84 + 543 + 14 = **641 folders**, spanning
+- **Folder-to-number reconciliation**: 81 + 546 + 14 = **641 folders**, spanning
   **638 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names
