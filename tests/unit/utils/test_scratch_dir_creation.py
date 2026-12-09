@@ -123,6 +123,34 @@ def test_unlexable_text_is_reported_as_such() -> None:
         list(peeled_statements("echo $'it\\'s'; mkdir x"))
 
 
+#: Issue #609: a ``#`` inside ``${p#*|}`` is no comment, so the quoted
+#: message spanning lines after it still lexes.
+PREFIX_STRIP_THEN_MULTILINE = "bash -c 'p=a|b; N=${p#*|}; echo \"line one\n\nline two\"'"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        PREFIX_STRIP_THEN_MULTILINE,
+        'N=${p#x}; echo "a\nb"',
+        'N=${#arr}; M=${x##y}; echo "a#b" a#b "c\nd"',
+    ],
+)
+def test_a_mid_word_hash_is_no_comment(command: str) -> None:
+    assert not creates_directory_under(command, CWD, (SCRATCH,))
+
+
+def test_a_mkdir_after_a_prefix_strip_on_the_same_line_is_seen() -> None:
+    command = "N=${x#y}; mkdir untracked/scratch/z"
+    assert [str(p) for p in directory_creating_targets(command, CWD)] == [
+        "/repo/untracked/scratch/z"
+    ]
+
+
+def test_a_trailing_comment_is_still_dropped() -> None:
+    assert directory_creating_targets("echo a # mkdir untracked/scratch/z\necho b", CWD) == ()
+
+
 @pytest.mark.parametrize(
     "command",
     [
