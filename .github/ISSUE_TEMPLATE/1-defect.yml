@@ -174,6 +174,19 @@ body:
     validations:
       required: true
 
+  - type: input
+    id: code_mode
+    attributes:
+      label: Code Mode, if you know it
+      description: >-
+        The "Code Mode" line of `bin/hooks-daemon report`, or say whether you
+        run Claude Code with Code Mode (the REPL tool) on or off. Leave this
+        empty if you do not know; it only matters for defects in how a Bash
+        command or a REPL call is judged.
+      placeholder: requested, REPL tool present
+    validations:
+      required: false
+
   - type: checkboxes
     id: disclosure
     attributes:
