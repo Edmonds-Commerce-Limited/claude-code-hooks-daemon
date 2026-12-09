@@ -105,7 +105,7 @@ This is the one home for these habits; other documents point here.
   A branch held up by something real is blocked on a named blocker
   (`branch-block <branch> --on <ref>`), which is not parking: it sits in no
   capped pool, and a block pauses the park clock until it ends. Design and the decision
-  record: `CLAUDE/Plan/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.
+  record: `CLAUDE/Plan/Completed/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.
 
 ### Hierarchical Structure
 

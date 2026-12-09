@@ -3,7 +3,7 @@
 Review of [PLAN-v1.md](PLAN-v1.md), prompted by the owner's 2026-12-08 ruling
 (hooks-daemon questions room): "no bundle saving - this is just sprawl by
 another name", and the three-vote removal decision recorded in
-[Plan 00637 THREE-VOTE-REMOVAL.md](../00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md)
+[Plan 00637 THREE-VOTE-REMOVAL.md](../Completed/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md)
 (decision D8).
 
 ## What v1 got wrong now

@@ -39,7 +39,7 @@ class it did not authorise.
   readiness command, merge approval by agents (Plan 00502), a repo-to-team map.
 - **No-value branch deletion** (owner ruling 2026-12-08): a branch removed
   through the three-vote route of
-  [Plan 00637 Phase 4](../00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md)
+  [Plan 00637 Phase 4](../Completed/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md)
   (local or remote, any seat) is not an act this check covers; the votes are
   its evidence and no human cite is asked for. 00637 Task 4.8 pins it.
 

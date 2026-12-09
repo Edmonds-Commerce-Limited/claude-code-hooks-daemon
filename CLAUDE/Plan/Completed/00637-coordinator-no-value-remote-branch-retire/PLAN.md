@@ -1,6 +1,7 @@
 # Plan 00637: coordinator no-value remote branch retire
 
-**Status**: In Progress
+**Status**: Complete
+**Completed**: 2026-12-09
 **Created**: 2026-11-23
 **Owner**: joseph
 **Priority**: Medium
@@ -9,8 +10,8 @@
 
 ## Overview
 
-Child (g) of umbrella [Plan 00630](../00630-coordinator-level-skills-ccy-teams-aware/PLAN.md);
-design in its [DESIGN.md](../00630-coordinator-level-skills-ccy-teams-aware/DESIGN.md)
+Child (g) of umbrella [Plan 00630](../../00630-coordinator-level-skills-ccy-teams-aware/PLAN.md);
+design in its [DESIGN.md](../../00630-coordinator-level-skills-ccy-teams-aware/DESIGN.md)
 section 21. The owner settled Q17 (lts-infra Q66 (a), yes): a coordinator may
 delete an UNMERGED remote branch it has judged to hold no value, provided it
 logs the verdict, lists the branch in the daily report, and never deletes a
@@ -239,6 +240,11 @@ session.
   `tests/unit/core/test_branch_reject_decider.py`: the recorder writes a
   vote-3 `complete` only with a `work` citation that resolves to an existing
   plan or issue.
+
+## Completion Notes
+
+- Completed 2026-12-09. Every task and success criterion is ticked.
+- The live acceptance runs (Tasks 4.5-4.8, each marked "Acceptance: live ...") have NOT run: they are pending a live session after release. The unit and integration tests pin every clause; the live runs are the post-release check.
 
 ## Delivery & Milestones
 

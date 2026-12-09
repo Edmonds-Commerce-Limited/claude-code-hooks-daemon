@@ -36,7 +36,7 @@ issue (`#N`), found in the work, its commits or the plans. A `complete` citing
 nothing that resolves is not recorded, so there is no uncited KEEP. A
 `remove` leaves no recovery copy (no bundle), only the ledger and report line.
 Neither answer parks the branch: parking is time-boxed per piece of work.
-Design: `CLAUDE/Plan/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.
+Design: `CLAUDE/Plan/Completed/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.
 
 ## How to decide
 
