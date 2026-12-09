@@ -109,10 +109,10 @@ class CcySupervisorIntegrityHandler(SessionStartHandlerBase):
         env_sets = isinstance(env_section, dict) and bool(env_section.get(_AUTO_COMPACT_ENV_VAR))
         return _AUTO_COMPACT_SETTING in data or env_sets
 
-    def _user_settings_path(self) -> Path | None:
-        """~/.claude/settings.json, or None when the home directory cannot be resolved."""
+    def _user_settings_paths(self) -> list[Path]:
+        """``[~/.claude/settings.json]``, or ``[]`` when the home directory cannot be resolved."""
         try:
-            return Path.home() / _SETTINGS_DIR_NAME / _USER_SETTINGS_FILE
+            return [Path.home() / _SETTINGS_DIR_NAME / _USER_SETTINGS_FILE]
         except (RuntimeError, OSError) as exc:
             log_and_continue(
                 logger,
@@ -120,16 +120,14 @@ class CcySupervisorIntegrityHandler(SessionStartHandlerBase):
                 reason="an unresolvable home gives no user-level settings evidence, so only the project and env var are consulted",
                 level=logging.DEBUG,
             )
-            return None
+            return []
 
     def _auto_compact_window_configured(self, project_root: Path) -> bool:
         """True when the env var, project settings or user settings set the window."""
         if os.environ.get(_AUTO_COMPACT_ENV_VAR, "").strip():
             return True
         paths = [project_root / _SETTINGS_DIR_NAME / name for name in _PROJECT_SETTINGS_FILES]
-        user_path = self._user_settings_path()
-        if user_path is not None:
-            paths.append(user_path)
+        paths.extend(self._user_settings_paths())
         return any(self._settings_set_auto_compact(path) for path in paths)
 
     def _ccy_session_detected(self) -> bool:
