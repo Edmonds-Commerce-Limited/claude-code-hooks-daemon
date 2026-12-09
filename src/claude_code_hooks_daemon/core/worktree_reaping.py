@@ -734,8 +734,10 @@ def reap_worktree(
 
     **Git is asked to disagree, twice.** ``git worktree remove`` runs WITHOUT
     ``--force``, so git refuses a worktree carrying modified or untracked
-    files; the branch is deleted with ``-d``, never ``-D``, so git refuses one
-    that is not fully merged. If :func:`is_reapable` were ever wrong, two
+    files. An ancestor branch is deleted with ``-d``, so git refuses one that is
+    not fully merged; a patch-equivalent or remote-held branch (#596) is deleted
+    through ``delete-branch``'s engine, which re-checks the same landed proof
+    against the refs it measured before it deletes. If :func:`is_reapable` were ever wrong, two
     independent checks still stand between it and lost work — a reap path whose
     only safety is the predicate has a single bug between it and a deletion.
     (``-D`` is a blocked operation in this project for the same reason.)
