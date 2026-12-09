@@ -1,5 +1,6 @@
 """DestructiveGitHandler - blocks destructive git commands that permanently destroy data."""
 
+import fnmatch
 import functools
 import logging
 import os
@@ -9,10 +10,10 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
@@ -1091,11 +1092,57 @@ def _tracked_name(directory: Path, name: str) -> str | None:
     return tracked.stdout.strip()
 
 
+_WILDCARD_ONLY: Final[re.Pattern[str]] = re.compile(r"[*?\[\]!/]*")
+_RECURSIVE: Final[str] = "**"
+
+
+def generated_paths_problem(value: object) -> str | None:
+    """Why ``value`` cannot be the `generated_paths` option, or None when it can.
+
+    It must be a list of strings, each a repository-root-relative pattern holding at
+    least one literal character (so `*`, `**` and `**/*` are refused) and no `.` or `..`
+    segment. `**` may only end a pattern.
+    """
+    if not isinstance(value, list):
+        return f"must be a list of path patterns, not {type(value).__name__}"
+    for entry in value:
+        if not isinstance(entry, str):
+            return f"entry {entry!r} must be a string"
+        segments = entry.strip("/").split(_PATH_SEPARATOR)
+        if _WILDCARD_ONLY.fullmatch(entry):
+            return f"entry {entry!r} would match every file"
+        if any(part in _NON_NAMING_COMPONENTS for part in segments):
+            return f"entry {entry!r} is not a clean repository-relative path"
+        if _RECURSIVE in segments[:-1]:
+            return f"entry {entry!r} may use `**` only as its last segment"
+    return None
+
+
+def _pattern_matches(full_name: str, pattern: str) -> bool:
+    """Whether root-anchored ``pattern`` matches the whole path ``full_name``.
+
+    ``*``, ``?`` and ``[..]`` stay inside one path segment (gitignore style); a final
+    ``**`` segment matches anything below its directory.
+    """
+    segments = pattern.strip("/").split(_PATH_SEPARATOR)
+    parts = full_name.split(_PATH_SEPARATOR)
+    if segments[-1] == _RECURSIVE:
+        segments = segments[:-1]
+        if len(parts) <= len(segments):
+            return False
+        parts = parts[: len(segments)]
+    if len(parts) != len(segments):
+        return False
+    return all(
+        fnmatch.fnmatchcase(part, segment) for part, segment in zip(parts, segments, strict=True)
+    )
+
+
 def _is_generated(full_name: str, generated: Sequence[str]) -> bool:
     """Whether the project declares ``full_name`` generated (never the scratch notes)."""
     if is_regenerable(full_name, [NEVER_REGENERABLE]):
         return False
-    return is_regenerable(full_name, generated)
+    return any(_pattern_matches(full_name, pattern) for pattern in generated)
 
 
 def _restore_loss(
@@ -2867,7 +2914,23 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         # Option `generated_paths`: repository-relative globs (dialect of
         # `utils/regenerable_paths`) of tracked files the project regenerates, so a
         # per-file restore or `checkout --` of one loses nothing.
-        self._generated_paths: list[str] = []
+        self._generated_paths: object = []
+
+    @staticmethod
+    def validate_options(options: Mapping[str, Any]) -> dict[str, str]:
+        """Refuse a `generated_paths` value that is not a safe list of patterns."""
+        if "generated_paths" not in options:
+            return {}
+        problem = generated_paths_problem(options["generated_paths"])
+        return {} if problem is None else {"generated_paths": problem}
+
+    def _generated(self) -> list[str]:
+        """The usable `generated_paths`; a malformed value turns the allowance off (fail closed)."""
+        problem = generated_paths_problem(self._generated_paths)
+        if problem is not None:
+            logger.warning("destructive_git: generated_paths ignored: %s", problem)
+            return []
+        return list(cast("list[str]", self._generated_paths))
 
     @property
     def destructive_patterns(self) -> tuple[re.Pattern[str], ...]:
@@ -3298,7 +3361,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             lossless.remove(RuleID.GIT_RESTORE)
             try:
                 restore = _restore_note(
-                    command, self._cwd(hook_input), self._generated_paths
+                    command, self._cwd(hook_input), self._generated()
                 )
             except RuntimeError as exc:
                 logger.warning("destructive_git: restore not verified: %s", exc)
@@ -3311,7 +3374,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             lossless.remove(RuleID.GIT_CHECKOUT_DISCARD)
             try:
                 checkout = _checkout_note(
-                    command, self._cwd(hook_input), self._generated_paths
+                    command, self._cwd(hook_input), self._generated()
                 )
             except RuntimeError as exc:
                 logger.warning("destructive_git: checkout not verified: %s", exc)

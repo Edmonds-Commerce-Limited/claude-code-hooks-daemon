@@ -21,23 +21,34 @@ def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *_IDENTITY, *args], cwd=cwd, capture_output=True, check=True)
 
 
+_FILES = (
+    "config/ref.md",
+    "config/other.md",
+    "src/a.py",
+    "src/ref.md",
+    "CLAUDE.md",
+    "docs/config/x.py",
+    "untracked/scratch/n.md",
+)
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     """Tracked generated `config/ref.md`, hand-written `src/a.py`, and `untracked/scratch/n.md`."""
     root = tmp_path / "repo"
     _git(tmp_path, "init", "-b", "main", str(root))
-    for name in ("config/ref.md", "config/other.md", "src/a.py", "untracked/scratch/n.md"):
+    for name in _FILES:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("committed\n")
         _git(root, "add", "-f", name)
     _git(root, "commit", "-m", "base")
-    for name in ("config/ref.md", "config/other.md", "src/a.py", "untracked/scratch/n.md"):
+    for name in _FILES:
         (root / name).write_text("locally changed\n")
     return root
 
 
-def _handler(generated: list[str]) -> DestructiveGitHandler:
+def _handler(generated: Any) -> DestructiveGitHandler:
     handler = DestructiveGitHandler()
     handler._generated_paths = generated
     return handler
@@ -121,3 +132,63 @@ class TestCheckoutDashDashOfGeneratedFile:
         (repo / "config" / "new.md").write_text("x\n")
         handler = _handler(["config/*.md"])
         assert _decision(handler, "git checkout -- config/new.md", repo) == Decision.DENY
+
+
+class TestConfigHandling:
+    def test_string_option_is_not_iterated_per_character(self, repo: Path) -> None:
+        handler = _handler("config/*.md")
+        assert _decision(handler, "git checkout -- src/a.py", repo) == Decision.DENY
+        assert _decision(handler, "git checkout -- config/ref.md", repo) == Decision.DENY
+
+    def test_non_string_entry_turns_the_allowance_off(self, repo: Path) -> None:
+        handler = _handler(["config/ref.md", 7])
+        assert _decision(handler, "git restore config/ref.md", repo) == Decision.DENY
+
+    def test_malformed_option_logs_a_warning(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        handler = _handler("config/*.md")
+        _decision(handler, "git restore config/ref.md", repo)
+        assert "generated_paths ignored" in caplog.text
+
+    def test_validate_options_reports_a_string(self) -> None:
+        assert "generated_paths" in DestructiveGitHandler.validate_options(
+            {"generated_paths": "config/*.md"}
+        )
+
+    @pytest.mark.parametrize("pattern", ["*", "**", "**/*", "/*", "*/", "?"])
+    def test_match_all_pattern_is_refused(self, repo: Path, pattern: str) -> None:
+        handler = _handler([pattern])
+        assert _decision(handler, "git checkout -- src/a.py", repo) == Decision.DENY
+        assert _decision(handler, "git restore config/ref.md", repo) == Decision.DENY
+
+    def test_bare_name_does_not_match_a_nested_file(self, repo: Path) -> None:
+        handler = _handler(["ref.md"])
+        assert _decision(handler, "git restore src/ref.md", repo) == Decision.DENY
+
+    def test_bare_directory_name_does_not_match_a_nested_directory(self, repo: Path) -> None:
+        handler = _handler(["config"])
+        assert _decision(handler, "git checkout -- docs/config/x.py", repo) == Decision.DENY
+
+    def test_root_level_wildcard_stays_in_the_root(self, repo: Path) -> None:
+        handler = _handler(["*.md"])
+        assert _decision(handler, "git restore src/ref.md", repo) == Decision.DENY
+        assert _decision(handler, "git restore config/ref.md", repo) == Decision.DENY
+
+    def test_star_does_not_cross_a_slash(self, repo: Path) -> None:
+        handler = _handler(["c*/x.py"])
+        assert _decision(handler, "git restore docs/config/x.py", repo) == Decision.DENY
+
+    def test_trailing_recursive_segment_covers_the_directory_only(self, repo: Path) -> None:
+        handler = _handler(["config/**"])
+        assert _decision(handler, "git restore config/ref.md", repo) == Decision.ALLOW
+        assert _decision(handler, "git restore docs/config/x.py", repo) == Decision.DENY
+
+    def test_leading_slash_anchors_to_the_root(self, repo: Path) -> None:
+        handler = _handler(["/config/ref.md"])
+        assert _decision(handler, "git restore config/ref.md", repo) == Decision.ALLOW
+
+    @pytest.mark.parametrize("pattern", ["../x", "a/./b", "**/a.md", "a//b"])
+    def test_unclean_pattern_turns_the_allowance_off(self, repo: Path, pattern: str) -> None:
+        handler = _handler([pattern, "config/ref.md"])
+        assert _decision(handler, "git restore config/ref.md", repo) == Decision.DENY
