@@ -243,6 +243,12 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             # finding, as in the secret guard; it never reaches the advisory route.
             logger.exception("quarantine_artefact_read_guard: placing the command's words failed")
             return fail_closed_finding(self._effective_globs(), _UNPLACED_DETAIL)
+        except shell_expansion.SpanNestingTooDeepError:
+            # GitHub #484: the literal-only check below expands no brace, so a
+            # brace-spelled artefact beside a deep nest passed it. Before
+            # TooManyToEnumerateError, its base.
+            logger.info("quarantine_artefact_read_guard: nesting past the scanner's bound")
+            return fail_closed_finding(self._effective_globs(), _UNPLACED_DETAIL)
         except shell_expansion.UnresolvableBraceQuotingError:
             return self._literal_finding_or_advisory(hook_input, "the command could not be parsed")
         except TimeoutError:

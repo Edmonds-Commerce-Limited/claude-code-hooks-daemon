@@ -64,6 +64,7 @@ from claude_code_hooks_daemon.utils import (
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import secret_redaction as sr
+from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.message_sink import message_sink_view
@@ -1700,10 +1701,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
         if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH and isinstance(command, str):
             raw_cwd = hook_input.get(HookInputField.CWD)
+            cwd = raw_cwd if isinstance(raw_cwd, str) else None
             try:
                 literal = sfm.find_protected_mention_strict(
-                    command, self._patterns(), raw_cwd if isinstance(raw_cwd, str) else None
-                )
+                    command, self._patterns(), cwd
+                ) or self._brace_spelled_literal(command, cwd)
             except ResolutionFailedError:
                 logger.exception("secret_file_guard: the literal re-check could not place a word")
                 return self._unresolved_finding(hook_input)
@@ -1718,6 +1720,53 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if literal is not None:
                 return (literal, literal, "bash")
         return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+
+    def _brace_spelled_literal(self, command: str, cwd: str | None) -> str | None:
+        """A protected name one brace spelling of a word in ``command`` gives, else None.
+
+        GitHub #484: the scan gives up on deep nesting before it expands a brace
+        group beside it (``$($($($($(cat <name written as a brace group>)))))``),
+        so the literal re-check that follows reads every spelling it can enumerate.
+        """
+        patterns = self._patterns()
+        try:
+            for word in shell_expansion.iter_brace_words(command):
+                found = self._first_protected_spelling(word, patterns, cwd)
+                if found is not None:
+                    return found
+        except shell_expansion.TooManyToEnumerateError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the words past the brace cap are the ones the scan gave up on; they keep the not-judged advisory the caller returns, exactly as without this re-check",
+                level=logging.INFO,
+            )
+        return None
+
+    @staticmethod
+    def _first_protected_spelling(
+        word: str, patterns: tuple[str, ...], cwd: str | None
+    ) -> str | None:
+        """The protected glob one brace spelling of ``word`` names, else None.
+
+        A word whose spellings pass a cap is left to the not-judged advisory.
+        """
+        spellings: list[str] = []
+        try:
+            spellings = shell_expansion.expand_braces(word)
+        except shell_expansion.TooManyToEnumerateError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="a word whose brace spellings pass a cap is the one the scan gave up on; it keeps the not-judged advisory, exactly as without this re-check",
+                level=logging.INFO,
+            )
+        for spelling in spellings:
+            if spelling != word:
+                found = sfm.find_protected_mention_strict(spelling, patterns, cwd)
+                if found is not None:
+                    return found
+        return None
 
     def _gave_up_finding_or_advisory(
         self, hook_input: dict[str, Any], reason: str
@@ -1827,7 +1876,16 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # is neither judged nor glob-walked (Plan 00474 N256). Only the
             # body is blanked; the command part of the line is still judged.
             command = _judged_bash_command(str(tool_input.get(_FIELD_COMMAND, "")))
-            return self._judge_bash_with_views(hook_input, command, patterns, cwd)
+            found = self._judge_bash_with_views(hook_input, command, patterns, cwd)
+            if found is not None and found[2] != _ADVISORY_ROUTE:
+                return found
+            # GitHub #484: a name split across variables the command assigns
+            # (`x=<part>; y=<rest>; cat $x$y`) is judged as the joined word.
+            for view in assigned_variable_views(command):
+                in_view = self._judge_bash_with_views(hook_input, view, patterns, cwd)
+                if in_view is not None and in_view[2] != _ADVISORY_ROUTE:
+                    return in_view
+            return found
 
         path_field = _PATH_FIELD_BY_TOOL.get(str(tool_name or ""))
         if path_field is None:
