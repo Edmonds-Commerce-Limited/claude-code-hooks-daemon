@@ -15,7 +15,11 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import Any, Final
 
-from claude_code_hooks_daemon.config.surface import UNKNOWN_KEYS_DEGRADED, resolve_shape
+from claude_code_hooks_daemon.config.surface import (
+    UNKNOWN_KEYS_DEGRADED,
+    resolve_shape,
+    union_members,
+)
 
 _LIST_MARKER: Final[str] = "[]"
 _QUOTE: Final[str] = '"'
@@ -113,7 +117,7 @@ class _KeyWalk:
                 return KeyStatus.UNKNOWN
             return self.status(shape["items"], segments[1:])
         if kind == "union":
-            return _most_accepting([self.status(o, segments) for o in shape["options"]])
+            return _most_accepting([self.status(o, segments) for o in union_members(shape)])
         if kind in ("any", "ref"):
             return KeyStatus.OPAQUE
         return KeyStatus.UNKNOWN
