@@ -65,10 +65,12 @@ code.
   widening markers (`case_insensitive`, `nullable`, `accepts_non_mapping`,
   reasoned `exclude_paths` entries), each listed in `REVIEWED_COERCIONS`;
   Literal values keep their type; keys are the YAML alias; unions are sorted.
-- [ ] ⬜ **Task 1.1b**: Add each event's known handler names to the surface,
+- [x] ✅ **Task 1.1b**: Add each event's known handler names to the surface,
   from the handler registry (not the models). Needed by Task 2.1: an unknown
   handler name passes the models and is reported by `ConfigValidator`, which
-  puts the pinned daemon in degraded mode (confirmed below).
+  puts the pinned daemon in degraded mode (confirmed below). Shipped:
+  `release_handler_names()` and `build_surface(..., handler_names=)`
+  (`handler_names` per event, `unknown_keys: degraded` on `handlers`).
 - [ ] ⬜ **Task 1.2**: Ship surfaces in the package
   (`config_surfaces/vX.Y.Z.json`). Add a test that `HEAD`'s surface equals the
   file for the current version, and add the step to the `/release` skill and
@@ -150,6 +152,9 @@ The release's `src/` was extracted with `git archive v3.73.1` and its own
   `ConfigValidator` with no message.
 
 ## Owner Decisions
+
+Both are ruled as proposed (coordinator ruling under owner overnight
+instruction; owner may overrule; see the journal).
 
 - **D1**: A pin with no surface (older than the backfill reaches, or newer
   than the running daemon) cannot be judged. The proposal is to allow the

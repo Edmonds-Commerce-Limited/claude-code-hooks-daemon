@@ -31,8 +31,10 @@ from claude_code_hooks_daemon.config.surface import (
     REVIEWED_COERCIONS,
     SURFACE_FORMAT_VERSION,
     build_surface,
+    release_handler_names,
     render_surface,
 )
+from claude_code_hooks_daemon.constants.handlers import HANDLER_KEY_ALIASES, RETIRED_HANDLERS
 
 _SCALAR_TYPES: dict[str, tuple[type, ...]] = {
     "str": (str,),
@@ -268,6 +270,49 @@ _COERCED_DOCUMENTS: list[tuple[str, dict[str, Any]]] = [
     ("non-mapping untracked_ttl", {"scratch": {"untracked_ttl": "weekly"}}),
     ("bad untracked_ttl value", {"scratch": {"untracked_ttl": {"logs": "later"}}}),
 ]
+
+
+class TestHandlerNames:
+    """Each event's known handler names (Task 1.1b).
+
+    An unknown handler name passes the models; the release's
+    ``ConfigValidator`` then reports it and the daemon starts DEGRADED. So
+    the names come from the handler registry, not the models, and they are
+    recorded only when the caller supplies them.
+    """
+
+    def test_names_are_absent_unless_supplied(self, surface: dict[str, Any]) -> None:
+        handlers = _node(surface, "handlers")
+        assert "unknown_keys" not in handlers
+        assert "handler_names" not in handlers["fields"]["pre_tool_use"]
+
+    def test_supplied_names_are_recorded_sorted_per_event(self) -> None:
+        built = build_surface(Config, handler_names={"pre_tool_use": ["b_gate", "a_gate"]})
+        handlers = built["root"]["fields"]["handlers"]
+        assert handlers["fields"]["pre_tool_use"]["handler_names"] == ["a_gate", "b_gate"]
+        assert "handler_names" not in handlers["fields"]["stop"]
+
+    def test_an_unknown_event_key_is_marked_degraded_when_names_are_supplied(self) -> None:
+        built = build_surface(Config, handler_names={"pre_tool_use": []})
+        assert built["root"]["fields"]["handlers"]["unknown_keys"] == "degraded"
+
+    def test_release_names_come_from_the_registry(self) -> None:
+        names = release_handler_names()
+        assert set(names) == set(models.HandlersConfig.model_fields)
+        assert "destructive_git" in names["pre_tool_use"]
+        assert "guard_config_commit_gate" in names["pre_tool_use"]
+        assert "destructive_git" not in names["stop"]
+
+    def test_release_names_include_aliases_and_retired_names(self) -> None:
+        names = release_handler_names()
+        for event, aliases in HANDLER_KEY_ALIASES.items():
+            assert set(aliases) <= set(names[event])
+        for event_names in names.values():
+            assert set(RETIRED_HANDLERS) <= set(event_names)
+
+    def test_release_names_are_sorted_and_unique(self) -> None:
+        for event_names in release_handler_names().values():
+            assert event_names == sorted(set(event_names))
 
 
 class TestNeverStricterThanTheModels:

@@ -32,6 +32,13 @@ declared type says:
   replaced by the defaults.
 - ``field_name`` names the Python field where it differs from the key.
 
+Markers that report what the release's validator does after the models:
+
+- ``handler_names`` (a ``handlers.<event>`` map): the handler names the
+  release accepts there; any other name starts the daemon DEGRADED.
+- ``unknown_keys: degraded`` (model): a key the node does not model starts
+  the daemon DEGRADED rather than being silently kept.
+
 Those widenings come from ``mode="before"`` validators, which no annotation
 shows. Every such validator on a reachable model is listed in
 ``REVIEWED_COERCIONS`` with how the surface records it; a test fails when one
@@ -39,17 +46,17 @@ is added without review, so the surface is never STRICTER than the models.
 
 What the surface does NOT capture: a validator that only NARROWS what is
 accepted (``Config`` refusing ``release_call``, the usage-ceiling range check),
-and the handler names an event accepts, which come from the handler registry
-and are checked by ``ConfigValidator`` after the models accept the document
-(Plan 00645 Task 1.1b). Both make the surface more lenient than the release,
-so a judgement from it can miss a problem but never invents one.
+and the other business rules ``ConfigValidator`` applies. Both make the
+surface more lenient than the release, so a judgement from it can miss a
+problem but never invents one. Handler names come from the handler registry,
+not the models, so they are recorded only when the caller supplies them.
 """
 
 from __future__ import annotations
 
 import json
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from enum import Enum
 from typing import Annotated, Any, Final, Literal, Union, get_args, get_origin
 
@@ -64,7 +71,12 @@ from claude_code_hooks_daemon.config.models import (
 )
 
 #: Bumped when the shape vocabulary above changes incompatibly.
-SURFACE_FORMAT_VERSION: Final[int] = 2
+SURFACE_FORMAT_VERSION: Final[int] = 3
+
+#: The value of a model node's ``unknown_keys`` marker when a key it does not
+#: model is not silently kept but reported by the release's ``ConfigValidator``,
+#: which starts the daemon in DEGRADED mode (an unknown ``handlers.<event>``).
+UNKNOWN_KEYS_DEGRADED: Final[str] = "degraded"
 
 #: Keys of a handlers event block that are tag filters, not handler blocks
 #: (``HandlersConfig.coerce_handler_configs`` keeps them as lists). A release
@@ -76,7 +88,7 @@ HANDLER_TAG_FILTER_KEYS: Final[tuple[str, ...]] = ("enable_tags", "disable_tags"
 REVIEWED_COERCIONS: Final[dict[tuple[str, str], str]] = {
     ("HandlerConfig", "normalise_scope"): "scope is case_insensitive",
     ("HandlerConfig", "normalise_null_options"): "options is nullable",
-    ("HandlersConfig", "fold_aliases"): "old handler names: Task 1.1b",
+    ("HandlersConfig", "fold_aliases"): "old handler names are in handler_names",
     ("HandlersConfig", "coerce_handler_configs"): (
         "event block nullable; handler block accepts_non_mapping"
     ),
@@ -138,13 +150,45 @@ def build_surface(
     root: type[BaseModel],
     *,
     handler_tag_filter_keys: tuple[str, ...] = HANDLER_TAG_FILTER_KEYS,
+    handler_names: Mapping[str, Iterable[str]] | None = None,
 ) -> dict[str, Any]:
-    """The surface of ``root`` and every model reachable from its fields."""
-    walker = _Walker(handler_tag_filter_keys)
+    """The surface of ``root`` and every model reachable from its fields.
+
+    ``handler_names`` maps a ``handlers`` event key to the handler names the
+    release's validator accepts there (see :func:`release_handler_names`).
+    When it is given, each named event block records them as
+    ``handler_names`` and the ``handlers`` node is marked
+    ``unknown_keys: degraded``; without it the surface is models-only.
+    """
+    walker = _Walker(handler_tag_filter_keys, handler_names)
     return {
         "surface_format": SURFACE_FORMAT_VERSION,
         "root": walker.model_shape(root, ()),
     }
+
+
+def release_handler_names() -> dict[str, list[str]]:
+    """Every handler name the running release's ``ConfigValidator`` accepts, per event.
+
+    The validator's own discovery (outside strict mode, as at daemon start),
+    plus the retired names and the aliased old names it exempts. Keyed by
+    every ``HandlersConfig`` field, so an event with no handler package
+    records an empty list: every name there is unknown to the release.
+    """
+    from claude_code_hooks_daemon.config.models import HandlersConfig
+    from claude_code_hooks_daemon.config.validator import (
+        HANDLER_KEY_ALIASES,
+        RETIRED_HANDLERS,
+        ConfigValidator,
+    )
+
+    names: dict[str, list[str]] = {}
+    for event in HandlersConfig.model_fields:
+        known = set(ConfigValidator.get_available_handlers(event))
+        known |= set(RETIRED_HANDLERS)
+        known |= set(HANDLER_KEY_ALIASES.get(event, {}))
+        names[event] = sorted(known)
+    return names
 
 
 def render_surface(surface: dict[str, Any]) -> str:
@@ -179,8 +223,13 @@ def _sorted_union(options: list[_Shape]) -> _Shape:
 
 
 class _Walker:
-    def __init__(self, handler_tag_filter_keys: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        handler_tag_filter_keys: tuple[str, ...],
+        handler_names: Mapping[str, Iterable[str]] | None,
+    ) -> None:
         self._tag_filter_keys = handler_tag_filter_keys
+        self._handler_names = handler_names
 
     def model_shape(self, cls: type[BaseModel], path: tuple[type[BaseModel], ...]) -> _Shape:
         if cls in path:
@@ -189,7 +238,7 @@ class _Walker:
         fields: dict[str, Any] = {}
         for name, field in cls.model_fields.items():
             if cls is HandlersConfig:
-                shape = self._handler_event_shape(inner)
+                shape = self._handler_event_shape(name, inner)
             else:
                 shape = self._annotation_shape(field.annotation, inner)
             widen = _FIELD_WIDENINGS.get((cls, name))
@@ -197,14 +246,17 @@ class _Walker:
                 shape = widen(shape)
             for key in _author_keys(name, field):
                 fields[key] = shape if key == name else {**shape, "field_name": name}
-        return {
+        shape = {
             "kind": "model",
             "model": cls.__name__,
             "open": cls.model_config.get("extra") != "forbid",
             "fields": fields,
         }
+        if cls is HandlersConfig and self._handler_names is not None:
+            shape["unknown_keys"] = UNKNOWN_KEYS_DEGRADED
+        return shape
 
-    def _handler_event_shape(self, path: tuple[type[BaseModel], ...]) -> _Shape:
+    def _handler_event_shape(self, event: str, path: tuple[type[BaseModel], ...]) -> _Shape:
         """One ``handlers.<event>`` block.
 
         Declared ``dict[str, Any]``, but a before-validator turns ``None`` into
@@ -216,6 +268,8 @@ class _Walker:
         if self._tag_filter_keys:
             tag_list = {"kind": "list", "items": dict(_STR_SHAPE)}
             shape["reserved"] = {key: dict(tag_list) for key in self._tag_filter_keys}
+        if self._handler_names is not None and event in self._handler_names:
+            shape["handler_names"] = sorted(set(self._handler_names[event]))
         return shape
 
     def _annotation_shape(self, annotation: Any, path: tuple[type[BaseModel], ...]) -> _Shape:
