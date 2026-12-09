@@ -2596,8 +2596,8 @@ class BranchSweepConfig(BaseModel):
 class BranchRejectConfig(BaseModel):
     """``branches.reject``: the no-value removal route (Plan 00620, DESIGN.md section 1).
 
-    With ``n`` removals already in the window, the next needs two reviewers when
-    ``n >= two_reviewer_after`` and is refused when ``n >= refuse_after``.
+    With ``n`` removals already in the window, an agreed removal is deferred (never
+    refused) when ``n >= refuse_after``; vote 2 is always one defender (Plan 00637 D5).
     ``ledger_path`` (the human-readable record) is relative to the checkout the
     delete runs in; ``state_dir`` is relative to the MAIN checkout, so a removed
     linked worktree never takes a verdict with it, and single use and the rate
@@ -2612,11 +2612,8 @@ class BranchRejectConfig(BaseModel):
     window_days: Annotated[int, Field(ge=1)] = Field(
         default=7, description="Rolling window the removal rate is counted over"
     )
-    two_reviewer_after: Annotated[int, Field(ge=0)] = Field(
-        default=3, description="Removals in the window after which two reviewers are required"
-    )
     refuse_after: Annotated[int, Field(ge=1)] = Field(
-        default=10, description="Removals in the window after which the route refuses"
+        default=10, description="Removals in the window after which agreed removals are deferred"
     )
     ledger_path: str = Field(default=".claude/branch-removals.jsonl")
     state_dir: str = Field(default="untracked/branch-reject-state")
@@ -2628,12 +2625,6 @@ class BranchRejectConfig(BaseModel):
         if normalised == ".":
             raise ValueError("branches.reject paths must name a file or directory, not the root")
         return normalised
-
-    @model_validator(mode="after")
-    def _refuse_not_before_two_reviewers(self) -> Self:
-        if self.refuse_after < self.two_reviewer_after:
-            raise ValueError("branches.reject.refuse_after must be >= two_reviewer_after")
-        return self
 
 
 class BranchesConfig(BaseModel):

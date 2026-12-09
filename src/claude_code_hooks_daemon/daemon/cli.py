@@ -8689,7 +8689,7 @@ def _digest_payload(digest: "Digest", present: Sequence[bool]) -> dict[str, Any]
         "refusals": [refusal.to_dict() for refusal in digest.refusals],
         "keeps": [keep.to_dict() for keep in digest.keeps],
         "removals_in_window": digest.removals_in_window,
-        "reviewers_next": digest.reviewers_next,
+        "deferring": digest.deferring,
         "last_marked_at": digest.last_marked_at,
     }
 
@@ -8715,10 +8715,10 @@ def _digest_text(digest: "Digest", present: Sequence[bool], window_days: int) ->
     for keep in digest.keeps:
         lines.append(f"KEPT {keep.branch} at {keep.tip[:12]}: {'; '.join(keep.reasons)}")
     rate = f"{digest.removals_in_window} removal(s) in the last {window_days} day(s); "
-    if digest.reviewers_next is None:
+    if digest.deferring:
         rate += "agreed removals are deferred until the window clears"
     else:
-        rate += f"the next removal needs {digest.reviewers_next} reviewer(s)"
+        rate += "an agreed removal goes ahead"
     lines.append(rate)
     return lines
 
@@ -14168,10 +14168,19 @@ def main() -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     """The CLI's argument parser, every subcommand included."""
+    from claude_code_hooks_daemon.version import __version__
+
     parser = argparse.ArgumentParser(
         description="Claude Code Hooks Daemon - Lifecycle Management\n"
         "Run from project root or any subdirectory.",
         prog="claude-hooks-daemon",
+    )
+
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+        help="Print the installed daemon version and exit",
     )
 
     # Global arguments, shared with the proof that reads a daemon's own

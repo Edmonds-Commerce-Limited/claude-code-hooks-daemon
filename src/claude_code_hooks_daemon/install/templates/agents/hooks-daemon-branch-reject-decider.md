@@ -13,7 +13,7 @@ the current shipped revision, so a customised copy disables the removal vote
 rather than changing how it decides.
 -->
 
-<!-- hooks-daemon-agent-version: 1.0.0 -->
+<!-- hooks-daemon-agent-version: 1.0.1 -->
 
 # Branch Removal Decider
 
@@ -27,6 +27,12 @@ Answer `remove` or `complete`. `remove` deletes the branch, local and remote,
 and nothing keeps a copy. `complete` makes finishing and merging the work
 tracked work that must end. A wrong `remove` loses work; a wrong `complete`
 costs the effort of finishing it. **Doubt means complete.**
+
+`complete` is the KEEP: the work must be finished and merged by its date, and
+past it the branch returns to the vote with the overdue record quoted. A
+`remove` leaves no recovery copy (no bundle), only the ledger and report line.
+Neither answer parks the branch: parking is time-boxed per piece of work.
+Design: `CLAUDE/Plan/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.
 
 ## How to decide
 

@@ -81,7 +81,8 @@ class TestListing:
         assert data["refusals"] == []
         assert data["keeps"] == []
         assert data["removals_in_window"] == 0
-        assert data["reviewers_next"] == 1
+        assert data["deferring"] is False
+        assert "reviewers_next" not in data
 
     def test_a_removal_is_listed_with_the_requesters_reasons(
         self, project: Path, ledger: Path, capsys: pytest.CaptureFixture[str]
@@ -167,7 +168,7 @@ class TestRate:
         assert code == 0
         data = json.loads(out)
         assert data["removals_in_window"] == config.refuse_after
-        assert data["reviewers_next"] is None
+        assert data["deferring"] is True
         _, text, _ = _run(project, capsys, format="text")
         assert "deferred" in text
 

@@ -140,37 +140,13 @@ jobs:
             time kotlinc -nowarn -d "${RUNNER_TEMP}/warm-kotlin/out" "${RUNNER_TEMP}/warm-kotlin/Warm.kt"
           fi
 
-      # FALLBACK, not the preferred fix. The daemon exits after
-      # daemon.idle_timeout_seconds (600) with no connection, and the
-      # integration shard runs far longer than that between daemon uses.
-      # There is no environment or overlay route to that setting: it is read
-      # only from the TRACKED .claude/hooks-daemon.yaml, and editing that on
-      # the runner dirties the tree the tests and the leg checkpoints read.
-      # run_test_matrix.py restarts an idled-out daemon before each serial
-      # shard; this covers the time inside one. Every 60 s it opens a socket
-      # connection (which counts as activity) and starts the daemon if no
-      # socket answers. Bounded by `timeout`; it dies with the job.
+      # The daemon exits after daemon.idle_timeout_seconds (600) with no connection;
+      # this job runs far longer than that before the harness reaches it. The shared
+      # script pings it every 60 s and restarts it if it is gone. Dies with the job.
       - name: Keep the daemon alive during the run
         if: matrix.daemon
         run: |
-          timeout 10800 bash -c '
-            while true; do
-              sleep 60
-              python -c "
-          import glob, socket, sys
-          alive = False
-          for path in glob.glob(\"untracked/daemon-*.sock\"):
-              try:
-                  with socket.socket(socket.AF_UNIX) as s:
-                      s.settimeout(5)
-                      s.connect(path)
-                  alive = True
-              except OSError as exc:
-                  print(f\"{path}: {exc}\")
-          sys.exit(0 if alive else 1)
-          " || ./bin/hooks-daemon start
-            done
-          ' > untracked/daemon-keepalive.log 2>&1 &
+          bash scripts/ci/keep_daemon_alive.bash > untracked/daemon-keepalive.log 2>&1 &
 
       # The perf_sweep tests are deselected here (pytest reads PYTEST_ADDOPTS
       # in every shard run) and run alone in the perf-sweep job: under load

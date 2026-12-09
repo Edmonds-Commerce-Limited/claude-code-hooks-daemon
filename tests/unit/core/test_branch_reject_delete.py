@@ -237,22 +237,22 @@ class TestRouteStrictness:
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
         route = _route(repo, store, config)
-        for _ in range(config.two_reviewer_after):
+        for _ in range(config.refuse_after):
             append_ledger(route.ledger_path, _ledger_line(branch="old", removed_at=NOW - HOUR))
         _issue(repo, store)
         report = _delete(repo, route)
         assert report.refused is True
         assert _branch_exists(repo)
-        assert any("distinct" in b for b in report.blockers)
+        assert any("removal is deferred" in b for b in report.blockers)
 
-    def test_two_distinct_reviewers_meet_the_raised_rate(
+    def test_one_concession_deletes_at_any_rate_below_the_limit(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
+        """Vote 2 is one defender (D5): a busy window never asks for a second."""
         route = _route(repo, store, config)
-        for _ in range(config.two_reviewer_after):
+        for _ in range(config.refuse_after - 1):
             append_ledger(route.ledger_path, _ledger_line(branch="old", removed_at=NOW - HOUR))
         _issue(repo, store)
-        _issue(repo, store, reviewer=_reviewer(agent_id="reviewer2"))
         assert _delete(repo, route).deleted == ("feat",)
 
     def test_a_damaged_ledger_refuses_without_a_traceback(
@@ -352,7 +352,7 @@ class TestBatchAndFailures:
         """Nothing is appended until phase two, so the batch itself must be counted."""
         _second_branch(repo)
         route = _route(repo, store, config)
-        for _ in range(config.two_reviewer_after - 1):
+        for _ in range(config.refuse_after - 1):
             append_ledger(route.ledger_path, _ledger_line(branch="old", removed_at=NOW - HOUR))
         before = len(read_ledger_entries(route.ledger_path))
         _issue(repo, store)

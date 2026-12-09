@@ -945,6 +945,7 @@ def command_word(word: str) -> str:
 #: Unquoted characters whose word bash changes by more than quote removal:
 #: parameter and command substitution, pathname globbing, brace expansion.
 _EXPANDING_CHARS = "$`*?[{}"
+_PROCESS_SUBSTITUTIONS = ("<(", ">(")
 
 #: Whitespace that ends an unquoted shell word.
 _WORD_BREAK_CHARS = " \t\n"
@@ -1086,7 +1087,9 @@ def resolve_shell_word(word: str) -> str | None:
     compared against the word as written is defeated by punctuation
     (Plan 00466 N101 round 3, D-RULE B1 and M1). ``None`` when anything but
     quote removal could change the word -- an expansion, a glob, a brace
-    group or an unterminated quote -- because a caller
+    group, an unquoted ``<(...)`` or ``>(...)`` process substitution (bash
+    runs it wherever it sits in the word, ``--flag=<(cmd)`` included) or an
+    unterminated quote -- because a caller
     comparing names must treat a word it cannot resolve as any name at all.
     """
     out: list[str] = []
@@ -1119,7 +1122,7 @@ def resolve_shell_word(word: str) -> str | None:
                 return None
             out.append(ansi_c[0])
             index = ansi_c[1]
-        elif char in _EXPANDING_CHARS:
+        elif char in _EXPANDING_CHARS or word.startswith(_PROCESS_SUBSTITUTIONS, index):
             return None
         else:
             out.append(char)

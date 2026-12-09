@@ -1288,13 +1288,10 @@ def verdict_set_problems(verdicts: Sequence[Verdict], *, required: int) -> list[
 # --- admission: keep history and rate -------------------------------------------------
 
 
-def reviewers_for_rate(removals: int, config: BranchRejectConfig) -> int:
-    """Defenders vote 2 needs given ``removals`` in the window.
-
-    The window never refuses a review: past ``refuse_after`` it only DEFERS a deletion
-    the votes agreed on (:func:`approve_removal`, Plan 00637 D5).
-    """
-    return 2 if removals >= config.two_reviewer_after else 1
+#: Defenders vote 2 asks, whatever the removal rate (Plan 00637 D5): agreement deletes
+#: with no further step, and the window only DEFERS a deletion past ``refuse_after``
+#: (:func:`approve_removal`); it never adds a reviewer.
+DEFENDERS_PER_VOTE = 1
 
 
 #: Times one vote of one piece of work may end with no verdict (failed, killed,
@@ -2634,8 +2631,8 @@ def issue_requests(
 ) -> list[IssuedRequest]:
     """Admit the next vote on ``branch`` and store one request per agent it needs.
 
-    The vote is :func:`plan_vote`'s: vote 2 (one defender, two while the removal rate
-    is past ``two_reviewer_after``) or vote 3 (one decider, answering vote 2).
+    The vote is :func:`plan_vote`'s: vote 2 (one defender, whatever the removal rate,
+    D5) or vote 3 (one decider, answering vote 2).
     ``decider_required`` is daemon-composed evidence (unresolved review threads) that
     makes vote 3 required even on a concession and is quoted to both votes (D5).
     Re-running it after a vote ended with no verdict dispatches that vote again (D6).
@@ -2654,7 +2651,8 @@ def issue_requests(
     if route.default_ref is None:
         raise RejectError("a review request needs the resolved default branch")
     default_ref = route.default_ref
-    entries = read_ledger_entries(route.ledger_path)
+    # Read only to refuse on a damaged ledger before anything is stored.
+    read_ledger_entries(route.ledger_path)
     tip = branch_tip(repo, branch, remote=remote)
     default_sha = _resolve(repo, _full_ref(default_ref))
     inventory = compute_inventory(repo, branch, default_ref, remote=remote)
@@ -2673,11 +2671,7 @@ def issue_requests(
     )
     subjects = commit_subjects(repo, inventory.commits)
     listed = [(sha, subjects[sha]) for sha in inventory.commits]
-    if plan.vote == VOTE_DECIDE:
-        required = 1
-    else:
-        removals = used_state(entries, route.store, now=route.now, config=route.config).removals
-        required = reviewers_for_rate(removals, route.config)
+    required = DEFENDERS_PER_VOTE
     keeps = route.store.keeps()
     keep_reasons = tuple(
         reason for keep in related_keeps(branch, tip, inventory, keeps) for reason in keep.reasons
@@ -3145,11 +3139,7 @@ def _agreed_verdicts(
     valid, requests, problems = _validated(on_tip, repo, route, used, default_ref)
     if not valid:
         raise RejectRefusedError(_verdict_refusal(on_tip, problems))
-    required = max(
-        reviewers_for_rate(used.removals, route.config),
-        *(request.reviewers_required for request in requests),
-    )
-    set_problems = verdict_set_problems(valid, required=required)
+    set_problems = verdict_set_problems(valid, required=DEFENDERS_PER_VOTE)
     if set_problems:
         raise RejectRefusedError("; ".join(set_problems))
     return valid, requests
@@ -3382,8 +3372,8 @@ class Digest:
     keeps: tuple[KeepRecord, ...]
     ledger_keys: frozenset[str]
     removals_in_window: int
-    #: Defenders the next removal needs; None while agreed removals are deferred (D5).
-    reviewers_next: int | None
+    #: True while the window is full and agreed removals are deferred (D5).
+    deferring: bool
     last_marked_at: float | None
 
     @property
@@ -3411,9 +3401,7 @@ def build_digest(
         keeps=tuple(keep for keep in keeps if keep.verdict_id not in state.keep_ids),
         ledger_keys=frozenset(entry_key(entry) for entry in fresh),
         removals_in_window=removals,
-        reviewers_next=(
-            None if removals >= config.refuse_after else reviewers_for_rate(removals, config)
-        ),
+        deferring=removals >= config.refuse_after,
         last_marked_at=state.marked_at,
     )
 

@@ -133,5 +133,37 @@ class TestSubagentStopHandler:
         assert seen["transcript_path"] == own
         assert seen["agent_id"] == AGENT
 
+    def test_main_checkout_dirt_holds_a_subagent_with_a_neutral_note(
+        self, handler: BranchSubagentStopGuardHandler, repo: Path
+    ) -> None:
+        """Issue 540: no baseline tells old dirt from new, so it holds, worded neutrally."""
+        (repo / "cfg.txt").write_text("one\n")
+        _git(repo, "add", "cfg.txt")
+        _git(repo, "commit", "-q", "-m", "cfg")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "checkout", "-q", "-b", "work")
+        _git(repo, "push", "-q", "origin", "work")
+        (repo / "cfg.txt").write_text("changed before the agent started\n")
+        _git(repo, "config", "--add", f"branch.work.{TOUCHED_KEY}", f"{SESSION}:{AGENT}")
+        result = handler.handle({**_payload(), "cwd": str(repo)})
+        assert result.decision == Decision.DENY
+        assert "may predate this sub-agent" in (result.reason or "")
+        assert "add -A" not in (result.reason or "")
+
+    def test_the_agents_cwd_is_handed_to_the_judgement(
+        self, handler: BranchSubagentStopGuardHandler, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, object] = {}
+
+        def capture(*_args: object, **kwargs: object) -> branch_stop_guard_base.StopDecision:
+            seen.update(kwargs)
+            return branch_stop_guard_base.StopDecision(None, ())
+
+        monkeypatch.setattr(branch_stop_guard_base, "decide_stop", capture)
+        handler.handle({**_payload(), "cwd": "/somewhere/wt"})
+        assert seen["agent_cwd"] == Path("/somewhere/wt")
+        handler.handle(_payload())
+        assert seen["agent_cwd"] is None
+
     def test_acceptance_tests_declared(self, handler: BranchSubagentStopGuardHandler) -> None:
         assert handler.get_acceptance_tests()
