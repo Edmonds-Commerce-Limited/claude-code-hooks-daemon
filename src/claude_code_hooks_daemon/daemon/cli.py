@@ -7039,6 +7039,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
 #: ``scratch-sweep``'s default budget: the whole run, not one entry (Plan 00627 Task 1.7).
 SCRATCH_SWEEP_DEFAULT_SECONDS: Final[float] = 300.0
 SECONDS_PER_MINUTE: Final[float] = 60.0
+SECONDS_PER_HOUR: Final[float] = 60.0 * SECONDS_PER_MINUTE
 #: A finished background record is never released sooner than this, whatever
 #: ``branches.evacuation_quiet_minutes`` says (0 must not release at once).
 FINISHED_RELEASE_MIN_QUIET_SECONDS: Final[float] = SECONDS_PER_MINUTE
@@ -7110,6 +7111,8 @@ def cmd_scratch_sweep(
     )
     if action == "status" and not applying:
         return _scratch_status(args, sources)
+    if action == "request" and not applying:
+        return _scratch_review_request(args, sources, sweep_root)
     if action is None and not applying:
         report = sources.classify(sweep_root)
         others = _scratch_worktree_reports(sources) if args.root is None else []
@@ -8005,6 +8008,124 @@ def _scratch_apply_core(sources: _ScratchSources, sweep_root: Any, pressure: Any
     except (StoreRefused, StoreBusy, OSError) as exc:
         return str(exc)
     return result, sessions
+
+
+def _scratch_review_store(sources: _ScratchSources) -> Any:
+    """The scratch review state, in the main checkout (issue #608)."""
+    from claude_code_hooks_daemon.core.scratch_review import STATE_DIR_PARTS, ReviewStore
+
+    main = _scratch_checkout(sources.repo, sources.repo)[1]
+    return ReviewStore(Path(main).joinpath(*STATE_DIR_PARTS))
+
+
+def _scratch_review_refusal(row: Any) -> str:
+    """Why ``row`` may not be nominated for review; "" when it may."""
+    from claude_code_hooks_daemon.core.scratch_archive_apply import ACTIONABLE
+    from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
+    from claude_code_hooks_daemon.core.scratch_sweep import pending_verdict
+
+    if is_session_dir_name(row.name):
+        return "a session directory is judged by its children, never nominated whole"
+    if not row.walk_complete:
+        return "its walk did not complete"
+    verdict = pending_verdict(row)
+    if verdict not in ACTIONABLE:
+        why = "; ".join(row.reasons)
+        return f"it is {verdict.value}" + (f" ({why})" if why else "")
+    return ""
+
+
+def _scratch_review_facts(sweep_root: Any, rows: Mapping[str, Any], names: list[str]) -> Any:
+    """Each named row's :class:`EntryFacts`, or the refusal reason as a string."""
+    from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
+    from claude_code_hooks_daemon.core.scratch_review import EntryFacts, entry_git_state
+    from claude_code_hooks_daemon.core.scratch_sweep import pending_verdict
+    from claude_code_hooks_daemon.core.scratch_verdict import Verdict
+    from claude_code_hooks_daemon.utils.birth_time import birth_stamp
+
+    root_path = Path(sweep_root.path)
+    entries: list[EntryFacts] = []
+    try:
+        root_fd = open_dir(root_path)
+    except OSError as exc:
+        return f"{root_path} could not be opened: {exc}"
+    try:
+        for name in names:
+            row = rows[name]
+            stamp = birth_stamp(root_fd, name)
+            if stamp is None:
+                return f"{name}: its birth time cannot be read, so apply could not bind it"
+            entries.append(
+                EntryFacts(
+                    name=name,
+                    verdict=pending_verdict(row).value,
+                    size_bytes=row.bytes,
+                    files=row.files,
+                    directories=row.directories,
+                    age_hours=row.age_hours,
+                    idle_hours=row.idle_for() / SECONDS_PER_HOUR,
+                    referenced=pending_verdict(row) is Verdict.REFERENCED,
+                    git=entry_git_state(root_path / name),
+                    stamp=(stamp.dev, stamp.ino, stamp.birth_ns),
+                )
+            )
+    except OSError as exc:
+        return f"an entry could not be read: {exc}"
+    finally:
+        os.close(root_fd)
+    return tuple(entries)
+
+
+def _scratch_review_request(
+    args: argparse.Namespace, sources: _ScratchSources, sweep_root: Any
+) -> int:
+    """``request <entry...> --reason R``: record a review request and print its prompt.
+
+    Only a top-level entry the sweep finds DISPOSABLE or UNCERTAIN (due or inside its
+    TTL) may be nominated: a ``.scratch-keep``, PROTECTED, REFERENCED, STUCK or in-use
+    entry refuses the whole request. Nothing in the scratch root is changed.
+    """
+    from claude_code_hooks_daemon.core.scratch_review import ReviewError, new_request
+    from claude_code_hooks_daemon.core.scratch_review_markers import REVIEWER_AGENT_TYPE
+
+    def refused(reason: str) -> int:
+        print(f"scratch-sweep request: refused: {reason}", file=sys.stderr)
+        return 1
+
+    refusal = _scratch_store_refusal(sources.repo, sweep_root, applying=True, action=None)
+    if refusal:
+        return refused(refusal)
+    report = sources.classify(sweep_root)
+    if not report.complete:
+        return refused("the classification is incomplete: " + "; ".join(report.incomplete_reasons))
+    rows = {row.name: row for row in report.rows}
+    problems = [
+        f"{name}: {why}"
+        for name in args.entries
+        for why in [
+            "no such top-level entry" if name not in rows else _scratch_review_refusal(rows[name])
+        ]
+        if why
+    ]
+    if problems:
+        return refused("; ".join(problems))
+    entries = _scratch_review_facts(sweep_root, rows, list(args.entries))
+    if isinstance(entries, str):
+        return refused(entries)
+    relative = _scratch_relative_root(sources, sweep_root)[1]
+    try:
+        request, prompt = new_request(relative, args.reason, entries, now=sources.wall_clock())
+        _scratch_review_store(sources).save_request(request)
+    except (ReviewError, OSError) as exc:
+        return refused(str(exc))
+    print(prompt, end="")
+    print(
+        f"scratch-sweep request: recorded {request.request_id}; dispatch the prompt above, "
+        f"byte for byte and with no model parameter, to the {REVIEWER_AGENT_TYPE} agent, "
+        f"then run: hooks-daemon scratch-sweep apply --reviewed {request.request_id}",
+        file=sys.stderr,
+    )
+    return 0
 
 
 def _print_apply(root: str, result: Any) -> None:
@@ -16380,6 +16501,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_scratch_keep.add_argument(
         "--entry", default=None, metavar="PATH", help="The original path, for a batch archive"
+    )
+    parser_scratch_request = scratch_actions.add_parser(
+        "request",
+        help="Nominate entries for an independent review before archiving (issue #608): "
+        "prints the fixed reviewer prompt; changes nothing",
+    )
+    parser_scratch_request.add_argument(
+        "entries", nargs="+", metavar="ENTRY", help="Top-level entries of the scratch root"
+    )
+    parser_scratch_request.add_argument(
+        "--reason", required=True, help="Why these entries can go (one line, at most 1000 chars)"
     )
     parser_scratch_status = scratch_actions.add_parser(
         "status",
