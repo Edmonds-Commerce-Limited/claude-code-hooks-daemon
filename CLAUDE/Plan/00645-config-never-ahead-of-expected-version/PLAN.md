@@ -95,9 +95,16 @@ code.
   are named, not imported, and `coercing_validators()` refuses a tag with an
   unreviewed coercion). All fifteen tags v3.68.0 to v3.78.0 built; v3.73.2
   lacks `branches.home`, v3.74.0 has it.
-- [ ] ⬜ **Task 1.4**: Manifest cross-check test: each manifest `added` key is
+- [x] ✅ **Task 1.4**: Manifest cross-check test: each manifest `added` key is
   absent at V-1 and present at V. Enforced from this release on, reported for
-  older releases.
+  older releases. Shipped: `config/surface_keys.py` `key_status(surface, key)`
+  (KNOWN, IGNORED, OPAQUE, DEGRADED, UNKNOWN; reads the manifests' `[]`,
+  `<placeholder>` and quoted segments) and
+  `tests/integration/test_config_changes_manifest_surfaces.py`. Staged
+  manifests and releases after v3.78.0 are enforced; the four older
+  disagreements are recorded exactly (one real: `workflow_linter_advisor`
+  first shipped in v3.77.0, its manifest says v3.76.0). A key under a
+  handler's `options` is OPAQUE and skipped.
 
 ### Phase 2: The check and the gate
 
