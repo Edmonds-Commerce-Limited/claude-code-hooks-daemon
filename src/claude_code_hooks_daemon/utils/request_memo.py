@@ -23,7 +23,7 @@ import contextvars
 from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
 from functools import wraps
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, ParamSpec, Protocol, TypeVar, overload
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -62,6 +62,26 @@ def copy_list(value: list[T]) -> list[T]:
 def copy_dict(value: dict[str, T]) -> dict[str, T]:
     """A new dict holding the same (immutable) values."""
     return dict(value)
+
+
+class _MemoDecorator(Protocol):
+    """A decorator that keeps the decorated helper's own signature, whatever it is.
+
+    The no-argument form cannot bind the result type when it is called, only when
+    it decorates; a generic ``__call__`` lets the type checker bind it there.
+    """
+
+    def __call__(self, helper: Callable[P, R], /) -> Callable[P, R]:
+        """Return the memoised helper."""
+        ...
+
+
+@overload
+def request_memoised() -> _MemoDecorator: ...
+
+
+@overload
+def request_memoised(copy: Callable[[R], R]) -> Callable[[Callable[P, R]], Callable[P, R]]: ...
 
 
 def request_memoised(

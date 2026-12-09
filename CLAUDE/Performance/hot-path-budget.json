@@ -12,7 +12,7 @@
     "write4k": 110,
     "write16k": 300
   },
-  "handler_cpu_ms": 10,
+  "handler_cpu_ms": 5,
   "handler_overrides": {
     "write1k": {
       "block-secret-file-read": 25
