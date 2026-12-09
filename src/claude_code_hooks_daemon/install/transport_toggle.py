@@ -59,6 +59,10 @@ logger = logging.getLogger(__name__)
 #: The last toggle's verification result, persisted alongside the daemon's
 #: other state in its untracked dir so ``transport status`` can report it.
 STATE_FILENAME = "transport-toggle-state.json"
+#: Written before a toggle changes anything and removed only once the project is
+#: in a verified state (verified success or verified revert). Its presence means
+#: a toggle was killed or left unverified and the project may be half-changed.
+PENDING_FILENAME = "transport-toggle-pending.json"
 
 #: Daemon restart budget, seconds — stop + start + verification inside
 #: ``cmd_restart`` all fit comfortably; a hang must not strand the toggle.
@@ -269,6 +273,48 @@ def read_last_toggle_state(project_root: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else None
 
 
+def pending_marker_path(project_root: Path) -> Path:
+    return get_untracked_dir(project_root) / PENDING_FILENAME
+
+
+def read_pending_toggle(project_root: Path) -> dict[str, Any] | None:
+    """The marker of a toggle that never reached a verified state, or None."""
+    path = pending_marker_path(project_root)
+    if not path.is_file():
+        return None
+    try:
+        loaded: object = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="an unreadable pending-toggle marker must not break `transport status`; it still reports that a toggle was left unfinished",
+        )
+        return {"action": "?", "timestamp": "?"}
+    return loaded if isinstance(loaded, dict) else {"action": "?", "timestamp": "?"}
+
+
+def pending_toggle_warning(pending: dict[str, Any]) -> str:
+    """One-line description of an unfinished toggle, shared by status and SessionStart."""
+    action = pending.get("action", "?")
+    return (
+        f"transport {action} started {pending.get('timestamp', '?')} never reached a "
+        "verified state; config and hook scripts may be half-changed — rerun "
+        f"`transport {action}` to converge and clear this"
+    )
+
+
+def _mark_toggle_pending(project_root: Path, action: str) -> None:
+    path = pending_marker_path(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {"action": action, "timestamp": datetime.datetime.now(datetime.UTC).isoformat()}
+    path.write_text(json.dumps(record, indent=2) + "\n")
+
+
+def _clear_toggle_pending(project_root: Path) -> None:
+    pending_marker_path(project_root).unlink(missing_ok=True)
+
+
 def _write_toggle_state(project_root: Path, outcome: ToggleOutcome) -> None:
     path = state_file_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -432,6 +478,9 @@ def _converge_deployed_state(
         return outcome
 
     if not rewritten and provisioned.route is None:
+        # Config and deployment agree: any marker left by an interrupted or
+        # unverified toggle describes a state that no longer exists.
+        _clear_toggle_pending(project_root)
         return ToggleOutcome(action=action, changed=False, verified=None)
 
     failures: list[str] = []
@@ -462,6 +511,8 @@ def _converge_deployed_state(
         provisioned_binary=provisioned.binary,
     )
     _write_toggle_state(project_root, outcome)
+    if not failures:
+        _clear_toggle_pending(project_root)
     return outcome
 
 
@@ -539,6 +590,7 @@ def run_toggle(
             return outcome
 
     failures: list[str] = []
+    _mark_toggle_pending(project_root, action)
     try:
         set_relay_enabled(config_path, enable)
         regenerate_deployed_hooks(project_root, hooks_dir)
@@ -562,6 +614,24 @@ def run_toggle(
             verified=True,
             provisioned_route=provisioned.route,
             provisioned_binary=provisioned.binary,
+        )
+        _write_toggle_state(project_root, outcome)
+        _clear_toggle_pending(project_root)
+        return outcome
+
+    if not enable:
+        # Relay-off is the safe, fallback-tolerant state (a missing relay falls
+        # back to the bash path), and it needs no live daemon to be correct.
+        # Reverting a failed off to ON would strand the project on the very
+        # transport that could not start, so the off stays applied and the
+        # failure is reported loudly. The pending marker stays: the result
+        # was never verified.
+        logger.warning("transport off could not be verified; relay stays off: %s", failures)
+        outcome = ToggleOutcome(
+            action=action,
+            changed=True,
+            verified=False,
+            failures=failures,
         )
         _write_toggle_state(project_root, outcome)
         return outcome
@@ -597,6 +667,8 @@ def run_toggle(
         provisioned_binary=provisioned.binary,
     )
     _write_toggle_state(project_root, outcome)
+    if revert_verified:
+        _clear_toggle_pending(project_root)
     return outcome
 
 
@@ -655,6 +727,7 @@ def status_snapshot(project_root: Path) -> dict[str, Any]:
         "listener_count": listener_count,
         "relay_binary": binary_facts,
         "last_toggle": read_last_toggle_state(project_root),
+        "pending_toggle": read_pending_toggle(project_root),
     }
 
 
@@ -683,5 +756,8 @@ def render_status(snapshot: dict[str, Any]) -> str:
         ("Relay binary sha256", digest),
         ("Last toggle", last_line),
     ]
+    pending = snapshot.get("pending_toggle")
+    if pending is not None:
+        rows.append(("WARNING", pending_toggle_warning(pending)))
     width = max(len(label) for label, _ in rows)
     return "\n".join(f"{label:<{width}} : {value}" for label, value in rows)
