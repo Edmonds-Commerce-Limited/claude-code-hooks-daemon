@@ -1,6 +1,6 @@
 # Callout: flaggable_content_channel_guard accepts exclusions of a glob with no fixed directory
 
-**Plan**: none
+**Plan**: 00474
 **Audience**: operators
 
 Addresses #598. A flaggable glob with a leading wildcard (`**/<name>-DETAIL*`) used to refuse every recursive
