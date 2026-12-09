@@ -67,11 +67,12 @@ _MAIN_UNREADABLE_NOTE: Final[str] = (
     "no worktree removal is offered"
 )
 
-#: Issue 540: a sub-agent sharing the main checkout is not held to that checkout's state.
+#: Issue 540: no baseline tells the shared main checkout's older dirt from the agent's,
+#: so the dirt still holds the stop, and the wording blames nobody for it.
 _SHARED_MAIN_NOTE: Final[str] = (
     "checked out in the main worktree, which this sub-agent shares with its coordinator: "
-    "its branch and any uncommitted change that predates this sub-agent are the "
-    "coordinator's to finish; commit only the files you changed, by name"
+    "some of this change may predate this sub-agent; commit only the files you changed, "
+    "by name, and leave the rest to the coordinator"
 )
 
 #: Issue 540: the stopping sub-agent's worktree is unknown, so main's state is not its own.
@@ -647,9 +648,11 @@ def _judge_branch(
     """The findings on one branch, and whether every check could run.
 
     ``overdue`` is the branch's overdue completion keep: it holds the stop of the
-    session that owns or touched the branch, and of no other session. For a
-    sub-agent's own branch in the main worktree, or in a worktree that may be the
-    main one, every finding is reported with a note and none holds the stop.
+    session that owns or touched the branch, and of no other session. A sub-agent
+    in the main worktree is still held by every finding there; its dirt is worded
+    neutrally and never remedied with ``add -A``. When the agent's worktree, or
+    whether the branch's is the main one, cannot be told, every finding is
+    reported with a note and none holds the stop.
     """
     found, finished = _branch_findings(
         repo,
@@ -666,7 +669,26 @@ def _judge_branch(
     note = _shared_checkout_note(record, budget, agent) if subagent and full else None
     if note is None:
         return found, finished
+    if note == _SHARED_MAIN_NOTE:
+        return [_shared_main_finding(f) for f in found], finished
     return [replace(f, advisory=True, note=f.note or note) for f in found], finished
+
+
+def _shared_main_finding(finding: StopFinding) -> StopFinding:
+    """A finding in the main checkout a sub-agent shares: its dirt holds, worded neutrally.
+
+    The daemon records no snapshot of the checkout at a sub-agent's start, nor the
+    files its calls wrote, so dirt it made and dirt it found look alike: both hold
+    the stop, and the remedy stages files by name instead of sweeping in the rest.
+    """
+    if finding.check != StopCheck.DIRTY or finding.worktree is None:
+        return finding
+    tree = shlex.quote(str(finding.worktree))
+    return replace(
+        finding,
+        commands=(f"git -C {tree} add -- <path>...", f"git -C {tree} commit"),
+        note=finding.note or _SHARED_MAIN_NOTE,
+    )
 
 
 def _shared_checkout_note(
@@ -675,8 +697,8 @@ def _shared_checkout_note(
     """Why a sub-agent's findings on ``record`` are not its own; None when they are.
 
     A branch with no worktree, or in a linked worktree known not to be the main
-    one, is the agent's to finish. One in the main worktree is the coordinator's.
-    When that cannot be told, the agent is not blamed for it: an unknown agent
+    one, is the agent's to finish. One in the main worktree is shared with the
+    coordinator. When that cannot be told, the agent is not blamed for it: an unknown agent
     worktree says so, an unknown main worktree says that.
     """
     in_main = _in_main_worktree(record, budget, agent)
