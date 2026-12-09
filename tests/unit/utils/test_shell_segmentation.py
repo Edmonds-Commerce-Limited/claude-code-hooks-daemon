@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
     peel_command_wrappers,
     quoted_heredoc_command_words,
     quoted_heredoc_receivers,
+    resolve_shell_word,
     split_unquoted,
     strip_quoted_heredoc_bodies,
     value_can_substitute,
@@ -1183,3 +1184,21 @@ class TestPeelCommandWrappers:
         assert {"watch", "timeout", "nohup", "sudo", "env", "nice", "stdbuf", "command"} <= set(
             COMMAND_WRAPPERS
         )
+
+
+class TestProcessSubstitutionDoesNotResolve:
+    """Bash runs a `<(...)` or `>(...)` and puts a path in its place (#546)."""
+
+    @pytest.mark.parametrize(
+        "word",
+        ["<(true)", ">(true)", "--reason=<(true)", "--body=>(true)", "x<(true)", "a>(b)"],
+    )
+    def test_an_unquoted_process_substitution_does_not_resolve(self, word: str) -> None:
+        assert resolve_shell_word(word) is None
+
+    @pytest.mark.parametrize(
+        ("word", "expected"),
+        [("'<(true)'", "<(true)"), ('">(true)"', ">(true)"), ("\\<(true)", "<(true)")],
+    )
+    def test_a_quoted_or_escaped_one_is_plain_text(self, word: str, expected: str) -> None:
+        assert resolve_shell_word(word) == expected
