@@ -2,6 +2,7 @@
 
 import functools
 import logging
+import os
 import re
 import shlex
 import stat
@@ -92,7 +93,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     run_git,
 )
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
-from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir, path_is_file
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     blank_leading_cd_operand,
@@ -2352,8 +2353,11 @@ def _directory_files(directory: Path, name: str, indexed: list[_IndexEntry]) -> 
     def unreadable(error: OSError) -> None:
         raise error
 
-    for root, subdirectories, files in (directory / name).walk(on_error=unreadable):
-        relative = root.relative_to(directory)
+    for root_text, subdirectories, files in os.walk(
+        directory / name, onerror=unreadable, followlinks=False
+    ):
+        root = Path(root_text)
+        relative = path_relative_to(root, directory)
         for child in (*files, *(sub for sub in subdirectories if (root / sub).is_symlink())):
             found[(relative / child).as_posix()] = None
         if len(found) > _MAX_DIRECTORY_FILES:
@@ -2367,7 +2371,7 @@ def _expand_directories(directory: Path, paths: tuple[str, ...]) -> tuple[str, .
     names: dict[str, None] = {}
     for name in paths:
         target = directory / name
-        if target.is_dir() and not target.is_symlink():
+        if path_is_dir(target, unreadable_means=True) and not target.is_symlink():
             names.update(dict.fromkeys(_directory_files(directory, name, listed[name])))
         else:
             names[name] = None
