@@ -1,0 +1,2223 @@
+{
+ "definitions": {
+  "HandlerConfig": {
+   "fields": {
+    "enabled": {
+     "kind": "scalar",
+     "type": "bool"
+    },
+    "options": {
+     "kind": "map",
+     "nullable": true,
+     "values": {
+      "kind": "any"
+     }
+    },
+    "priority": {
+     "kind": "scalar",
+     "nullable": true,
+     "type": "int"
+    },
+    "scope": {
+     "case_insensitive": true,
+     "kind": "enum",
+     "nullable": true,
+     "values": [
+      "ALL",
+      "MAIN",
+      "SUB"
+     ]
+    }
+   },
+   "kind": "model",
+   "model": "HandlerConfig",
+   "open": false
+  }
+ },
+ "root": {
+  "fields": {
+   "agents": {
+    "fields": {
+     "docs_qa": {
+      "fields": {
+       "enabled": {
+        "kind": "scalar",
+        "type": "bool"
+       }
+      },
+      "kind": "model",
+      "model": "AgentAssetGateConfig",
+      "open": false
+     },
+     "opus_security": {
+      "fields": {
+       "enabled": {
+        "kind": "scalar",
+        "type": "bool"
+       }
+      },
+      "kind": "model",
+      "model": "AgentAssetGateConfig",
+      "open": false
+     }
+    },
+    "kind": "model",
+    "model": "AgentsConfig",
+    "open": false
+   },
+   "autonomy": {
+    "fields": {
+     "environments": {
+      "items": {
+       "kind": "enum",
+       "values": [
+        "docker",
+        "generic",
+        "host",
+        "lxc",
+        "podman"
+       ]
+      },
+      "kind": "list"
+     },
+     "hosts": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
+     }
+    },
+    "kind": "model",
+    "model": "AutonomyConfig",
+    "open": false
+   },
+   "ccy": {
+    "fields": {
+     "deploy_supervisor": {
+      "kind": "scalar",
+      "nullable": true,
+      "type": "bool"
+     }
+    },
+    "kind": "model",
+    "model": "CcyConfig",
+    "open": false
+   },
+   "claude_md": {
+    "fields": {
+     "promotion": {
+      "fields": {
+       "min_blocks": {
+        "kind": "scalar",
+        "type": "int"
+       },
+       "min_sessions": {
+        "kind": "scalar",
+        "type": "int"
+       },
+       "promoted_handlers": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "kind": "model",
+      "model": "PromotionConfig",
+      "open": false
+     }
+    },
+    "kind": "model",
+    "model": "ClaudeMdConfig",
+    "open": false
+   },
+   "daemon": {
+    "fields": {
+     "chain": {
+      "fields": {
+       "collect_all_violations": {
+        "kind": "scalar",
+        "type": "bool"
+       },
+       "deadline_seconds": {
+        "kind": "scalar",
+        "nullable": true,
+        "type": "float"
+       },
+       "max_inflight": {
+        "kind": "scalar",
+        "type": "int"
+       },
+       "max_safety_input_bytes": {
+        "kind": "scalar",
+        "nullable": true,
+        "type": "int"
+       },
+       "slot_wait_seconds": {
+        "kind": "scalar",
+        "type": "float"
+       },
+       "straggler_restart_after_seconds": {
+        "kind": "scalar",
+        "nullable": true,
+        "type": "float"
+       },
+       "straggler_unhealthy_count": {
+        "kind": "scalar",
+        "nullable": true,
+        "type": "int"
+       }
+      },
+      "kind": "model",
+      "model": "ChainConfig",
+      "open": false
+     },
+     "default_mode": {
+      "kind": "scalar",
+      "type": "str"
+     },
+     "enforce_single_daemon_process": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "exclude_paths": {
+      "items": {
+       "kind": "union",
+       "options": [
+        {
+         "fields": {
+          "pattern": {
+           "kind": "scalar",
+           "type": "str"
+          },
+          "reason": {
+           "kind": "scalar",
+           "type": "str"
+          }
+         },
+         "kind": "model",
+         "model": "ExceptionEntry",
+         "open": false
+        },
+        {
+         "kind": "scalar",
+         "type": "str"
+        }
+       ]
+      },
+      "kind": "list"
+     },
+     "expected_version": {
+      "kind": "scalar",
+      "nullable": true,
+      "type": "str"
+     },
+     "idle_timeout_seconds": {
+      "kind": "scalar",
+      "type": "int"
+     },
+     "input_validation": {
+      "fields": {
+       "enabled": {
+        "kind": "scalar",
+        "type": "bool"
+       },
+       "log_validation_errors": {
+        "kind": "scalar",
+        "type": "bool"
+       }
+      },
+      "kind": "model",
+      "model": "InputValidationConfig",
+      "open": true
+     },
+     "languages": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list",
+      "nullable": true
+     },
+     "log_buffer_size": {
+      "kind": "scalar",
+      "type": "int"
+     },
+     "log_level": {
+      "kind": "enum",
+      "values": [
+       "CRITICAL",
+       "DEBUG",
+       "ERROR",
+       "INFO",
+       "WARNING"
+      ]
+     },
+     "payload_capture": {
+      "fields": {
+       "dir": {
+        "kind": "scalar",
+        "nullable": true,
+        "type": "str"
+       },
+       "enabled": {
+        "kind": "scalar",
+        "type": "bool"
+       },
+       "events": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "kind": "model",
+      "model": "PayloadCaptureConfig",
+      "open": true
+     },
+     "pid_file_path": {
+      "kind": "union",
+      "nullable": true,
+      "options": [
+       {
+        "kind": "scalar",
+        "type": "Path"
+       },
+       {
+        "kind": "scalar",
+        "type": "str"
+       }
+      ]
+     },
+     "request_timeout_seconds": {
+      "kind": "scalar",
+      "type": "int"
+     },
+     "self_install_mode": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "socket_path": {
+      "kind": "union",
+      "nullable": true,
+      "options": [
+       {
+        "kind": "scalar",
+        "type": "Path"
+       },
+       {
+        "kind": "scalar",
+        "type": "str"
+       }
+      ]
+     },
+     "spend_ledger_retention_days": {
+      "kind": "scalar",
+      "type": "int"
+     },
+     "stale_file_days": {
+      "kind": "scalar",
+      "type": "int"
+     },
+     "strict_mode": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "transport": {
+      "fields": {
+       "nc_enabled": {
+        "kind": "scalar",
+        "type": "bool"
+       },
+       "relay_binary": {
+        "kind": "scalar",
+        "nullable": true,
+        "type": "str"
+       },
+       "relay_enabled": {
+        "kind": "scalar",
+        "type": "bool"
+       },
+       "relay_source": {
+        "kind": "enum",
+        "nullable": true,
+        "values": [
+         "auto",
+         "build",
+         "download"
+        ]
+       },
+       "timeout_seconds": {
+        "kind": "scalar",
+        "type": "int"
+       }
+      },
+      "kind": "model",
+      "model": "TransportConfig",
+      "open": false
+     },
+     "unprovisioned_mode": {
+      "kind": "enum",
+      "values": [
+       "block",
+       "warn"
+      ]
+     },
+     "verdict_log": {
+      "fields": {
+       "enabled": {
+        "kind": "scalar",
+        "type": "bool"
+       },
+       "max_bytes": {
+        "kind": "scalar",
+        "type": "int"
+       },
+       "record_status_events": {
+        "kind": "scalar",
+        "type": "bool"
+       }
+      },
+      "kind": "model",
+      "model": "VerdictLogConfig",
+      "open": true
+     }
+    },
+    "kind": "model",
+    "model": "DaemonConfig",
+    "open": true
+   },
+   "documentation": {
+    "fields": {
+     "enabled": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "qa": {
+      "fields": {
+       "check_modes": {
+        "kind": "map",
+        "values": {
+         "kind": "enum",
+         "values": [
+          "block",
+          "warn"
+         ]
+        }
+       },
+       "commit_gate_mode": {
+        "kind": "enum",
+        "values": [
+         "block",
+         "warn"
+        ]
+       },
+       "edit_mode": {
+        "kind": "enum",
+        "values": [
+         "block",
+         "warn"
+        ]
+       },
+       "generated_docs": {
+        "items": {
+         "fields": {
+          "generator": {
+           "kind": "scalar",
+           "type": "str"
+          },
+          "glob": {
+           "kind": "scalar",
+           "type": "str"
+          }
+         },
+         "kind": "model",
+         "model": "DocumentationGeneratedDocEntry",
+         "open": false
+        },
+        "kind": "list"
+       },
+       "grandfather_allowlist": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "registered_module_docs": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "resident_at_imports": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "scope_exclude_globs": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "sweep_mode": {
+        "kind": "enum",
+        "values": [
+         "advise",
+         "off"
+        ]
+       }
+      },
+      "kind": "model",
+      "model": "DocumentationQaConfig",
+      "open": false
+     },
+     "remote": {
+      "fields": {
+       "default_staleness_days": {
+        "kind": "scalar",
+        "type": "int"
+       },
+       "known_sources": {
+        "kind": "map",
+        "values": {
+         "kind": "scalar",
+         "type": "str"
+        }
+       }
+      },
+      "kind": "model",
+      "model": "DocumentationRemoteConfig",
+      "open": false
+     },
+     "trees": {
+      "fields": {
+       "agent": {
+        "kind": "scalar",
+        "type": "str"
+       },
+       "human": {
+        "kind": "scalar",
+        "type": "str"
+       },
+       "remote": {
+        "kind": "scalar",
+        "type": "str"
+       }
+      },
+      "kind": "model",
+      "model": "DocumentationTreesConfig",
+      "open": false
+     }
+    },
+    "kind": "model",
+    "model": "DocumentationConfig",
+    "open": false
+   },
+   "handlers": {
+    "fields": {
+     "config_change": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "cwd_changed": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "elicitation": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "elicitation_result": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "file_changed": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "instructions_loaded": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "message_display": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "notification": {
+      "handler_names": [
+       "quota_resume_recorder"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "permission_denied": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "permission_request": {
+      "handler_names": [
+       "auto_approve_reads"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "post_compact": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "post_tool_batch": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "post_tool_use": {
+      "handler_names": [
+       "background_process_tracker",
+       "budget_exhaustion_detector",
+       "command_hints",
+       "cron_record_keeper",
+       "daemon_sync_after_merge",
+       "dispatch_model_recorder",
+       "git_hooks_executable_fixer",
+       "goal_injection",
+       "lint_on_edit",
+       "markdown_table_formatter",
+       "merge_qa_report",
+       "model_downgrade_recorder",
+       "operator_signal_notice",
+       "plan_fact_check_feed",
+       "recovery_cron_advisor",
+       "validate_eslint_on_write"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "post_tool_use_failure": {
+      "handler_names": [
+       "agent_terminated_early_failure_detector"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "pre_compact": {
+      "handler_names": [
+       "compaction_signal",
+       "disclosure_reset_pre_compact"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "pre_tool_use": {
+      "handler_names": [
+       "absolute_path",
+       "agent_dispatch_recorder",
+       "agent_isolation_advisor",
+       "ancestry_preserving_merge",
+       "artifact_publish_blocker",
+       "ask_user_question_blocker",
+       "bash_safe_mode",
+       "british_english",
+       "comment_changelog",
+       "comment_size",
+       "conflict_marker_commit_gate",
+       "curl_pipe_shell",
+       "daemon_docs_guard",
+       "daemon_location_guard",
+       "dangerous_permissions",
+       "destructive_git",
+       "dispatch_declaration",
+       "docs_qa_commit_gate",
+       "docs_qa_edit",
+       "error_hiding_blocker",
+       "flaggable_content_channel_guard",
+       "flaggable_work_advisor",
+       "gh_issue_comments",
+       "gh_pr_comments",
+       "git_message_backtick",
+       "git_stash",
+       "github_auto_close_keywords",
+       "github_issue_assignment_guard",
+       "global_npm_advisor",
+       "guard_config_commit_gate",
+       "host_command_guard",
+       "installed_plugin_edit_advisor",
+       "issue_filing_gate",
+       "lock_file_edit_blocker",
+       "lsp_enforcement",
+       "markdown_organization",
+       "merge_qa_advisor",
+       "merge_to_main_approval",
+       "npm_command",
+       "pip_break_system",
+       "pipe_blocker",
+       "plan_close_approval",
+       "plan_journal_guard",
+       "plan_number_helper",
+       "plan_qa_commit_gate",
+       "plan_qa_edit",
+       "plan_status_snapshot",
+       "plan_time_estimates",
+       "plan_workflow",
+       "project_containment",
+       "qa_suppression",
+       "quarantine_artefact_read_guard",
+       "reference_repo_freshness",
+       "remote_docs_commit_gate",
+       "remote_docs_provenance",
+       "remote_docs_routing",
+       "resume_guard",
+       "review_round_advisor",
+       "root_recursion_guard",
+       "secret_file_guard",
+       "security_antipattern",
+       "sed_blocker",
+       "self_matching_process_probe",
+       "sensitive_content",
+       "spawn_rate_advisor",
+       "staged_lint_gate",
+       "subagent_context_budget",
+       "subagent_cron_delete_blocker",
+       "subagent_full_qa_blocker",
+       "subagent_tier_advisor",
+       "subagent_worktree_write_guard",
+       "sudo_pip",
+       "tdd_enforcement",
+       "usage_pause_tool_gate",
+       "validate_instruction_content",
+       "verification_result_gate",
+       "web_search_year",
+       "workflow_fanout_advisor",
+       "worktree_file_copy",
+       "write_clobber_guard",
+       "write_protected_paths"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "session_end": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "session_start": {
+      "handler_names": [
+       "autonomy_notice",
+       "branch_count_advisor",
+       "ccy_supervisor_integrity",
+       "config_optimisation_reminder",
+       "contract_staleness",
+       "deployed_artefact_drift",
+       "disclosure_reset_session_start",
+       "docs_qa_sweep",
+       "failsafe_cron_session_advisor",
+       "git_filemode_checker",
+       "git_upstream_checker",
+       "gitignore_safety_checker",
+       "guard_config_drift",
+       "hook_registration_checker",
+       "lsp_noise_checker",
+       "model_fallback_detector",
+       "monorepo_detector",
+       "optimal_config_checker",
+       "persistent_cron_assertor",
+       "plan_qa_sweep",
+       "plan_workflow_asset_checker",
+       "plugin_hooks_advisor",
+       "project_handler_load_checker",
+       "reference_repo_sweep",
+       "relay_binary_checker",
+       "remote_docs_staleness",
+       "routine_qa_sweep",
+       "secret_file_hygiene_checker",
+       "session_actions_directive",
+       "skill_opportunity_detector",
+       "suggest_status_line",
+       "tool_disable_advisor",
+       "unproven_venv_advisor",
+       "version_check",
+       "work_queue_rebrief"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "setup": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "status_line": {
+      "handler_names": [
+       "account_display",
+       "context_sidecar",
+       "current_time",
+       "daemon_stats",
+       "downgrade_indicator",
+       "environment_indicator",
+       "git_branch",
+       "git_repo_name",
+       "host_hostname",
+       "model_context",
+       "multithread_indicator",
+       "prompt_cache_indicator",
+       "session_mode_indicator",
+       "spend_meter",
+       "startup_cleanup",
+       "supervisor_indicator",
+       "upgrade_notifier",
+       "usage_indicator",
+       "working_directory"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "stop": {
+      "handler_names": [
+       "auto_continue_stop",
+       "background_task_recorder",
+       "cron_stop_enforcer",
+       "goal_loop_detector",
+       "idle_workable_issue_stop_gate",
+       "teammate_reap_advisor",
+       "usage_pause_stop_gate"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "stop_failure": {
+      "handler_names": [
+       "stop_failure_recorder"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "subagent_start": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "subagent_stop": {
+      "handler_names": [
+       "cron_subagent_stop_enforcer",
+       "subagent_cache_aggregator",
+       "subagent_handoff_gate",
+       "subagent_report_path_verifier",
+       "subagent_report_persistence",
+       "subagent_report_size_blocker"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "task_completed": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "task_created": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "teammate_idle": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "user_prompt_expansion": {
+      "handler_names": [],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "user_prompt_submit": {
+      "handler_names": [
+       "critical_thinking_advisory",
+       "daemon_upgrade_detector",
+       "failsafe_cron_blockage_suppressor",
+       "focus_mode_trigger",
+       "git_context_injector",
+       "idle_housekeeping_advisory",
+       "limit_rebrief",
+       "standing_authorisations",
+       "stop_failure_resolver",
+       "usage_pause_gate"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "worktree_create": {
+      "handler_names": [
+       "worktree_create"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     },
+     "worktree_remove": {
+      "handler_names": [
+       "worktree_remove"
+      ],
+      "kind": "map",
+      "nullable": true,
+      "reserved": {
+       "disable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "enable_tags": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       }
+      },
+      "values": {
+       "accepts_non_mapping": true,
+       "def": "HandlerConfig",
+       "kind": "def"
+      }
+     }
+    },
+    "kind": "model",
+    "model": "HandlersConfig",
+    "open": true,
+    "retired_handler_names": [
+     "bash_error_detector",
+     "cleanup",
+     "daemon_restart_verifier",
+     "dismissive_language_detector",
+     "eslint_disable",
+     "go_qa_suppression_blocker",
+     "hedging_language_detector",
+     "hello_world_notification",
+     "hello_world_permission_request",
+     "hello_world_post_tool_use",
+     "hello_world_pre_compact",
+     "hello_world_pre_tool_use",
+     "hello_world_session_end",
+     "hello_world_session_start",
+     "hello_world_stop",
+     "hello_world_subagent_stop",
+     "hello_world_user_prompt_submit",
+     "notification_logger",
+     "php_qa_suppression_blocker",
+     "plan_completion_advisor",
+     "post_clear_auto_execute",
+     "python_qa_suppression_blocker",
+     "remind_prompt_library",
+     "remind_validator",
+     "subagent_completion_logger",
+     "task_completion_checker",
+     "task_tdd_advisor",
+     "transcript_archiver",
+     "upgrade_approval_guard",
+     "usage_tracking",
+     "validate_plan_number",
+     "validate_sitemap",
+     "yolo_container_detection"
+    ],
+    "unknown_keys": "degraded"
+   },
+   "hosts": {
+    "kind": "map",
+    "values": {
+     "fields": {
+      "pattern": {
+       "kind": "scalar",
+       "nullable": true,
+       "type": "str"
+      },
+      "usage_ceiling": {
+       "fields": {
+        "five_hour": {
+         "kind": "scalar",
+         "nullable": true,
+         "type": "float"
+        },
+        "max_used_percent": {
+         "kind": "scalar",
+         "nullable": true,
+         "type": "float"
+        },
+        "seven_day": {
+         "kind": "scalar",
+         "nullable": true,
+         "type": "float"
+        }
+       },
+       "kind": "model",
+       "model": "UsageCeilingConfig",
+       "nullable": true,
+       "open": false
+      }
+     },
+     "kind": "model",
+     "model": "HostConfig",
+     "open": false
+    }
+   },
+   "layout": {
+    "fields": {
+     "ansible_configs": {
+      "kind": "map",
+      "values": {
+       "kind": "scalar",
+       "type": "str"
+      }
+     },
+     "config_dirs": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
+     },
+     "mode": {
+      "kind": "enum",
+      "values": [
+       "additive",
+       "replace"
+      ]
+     },
+     "source_dirs": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
+     },
+     "test_dirs": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
+     },
+     "vendor_dirs": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
+     },
+     "vendor_exceptions": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
+     }
+    },
+    "kind": "model",
+    "model": "LayoutConfig",
+    "open": false
+   },
+   "persistent_crons": {
+    "fields": {
+     "enabled": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "initial_thread_only": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "jobs": {
+      "items": {
+       "fields": {
+        "description": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "enabled": {
+         "kind": "scalar",
+         "type": "bool"
+        },
+        "hosts": {
+         "items": {
+          "kind": "scalar",
+          "type": "str"
+         },
+         "kind": "list",
+         "nullable": true
+        },
+        "id": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "prompt": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "runs_while_awaiting_human": {
+         "kind": "scalar",
+         "type": "bool"
+        },
+        "schedule": {
+         "kind": "scalar",
+         "type": "str"
+        }
+       },
+       "kind": "model",
+       "model": "PersistentCronConfig",
+       "open": false
+      },
+      "kind": "list"
+     }
+    },
+    "kind": "model",
+    "model": "PersistentCronsConfig",
+    "open": false
+   },
+   "plan_workflow": {
+    "fields": {
+     "close_requires_human_approval": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "directory": {
+      "kind": "scalar",
+      "type": "str"
+     },
+     "enabled": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "enforce_claude_code_sync": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "qa": {
+      "fields": {
+       "cancelled_dir": {
+        "kind": "scalar",
+        "nullable": true,
+        "type": "str"
+       },
+       "collision_allowlist": {
+        "items": {
+         "kind": "scalar",
+         "type": "int"
+        },
+        "kind": "list"
+       },
+       "commit_gate_mode": {
+        "kind": "enum",
+        "values": [
+         "block",
+         "off",
+         "warn"
+        ]
+       },
+       "completed_dir": {
+        "kind": "scalar",
+        "type": "str"
+       },
+       "edit_mode": {
+        "kind": "enum",
+        "values": [
+         "block",
+         "off",
+         "warn"
+        ]
+       },
+       "enabled": {
+        "kind": "scalar",
+        "type": "bool"
+       },
+       "extra_root_files": {
+        "items": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "kind": "list"
+       },
+       "journal": {
+        "fields": {
+         "dir_name": {
+          "kind": "scalar",
+          "type": "str"
+         },
+         "enabled": {
+          "kind": "scalar",
+          "type": "bool"
+         },
+         "enforce_on_completion": {
+          "kind": "scalar",
+          "type": "bool"
+         },
+         "freshness_days": {
+          "kind": "scalar",
+          "type": "int"
+         },
+         "grandfather_before": {
+          "kind": "scalar",
+          "type": "int"
+         },
+         "mode": {
+          "kind": "enum",
+          "values": [
+           "advise",
+           "block",
+           "off"
+          ]
+         },
+         "today_only_mode": {
+          "kind": "enum",
+          "values": [
+           "advise",
+           "block",
+           "off"
+          ]
+         }
+        },
+        "kind": "model",
+        "model": "PlanWorkflowQaJournalConfig",
+        "open": false
+       },
+       "legacy_plan_allowlist": {
+        "items": {
+         "kind": "scalar",
+         "type": "int"
+        },
+        "kind": "list"
+       },
+       "plan_doc_size": {
+        "fields": {
+         "advisory_bytes": {
+          "kind": "scalar",
+          "type": "int"
+         },
+         "advisory_lines": {
+          "kind": "scalar",
+          "type": "int"
+         },
+         "block_bytes": {
+          "kind": "scalar",
+          "type": "int"
+         },
+         "block_lines": {
+          "kind": "scalar",
+          "type": "int"
+         },
+         "enabled": {
+          "kind": "scalar",
+          "type": "bool"
+         },
+         "warning_bytes": {
+          "kind": "scalar",
+          "type": "int"
+         },
+         "warning_lines": {
+          "kind": "scalar",
+          "type": "int"
+         }
+        },
+        "kind": "model",
+        "model": "PlanWorkflowQaPlanDocSizeConfig",
+        "open": false
+       },
+       "require_terminal_date": {
+        "kind": "scalar",
+        "type": "bool"
+       },
+       "staleness_days": {
+        "kind": "scalar",
+        "type": "int"
+       },
+       "sweep_mode": {
+        "kind": "enum",
+        "values": [
+         "advise",
+         "off"
+        ]
+       }
+      },
+      "kind": "model",
+      "model": "PlanWorkflowQaConfig",
+      "open": false
+     },
+     "scripts": {
+      "fields": {
+       "check_flag": {
+        "kind": "scalar",
+        "type": "str"
+       },
+       "delegate": {
+        "kind": "scalar",
+        "type": "str"
+       },
+       "enabled": {
+        "kind": "scalar",
+        "type": "bool"
+       },
+       "force_color_var": {
+        "kind": "scalar",
+        "type": "str"
+       },
+       "root_marker": {
+        "kind": "scalar",
+        "type": "str"
+       },
+       "scrubber": {
+        "kind": "scalar",
+        "type": "str"
+       },
+       "track_run_logs": {
+        "kind": "scalar",
+        "type": "bool"
+       }
+      },
+      "kind": "model",
+      "model": "PlanWorkflowScriptsConfig",
+      "open": false
+     },
+     "workflow_docs": {
+      "kind": "scalar",
+      "type": "str"
+     }
+    },
+    "kind": "model",
+    "model": "PlanWorkflowConfig",
+    "open": false
+   },
+   "plugins": {
+    "fields": {
+     "paths": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
+     },
+     "plugins": {
+      "items": {
+       "fields": {
+        "enabled": {
+         "kind": "scalar",
+         "type": "bool"
+        },
+        "event_type": {
+         "kind": "enum",
+         "values": [
+          "config_change",
+          "cwd_changed",
+          "directory_added",
+          "elicitation",
+          "elicitation_result",
+          "file_changed",
+          "instructions_loaded",
+          "message_display",
+          "notification",
+          "permission_denied",
+          "permission_request",
+          "post_compact",
+          "post_model_switch",
+          "post_tool_batch",
+          "post_tool_use",
+          "post_tool_use_failure",
+          "pre_compact",
+          "pre_model_switch",
+          "pre_tool_use",
+          "session_end",
+          "session_start",
+          "setup",
+          "status_line",
+          "stop",
+          "stop_failure",
+          "subagent_start",
+          "subagent_stop",
+          "task_completed",
+          "task_created",
+          "teammate_idle",
+          "user_prompt_expansion",
+          "user_prompt_submit",
+          "worktree_create",
+          "worktree_remove"
+         ]
+        },
+        "handlers": {
+         "items": {
+          "kind": "scalar",
+          "type": "str"
+         },
+         "kind": "list",
+         "nullable": true
+        },
+        "path": {
+         "kind": "scalar",
+         "type": "str"
+        }
+       },
+       "kind": "model",
+       "model": "PluginConfig",
+       "open": true
+      },
+      "kind": "list"
+     }
+    },
+    "kind": "model",
+    "model": "PluginsConfig",
+    "open": true
+   },
+   "project_handlers": {
+    "fields": {
+     "enabled": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "path": {
+      "kind": "scalar",
+      "type": "str"
+     }
+    },
+    "kind": "model",
+    "model": "ProjectHandlersConfig",
+    "open": false
+   },
+   "projects": {
+    "items": {
+     "fields": {
+      "bin_dirs": {
+       "items": {
+        "kind": "scalar",
+        "type": "str"
+       },
+       "kind": "list",
+       "nullable": true
+      },
+      "kind": {
+       "kind": "scalar",
+       "nullable": true,
+       "type": "str"
+      },
+      "layout": {
+       "fields": {
+        "ansible_configs": {
+         "kind": "map",
+         "values": {
+          "kind": "scalar",
+          "type": "str"
+         }
+        },
+        "config_dirs": {
+         "items": {
+          "kind": "scalar",
+          "type": "str"
+         },
+         "kind": "list"
+        },
+        "mode": {
+         "kind": "enum",
+         "values": [
+          "additive",
+          "replace"
+         ]
+        },
+        "source_dirs": {
+         "items": {
+          "kind": "scalar",
+          "type": "str"
+         },
+         "kind": "list"
+        },
+        "test_dirs": {
+         "items": {
+          "kind": "scalar",
+          "type": "str"
+         },
+         "kind": "list"
+        },
+        "vendor_dirs": {
+         "items": {
+          "kind": "scalar",
+          "type": "str"
+         },
+         "kind": "list"
+        },
+        "vendor_exceptions": {
+         "items": {
+          "kind": "scalar",
+          "type": "str"
+         },
+         "kind": "list"
+        }
+       },
+       "kind": "model",
+       "model": "LayoutConfig",
+       "nullable": true,
+       "open": false
+      },
+      "name": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "root": {
+       "kind": "scalar",
+       "type": "str"
+      }
+     },
+     "kind": "model",
+     "model": "ProjectConfig",
+     "open": false
+    },
+    "kind": "list"
+   },
+   "pseudo_events": {
+    "kind": "map",
+    "values": {
+     "kind": "map",
+     "values": {
+      "kind": "any"
+     }
+    }
+   },
+   "reference_repos": {
+    "fields": {
+     "auto_pull": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "cache_ttl_minutes": {
+      "kind": "scalar",
+      "type": "int"
+     },
+     "enabled": {
+      "kind": "scalar",
+      "type": "bool"
+     },
+     "exclude": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
+     },
+     "mode": {
+      "kind": "enum",
+      "values": [
+       "advise",
+       "block",
+       "block_once",
+       "off"
+      ]
+     },
+     "roots": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
+     }
+    },
+    "kind": "model",
+    "model": "ReferenceReposConfig",
+    "open": false
+   },
+   "settings": {
+    "kind": "map",
+    "nullable": true,
+    "values": {
+     "kind": "any"
+    }
+   },
+   "tool_policy": {
+    "fields": {
+     "low_use_max_calls": {
+      "kind": "scalar",
+      "type": "int"
+     },
+     "never_want": {
+      "items": {
+       "fields": {
+        "reason": {
+         "kind": "scalar",
+         "type": "str"
+        },
+        "tool": {
+         "kind": "scalar",
+         "type": "str"
+        }
+       },
+       "kind": "model",
+       "model": "NeverWantToolConfig",
+       "open": false
+      },
+      "kind": "list"
+     }
+    },
+    "kind": "model",
+    "model": "ToolPolicyConfig",
+    "open": false
+   },
+   "version": {
+    "kind": "scalar",
+    "type": "str"
+   },
+   "worktree": {
+    "fields": {
+     "merge_to_main_requires_human_approval": {
+      "kind": "scalar",
+      "type": "bool"
+     }
+    },
+    "kind": "model",
+    "model": "WorktreeConfig",
+    "open": false
+   }
+  },
+  "kind": "model",
+  "model": "Config",
+  "open": true
+ },
+ "surface_format": 4
+}

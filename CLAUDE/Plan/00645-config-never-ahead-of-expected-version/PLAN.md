@@ -83,13 +83,18 @@ code.
   `definitions` entry (kind `def`), the retired handler names are one
   `retired_handler_names` list on `handlers`, and the JSON is indented by one
   space: 62 KB, from 123 KB once handler names were added.
-- [ ] ⬜ **Task 1.3**: Backfill script: build each released tag's surface in a
+- [x] ✅ **Task 1.3**: Backfill script: build each released tag's surface in a
   throwaway worktree from that tag's own models. A tag that cannot import gets
   no file. Walk a release older than the handler tag filters with
   `build_surface(..., handler_tag_filter_keys=())`, so the surface does not
   reserve `enable_tags`/`disable_tags` for a release that never accepted them.
   Commit the generated files. The three unverified items were
-  confirmed during Task 1.1; see "Confirmed against v3.73.1" below.
+  confirmed during Task 1.1; see "Confirmed against v3.73.1" below. Shipped:
+  `scripts/release/backfill_config_surfaces.py` (`git archive` of the tag's
+  `src/`, this tree's `surface.py` copied in, `--emit` run against it; models
+  are named, not imported, and `coercing_validators()` refuses a tag with an
+  unreviewed coercion). All fifteen tags v3.68.0 to v3.78.0 built; v3.73.2
+  lacks `branches.home`, v3.74.0 has it.
 - [ ] ⬜ **Task 1.4**: Manifest cross-check test: each manifest `added` key is
   absent at V-1 and present at V. Enforced from this release on, reported for
   older releases.

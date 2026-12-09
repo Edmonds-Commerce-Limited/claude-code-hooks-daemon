@@ -63,6 +63,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
 import types
 from collections.abc import Callable, Iterable, Mapping
 from enum import Enum
@@ -71,14 +72,6 @@ from typing import Annotated, Any, Final, Literal, Union, get_args, get_origin
 
 from pydantic import AliasChoices, BaseModel
 from pydantic.fields import FieldInfo
-
-from claude_code_hooks_daemon.config.models import (
-    DaemonConfig,
-    HandlerConfig,
-    HandlersConfig,
-    ScratchConfig,
-)
-from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,6 +89,15 @@ _RELEASE_VERSION: Final[re.Pattern[str]] = re.compile(r"v?(\d+\.\d+\.\d+)")
 
 #: The one shape recorded under ``definitions`` (see the ``def`` kind).
 _HANDLER_BLOCK_DEF: Final[str] = "HandlerConfig"
+
+#: The model whose fields are the handler event blocks. Models are named, not
+#: imported: the backfill (``scripts/release/backfill_config_surfaces.py``)
+#: runs this module against an older release's models, where a class this
+#: release has (``ScratchConfig``) may not exist.
+_HANDLERS_MODEL: Final[str] = "HandlersConfig"
+
+#: Validator modes that can widen what a model accepts beyond its annotations.
+_COERCING_MODES: Final[frozenset[str]] = frozenset({"before", "wrap", "plain"})
 
 #: The value of a model node's ``unknown_keys`` marker when a key it does not
 #: model is not silently kept but reported by the release's ``ConfigValidator``,
@@ -161,12 +163,12 @@ def _exception_entries(shape: _Shape) -> _Shape:
 
 #: Field-level widenings from ``REVIEWED_COERCIONS``, applied after the
 #: annotation's own shape is built.
-_FIELD_WIDENINGS: Final[dict[tuple[type[BaseModel], str], Callable[[_Shape], _Shape]]] = {
-    (HandlerConfig, "scope"): _case_insensitive,
-    (HandlerConfig, "options"): _nullable,
-    (DaemonConfig, "exclude_paths"): _exception_entries,
-    (ScratchConfig, "untracked_default_ttl"): _any,
-    (ScratchConfig, "untracked_ttl"): _any,
+_FIELD_WIDENINGS: Final[dict[tuple[str, str], Callable[[_Shape], _Shape]]] = {
+    ("HandlerConfig", "scope"): _case_insensitive,
+    ("HandlerConfig", "options"): _nullable,
+    ("DaemonConfig", "exclude_paths"): _exception_entries,
+    ("ScratchConfig", "untracked_default_ttl"): _any,
+    ("ScratchConfig", "untracked_ttl"): _any,
 }
 
 
@@ -193,6 +195,50 @@ def build_surface(
         "definitions": walker.definitions,
         "root": root_shape,
     }
+
+
+def coercing_validators(root: type[BaseModel]) -> set[tuple[str, str]]:
+    """Every (model, validator) that may widen what ``root``'s models accept.
+
+    The before/wrap/plain validators on every model reachable from ``root``
+    (handler blocks included). Each must be in ``REVIEWED_COERCIONS``, or a
+    surface built from these models may be STRICTER than they are.
+    """
+    found: set[tuple[str, str]] = set()
+    for cls in _reachable_classes(root, set()):
+        decorators = cls.__pydantic_decorators__
+        validators = [*decorators.field_validators.items(), *decorators.model_validators.items()]
+        for name, decorator in validators:
+            if decorator.info.mode in _COERCING_MODES:
+                found.add((cls.__name__, name))
+    return found
+
+
+def _reachable_classes(cls: type[BaseModel], seen: set[type[BaseModel]]) -> set[type[BaseModel]]:
+    if cls in seen:
+        return seen
+    seen.add(cls)
+    if cls.__name__ == _HANDLERS_MODEL:
+        _reachable_classes(_handler_block_class(cls), seen)
+    for field in cls.model_fields.values():
+        for candidate in _classes_in(field.annotation):
+            _reachable_classes(candidate, seen)
+    return seen
+
+
+def _classes_in(annotation: Any) -> list[type[BaseModel]]:
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return [annotation]
+    found: list[type[BaseModel]] = []
+    for arg in get_args(annotation):
+        found.extend(_classes_in(arg))
+    return found
+
+
+def _handler_block_class(handlers_cls: type[BaseModel]) -> type[BaseModel]:
+    """The ``HandlerConfig`` beside ``handlers_cls`` in the same release's models."""
+    block: type[BaseModel] = getattr(sys.modules[handlers_cls.__module__], _HANDLER_BLOCK_DEF)
+    return block
 
 
 def resolve_shape(shape: dict[str, Any], definitions: Mapping[str, Any]) -> dict[str, Any]:
@@ -234,25 +280,26 @@ def release_handler_names() -> dict[str, list[str]]:
     Raises whatever the registry raises; :func:`release_surface` is the
     caller that degrades.
     """
+    from claude_code_hooks_daemon.config import validator
     from claude_code_hooks_daemon.config.models import HandlersConfig
-    from claude_code_hooks_daemon.config.validator import (
-        HANDLER_KEY_ALIASES,
-        ConfigValidator,
-    )
 
+    # getattr: an older release (walked by the backfill) may predate the aliases.
+    aliases: Mapping[str, Mapping[str, str]] = getattr(validator, "HANDLER_KEY_ALIASES", {})
     names: dict[str, list[str]] = {}
     for event in HandlersConfig.model_fields:
-        known = set(ConfigValidator.get_available_handlers(event))
-        known |= set(HANDLER_KEY_ALIASES.get(event, {}))
+        known = set(validator.ConfigValidator.get_available_handlers(event))
+        known |= set(aliases.get(event, {}))
         names[event] = sorted(known)
     return names
 
 
 def release_retired_handler_names() -> list[str]:
     """The retired handler names the running release's validator accepts under any event."""
-    from claude_code_hooks_daemon.config.validator import RETIRED_HANDLERS
+    from claude_code_hooks_daemon.config import validator
 
-    return sorted(set(RETIRED_HANDLERS))
+    # getattr: an older release (walked by the backfill) may predate retirement.
+    retired: Iterable[str] = getattr(validator, "RETIRED_HANDLERS", ())
+    return sorted(set(retired))
 
 
 def release_surface() -> dict[str, Any]:
@@ -263,6 +310,7 @@ def release_surface() -> dict[str, Any]:
     where a partial list would call a real handler unknown.
     """
     from claude_code_hooks_daemon.config.models import Config
+    from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
     try:
         names: dict[str, list[str]] | None = release_handler_names()
@@ -333,11 +381,11 @@ class _Walker:
         inner = (*path, cls)
         fields: dict[str, Any] = {}
         for name, field in cls.model_fields.items():
-            if cls is HandlersConfig:
-                shape = self._handler_event_shape(name, inner)
+            if cls.__name__ == _HANDLERS_MODEL:
+                shape = self._handler_event_shape(cls, name, inner)
             else:
                 shape = self._annotation_shape(field.annotation, inner)
-            widen = _FIELD_WIDENINGS.get((cls, name))
+            widen = _FIELD_WIDENINGS.get((cls.__name__, name))
             if widen is not None:
                 shape = widen(shape)
             for key in _author_keys(name, field):
@@ -348,12 +396,14 @@ class _Walker:
             "open": cls.model_config.get("extra") != "forbid",
             "fields": fields,
         }
-        if cls is HandlersConfig and self._handler_names is not None:
+        if cls.__name__ == _HANDLERS_MODEL and self._handler_names is not None:
             shape["unknown_keys"] = UNKNOWN_KEYS_DEGRADED
             shape["retired_handler_names"] = list(self._retired_handler_names)
         return shape
 
-    def _handler_event_shape(self, event: str, path: tuple[type[BaseModel], ...]) -> _Shape:
+    def _handler_event_shape(
+        self, handlers_cls: type[BaseModel], event: str, path: tuple[type[BaseModel], ...]
+    ) -> _Shape:
         """One ``handlers.<event>`` block.
 
         Declared ``dict[str, Any]``, but a before-validator turns ``None`` into
@@ -362,7 +412,8 @@ class _Walker:
         is recorded once, under ``definitions``, and referred to here.
         """
         if _HANDLER_BLOCK_DEF not in self.definitions:
-            self.definitions[_HANDLER_BLOCK_DEF] = self.model_shape(HandlerConfig, path)
+            block_cls = _handler_block_class(handlers_cls)
+            self.definitions[_HANDLER_BLOCK_DEF] = self.model_shape(block_cls, path)
         block = {"kind": "def", "def": _HANDLER_BLOCK_DEF, "accepts_non_mapping": True}
         shape: _Shape = {"kind": "map", "values": block, "nullable": True}
         if self._tag_filter_keys:

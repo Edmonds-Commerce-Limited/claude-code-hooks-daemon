@@ -65,3 +65,19 @@ def test_the_surfaces_are_package_data() -> None:
 def test_the_release_procedure_writes_the_versioned_surface() -> None:
     releasing = (REPO_ROOT / "CLAUDE" / "development" / "RELEASING.md").read_text(encoding="utf-8")
     assert f"{REGENERATE} --release" in releasing
+
+
+def _branches_fields(version: str) -> set[str]:
+    data = json.loads((SURFACES_DIR / f"v{version}.json").read_text(encoding="utf-8"))
+    return set(data["root"]["fields"]["branches"]["fields"])
+
+
+def test_the_backfill_pins_n798_branches_home_to_v3_74_0() -> None:
+    # Built from each tag's own models (Task 1.3).
+    assert "home" not in _branches_fields("3.73.2")
+    assert "home" in _branches_fields("3.74.0")
+
+
+def test_every_release_from_the_floor_ships_a_surface() -> None:
+    names = {path.name for path in SURFACES_DIR.glob("v*.json")}
+    assert {"v3.68.0.json", "v3.73.1.json", "v3.78.0.json"} <= names

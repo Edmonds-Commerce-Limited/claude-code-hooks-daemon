@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import pytest
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from claude_code_hooks_daemon.config import models
 from claude_code_hooks_daemon.config.models import Config
@@ -32,6 +32,7 @@ from claude_code_hooks_daemon.config.surface import (
     REVIEWED_COERCIONS,
     SURFACE_FORMAT_VERSION,
     build_surface,
+    coercing_validators,
     release_handler_names,
     release_retired_handler_names,
     release_surface,
@@ -140,30 +141,6 @@ def _reachable_models(shape: dict[str, Any], found: dict[str, bool]) -> dict[str
     elif kind == "union":
         for child in shape["options"]:
             _reachable_models(child, found)
-    return found
-
-
-def _reachable_classes(cls: type[BaseModel], seen: set[type[BaseModel]]) -> set[type[BaseModel]]:
-    """Every model class reachable from ``cls`` by field annotations (and handler blocks)."""
-    if cls in seen:
-        return seen
-    seen.add(cls)
-    if cls is models.HandlersConfig:
-        _reachable_classes(models.HandlerConfig, seen)
-    for field in cls.model_fields.values():
-        for candidate in _classes_in(field.annotation):
-            _reachable_classes(candidate, seen)
-    return seen
-
-
-def _classes_in(annotation: Any) -> list[type[BaseModel]]:
-    from typing import get_args
-
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return [annotation]
-    found: list[type[BaseModel]] = []
-    for arg in get_args(annotation):
-        found.extend(_classes_in(arg))
     return found
 
 
@@ -418,15 +395,23 @@ class TestNeverStricterThanTheModels:
         # A new mode="before"/"wrap"/"plain" validator can widen what the
         # models accept beyond the declared types. It fails here until it is
         # added to REVIEWED_COERCIONS with how the surface records it.
-        found: set[tuple[str, str]] = set()
-        for cls in _reachable_classes(Config, set()):
-            decorators = cls.__pydantic_decorators__
-            modes = [(n, d.info.mode) for n, d in decorators.field_validators.items()]
-            modes += [(n, d.info.mode) for n, d in decorators.model_validators.items()]
-            for name, mode in modes:
-                if mode in ("before", "wrap", "plain"):
-                    found.add((cls.__name__, name))
-        assert found == set(REVIEWED_COERCIONS)
+        assert coercing_validators(Config) == set(REVIEWED_COERCIONS)
+
+    def test_coercing_validators_finds_a_before_validator(self) -> None:
+        class _Coerced(BaseModel):
+            value: int = 0
+
+            @field_validator("value", mode="before")
+            @classmethod
+            def _strip(cls, raw: Any) -> Any:
+                return raw.strip() if isinstance(raw, str) else raw
+
+            @field_validator("value", mode="after")
+            @classmethod
+            def _check(cls, value: int) -> int:
+                return value
+
+        assert coercing_validators(_Coerced) == {("_Coerced", "_strip")}
 
 
 class TestDeterminism:
