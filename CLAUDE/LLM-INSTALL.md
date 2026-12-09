@@ -6,6 +6,7 @@
 
 Before running the installer, verify:
 
+0. **GIT REPOSITORY WITH AN `origin` REMOTE**: run from the repository root (`.git/` must exist and `git remote get-url origin` must succeed). `install.sh` creates `.claude/` itself if it is missing, so a fresh repository needs no manual `mkdir .claude`.
 1. **GIT CLEAN STATE**: `git status` must show clean working directory. Commit/push all changes first.
 2. **PYTHON 3.11+**: `python3 --version` must show 3.11 or higher.
 3. **CONTEXT WINDOW**: You need at least **100,000 tokens** remaining. If low, ask user to start a fresh session.
@@ -69,6 +70,18 @@ cat untracked/scratch/hooks-daemon-install.sh
 # Run it
 bash untracked/scratch/hooks-daemon-install.sh
 ```
+
+**Optional: handler profile.** Set `HANDLER_PROFILE` to seed which handlers start enabled
+(one-shot, at fresh-install time only; afterwards `.claude/hooks-daemon.yaml` is the source of truth):
+
+```bash
+HANDLER_PROFILE=recommended bash untracked/scratch/hooks-daemon-install.sh  # safety + code quality + plan workflow
+HANDLER_PROFILE=strict bash untracked/scratch/hooks-daemon-install.sh       # recommended + lsp_enforcement, npm_command, british_english, validate_eslint_on_write
+```
+
+`minimal` (the default) leaves the config as shipped. Note that `strict` is not "every handler on": it adds only
+the four handlers above to `recommended`; every other handler keeps its shipped default, so enable further ones
+in the yaml (see Step 6).
 
 > **Note**: We intentionally avoid `curl | bash` because the daemon itself blocks that
 > pattern as a security risk. Practice what we preach.
@@ -498,7 +511,14 @@ Ask yourself (or the user): Does this project benefit from structured planning f
 
 ```bash
 mkdir -p CLAUDE/Plan
-cp .claude/hooks-daemon/CLAUDE/PlanWorkflow.md CLAUDE/PlanWorkflow.md
+# Deploy the daemon-owned core documents to CLAUDE/core/ (idempotent; the
+# installer normally already did this). Do NOT cp the daemon's own
+# CLAUDE/PlanWorkflow.md: it documents the daemon repository and its relative
+# links to core/PlanWorkflow.core.md only resolve once CLAUDE/core/ exists.
+.claude/hooks-daemon/bin/hooks-daemon deploy-core-docs
+if [ ! -f "CLAUDE/PlanWorkflow.md" ]; then
+  printf '# Plan Workflow\n\n**Read first:** [CLAUDE/core/PlanWorkflow.core.md](core/PlanWorkflow.core.md)\n\nProject-specific planning rules go below this line.\n' > CLAUDE/PlanWorkflow.md
+fi
 
 if [ ! -f "CLAUDE/Plan/README.md" ]; then
   echo "# Plans Index
