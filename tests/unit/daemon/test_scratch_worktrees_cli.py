@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.core.scratch_review import (
     ReviewStore,
     ReviewVerdict,
 )
+from claude_code_hooks_daemon.daemon import scratch_worktrees_cli
 from claude_code_hooks_daemon.daemon.cli import (
     build_parser,
     cmd_scratch_sweep,
@@ -199,6 +200,43 @@ class TestHousekeepingPass:
         assert not clean.exists()
         assert (dirty / "draft.txt").exists()
         assert "scratch-sweep request --worktree wt2" in out
+
+
+def _elsewhere() -> dict[int, Path]:
+    return {1: Path("/elsewhere")}
+
+
+class TestHousekeepingPassFailure:
+    def test_an_error_in_the_worktree_pass_is_reported_and_the_sweep_goes_on(
+        self,
+        gp: GitProject,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        (gp.project / ".claude" / "hooks-daemon").mkdir(parents=True)
+
+        def broken(*_args: object, **_kwargs: object) -> int:
+            raise OSError("proc unreadable")
+
+        monkeypatch.setattr(scratch_worktrees_cli, "run_worktrees", broken)
+        assert run_scratch_sweep_apply_step(gp.project, process_cwds=_elsewhere) == 0
+        captured = capsys.readouterr()
+        assert "worktree pass failed" in captured.err
+        assert "proc unreadable" in captured.err
+        assert "removed 0 entries" in captured.out
+
+    def test_a_refused_worktree_pass_is_reported(
+        self,
+        gp: GitProject,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        (gp.project / ".claude" / "hooks-daemon").mkdir(parents=True)
+        monkeypatch.setattr(scratch_worktrees_cli, "run_worktrees", lambda *a, **k: 1)
+        assert run_scratch_sweep_apply_step(gp.project, process_cwds=_elsewhere) == 0
+        captured = capsys.readouterr()
+        assert "worktree pass failed" in captured.err
+        assert "removed 0 entries" in captured.out
 
 
 class TestReattachVerb:

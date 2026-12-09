@@ -51,6 +51,7 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import (
     walk_tree,
 )
 from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, TarTool, pack
+from claude_code_hooks_daemon.core.scratch_archive_pins import PIN_PREFIX
 from claude_code_hooks_daemon.core.scratch_archive_remove import (
     RemoveRefused,
     record_claim,
@@ -74,8 +75,6 @@ REQUEST_COMMAND: Final[str] = (
 UNPROVEN_VERDICT: Final[str] = "UNPROVEN WORKTREE"
 #: The archive verdict (and retention class) of a reviewed worktree archive.
 ARCHIVE_VERDICT: Final[str] = "UNCERTAIN"
-#: Where the commits an archived worktree's record alone held are pinned.
-PIN_PREFIX: Final[str] = "refs/scratch-archive/"
 #: The copy of the worktree's git record packed inside the archived tree.
 ADMIN_COPY: Final[str] = ".scratch-archive-worktree-record"
 #: The manifest packed inside the archived tree: the pins and the restore commands.

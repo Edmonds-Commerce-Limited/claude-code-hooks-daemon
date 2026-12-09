@@ -7230,11 +7230,7 @@ def run_scratch_sweep_apply_step(
         git_runner=git_runner,
         store_checkout=_scratch_checkout(repo, repo)[1],
     )
-    # Issue #608: detached worktrees proven safe go first (no human step); the rest are
-    # listed with the agent command that sends them to review.
-    from claude_code_hooks_daemon.daemon.scratch_worktrees_cli import run_worktrees
-
-    run_worktrees(sources, apply=True, regenerable=config.branches.cleanup_after_merge.regenerable)
+    _scratch_worktree_pass(sources, config)
     fresh = sources.classify(sweep_root)
     blocking = scratch_sweep.blocking_reasons(fresh)
     if blocking:
@@ -7955,6 +7951,7 @@ def _scratch_apply_core(
         entry_in_use,
     )
     from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, find_gnu_tar
+    from claude_code_hooks_daemon.core.scratch_archive_pins import drop_archive_pins
     from claude_code_hooks_daemon.core.scratch_references import build_references
     from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
 
@@ -8019,6 +8016,8 @@ def _scratch_apply_core(
         # A detached worktree the sweep archives has its record pruned afterwards (N880).
         release_worktrees=WorktreeRelease(sources.repo),
         only=only,
+        # Issue #608: an expired worktree archive's pinned commits go with it.
+        drop_pins=lambda archive_id: drop_archive_pins(sources.repo, archive_id),
     )
     if not settings.expire and only is None:
         print(
@@ -8041,6 +8040,41 @@ def _scratch_apply_core(
     except (StoreRefused, StoreBusy, OSError) as exc:
         return str(exc)
     return result, sessions
+
+
+def _scratch_worktree_pass(sources: _ScratchSources, config: Config) -> None:
+    """Issue #608: the proven-only worktree pass of the housekeeping apply step.
+
+    Detached worktrees proven safe go first (no human step); the rest are listed with
+    the agent command that sends them to review. A failure is a failed sub-step: it is
+    logged and reported, and the scratch sweep still runs.
+    """
+    from claude_code_hooks_daemon.core.scratch_worktree_route import WorktreeRouteError
+    from claude_code_hooks_daemon.daemon import scratch_worktrees_cli
+    from claude_code_hooks_daemon.daemon.housekeeping import SCRATCH_SWEEP_APPLY_STEP
+
+    failure = ""
+    try:
+        code = scratch_worktrees_cli.run_worktrees(
+            sources, apply=True, regenerable=config.branches.cleanup_after_merge.regenerable
+        )
+        if code != 0:
+            failure = f"exit {code}"
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        WorktreeRouteError,
+        subprocess.SubprocessError,
+    ) as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+    if failure:
+        logger.warning("%s: worktree pass failed: %s", SCRATCH_SWEEP_APPLY_STEP, failure)
+        print(
+            f"{SCRATCH_SWEEP_APPLY_STEP}: worktree pass failed ({failure}); the scratch sweep "
+            "still runs",
+            file=sys.stderr,
+        )
 
 
 def _scratch_worktrees(args: argparse.Namespace, sources: _ScratchSources) -> int:

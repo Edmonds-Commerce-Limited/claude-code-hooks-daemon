@@ -19,8 +19,10 @@ worktrees, and the scratch sweep's message said to repair or delete them by hand
   commit) and its per-worktree refs are pinned under `refs/scratch-archive/<archive-id>/`, and its git record is
   packed with the tree. Restore one with `hooks-daemon scratch-sweep --root <its parent> restore <archive-id>`, then
   `hooks-daemon scratch-sweep worktrees --reattach <path>`: HEAD, index, reflog and untracked files all come back.
+  When the archive expires, its pins are deleted in the same expiry step.
 - `hooks-daemon housekeeping --run scratch-sweep-apply` runs the proven-only worktree pass first; it lists each
-  unproven worktree with the request command and never archives one unreviewed.
+  unproven worktree with the request command and never archives one unreviewed. A failure of that pass is
+  logged and reported as a failed sub-step, and the scratch sweep still runs.
 - A clone of ANOTHER repository nested in scratch is now proved against its own remote-tracking refs, under the
   nested-git isolation (no fetch), instead of staying PROTECTED for ever. It stays unproven (reviewed route) when
   its remote URL is a local path under the project, it borrows objects (`alternates`), it is shallow, or a partial
