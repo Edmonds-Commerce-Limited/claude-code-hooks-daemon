@@ -109,7 +109,7 @@ class TestSweep:
         rogue.mkdir()
         (rogue / "PLAN.md").write_text("# Plan 00002: rogue\n\n**Status**: Complete\n")
 
-        assert cmd_plan_qa(_args(root, sweep=True)) == 1
+        assert cmd_plan_qa(_args(root, sweep=True)) == 0
         out = capsys.readouterr().out
         assert "location-status-coherence" in out
         assert "row-folder-bijection" in out
@@ -129,7 +129,7 @@ class TestSweep:
         rogue.mkdir()
         (rogue / "PLAN.md").write_text("# Plan 00002: rogue\n\n**Status**: Complete\n")
 
-        assert cmd_plan_qa(_args(root, sweep=True, json_output=True)) == 1
+        assert cmd_plan_qa(_args(root, sweep=True, json_output=True)) == 0
         payload = json.loads(capsys.readouterr().out)
         assert isinstance(payload, list)
         entry = payload[0]
@@ -306,7 +306,7 @@ class TestProjectExcludePaths:
         rogue = root / "CLAUDE" / "Plan" / "00002-rogue"
         rogue.mkdir()
         (rogue / "PLAN.md").write_text("# Plan 00002: rogue\n\n**Status**: Complete\n")
-        assert cmd_plan_qa(_args(root, sweep=True)) == 1
+        assert cmd_plan_qa(_args(root, sweep=True)) == 0
 
         (root / ".claude" / "hooks-daemon.yaml").write_text(
             _CONFIG_ENABLED + "daemon:\n  exclude_paths:\n    - 'CLAUDE/Plan/00002-rogue/**'\n"

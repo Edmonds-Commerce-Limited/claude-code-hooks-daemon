@@ -705,7 +705,7 @@ Two properties of that table are worth internalising:
 Run them by hand at any time:
 
 ```bash
-.claude/hooks-daemon/bin/hooks-daemon docs-qa --sweep           # whole corpus; exit 1 on drift (CI-able)
+.claude/hooks-daemon/bin/hooks-daemon docs-qa --sweep           # whole corpus; exit 1 only on block-level drift (CI-able)
 .claude/hooks-daemon/bin/hooks-daemon docs-qa --check-staged    # staged-tree commit-gate checks
 .claude/hooks-daemon/bin/hooks-daemon docs-qa --lint <FILE>     # edit-stage checks against one file
 .claude/hooks-daemon/bin/hooks-daemon docs-qa --sweep --json    # machine-readable findings
