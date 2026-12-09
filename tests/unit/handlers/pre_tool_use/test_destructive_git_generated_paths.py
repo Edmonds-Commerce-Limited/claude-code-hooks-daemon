@@ -14,7 +14,14 @@ import pytest
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
-_IDENTITY = ("-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
+_IDENTITY = (
+    "-c",
+    "user.name=T",
+    "-c",
+    "user.email=t@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+)
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -71,7 +78,9 @@ class TestRestoreOfGeneratedFile:
 
     def test_glob_declaration_is_allowed(self, repo: Path) -> None:
         handler = _handler(["config/*.md"])
-        assert _decision(handler, "git restore config/ref.md config/other.md", repo) == Decision.ALLOW
+        assert (
+            _decision(handler, "git restore config/ref.md config/other.md", repo) == Decision.ALLOW
+        )
 
     def test_undeclared_file_stays_denied(self, repo: Path) -> None:
         handler = _handler(["config/ref.md"])
@@ -193,8 +202,11 @@ class TestConfigHandling:
         handler = _handler([pattern, "config/ref.md"])
         assert _decision(handler, "git restore config/ref.md", repo) == Decision.DENY
 
+
 class TestPatternsRootedInALiteralName:
-    @pytest.mark.parametrize("pattern", ["[!.]*/**", "[a-z]*/**", "c*/ref.md", "?onfig/ref.md", "*.md"])
+    @pytest.mark.parametrize(
+        "pattern", ["[!.]*/**", "[a-z]*/**", "c*/ref.md", "?onfig/ref.md", "*.md"]
+    )
     def test_glob_in_the_first_segment_turns_the_allowance_off(
         self, repo: Path, pattern: str
     ) -> None:

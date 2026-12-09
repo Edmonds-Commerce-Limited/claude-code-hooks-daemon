@@ -1149,9 +1149,7 @@ def _is_generated(full_name: str, generated: Sequence[str]) -> bool:
     return any(_pattern_matches(full_name, pattern) for pattern in generated)
 
 
-def _restore_loss(
-    run: GitInvocation, cwd: Path, generated: Sequence[str] = ()
-) -> str | None:
+def _restore_loss(run: GitInvocation, cwd: Path, generated: Sequence[str] = ()) -> str | None:
     """Why ``run`` (one ``git restore``) may lose content, or None when it loses none.
 
     It loses none when every path it names is a tracked, regular file that is zero-byte or
@@ -1194,9 +1192,7 @@ def _restore_loss(
     return None
 
 
-def _restore_note(
-    command: str, cwd: Path, generated: Sequence[str] = ()
-) -> tuple[str, str] | None:
+def _restore_note(command: str, cwd: Path, generated: Sequence[str] = ()) -> tuple[str, str] | None:
     """None when every ``git restore`` in ``command`` only fills empty files, else (rule, why)."""
     if _SUBSTITUTION.search(command):
         return RuleID.GIT_RESTORE, _with_principle(
@@ -1213,9 +1209,7 @@ def _restore_note(
     )
 
 
-def _restore_command_loss(
-    command: str, cwd: Path, generated: Sequence[str] = ()
-) -> str | None:
+def _restore_command_loss(command: str, cwd: Path, generated: Sequence[str] = ()) -> str | None:
     """Why ``command`` as a whole may lose content, or None when it only fills empty files.
 
     Every simple command must be a ``git restore`` or a ``cd``: any other command (``mv``
@@ -1289,9 +1283,7 @@ def _checkout_note(
     )
 
 
-def _checkout_command_loss(
-    command: str, cwd: Path, generated: Sequence[str] = ()
-) -> str | None:
+def _checkout_command_loss(command: str, cwd: Path, generated: Sequence[str] = ()) -> str | None:
     """Why ``command`` as a whole may lose content, or None when it provably loses none.
 
     It must be exactly one simple command: any other statement in a chain (``&&``,
@@ -3364,9 +3356,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         if RuleID.GIT_RESTORE in lossless:
             lossless.remove(RuleID.GIT_RESTORE)
             try:
-                restore = _restore_note(
-                    command, self._cwd(hook_input), self._generated()
-                )
+                restore = _restore_note(command, self._cwd(hook_input), self._generated())
             except RuntimeError as exc:
                 logger.warning("destructive_git: restore not verified: %s", exc)
                 restore = RuleID.GIT_RESTORE, _with_principle(
@@ -3377,9 +3367,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         if RuleID.GIT_CHECKOUT_DISCARD in lossless:
             lossless.remove(RuleID.GIT_CHECKOUT_DISCARD)
             try:
-                checkout = _checkout_note(
-                    command, self._cwd(hook_input), self._generated()
-                )
+                checkout = _checkout_note(command, self._cwd(hook_input), self._generated())
             except RuntimeError as exc:
                 logger.warning("destructive_git: checkout not verified: %s", exc)
                 checkout = RuleID.GIT_CHECKOUT_DISCARD, _with_principle(
