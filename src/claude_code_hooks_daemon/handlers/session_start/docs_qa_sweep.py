@@ -186,7 +186,7 @@ class DocsQaSweepHandler(SessionStartHandlerBase):
             f"{daemon_cli_command_for_docs('docs-qa', '--sweep')}\n"
             "```\n"
             "\n"
-            "The CLI exits 1 while findings remain (CI-able). Single-file lint:\n"
+            "The CLI exits 1 only while a block-level finding remains (CI-able). Single-file lint:\n"
             "`docs-qa --lint <file>`. Policy lives under `documentation.qa` in\n"
             "`.claude/hooks-daemon.yaml` (modes, per-check overrides, grandfather\n"
             "allowlist, generated-docs manifest).\n"

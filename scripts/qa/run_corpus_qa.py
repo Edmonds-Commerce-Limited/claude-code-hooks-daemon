@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plan-tree and doc-corpus drift as a QA gate (Plan 00373 Phase 2).
 
-Both sweeps already shipped as CLI verbs that exit non-zero on findings.
+Both sweeps already shipped as CLI verbs that exit non-zero on block-level findings.
 Neither was in ``llm_qa.py``'s ``TOOL_REGISTRY``, so neither could fail QA —
 and therefore neither could fail CI or the release gate. That is not a
 hypothetical: a merge resurrected an archived plan folder, and the four

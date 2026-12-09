@@ -63,7 +63,7 @@ Check plan-tree health (the daemon also runs these checks automatically at
 edit, commit, and session start):
 
 ```bash
-bin/hooks-daemon plan-qa --sweep            # whole tree; exit 1 on findings
+bin/hooks-daemon plan-qa --sweep            # whole tree; exit 1 only on block-level findings
 bin/hooks-daemon plan-qa --lint <PLAN.md>   # one file
 bin/hooks-daemon plan-qa --check-staged     # what a commit would look like
 ```

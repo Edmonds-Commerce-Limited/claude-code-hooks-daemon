@@ -4830,7 +4830,7 @@ That second half exists because a rule enforced only at write time cannot see wh
 
 **Policy configuration:** shares the top-level `plan_workflow.qa` block documented under [`plan_qa_edit`](#plan_qa_edit) -- the archive dir names, `staleness_days`, and the legacy/collision allowlists all apply to the sweep.
 
-**CLI:** the same catalogue runs against the HEAD tree with `.claude/hooks-daemon/bin/hooks-daemon plan-qa --sweep`, which exits 1 while findings remain (CI-able). Single-file lint is `plan-qa --lint <PLAN.md>` and the staged-commit check is `plan-qa --check-staged`; add `--json` to any of these for machine-readable output.
+**CLI:** the same catalogue runs against the HEAD tree with `.claude/hooks-daemon/bin/hooks-daemon plan-qa --sweep`, which exits 1 only while a block-level finding remains (advise-only exits 0; CI-able). Single-file lint is `plan-qa --lint <PLAN.md>` and the staged-commit check is `plan-qa --check-staged`; add `--json` to any of these for machine-readable output.
 
 `--lint` accepts a relative or absolute path — a relative one resolves against the current directory — and it never reports "clean" for a file it did not examine: a target outside the plan tree exits 2 naming the directory it expected, and a clean single-file run names the file it read rather than claiming the whole tree is clean.
 
@@ -4867,7 +4867,7 @@ The injected report is capped at the first 8 findings, with a trailing `...and N
 
 **Policy configuration:** shares the top-level `documentation` block documented under [`docs_qa_edit`](#docs_qa_edit).
 
-**CLI:** the same catalogue runs against the current tree with `.claude/hooks-daemon/bin/hooks-daemon docs-qa --sweep`, which exits 1 while findings remain (CI-able); add `--json` for machine-readable output.
+**CLI:** the same catalogue runs against the current tree with `.claude/hooks-daemon/bin/hooks-daemon docs-qa --sweep`, which exits 1 only while a block-level finding remains (advise-only exits 0; CI-able); add `--json` for machine-readable output.
 
 **Config example:**
 

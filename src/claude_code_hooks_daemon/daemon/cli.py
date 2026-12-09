@@ -43,7 +43,7 @@ import subprocess  # nosec B404 - subprocess used for daemon management (systemc
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final, Literal, TextIO, cast
@@ -11198,13 +11198,26 @@ def _print_plan_qa_checks(json_output: bool) -> int:
     return 0
 
 
+_QA_BLOCK_SEVERITY = "block"
+
+
+def _qa_exit_code(severities: Iterable[str]) -> int:
+    """Exit code for a QA run: 1 only when a block-level finding exists.
+
+    Advise-only and clean runs both exit 0, so a script can gate on drift that
+    must be fixed without tripping on advice (issue #542). The severity split
+    stays visible in the printed report and the ``--json`` payload.
+    """
+    return 1 if any(severity == _QA_BLOCK_SEVERITY for severity in severities) else 0
+
+
 def cmd_plan_qa(args: argparse.Namespace) -> int:
     """Run plan QA checks (Plan 00144): sweep, staged gate, or single-file lint.
 
     Actions (mutually exclusive; default ``--sweep``):
 
     - ``--sweep``: evaluate the whole plan tree (Stage 3 checks) — CI-able,
-      exit 1 on any finding.
+      exit 1 only when a block-level finding exists (advise-only exits 0).
     - ``--check-staged``: evaluate the staged tree (Stage 2 commit-gate
       checks) without committing.
     - ``--lint PATH``: run the Stage 1 edit-time checks against one file's
@@ -11219,8 +11232,8 @@ def cmd_plan_qa(args: argparse.Namespace) -> int:
             ``list_checks``, ``json_output`` and optional ``project_root``.
 
     Returns:
-        0 when clean (or plan workflow / plan QA disabled in config),
-        1 when findings are reported, 2 on operational errors (missing
+        0 when clean or advise-only (or plan workflow / plan QA disabled
+        in config), 1 when any block-level finding is reported, 2 on operational errors (missing
         plan directory or lint target).
     """
     from datetime import date
@@ -11333,7 +11346,7 @@ def cmd_plan_qa(args: argparse.Namespace) -> int:
     else:
         print(format_cli_report(findings, clean_scope))
 
-    return 1 if findings else 0
+    return _qa_exit_code(finding.level.value for finding in findings)
 
 
 def _docs_qa_footprint(args: argparse.Namespace, project_root: Path, config: Config) -> int:
@@ -11409,7 +11422,7 @@ def cmd_docs_qa(args: argparse.Namespace) -> int:
       and which on demand (Plan 00532); reads, never rebuilds the corpus.
 
     - ``--sweep``: rebuild the doc corpus and evaluate it (SWEEP-stage
-      checks) — CI-able, exit 1 on any finding.
+      checks) — CI-able, exit 1 only on a block-level finding.
     - ``--lint PATH``: run the EDIT-stage checks against one file's current
       on-disk content.
     - ``--check-staged``: run the STAGED-stage checks against the staged
@@ -11426,8 +11439,8 @@ def cmd_docs_qa(args: argparse.Namespace) -> int:
             ``lint``, ``json_output`` and optional ``project_root``.
 
     Returns:
-        0 when clean, 1 when findings are reported, 2 on operational
-        errors (missing or out-of-scope lint target).
+        0 when clean or advise-only, 1 when any block-level finding is
+        reported, 2 on operational errors (missing or out-of-scope lint target).
     """
     from claude_code_hooks_daemon.config.models import Config
     from claude_code_hooks_daemon.core.project_layout import ProjectLayout
@@ -11553,7 +11566,7 @@ def cmd_docs_qa(args: argparse.Namespace) -> int:
     else:
         print(format_cli_report(findings, clean_scope))
 
-    return 1 if findings else 0
+    return _qa_exit_code(finding.severity.value for finding in findings)
 
 
 class _ContentGuardUnavailableError(RuntimeError):
@@ -15079,7 +15092,7 @@ def build_parser() -> argparse.ArgumentParser:
     # plan-qa command (Plan 00144) — sweep / staged gate / single-file lint
     parser_plan_qa = subparsers.add_parser(
         "plan-qa",
-        help="Run plan QA checks: --sweep (default, exit 1 on drift), --check-staged, --lint FILE",
+        help="Run plan QA checks: --sweep (default, exit 1 on block-level drift only), --check-staged, --lint FILE",
     )
     parser_plan_qa.add_argument(
         "--sweep",
@@ -15406,7 +15419,7 @@ def build_parser() -> argparse.ArgumentParser:
     # implemented in this slice)
     parser_docs_qa = subparsers.add_parser(
         "docs-qa",
-        help="Run docs QA checks: --sweep (default, exit 1 on drift), --lint FILE",
+        help="Run docs QA checks: --sweep (default, exit 1 on block-level drift only), --lint FILE",
     )
     parser_docs_qa.add_argument(
         "--sweep",

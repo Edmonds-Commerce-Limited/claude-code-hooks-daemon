@@ -181,7 +181,7 @@ class PlanQaSweepHandler(SessionStartHandlerBase):
             f"{daemon_cli_command_for_docs('plan-qa', '--sweep')}\n"
             "```\n"
             "\n"
-            "The CLI exits 1 while findings remain (CI-able). Single-file lint:\n"
+            "The CLI exits 1 only while a block-level finding remains (CI-able). Single-file lint:\n"
             "`plan-qa --lint <PLAN.md>`; staged-commit check: `plan-qa --check-staged`.\n"
             "Policy lives under `plan_workflow.qa` in `.claude/hooks-daemon.yaml`\n"
             "(archive dir names, staleness window, legacy/collision allowlists).\n"

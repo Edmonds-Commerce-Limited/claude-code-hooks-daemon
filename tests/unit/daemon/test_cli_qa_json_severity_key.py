@@ -84,14 +84,14 @@ def _drifted_docs_corpus(tmp_path: Path) -> Path:
 
 
 def _plan_findings(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> list[dict[str, object]]:
-    assert cmd_plan_qa(_args(_drifted_plan_tree(tmp_path))) == 1
+    assert cmd_plan_qa(_args(_drifted_plan_tree(tmp_path))) == 0
     findings = json.loads(capsys.readouterr().out)
     assert findings, "the drifted plan tree must produce at least one finding"
     return findings
 
 
 def _docs_findings(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> list[dict[str, object]]:
-    assert cmd_docs_qa(_args(_drifted_docs_corpus(tmp_path))) == 1
+    assert cmd_docs_qa(_args(_drifted_docs_corpus(tmp_path))) == 0
     findings = json.loads(capsys.readouterr().out)
     assert findings, "the drifted doc corpus must produce at least one finding"
     return findings

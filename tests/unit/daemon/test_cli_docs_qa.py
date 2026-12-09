@@ -80,7 +80,7 @@ class TestSweep:
         root = _scaffold(tmp_path)
         (root / "CLAUDE" / "Foo.md").write_text("# Foo\n\n[missing](Nope.md)\n")
 
-        assert cmd_docs_qa(_args(root, sweep=True)) == 1
+        assert cmd_docs_qa(_args(root, sweep=True)) == 0
         out = capsys.readouterr().out
         assert "pointer-resolves" in out
         assert "Nope.md" in out
@@ -91,7 +91,7 @@ class TestSweep:
         root = _scaffold(tmp_path)
         (root / "CLAUDE" / "Foo.md").write_text("# Foo\n\n[missing](Nope.md)\n")
 
-        assert cmd_docs_qa(_args(root, sweep=True, json_output=True)) == 1
+        assert cmd_docs_qa(_args(root, sweep=True, json_output=True)) == 0
         payload = json.loads(capsys.readouterr().out)
         assert isinstance(payload, list)
         entry = payload[0]
@@ -125,7 +125,7 @@ class TestLint:
         target = root / "CLAUDE" / "New.md"
         target.write_text("# New\n\n[missing](Nope.md)\n")
 
-        assert cmd_docs_qa(_args(root, lint=target)) == 1
+        assert cmd_docs_qa(_args(root, lint=target)) == 0
         assert "pointer-resolves" in capsys.readouterr().out
 
     def test_lint_missing_file_exits_two(
@@ -177,7 +177,7 @@ class TestLint:
         monkeypatch.chdir(root)
         relative_exit = cmd_docs_qa(_args(root, lint=relative))
 
-        assert absolute_exit == 1
+        assert absolute_exit == 0
         assert relative_exit == absolute_exit
 
 
@@ -276,7 +276,7 @@ class TestGeneratedDocHandEdit:
         target = root / ".claude" / "HOOKS-DAEMON.md"
         target.write_text("> Generated on 2020-01-01 (v0.0.1) by `generate-docs`.\n")
 
-        assert cmd_docs_qa(_args(root, sweep=True)) == 1
+        assert cmd_docs_qa(_args(root, sweep=True)) == 0
         out = capsys.readouterr().out
         assert "generated-doc-hand-edit" in out
         assert "0.0.1" in out
@@ -290,7 +290,7 @@ class TestGeneratedDocHandEdit:
             "> Generated on 2020-01-01 (v0.0.1) by `generate-docs`.\n"
         )
 
-        assert cmd_docs_qa(_args(root, sweep=True, json_output=True)) == 1
+        assert cmd_docs_qa(_args(root, sweep=True, json_output=True)) == 0
         payload = json.loads(capsys.readouterr().out)
         check_ids = {entry["check_id"] for entry in payload}
         assert check_ids == {"pointer-resolves", "generated-doc-hand-edit"}
@@ -339,7 +339,7 @@ class TestQuoteDrift:
             "from the source and no longer matches at all really.\n<!-- /ssot-quote -->\n"
         )
 
-        assert cmd_docs_qa(_args(root, sweep=True)) == 1
+        assert cmd_docs_qa(_args(root, sweep=True)) == 0
         out = capsys.readouterr().out
         assert "quote-drift" in out
 
@@ -362,7 +362,7 @@ class TestLintSeverityMatchesHandler:
             "version: '2.0'\ndocumentation:\n  qa:\n    registered_module_docs: ['src/CLAUDE.md']\n"
         )
 
-        assert cmd_docs_qa(_args(root, lint=module_doc)) == 1
+        assert cmd_docs_qa(_args(root, lint=module_doc)) == 0
         out = capsys.readouterr().out
         assert "module-doc-budget" in out
         assert "[block]" not in out
@@ -377,7 +377,7 @@ class TestLintSeverityMatchesHandler:
         rules_file = rules_dir / "example.md"
         rules_file.write_text("```\nfenced code, forbidden in rules files\n```\n")
 
-        assert cmd_docs_qa(_args(root, lint=rules_file)) == 1
+        assert cmd_docs_qa(_args(root, lint=rules_file)) == 0
         out = capsys.readouterr().out
         assert "rules-file-shape" in out
         assert "[block]" not in out
@@ -477,7 +477,7 @@ class TestStaleCounterpartIndex:
         out = capsys.readouterr().out
         assert "duplicate-block" in out
         assert "CLAUDE/Bar.md" in out
-        assert exit_code == 1
+        assert exit_code == 0
 
     def test_a_deleted_counterpart_is_not_cited(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -506,7 +506,7 @@ class TestStaleCounterpartIndex:
         evidence = root / "CLAUDE" / "Evidence.md"
         evidence.write_text(f"# Evidence\n\n{self._FENCE}")
 
-        assert cmd_docs_qa(_args(root, lint=evidence)) == 1
+        assert cmd_docs_qa(_args(root, lint=evidence)) == 0
         out = capsys.readouterr().out
         assert "duplicate-block" in out
         assert "CLAUDE/Bar.md" in out
@@ -542,7 +542,7 @@ class TestProjectExcludePaths:
         root = _scaffold(tmp_path)
         (root / "CLAUDE" / "fixtures").mkdir()
         (root / "CLAUDE" / "fixtures" / "Bad.md").write_text("[dead](Nope.md)\n")
-        assert cmd_docs_qa(_args(root, sweep=True)) == 1
+        assert cmd_docs_qa(_args(root, sweep=True)) == 0
 
         (root / ".claude" / "hooks-daemon.yaml").write_text(
             "version: '2.0'\ndaemon:\n  exclude_paths:\n    - 'CLAUDE/fixtures/**'\n"
