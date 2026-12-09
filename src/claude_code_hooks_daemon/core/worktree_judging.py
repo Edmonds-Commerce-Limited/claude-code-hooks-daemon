@@ -31,7 +31,9 @@ from claude_code_hooks_daemon.core.worktree_reaping import (
     collect_worktree_states,
     default_process_cwds,
     default_worktree_age,
+    landed_proof_fn,
     problems_text,
+    proof_base_ref,
     reap_problems,
 )
 from claude_code_hooks_daemon.core.worktree_side import (
@@ -298,8 +300,16 @@ def _judge_all(
     # reading it as a worktree too would count it twice.
     spoken_for = {item.record.path for item in classified[1:] if item.side is not WorktreeSide.LIVE}
     cwds = process_cwds_fn()
+    # The same base and proofs as worktree-reap (#596), minus the remote listing: a
+    # hook-time read makes no network call, so only remote-held is left unproven here.
+    proof_base = proof_base_ref(repo, base, remote=config.remote, run_fn=budgeted)
     states = collect_worktree_states(
-        repo, base, run_fn=budgeted, process_cwds_fn=lambda: cwds, age_fn=age_fn
+        repo,
+        proof_base,
+        run_fn=budgeted,
+        process_cwds_fn=lambda: cwds,
+        age_fn=age_fn,
+        landed_fn=landed_proof_fn(repo, tuple(dict.fromkeys((proof_base, base))), remote=None),
     )
     holds = agent_ownership.running_holds(get_untracked_dir(repo), repo)
     locked = frozenset(item.record.path for item in classified if item.record.locked)

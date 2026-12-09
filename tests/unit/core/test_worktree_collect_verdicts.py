@@ -87,7 +87,10 @@ class TestEachVerdictIsRead:
 
     def test_a_worktree_with_commits_on_no_remote_is_kept_unpushed(self, main: Path) -> None:
         path = _add_worktree(main, "agent-ahead")
-        _git(path, "commit", "-q", "--allow-empty", "-m", "work")
+        # A real change: an empty commit loses nothing, so delete-branch's proof clears it.
+        (path / "work.txt").write_text("work\n", encoding="utf-8")
+        _git(path, "add", "work.txt")
+        _git(path, "commit", "-q", "-m", "work")
         assert _the_verdict(_collect(main)).keep is KeepReason.UNPUSHED
 
     def test_a_just_made_worktree_is_kept_young(self, main: Path) -> None:
