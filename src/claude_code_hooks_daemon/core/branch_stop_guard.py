@@ -524,6 +524,7 @@ def judge_stop(
     overdue = _overdue_keeps(repo, config, own | owned, inventory.default_branch)
     clock = _Budget(budget, repo)
     agent = _agent_worktree(repo, agent_cwd, clock) if agent_id else None
+    agent_gone = bool(agent_id) and agent_cwd is not None and not agent_cwd.exists()
     findings: list[StopFinding] = []
     tips: dict[str, str] = {}
     incomplete = False
@@ -544,6 +545,7 @@ def judge_stop(
             handoff=handoff,
             overdue=overdue.get(name),
             agent=agent,
+            agent_gone=agent_gone,
         )
         findings.extend(found)
         incomplete = incomplete or not finished
@@ -644,8 +646,14 @@ def _judge_branch(
     handoff: bool,
     overdue: CompletionKeep | None = None,
     agent: AgentWorktree | None = None,
+    agent_gone: bool = False,
 ) -> tuple[list[StopFinding], bool]:
     """The findings on one branch, and whether every check could run.
+
+    ``agent_gone`` is a sub-agent whose cwd no longer exists (it removed its own
+    worktree): the main checkout's dirt is then not its to finish, so a dirty finding
+    on a branch in the main worktree is dropped. Unpushed and merged findings stay.
+    An unreadable cwd or one outside the repository is not gone and fails closed.
 
     ``overdue`` is the branch's overdue completion keep: it holds the stop of the
     session that owns or touched the branch, and of no other session. A sub-agent
@@ -666,6 +674,8 @@ def _judge_branch(
         overdue=overdue,
         agent=agent,
     )
+    if agent_gone and subagent and _in_main_worktree(record, budget, agent) is True:
+        found = [f for f in found if f.check != StopCheck.DIRTY]
     note = _shared_checkout_note(record, budget, agent) if subagent and full else None
     if note is None:
         return found, finished
