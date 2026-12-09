@@ -7,6 +7,7 @@ Provides:
 - restart: Stop and start daemon
 - logs: Query in-memory logs from running daemon
 - health: Check daemon health status
+- ping: Exit 0 only if the daemon answers a request
 - handlers: List registered handlers
 - config: Show loaded configuration
 - init-config: Generate configuration template
@@ -2176,6 +2177,44 @@ def cmd_health(args: argparse.Namespace) -> int:
 
     healthy = status == "healthy" and not health_state.is_degraded and not option_failures
     return 0 if healthy else 1
+
+
+def cmd_ping(args: argparse.Namespace) -> int:
+    """Exit 0 only if the daemon answers a request over its socket.
+
+    Unlike ``status`` (live PID plus socket file) this sends a request, so a
+    hung daemon fails it, and unlike ``health`` a degraded daemon that still
+    answers passes. The request counts as activity for the idle timer.
+
+    Args:
+        args: Command-line arguments
+
+    Returns:
+        0 if the daemon answered with a result, 1 otherwise
+    """
+    project_path = get_project_path(getattr(args, "project_root", None))
+    socket_path, pid_path, _drift_warning = _resolve_effective_daemon(args, project_path)
+
+    if read_pid_file(str(pid_path)) is None:
+        print("Daemon: NOT RUNNING")
+        return 1
+
+    request = {"event": "_system", "hook_input": {"action": "health"}}
+    try:
+        response = send_daemon_request(socket_path, request)
+    except OSError as e:
+        print(f"Daemon: NOT ANSWERING ({e})")
+        return 1
+
+    if response is None:
+        print("Daemon: NOT ANSWERING (no response)")
+        return 1
+    if "error" in response:
+        print(f"Daemon: NOT ANSWERING ({response['error']})")
+        return 1
+
+    print("Daemon: ANSWERING")
+    return 0
 
 
 def cmd_check_source_fresh(args: argparse.Namespace) -> int:
@@ -14231,6 +14270,11 @@ def build_parser() -> argparse.ArgumentParser:
     # health command
     parser_health = subparsers.add_parser("health", help="Check daemon health")
     parser_health.set_defaults(func=cmd_health)
+
+    parser_ping = subparsers.add_parser(
+        "ping", help="Exit 0 only if the daemon answers a request (liveness probe)"
+    )
+    parser_ping.set_defaults(func=cmd_ping)
 
     # check-source-fresh command (Plan 00371)
     parser_check_source_fresh = subparsers.add_parser(
