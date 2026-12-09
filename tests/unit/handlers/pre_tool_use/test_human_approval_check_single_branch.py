@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.core.branch_records import (
 from claude_code_hooks_daemon.handlers.pre_tool_use.human_approval_check import (
     HumanApprovalCheckHandler,
     classify_acts,
+    pushes_ephemeral,
 )
 from claude_code_hooks_daemon.utils.human_approval import ActClass
 
@@ -131,3 +132,75 @@ class TestHandlerReadsBranches:
     def test_claude_md_names_the_mode(self) -> None:
         text = HumanApprovalCheckHandler().get_claude_md() or ""
         assert "single-branch" in text
+
+
+def _clone_with_default(root: Path, default: str) -> Path:
+    """A repo whose checked-out branch is `default` and whose origin/HEAD names it."""
+    root.mkdir()
+    _git(root, "init", "-q", "-b", default)
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "root")
+    _git(root, "update-ref", f"refs/remotes/origin/{default}", "HEAD")
+    _git(root, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{default}")
+    return root
+
+
+class TestPushRemote:
+    def test_bare_push_to_another_tracked_remote_stays_an_act(self, repo: Path) -> None:
+        _git(repo, "config", "branch.main.remote", "elsewhere")
+        assert ActClass.PUSH in classify_acts("git push", repo, SINGLE)
+
+    def test_bare_push_to_the_configured_remote_is_no_act(self, repo: Path) -> None:
+        _git(repo, "config", "branch.main.remote", "origin")
+        assert ActClass.PUSH not in classify_acts("git push", repo, SINGLE)
+
+    def test_bare_push_with_another_push_remote_stays_an_act(self, repo: Path) -> None:
+        _git(repo, "config", "branch.main.pushRemote", "elsewhere")
+        assert ActClass.PUSH in classify_acts("git push", repo, SINGLE)
+
+
+class TestInvocationDirectoryDefault:
+    AUTO = BranchesConfig(mode="single-branch")
+
+    def test_default_is_read_from_the_dash_c_directory(self, tmp_path: Path) -> None:
+        elsewhere = _clone_with_default(tmp_path / "elsewhere", "main")
+        target = _clone_with_default(tmp_path / "target", "trunk")
+        acts = classify_acts(f"git -C {target} push", elsewhere, self.AUTO)
+        assert ActClass.PUSH not in acts
+
+    def test_the_hook_cwd_default_does_not_exempt_another_directory(self, tmp_path: Path) -> None:
+        elsewhere = _clone_with_default(tmp_path / "elsewhere", "main")
+        target = _clone_with_default(tmp_path / "target", "trunk")
+        _git(target, "switch", "-q", "-c", "side")
+        acts = classify_acts(f"git -C {target} push", elsewhere, self.AUTO)
+        assert ActClass.PUSH in acts
+
+
+class TestEphemeralPush:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git push origin agent-eph",
+            "git push origin agent-eph:agent-eph",
+            "git push origin HEAD:agent-eph",
+            "git push -u origin agent-eph",
+            "git commit -m x && git push origin agent-eph",
+        ],
+    )
+    def test_push_of_an_ephemeral_branch_is_named(self, repo: Path, command: str) -> None:
+        assert pushes_ephemeral(command, repo, SINGLE)
+
+    def test_bare_push_from_an_ephemeral_checkout_is_named(self, repo: Path) -> None:
+        _git(repo, "switch", "-q", "agent-eph")
+        assert pushes_ephemeral("git push", repo, SINGLE)
+
+    @pytest.mark.parametrize(
+        "command", ["git push", "git push origin main", "git push origin agent-hand"]
+    )
+    def test_other_pushes_are_not_named(self, repo: Path, command: str) -> None:
+        assert not pushes_ephemeral(command, repo, SINGLE)
+
+    def test_feature_branch_mode_names_nothing(self, repo: Path) -> None:
+        assert not pushes_ephemeral("git push origin agent-eph", repo, FEATURE)
+        assert not pushes_ephemeral("git push origin agent-eph", repo)

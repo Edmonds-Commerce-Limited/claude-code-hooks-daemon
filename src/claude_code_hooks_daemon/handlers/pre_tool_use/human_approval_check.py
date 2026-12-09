@@ -330,17 +330,32 @@ def _checked_out(directory: Path) -> str | None:
     return result.stdout.strip() or None
 
 
-def _push_lands_on_default(
-    run: GitInvocation, cwd: Path, branches: BranchesConfig, default: str
-) -> bool:
+def _bare_push_remote_is(directory: Path, current: str | None, remote: str) -> bool:
+    """Whether a bare ``git push`` from ``current`` goes to ``remote`` (unset follows git's origin)."""
+    if current is None:
+        return False
+    for key in (f"branch.{current}.pushRemote", f"branch.{current}.remote"):
+        result = run_git(directory, "config", "--get", key)
+        if result.returncode == 0 and result.stdout.strip() != remote:
+            return False
+    return True
+
+
+def _push_lands_on_default(run: GitInvocation, cwd: Path, branches: BranchesConfig) -> bool:
     """Whether one ``git push`` run sends only the default branch to the configured remote.
 
     No refspec pushes the checked-out branch, as does ``HEAD``; a refspec
     names its destination after ``:``. A force (``--force``, a ``+`` refspec),
     ``--all``/``--tags``/``--mirror``, a delete, another remote, an unreadable
-    word or an unplaceable directory keeps the act (fail closed).
+    word or an unplaceable directory keeps the act (fail closed). A bare push
+    follows the checked-out branch's configured remote, which must be
+    ``branches.remote``. The default branch is read where the push runs.
     """
     if run.subcommand != "push" or placement_problem(run, cwd) is not None:
+        return False
+    directory = invocation_directory(run, cwd)
+    default = resolve_default_branch(branches, directory)
+    if default is None:
         return False
     if any(word.startswith("-") and word not in _PLAIN_PUSH_FLAGS for word in run.arguments):
         return False
@@ -349,7 +364,9 @@ def _push_lands_on_default(
         return False
     if positionals and positionals[0] != branches.remote:
         return False
-    current = _checked_out(invocation_directory(run, cwd))
+    current = _checked_out(directory)
+    if not positionals and not _bare_push_remote_is(directory, current, branches.remote):
+        return False
     for spec in positionals[1:] or ["HEAD"]:
         if spec.startswith("+"):
             return False
@@ -388,13 +405,13 @@ def _single_branch_exempt(
     """
     if not branches.is_single_branch or any(run.subcommand in _SWITCHERS for run in runs):
         return frozenset()
-    default = resolve_default_branch(branches, cwd)
-    if default is None:
-        return frozenset()
     exempt: set[ActClass] = set()
     pushes = [run for run in runs if run.subcommand in _PUSH_SUBCOMMANDS]
-    if pushes and all(_push_lands_on_default(run, cwd, branches, default) for run in pushes):
+    if pushes and all(_push_lands_on_default(run, cwd, branches) for run in pushes):
         exempt.add(ActClass.PUSH)
+    default = resolve_default_branch(branches, cwd)
+    if default is None:
+        return frozenset(exempt)
     movers = [
         run
         for run in runs
@@ -407,6 +424,29 @@ def _single_branch_exempt(
     if movers and plain_git and all(_lands_ephemeral(run, cwd) for run in movers):
         exempt.add(ActClass.MERGE_MAIN)
     return frozenset(exempt)
+
+
+def pushes_ephemeral(command: str, cwd: Path, branches: BranchesConfig | None = None) -> bool:
+    """Whether single-branch mode sees a ``git push`` of a daemon-made ephemeral branch.
+
+    Those branches are never pushed (Plan 00654). No refspec names the
+    checked-out branch; ``HEAD`` resolves to it; a refspec's source and
+    destination are both judged. Another mode names nothing.
+    """
+    if branches is None or not branches.is_single_branch:
+        return False
+    for run in git_invocations(command):
+        if run.subcommand != "push" or placement_problem(run, cwd) is not None:
+            continue
+        directory = invocation_directory(run, cwd)
+        current = _checked_out(directory) or ""
+        specs = _positionals(run.arguments)[1:] or ["HEAD"]
+        for spec in specs:
+            for side in spec.lstrip("+").partition(":")[::2]:
+                name = (current if side == "HEAD" else side).removeprefix(_HEADS)
+                if name and not _is_unreadable(name) and is_ephemeral(directory, name):
+                    return True
+    return False
 
 
 def classify_acts(
@@ -611,6 +651,12 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
 
     def _judge(self, hook_input: dict[str, Any]) -> GatingResult:
         command = get_bash_command(hook_input) or ""
+        if pushes_ephemeral(command, self._cwd(hook_input), self._branches):
+            return self._refuse(
+                "Human approval check: a daemon-made sub-agent branch is never pushed "
+                "(branches.mode: single-branch); land it on the default branch with "
+                "a merge instead. No approval cite lifts this"
+            )
         acts = classify_acts(command, self._cwd(hook_input), self._branches)
         if not acts:
             return GatingResult(decision=Decision.ALLOW)

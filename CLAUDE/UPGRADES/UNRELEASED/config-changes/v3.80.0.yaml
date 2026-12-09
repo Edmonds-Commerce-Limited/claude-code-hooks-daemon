@@ -1,0 +1,62 @@
+# Drafted by Plan 00654 (branches.mode single-branch).
+version: "3.80.0"
+date: "UNRELEASED"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: branches.mode
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (Plan 00654). The repository's branch workflow. `feature-branch`
+        (the default) is unchanged. `single-branch` is for a repository whose
+        workflow is commit on the default branch and push: a coordinator seat's
+        push of the default branch needs no human-approval cite, nor does the
+        merge landing a daemon-made isolation: worktree sub-agent branch on the
+        default branch. Force push, history rewrite
+        and secret guards are unchanged. In the same mode every named branch
+        creation is denied (R-BRANCH-SINGLE-BRANCH-MODE); a daemon-made sub-agent
+        worktree branch is allowed, never pushed, and must land on the default
+        branch within branches.ephemeral_ttl_hours or the next one is refused
+        (R-BRANCH-EPHEMERAL-EXPIRED). The stop guard judges the default branch,
+        the branch sweep names any other branch, the pool advisors are silent,
+        and git_upstream_checker with no options.mode uses auto-pull. Cannot be
+        combined with worktree.merge_to_main_requires_human_approval: true.
+      migration_note: >-
+        Nothing to do. Set it only in a single-branch repository.
+      example_yaml: |
+        branches:
+          mode: single-branch
+    - key: branches.ephemeral_ttl_hours
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (Plan 00654). In single-branch mode, how long (hours, default 24) a
+        daemon-made sub-agent worktree branch may stay unlanded before it counts
+        as expired.
+      migration_note: >-
+        Nothing to do; read only in single-branch mode.
+      example_yaml: |
+        branches:
+          mode: single-branch
+          ephemeral_ttl_hours: 24
+  changed:
+    - key: handlers.session_start.git_upstream_checker.options.mode
+      recommended: false
+      dormant: true
+      description: >-
+        CHANGED (Plan 00654). An unset mode now follows branches.mode: warn as
+        before, or auto-pull under branches.mode: single-branch. Newly generated
+        configs no longer write mode: warn, so the default can follow the
+        branch mode. An explicit value still wins.
+      migration_note: >-
+        Nothing to do. In a single-branch repository, delete an explicit
+        mode: warn to get auto-pull.
+      example_yaml: |
+        handlers:
+          session_start:
+            git_upstream_checker:
+              options:
+                auto_fetch: true
