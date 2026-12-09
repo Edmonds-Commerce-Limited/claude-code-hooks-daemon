@@ -7064,10 +7064,10 @@ def cmd_scratch_sweep(
     consent covers the whole run and the run is never widened after it.
 
     Without ``--apply`` or a sub-command it is a dry run: it never creates the
-    scratch root or the archive store, prints no file content and prints no
-    delete command. The one state it writes is the walk cursor in the daemon's
-    untracked directory: where a walk the deadline cut short stopped, so the next
-    run continues there (issue #617). Progress lines go to stderr throughout. ``--apply``, ``restore`` and ``keep``
+    scratch root or the archive store, writes no cache or state, prints no file
+    content and prints no delete command. Its walk starts where the last apply
+    pass's walk was cut short (issue #617), and only an apply pass moves that
+    cursor. Progress lines go to stderr throughout. ``--apply``, ``restore`` and ``keep``
     act on the archive store, which lives in the main checkout only, so each is
     refused from a linked worktree; every refusal comes before the store is
     opened, because opening creates it. The keyword parameters exist for tests.
@@ -7110,10 +7110,11 @@ def cmd_scratch_sweep(
         process_cwds=process_cwds,
         git_runner=git_runner,
         progress=_scratch_progress(),
-        resume_walk=True,
+        walk_cursor=_scratch_walk_cursor(repo),
     )
     if action == "status" and not applying:
-        return _scratch_status(args, sources)
+        # Status walks nothing it acts on: it neither starts at nor moves the cursor.
+        return _scratch_status(args, dataclasses.replace(sources, walk_cursor=None))
     if action == "request" and not applying:
         return _scratch_review_request(args, sources, sweep_root)
     if action == "apply" and not applying:
@@ -7159,6 +7160,13 @@ def cmd_scratch_sweep(
     if args.root is None:
         _record_scratch_inventory(sources, sources.classify(sweep_root))
     return applied
+
+
+def _scratch_walk_cursor(repo: Path) -> Any:
+    """This run's walk cursor for ``repo``, in the daemon's untracked directory (issue #617)."""
+    from claude_code_hooks_daemon.core.scratch_walk_cursor import CURSOR_FILE_NAME, WalkCursor
+
+    return WalkCursor(_daemon_untracked_dir(repo) / CURSOR_FILE_NAME)
 
 
 def _scratch_progress() -> Any:
@@ -7240,7 +7248,7 @@ def run_scratch_sweep_apply_step(
         git_runner=git_runner,
         store_checkout=_scratch_checkout(repo, repo)[1],
         progress=_scratch_progress(),
-        resume_walk=True,
+        walk_cursor=_scratch_walk_cursor(repo),
     )
     fresh = sources.classify(sweep_root)
     blocking = scratch_sweep.blocking_reasons(fresh)
@@ -7701,15 +7709,10 @@ class _ScratchSources:
     #: A :class:`~claude_code_hooks_daemon.core.scratch_progress.SweepProgress`: each
     #: classification writes progress lines through it (issue #617). None: silent.
     progress: Any = None
-    #: Start each walk where the last one of this root was cut short, and record where
-    #: this one was (issue #617), in the daemon's untracked directory.
-    resume_walk: bool = False
-
-    @property
-    def cursor_file(self) -> Path:
-        from claude_code_hooks_daemon.core.scratch_walk_cursor import CURSOR_FILE_NAME
-
-        return _daemon_untracked_dir(self.repo) / CURSOR_FILE_NAME
+    #: A :class:`~claude_code_hooks_daemon.core.scratch_walk_cursor.WalkCursor`: every
+    #: classification of the run starts its walk where the last APPLY pass was cut short
+    #: (issue #617). Only the apply core records the next start. None: start at the beginning.
+    walk_cursor: Any = None
 
     def with_shared_reading(self) -> "_ScratchSources":
         """These sources, reading the process table once per run (:class:`SharedReading`)."""
@@ -7807,7 +7810,6 @@ class _ScratchSources:
         from claude_code_hooks_daemon.core import scratch_sweep
         from claude_code_hooks_daemon.core.scratch_liveness import LivenessInputs
         from claude_code_hooks_daemon.core.scratch_walk import WalkBudget
-        from claude_code_hooks_daemon.core.scratch_walk_cursor import read_cursor, write_cursor
 
         now = self.wall_clock()
         reading = self.cwds()
@@ -7817,8 +7819,9 @@ class _ScratchSources:
                 f"({len(reading.unreadable)} unreadable, "
                 f"{reading.skipped_other_users} of other users skipped)"
             )
-        cursor_key = str(sweep_root.path)
-        resume_from = read_cursor(self.cursor_file, cursor_key) if self.resume_walk else None
+        resume_from = (
+            None if self.walk_cursor is None else self.walk_cursor.start(str(sweep_root.path))
+        )
         inputs = LivenessInputs(
             cwds=reading.cwds,
             background=self.background(),
@@ -7837,7 +7840,7 @@ class _ScratchSources:
                 )
             ),
         )
-        report = scratch_sweep.run_sweep(
+        return scratch_sweep.run_sweep(
             sweep_root,
             config=self.config.scratch,
             now=now,
@@ -7854,9 +7857,6 @@ class _ScratchSources:
             resume_from=resume_from,
             progress=self.progress,
         )
-        if self.resume_walk:
-            write_cursor(self.cursor_file, cursor_key, report.resume_from)
-        return report
 
 
 def _scratch_linked_apply_refusal(repo: Path, main: Path) -> str:
@@ -8015,8 +8015,16 @@ def _scratch_apply_core(
         return LazyReferences(lambda: build_references(sources.project_git(), relative_root))
 
     parent_references = references_of(relative)
+    # The apply pass's own classification, so only it moves the walk cursor (issue #617).
+    apply_reports: list[Any] = []
+
+    def classify_for_apply() -> Any:
+        report = sources.classify(sweep_root)
+        apply_reports.append(report)
+        return report
+
     facts = ApplyFacts(
-        classify=lambda: sources.classify(sweep_root),
+        classify=classify_for_apply,
         entry_live=live_in(resolved, relative),
         referenced=parent_references,
         discard_shared_reading=sources.discard_shared_reading,
@@ -8074,6 +8082,10 @@ def _scratch_apply_core(
             )
     except (StoreRefused, StoreBusy, OSError) as exc:
         return str(exc)
+    if sources.walk_cursor is not None and only is None and apply_reports:
+        # The next run starts where this apply pass's walk was cut short: every
+        # classification of THIS run started at the same entry (WalkCursor).
+        sources.walk_cursor.record(str(sweep_root.path), apply_reports[0].resume_from)
     return result, sessions
 
 

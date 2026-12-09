@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from tests.support.scratch_tree import ScratchTree, build_git_project
 
+from claude_code_hooks_daemon.core.scratch_walk_cursor import CURSOR_FILE_NAME
 from claude_code_hooks_daemon.daemon.cli import (
     build_parser,
     cmd_scratch_sweep,
@@ -105,32 +106,120 @@ class TestProgressIsPrinted:
         assert "scratch-sweep: judging 1 entries of" in capsys.readouterr().err
 
 
+class _Chunked:
+    """A budget clock that runs out on the ``size``-th entry each walk lists.
+
+    The walk deadline is set when a classification starts, so every
+    classification walks ``size - 1`` entries to the end and is cut short on
+    the next: a scratch root of many entries then takes many runs.
+    """
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self.now = 0.0
+        self.listed = 0
+
+    def clock(self) -> float:
+        return self.now
+
+    def scandir(self, path: str) -> Any:
+        name = Path(path).name
+        if name == "scratch":
+            # Each classification lists the root first: its chunk starts here.
+            self.listed = 0
+        elif name.startswith("e"):
+            self.listed += 1
+            if self.listed == self.size:
+                self.now += _JUMP_SECONDS
+        return os.scandir(path)
+
+
+def _step(tree: ScratchTree, clock: Any, now: float) -> int:
+    return run_scratch_sweep_apply_step(
+        tree.base / "project",
+        scandir=clock.scandir,
+        wall_clock=lambda: now,
+        budget_clock=clock.clock,
+        process_cwds=lambda: _ELSEWHERE,
+    )
+
+
+def _entries(tree: ScratchTree) -> list[str]:
+    return sorted(path.name for path in tree.root.iterdir() if path.name != ".gitignore")
+
+
+def _cursor_file(tree: ScratchTree) -> Path:
+    return tree.base / "project" / ".claude" / "hooks-daemon" / "untracked" / CURSOR_FILE_NAME
+
+
 class TestAWalkCutShortResumes:
-    def test_the_next_dry_run_starts_after_the_entry_that_ran_out(
+    def test_the_housekeeping_step_packs_past_an_entry_too_large_for_one_run(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
+    ) -> None:
+        _due(tree, now, "a", "b", "c", "d")
+        assert _step(tree, _SlowOn("b"), now) == 0
+        assert "deferred: untracked/scratch/b" in capsys.readouterr().out
+        # The first run packs a only: its walk starts at the beginning and stops at b.
+        assert _entries(tree) == ["b", "c", "d"]
+        assert _step(tree, _SlowOn("b"), now) == 0
+        assert _entries(tree) == ["b"]
+        assert (tree.root / "b" / "a.txt").exists()
+
+    def test_every_entry_is_applied_over_runs_of_many_budget_chunks(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
+    ) -> None:
+        names = [f"e{index:02d}" for index in range(14)]
+        _due(tree, now, *names)
+        runs = 0
+        while _entries(tree) and runs < 3 * len(names):
+            before = len(_entries(tree))
+            assert _step(tree, _Chunked(3), now) == 0
+            runs += 1
+            # Each run's apply pass walks from where the last apply stopped.
+            assert len(_entries(tree)) < before, (runs, _entries(tree))
+        capsys.readouterr()
+        assert _entries(tree) == []
+        assert runs >= 6
+
+    def test_one_run_starts_every_classification_at_the_same_entry(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
+    ) -> None:
+        _due(tree, now, "e1", "e2", "e3", "e4", "e5", "e6")
+        assert _step(tree, _Chunked(3), now) == 0
+        # The first look, the apply pass and the inventory each walked e1 and e2.
+        assert _entries(tree) == ["e3", "e4", "e5", "e6"]
+        assert json.loads(_cursor_file(tree).read_text(encoding="utf-8")) == {str(tree.root): "e4"}
+        capsys.readouterr()
+
+
+class TestOnlyTheApplyPassMovesTheCursor:
+    def test_a_dry_run_starts_at_the_cursor_and_writes_nothing(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
     ) -> None:
         _due(tree, now, "a", "b", "c", "d")
         assert _dry_run(tree, _SlowOn("b"), now) == 0
         assert _walked(capsys.readouterr().out) == {"a"}
+        assert not _cursor_file(tree).exists()
+        _cursor_file(tree).parent.mkdir(parents=True, exist_ok=True)
+        _cursor_file(tree).write_text(json.dumps({str(tree.root): "c"}), encoding="utf-8")
+        before = _cursor_file(tree).read_bytes()
         assert _dry_run(tree, _SlowOn("b"), now) == 0
         assert _walked(capsys.readouterr().out) == {"c", "d", "a"}
+        assert _cursor_file(tree).read_bytes() == before
 
-    def test_the_housekeeping_step_packs_past_an_entry_too_large_for_one_run(
+    def test_status_writes_no_cursor(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
     ) -> None:
-        _due(tree, now, "a", "b", "c", "d")
+        _due(tree, now, "a", "b", "c")
+        args = build_parser().parse_args(["scratch-sweep", "status"])
+        args.project_root = tree.base / "project"
         slow = _SlowOn("b")
-        code = run_scratch_sweep_apply_step(
-            tree.base / "project",
+        cmd_scratch_sweep(
+            args,
             scandir=slow.scandir,
             wall_clock=lambda: now,
             budget_clock=slow.clock,
             process_cwds=lambda: _ELSEWHERE,
         )
-        assert code == 0
-        out = capsys.readouterr().out
-        assert "deferred: untracked/scratch/b" in out
-        assert (tree.root / "b" / "a.txt").exists()
-        assert sorted(path.name for path in tree.root.iterdir() if path.name != ".gitignore") == [
-            "b"
-        ]
+        capsys.readouterr()
+        assert not _cursor_file(tree).exists()

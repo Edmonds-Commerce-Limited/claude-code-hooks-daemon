@@ -20,8 +20,10 @@ be packed, so the scratch cap could not be relieved.
 - `scratch-sweep` (dry run and `--apply`) and `housekeeping --run scratch-sweep-apply` print progress lines on
   stderr: what the process-table read found, then a line at least every 5 seconds or every 250 entries. Stdout
   still holds only the report, so `--json` output is unchanged.
-- A walk the deadline cuts short now resumes. The first entry it never started is recorded in
-  `scratch-sweep-cursor.json` under the daemon's untracked directory, and the next run walks from there, wrapping
-  round. The entry that ran the budget out is retried only after the wrap, so one entry too large for a run cannot
-  stall the sweep. `--apply` still packs every entry it judged idle when the walk is incomplete. A dry run writes
-  this cursor file and nothing else.
+- A walk the deadline cuts short now resumes. The apply pass (`--apply` or the housekeeping step) records the
+  first entry its walk never started in `scratch-sweep-cursor.json` under the daemon's untracked directory, and
+  the next run walks from there, wrapping round. Every classification of one run starts at the same entry, so the
+  apply pass acts on what the run's first look judged. The entry that ran the budget out is retried only after the
+  wrap, so one entry too large for a run cannot stall the sweep. `--apply` still packs every entry it judged idle
+  when the walk is incomplete. A dry run starts at the cursor but never moves it, and `status` neither reads nor
+  writes it.

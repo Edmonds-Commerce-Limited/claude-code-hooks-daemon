@@ -85,4 +85,30 @@ def write_cursor(path: Path, root: str, name: str | None) -> None:
         )
 
 
-__all__ = ["CURSOR_FILE_NAME", "read_cursor", "rotate", "write_cursor"]
+class WalkCursor:
+    """One run's view of the cursor file: each root's start read once, written on request.
+
+    Every classification of one run must start its walk at the same entry: a
+    run that moved the cursor between its first look and its apply pass would
+    apply only the entries its first look had already walked, again and again.
+    So the start is read the first time a root asks and kept for the run, and
+    only the pass that acts records where the next run starts (:meth:`record`).
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._starts: dict[str, str | None] = {}
+
+    def start(self, root: str) -> str | None:
+        """Where this run's walks of ``root`` start; read from the file once per run."""
+        if root not in self._starts:
+            self._starts[root] = read_cursor(self.path, root)
+        return self._starts[root]
+
+    def record(self, root: str, name: str | None) -> None:
+        """Where the NEXT run's walk of ``root`` starts; this run's start is unchanged."""
+        self.start(root)
+        write_cursor(self.path, root, name)
+
+
+__all__ = ["CURSOR_FILE_NAME", "WalkCursor", "read_cursor", "rotate", "write_cursor"]

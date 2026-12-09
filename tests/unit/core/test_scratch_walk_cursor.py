@@ -5,7 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from claude_code_hooks_daemon.core.scratch_walk_cursor import read_cursor, rotate, write_cursor
+from claude_code_hooks_daemon.core.scratch_walk_cursor import (
+    WalkCursor,
+    read_cursor,
+    rotate,
+    write_cursor,
+)
 
 
 class TestRotate:
@@ -65,3 +70,27 @@ class TestCursorFile:
         path = tmp_path / "cursor.json"
         path.write_text(json.dumps({"/r": 5}), encoding="utf-8")
         assert read_cursor(path, "/r") is None
+
+
+class TestWalkCursor:
+    """One run reads the cursor once, so every classification of the run starts alike."""
+
+    def test_the_start_is_read_once_per_root(self, tmp_path: Path) -> None:
+        path = tmp_path / "cursor.json"
+        write_cursor(path, "/r", "c")
+        cursor = WalkCursor(path)
+        assert cursor.start("/r") == "c"
+        write_cursor(path, "/r", "x")
+        assert cursor.start("/r") == "c"
+        assert cursor.start("/other") is None
+
+    def test_recording_writes_for_the_next_run_and_keeps_this_runs_start(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "cursor.json"
+        cursor = WalkCursor(path)
+        assert cursor.start("/r") is None
+        cursor.record("/r", "e")
+        assert cursor.start("/r") is None
+        assert read_cursor(path, "/r") == "e"
+        assert WalkCursor(path).start("/r") == "e"
