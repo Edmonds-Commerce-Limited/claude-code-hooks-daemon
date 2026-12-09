@@ -303,7 +303,7 @@ SHIPPED_AGENTS: Final[tuple[AgentAssetSpec, ...]] = (
     ),
     AgentAssetSpec(
         name=BRANCH_REJECT_REVIEWER_AGENT_NAME,
-        version="1.2.0",
+        version="1.2.1",
         md5=_BRANCH_REJECT_REVIEWER_MD5,
         gating_config_key=_UNGATED,
         is_enabled=_always_enabled,
@@ -311,7 +311,7 @@ SHIPPED_AGENTS: Final[tuple[AgentAssetSpec, ...]] = (
     ),
     AgentAssetSpec(
         name=BRANCH_REJECT_DECIDER_AGENT_NAME,
-        version="1.0.0",
+        version="1.0.1",
         md5=_BRANCH_REJECT_DECIDER_MD5,
         gating_config_key=_UNGATED,
         is_enabled=_always_enabled,
