@@ -121,9 +121,10 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   every relay fallback and fail-closed test stays green. Acceptance: whole-hook p50 for `read` down by at least 8 ms.
 - [ ] ⬜ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read
   the peer's environment once per connection. Acceptance: the socket-minus-in-process gap for `read` halved.
-- [ ] ⬜ **Task 2.5 (H5)**: memoise the pure shell-parsing helpers for one request (keyed by the command string), so
+- [x] ✅ **Task 2.5 (H5)**: memoise the pure shell-parsing helpers for one request (keyed by the command string), so
   each distinct input is parsed once. Acceptance: per-request call counts from section 5 at most one per distinct
-  input; `bash` handler time outside H1 down by at least 30%.
+  input; `bash` handler time outside H1 down by at least 30%. Done: `bash` request 14.17 to 8.00 ms CPU, handler
+  time down 49% (MEASUREMENTS.md section 10).
 - [ ] ⬜ **Task 2.6 (H6, H7)**: reuse a dispatch thread instead of starting one per chain if the timeout contract
   holds; cache `_to_snake_case`. Acceptance: `read` request p50 down by at least 1 ms; one config load at least 40%
   cheaper. H7 done: one config load 61.35 to 25.73 ms CPU (MEASUREMENTS.md section 9); H6 open.

@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from claude_code_hooks_daemon.utils.ansi_c import ansi_c_string
+from claude_code_hooks_daemon.utils.request_memo import request_memoised
 
 #: Characters after which an unquoted ``#`` starts a WORD, and so a comment.
 COMMENT_PRECEDERS: Final[str] = " \t\n;&|()<>"
@@ -222,6 +223,14 @@ def find_heredoc_operators(line: str) -> list[HeredocOperator]:
     return scanner.operators
 
 
+def _fresh_scan(scan: HeredocScan) -> HeredocScan:
+    """``scan`` with its own lists, for a caller of the memoised :func:`scan_heredocs`."""
+    return HeredocScan(
+        list(scan.heredocs), list(scan.breaks), scan.stopped_at, list(scan.continuations)
+    )
+
+
+@request_memoised(_fresh_scan)
 def scan_heredocs(text: str) -> HeredocScan:
     """Every heredoc in ``text`` with its body, and where each command ends."""
     return _Scanner(text).run()

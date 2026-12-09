@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.core.dispatch_cancellation import (
 from claude_code_hooks_daemon.core.handler_scope import probe_only_handler, scope_admits
 from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
 from claude_code_hooks_daemon.core.rule import RuleFormatter
+from claude_code_hooks_daemon.utils.request_memo import request_memo_scope
 from claude_code_hooks_daemon.utils.shell_segmentation import bind_event_cwd, reset_event_cwd
 
 if TYPE_CHECKING:
@@ -951,18 +952,21 @@ class HandlerChain:
         # (Plan 00466 N145): the daemon itself runs from `/`.
         cwd = hook_input.get(HookInputField.CWD)
         cwd_token = bind_event_cwd(cwd if isinstance(cwd, str) else None)
+        # The shell helpers every Bash handler calls parse each distinct input
+        # once for this event, and forget it when the loop returns (Plan 00652 H5).
         try:
-            return self._execute_handlers_body(
-                hook_input,
-                strict_mode,
-                collect_all=collect_all,
-                deadline_seconds=deadline_seconds,
-                deadline_clock_start=deadline_clock_start,
-                max_safety_input_bytes=max_safety_input_bytes,
-                payload_size=payload_size,
-                start_time=start_time,
-                progress=progress,
-            )
+            with request_memo_scope():
+                return self._execute_handlers_body(
+                    hook_input,
+                    strict_mode,
+                    collect_all=collect_all,
+                    deadline_seconds=deadline_seconds,
+                    deadline_clock_start=deadline_clock_start,
+                    max_safety_input_bytes=max_safety_input_bytes,
+                    payload_size=payload_size,
+                    start_time=start_time,
+                    progress=progress,
+                )
         finally:
             reset_event_cwd(cwd_token)
             reset_dispatch_cancellation(ctx_token)

@@ -174,6 +174,25 @@ cached).
 58% cheaper (acceptance: at least 40%). This is daemon start and every `load_config_cached` miss; the Bash hot
 path no longer loads the config per event since H1.
 
+## 10. H5: one parse per distinct input per request
+
+`scripts/perf/hot_path_bench.py run --rounds 15` over a throwaway project carrying the example config, before and
+after on the same host, back to back, load average about 45 on 16 cores. Median CPU ms. The pure shell helpers
+(`split_unquoted_spans`, `split_unquoted`, `scan_heredocs`, `known_variables`, `strip_quoted_heredoc_bodies`,
+`strip_message_bodies`, `segment_command_chain`, `command_position_view`, `_segment_spans`, `command_words`,
+`simple_commands`, `git_invocations`, `scan_bash_write_destinations`) are memoised by `utils/request_memo.py` for
+the length of one chain run only; a mutable result is handed out as a copy.
+
+| Payload     | Request CPU before | after | Handler sum before | after |
+| ----------- | ------------------ | ----- | ------------------ | ----- |
+| `bash`      | 14.17              | 8.00  | 11.64              | 5.96  |
+| `post_bash` | 4.24               | 3.55  | 2.15               | 1.68  |
+
+`bash` handler time down 49% (acceptance: 30%). cProfile of 23 `bash` requests, per request: `split_unquoted_spans`
+93 calls to 11 real runs, `command_position_view` 10 to 4. Verdict equivalence:
+`tests/integration/test_request_memo_equivalence.py` runs 43 events through two controllers, one with the memo
+scope replaced by a no-op, and every response is identical.
+
 ## Tools
 
 - py-spy 0.4.4 and pyinstrument 5.1.4, installed from PyPI into a throwaway venv under the worktree's `untracked/`.
