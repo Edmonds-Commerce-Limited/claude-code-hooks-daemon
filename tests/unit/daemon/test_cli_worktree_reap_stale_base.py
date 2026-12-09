@@ -100,6 +100,20 @@ class TestStaleBaseIsNamed:
         assert base_tip[:12] in out
         assert "3 commits behind origin/main" in out
 
+    def test_one_commit_behind_is_singular(
+        self,
+        tmp_path: Path,
+        remote_and_clone: tuple[Path, Path],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        remote, clone = remote_and_clone
+        _advance_remote(tmp_path, remote, commits=1)
+        _git(clone, "fetch", "origin")
+
+        cmd_worktree_reap(_args(clone))
+
+        assert "1 commit behind origin/main" in capsys.readouterr().out
+
     def test_base_in_sync_says_nothing_about_staleness(
         self,
         remote_and_clone: tuple[Path, Path],
@@ -107,7 +121,7 @@ class TestStaleBaseIsNamed:
     ) -> None:
         _, clone = remote_and_clone
 
-        cmd_worktree_reap(_args(clone))
+        assert cmd_worktree_reap(_args(clone)) == 0
 
         assert "behind" not in capsys.readouterr().out
 
@@ -119,6 +133,6 @@ class TestStaleBaseIsNamed:
         _, clone = remote_and_clone
         _git(clone, "branch", "--unset-upstream", "main")
 
-        cmd_worktree_reap(_args(clone))
+        assert cmd_worktree_reap(_args(clone)) == 0
 
         assert "behind" not in capsys.readouterr().out

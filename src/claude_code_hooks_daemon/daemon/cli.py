@@ -12111,7 +12111,8 @@ def _stale_base_note(repo_root: Path, base_branch: str) -> str | None:
     tip = run_git(repo_root, "rev-parse", "--verify", "--quiet", branch_ref(base_branch))
     commit = tip.stdout.strip()[:12] if tip.returncode == 0 else "unreadable"
     return (
-        f"NOTE    base {base_branch} ({commit}) is {status.behind} commits behind "
+        f"NOTE    base {base_branch} ({commit}) is {status.behind} "
+        f"{'commit' if status.behind == 1 else 'commits'} behind "
         f"{status.upstream} as of the last fetch: a worktree merged only on "
         f"{status.upstream} is measured as unmerged here. Fast-forward {base_branch} "
         f"to {status.upstream} and run again"
