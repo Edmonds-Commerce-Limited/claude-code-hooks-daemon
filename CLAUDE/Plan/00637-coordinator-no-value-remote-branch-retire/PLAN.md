@@ -226,7 +226,7 @@ session.
 - [x] Release-bound items recorded in the pending-release holding area
   (`CLAUDE/UPGRADES/UNRELEASED/release-notes/002-coordinator-remote-branch-retire.md`;
   no config key added).
-- [ ] Phase 4: no unmerged branch whose work no proof tier clears is deleted
+- [x] Phase 4: no unmerged branch whose work no proof tier clears is deleted
   without vote 1 plus a vote-2 concession or a vote-3 `remove` (pinned by the
   Task 4.9 tier test); a deletion needs no seat role and no human; every
   deletion has a ledger and report line (branch, tip, votes, reasons) and no
@@ -234,10 +234,11 @@ session.
   `branches.parked.max_age_days` for the same work; BLOCKED names a
   resolvable blocker; no message asks a human to delete a branch (pinned by
   tests); config change and release note in the holding area
-  (`CLAUDE/UPGRADES/UNRELEASED/`). Every clause is pinned by a test except
-  "every KEEP has cited completion work": a vote-3 `complete` writes an
-  uncited record and the creation guard only names it, so no test asserts a
-  KEEP cannot stand uncited.
+  (`CLAUDE/UPGRADES/UNRELEASED/`). Every clause is pinned by a test; "every
+  KEEP has cited completion work" by `TestEveryKeepIsCited` in
+  `tests/unit/core/test_branch_reject_decider.py`: the recorder writes a
+  vote-3 `complete` only with a `work` citation that resolves to an existing
+  plan or issue.
 
 ## Delivery & Milestones
 

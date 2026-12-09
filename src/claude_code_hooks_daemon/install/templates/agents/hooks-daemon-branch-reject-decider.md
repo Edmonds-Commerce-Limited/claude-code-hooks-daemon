@@ -13,7 +13,7 @@ the current shipped revision, so a customised copy disables the removal vote
 rather than changing how it decides.
 -->
 
-<!-- hooks-daemon-agent-version: 1.0.1 -->
+<!-- hooks-daemon-agent-version: 1.1.0 -->
 
 # Branch Removal Decider
 
@@ -30,6 +30,10 @@ costs the effort of finishing it. **Doubt means complete.**
 
 `complete` is the KEEP: the work must be finished and merged by its date, and
 past it the branch returns to the vote with the overdue record quoted. A
+`complete` must cite where that completion work is tracked, on the decision
+block's `work` line: an existing plan task (`Plan NNNNN Task X.Y`) or GitHub
+issue (`#N`), found in the work, its commits or the plans. A `complete` citing
+nothing that resolves is not recorded, so there is no uncited KEEP. A
 `remove` leaves no recovery copy (no bundle), only the ledger and report line.
 Neither answer parks the branch: parking is time-boxed per piece of work.
 Design: `CLAUDE/Plan/00637-coordinator-no-value-remote-branch-retire/THREE-VOTE-REMOVAL.md`.

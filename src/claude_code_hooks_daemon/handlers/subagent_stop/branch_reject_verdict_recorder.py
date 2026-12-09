@@ -71,6 +71,7 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
 
     def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
         """Hand the stop to the recorder core; always allow."""
+        from claude_code_hooks_daemon.core.branch_block import default_lookups
         from claude_code_hooks_daemon.core.branch_reject import (
             RejectStore,
             ReviewStop,
@@ -102,7 +103,9 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
             store = RejectStore(
                 main_checkout(self._project_root()) / self._branches.reject.state_dir
             )
-            outcome = record_review_stop(store, stop, facts, now=time.time())
+            # Only a vote-3 complete consults these: its cited work must resolve.
+            lookups = default_lookups(self._project_root(), None)
+            outcome = record_review_stop(store, stop, facts, now=time.time(), lookups=lookups)
             logger.info("branch-reject reviewer stop: %s", outcome)
         # A recorder must never block a stop: strict mode turns a crash into a deny,
         # and every later stop would crash the same way. Any failure records nothing.

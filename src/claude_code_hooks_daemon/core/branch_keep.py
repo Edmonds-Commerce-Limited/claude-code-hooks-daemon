@@ -476,6 +476,11 @@ CITED_PLAN: Final[str] = "plan"
 CITED_ISSUE: Final[str] = "issue"
 
 
+def completion_days(branches: BranchesConfig) -> int:
+    """How long a vote-3 ``complete`` stays final: the keep date rule (Plan 00641)."""
+    return branches.effective_pool_max_age("merged")
+
+
 @dataclass(frozen=True)
 class CompletionKeep:
     """The completion work a vote-3 ``complete`` created for one branch.
@@ -751,7 +756,7 @@ def standing_kept_work(
     """
     if default is None:
         return []
-    days = config.effective_pool_max_age("merged")
+    days = completion_days(config)
     refs = completion_default_refs(default, config.remote)
     newest: dict[tuple[str, str], KeptWork] = {}
     for keep in sorted(keeps, key=lambda candidate: candidate.recorded_at):

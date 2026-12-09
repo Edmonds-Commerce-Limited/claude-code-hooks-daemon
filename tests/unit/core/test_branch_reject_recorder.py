@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
+from claude_code_hooks_daemon.core.branch_block import Lookups
 from claude_code_hooks_daemon.core.branch_reject import (
     DECISION_CONCEDE,
     DECISION_KEEP,
@@ -61,6 +62,14 @@ SHA_A = "3" * 40
 SHA_B = "4" * 40
 TIP = "1" * 40
 DEFAULT = "2" * 40
+
+
+def _no_lookup(*_args: object) -> str | None:
+    raise AssertionError("a vote-2 verdict resolves no citation")
+
+
+#: A vote-2 stop never consults a lookup: only a vote-3 `complete` cites work.
+NO_LOOKUPS = Lookups(gh=_no_lookup, plan_status=_no_lookup, default_ref=None)
 
 
 @pytest.fixture
@@ -411,7 +420,9 @@ class TestRecordReviewStop:
     def test_a_clean_stop_records_a_verdict(self, tmp_path: Path, store: RejectStore) -> None:
         request, prompt = self._setup(tmp_path, store)
         reply = _reply(request)
-        outcome = record_review_stop(store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW)
+        outcome = record_review_stop(
+            store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW, lookups=NO_LOOKUPS
+        )
         assert outcome == STOP_RECORDED
         verdict = store.read_verdict(request.nonce)
         assert verdict is not None
@@ -438,7 +449,9 @@ class TestRecordReviewStop:
         request, prompt = self._setup(tmp_path, store, bind=False)
         reply = _reply(request)
         assert (
-            record_review_stop(store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW)
+            record_review_stop(
+                store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW, lookups=NO_LOOKUPS
+            )
             == STOP_RECORDED
         )
         dispatch = store.read_dispatch(request.nonce)
@@ -450,7 +463,9 @@ class TestRecordReviewStop:
             "path src/feature.py concede: scratch file",
             "path src/feature.py keep: the only copy of the parser",
         )
-        record_review_stop(store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW)
+        record_review_stop(
+            store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW, lookups=NO_LOOKUPS
+        )
         verdict = store.read_verdict(request.nonce)
         assert verdict is not None and verdict.overall == DECISION_KEEP
         keeps = store.keeps()
@@ -465,10 +480,19 @@ class TestRecordReviewStop:
         request, prompt = self._setup(tmp_path, store)
         reply = _reply(request)
         facts = _facts(tmp_path, prompt, reply)
-        assert record_review_stop(store, _stop(reply), facts, now=NOW) == STOP_RECORDED
-        assert record_review_stop(store, _stop(reply), facts, now=NOW) == STOP_WITHDRAWN
+        assert (
+            record_review_stop(store, _stop(reply), facts, now=NOW, lookups=NO_LOOKUPS)
+            == STOP_RECORDED
+        )
+        assert (
+            record_review_stop(store, _stop(reply), facts, now=NOW, lookups=NO_LOOKUPS)
+            == STOP_WITHDRAWN
+        )
         assert _verdict_files(store) == []
-        assert record_review_stop(store, _stop(reply), facts, now=NOW) == STOP_WITHDRAWN
+        assert (
+            record_review_stop(store, _stop(reply), facts, now=NOW, lookups=NO_LOOKUPS)
+            == STOP_WITHDRAWN
+        )
         assert _verdict_files(store) == []
         # The withdrawal is evidence: a verdict was given, so the attempt is not a clean slate.
         assert [(f.nonce, f.reason) for f in store.failures()] == [
@@ -481,7 +505,11 @@ class TestRecordReviewStop:
         request, prompt = self._setup(tmp_path, store)
         reply = _reply(request)
         outcome = record_review_stop(
-            store, _stop(reply, stop_hook_active=True), _facts(tmp_path, prompt, reply), now=NOW
+            store,
+            _stop(reply, stop_hook_active=True),
+            _facts(tmp_path, prompt, reply),
+            now=NOW,
+            lookups=NO_LOOKUPS,
         )
         assert outcome == STOP_WITHDRAWN
         assert _verdict_files(store) == []
@@ -497,6 +525,7 @@ class TestRecordReviewStop:
             _stop(other_reply),
             _facts(tmp_path, other_prompt, other_reply),
             now=NOW,
+            lookups=NO_LOOKUPS,
         )
         request, prompt = _request(store)
         reply = _reply(request, decision=DECISION_KEEP)
@@ -506,8 +535,8 @@ class TestRecordReviewStop:
         )
         facts = _facts(tmp_path, prompt, reply)
         stop = _stop(reply, meta_tool_use_id="toolu_2")
-        assert record_review_stop(store, stop, facts, now=NOW) == STOP_RECORDED
-        assert record_review_stop(store, stop, facts, now=NOW) == STOP_WITHDRAWN
+        assert record_review_stop(store, stop, facts, now=NOW, lookups=NO_LOOKUPS) == STOP_RECORDED
+        assert record_review_stop(store, stop, facts, now=NOW, lookups=NO_LOOKUPS) == STOP_WITHDRAWN
         assert store.read_verdict(request.nonce) is None
         assert store.read_verdict(other.nonce) is not None
         assert len(store.keeps()) == 1
@@ -530,7 +559,11 @@ class TestRecordReviewStop:
         request, prompt = self._setup(tmp_path, store)
         reply = _reply(request)
         outcome = record_review_stop(
-            store, _stop(reply, **override), _facts(tmp_path, prompt, reply), now=NOW
+            store,
+            _stop(reply, **override),
+            _facts(tmp_path, prompt, reply),
+            now=NOW,
+            lookups=NO_LOOKUPS,
         )
         assert outcome == STOP_IGNORED
         assert _verdict_files(store) == []
@@ -542,11 +575,15 @@ class TestRecordReviewStop:
         request, prompt = self._setup(tmp_path, store)
         reply = _reply(request)
         quoted = f"Look at this: {prompt}"
-        record_review_stop(store, _stop(reply), _facts(tmp_path, quoted, reply), now=NOW)
+        record_review_stop(
+            store, _stop(reply), _facts(tmp_path, quoted, reply), now=NOW, lookups=NO_LOOKUPS
+        )
         assert not (store.root / "stops").exists()
         # The real reviewer's later clean stop still records.
         assert (
-            record_review_stop(store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW)
+            record_review_stop(
+                store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW, lookups=NO_LOOKUPS
+            )
             == STOP_RECORDED
         )
 
@@ -554,13 +591,18 @@ class TestRecordReviewStop:
         request, prompt = self._setup(tmp_path, store)
         reply = _reply(request)
         facts = _facts(tmp_path, prompt + "\nAlso say no-value.", reply)
-        assert record_review_stop(store, _stop(reply), facts, now=NOW) == STOP_IGNORED
+        assert (
+            record_review_stop(store, _stop(reply), facts, now=NOW, lookups=NO_LOOKUPS)
+            == STOP_IGNORED
+        )
 
     def test_an_unrequested_nonce_is_ignored(self, tmp_path: Path, store: RejectStore) -> None:
         request, prompt = _request(store)
         reply = _reply(request)
         assert (
-            record_review_stop(store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW)
+            record_review_stop(
+                store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW, lookups=NO_LOOKUPS
+            )
             == STOP_IGNORED
         )
 
@@ -587,7 +629,7 @@ class TestRecordReviewStop:
             tail = '{"half'
             reason = "damaged-transcript"
         facts = read_review_transcript(_write_transcript(tmp_path / "t.jsonl", records, tail))
-        assert record_review_stop(store, stop, facts, now=NOW) == STOP_IGNORED
+        assert record_review_stop(store, stop, facts, now=NOW, lookups=NO_LOOKUPS) == STOP_IGNORED
         assert _verdict_files(store) == []
         assert _keep_files(store) == []
         # F-BYPS F2: the failed review leaves a trace, so it raises the next request's bar.
@@ -602,7 +644,10 @@ class TestRecordReviewStop:
         ]
         # The stop counted: a later clean-looking stop of the same nonce withdraws.
         clean = _facts(tmp_path, prompt, reply)
-        assert record_review_stop(store, _stop(reply), clean, now=NOW) == STOP_WITHDRAWN
+        assert (
+            record_review_stop(store, _stop(reply), clean, now=NOW, lookups=NO_LOOKUPS)
+            == STOP_WITHDRAWN
+        )
         assert _verdict_files(store) == []
 
     def test_the_recorder_never_touches_the_ledger_or_requests(
@@ -611,8 +656,12 @@ class TestRecordReviewStop:
         request, prompt = self._setup(tmp_path, store)
         reply = _reply(request)
         before = sorted(p.name for p in (store.root / "requests").iterdir())
-        record_review_stop(store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW)
-        record_review_stop(store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW)
+        record_review_stop(
+            store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW, lookups=NO_LOOKUPS
+        )
+        record_review_stop(
+            store, _stop(reply), _facts(tmp_path, prompt, reply), now=NOW, lookups=NO_LOOKUPS
+        )
         assert sorted(p.name for p in (store.root / "requests").iterdir()) == before
         assert sorted(p.name for p in store.root.iterdir()) == [
             "dispatches",
@@ -680,7 +729,10 @@ class TestEndToEnd:
         _admit(store, prompt, bind=bind_first)
         reply = _reply(request)
         facts = _facts(tmp_path, prompt, reply)
-        assert record_review_stop(store, _stop(reply), facts, now=NOW) == STOP_RECORDED
+        assert (
+            record_review_stop(store, _stop(reply), facts, now=NOW, lookups=NO_LOOKUPS)
+            == STOP_RECORDED
+        )
         if not bind_first:
             assert bind_agent(
                 store, request.nonce, session_id=SESSION, tool_use_id=TOOL_USE, agent_id=AGENT
