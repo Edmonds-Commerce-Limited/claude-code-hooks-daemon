@@ -95,6 +95,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir, path_is_file
+from claude_code_hooks_daemon.utils.regenerable_paths import NEVER_REGENERABLE, is_regenerable
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     blank_leading_cd_operand,
     command_word,
@@ -1074,11 +1075,37 @@ _NOT_A_LITERAL_PATH: Final[re.Pattern[str]] = re.compile(
 )
 
 
-def _restore_loss(run: GitInvocation, cwd: Path) -> str | None:
+def _tracked_name(directory: Path, name: str) -> str | None:
+    """The repository-relative name of tracked ``name``, or None when it is not tracked."""
+    tracked = run_git(
+        directory,
+        "ls-files",
+        "--full-name",
+        "--error-unmatch",
+        "--",
+        name,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if tracked.returncode != 0:
+        return None
+    return tracked.stdout.strip()
+
+
+def _is_generated(full_name: str, generated: Sequence[str]) -> bool:
+    """Whether the project declares ``full_name`` generated (never the scratch notes)."""
+    if is_regenerable(full_name, [NEVER_REGENERABLE]):
+        return False
+    return is_regenerable(full_name, generated)
+
+
+def _restore_loss(
+    run: GitInvocation, cwd: Path, generated: Sequence[str] = ()
+) -> str | None:
     """Why ``run`` (one ``git restore``) may lose content, or None when it loses none.
 
-    It loses none when every path it names is a tracked, regular, zero-byte file: the
-    restore then replaces nothing but emptiness.
+    It loses none when every path it names is a tracked, regular file that is zero-byte or
+    matches the project's ``generated_paths``: the restore then replaces nothing but
+    emptiness or output the project regenerates.
     """
     problem = placement_problem(run, cwd)
     if problem is not None:
@@ -1106,33 +1133,38 @@ def _restore_loss(run: GitInvocation, cwd: Path) -> str | None:
         target = directory / name
         if target.is_symlink() or not path_is_file(target, unreadable_means=False):
             return f"`{name}` is not a regular file"
-        if target.stat().st_size != 0:
+        full_name = _tracked_name(directory, name)
+        if target.stat().st_size != 0 and not (
+            full_name is not None and _is_generated(full_name, generated)
+        ):
             return f"`{name}` holds content that the restore would discard"
-        tracked = run_git(
-            directory, "ls-files", "--error-unmatch", "--", name, timeout=Timeout.GIT_CONTEXT
-        )
-        if tracked.returncode != 0:
+        if full_name is None:
             return f"`{name}` is not tracked, so there is nothing to restore it from"
     return None
 
 
-def _restore_note(command: str, cwd: Path) -> tuple[str, str] | None:
+def _restore_note(
+    command: str, cwd: Path, generated: Sequence[str] = ()
+) -> tuple[str, str] | None:
     """None when every ``git restore`` in ``command`` only fills empty files, else (rule, why)."""
     if _SUBSTITUTION.search(command):
         return RuleID.GIT_RESTORE, _with_principle(
             _unverified("a command or process substitution can run a restore this reading misses")
         )
-    loss = _restore_command_loss(command, cwd)
+    loss = _restore_command_loss(command, cwd, generated)
     if loss is None:
         return None
     return RuleID.GIT_RESTORE, _with_principle(
         f"Not restored: {loss}. Only a command made of plain `git restore` runs (and `cd`) "
-        "whose every named file is a tracked, zero-byte file is allowed, since that discards "
-        "no content. Ask the user to run any other restore."
+        "whose every named file is a tracked, zero-byte file or matches the project's "
+        "`generated_paths` option is allowed, since that discards no content the project "
+        "cannot regenerate. Ask the user to run any other restore."
     )
 
 
-def _restore_command_loss(command: str, cwd: Path) -> str | None:
+def _restore_command_loss(
+    command: str, cwd: Path, generated: Sequence[str] = ()
+) -> str | None:
     """Why ``command`` as a whole may lose content, or None when it only fills empty files.
 
     Every simple command must be a ``git restore`` or a ``cd``: any other command (``mv``
@@ -1150,7 +1182,7 @@ def _restore_command_loss(command: str, cwd: Path) -> str | None:
             return "the command runs a git command other than `git restore`"
         if simple.words[0] != "git":
             return "the restore is run through a wrapper"
-        loss = _restore_loss(simple.git, cwd)
+        loss = _restore_loss(simple.git, cwd, generated)
         if loss is not None:
             return loss
         restores += 1
@@ -1183,13 +1215,15 @@ _DIFF_DIFFERS: Final[int] = 1
 _LITERAL_PATHSPECS: Final[str] = "--literal-pathspecs"
 
 
-def _checkout_note(command: str, cwd: Path) -> tuple[str, str] | None:
+def _checkout_note(
+    command: str, cwd: Path, generated: Sequence[str] = ()
+) -> tuple[str, str] | None:
     """None when ``command`` is one checkout with nothing local to lose, else (rule, why)."""
     if _SUBSTITUTION.search(command):
         return RuleID.GIT_CHECKOUT_DISCARD, _with_principle(
             _unverified("a command or process substitution can name a path this reading misses")
         )
-    loss = _checkout_command_loss(command, cwd)
+    loss = _checkout_command_loss(command, cwd, generated)
     if loss is None:
         return None
     return RuleID.GIT_CHECKOUT_DISCARD, _with_principle(
@@ -1198,12 +1232,15 @@ def _checkout_note(command: str, cwd: Path) -> tuple[str, str] | None:
         "commit names no path) is allowed, and only when every literal path is "
         "absent from the working tree and the index or is a tracked regular file, and "
         "`git diff` and `git diff --cached` are both clean for them, since that discards "
-        "nothing local. Paths supplied by `xargs`, `find -exec` or a pipe are never judged. "
+        "nothing local. `git checkout -- <paths>` (no commit) is allowed only when every path "
+        "is a tracked regular file matching the project's `generated_paths` option. Paths supplied by `xargs`, `find -exec` or a pipe are never judged. "
         "`git show <commit>:<path>` reads a file without writing it."
     )
 
 
-def _checkout_command_loss(command: str, cwd: Path) -> str | None:
+def _checkout_command_loss(
+    command: str, cwd: Path, generated: Sequence[str] = ()
+) -> str | None:
     """Why ``command`` as a whole may lose content, or None when it provably loses none.
 
     It must be exactly one simple command: any other statement in a chain (``&&``,
@@ -1220,11 +1257,38 @@ def _checkout_command_loss(command: str, cwd: Path) -> str | None:
         return "the checkout is run through a wrapper"
     if step.redirects:
         return "the command also writes a file by redirect"
-    return _checkout_restore_loss(step.git, cwd)
+    return _checkout_restore_loss(step.git, cwd, generated=generated)
+
+
+def _generated_index_loss(
+    directory: Path, paths: Sequence[str], generated: Sequence[str]
+) -> str | None:
+    """Why discarding ``paths`` back to the index may lose content, or None when it loses none.
+
+    It loses none when every path is one literal tracked regular file the project declares
+    generated: the discard then replaces output the project rebuilds.
+    """
+    for name in paths:
+        if _NOT_A_LITERAL_PATH.search(name) or name.startswith(_PATH_SEPARATOR):
+            return f"`{name}` is not one literal relative path"
+        if any(part in _NON_NAMING_COMPONENTS for part in name.split(_PATH_SEPARATOR)):
+            return f"`{name}` is not one literal relative path"
+        target = directory / name
+        if target.is_symlink() or not path_is_file(target, unreadable_means=False):
+            return f"`{name}` is not a regular file"
+        full_name = _tracked_name(directory, name)
+        if full_name is None:
+            return f"`{name}` is not tracked, so there is nothing to restore it from"
+        if not _is_generated(full_name, generated):
+            return f"`{name}` is not declared in the `generated_paths` option"
+    return None
 
 
 def _checkout_restore_loss(
-    run: GitInvocation, cwd: Path, clock: Callable[[], float] = time.monotonic
+    run: GitInvocation,
+    cwd: Path,
+    clock: Callable[[], float] = time.monotonic,
+    generated: Sequence[str] = (),
 ) -> str | None:
     """Why ``run`` (one ``git checkout``) may lose content, or None when it loses none.
 
@@ -1243,6 +1307,8 @@ def _checkout_restore_loss(
     else:
         before, paths = run.arguments[:1], run.arguments[1:]
     if not before:
+        if dashed and paths and generated:
+            return _generated_index_loss(directory, paths, generated)
         return "it names no commit, so it restores from the index and discards unstaged changes"
     for word in run.arguments if not dashed else before:
         if word.startswith("-"):
@@ -2798,6 +2864,10 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         # the model defaults apply when the config has none.
         self._branches: BranchesConfig = BranchesConfig()
         self._untracked_override: Path | None = None
+        # Option `generated_paths`: repository-relative globs (dialect of
+        # `utils/regenerable_paths`) of tracked files the project regenerates, so a
+        # per-file restore or `checkout --` of one loses nothing.
+        self._generated_paths: list[str] = []
 
     @property
     def destructive_patterns(self) -> tuple[re.Pattern[str], ...]:
@@ -3227,7 +3297,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         if RuleID.GIT_RESTORE in lossless:
             lossless.remove(RuleID.GIT_RESTORE)
             try:
-                restore = _restore_note(command, self._cwd(hook_input))
+                restore = _restore_note(
+                    command, self._cwd(hook_input), self._generated_paths
+                )
             except RuntimeError as exc:
                 logger.warning("destructive_git: restore not verified: %s", exc)
                 restore = RuleID.GIT_RESTORE, _with_principle(
@@ -3238,7 +3310,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         if RuleID.GIT_CHECKOUT_DISCARD in lossless:
             lossless.remove(RuleID.GIT_CHECKOUT_DISCARD)
             try:
-                checkout = _checkout_note(command, self._cwd(hook_input))
+                checkout = _checkout_note(
+                    command, self._cwd(hook_input), self._generated_paths
+                )
             except RuntimeError as exc:
                 logger.warning("destructive_git: checkout not verified: %s", exc)
                 checkout = RuleID.GIT_CHECKOUT_DISCARD, _with_principle(
