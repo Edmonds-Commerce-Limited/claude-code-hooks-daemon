@@ -45,6 +45,11 @@ class BranchSubagentStopGuardHandler(BranchStopGuardBase):
     def _agent_id(self, hook_input: dict[str, Any]) -> str | None:
         return str(hook_input.get(HookInputField.AGENT_ID) or "") or None
 
+    def _agent_cwd(self, hook_input: dict[str, Any]) -> Path | None:
+        """The payload's cwd: the sub-agent is judged by its own worktree (issue 540)."""
+        cwd = hook_input.get(HookInputField.CWD)
+        return Path(cwd) if isinstance(cwd, str) and cwd else None
+
     def _handoff(self, hook_input: dict[str, Any]) -> bool:
         untracked: Path = self._untracked_dir()
         state = read_state(

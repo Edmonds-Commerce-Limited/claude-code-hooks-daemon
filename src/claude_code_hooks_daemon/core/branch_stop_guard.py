@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import shlex
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Final, Protocol
@@ -65,6 +65,19 @@ _SECONDS_PER_DAY: Final[float] = 86400.0
 _MAIN_UNREADABLE_NOTE: Final[str] = (
     "the main worktree could not be read, so this may be the main checkout's own branch; "
     "no worktree removal is offered"
+)
+
+#: Issue 540: a sub-agent sharing the main checkout is not held to that checkout's state.
+_SHARED_MAIN_NOTE: Final[str] = (
+    "checked out in the main worktree, which this sub-agent shares with its coordinator: "
+    "its branch and any uncommitted change that predates this sub-agent are the "
+    "coordinator's to finish; commit only the files you changed, by name"
+)
+
+#: Issue 540: the stopping sub-agent's worktree is unknown, so main's state is not its own.
+_AGENT_TREE_UNKNOWN_NOTE: Final[str] = (
+    "this sub-agent's own worktree could not be determined, so the state of the "
+    "checkout this branch is in is reported, not held against it"
 )
 
 _DONE_STATES = frozenset(
@@ -123,6 +136,15 @@ class StopJudgement:
     touched_by: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class AgentWorktree:
+    """The worktree a stopping sub-agent works in, read from its cwd (issue 540)."""
+
+    path: Path
+    #: True when it is the repository's main worktree (git dir is the common dir).
+    is_main: bool
+
+
 class _GitResult(Protocol):
     """The two fields read off a finished git command.
 
@@ -161,6 +183,32 @@ class _Budget:
         if remaining <= 0:
             return None
         return run_git(cwd, *args, timeout=min(Timeout.GIT_CONTEXT, remaining))
+
+
+def _git_paths(budget: _Budget, cwd: Path, *flags: str) -> list[Path] | None:
+    """Absolute paths git prints for ``rev-parse`` flags; None when git cannot answer."""
+    result = budget.git(cwd, "rev-parse", "--path-format=absolute", *flags)
+    if result is None or result.returncode != 0:
+        return None
+    lines = [line for line in result.stdout.splitlines() if line]
+    if len(lines) != len(flags):
+        return None
+    return [Path(line).resolve() for line in lines]
+
+
+def _agent_worktree(repo: Path, cwd: Path | None, budget: _Budget) -> AgentWorktree | None:
+    """The worktree of ``repo`` that ``cwd`` lies in; None when it cannot be determined.
+
+    A cwd in another repository, a missing cwd, and a git failure are all unknown:
+    the agent's own worktree is never guessed to be the main one.
+    """
+    if cwd is None or not cwd.is_dir():
+        return None
+    common = _git_paths(budget, repo, "--git-common-dir")
+    found = _git_paths(budget, cwd, "--show-toplevel", "--git-dir", "--git-common-dir")
+    if common is None or found is None or found[2] != common[0]:
+        return None
+    return AgentWorktree(path=found[0], is_main=found[1] == found[2])
 
 
 def _scope(touches: dict[str, set[str]], agent_id: str | None) -> tuple[set[str], set[str]]:
@@ -209,7 +257,9 @@ def _is_kept(record: BranchRecord, config: BranchesConfig) -> bool:
     return age_days < max_age
 
 
-def _in_main_worktree(record: BranchRecord, budget: _Budget) -> bool | None:
+def _in_main_worktree(
+    record: BranchRecord, budget: _Budget, agent: AgentWorktree | None = None
+) -> bool | None:
     """Whether the branch is checked out in the repository's MAIN worktree.
 
     That checkout cannot be removed and its checked-out branch cannot be deleted, so a
@@ -220,7 +270,12 @@ def _in_main_worktree(record: BranchRecord, budget: _Budget) -> bool | None:
     if record.worktree is None:
         return False
     main = budget.main_worktree()
-    return None if main is None else record.worktree.resolve() == main
+    if main is not None:
+        return record.worktree.resolve() == main
+    # The listing is unreadable, but the agent's own cwd answers for its own worktree.
+    if agent is not None and record.worktree.resolve() == agent.path:
+        return agent.is_main
+    return None
 
 
 def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
@@ -445,11 +500,14 @@ def judge_stop(
     agent_id: str | None,
     handoff: bool = False,
     budget: float = Timeout.GIT_STOP_GUARD_BUDGET,
+    agent_cwd: Path | None = None,
 ) -> StopJudgement:
     """Judge the branches this session (main thread) or this sub-agent touched.
 
     ``handoff`` is the hard-context-band path: the merged-but-not-deleted check
-    is waived, because the work continues in a fresh agent.
+    is waived, because the work continues in a fresh agent. ``agent_cwd`` is a
+    stopping sub-agent's cwd: a branch checked out in the main worktree is the
+    coordinator's, so a sub-agent's findings on it are reported, never held (issue 540).
     """
     try:
         touches = touched_by_session(repo, session_id)
@@ -464,6 +522,7 @@ def judge_stop(
     own, owned = _scope(touches, agent_id)
     overdue = _overdue_keeps(repo, config, own | owned, inventory.default_branch)
     clock = _Budget(budget, repo)
+    agent = _agent_worktree(repo, agent_cwd, clock) if agent_id else None
     findings: list[StopFinding] = []
     tips: dict[str, str] = {}
     incomplete = False
@@ -483,6 +542,7 @@ def judge_stop(
             subagent=agent_id is not None,
             handoff=handoff,
             overdue=overdue.get(name),
+            agent=agent,
         )
         findings.extend(found)
         incomplete = incomplete or not finished
@@ -582,12 +642,65 @@ def _judge_branch(
     subagent: bool,
     handoff: bool,
     overdue: CompletionKeep | None = None,
+    agent: AgentWorktree | None = None,
 ) -> tuple[list[StopFinding], bool]:
     """The findings on one branch, and whether every check could run.
 
     ``overdue`` is the branch's overdue completion keep: it holds the stop of the
-    session that owns or touched the branch, and of no other session.
+    session that owns or touched the branch, and of no other session. For a
+    sub-agent's own branch in the main worktree, or in a worktree that may be the
+    main one, every finding is reported with a note and none holds the stop.
     """
+    found, finished = _branch_findings(
+        repo,
+        record,
+        inventory,
+        config,
+        budget,
+        full=full,
+        subagent=subagent,
+        handoff=handoff,
+        overdue=overdue,
+        agent=agent,
+    )
+    note = _shared_checkout_note(record, budget, agent) if subagent and full else None
+    if note is None:
+        return found, finished
+    return [replace(f, advisory=True, note=f.note or note) for f in found], finished
+
+
+def _shared_checkout_note(
+    record: BranchRecord, budget: _Budget, agent: AgentWorktree | None
+) -> str | None:
+    """Why a sub-agent's findings on ``record`` are not its own; None when they are.
+
+    A branch with no worktree, or in a linked worktree known not to be the main
+    one, is the agent's to finish. One in the main worktree is the coordinator's.
+    When that cannot be told, the agent is not blamed for it: an unknown agent
+    worktree says so, an unknown main worktree says that.
+    """
+    in_main = _in_main_worktree(record, budget, agent)
+    if in_main is False:
+        return None
+    if agent is None:
+        return _AGENT_TREE_UNKNOWN_NOTE
+    return _SHARED_MAIN_NOTE if in_main else _MAIN_UNREADABLE_NOTE
+
+
+def _branch_findings(
+    repo: Path,
+    record: BranchRecord,
+    inventory: BranchInventory,
+    config: BranchesConfig,
+    budget: _Budget,
+    *,
+    full: bool,
+    subagent: bool,
+    handoff: bool,
+    overdue: CompletionKeep | None,
+    agent: AgentWorktree | None,
+) -> tuple[list[StopFinding], bool]:
+    """Every check on one branch, before a sub-agent's shared-checkout findings are eased."""
     tip = record.local_tip or ""
     findings: list[StopFinding] = []
     finished = True
@@ -615,7 +728,7 @@ def _judge_branch(
     if merged:
         if handoff or _is_kept(record, config):
             return findings, finished
-        in_main = _in_main_worktree(record, budget)
+        in_main = _in_main_worktree(record, budget, agent)
         if in_main is None:
             # Unknown main worktree (N883): the branch may be the main checkout's own, so
             # it is reported but never held, and no worktree removal is offered.
