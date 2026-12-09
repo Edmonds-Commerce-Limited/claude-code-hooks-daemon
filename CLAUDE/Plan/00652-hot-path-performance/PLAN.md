@@ -95,10 +95,12 @@ fallback (`--no-relay`) costs 340 to 480 ms per hook on this host; it only runs 
   py-spy and pyinstrument come from PyPI as a dev extra; hyperfine's route (crates.io `cargo install` into
   `untracked/`, or a pinned release binary) is put to the owner, and the entry point falls back to a subprocess
   timer without it. Acceptance: one command reproduces sections 1, 2 and 4 of MEASUREMENTS.md.
-- [ ] ⬜ **Task 1.2**: CI regression check: a `perf_sweep` test that runs the in-process benchmark on the standard
+- [x] ✅ **Task 1.2**: CI regression check: a `perf_sweep` test that runs the in-process benchmark on the standard
   payloads with the shipped example config and compares per-payload and per-handler CPU time with a stored baseline
   (`CLAUDE/Performance/hot-path-budget.json`), retrying a failing round once, as the start-up budget does.
   Acceptance: passes on main, fails on a planted `Config.load_or_default` in a Bash handler's `matches()`.
+  Delivered as `scripts/perf/hot_path_bench.py` (`run` and `check`, cProfile via `--profile`) and
+  `tests/integration/test_hot_path_budget.py`; first baseline on the example config in MEASUREMENTS.md section 8.
 
 ### Phase 2: Fix (TDD, one branch per hot spot, ranked order)
 
@@ -124,7 +126,7 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   input; `bash` handler time outside H1 down by at least 30%.
 - [ ] ⬜ **Task 2.6 (H6, H7)**: reuse a dispatch thread instead of starting one per chain if the timeout contract
   holds; cache `_to_snake_case`. Acceptance: `read` request p50 down by at least 1 ms; one config load at least 40%
-  cheaper.
+  cheaper. H7 done: one config load 61.35 to 25.73 ms CPU (MEASUREMENTS.md section 9); H6 open.
 
 ### Phase 3: Re-baseline
 

@@ -1,0 +1,20 @@
+{
+  "event": "PostToolUse",
+  "hook_input": {
+    "hook_event_name": "PostToolUse",
+    "session_id": "perf-bench-session",
+    "synthetic_source": "manual-probe",
+    "cwd": "${PROJECT}",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git status --short",
+      "description": "Show working tree status"
+    },
+    "tool_response": {
+      "stdout": " M src/claude_code_hooks_daemon/core/chain.py",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "config": ".claude/hooks-daemon.yaml.example",
+  "rounds": 15,
+  "warmup": 3,
+  "attempts": 2,
+  "request_cpu_ms": {
+    "bash": 40,
+    "edit": 20,
+    "post_bash": 15,
+    "read": 12,
+    "write1k": 40,
+    "write4k": 110,
+    "write16k": 300
+  },
+  "handler_cpu_ms": 10,
+  "handler_overrides": {
+    "write1k": {
+      "block-secret-file-read": 25
+    },
+    "write4k": {
+      "block-secret-file-read": 90
+    },
+    "write16k": {
+      "block-secret-file-read": 260
+    }
+  }
+}

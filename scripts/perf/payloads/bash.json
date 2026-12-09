@@ -1,0 +1,14 @@
+{
+  "event": "PreToolUse",
+  "hook_input": {
+    "hook_event_name": "PreToolUse",
+    "session_id": "perf-bench-session",
+    "synthetic_source": "manual-probe",
+    "cwd": "${PROJECT}",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git status --short",
+      "description": "Show working tree status"
+    }
+  }
+}
