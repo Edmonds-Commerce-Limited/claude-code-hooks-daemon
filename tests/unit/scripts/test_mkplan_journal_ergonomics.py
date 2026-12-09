@@ -283,3 +283,50 @@ class TestExistingInvocationsUnchanged:
         result = _run(plan_repo, "--journal", "42", "correction", "body.txt")
 
         assert result.returncode != 0
+
+
+class TestJournalLegacyShortFolderNumber:
+    """Issue 554: a legacy 3-digit folder (022-old) is addressable in any width."""
+
+    @pytest.fixture
+    def legacy_repo(self, plan_repo: Path) -> Path:
+        _make_plan_folder(plan_repo, "022-old")
+        _make_plan_folder(plan_repo, "00069-new")
+        return plan_repo
+
+    @pytest.mark.parametrize(
+        "plan", ["022", "22", "00022", "022-old", "00022-old", "22-old", "022-old/"]
+    )
+    def test_legacy_folder_is_resolved(self, legacy_repo: Path, plan: str) -> None:
+        result = _run(legacy_repo, "--journal", plan, "finding", "body.txt")
+
+        assert result.returncode == 0, result.stderr
+        folder = legacy_repo / "CLAUDE" / "Plan" / "022-old"
+        assert len(_entries_in(folder)) == 1
+
+    def test_padded_folder_still_resolved_by_short_number(self, legacy_repo: Path) -> None:
+        result = _run(legacy_repo, "--journal", "69", "finding", "body.txt")
+
+        assert result.returncode == 0, result.stderr
+
+    def test_wrong_slug_is_refused(self, legacy_repo: Path) -> None:
+        result = _run(legacy_repo, "--journal", "022-other", "finding", "body.txt")
+
+        assert result.returncode != 0
+        assert _entries_in(legacy_repo / "CLAUDE" / "Plan" / "022-old") == []
+
+    def test_ambiguous_widths_are_refused_naming_both(self, legacy_repo: Path) -> None:
+        _make_plan_folder(legacy_repo, "00022-newer")
+
+        result = _run(legacy_repo, "--journal", "22", "finding", "body.txt")
+
+        assert result.returncode != 0
+        assert "multiple plan folders" in result.stderr
+        assert "022-old" in result.stderr and "00022-newer" in result.stderr
+
+    def test_not_found_error_names_accepted_forms(self, legacy_repo: Path) -> None:
+        result = _run(legacy_repo, "--journal", "7", "finding", "body.txt")
+
+        assert result.returncode != 0
+        assert "no plan folder found" in result.stderr
+        assert "any zero-padding" in result.stderr
