@@ -23,10 +23,10 @@
     {
       "id": "G1-03",
       "group": "G1",
-      "statement": "The launch walk takes CLAUDE.md and CLAUDE.local.md from the working directory and every directory above it.",
+      "statement": "The launch walk takes CLAUDE.md and CLAUDE.local.md from the working directory and the directories above it.",
       "anchor": {
         "heading": "how-claude-md-files-load",
-        "quote": "Claude Code loads `CLAUDE.md` and `CLAUDE.local.md` from your current working directory and every directory above it."
+        "quote": "Claude Code loads `CLAUDE.md` and `CLAUDE.local.md` from your current working directory and the directories above it."
       },
       "min_claude_code_version": null
     },

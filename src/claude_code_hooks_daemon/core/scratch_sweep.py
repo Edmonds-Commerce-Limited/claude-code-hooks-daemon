@@ -509,8 +509,15 @@ def _run(
         notes.append(NO_BIRTH_NOTE)
     stopped = sum(not row.walk_complete for row in rows)
     reasons: list[str] = []
-    # Reasons that only defer the entries not walked to the end (issue #608).
+    # Reasons that only defer the entries not walked to the end (issue #608), and the
+    # ones that block the whole run: each reason is filed in its kind where it is made.
     deferring: list[str] = []
+    blocking: list[str] = []
+
+    def block(reason: str) -> None:
+        reasons.append(reason)
+        blocking.append(reason)
+
     if stopped:
         noun = "entry" if stopped == 1 else "entries"
         deferring.append(f"{stopped} {noun} not walked to the end")
@@ -520,11 +527,11 @@ def _run(
         notes.append(dependencies.deferred)
     reasons.extend(deferring)
     if liveness_unknown:
-        reasons.append(liveness_unknown)
+        block(liveness_unknown)
     if tracked is None:
-        reasons.append("the project's tracked files under the root could not be listed")
+        block("the project's tracked files under the root could not be listed")
     if references.unknown:
-        reasons.append(references.unknown)
+        block(references.unknown)
     if dependency_unknown:
         if ctx.evacuating:
             # A worktree evacuation archives every entry restorably and never deletes one,
@@ -533,12 +540,14 @@ def _run(
             # name is the files beside it plus refs in a git dir archiving never touches.
             notes.append(dependency_unknown)
         else:
-            reasons.append(dependency_unknown)
+            block(dependency_unknown)
     for sub in sessions:
         if not sub.complete:
-            reasons.append(f"session directory {Path(sub.root).name} is incomplete")
-            if not blocking_reasons(sub):
-                deferring.append(reasons[-1])
+            incomplete = f"session directory {Path(sub.root).name} is incomplete"
+            if blocking_reasons(sub):
+                block(incomplete)
+            else:
+                reasons.append(incomplete)
     return SweepReport(
         str(root),
         tuple(rows),
@@ -547,7 +556,7 @@ def _run(
         tuple(notes),
         sessions=tuple(sessions),
         identity=None if container is None else container.identity,
-        blocking=tuple(reason for reason in reasons if reason not in deferring),
+        blocking=tuple(blocking),
         resume_from=next_start,
     )
 

@@ -292,11 +292,11 @@ class PlaybookGenerator:
                     continue
 
                 from claude_code_hooks_daemon.handlers.registry import (
-                    _to_snake_case,
                     config_skip_reason,
+                    handler_config_key,
                 )
 
-                config_key = _to_snake_case(handler_class_name)
+                config_key = handler_config_key(handler_class_name)
                 handler_config = event_config.get(config_key, {})
 
                 # An absent block defers to the handler's declared default,

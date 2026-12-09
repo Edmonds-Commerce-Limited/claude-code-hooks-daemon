@@ -1,0 +1,48 @@
+# Added at the v3.79.0 release documentation review (Step 7): Plan 00637 Phase 4
+# replaced the single-reviewer, bundle-writing branch removal route with three
+# votes, and plan-qa / docs-qa changed their exit code.
+version: "3.79.0"
+
+truth_changes:
+  - topic: git-safety
+    id: branch-delete-recovery
+    was: >
+      A branch whose work no proof clears is removed through
+      `hooks-daemon branch-reject request <name>`, one reviewer verdict and a
+      human or coordinator-seat step; the removal writes and verifies a
+      recovery bundle (tier `rejected-bundled`, config key
+      `branches.reject.bundle_dir`), and unproven work is never deleted by
+      the command.
+    now: >
+      Removing a branch no proof clears takes three votes and no human step:
+      the requester's reasons, an Opus-or-above defender, and an
+      Opus-or-above decider; a concession deletes the branch, local and
+      remote, on any seat. No recovery bundle is written: the removal tier is
+      `rejected-voted`, and the ledger line and `branch-reject report` line
+      (branch, tip, each vote, the reasons) are the only record.
+      `branches.reject.bundle_dir` and `branches.reject.two_reviewer_after`
+      are removed from the config.
+
+  - topic: git-safety
+    was: >
+      `hooks-daemon branch-reject request <name> [--remote-only]` takes no
+      statement of why the branch should be deleted, and a branch can be
+      parked or re-parked for as long as its reason changes.
+    now: >
+      `branch-reject request` requires `--reasons '<why the branch should be
+      deleted>'` (not empty, at most 1000 characters, no control character).
+      Parking is time-boxed: the park clock belongs to the work and survives a
+      re-park, an unpark and a rename; past `branches.parked.max_age_days` in
+      total a re-park is refused. A branch waiting on a named blocker is
+      recorded with `hooks-daemon branch-block` instead, which pauses the
+      clock.
+
+  - topic: daemon-cli
+    was: >
+      `bin/hooks-daemon plan-qa` and `bin/hooks-daemon docs-qa` exit 1
+      whenever they report any finding.
+    now: >
+      They exit 1 only when at least one block-level finding exists; a run with
+      only advise-level findings exits 0. Exit 2 (operational error) is
+      unchanged. A script that wants advice to fail it reads the `--json`
+      output.

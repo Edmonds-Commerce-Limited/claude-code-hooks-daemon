@@ -563,15 +563,7 @@ def staged_marker_report(root: Path) -> str | None:
     Raises:
         ConflictScanError: git could not answer, so nothing can be said.
     """
-    try:
-        findings, problems = _findings(
-            root, root, _Source(working_tree=False), lambda _root, _path: False
-        )
-    except _UnreadableTree as exc:
-        raise ConflictScanError(str(exc)) from exc
-    if problems:
-        raise ConflictScanError("; ".join(str(problem) for problem in problems))
-    return _findings_block(findings) if findings else None
+    return _marker_report(root, _Source(working_tree=False))
 
 
 def range_marker_report(root: Path, base: str) -> str | None:
@@ -583,10 +575,17 @@ def range_marker_report(root: Path, base: str) -> str | None:
     Raises:
         ConflictScanError: git could not answer, so nothing can be said.
     """
+    return _marker_report(root, _Source(working_tree=False, base=base))
+
+
+def _marker_report(root: Path, source: _Source) -> str | None:
+    """The report of conflict markers on the lines ``source`` adds in ``root``; None when clean.
+
+    Raises:
+        ConflictScanError: git could not answer, so nothing can be said.
+    """
     try:
-        findings, problems = _findings(
-            root, root, _Source(working_tree=False, base=base), lambda _root, _path: False
-        )
+        findings, problems = _findings(root, root, source, lambda _root, _path: False)
     except _UnreadableTree as exc:
         raise ConflictScanError(str(exc)) from exc
     if problems:
