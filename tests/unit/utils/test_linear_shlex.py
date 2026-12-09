@@ -38,6 +38,22 @@ _CORPUS = (
 )
 
 
+def _bash_and_stdlib_agree_on_comments(text: str) -> bool:
+    """True when every ``#`` in ``text`` is one both lexers read alike.
+
+    The stdlib starts a comment at a ``#`` anywhere outside quotes; bash, and
+    so :class:`LinearShlex`, only where a word begins (issue #609). The two
+    agree on a ``#`` that opens the text or follows unescaped whitespace.
+    """
+    for index, char in enumerate(text):
+        if char != "#" or index == 0:
+            continue
+        before = text[index - 1]
+        if before not in " \t\n" or (index >= 2 and text[index - 2] == "\\"):
+            return False
+    return True
+
+
 def _tokens(
     lexer_cls: type[shlex.shlex], text: str, configuration: tuple[bool, bool, bool]
 ) -> list[str] | str:
@@ -88,6 +104,8 @@ class TestTokensMatchTheStdlib:
         mismatches = []
         for _ in range(3000):
             text = "".join(generator.choice(_ALPHABET) for _ in range(generator.randint(0, 24)))
+            if not _bash_and_stdlib_agree_on_comments(text):
+                continue
             ours = _tokens(LinearShlex, text, configuration)
             theirs = _tokens(shlex.shlex, text, configuration)
             if ours != theirs:
@@ -109,6 +127,8 @@ class TestTokensMatchTheStdlib:
         generator = random.Random(483197)
         for _ in range(3000):
             text = "".join(generator.choice(_ALPHABET) for _ in range(generator.randint(0, 24)))
+            if not _bash_and_stdlib_agree_on_comments(text):
+                continue
             try:
                 expected: list[str] | str = shlex.split(text)
             except ValueError as exc:
@@ -124,6 +144,41 @@ class TestTokensMatchTheStdlib:
         lexer.whitespace_split = True
         assert lexer.get_token() == "alpha"
         assert lexer.token == ""
+
+
+class TestACommentStartsOnlyWhereAWordBegins:
+    """Bash's rule, not the stdlib's: a mid-word ``#`` is text (issue #609)."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            pytest.param("echo ${p#*x} done", ["echo", "${p#*x}", "done"], id="prefix-strip"),
+            pytest.param("echo ${x##y} ${#arr}", ["echo", "${x##y}", "${#arr}"], id="expansions"),
+            pytest.param("echo a#b", ["echo", "a#b"], id="mid-word"),
+            pytest.param('echo "a#b"', ["echo", "a#b"], id="quoted"),
+            pytest.param('echo "a"#b', ["echo", "a#b"], id="after-a-closing-quote"),
+            pytest.param("echo a\\ #b", ["echo", "a #b"], id="after-an-escaped-space"),
+            pytest.param("echo a # c\necho b", ["echo", "a", "echo", "b"], id="trailing-comment"),
+            pytest.param("#c\necho b", ["echo", "b"], id="leading-comment"),
+            pytest.param("echo a\t#c", ["echo", "a"], id="after-a-tab"),
+        ],
+    )
+    def test_split_with_comments(self, text: str, expected: list[str]) -> None:
+        assert split(text, comments=True) == expected
+
+    def test_a_metacharacter_ends_a_word_so_a_hash_after_it_is_a_comment(self) -> None:
+        lexer = LinearShlex("a;#c\nb", posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        assert list(lexer) == ["a", ";", "b"]
+
+    def test_a_brace_is_no_word_boundary_even_as_punctuation(self) -> None:
+        lexer = LinearShlex("{#x} y", posix=True, punctuation_chars="(){}")
+        lexer.whitespace_split = True
+        assert list(lexer) == ["{", "#x", "}", "y"]
+
+    def test_without_whitespace_split_an_expansion_keeps_its_hash(self) -> None:
+        lexer = LinearShlex("${#arr} # c", posix=True)
+        assert "#" in list(lexer)
 
 
 class TestCostIsLinearInTokenLength:
