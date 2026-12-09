@@ -173,6 +173,10 @@ _DEFAULTS_ARE_INTENDED: dict[tuple[str, str], str] = {
         "declares no options; it reads the config it reports on itself"
     ),
     ("daemon/cli.py", "GitFilemodeCheckerHandler"): "declares no options",
+    ("handlers/session_start/optimal_config_checker.py", "ContractStalenessHandler"): (
+        "used only for its installed_version_reader probe (claude --version, cached); "
+        "no configured option affects that probe"
+    ),
 }
 
 
