@@ -151,6 +151,55 @@ class TestPaddingCannotHideASplitName:
         assert _verdict(project, command) is Decision.DENY
 
 
+_PAD = (
+    " ".join(f"p={n};" for n in range(MAX_WORD_SPELLINGS))
+    + " echo "
+    + " ".join(["$p"] * 300)
+    + "; "
+)
+
+
+class TestDeadAssignmentsCannotDisplaceTheLiveValue:
+    """A padded command whose later assignment bash never keeps is still denied."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            _PAD + f"x={_HEAD}; y={_TAIL}; cat $x$y",
+            f"x={_HEAD}; y={_TAIL}; cat $x$y; x=zz",
+            _PAD + f"x={_HEAD}; y={_TAIL}; x=zz true; cat $x$y",
+            _PAD + f"x={_HEAD}; y={_TAIL}; (x=zz); cat $x$y",
+            _PAD + f"x={_HEAD}; y={_TAIL}; false && x=zz; cat $x$y",
+            _PAD + f"x={_HEAD}; y={_TAIL}; if false; then x=zz; fi; cat $x$y",
+            _PAD + f"x={_HEAD}; y={_TAIL}; f() {{ x=zz; }}; cat $x$y",
+            _PAD + f"for i in 1 2; do cat $x$y; x={_HEAD}; y={_TAIL}; done",
+            f"x={_HEAD}; y={_TAIL}; unset x; x={_HEAD}; cat $x$y",
+            f"x={_HEAD}; y={_TAIL}; x=zz true; cat $x$y",
+            " ".join(f"a={n};" for n in range(20))
+            + f" a=demo; b=.; c={_HEAD[5:]}; d={_TAIL}; cat $a$b$c$d",
+        ],
+    )
+    def test_denied(self, project: Path, command: str) -> None:
+        assert _verdict(project, command) is Decision.DENY
+
+    def test_clean_twin_stays_allowed(self, project: Path) -> None:
+        command = _PAD + "x=sub/pla; y=in.txt; false && x=zz; cat $x$y"
+        assert _verdict(project, command) is Decision.ALLOW
+
+    def test_many_words_are_judged_fast(self, project: Path) -> None:
+        count = 2000
+        command = (
+            " ".join(f"v{n}=a{n};" for n in range(count))
+            + " echo "
+            + " ".join(f"$v{n}x" for n in range(count))
+        )
+        _verdict(project, "echo warm")
+        started = time.monotonic()
+        verdict = _verdict(project, command)
+        assert time.monotonic() - started < scaled_seconds(10.0)
+        assert verdict is Decision.ALLOW
+
+
 class TestOrdinaryReassignmentIsAllowed:
     """A cap on spellings bounds the work; it never denies a command on its own."""
 

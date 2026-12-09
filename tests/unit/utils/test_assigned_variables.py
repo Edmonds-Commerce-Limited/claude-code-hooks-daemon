@@ -117,10 +117,20 @@ class TestBoundedWork:
         assert time.monotonic() - started < scaled_seconds(0.2)
 
     def test_spelling_stops_at_the_command_cap(self) -> None:
+        count = 100
+        assignments = "; ".join(f"x=a{n}; y=b{n}" for n in range(count))
+        command = assignments + "; echo $x$y"
+        asked: list[str] = []
+        assigned_variable_views(command, lambda spelling: asked.append(spelling) is None)
+        baseline = 1 + 2 * count
+        assert len(asked) <= baseline + MAX_SPELLINGS
+        assert len(asked) < count * count
+
+    def test_a_counter_past_the_cap_is_spelled_once_per_value(self) -> None:
         command = "; ".join(f"i={n}" for n in range(MAX_SPELLINGS + 50)) + "; echo $i"
         asked: list[str] = []
         assigned_variable_views(command, lambda spelling: asked.append(spelling) is None)
-        assert len(asked) == MAX_SPELLINGS + 1
+        assert len(asked) == MAX_SPELLINGS + 50
 
 
 class TestLatestValueBaseline:
@@ -161,6 +171,54 @@ class TestLatestValueBaseline:
         started = time.monotonic()
         assigned_variable_views(command, lambda _spelling: False)
         assert time.monotonic() - started < scaled_seconds(1.0)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "x=ab; y=cd; x=zz true; cat $x$y",
+            "x=ab; y=cd; (x=zz); cat $x$y",
+            "x=ab; y=cd; echo $(x=zz); cat $x$y",
+        ],
+    )
+    def test_prefix_and_subshell_assignments_keep_the_outer_latest_value(
+        self, command: str
+    ) -> None:
+        asked: list[str] = []
+        assigned_variable_views(command, lambda spelling: asked.append(spelling) is None)
+        assert asked[0] == "abcd"
+        assert "zzcd" in asked
+
+    def test_a_reference_inside_the_subshell_sees_its_assignment(self) -> None:
+        asked: list[str] = []
+        command = "x=ab; (x=zz; echo $x); echo $x"
+        assigned_variable_views(command, lambda spelling: asked.append(spelling) is None)
+        assert asked[0] == "zz"
+        assert "ab" in asked
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "x=ab; y=cd; false && x=zz; cat $x$y",
+            "x=ab; y=cd; if false; then x=zz; fi; cat $x$y",
+            "x=ab; y=cd; f() { x=zz; }; cat $x$y",
+        ],
+    )
+    def test_a_dead_assignment_does_not_hide_the_live_value(self, command: str) -> None:
+        views = assigned_variable_views(command, lambda spelling: spelling == "abcd")
+        assert views == [command.replace("$x$y", "abcd")]
+
+    def test_a_loop_reference_before_its_assignments_takes_the_final_values(self) -> None:
+        asked: list[str] = []
+        command = "for i in 1 2; do cat $x$y; x=ab; y=cd; done"
+        assigned_variable_views(command, lambda spelling: asked.append(spelling) is None)
+        assert asked[0] == "abcd"
+
+    def test_a_dead_assignment_past_the_padding_is_still_varied(self) -> None:
+        values = "; ".join(f"p=v{n}" for n in range(MAX_WORD_SPELLINGS))
+        padding = " ".join(["$p"] * 300)
+        command = f"{values}; echo {padding}; x=ab; y=cd; false && x=zz; cat $x$y"
+        views = assigned_variable_views(command, lambda spelling: spelling == "abcd")
+        assert views == [command.replace("$x$y", "abcd")]
 
     def test_no_dollar_means_no_view(self) -> None:
         assert assigned_variable_views("x=ab; cat x") == []
