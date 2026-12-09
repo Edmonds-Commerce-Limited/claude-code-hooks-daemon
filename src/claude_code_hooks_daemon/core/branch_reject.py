@@ -32,13 +32,22 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from claude_code_hooks_daemon.config.models import BranchRejectConfig
+from claude_code_hooks_daemon.config.models import BranchesConfig, BranchRejectConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.branch_keep import (
+    BranchKeepError,
+    CompletionKeep,
+    cite_completion,
+    completion_due,
+    completion_ended,
+    completion_lapsed,
+    extend_completion,
+)
 from claude_code_hooks_daemon.core.branch_records import branch_identities, identity
 from claude_code_hooks_daemon.core.branch_reject_markers import (
     DECIDER_AGENT_TYPE,
@@ -112,6 +121,8 @@ _DISPATCHES = "dispatches"
 _VERDICTS = "verdicts"
 _KEEPS = "keeps"
 _STOPS = "stops"
+#: Completion records a vote-3 ``complete`` writes (Plan 00637 D7).
+_COMPLETIONS = "completions"
 #: Shared single-use and rate state (RULINGS Q8): one marker per used verdict id, one
 #: per used reviewer agent, and one per removal git refused. Under the MAIN checkout's
 #: state directory, so every worktree and every commit a checkout is switched to reads
@@ -855,6 +866,46 @@ class RejectStore:
     def keeps(self) -> list[KeepRecord]:
         return [KeepRecord.from_dict(data) for data in self._all(_KEEPS)]
 
+    def write_completion(self, keep: CompletionKeep) -> None:
+        """Write (or rewrite, on a citation or an extension) one completion record."""
+        self._write(_COMPLETIONS, keep.verdict_id, {"schema": SCHEMA_VERSION, **keep.to_dict()})
+
+    def withdraw_completion(self, verdict_id: str) -> bool:
+        """Remove the completion record a withdrawn verdict wrote; True when one was removed.
+
+        Raises RejectError when it cannot be removed.
+        """
+        path = self._path(_COMPLETIONS, verdict_id)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise RejectError(f"could not withdraw {path}: {exc}") from exc
+        return True
+
+    def completions(self) -> list[CompletionKeep]:
+        """Every standing completion record; raises RejectError on damage or a misnamed file.
+
+        A record whose verdict has a failure record on file is void: a failure is only
+        recorded for a nonce whose verdict does not stand (withdrawn, or never counted),
+        so a crash between recording a withdrawal and removing the record never leaves
+        a withdrawn complete holding the work.
+        """
+        records: list[CompletionKeep] = []
+        for path, data in self._all_with_paths(_COMPLETIONS):
+            _schema(data)
+            try:
+                record = CompletionKeep.from_dict({k: v for k, v in data.items() if k != "schema"})
+            except BranchKeepError as exc:
+                raise RejectError(f"{path}: {exc}") from exc
+            if record.verdict_id != path.stem:
+                raise RejectError(f"the completion record {path} is not named by its verdict id")
+            if self._path(_FAILURES, record.verdict_id).exists():
+                continue
+            records.append(record)
+        return records
+
     def claim_consumed(self, records: Sequence[ConsumedRecord]) -> None:
         """Create every verdict's and every reviewer agent's marker EXCLUSIVELY.
 
@@ -922,6 +973,9 @@ class RejectRoute:
     #: ``protected_ref``. A caller whose ``protected_ref`` may be an integration line
     #: must set it, since rejected work is never judged against a line.
     default_ref: str | None = None
+    #: Days a vote-3 ``complete`` stays final before its completion work is overdue: the
+    #: keep date rule (``branches.merged.max_age_days``, Plan 00641; D7).
+    completion_days: int = field(default_factory=lambda: completion_days(BranchesConfig()))
 
 
 # --- the inventory -------------------------------------------------------------------
@@ -1262,7 +1316,19 @@ def same_work(
     The one relation the keep history and the unresolved-attempt count both use, so a
     rename or an empty commit on top earns no fresh start (RULINGS.md Q5).
     """
-    return branch == other_branch or tip == other_tip or bool(set(commits) & set(other_commits))
+    return branch == other_branch or same_commits(tip, commits, other_tip, other_commits)
+
+
+def same_commits(
+    tip: str, commits: Iterable[str], other_tip: str, other_commits: Iterable[str]
+) -> bool:
+    """Whether two pieces of work share a tip or a unique commit, whatever their names.
+
+    The relation a completion record uses (D7): the record binds the WORK it was written
+    for, so a renamed or extended copy of that work is found and a name reused for
+    other work is not.
+    """
+    return tip == other_tip or bool(set(commits) & set(other_commits))
 
 
 def related_keeps(
@@ -1274,6 +1340,218 @@ def related_keeps(
         for keep in keeps
         if same_work(branch, tip, inventory.commits, keep.branch, keep.tip, keep.commits)
     ]
+
+
+# --- completion records: a vote-3 ``complete`` is work that must end (Plan 00637 D7) ---
+
+
+def completion_days(branches: BranchesConfig) -> int:
+    """How long a vote-3 ``complete`` stays final: the keep date rule (Plan 00641)."""
+    return branches.effective_pool_max_age("merged")
+
+
+def _date(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, tz=UTC).strftime("%Y-%m-%d")
+
+
+def cite_command(branch: str) -> str:
+    """The command that files a kept branch's completion work under a plan task or issue."""
+    return f"hooks-daemon branch-reject cite {branch} --work 'Plan NNNNN Task X.Y' (or '#N')"
+
+
+def related_completions(
+    store: RejectStore, tip: str, commits: Iterable[str], *, remote: str
+) -> list[CompletionKeep]:
+    """Completion records on the same WORK (:func:`same_commits`) in this scope.
+
+    Never matched by name: a name reused for other work is not the kept work.
+    """
+    wanted = tuple(commits)
+    return [
+        keep
+        for keep in store.completions()
+        if keep.remote == remote and same_commits(tip, wanted, keep.tip, keep.commits)
+    ]
+
+
+@dataclass(frozen=True)
+class VoteEpoch:
+    """Where the vote on one piece of work starts.
+
+    Votes, keeps and requests from before ``since`` belong to a decision whose
+    completion record lapsed: they are history, not votes on this round.
+    """
+
+    since: float = 0.0
+    #: The overdue record, quoted to the next votes; empty when there is none.
+    evidence: str = ""
+    #: Why no vote runs: a live completion record holds the work; empty when none does.
+    #: Raised after the tip's own refusals, so a withdrawn decision still names itself.
+    refusal: str = ""
+
+
+def vote_epoch(
+    store: RejectStore,
+    tip: str,
+    commits: Iterable[str],
+    *,
+    remote: str,
+    now: float,
+    days: int,
+) -> VoteEpoch:
+    """The start of this work's current vote, and the refusal while a keep is live.
+
+    While a related completion record is live, vote 3's ``complete`` is final for the
+    same WORK, whatever commit was added since (an empty commit earns no new vote).
+    Once every related record is past its date, merged or not and moved or not,
+    finality lapses and the work returns to the vote with the overdue record as
+    evidence. Raises RejectError on a damaged record.
+    """
+    related = related_completions(store, tip, commits, remote=remote)
+    live = [keep for keep in related if not completion_lapsed(keep, now=now, max_age_days=days)]
+    if live:
+        keep = max(live, key=lambda candidate: candidate.recorded_at)
+        due = completion_due(keep, max_age_days=days)
+        cite = "" if keep.citation else f"; file that work first: {cite_command(keep.branch)}"
+        return VoteEpoch(
+            refusal=f"vote 3 answered complete for this work ({keep.branch} at {keep.tip[:12]}, kept "
+            f"on {_date(keep.recorded_at)}); until its completion date {_date(due)} that "
+            "decision is final for the same work, so a new or empty commit earns no new vote: "
+            f"finish the work and merge it{cite}"
+        )
+    if not related:
+        return VoteEpoch()
+    keep = max(related, key=lambda candidate: completion_due(candidate, max_age_days=days))
+    due = completion_due(keep, max_age_days=days)
+    cited = keep.citation or "no completion work cited"
+    return VoteEpoch(
+        since=due,
+        evidence=(
+            f"kept on {_date(keep.recorded_at)} for completion ({cited}), not completed by "
+            f"{_date(due)}: the keep is overdue, so this work is voted on again"
+        ),
+    )
+
+
+def _named_completion(
+    store: RejectStore, repo: Path, branch: str, *, remote: str, default_refs: Sequence[str]
+) -> CompletionKeep:
+    """The newest record of ``branch`` in this scope whose work has not ended.
+
+    A record of an earlier piece of work under the same name (merged, deleted, or the
+    name reused) is not this branch's completion work.
+    """
+    try:
+        named = [
+            keep
+            for keep in store.completions()
+            if keep.branch == branch
+            and keep.remote == remote
+            and not completion_ended(repo, keep, default_refs=default_refs)
+        ]
+    except BranchKeepError as exc:
+        raise RejectError(f"cannot tell whether {branch}'s kept work has ended: {exc}") from exc
+    if not named:
+        raise RejectRefusedError(
+            f"{branch} has no standing completion record: only a vote-3 `complete` keeps a "
+            "branch for completion, and that keep ends when its work merges or the branch "
+            "no longer holds it"
+        )
+    return max(named, key=lambda keep: keep.recorded_at)
+
+
+def cite_kept_branch(
+    store: RejectStore,
+    repo: Path,
+    branch: str,
+    citation: str,
+    *,
+    remote: str = "",
+    default_refs: Sequence[str],
+) -> CompletionKeep:
+    """Cite the plan task or issue that holds the newest completion work of ``branch``.
+
+    Raises RejectRefusedError when there is no standing record or the citation is not a
+    plan task or issue, and RejectError on a damaged store or an unanswered git read.
+    """
+    keep = _named_completion(store, repo, branch, remote=remote, default_refs=default_refs)
+    try:
+        cited = cite_completion(keep, citation)
+    except BranchKeepError as exc:
+        raise RejectRefusedError(str(exc)) from exc
+    store.write_completion(cited)
+    return cited
+
+
+def extend_kept_branch(
+    store: RejectStore,
+    repo: Path,
+    branch: str,
+    reason: str,
+    *,
+    remote: str = "",
+    default_refs: Sequence[str],
+    now: float,
+    days: int,
+) -> CompletionKeep:
+    """Grant the one extension of the newest completion record of ``branch``.
+
+    Raises RejectRefusedError when there is no standing record, it was extended already,
+    it is overdue or the reason is unusable; RejectError on a damaged store or an
+    unanswered git read.
+    """
+    keep = _named_completion(store, repo, branch, remote=remote, default_refs=default_refs)
+    try:
+        extended = extend_completion(keep, reason=reason, now=now, max_age_days=days)
+    except BranchKeepError as exc:
+        raise RejectRefusedError(str(exc)) from exc
+    store.write_completion(extended)
+    return extended
+
+
+def overdue_keep(
+    store: RejectStore,
+    repo: Path,
+    branch: str,
+    *,
+    default_refs: Sequence[str],
+    now: float,
+    days: int,
+) -> CompletionKeep | None:
+    """The overdue completion record holding the local branch ``branch``, or None.
+
+    Every record naming ``branch`` counts, local or remote-only (``--remote-only``): the
+    local branch is held by any of them whose kept work it still carries
+    (:func:`completion_ended` judged on ``refs/heads/<branch>``). A record of earlier work
+    under the same name, merged or deleted, holds nothing.
+
+    None when the newest such record is still live, or once a ``branch-reject request``
+    on the same work (either scope) was lodged after its date: the work is then in the
+    vote, which is one of the two ways an overdue keep is addressed (merging is the
+    other). Raises RejectError on a damaged store or an unanswered git read.
+    """
+    local = f"refs/heads/{branch}"
+    try:
+        held = [
+            keep
+            for keep in store.completions()
+            if keep.branch == branch
+            and not completion_ended(repo, keep, default_refs=default_refs, ref=local)
+        ]
+    except BranchKeepError as exc:
+        raise RejectError(f"cannot tell whether {branch}'s kept work has ended: {exc}") from exc
+    if not held:
+        return None
+    keep = max(held, key=lambda candidate: completion_due(candidate, max_age_days=days))
+    if not completion_lapsed(keep, now=now, max_age_days=days):
+        return None
+    due = completion_due(keep, max_age_days=days)
+    lodged = any(
+        request.created_at >= due
+        and same_commits(keep.tip, keep.commits, request.tip, request.inventory.commits)
+        for request in store.requests()
+    )
+    return None if lodged else keep
 
 
 def _resolved_by_own_verdict(store: RejectStore, request: RejectRequest) -> bool:
@@ -1299,11 +1577,14 @@ def unresolved_attempts(
     *,
     remote: str = "",
     vote: int | None = None,
+    since: float = 0.0,
 ) -> int:
     """Reviews of this WORK, in this scope, that were dispatched and ended with no verdict.
 
     ``remote`` is the scope (N763): a local review and a remote one are separate
     attempts. ``vote`` counts only that vote's requests; None counts every vote.
+    Requests made before ``since`` (a lapsed decision's round, :func:`vote_epoch`) do
+    not count.
 
     Derived, not only recorded: every dispatch with no verdict counts, which covers a
     failed reply, a killed reviewer that never stopped, a withdrawn verdict and a
@@ -1322,6 +1603,8 @@ def unresolved_attempts(
             raise RejectError(f"the request file for {nonce[:12]} is not named by its nonce")
         if request.remote != remote or (vote is not None and request.vote != vote):
             continue
+        if request.created_at < since:
+            continue
         related = same_work(
             branch, tip, inventory.commits, request.branch, request.tip, request.inventory.commits
         )
@@ -1330,7 +1613,9 @@ def unresolved_attempts(
     return unresolved
 
 
-def live_decider_requests(store: RejectStore, tip: str, *, remote: str = "") -> list[RejectRequest]:
+def live_decider_requests(
+    store: RejectStore, tip: str, *, remote: str = "", since: float = 0.0
+) -> list[RejectRequest]:
     """Vote-3 requests on this tip and scope that can still yield, or already hold, a verdict.
 
     One decider decides a tip, so a second live one is a re-roll of the first. A request
@@ -1338,7 +1623,8 @@ def live_decider_requests(store: RejectStore, tip: str, *, remote: str = "") -> 
     (a failed reply, or a verdict withdrawn by a later stop): a stopped nonce can never
     gain a verdict. An undispatched request and a decider still running are live, and so
     is one that never stopped. The branch name is not compared, so a rename of the same
-    tip shares the one decider. Raises RejectError on any damaged record.
+    tip shares the one decider. A request made before ``since`` belongs to a lapsed
+    round (:func:`vote_epoch`) and is no rival. Raises RejectError on any damaged record.
     """
     return [
         request
@@ -1346,12 +1632,13 @@ def live_decider_requests(store: RejectStore, tip: str, *, remote: str = "") -> 
         if request.vote == VOTE_DECIDE
         and request.tip == tip
         and request.remote == remote
+        and request.created_at >= since
         and not (store.stopped(request.nonce) and store.read_verdict(request.nonce) is None)
     ]
 
 
 def withdrawn_requests(
-    store: RejectStore, tip: str, *, remote: str, vote: int
+    store: RejectStore, tip: str, *, remote: str, vote: int, since: float = 0.0
 ) -> list[RejectRequest]:
     """Requests of this vote on this tip and scope whose given verdict was withdrawn.
 
@@ -1368,14 +1655,21 @@ def withdrawn_requests(
         request = store.read_request(record.nonce)
         if request is None:
             raise RejectError(f"the withdrawn verdict {record.nonce[:12]} has no request")
-        if request.tip == tip and request.remote == remote and request.vote == vote:
+        if (
+            request.tip == tip
+            and request.remote == remote
+            and request.vote == vote
+            and request.created_at >= since
+        ):
             found.append(request)
     return found
 
 
-def _withdrawn_decision_refusal(store: RejectStore, tip: str, *, remote: str) -> str:
+def _withdrawn_decision_refusal(
+    store: RejectStore, tip: str, *, remote: str, since: float = 0.0
+) -> str:
     """Why vote 3 is closed on this tip by a withdrawn decision; empty when it is not."""
-    withdrawn = withdrawn_requests(store, tip, remote=remote, vote=VOTE_DECIDE)
+    withdrawn = withdrawn_requests(store, tip, remote=remote, vote=VOTE_DECIDE, since=since)
     if not withdrawn:
         return ""
     return (
@@ -1386,11 +1680,13 @@ def _withdrawn_decision_refusal(store: RejectStore, tip: str, *, remote: str) ->
     )
 
 
-def _pending_decider_refusal(store: RejectStore, tip: str, *, remote: str) -> str:
+def _pending_decider_refusal(
+    store: RejectStore, tip: str, *, remote: str, since: float = 0.0
+) -> str:
     """Why a new vote-3 request on this tip is refused; empty when none is pending."""
     pending = [
         request
-        for request in live_decider_requests(store, tip, remote=remote)
+        for request in live_decider_requests(store, tip, remote=remote, since=since)
         if store.read_verdict(request.nonce) is None
     ]
     if not pending:
@@ -1426,8 +1722,52 @@ def plan_vote(
     *,
     remote: str = "",
     decider_required: str = "",
+    now: float | None = None,
+    keep_days: int | None = None,
 ) -> VotePlan:
     """Which vote a request for this tip dispatches; raises RejectRefusedError when none.
+
+    First the work's completion records (:func:`vote_epoch`, D7): a live one refuses
+    for the same WORK; an overdue one starts a new round, in which only votes from
+    after its date count and its record is quoted as evidence. ``now`` defaults to the
+    clock and ``keep_days`` to the default keep date rule.
+    """
+    epoch = vote_epoch(
+        store,
+        tip,
+        inventory.commits,
+        remote=remote,
+        now=datetime.now(tz=UTC).timestamp() if now is None else now,
+        days=completion_days(BranchesConfig()) if keep_days is None else keep_days,
+    )
+    plan = _next_vote(
+        store,
+        branch,
+        tip,
+        inventory,
+        remote=remote,
+        decider_required=decider_required,
+        since=epoch.since,
+        live_refusal=epoch.refusal,
+    )
+    if not epoch.evidence:
+        return plan
+    evidence = f"{plan.evidence}; {epoch.evidence}" if plan.evidence else epoch.evidence
+    return replace(plan, evidence=evidence)
+
+
+def _next_vote(
+    store: RejectStore,
+    branch: str,
+    tip: str,
+    inventory: Inventory,
+    *,
+    remote: str,
+    decider_required: str,
+    since: float,
+    live_refusal: str,
+) -> VotePlan:
+    """The vote of :func:`plan_vote` within one round (votes from ``since`` on).
 
     A vote-3 decision on the tip is final, either way. Vote 3 is required after a vote-2
     keep, after a concession while ``decider_required`` names unresolved review threads
@@ -1438,7 +1778,7 @@ def plan_vote(
     human. Earlier keeps on other tips of the same work never close the route: they
     prime the defender (D7 replaces the old two-keep lock).
     """
-    on_tip = store.verdicts_for(branch, tip, remote=remote)
+    on_tip = [v for v in store.verdicts_for(branch, tip, remote=remote) if v.issued_at >= since]
     decided = [v for v in on_tip if v.vote == VOTE_DECIDE]
     if any(v.overall == DECISION_COMPLETE for v in decided):
         raise RejectRefusedError(
@@ -1449,20 +1789,22 @@ def plan_vote(
         raise RejectRefusedError(
             f"vote 3 already answered remove on tip {tip[:12]}; run delete-branch for it"
         )
-    closed = _withdrawn_decision_refusal(store, tip, remote=remote)
+    closed = _withdrawn_decision_refusal(store, tip, remote=remote, since=since)
     if closed:
         raise RejectRefusedError(closed)
-    pending = _pending_decider_refusal(store, tip, remote=remote)
+    pending = _pending_decider_refusal(store, tip, remote=remote, since=since)
     if pending:
         raise RejectRefusedError(pending)
+    if live_refusal:
+        raise RejectRefusedError(live_refusal)
     defences = sorted((v for v in on_tip if v.vote == VOTE_DEFEND), key=lambda v: v.issued_at)
     keeps = [v for v in defences if v.overall == DECISION_KEEP]
-    kept_on_tip = any(k.tip == tip for k in store.keeps())
+    kept_on_tip = any(k.tip == tip and k.recorded_at >= since for k in store.keeps())
     if keeps:
         plan = VotePlan(VOTE_DECIDE, keeps[-1], decider_required)
     elif kept_on_tip:
         plan = VotePlan(VOTE_DECIDE, None, "vote 2 argued keep; its verdict is no longer on file")
-    elif withdrawn_requests(store, tip, remote=remote, vote=VOTE_DEFEND):
+    elif withdrawn_requests(store, tip, remote=remote, vote=VOTE_DEFEND, since=since):
         why = "a vote-2 verdict was withdrawn (its defender was resumed), which counts as keep"
         plan = VotePlan(
             VOTE_DECIDE, None, f"{why}; {decider_required}" if decider_required else why
@@ -1470,7 +1812,9 @@ def plan_vote(
     elif decider_required and defences:
         plan = VotePlan(VOTE_DECIDE, defences[-1], decider_required)
     else:
-        failed = unresolved_attempts(store, branch, tip, inventory, remote=remote, vote=VOTE_DEFEND)
+        failed = unresolved_attempts(
+            store, branch, tip, inventory, remote=remote, vote=VOTE_DEFEND, since=since
+        )
         if failed < MAX_UNRESOLVED_REVIEWS:
             return VotePlan(VOTE_DEFEND, None, decider_required)
         why = f"vote 2 ended with no verdict {failed} times"
@@ -1478,7 +1822,7 @@ def plan_vote(
             VOTE_DECIDE, None, f"{why}; {decider_required}" if decider_required else why
         )
     failed_decisions = unresolved_attempts(
-        store, branch, tip, inventory, remote=remote, vote=VOTE_DECIDE
+        store, branch, tip, inventory, remote=remote, vote=VOTE_DECIDE, since=since
     )
     if failed_decisions >= MAX_UNRESOLVED_REVIEWS:
         raise RejectRefusedError(
@@ -1891,6 +2235,9 @@ def _withdraw(store: RejectStore, request: RejectRequest, *, now: float) -> str:
     """
     if store.read_verdict(request.nonce) is not None:
         _record_failure(store, request, FAILURE_WITHDRAWN_VERDICT, now=now)
+    # A withdrawn complete leaves no completion work; the failure above already voids
+    # the record for every reader, so a crash here cannot leave it holding the work.
+    store.withdraw_completion(request.nonce)
     store.withdraw_verdict(request.nonce)
     return STOP_WITHDRAWN
 
@@ -1969,6 +2316,18 @@ def record_review_stop(
         )
     if not store.create_verdict(verdict):
         return _withdraw(store, request, now=now)
+    if verdict.vote == VOTE_DECIDE and overall == DECISION_COMPLETE:
+        # Only a vote-3 complete creates completion work; a vote-2 keep only calls vote 3.
+        store.write_completion(
+            CompletionKeep(
+                verdict_id=request.nonce,
+                branch=request.branch,
+                tip=request.tip,
+                commits=request.inventory.commits,
+                remote=request.remote,
+                recorded_at=now,
+            )
+        )
     return STOP_RECORDED
 
 
@@ -2303,7 +2662,14 @@ def issue_requests(
     if (current, _resolve(repo, _full_ref(default_ref))) != (tip, default_sha):
         raise RejectError("the branch or the default moved while the inventory was computed")
     plan = plan_vote(
-        route.store, branch, tip, inventory, remote=remote, decider_required=decider_required
+        route.store,
+        branch,
+        tip,
+        inventory,
+        remote=remote,
+        decider_required=decider_required,
+        now=route.now,
+        keep_days=route.completion_days,
     )
     subjects = commit_subjects(repo, inventory.commits)
     listed = [(sha, subjects[sha]) for sha in inventory.commits]
@@ -2697,13 +3063,15 @@ def _validated(
     return valid, requests, problems
 
 
-def _check_sole_decider(store: RejectStore, verdict: Verdict, *, remote: str) -> None:
+def _check_sole_decider(
+    store: RejectStore, verdict: Verdict, *, remote: str, since: float = 0.0
+) -> None:
     """Refuse a vote-3 ``remove`` unless its request is the tip's only live vote-3 request.
 
     Two live deciders on one tip are a re-roll: the first ``remove`` would otherwise
     pass before a rival's ``complete`` is on file. The tip stays open work instead.
     """
-    live = live_decider_requests(store, verdict.tip, remote=remote)
+    live = live_decider_requests(store, verdict.tip, remote=remote, since=since)
     rivals = [request.nonce[:12] for request in live if request.nonce != verdict.nonce]
     if rivals or len(live) != 1:
         raise RejectRefusedError(
@@ -2724,27 +3092,42 @@ def _agreed_verdicts(
     remote: str,
     decider_required: str,
 ) -> tuple[list[Verdict], list[RejectRequest]]:
-    """The votes that agree this tip goes: a vote-3 ``remove``, or vote-2 concessions."""
-    on_tip = route.store.verdicts_for(branch, tip, remote=remote)
-    if not on_tip:
-        raise RejectRefusedError("no reviewer verdict is on file for this tip")
+    """The votes that agree this tip goes: a vote-3 ``remove``, or vote-2 concessions.
+
+    Only the current round counts (:func:`vote_epoch`): a live completion record
+    refuses for the same work, and votes from before an overdue record's date are history.
+    """
+    every = route.store.verdicts_for(branch, tip, remote=remote)
+    epoch = vote_epoch(
+        route.store,
+        tip,
+        {sha for verdict in every for sha in verdict.inventory.commits},
+        remote=remote,
+        now=route.now,
+        days=route.completion_days,
+    )
+    on_tip = [v for v in every if v.issued_at >= epoch.since]
     decided = [v for v in on_tip if v.vote == VOTE_DECIDE]
     if any(v.overall == DECISION_COMPLETE for v in decided):
         raise RejectRefusedError(
             "vote 3 answered complete for this tip; that decision is final: finish the work "
             "and merge it"
         )
-    closed = _withdrawn_decision_refusal(route.store, tip, remote=remote)
+    closed = _withdrawn_decision_refusal(route.store, tip, remote=remote, since=epoch.since)
     if closed:
         raise RejectRefusedError(closed)
+    if epoch.refusal:
+        raise RejectRefusedError(epoch.refusal)
+    if not on_tip:
+        raise RejectRefusedError("no reviewer verdict is on file for this tip")
     if decided:
         valid, requests, problems = _validated(decided, repo, route, used, default_ref)
         if not valid:
             raise RejectRefusedError(_verdict_refusal(decided, problems))
-        _check_sole_decider(route.store, valid[0], remote=remote)
+        _check_sole_decider(route.store, valid[0], remote=remote, since=epoch.since)
         return valid[:1], requests[:1]
-    kept = any(k.tip == tip for k in route.store.keeps()) or bool(
-        withdrawn_requests(route.store, tip, remote=remote, vote=VOTE_DEFEND)
+    kept = any(k.tip == tip and k.recorded_at >= epoch.since for k in route.store.keeps()) or bool(
+        withdrawn_requests(route.store, tip, remote=remote, vote=VOTE_DEFEND, since=epoch.since)
     )
     if kept or any(
         v.overall != DECISION_CONCEDE or any(i.decision != DECISION_CONCEDE for i in v.items)

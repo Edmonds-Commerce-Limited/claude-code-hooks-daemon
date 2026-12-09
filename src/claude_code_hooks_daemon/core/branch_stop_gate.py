@@ -94,7 +94,8 @@ def _int(value: Any) -> int:
 
 
 def _describe(finding: StopFinding) -> list[str]:
-    lines = [f"  - {finding.branch}: {finding.check.value} (tip {finding.tip[:12]})"]
+    note = f" ({finding.note})" if finding.note else ""
+    lines = [f"  - {finding.branch}: {finding.check.value} (tip {finding.tip[:12]}){note}"]
     lines.extend(f"      {command}" for command in finding.commands)
     return lines
 
