@@ -66,6 +66,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     ResolutionFailedError,
     fail_closed_finding,
 )
+from claude_code_hooks_daemon.utils.shell_segmentation import shell_word_spans
 from claude_code_hooks_daemon.utils.unknown_verdict import unknown_verdict_allow
 
 _RULE = Rule(
@@ -284,7 +285,9 @@ class FlaggableContentChannelGuardHandler(PreToolUseHandlerBase):
         for segment, piped_in in command_segments(command):
             for label, pattern in shapes:
                 if pattern.search(segment):
-                    mention = sfm.find_protected_mention(segment, globs)
+                    mention = sfm.find_protected_mention(
+                        _without_cover_values(segment, globs), globs
+                    )
                     if mention is not None:
                         return (label, mention, None)
             reached = _recursive_search_reaches(
@@ -397,6 +400,16 @@ class FlaggableContentChannelGuardHandler(PreToolUseHandlerBase):
             "advisory; a literal `git -C <dir>` is placed as `cd <dir>` would be, "
             "because the guard has no verdict; one root that positively reaches the "
             "flagged directory still denies the whole command.\n\n"
+            "**A glob with no fixed directory** (a leading wildcard, e.g. "
+            "`**/<name>-DETAIL*`) is excluded by naming the glob itself, written "
+            "single-quoted: `rg -g '!**/<glob>'` (or the glob as configured when it is "
+            '`**/`-led or holds no `/`), the Grep tool\'s `glob: "!**/<glob>"`, '
+            "`grep -r --exclude='<name>'` when the glob is a name pattern "
+            "(`**/<name>`), or `git grep PATTERN -- ':(exclude,glob)**/<glob>'` "
+            "with every root at or below the working directory. A plain `':!**/<glob>'` "
+            "is NOT accepted: without `glob` magic git's `**/` needs a directory, so a "
+            "top-level match would still be read. EVERY flaggable glob must be covered; "
+            "the deny message prints the exact flag.\n\n"
             "**The `Grep` tool** (Code Mode scripts call it directly) is judged "
             "as the `rg` it runs: a `path`/`file_path` naming a flaggable path is "
             "denied in every `output_mode`, and otherwise its root (the cwd when "
@@ -538,7 +551,28 @@ _UNPLACED_LABEL: Final[str] = "recursive search whose roots could not be placed"
 _UNRESOLVED_LABEL: Final[str] = "command whose words could not be placed"
 _GREP_SHAPE: Final[re.Pattern[str]] = re.compile(r"\b(?:grep|egrep|fgrep|zgrep|rg)\b")
 _NEGATION: Final[str] = "!"
-_GIT_EXCLUDE_MAGIC: Final[tuple[str, ...]] = (":(exclude)", ":!", ":^")
+# Git pathspec exclusions: short `:!`/`:^` (no further magic, an optional `:` ends it), and
+# long `:(exclude)` with at most `glob` beside it. Any other magic is not read.
+_GIT_SHORT_EXCLUDE: Final[tuple[str, ...]] = (":!", ":^")
+_GIT_SHORT_MAGIC_END: Final[str] = ":"
+_GIT_SHORT_MAGIC_CHARS: Final[str] = "/!^"
+_GIT_LONG_MAGIC: Final[re.Pattern[str]] = re.compile(
+    r"^:\((?P<magic>[^)]*)\)(?P<body>.*)$", re.DOTALL
+)
+_GIT_MAGIC_SEPARATOR: Final[str] = ","
+_GIT_MAGIC_EXCLUDE: Final[str] = "exclude"
+_GIT_MAGIC_GLOB: Final[str] = "glob"
+_GIT_GLOB_EXCLUDE: Final[str] = ":(exclude,glob)"
+# Literal pathspecs read every magic prefix as part of a file name, so no exclusion holds.
+_GIT_LITERAL_PATHSPECS: Final[tuple[str, ...]] = ("--literal-pathspecs", "GIT_LITERAL_PATHSPECS")
+#: A glob prefix matching zero or more directories, in rg globs and git `glob` magic alike.
+_ANY_DEPTH: Final[str] = "**/"
+_EXCLUDE_OPTION: Final[str] = "--exclude"
+#: Separate-word options whose single-quoted value may be an exclusion of an unrooted glob.
+_COVER_OPTIONS: Final[frozenset[str]] = frozenset({"-g", "--glob", "--iglob", _EXCLUDE_OPTION})
+#: Their attached spellings; ``-g`` also takes its value glued on (``-g'!x'``).
+_COVER_ATTACHED_PREFIXES: Final[tuple[str, ...]] = ("--glob=", "--iglob=", "--exclude=", "-g")
+_PATH_SEPARATOR: Final[str] = "/"
 _WILDCARD_CHARS: Final[str] = "*?[{"
 _SHELL_EXPANSION: Final[re.Pattern[str]] = re.compile(r"[$`]")
 # An unquoted `)` ending a segment closes a subshell (a quoted `')'` ends in a quote).
@@ -564,6 +598,34 @@ class _Reach:
     glob: str
     remedy: str | None
     unplaced: bool = False  # the roots could not be placed: no verdict, not a finding
+
+
+@dataclass(frozen=True)
+class _GitExclusion:
+    """A ``git grep`` exclusion pathspec: its pattern, and whether ``glob`` magic reads it."""
+
+    body: str
+    glob: bool
+
+
+def _git_exclusion(operand: str) -> _GitExclusion | None:
+    """The exclusion a ``git grep`` operand names, or None when it is not one this guard reads."""
+    short = next((m for m in _GIT_SHORT_EXCLUDE if operand.startswith(m)), None)
+    if short is not None:
+        body = operand.removeprefix(short)
+        if body.startswith(_GIT_SHORT_MAGIC_END):
+            return _GitExclusion(body.removeprefix(_GIT_SHORT_MAGIC_END), glob=False)
+        # `:!/x` adds `top` magic (root-relative), which the cwd-relative reading would misplace.
+        if not body or body[0] in _GIT_SHORT_MAGIC_CHARS:
+            return None
+        return _GitExclusion(body, glob=False)
+    match = _GIT_LONG_MAGIC.match(operand)
+    if match is None:
+        return None
+    words = {word.strip() for word in match["magic"].split(_GIT_MAGIC_SEPARATOR)}
+    if _GIT_MAGIC_EXCLUDE not in words or not words <= {_GIT_MAGIC_EXCLUDE, _GIT_MAGIC_GLOB}:
+        return None
+    return _GitExclusion(match["body"], glob=_GIT_MAGIC_GLOB in words)
 
 
 def _has_wildcard(component: str) -> bool:
@@ -824,14 +886,16 @@ def _search_reaches(
         # The override names the tree git reads, so no `-C` or exclusion places it: fail closed.
         return _Reach(globs[0], _CORE_WORKTREE_REMEDY)
     pathspec_excludes: list[str] = []
+    pathspec_globs: list[str] = []
     unplaced = False
     roots = scan.operands
     if tool == TOOL_GIT:
         roots = []
+        literal = any(mark in word for word in words for mark in _GIT_LITERAL_PATHSPECS)
         for operand in scan.operands:
-            magic = next((m for m in _GIT_EXCLUDE_MAGIC if operand.startswith(m)), None)
-            if magic is not None:
-                pathspec_excludes.append(operand.removeprefix(magic))
+            exclusion = None if literal else _git_exclusion(operand)
+            if exclusion is not None:
+                (pathspec_globs if exclusion.glob else pathspec_excludes).append(exclusion.body)
             elif operand.startswith(":"):
                 unplaced = True
             else:
@@ -850,6 +914,12 @@ def _search_reaches(
         if searched is None:
             unplaced = True
             continue
+        # A git pathspec is relative to the cwd, so it covers only roots at or below it.
+        below_cwd = (
+            cwd_components is not None
+            and searched[:1] != [".."]
+            and _is_prefix(cwd_components, searched)
+        )
         if searched[:1] == [".."]:
             if not git_runs_here or any(part != ".." for part in searched):
                 continue
@@ -861,6 +931,10 @@ def _search_reaches(
                 continue
             if _excludes_flagged(
                 flagged, searched, cwd_components, scan, tool=tool, pathspecs=pathspec_excludes
+            ):
+                continue
+            if not flagged and _excludes_unrooted(
+                glob, scan, tool=tool, pathspec_globs=pathspec_globs, below_cwd=below_cwd
             ):
                 continue
             return _Reach(
@@ -934,7 +1008,8 @@ def _excludes_flagged(
     """Whether the search explicitly excludes a flagged directory it would otherwise enter.
 
     Conservative: a root at or inside the flagged directory, an unanchored
-    glob with no fixed directory, and anything not recognised all answer False.
+    glob with no fixed directory (see :func:`_excludes_unrooted`), and anything
+    not recognised all answer False.
     """
     if not flagged or len(searched) >= len(flagged):
         return False
@@ -955,6 +1030,170 @@ def _excludes_flagged(
     )
 
 
+def _unanchored_form(glob: str) -> str | None:
+    """``glob`` led by ``**/``, matching at any depth wherever it is anchored.
+
+    None for a glob anchored at the project root (a leading ``/``): no
+    exclusion written relative to a search's cwd is trusted to place it.
+    """
+    plain = glob.removeprefix("./")
+    if not plain or plain.startswith(_PATH_SEPARATOR):
+        return None
+    return plain if plain.startswith(_ANY_DEPTH) else _ANY_DEPTH + plain
+
+
+def _basename_pattern(glob: str) -> str | None:
+    """The name pattern ``glob`` matches at any depth, or None when it holds a directory part."""
+    if _unanchored_form(glob) is None:
+        return None
+    name = glob.removeprefix("./").removeprefix(_ANY_DEPTH)
+    return name if name and _PATH_SEPARATOR not in name else None
+
+
+def _excludes_unrooted(
+    glob: str,
+    scan: SearchArguments,
+    *,
+    tool: str,
+    pathspec_globs: list[str],
+    below_cwd: bool,
+) -> bool:
+    """Whether the search excludes a flaggable glob that has no literal directory (issue #598).
+
+    Only exact spellings count, each one verified to match at every depth:
+
+    - rg (and the Grep tool): a negated glob equal to ``**/<glob>``, or to the
+      glob itself when that is ``**/``-led or holds no ``/`` (gitignore rules
+      anchor any other slashed glob at rg's cwd). No positive glob may stand
+      beside it, as in :func:`_excludes_flagged`.
+    - grep -r: ``--exclude=<name>`` when the glob is a name pattern.
+    - git grep: ``:(exclude,glob)**/<glob>`` (or the glob when ``**/``-led), with
+      the root at or below the cwd the pathspec is relative to. Without
+      ``glob`` magic, ``*`` crosses ``/`` and ``**/`` needs a directory, so a
+      top-level match would stay searched.
+    """
+    if tool == TOOL_GREP:
+        name = _basename_pattern(glob)
+        return name is not None and name in scan.excludes
+    if tool == TOOL_GIT:
+        return below_cwd and any(body in _git_cover_bodies(glob) for body in pathspec_globs)
+    accepted = _rg_cover_bodies(glob)
+    if (
+        not accepted
+        or not scan.globs
+        or not all(entry.startswith(_NEGATION) for entry in scan.globs)
+    ):
+        return False
+    return any(entry.removeprefix(_NEGATION) in accepted for entry in scan.globs)
+
+
+def _rg_cover_bodies(glob: str) -> set[str]:
+    """The negated-glob bodies rg reads as excluding ``glob`` at every depth (empty: none)."""
+    form = _unanchored_form(glob)
+    if form is None:
+        return set()
+    plain = glob.removeprefix("./")
+    bodies = {form, _ANY_DEPTH + plain}
+    if _PATH_SEPARATOR not in plain:
+        bodies.add(plain)
+    return bodies
+
+
+def _git_cover_bodies(glob: str) -> set[str]:
+    """The ``:(exclude,glob)`` bodies that exclude ``glob`` at every depth below the cwd."""
+    form = _unanchored_form(glob)
+    return set() if form is None else {form, _ANY_DEPTH + glob.removeprefix("./")}
+
+
+def _is_cover_value(option: str, value: str, globs: tuple[str, ...]) -> bool:
+    """Whether ``value``, given to ``option`` ('' for a git operand), excludes an unrooted glob."""
+    unrooted = [glob for glob in globs if not _flagged_components(glob)]
+    if option == _EXCLUDE_OPTION:
+        return any(value == _basename_pattern(glob) for glob in unrooted)
+    if option:
+        body = value.removeprefix(_NEGATION)
+        return value.startswith(_NEGATION) and any(body in _rg_cover_bodies(g) for g in unrooted)
+    exclusion = _git_exclusion(value)
+    return (
+        exclusion is not None
+        and exclusion.glob
+        and any(exclusion.body in _git_cover_bodies(glob) for glob in unrooted)
+    )
+
+
+def _single_quoted_value(raw: str) -> str | None:
+    """The body of a wholly single-quoted shell word, which the shell passes on verbatim."""
+    if len(raw) < 2 or raw[0] != "'" or raw[-1] != "'" or "'" in raw[1:-1]:
+        return None
+    return raw[1:-1]
+
+
+def _without_cover_values(segment: str, globs: tuple[str, ...]) -> str:
+    """``segment`` minus the exclusion values that cover an unrooted flaggable glob (issue #598).
+
+    Such a value spells the flaggable glob itself, so the mention scan reads it
+    as naming flagged files; but in filter position it is never opened. Only a
+    wholly single-quoted value of a grep-family search is dropped (an unquoted
+    one is glob-expanded by the shell into real file names), and only from the
+    text the mention scan reads: whether the search reaches a flagged file is
+    still judged on the whole segment by :func:`_search_reaches`.
+    """
+    try:
+        if search_command(linear_shlex.split(segment)) is None:
+            return segment
+    except ValueError:
+        return segment
+    spans = shell_word_spans(segment)
+    drop: list[tuple[int, int]] = []
+    for index, (start, end) in enumerate(spans):
+        raw = segment[start:end]
+        if raw in _COVER_OPTIONS and index + 1 < len(spans):
+            next_start, next_end = spans[index + 1]
+            value = _single_quoted_value(segment[next_start:next_end])
+            if value is not None and _is_cover_value(raw, value, globs):
+                drop.append((start, next_end))
+            continue
+        attached = next((p for p in _COVER_ATTACHED_PREFIXES if raw.startswith(p)), None)
+        value = _single_quoted_value(raw[len(attached) :] if attached else raw)
+        if value is None:
+            continue
+        option = attached.rstrip("=") if attached else ""
+        if _is_cover_value(option, value, globs):
+            drop.append((start, end))
+    for start, end in reversed(drop):
+        segment = segment[:start] + segment[end:]
+    return segment
+
+
+def _unrooted_remedy(glob: str, tool: str) -> str:
+    """The exact flag that excludes a flaggable glob with no literal directory."""
+    form = _unanchored_form(glob)
+    if form is None:
+        return (
+            f"The flaggable glob `{glob}` has no fixed directory and is anchored at the project "
+            "root, so no exclusion is trusted for it. Search named files or narrower roots instead."
+        )
+    if tool == _GREP_TOOL:
+        flag: str | None = f'glob: "!{form}"'
+    elif tool == TOOL_GREP:
+        name = _basename_pattern(glob)
+        flag = f"--exclude={shlex.quote(name)}" if name else None
+    elif tool == TOOL_RG:
+        flag = f"-g {shlex.quote(_NEGATION + form)}"
+    else:
+        flag = f"{shlex.quote(_GIT_GLOB_EXCLUDE + form)} (every root at or below the working directory)"
+    if flag is None:
+        return (
+            f"The flaggable glob `{glob}` has no fixed directory and holds a directory part, "
+            f"which grep -r cannot exclude by name. Use `rg -g {shlex.quote(_NEGATION + form)}`, "
+            "or search named files instead."
+        )
+    return (
+        f"The flaggable glob `{glob}` has no fixed directory. Add `{flag}` to exclude it "
+        "wherever this search reads, or search named files instead."
+    )
+
+
 def _remedy(
     glob: str,
     flagged: list[str],
@@ -964,10 +1203,7 @@ def _remedy(
 ) -> str:
     """The exact change that would let this search through."""
     if not flagged:
-        return (
-            f"The flaggable glob `{glob}` has no fixed directory, so it cannot be excluded. "
-            "Search named files or narrower roots instead."
-        )
+        return _unrooted_remedy(glob, tool)
     directory = "/".join(flagged)
     if len(searched) >= len(flagged):
         return f"This search root is inside the flagged directory `{directory}`. Search a root outside it."
