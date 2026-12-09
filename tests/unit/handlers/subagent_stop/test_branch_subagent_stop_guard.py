@@ -150,6 +150,46 @@ class TestSubagentStopHandler:
         assert "may predate this sub-agent" in (result.reason or "")
         assert "add -A" not in (result.reason or "")
 
+    def test_removed_worktree_cwd_with_dirty_main_and_no_touches_is_not_held(
+        self, handler: BranchSubagentStopGuardHandler, repo: Path, tmp_path: Path
+    ) -> None:
+        """Issue 540: a sub-agent that removed its worktree owns nothing it did not touch."""
+        (repo / "cfg.txt").write_text("one\n")
+        _git(repo, "add", "cfg.txt")
+        _git(repo, "commit", "-q", "-m", "cfg")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "checkout", "-q", "-b", "work")
+        (repo / "cfg.txt").write_text("dirty in main\n")
+        gone = tmp_path / "removed-worktree"
+        assert not gone.exists()
+        result = handler.handle({**_payload(), "cwd": str(gone)})
+        assert result.decision == Decision.ALLOW
+
+    def test_removed_worktree_cwd_still_holds_a_recorded_unpushed_touch(
+        self, handler: BranchSubagentStopGuardHandler, repo: Path, tmp_path: Path
+    ) -> None:
+        """Issue 540: the branches the touch recorder has for the agent are still judged."""
+        _leave_unpushed(repo)
+        (repo / "stray.txt").write_text("dirty in main\n")
+        result = handler.handle({**_payload(), "cwd": str(tmp_path / "removed-worktree")})
+        assert result.decision == Decision.DENY
+        assert "feat-a" in (result.reason or "")
+
+    def test_removed_worktree_cwd_does_not_hold_main_dirt_of_a_touched_main_branch(
+        self, handler: BranchSubagentStopGuardHandler, repo: Path, tmp_path: Path
+    ) -> None:
+        """Issue 540: the main checkout's dirt is not the removed worktree's to finish."""
+        (repo / "cfg.txt").write_text("one\n")
+        _git(repo, "add", "cfg.txt")
+        _git(repo, "commit", "-q", "-m", "cfg")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "checkout", "-q", "-b", "work")
+        _git(repo, "push", "-q", "origin", "work")
+        (repo / "cfg.txt").write_text("dirty in main\n")
+        _git(repo, "config", "--add", f"branch.work.{TOUCHED_KEY}", f"{SESSION}:{AGENT}")
+        result = handler.handle({**_payload(), "cwd": str(tmp_path / "removed-worktree")})
+        assert result.decision == Decision.ALLOW
+
     def test_the_agents_cwd_is_handed_to_the_judgement(
         self, handler: BranchSubagentStopGuardHandler, monkeypatch: pytest.MonkeyPatch
     ) -> None:
