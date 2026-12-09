@@ -9,6 +9,7 @@ advisory surfaces those states loudly so the project is set up properly; it
 never blocks. Non-ccy projects and un-armed setups are silent no-ops.
 """
 
+import json
 import logging
 import os
 import re
@@ -23,6 +24,7 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.utils import ccy_supervisor
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.host_identity import ENV_CCY_HOST_HOSTNAME
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,17 @@ _GIT_CHECK_IGNORE_TIMEOUT_SECONDS = 5
 # failure worth a debug log.
 _GIT_IGNORED_RETURNCODE = 0
 _GIT_NOT_IGNORED_RETURNCODE = 1
+
+# Compaction-presence advisories (issue #543, Plan 00428): PRESENCE only. No
+# numeric ceiling is asserted and nothing of Claude Code's value grammar is parsed.
+_AUTO_COMPACT_SETTING = "autoCompactWindow"
+_AUTO_COMPACT_ENV_VAR = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+_PROJECT_SETTINGS_FILES: tuple[str, ...] = ("settings.json", "settings.local.json")
+_SETTINGS_ENV_KEY = "env"
+_SETTINGS_DIR_NAME = ".claude"
+_USER_SETTINGS_FILE = "settings.json"
+_SOURCE_FIELD = "source"
+_SOURCE_STARTUP = "startup"
 
 # Stale-supervisor detection (Plan 00164 Phase 3). The running supervisor writes
 # its identity to the status file read via the shared ``ccy_supervisor`` util;
@@ -75,6 +88,86 @@ class CcySupervisorIntegrityHandler(SessionStartHandlerBase):
     # ------------------------------------------------------------------
     # Integrity checks
     # ------------------------------------------------------------------
+
+    def _settings_set_auto_compact(self, settings_path: Path) -> bool:
+        """True when one project settings file sets the window (key or env entry)."""
+        try:
+            data = json.loads(settings_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="an unreadable settings file gives no evidence either way, so it counts as not setting the window (False); settings errors are reported on their own path",
+                level=logging.DEBUG,
+            )
+            return False
+        if not isinstance(data, dict):
+            return False
+        env_section = data.get(_SETTINGS_ENV_KEY)
+        env_sets = isinstance(env_section, dict) and bool(env_section.get(_AUTO_COMPACT_ENV_VAR))
+        return _AUTO_COMPACT_SETTING in data or env_sets
+
+    def _user_settings_paths(self) -> list[Path]:
+        """``[~/.claude/settings.json]``, or ``[]`` when the home directory cannot be resolved."""
+        try:
+            return [Path.home() / _SETTINGS_DIR_NAME / _USER_SETTINGS_FILE]
+        except (RuntimeError, OSError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="an unresolvable home gives no user-level settings evidence, so only the project and env var are consulted",
+                level=logging.DEBUG,
+            )
+            return []
+
+    def _auto_compact_window_configured(self, project_root: Path) -> bool:
+        """True when the env var, project settings or user settings set the window."""
+        if os.environ.get(_AUTO_COMPACT_ENV_VAR, "").strip():
+            return True
+        paths = [project_root / _SETTINGS_DIR_NAME / name for name in _PROJECT_SETTINGS_FILES]
+        paths.extend(self._user_settings_paths())
+        return any(self._settings_set_auto_compact(path) for path in paths)
+
+    def _ccy_session_detected(self) -> bool:
+        """True when ccy launched this session.
+
+        ccy exports ``CCY_HOST_HOSTNAME`` into every session it starts (it is the
+        host-name hand-off the daemon already relies on), so a non-blank value is
+        the most specific ccy signal available; no dedicated ccy-session helper
+        exists. Being in a container alone is NOT ccy.
+        """
+        return bool(os.environ.get(ENV_CCY_HOST_HOSTNAME, "").strip())
+
+    def _compaction_presence_lines(self, project_root: Path, ccy_dir: Path) -> list[str]:
+        """Loud, short advisories for a missing compaction mechanism (presence only)."""
+        lines: list[str] = []
+        if not self._auto_compact_window_configured(project_root):
+            lines += [
+                "🚨 AUTO-COMPACT WINDOW NOT SET — no autoCompactWindow in "
+                ".claude/settings.json, .claude/settings.local.json or "
+                f"~/.claude/settings.json, and {_AUTO_COMPACT_ENV_VAR} is unset "
+                "(all checked).",
+                f"Fix: set {_AUTO_COMPACT_SETTING} in .claude/settings.json (or export the env var).",
+            ]
+        if self._ccy_session_detected():
+            ccy_rel = f"{_CCY_DIR_PARTS[0]}/{_CCY_DIR_PARTS[1]}/"
+            gap = ""
+            if not ccy_dir.is_dir():
+                gap = f"this ccy session's project has no {ccy_rel} supervisor files"
+            elif not self._is_armed(ccy_dir / _CCY_ENV_NAME):
+                gap = f"the {ccy_rel} supervisor is present but not armed"
+            if gap:
+                if lines:
+                    lines.append("")
+                lines += [
+                    f"🚨 CCY SUPERVISOR MISSING — {gap}, so the daemon's compact signal is "
+                    "never acted on.",
+                    f"Fix: create {ccy_rel}, set ccy.deploy_supervisor: true, run the "
+                    "daemon upgrade or install, then commit the files.",
+                ]
+        return lines
 
     def _is_armed(self, ccy_env: Path) -> bool:
         """Armed = a non-comment line exports the wrapper referencing the script."""
@@ -306,23 +399,34 @@ class CcySupervisorIntegrityHandler(SessionStartHandlerBase):
     def matches(self, hook_input: dict[str, Any]) -> bool:
         return not is_resume_session(hook_input)
 
+    @staticmethod
+    def _is_startup_source(hook_input: dict[str, Any]) -> bool:
+        """True for a startup session; an absent source is treated as startup."""
+        source = hook_input.get(_SOURCE_FIELD)
+        return source == _SOURCE_STARTUP if isinstance(source, str) else True
+
     def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
         project_root = self._get_project_root()
         if project_root is None:
             return AdvisoryResult(decision=Decision.ALLOW, context=[])
 
         ccy_dir = project_root.joinpath(*_CCY_DIR_PARTS)
-        if not ccy_dir.is_dir():
-            return AdvisoryResult(decision=Decision.ALLOW, context=[])
-
-        if not self._is_armed(ccy_dir / _CCY_ENV_NAME):
-            # Not armed → supervisor is inert; nothing to enforce.
-            return AdvisoryResult(decision=Decision.ALLOW, context=[])
+        # Presence advisories fire once per session, not again on compact/clear.
+        presence = (
+            self._compaction_presence_lines(project_root, ccy_dir)
+            if self._is_startup_source(hook_input)
+            else []
+        )
+        if not ccy_dir.is_dir() or not self._is_armed(ccy_dir / _CCY_ENV_NAME):
+            # Not armed → supervisor is inert; only the presence advisories apply.
+            return AdvisoryResult(decision=Decision.ALLOW, context=presence)
 
         problems = self._find_problems(project_root, ccy_dir)
         stale_lines = self._check_supervisor_staleness(project_root, ccy_dir)
 
-        context: list[str] = []
+        context: list[str] = list(presence)
+        if presence and (problems or stale_lines):
+            context.append("")
         if problems:
             context += [
                 "🚨 CCY SUPERVISOR MISCONFIGURED — armed but not properly set up",
@@ -342,8 +446,6 @@ class CcySupervisorIntegrityHandler(SessionStartHandlerBase):
                 context.append("")
             context += stale_lines
 
-        if not context:
-            return AdvisoryResult(decision=Decision.ALLOW, context=[])
         return AdvisoryResult(decision=Decision.ALLOW, context=context)
 
     def get_claude_md(self) -> str | None:
@@ -381,6 +483,12 @@ class CcySupervisorIntegrityHandler(SessionStartHandlerBase):
             "(compared by source fingerprint, not just version), it advises restarting ccy "
             "so the wrapper re-execs the updated supervisor. Nothing is broken meanwhile — "
             "the old supervisor keeps working until the session is relaunched.\n\n"
+            "Presence-only compaction advisories (never a block, no numeric ceiling): it "
+            "also warns when neither the `autoCompactWindow` setting (project "
+            "`.claude/settings.json` / `settings.local.json`, or user `~/.claude/settings.json`) nor "
+            "`CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set, and, in a ccy session (`CCY_HOST_HOSTNAME` set), "
+            "on startup only, when the project has no `.claude/ccy/` supervisor files or they are not armed "
+            "(fix: `ccy.deploy_supervisor: true`, daemon upgrade or install, commit).\n\n"
             "When you see this alert, fix the listed item(s) and commit the ccy files so "
             "the supervisor works for everyone."
         )
