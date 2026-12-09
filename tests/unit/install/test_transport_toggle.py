@@ -26,8 +26,10 @@ from claude_code_hooks_daemon.install.transport_toggle import (
     ToggleOutcome,
     TransportToggleError,
     ensure_relay_binary,
+    pending_marker_path,
     read_last_toggle_state,
     read_relay_enabled,
+    render_status,
     run_toggle,
     seed_relay_enabled_line,
     set_relay_enabled,
@@ -445,6 +447,69 @@ class TestRunToggleAutoRevert:
         assert state["reverted"] is True
         assert state["revert_verified"] is True
         assert any("pre-tool-use-json" in failure for failure in state["failures"])
+
+
+class TestFailedToggleNeverLeavesRelayOn:
+    """Issue 383: a failed switch-off must not revert itself to relay-on."""
+
+    def test_off_with_daemon_down_stays_off(self, project: Path) -> None:
+        set_relay_enabled(_config_path(project), True)
+
+        outcome = run_toggle(project, enable=False, restart_fn=lambda: 1, verify_fn=_failing_probes)
+
+        assert outcome.verified is False
+        assert outcome.reverted is False
+        assert any("daemon-restart" in failure for failure in outcome.failures)
+        assert read_relay_enabled(_config_path(project)) is False
+        assert "relay hot path" not in (_hooks_dir(project) / "pre-tool-use").read_text()
+
+    def test_failed_on_is_rolled_back_to_off(self, project: Path) -> None:
+        outcome = run_toggle(project, enable=True, restart_fn=lambda: 1, verify_fn=_failing_probes)
+
+        assert outcome.reverted is True
+        assert read_relay_enabled(_config_path(project)) is False
+        assert "relay hot path" not in (_hooks_dir(project) / "pre-tool-use").read_text()
+
+
+class TestPendingMarker:
+    def test_marker_present_while_toggle_runs_and_cleared_on_success(self, project: Path) -> None:
+        seen: list[bool] = []
+
+        def restart() -> int:
+            seen.append(pending_marker_path(project).is_file())
+            return 0
+
+        run_toggle(project, enable=True, restart_fn=restart, verify_fn=_passing_probes)
+
+        assert seen == [True]
+        assert not pending_marker_path(project).exists()
+
+    def test_marker_cleared_after_verified_revert(self, project: Path) -> None:
+        def verify(expect_relay: bool) -> list[ProbeResult]:
+            return _failing_probes(expect_relay) if expect_relay else _passing_probes(expect_relay)
+
+        run_toggle(project, enable=True, restart_fn=lambda: 0, verify_fn=verify)
+
+        assert not pending_marker_path(project).exists()
+
+    def test_marker_kept_and_reported_when_nothing_verifies(self, project: Path) -> None:
+        run_toggle(project, enable=True, restart_fn=lambda: 1, verify_fn=_failing_probes)
+
+        assert pending_marker_path(project).is_file()
+        snapshot = status_snapshot(project)
+        assert snapshot["pending_toggle"]["action"] == "on"
+        assert "never reached a verified state" in render_status(snapshot)
+
+    def test_marker_kept_when_failed_off_is_unverified(self, project: Path) -> None:
+        set_relay_enabled(_config_path(project), True)
+
+        run_toggle(project, enable=False, restart_fn=lambda: 1, verify_fn=_failing_probes)
+
+        assert pending_marker_path(project).is_file()
+
+    def test_clean_status_has_no_pending_toggle(self, project: Path) -> None:
+        assert status_snapshot(project)["pending_toggle"] is None
+        assert "WARNING" not in render_status(status_snapshot(project))
 
 
 class TestRunToggleRaisingRestartOrRegenerate:
