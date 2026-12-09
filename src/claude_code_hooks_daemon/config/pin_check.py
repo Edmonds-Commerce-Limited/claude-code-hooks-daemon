@@ -121,7 +121,7 @@ def _child_path(parent: str, key: object) -> str:
 
 def _fits(shape: Mapping[str, Any], value: Any) -> bool:
     """Whether ``value``'s container kind is one ``shape`` can hold (types are not judged)."""
-    kind = shape["kind"]
+    kind: str = shape["kind"]
     if kind in _UNJUDGED_KINDS:
         return True
     if isinstance(value, dict):
