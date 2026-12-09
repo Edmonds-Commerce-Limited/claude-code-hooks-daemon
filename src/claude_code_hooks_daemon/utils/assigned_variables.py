@@ -15,7 +15,10 @@ word of ``${NAME:-word}`` / ``${NAME:=word}`` are read. A value that is not
 a plain literal (a substitution, a glob, whitespace) is not substituted: the
 command is still judged as written.
 
-The work is bounded and never fails. A word whose distinct names give at most
+Every word is first spelled with each name's latest value before it, as
+straight-line bash would spell it; that spelling is linear and outside every
+budget, so no padding can crowd it out. The other values are best-effort and
+bounded, and the reading never fails. A word whose distinct names give at most
 :data:`MAX_WORD_SPELLINGS` combinations is spelled in full; past that, each
 reference and each adjacent pair of references is spelled on its own with the
 literal text around it, which is polynomial in the values. At most
@@ -23,6 +26,7 @@ literal text around it, which is polynomial in the values. At most
 stops spelling; it never denies, so a counter assigned many times is ordinary.
 """
 
+import bisect
 import itertools
 import re
 from collections.abc import Callable, Iterator, Sequence
@@ -71,6 +75,7 @@ class _Reference:
     end: int
     name: str
     values: tuple[str, ...]
+    latest: str | None
 
 
 def _quoted_end(command: str, start: int, quote: str) -> int:
@@ -123,9 +128,26 @@ def _plain_value(command: str, start: int) -> str | None:
     return value if _PLAIN_VALUE_RE.fullmatch(value) is not None else None
 
 
-def _assigned_values(command: str) -> dict[str, list[str]]:
-    """Each name the command assigns a plain literal, with every such value in order."""
+@dataclass(frozen=True)
+class _Assignments:
+    """Every plain value each name is given, and the value it holds after each assignment."""
+
+    values: dict[str, list[str]]
+    positions: dict[str, list[int]]
+    held: dict[str, list[str | None]]
+
+    def latest_before(self, name: str, at: int) -> str | None:
+        """The value ``name`` holds from its last assignment before ``at``, else None."""
+        positions = self.positions.get(name, [])
+        index = bisect.bisect_left(positions, at)
+        return self.held[name][index - 1] if index else None
+
+
+def _assigned_values(command: str) -> _Assignments:
+    """Each name the command assigns, with its plain values and what it holds when."""
     values: dict[str, list[str]] = {}
+    positions: dict[str, list[int]] = {}
+    held: dict[str, list[str | None]] = {}
     latest: dict[str, str] = {}
     events: list[tuple[int, str, bool, str | None]] = []
     for match in _ASSIGNMENT_RE.finditer(command):
@@ -136,20 +158,23 @@ def _assigned_values(command: str) -> dict[str, list[str]]:
         events.append(
             (match.start(), match.group(1), False, None if value is None or "%" in value else value)
         )
-    for _at, name, appended, value in sorted(events, key=lambda event: event[0]):
+    for at, name, appended, value in sorted(events, key=lambda event: event[0]):
+        positions.setdefault(name, []).append(at)
         if value is None:
             latest.pop(name, None)
+            held.setdefault(name, []).append(None)
             continue
         if appended:
             value = latest.get(name, "") + value
         latest[name] = value
+        held.setdefault(name, []).append(value)
         seen = values.setdefault(name, [])
         if value not in seen:
             seen.append(value)
-    return values
+    return _Assignments(values, positions, held)
 
 
-def _references(command: str, values: dict[str, list[str]]) -> list[_Reference]:
+def _references(command: str, assignments: _Assignments) -> list[_Reference]:
     """Each expansion bash would perform of a name with a known value, in order."""
     found: list[_Reference] = []
     in_double = False
@@ -173,11 +198,14 @@ def _references(command: str, values: dict[str, list[str]]) -> list[_Reference]:
         if reference is not None:
             name = reference.group(1) or reference.group(3)
             default = reference.group(2)
-            options = list(values.get(name, []))
+            options = list(assignments.values.get(name, []))
             if default is not None and default not in options:
                 options.append(default)
+            latest = assignments.latest_before(name, reference.start()) or default
             if options:
-                found.append(_Reference(reference.start(), reference.end(), name, tuple(options)))
+                found.append(
+                    _Reference(reference.start(), reference.end(), name, tuple(options), latest)
+                )
             i = reference.end()
             continue
         i += 1
@@ -247,10 +275,27 @@ def _window_spellings(
                 yield low, high, _spell(command, low, high, window, chosen)
 
 
-def _spellings(command: str) -> Iterator[tuple[int, int, str]]:
-    """``(start, end, spelling)`` of each word span the command's variables build."""
-    references = _references(command, _assigned_values(command))
-    for start, end, refs in _words(command, references):
+def _latest_spelling(command: str, start: int, end: int, refs: list[_Reference]) -> str:
+    """The word as straight-line bash spells it: each reference holds its latest value.
+
+    A reference with no plain value at that point is left as written.
+    """
+    chosen = [
+        (
+            reference.latest
+            if reference.latest is not None
+            else command[reference.start : reference.end]
+        )
+        for reference in refs
+    ]
+    return _spell(command, start, end, refs, chosen)
+
+
+def _extra_spellings(
+    command: str, words: list[tuple[int, int, list[_Reference]]]
+) -> Iterator[tuple[int, int, str]]:
+    """Best-effort spellings with the other values each name is given anywhere."""
+    for start, end, refs in words:
         combinations = 1
         for name in {reference.name for reference in refs}:
             combinations *= len(next(r.values for r in refs if r.name == name))
@@ -268,21 +313,29 @@ def _keep_all(_spelling: str) -> bool:
 def assigned_variable_views(command: str, keep: Callable[[str], bool] = _keep_all) -> list[str]:
     """Copies of ``command`` with one word spelled from its literally assigned variables.
 
-    ``keep`` is asked once per distinct spelling; only a spelling it accepts
-    yields a view. Empty when no expansion names a variable with a known
-    value. Never raises for size: past :data:`MAX_SPELLINGS` it stops spelling.
+    Every word is first spelled whole with each name's latest value before
+    it, which is linear and outside any budget, so no padding crowds it out.
+    The other values are then spelled best-effort, at most
+    :data:`MAX_SPELLINGS` of them. ``keep`` is asked once per distinct
+    spelling; only a spelling it accepts yields a view. Never raises for size.
     """
     if "$" not in command:
         return []
+    words = _words(command, _references(command, _assigned_values(command)))
     verdicts: dict[str, bool] = {}
-    views: list[str] = []
-    for count, (start, end, spelling) in enumerate(_spellings(command)):
-        if count >= MAX_SPELLINGS:
-            break
+    views: dict[str, None] = {}
+
+    def consider(start: int, end: int, spelling: str) -> None:
         if spelling not in verdicts:
             verdicts[spelling] = keep(spelling)
         if verdicts[spelling]:
             view = command[:start] + spelling + command[end:]
-            if view not in views:
-                views.append(view)
-    return views
+            views.setdefault(view, None)
+
+    for start, end, refs in words:
+        consider(start, end, _latest_spelling(command, start, end, refs))
+    for count, (start, end, spelling) in enumerate(_extra_spellings(command, words)):
+        if count >= MAX_SPELLINGS:
+            break
+        consider(start, end, spelling)
+    return list(views)

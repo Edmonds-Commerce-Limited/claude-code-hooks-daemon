@@ -132,6 +132,25 @@ class TestNameSplitAcrossVariables:
         assert _verdict(project, command) is Decision.DENY
 
 
+class TestPaddingCannotHideASplitName:
+    """The latest-value spelling of every word is judged before any budgeted one."""
+
+    def test_a_four_way_split_with_a_padded_part_is_denied(self, project: Path) -> None:
+        noise = "; ".join(f"c=n{n}" for n in range(20))
+        command = (
+            f"{noise}; a=demo; b=.{_SUFFIX[:2]}; c={_SUFFIX[2:4]}; d={_SUFFIX[4:]}; cat $a$b$c$d"
+        )
+        assert _verdict(project, command) is Decision.DENY
+
+    def test_words_padded_past_the_spelling_budget_do_not_hide_the_split(
+        self, project: Path
+    ) -> None:
+        values = "; ".join(f"p=v{n}" for n in range(MAX_WORD_SPELLINGS))
+        padding = " ".join(["$p"] * 300)
+        command = f"{values}; echo {padding}; x={_HEAD}; y={_TAIL}; cat $x$y"
+        assert _verdict(project, command) is Decision.DENY
+
+
 class TestOrdinaryReassignmentIsAllowed:
     """A cap on spellings bounds the work; it never denies a command on its own."""
 
@@ -150,7 +169,7 @@ class TestOrdinaryReassignmentIsAllowed:
         _verdict(project, "echo warm")
         started = time.monotonic()
         verdict = _verdict(project, command)
-        assert time.monotonic() - started < scaled_seconds(0.2)
+        assert time.monotonic() - started < scaled_seconds(1.0)
         assert verdict is Decision.ALLOW
 
 

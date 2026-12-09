@@ -85,7 +85,7 @@ class TestBoundedWork:
         command = "; ".join(f"i={n}" for n in range(17)) + "; echo $i"
         views = assigned_variable_views(command)
         assert len(views) == 17
-        assert views[-1].endswith("echo 16")
+        assert views[0].endswith("echo 16")
 
     def test_five_names_assigned_twice_in_one_word_fall_back_to_windows(self) -> None:
         names = ["a", "b", "c", "d", "e"]
@@ -120,7 +120,47 @@ class TestBoundedWork:
         command = "; ".join(f"i={n}" for n in range(MAX_SPELLINGS + 50)) + "; echo $i"
         asked: list[str] = []
         assigned_variable_views(command, lambda spelling: asked.append(spelling) is None)
-        assert len(asked) == MAX_SPELLINGS
+        assert len(asked) == MAX_SPELLINGS + 1
+
+
+class TestLatestValueBaseline:
+    """Each word is spelled with its names' latest values first, outside every budget."""
+
+    def test_each_reference_takes_the_value_assigned_last_before_it(self) -> None:
+        asked: list[str] = []
+        command = "x=a; echo $x; x=b; echo $x"
+        assigned_variable_views(command, lambda spelling: asked.append(spelling) is None)
+        assert asked[:2] == ["a", "b"]
+
+    def test_a_four_way_split_past_the_word_cap_is_spelled(self) -> None:
+        noise = "; ".join(f"c=n{n}" for n in range(20))
+        command = f"{noise}; a=de; b=mo; c=.s; d=ec; cat $a$b$c$d"
+        views = assigned_variable_views(command, lambda spelling: spelling == "demo.sec")
+        assert views == [f"{noise}; a=de; b=mo; c=.s; d=ec; cat demo.sec"]
+
+    def test_padding_cannot_exhaust_the_budget_before_the_split_word(self) -> None:
+        values = "; ".join(f"p=v{n}" for n in range(MAX_WORD_SPELLINGS))
+        padding = " ".join(["$p"] * 300)
+        command = f"{values}; echo {padding}; x=ab; y=cd; cat $x$y"
+        assert 300 * MAX_WORD_SPELLINGS >= MAX_SPELLINGS
+        views = assigned_variable_views(command, lambda spelling: spelling == "abcd")
+        assert views == [f"{values}; echo {padding}; x=ab; y=cd; cat abcd"]
+
+    def test_big_inputs_stay_fast(self) -> None:
+        values = "; ".join(f"p=v{n}" for n in range(MAX_WORD_SPELLINGS))
+        names = [f"v{n}" for n in range(200)]
+        command = (
+            values
+            + "; echo "
+            + " ".join(["$p"] * 2000)
+            + "; "
+            + "; ".join(f"{name}=a; {name}=b" for name in names)
+            + "; cat "
+            + "".join("$" + name for name in names)
+        )
+        started = time.monotonic()
+        assigned_variable_views(command, lambda _spelling: False)
+        assert time.monotonic() - started < scaled_seconds(1.0)
 
     def test_no_dollar_means_no_view(self) -> None:
         assert assigned_variable_views("x=ab; cat x") == []
