@@ -288,27 +288,62 @@ def upstream_status(cwd: Path) -> UpstreamStatus | None:
     if upstream is None:
         return None
 
+    counts = _behind_ahead(cwd, "@{upstream}", _HEAD_REF)
+    if counts is None:
+        return None
+    behind, ahead = counts
+    return UpstreamStatus(branch=branch, upstream=upstream, behind=behind, ahead=ahead)
+
+
+def branch_upstream_status(cwd: Path, branch: str) -> UpstreamStatus | None:
+    """Return ahead/behind of the local ``branch`` versus ITS upstream, or ``None``.
+
+    Unlike :func:`upstream_status` this names the branch, so it answers for a
+    branch that is not checked out: a default branch measured as a proof base
+    from another branch's worktree. ``None`` covers: no such branch, no
+    configured upstream, not a repo. The counts are as of the last fetch.
+    """
+    # git accepts ``<name>@{upstream}`` only with the SHORT name (see :func:`branch_ref`).
+    upstream_spec = f"{branch}@{{upstream}}"
+    resolved = _run_git(
+        cwd,
+        "rev-parse",
+        "--abbrev-ref",
+        "--symbolic-full-name",
+        upstream_spec,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if resolved is None or resolved.returncode != 0:
+        return None
+    upstream = resolved.stdout.strip()
+    if not upstream:
+        return None
+    counts = _behind_ahead(cwd, upstream_spec, branch_ref(branch))
+    if counts is None:
+        return None
+    behind, ahead = counts
+    return UpstreamStatus(branch=branch, upstream=upstream, behind=behind, ahead=ahead)
+
+
+def _behind_ahead(cwd: Path, upstream: str, local: str) -> tuple[int, int] | None:
+    """Return ``(behind, ahead)`` of ``local`` versus ``upstream``; ``None`` when unanswerable."""
     result = _run_git(
         cwd,
         "rev-list",
         "--left-right",
         "--count",
-        "@{upstream}...HEAD",
+        f"{upstream}...{local}",
         timeout=Timeout.GIT_CONTEXT,
     )
     if result is None or result.returncode != 0:
         return None
-
     fields = result.stdout.split()
     if len(fields) != _LEFT_RIGHT_FIELD_COUNT:
         return None
     try:
-        behind = int(fields[0])
-        ahead = int(fields[1])
+        return int(fields[0]), int(fields[1])
     except ValueError:
         return None
-
-    return UpstreamStatus(branch=branch, upstream=upstream, behind=behind, ahead=ahead)
 
 
 def working_tree_clean(cwd: Path) -> bool:
