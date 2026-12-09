@@ -502,7 +502,10 @@ class TestBugReportCodeMode:
         cmd_bug_report(_make_args(project, output=str(output_file)))
 
         content = output_file.read_text()
-        assert "- **Code Mode:** requested (env), observed: unknown" in content
+        assert (
+            "- **Code Mode:** requested (env); no REPL tool call seen by the daemon since it started"
+            in content
+        )
 
     def test_not_requested(self, tmp_path: Path, monkeypatch: Any) -> None:
         monkeypatch.delenv("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", raising=False)
@@ -512,4 +515,28 @@ class TestBugReportCodeMode:
         cmd_bug_report(_make_args(project, output=str(output_file)))
 
         content = output_file.read_text()
-        assert "- **Code Mode:** not requested (env), observed: unknown" in content
+        assert (
+            "- **Code Mode:** not requested (env); no REPL tool call seen by the daemon since it started"
+            in content
+        )
+
+    def test_a_daemon_sighting_is_reported(self, tmp_path: Path, monkeypatch: Any) -> None:
+        import time
+
+        from claude_code_hooks_daemon.utils.code_mode import ReplSighting, write_repl_sighting
+
+        monkeypatch.delenv("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", raising=False)
+        project = _make_project(tmp_path)
+        write_repl_sighting(
+            project / ".claude" / "hooks-daemon" / "untracked",
+            ReplSighting(seen_at=time.time() - 30, session_id="fedcba9876543210"),
+        )
+        output_file = tmp_path / "report.md"
+
+        cmd_bug_report(_make_args(project, output=str(output_file)))
+
+        content = output_file.read_text()
+        assert (
+            "- **Code Mode:** not requested (env); REPL tool last seen by this project's "
+            "daemon 0 min ago (session fedcba98)"
+        ) in content

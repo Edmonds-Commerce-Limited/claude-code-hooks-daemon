@@ -174,7 +174,10 @@ class TestCodeMode:
             platform_text="Linux x86_64, Python 3.12.3",
             generated_at="2026-09-14",
             release_notes={"3.28.0": "Docs only."},
-            code_mode="not requested (env), observed: unknown",
+            code_mode="not requested (env); no REPL tool call seen by the daemon since it started",
         )
 
-        assert "| Code Mode | not requested (env), observed: unknown |" in report.document
+        assert (
+            "| Code Mode | not requested (env); no REPL tool call seen by the daemon since it started |"
+            in report.document
+        )

@@ -186,8 +186,8 @@ class TestWhatIsNeverWritten:
 class TestCodeModeIsRecorded:
     """Plan 00650 Task 5.3: whether the reporter ran in Code Mode is in the body.
 
-    The command does not locate the session transcript, so whether the REPL
-    tool was used is reported as unknown rather than guessed.
+    Whether the REPL tool was used comes from the sighting this project's
+    daemon records when a REPL PreToolUse reaches it.
     """
 
     def test_requested(
@@ -197,7 +197,10 @@ class TestCodeModeIsRecorded:
         cmd_issue_report(_args(project, _fields_file(tmp_path)))
 
         report = (project / "report.md").read_text()
-        assert "| Code Mode | requested (env), observed: unknown |" in report
+        assert (
+            "| Code Mode | requested (env); no REPL tool call seen by the daemon since it started |"
+            in report
+        )
 
     def test_not_requested(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -206,4 +209,28 @@ class TestCodeModeIsRecorded:
         cmd_issue_report(_args(project, _fields_file(tmp_path)))
 
         report = (project / "report.md").read_text()
-        assert "| Code Mode | not requested (env), observed: unknown |" in report
+        assert (
+            "| Code Mode | not requested (env); no REPL tool call seen by the daemon since it started |"
+            in report
+        )
+
+    def test_a_daemon_sighting_is_reported(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import time
+
+        from claude_code_hooks_daemon.utils.code_mode import ReplSighting, write_repl_sighting
+
+        monkeypatch.setenv("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "1")
+        write_repl_sighting(
+            project / ".claude" / "hooks-daemon" / "untracked",
+            ReplSighting(seen_at=time.time() - 150, session_id="abcdef0123456789"),
+        )
+        cmd_issue_report(_args(project, _fields_file(tmp_path)))
+
+        report = (project / "report.md").read_text()
+        assert (
+            "| Code Mode | requested (env); REPL tool last seen by this project's daemon "
+            "2 min ago (session abcdef01) |"
+        ) in report
+        assert "abcdef0123456789" not in report

@@ -154,16 +154,12 @@ now, so acceptance runs in both.
 - [ ] ⬜ **Task 5.2**: The Task 5.1 seat runs the acceptance playbook in
   non-Code-Mode
 - [x] ✅ **Task 5.3**: The bug reporters record Code Mode: `bug-report` and
-  `issue-report` carry a "Code Mode" line (requested from the env var via the
-  shared `utils/code_mode.py`; REPL use reported as unknown, since neither
-  reporter locates the session transcript); callout
+  `issue-report` carry a "Code Mode" line: requested from the env var (shared
+  `utils/code_mode.py`), and when this project's daemon last saw a `REPL`
+  PreToolUse, with a session id prefix. The daemon keeps that sighting in one
+  overwritten file, written off the hot path and skipped for the same session
+  within a minute (`daemon/repl_sighting.py`); callout
   `CLAUDE/UPGRADES/UNRELEASED/release-notes/144-bug-reporter-records-code-mode.md`
-- [x] ✅ **Task 4.3**: Record the release consequences under
-  `CLAUDE/UPGRADES/UNRELEASED/`: the callout
-  `release-notes/001-decision-hooks-fail-closed.md`. No config-changes
-  manifest: `onFailure` is a `.claude/settings.json` field the settings merge
-  writes, not a daemon config key, and turning Code Mode on is this repo's own
-  `.claude/ccy/ccy.env`, which reaches no client
 
 ## Success Criteria
 
@@ -174,7 +170,7 @@ now, so acceptance runs in both.
 - [x] Acceptance tests pass in a Code Mode session of this repo.
 - [ ] Acceptance tests pass in a non-Code-Mode teammate session (Tasks 5.1, 5.2).
 - [x] `bug-report` and `issue-report` bodies state whether Code Mode was
-  requested and whether REPL use was observed (Task 5.3).
+  requested and when the daemon last saw a REPL tool call (Task 5.3).
 - [x] `REPL` hook payload contracts are committed
   (`contracts/claude-code-hooks/PreToolUse.json`, `PostToolUse.json`, `PostToolBatch.json`).
 - [x] The release consequences are written in the pending-release holding area
