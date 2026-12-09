@@ -1,6 +1,7 @@
 # Plan 00523: supervisor answers the rate limit menu
 
-**Status**: In Progress
+**Status**: Complete (descoped)
+**GitHub Issue**: #587 (carry-over of the live-limit work)
 **Created**: 2026-10-14
 **Owner**: dev
 **Priority**: Medium
@@ -40,6 +41,12 @@ writing the keystroke.
 - Changing the daemon's usage pause (Plan 00479) or its `/compact`.
 
 ## Tasks
+
+**Descoped at close.** The menu answering is merged (PR #223, merge
+`42486817b`; PR #231, merge `05233fa0f`). The tasks still unticked below
+(Phase 1 live capture, 2b.1 hard-limit pause writer, 2b.3 back-off, 3.1 live
+verify) each need a real limit hit; they moved to GitHub #587, which
+addresses them.
 
 ### Phase 1: Evidence
 
@@ -172,12 +179,15 @@ weekly limit · resets <time>", and the supervisor retried regardless.
 
 ## Success Criteria
 
-- [ ] On a real limit hit, the menu is answered once and the session waits for
+The live-observation criterion moved with the descoped work to GitHub #587.
+
+- [ ] On a real limit hit (descoped to #587), the menu is answered once and the session waits for
   the reset, proven by tests that failed first and by one live observation.
 - [x] Release-bound consequences are recorded in
   `CLAUDE/UPGRADES/UNRELEASED/release-notes/`
   (`025-supervisor-answers-the-rate-limit-dialog.md`; for Phase 2b,
-  `101-usage-pause-records-its-cause.md`; no truth or config changes).
+  `101-usage-pause-records-its-cause.md`; no truth or config changes), the
+  pending-release holding area.
 
 ## Delivery & Milestones
 
@@ -224,3 +234,8 @@ weekly limit · resets <time>", and the supervisor retried regardless.
   cap) also need a ccy relaunch: the host writes the fields they read
   (`enter_takebacks`, `resume_vetoed_at`). Only the sweep rule reloads with the
   worker; under an older host F3 and F4 are inert and fail safe.
+
+- Merged: PR #231, merge `05233fa0f` (F1-F4, Task 2.4, Task 2b.2).
+
+- Closed Complete (descoped) in the WIP clear-down: the dialog answering
+  works; the live-limit work is GitHub #587.
