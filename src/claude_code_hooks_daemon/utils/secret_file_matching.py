@@ -7757,6 +7757,7 @@ _COMMAND_LEADING_WORDS: Final[frozenset[str]] = frozenset(
         "||",
         "|",
         "|&",
+        "&",
         ";",
         "(",
         "{",

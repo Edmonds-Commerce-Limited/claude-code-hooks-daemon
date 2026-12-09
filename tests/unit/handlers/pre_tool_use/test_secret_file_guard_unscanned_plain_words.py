@@ -268,6 +268,7 @@ def test_a_single_quoted_grep_argument_is_blanked(command: str) -> None:
         "grep x f|sh 'cd y'",
         "grep \"$(cd y)\" 'cd z' f",
         "grep x f\ncd 'y'",
+        "grep x f & cd 'y'",
         "rg --pre 'cd x' y",
     ],
     ids=[
@@ -280,6 +281,7 @@ def test_a_single_quoted_grep_argument_is_blanked(command: str) -> None:
         "glued-pipe",
         "substitution",
         "next-line",
+        "lone-ampersand",
         "rg",
     ],
 )
@@ -290,3 +292,15 @@ def test_a_quoted_cd_bash_may_run_is_kept(command: str) -> None:
 def test_a_real_cd_after_a_grep_is_still_walked(project: Project) -> None:
     command = "grep 'x' f && cd \"$dir\""
     assert sfm.effective_cwds(command, str(project.root)).unscanned
+
+
+def test_a_grep_after_a_lone_ampersand_starts_a_new_command_and_is_blanked() -> None:
+    command = "grep x f & grep 'cd b' f"
+    blanked = sfm._blank_grep_quoted_operands(command)
+    assert "cd" not in blanked
+    assert len(blanked) == len(command)
+
+
+def test_a_lone_ampersand_ends_grep_blanking_and_the_cd_is_followed(project: Project) -> None:
+    command = f"grep x f & cd 'sub'\ncat {_PROTECTED}"
+    assert _bash_denied(project, command)
