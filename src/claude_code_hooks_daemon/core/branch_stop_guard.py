@@ -507,8 +507,8 @@ def judge_stop(
 
     ``handoff`` is the hard-context-band path: the merged-but-not-deleted check
     is waived, because the work continues in a fresh agent. ``agent_cwd`` is a
-    stopping sub-agent's cwd: a branch checked out in the main worktree is the
-    coordinator's, so a sub-agent's findings on it are reported, never held (issue 540).
+    stopping sub-agent's cwd: it words findings on the main checkout it shares with
+    the coordinator, and notes when its own worktree cannot be told (issue 540).
     """
     try:
         touches = touched_by_session(repo, session_id)
@@ -651,8 +651,8 @@ def _judge_branch(
     session that owns or touched the branch, and of no other session. A sub-agent
     in the main worktree is still held by every finding there; its dirt is worded
     neutrally and never remedied with ``add -A``. When the agent's worktree, or
-    whether the branch's is the main one, cannot be told, every finding is
-    reported with a note and none holds the stop.
+    whether the branch's is the main one, cannot be told, every finding keeps the
+    verdict it had before issue 540 and only gains a note saying so.
     """
     found, finished = _branch_findings(
         repo,
@@ -671,7 +671,7 @@ def _judge_branch(
         return found, finished
     if note == _SHARED_MAIN_NOTE:
         return [_shared_main_finding(f) for f in found], finished
-    return [replace(f, advisory=True, note=f.note or note) for f in found], finished
+    return [replace(f, note=f.note or note) for f in found], finished
 
 
 def _shared_main_finding(finding: StopFinding) -> StopFinding:
@@ -698,8 +698,8 @@ def _shared_checkout_note(
 
     A branch with no worktree, or in a linked worktree known not to be the main
     one, is the agent's to finish. One in the main worktree is shared with the
-    coordinator. When that cannot be told, the agent is not blamed for it: an unknown agent
-    worktree says so, an unknown main worktree says that.
+    coordinator. When that cannot be told, the note says which side is unknown; the
+    findings themselves are not eased.
     """
     in_main = _in_main_worktree(record, budget, agent)
     if in_main is False:

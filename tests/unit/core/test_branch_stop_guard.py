@@ -234,7 +234,7 @@ class TestSubagentJudgedByItsOwnWorktree:
         held = [(f.branch, f.check, f.note) for f in judgement.findings if not f.advisory]
         assert held == [("feat", StopCheck.DIRTY, "")]
 
-    def test_a_cwd_outside_the_repo_fails_safe_with_the_note(
+    def test_a_cwd_outside_the_repo_keeps_the_prior_verdict_with_the_note(
         self, repo: Path, tmp_path: Path
     ) -> None:
         _main_checkout_on_merged_branch(repo)
@@ -244,15 +244,55 @@ class TestSubagentJudgedByItsOwnWorktree:
         budget = stop_guard_module._Budget(Timeout.GIT_STOP_GUARD_BUDGET, repo)
         assert stop_guard_module._agent_worktree(repo, elsewhere, budget) is None
         judgement = _judge(repo, agent=AGENT, agent_cwd=elsewhere)
-        assert judgement.findings
-        assert [f for f in judgement.findings if not f.advisory] == []
+        held = [f for f in judgement.findings if not f.advisory]
+        assert [f.check for f in held] == [StopCheck.DIRTY]
         assert all("could not be determined" in f.note for f in judgement.findings)
 
-    def test_an_unknown_agent_worktree_is_said_not_blamed_on_main(self, repo: Path) -> None:
+    def test_an_unknown_agent_worktree_keeps_the_prior_verdict(self, repo: Path) -> None:
         _main_checkout_on_merged_branch(repo)
         judgement = _judge(repo, agent=AGENT, agent_cwd=None)
-        assert [f for f in judgement.findings if not f.advisory] == []
+        held = [f for f in judgement.findings if not f.advisory]
+        assert [f.check for f in held] == [StopCheck.DIRTY]
         assert any("could not be determined" in f.note for f in judgement.findings)
+
+    def test_a_cwd_outside_the_repo_still_blocks_on_unpushed_commits(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _branch(repo, "work")
+        _git(repo, "checkout", "-q", "work")
+        _touch(repo, "work", AGENT)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        _git(elsewhere, "init", "-q")
+        judgement = _judge(repo, agent=AGENT, agent_cwd=elsewhere)
+        held = [(f.branch, f.check) for f in judgement.findings if not f.advisory]
+        assert held == [("work", StopCheck.UNPUSHED)]
+        assert all("could not be determined" in f.note for f in judgement.findings)
+
+    def test_a_missing_cwd_still_blocks_on_unpushed_commits(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _branch(repo, "work")
+        _git(repo, "checkout", "-q", "work")
+        _touch(repo, "work", AGENT)
+        judgement = _judge(repo, agent=AGENT, agent_cwd=tmp_path / "gone")
+        held = [(f.branch, f.check) for f in judgement.findings if not f.advisory]
+        assert held == [("work", StopCheck.UNPUSHED)]
+        assert all("could not be determined" in f.note for f in judgement.findings)
+
+    def test_an_unreadable_main_still_blocks_on_unpushed_commits(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _branch(repo, "work")
+        _branch(repo, "feat", push=True)
+        _git(repo, "checkout", "-q", "work")
+        wt = tmp_path / "wt"
+        _git(repo, "worktree", "add", "-q", str(wt), "feat")
+        _touch(repo, "work", AGENT)
+        monkeypatch.setattr(stop_guard_module._Budget, "main_worktree", lambda _self: None)
+        judgement = _judge(repo, agent=AGENT, agent_cwd=wt)
+        held = [(f.branch, f.check) for f in judgement.findings if not f.advisory]
+        assert held == [("work", StopCheck.UNPUSHED)]
 
     def test_unreadable_worktree_listing_still_never_offers_removing_main(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
