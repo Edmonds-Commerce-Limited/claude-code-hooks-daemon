@@ -249,3 +249,58 @@ class TestAValueInsideAnAssignmentIsJudged:
         text = "--config=.claude/hooks-daemon.yaml and src/claude_code_hooks_daemon/x.py:12"
 
         assert check_reproduction(text) == ()
+
+
+class TestAVariableCannotLaunderAClientTree:
+    """Review of the issue 517 fix: every token holding a variable is judged.
+
+    A path after a variable with no file extension never reached the
+    variable-root rule, so a client tree passed where main had refused it.
+    """
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "${d}/acme/private/x",
+            '"$d"/acme/private/x',
+            "${HOME}/acme/x",
+            "$1/acme/x/y",
+            "a$d/b/c",
+            "d=$HOME/acme/x",
+            "$a/acme/$b/private",
+        ],
+    )
+    def test_a_client_tree_after_a_variable_is_refused(self, text: str) -> None:
+        assert "client's own code" in _reasons(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "${X:-/home/joe/x}",
+            '"${X:-/home/joe/x}"',
+            "${X:=/home/joe/x}",
+            "${X:+/home/joe/x}",
+            "${X:?/home/joe/x}",
+        ],
+    )
+    def test_an_absolute_default_value_is_refused(self, text: str) -> None:
+        problems = check_reproduction(text)
+
+        assert [p.offending for p in problems] == ["/home/joe/x"]
+        assert "absolute path" in problems[0].reason
+
+    def test_a_file_url_quotes_the_real_path(self) -> None:
+        problems = check_reproduction("open file:///home/joe/acme/report.txt")
+
+        assert [p.offending for p in problems] == ["/home/joe/acme/report.txt"]
+        assert "absolute path" in problems[0].reason
+
+    def test_an_absolute_path_before_a_variable_is_refused(self) -> None:
+        assert "absolute path" in _reasons("/home/joe$X/y")
+
+    @pytest.mark.parametrize(
+        "text",
+        ['source "${script_dir}/lib.bash"', 'd="$d/.."', 'source "$d"/x', "$d/acme"],
+    )
+    def test_a_single_name_or_walk_after_a_variable_still_passes(self, text: str) -> None:
+        assert check_reproduction(text) == ()

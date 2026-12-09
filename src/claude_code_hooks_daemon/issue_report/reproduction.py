@@ -91,18 +91,24 @@ _SHELL_VAR: Final[str] = r'"?\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9
 
 _TOKEN_RE: Final[re.Pattern[str]] = re.compile(rf"(?:{_SHELL_VAR}|[^\s'\"`,;()\[\]{{}}<>])+")
 
-#: A path rooted at a shell variable, with an optional assignment in front
-#: (`d="$d/.."`). The variable stands where a project root would, so the
-#: prefix itself carries nothing; what FOLLOWS it is still judged.
-_VARIABLE_ROOT_RE: Final[re.Pattern[str]] = re.compile(rf"\A(?:{_SHELL_VAR})+")
+#: One variable reference, used to cut a piece into the literal text around
+#: its variables. Every piece holding one is judged by that literal text,
+#: whatever it looks like, so a variable can never carry a client tree past
+#: the check that a bare path would have met.
+_SHELL_VAR_RE: Final[re.Pattern[str]] = re.compile(_SHELL_VAR)
 
 #: Where one token carries several values: an assignment or option
-#: (`d=/home/alice`, `--config=/srv/x`) and a colon-separated path list
+#: (`d=/home/alice`, `--config=/srv/x`), a parameter expansion's default
+#: (`${X:-/home/joe}`, also `:=`, `:+`, `:?`), and a colon-separated path list
 #: (`PATH=/opt/a:/home/bob/bin`). Judged whole, such a token starts with
 #: neither `/` nor `~` and its absolute path went unexamined. A colon splits
 #: only before `/` or `~`, so `sed_blocker.py:112` stays one piece, and the
 #: URL check runs before the colon split so `https://` is not cut apart.
-_ASSIGNMENT_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"=")
+_ASSIGNMENT_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r":[-=+?]|=")
+
+#: A `file://` URL carries a local path, not a host. Its path is judged, and
+#: quoted, as the path the author wrote rather than as `///home/…`.
+_FILE_URL_PREFIX: Final[str] = "file://"
 _PATH_LIST_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r":(?=[/~])")
 
 #: Segments that only move up or stay put, and so name no directory.
@@ -181,28 +187,36 @@ def _client_code_problem(token: str) -> ReproductionProblem:
     )
 
 
-def _variable_rooted_problem(token: str, rest: str) -> ReproductionProblem | None:
-    """Judge what follows a shell variable that stands where a root would.
+def _path_names(literal: str) -> list[str]:
+    """The directory and file names in a literal, without ``.``/``..`` walks."""
+    return [seg for seg in literal.split("/") if seg and seg not in _NAVIGATION_SEGMENTS]
 
-    ``${script_dir}/lib.bash`` and ``$d/..`` name no directory beyond the
-    variable: a single name is the bare-filename case this module already
-    accepts, and ``.``/``..`` only walk the tree. Anything deeper is a relative
-    path and gets the relative-path rule, so a variable cannot carry a client's
-    directory tree past the check.
+
+def _variable_piece_problem(piece: str, literals: list[str]) -> ReproductionProblem | None:
+    """Judge a piece holding shell variables by the literal text around them.
+
+    The text BEFORE the first variable is an ordinary path, so ``/home/joe$X``
+    is refused as absolute. Each variable then stands where a root would, so
+    what follows it carries nothing about the reporter when it names at most
+    one thing: ``${script_dir}/lib.bash``, ``$d/..``. Two or more names across
+    the whole piece are a directory tree and must be a daemon path, so neither
+    a missing extension nor a second variable (``$a/acme/$b/private``) can
+    carry a client's tree past the check.
     """
-    relative = rest.replace('"', "").lstrip("/")
-    names = [seg for seg in relative.split("/") if seg and seg not in _NAVIGATION_SEGMENTS]
-    if len(names) <= 1:
+    head, *tails = (literal.replace('"', "") for literal in literals)
+    if head and _looks_like_a_path(head):
+        head_problem = _path_problem(head)
+        if head_problem is not None:
+            return head_problem
+    named_tails = [tail.lstrip("/") for tail in tails if _path_names(tail)]
+    if sum(len(_path_names(tail)) for tail in named_tails) <= 1:
         return None
-    if relative.startswith(_DAEMON_PREFIXES):
+    if len(named_tails) == 1 and named_tails[0].startswith(_DAEMON_PREFIXES):
         return None
-    return _client_code_problem(token)
+    return _client_code_problem(piece)
 
 
 def _path_problem(token: str) -> ReproductionProblem | None:
-    variable_root = _VARIABLE_ROOT_RE.match(token)
-    if variable_root is not None:
-        return _variable_rooted_problem(token, token[variable_root.end() :])
     if _WINDOWS_PATH_RE.match(token):
         return ReproductionProblem(
             offending=token,
@@ -242,7 +256,8 @@ def _token_pieces(token: str) -> list[str]:
     list's colons. Empty pieces are dropped.
     """
     pieces: list[str] = []
-    for part in _ASSIGNMENT_SPLIT_RE.split(token):
+    for value in _ASSIGNMENT_SPLIT_RE.split(token):
+        part = _strip_file_scheme(value)
         if _is_url(part):
             pieces.append(part)
         else:
@@ -250,9 +265,19 @@ def _token_pieces(token: str) -> list[str]:
     return [piece for piece in pieces if piece]
 
 
+def _strip_file_scheme(value: str) -> str:
+    """The local path a ``file://`` URL names, or the value unchanged."""
+    if value.lower().startswith(_FILE_URL_PREFIX):
+        return value[len(_FILE_URL_PREFIX) :]
+    return value
+
+
 def _piece_problem(piece: str) -> ReproductionProblem | None:
     if _is_url(piece):
         return _url_problem(piece)
+    literals = _SHELL_VAR_RE.split(piece)
+    if len(literals) > 1:
+        return _variable_piece_problem(piece, literals)
     if _looks_like_a_path(piece):
         return _path_problem(piece)
     return None
