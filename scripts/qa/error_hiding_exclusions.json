@@ -476,8 +476,8 @@
       "file": "/install.sh",
       "lines": [
         55,
-        100,
-        103
+        101,
+        104
       ],
       "rule": "shell-redirect-all-to-null",
       "reason": "Plan 00200 Task 5.4: `command -v uv &>/dev/null` probes inside an `if`/compound-`if` condition (legacy install flow) -- exit code explicitly checked, output suppressed because a presence probe's own output is noise. Module-level (no enclosing function in this script), hence line-based match."
@@ -485,8 +485,8 @@
     {
       "file": "/install.sh",
       "lines": [
-        83,
-        101
+        84,
+        102
       ],
       "rule": "shell-discard-both-streams",
       "reason": "Plan 00200 Task 5.4: line 83 is `if ! git clone ... >/dev/null 2>&1; then _fail ...` (explicit failure handling). Line 101 is the curl-based uv installer inside a compound `if` condition, whose success is verified afterward via a fresh `command -v uv` check rather than trusting curl's own exit code -- a deliberate self-verifying fallback, not error hiding. Module-level, hence line-based match."

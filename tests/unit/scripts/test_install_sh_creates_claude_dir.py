@@ -4,6 +4,8 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
+
 _INSTALL_SH: Final[Path] = Path(__file__).resolve().parents[3] / "install.sh"
 
 
@@ -13,7 +15,7 @@ def _run(cwd: Path) -> subprocess.CompletedProcess[str]:
         cwd=cwd,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=Timeout.QA_TEST_TIMEOUT,
         check=False,
     )
 
