@@ -1,6 +1,6 @@
 # Plan 00631: teamchat role probe core
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-11-23
 **Owner**: joseph
 **Priority**: High
@@ -9,8 +9,8 @@
 
 ## Overview
 
-Child (a) of umbrella [Plan 00630](../00630-coordinator-level-skills-ccy-teams-aware/PLAN.md);
-design in its [DESIGN.md](../00630-coordinator-level-skills-ccy-teams-aware/DESIGN.md)
+Child (a) of umbrella [Plan 00630](../../00630-coordinator-level-skills-ccy-teams-aware/PLAN.md);
+design in its [DESIGN.md](../../00630-coordinator-level-skills-ccy-teams-aware/DESIGN.md)
 sections 2-6. The one resolver every other child consumes: which teams this
 session holds a seat in, and the handle, role and duty in EACH team, read from
 `teamchat whoami --json` (Q1 settled). v2 only. It never raises; it returns
@@ -45,12 +45,14 @@ not in this clone).
 
 ### Phase 1: Shape and RED fixtures
 
-- [ ] 🔄 **Task 1.1**: Record the merged `whoami --json` contract and its F44
+- [x] ✅ **Task 1.1**: Record the merged `whoami --json` contract and its F44
   merge commit in the umbrella DESIGN.md section 2; confirm exit code 65.
   Prove the daemon shares the session's mount namespace and user (so the run
   directory resolves), or move the `whoami` call hook-side and stamp its JSON
   (DESIGN.md section 5). Contract and exit 69 recorded (v2 branch
-  `fe67f23c3`); F44 hash, exit 65 and the namespace proof still open.
+  `fe67f23c3`). Closed on what shipped: the F44 hash, exit 65 and the
+  daemon-side namespace proof moved to niggle N929 in the
+  [Plan 00474 ledger](../../00474-niggles-ledger-seventeen/NIGGLES.md).
 - [x] ✅ **Task 1.2**: RED (`tests/support/teamchat.py`,
   `tests/unit/utils/test_teamchat_seat.py`). Absent fixtures first (no `TEAMCHAT_RUNTIME`; exit
   69; empty `teams`); v2-only proof (`PINGBUS_MEMBERSHIP=off`); no-answer
@@ -70,7 +72,8 @@ not in this clone).
 - [x] ✅ **Task 2.3**: Diagnostic CLI printing the resolved context or "absent"
   with the reason (`hooks-daemon team-seat`, `daemon/team_seat_cli.py`);
   `team_seat` config block (detection, TTL).
-- [ ] 🔄 **Task 2.4**: Targeted QA green locally; the full pass is the PR's CI.
+- [x] ✅ **Task 2.4**: Targeted QA green locally; the full pass is the PR's CI
+  (met by PR #222's CI).
 
 ### Phase 3: Role gate primitive
 
@@ -128,6 +131,8 @@ The independent review's F1-F8 are fixed, each red then green:
 
 ## Open items
 
+None in this plan. Carried to niggle N929 in the Plan 00474 ledger:
+
 - Task 1.1: the F44 merge hash of the `whoami --json` contract, confirmation
   of exit 65, and the proof that the daemon shares the session's mount
   namespace and user. No teamchat source is readable here; until proved, the
@@ -136,3 +141,7 @@ The independent review's F1-F8 are fixed, each red then green:
 ## Delivery & Milestones
 
 - Plan filed; revised for the fedora-desktop vet (whoami, duty).
+- Probe, payload stamp, `team-seat` CLI and role gate: PR #222, merge `f3b2f74d8`.
+- Follow-up fixes: PR #237, merge `94fe5584e`.
+- Closed Complete in the WIP clear-down; siblings 00634, 00635 and 00636
+  consume the probe on main. The daemon-side proof is niggle N929.

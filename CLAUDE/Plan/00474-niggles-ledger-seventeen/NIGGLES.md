@@ -10735,3 +10735,63 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: MEDIUM. Throttles every merge.
 
 **Status**: ⬜ Open. Wanted: shard the unit leg further, or find the slow tests with `pytest --durations` and speed or split them.
+
+### N929 — The teamchat role probe is not proved to work from inside the daemon process
+
+**Source**: Plan 00631 close-out (WIP clear-down), 9 December 2026. Carried from 00631 Task 1.1.
+
+**Evidence**: `utils/teamchat_seat.py` runs `$TEAMCHAT_KIT/bin/teamchat whoami --json` from the daemon. Nobody has shown that the daemon shares the session's mount namespace and user, so that the stamped `TEAMCHAT_RUNTIME` run directory resolves there. Also unrecorded: the F44 merge hash of the `whoami --json` contract, and a reproduction of exit 65 (exit 69 is recorded at v2 branch `fe67f23c3`).
+
+**Severity**: LOW. The failure is safe: when `whoami` cannot run, role and duty read `unknown` and every guard stays armed. The cost is that coordinator or host behaviours may stay off in a seat that should have them.
+
+**Status**: ⬜ Open. Wanted: run `hooks-daemon team-seat` in a live team seat and compare it with the daemon's own resolved context; if they differ, move the `whoami` call hook-side and stamp its JSON (00630 DESIGN.md section 5). Record the F44 hash in that DESIGN.md section 2.
+
+### N930 — `dispatch_declaration` still accepts the gitignored fallback as a non-plan destination
+
+**Source**: Plan 00560 close-out (superseded by 00627), 9 December 2026. Carried from 00560 Task 3.1; GitHub #155.
+
+**Evidence**: `handlers/pre_tool_use/dispatch_declaration.py` (around lines 227-306) treats a destination under `untracked/` or `/tmp` as valid. Owner ruling Q1 on 00560: there is no fallback store.
+
+**Severity**: MEDIUM. A dispatch can name an ignored path as its only destination, so its output is an unrecorded asset.
+
+**Status**: ⬜ Open. Wanted: a "not plan work" dispatch whose only destination is under `untracked/` or `/tmp` is undeclared, in advisory and strict mode, tested in `tests/unit/handlers/pre_tool_use/test_dispatch_declaration.py`.
+
+### N931 — `subagent_report_path_verifier` does not check a plan-folder file named in the dispatch prompt
+
+**Source**: Plan 00560 close-out (superseded by 00627), 9 December 2026. Carried from 00560 Task 3.2.
+
+**Evidence**: `handlers/subagent_stop/subagent_report_path_verifier.py` checks paths the final message claims to have written, not a plan-folder file the dispatch prompt asked for.
+
+**Severity**: LOW. A sub-agent can stop without writing the plan-folder file it was sent to write.
+
+**Status**: ⬜ Open. Wanted: a SubagentStop whose dispatch named a plan-folder file that does not exist is refused, tested in `tests/unit/handlers/subagent_stop/test_subagent_report_path_verifier.py`.
+
+### N932 — `subagent_report_persistence` guidance does not say it is only a crash net
+
+**Source**: Plan 00560 close-out (superseded by 00627), 9 December 2026. Carried from 00560 Task 3.3.
+
+**Evidence**: the handler keeps every sub-agent reply in an ignored, pruned store, and its guidance reads as if that store were where reports live.
+
+**Severity**: LOW. Wording only; it steers agents to treat a pruned store as a record.
+
+**Status**: ⬜ Open. Wanted: the guidance says the store is a crash net and that anything worth keeping goes where git carries it.
+
+### N933 — No consume-then-remove deny for scratch body files (`scratch_consume_chain`)
+
+**Source**: Plan 00560 close-out (superseded by 00627), 9 December 2026. Carried from 00560 Task 4.3; it needs an owner ruling first.
+
+**Evidence**: nothing denies `git commit -F <scratch file>`, `gh ... --body-file`, `gh release --notes-file` or `mkplan.bash --journal` when the command does not chain `&& rm` of the body file. 00627's scratch TTL sweep now removes such files, which may make the deny unnecessary.
+
+**Severity**: LOW. Body files linger until the sweep.
+
+**Status**: ⬜ Open. Wanted: an owner ruling on whether the deny is still wanted given the 00627 sweep; if yes, deny each listed consumer without the chained `rm` and never judge a tracked `-F` file, tested per consumer.
+
+### N934 — `markdown_organization` still offers `./untracked/` as a home for ad-hoc docs
+
+**Source**: Plan 00560 close-out (superseded by 00627), 9 December 2026. Carried from 00560 Task 2.2.
+
+**Evidence**: `handlers/pre_tool_use/markdown_organization.py` (around lines 58 and 73) lists "./untracked/ - Ad-hoc temporary docs" among the allowed locations.
+
+**Severity**: LOW. Guidance steers markdown into an ignored tree, against the scratch rule 00627 shipped.
+
+**Status**: ⬜ Open. Wanted: the wording points at the session scratch directory for consumed files and at a plan folder or issue for anything kept; test in `tests/unit/handlers/pre_tool_use/test_markdown_organization.py`.
