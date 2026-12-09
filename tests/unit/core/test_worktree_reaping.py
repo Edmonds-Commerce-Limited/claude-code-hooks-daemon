@@ -33,6 +33,7 @@ import pytest
 
 from claude_code_hooks_daemon.core.worktree_reaping import (
     MINIMUM_AGE_SECONDS,
+    LandedProof,
     WorktreeState,
     is_reapable,
     reap_refusal_reason,
@@ -52,6 +53,8 @@ def _state(
     unlanded_patches: int = 0,
     live_process_pids: tuple[int, ...] = (),
     age_seconds: float | None = _OLD_ENOUGH_SECONDS,
+    tip: str | None = None,
+    landed: LandedProof | None = None,
 ) -> WorktreeState:
     """A clean, fully-merged, long-since-created worktree with nobody in it —
     the only shape that is reapable.
@@ -65,7 +68,60 @@ def _state(
         unlanded_patches=unlanded_patches,
         live_process_pids=live_process_pids,
         age_seconds=age_seconds,
+        tip=tip,
+        landed=landed,
     )
+
+
+_TIP = "a" * 40
+
+
+def _landed(tier: str, *, tip: str = _TIP) -> LandedProof:
+    return LandedProof(
+        tier=tier,
+        detail=f"{tier} detail",
+        tip=tip,
+        targets=("refs/remotes/origin/main",),
+        remote="origin",
+    )
+
+
+class TestDeleteBranchProofClearsTheCommitRules:
+    """#596: a proof `delete-branch` accepts clears the commits-ahead and cherry rules."""
+
+    def test_patch_equivalent_commits_ahead_are_reapable(self) -> None:
+        state = _state(commits_ahead_of_base=2, tip=_TIP, landed=_landed("patch-equivalent"))
+        assert is_reapable(state)
+
+    def test_a_remote_held_tip_clears_unlanded_patches_too(self) -> None:
+        state = _state(
+            commits_ahead_of_base=1, unlanded_patches=1, tip=_TIP, landed=_landed("remote-held")
+        )
+        assert is_reapable(state)
+
+    def test_a_proof_for_another_tip_clears_nothing(self) -> None:
+        state = _state(
+            commits_ahead_of_base=2, tip=_TIP, landed=_landed("patch-equivalent", tip="b" * 40)
+        )
+        assert not is_reapable(state)
+
+    def test_a_proof_never_excuses_an_unread_count(self) -> None:
+        state = _state(commits_ahead_of_base=-1, tip=_TIP, landed=_landed("patch-equivalent"))
+        assert not is_reapable(state)
+
+    def test_a_proof_never_excuses_other_problems(self) -> None:
+        state = _state(
+            uncommitted_paths=("a.py",),
+            commits_ahead_of_base=2,
+            tip=_TIP,
+            landed=_landed("patch-equivalent"),
+        )
+        assert not is_reapable(state)
+
+    def test_the_refusal_names_the_proofs_it_tried(self) -> None:
+        reason = reap_refusal_reason(_state(commits_ahead_of_base=2)) or ""
+        assert "patch-id" in reason
+        assert "remote" in reason
 
 
 class TestTheCleanCase:
@@ -99,10 +155,11 @@ class TestEverythingElseIsRefused:
         assert "211" in (reap_refusal_reason(state) or "")
 
     def test_commits_ahead_whose_patches_ALL_landed_are_still_refused(self) -> None:
-        """Conservative by construction, and this is where it costs something.
+        """Without a delete-branch proof read for this tip, counts alone refuse.
 
         A rebase makes `main..HEAD` non-empty for work that is fully on `main`.
-        The predicate cannot tell that from real divergence, so it refuses.
+        The collector asks `delete-branch`'s proof about that (#596); a state
+        carrying no proof is refused.
         """
         assert not is_reapable(_state(commits_ahead_of_base=195, unlanded_patches=0))
 

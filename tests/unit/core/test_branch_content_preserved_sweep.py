@@ -129,7 +129,8 @@ class TestDeleteBranchNamesTheWorktreeStep:
         assert verdict.refusal == REFUSAL_WORKTREE
         assert verdict.tier is None
         assert "content-preserved" in verdict.detail
-        assert f"git worktree remove {tree}" in " ".join(report.blockers)
+        assert f"--only {tree.name}" in " ".join(report.blockers)
+        assert "worktree-reap" in " ".join(report.blockers)
         assert "delete-branch" in verdict.detail
 
     def test_the_real_run_deletes_nothing_while_the_worktree_holds_it(
