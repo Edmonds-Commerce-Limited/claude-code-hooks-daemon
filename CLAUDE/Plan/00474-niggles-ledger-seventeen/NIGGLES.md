@@ -10887,3 +10887,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: MEDIUM. A release can look blocked when it is not.
 
 **Status**: ⬜ Open. Wanted: count only plans whose status is live, or flag a stale In Progress with its own message rather than counting it as a blocker.
+
+### N944 — the apply pass's per-entry liveness re-check rebuilds its path index for every entry
+
+**Source**: Issue #617 fix, 2026-12-09 (Plan 00474).
+
+**Evidence**: `scratch_archive_facts.entry_in_use` builds a fresh `LivenessInputs` for each entry it re-checks before packing, so the sorted cwd and open-file index (`PathIndex`, issue #617) is rebuilt once per entry rather than once per process-table reading. The classification indexes once per reading; the re-check is still linear in held paths per entry, as it was before #617.
+
+**Severity**: LOW. The re-check runs only for entries about to be packed, and is no slower than before #617.
+
+**Status**: ⬜ Open. Wanted: cache the index on the `ProcessCwdReading` that `SharedReading` holds, so one reading is indexed once.

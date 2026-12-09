@@ -1,0 +1,88 @@
+"""Where the next scratch walk starts, so a walk cut short resumes (issue #617).
+
+The walk shares one deadline across a root. A root too large to finish in one
+run used to restart from its first entry every time, so the same tail was
+never reached. A run that is cut short records the first entry it never
+started; the next run walks from there and wraps round to the beginning, so
+every run reaches entries the last one did not.
+
+The cursor only orders the walk: it never decides what is judged idle or
+packed. So a missing, damaged or unwritable cursor file means "start at the
+beginning", with a log line, never a refusal.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from collections.abc import Sequence
+from pathlib import Path
+
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+
+logger = logging.getLogger(__name__)
+
+#: The file's name under the daemon's untracked directory.
+CURSOR_FILE_NAME = "scratch-sweep-cursor.json"
+
+
+def rotate(names: Sequence[str], start: str | None) -> list[str]:
+    """``names`` (sorted) from the first name not before ``start``, wrapping round."""
+    if start is None:
+        return list(names)
+    after = [name for name in names if name >= start]
+    before = [name for name in names if name < start]
+    return after + before
+
+
+def _load(path: Path) -> dict[str, object]:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{path} unreadable: the scratch walk starts at the beginning",
+            level=logging.INFO,
+        )
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def read_cursor(path: Path, root: str) -> str | None:
+    """The entry the next walk of ``root`` starts at; None: the beginning."""
+    value = _load(path).get(root)
+    return value if isinstance(value, str) else None
+
+
+def write_cursor(path: Path, root: str, name: str | None) -> None:
+    """Record where the next walk of ``root`` starts; None clears it (the walk finished).
+
+    Nothing is written when the recorded cursor is already ``name``, so a dry run
+    whose walk finished leaves the tree as it found it.
+    """
+    state = {key: value for key, value in _load(path).items() if isinstance(value, str)}
+    if state.get(root) == name:
+        return
+    if name is None:
+        state.pop(root, None)
+    else:
+        state[root] = name
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+        temporary.replace(path)
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{path} not written: the next scratch walk starts at the beginning",
+            level=logging.WARNING,
+        )
+
+
+__all__ = ["CURSOR_FILE_NAME", "read_cursor", "rotate", "write_cursor"]
