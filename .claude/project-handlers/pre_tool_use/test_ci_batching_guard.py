@@ -189,6 +189,42 @@ class TestPrCreate:
         )
         assert result.decision == Decision.DENY
 
+    def test_cd_to_other_repo_is_judged_there(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        other = tmp_path / "other"
+        seen: list[Path] = []
+
+        def branch_in(directory: Path) -> str:
+            seen.append(directory)
+            return "batch/v9" if directory == other else _CURRENT
+
+        monkeypatch.setattr("ci_batching_guard.current_branch", branch_in)
+        handler = _handler(FakeGh([BUSY_TICKET]))
+        command = f"cd {other} && gh pr create --fill"
+        assert handler.matches(_input(command, tmp_path)) is False
+        assert seen == [other]
+
+    def test_subshell_cd_is_judged_there(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "ci_batching_guard.current_branch",
+            lambda d: "release/v9" if d == tmp_path / "sub" else _CURRENT,
+        )
+        handler = _handler(FakeGh([BUSY_TICKET]))
+        assert handler.matches(_input("(cd sub && gh pr create --fill)", tmp_path)) is False
+
+    def test_cd_to_same_repo_is_still_judged(self, tmp_path: Path) -> None:
+        (tmp_path / "sub").mkdir()
+        handler = _handler(FakeGh([BUSY_TICKET]))
+        result = handler.handle(_input("cd sub && gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_unplaceable_directory_fails_open(self, tmp_path: Path) -> None:
+        handler = _handler(FakeGh([BUSY_TICKET]))
+        assert handler.matches(_input("cd $ELSEWHERE && gh pr create --fill", tmp_path)) is False
+
     def test_wrapped_and_chained_command_is_judged(self, tmp_path: Path) -> None:
         command = "git push -u origin HEAD && GH_PAGER= gh pr create --fill"
         result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))

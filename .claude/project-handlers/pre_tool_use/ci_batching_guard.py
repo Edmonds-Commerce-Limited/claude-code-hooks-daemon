@@ -138,6 +138,7 @@ class _Intent:
 
     kind: str
     branch: str | None
+    directory: Path
 
 
 @dataclass(frozen=True)
@@ -191,18 +192,40 @@ def _gh_pr_create_argv(step: SimpleCommand) -> tuple[str, ...] | None:
     return tuple(argv[3:])
 
 
-def _create_intent(argv: tuple[str, ...], cwd: Path) -> _Intent | None:
+def _step_directory(step: SimpleCommand, cwd: Path) -> Path | None:
+    """Where `step` really runs (its `cd`/`-C` chain applied), or None when unplaceable.
+
+    A gh step has no git invocation, so a stand-in carrying its directory chain
+    goes through the same helpers the git gates use.
+    """
+    run = step.git or GitInvocation(
+        subcommand="",
+        global_options=(),
+        arguments=(),
+        assignments=tuple(w for w in step.words if is_assignment_word(w)),
+        directory=step.directory,
+        moves_certain=step.moves_certain,
+        position=step.position,
+    )
+    if not run.moves_certain or placement_problem(run, cwd) is not None:
+        return None
+    return invocation_directory(run, cwd)
+
+
+def _create_intent(argv: tuple[str, ...], directory: Path) -> _Intent | None:
     if _flag_value(argv, "-R", "--repo") is not None:
         return None  # another repository: its CI is not this guard's to judge
     base = _flag_value(argv, "-B", "--base")
     if base is not None and base != _MAIN:
         return None
     head = _flag_value(argv, "-H", "--head")
-    branch = head.rsplit(":", 1)[-1] if head else current_branch(cwd)
-    return None if _exempt(branch) else _Intent("create", branch)
+    branch = head.rsplit(":", 1)[-1] if head else current_branch(directory)
+    if branch is None or _exempt(branch):
+        return None  # no branch to name (not a repository, detached): fail open
+    return _Intent("create", branch, directory)
 
 
-def _push_intents(run: GitInvocation, cwd: Path) -> list[_Intent]:
+def _push_intents(run: GitInvocation, directory: Path) -> list[_Intent]:
     if _PUSH_SKIP_FLAGS & set(run.arguments):
         return []
     refspecs = _positionals(run.arguments, _PUSH_VALUED)[1:]
@@ -213,11 +236,9 @@ def _push_intents(run: GitInvocation, cwd: Path) -> list[_Intent]:
             continue  # `:branch` deletes it
         branch: str | None = (destination or refspec).removeprefix(_HEADS_PREFIX)
         if branch == "HEAD":
-            if placement_problem(run, cwd) is not None:
-                continue
-            branch = current_branch(invocation_directory(run, cwd))
+            branch = current_branch(directory)
         if branch and not _exempt(branch):
-            intents.append(_Intent("push", branch))
+            intents.append(_Intent("push", branch, directory))
     return intents
 
 
@@ -272,6 +293,8 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
         self._runner = runner
         self._failed_at: float | None = None
         self._failure: str = ""
+        # The intents `matches` just computed, so `handle` need not re-read the branch.
+        self._memo: tuple[dict[str, Any], list[_Intent]] | None = None
 
     @staticmethod
     def _cwd(hook_input: dict[str, Any]) -> Path:
@@ -299,19 +322,27 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
         cwd = self._cwd(hook_input)
         intents: list[_Intent] = []
         for step in simple_commands(command):
-            if step.git is not None and step.git.subcommand == "push":
-                intents.extend(_push_intents(step.git, cwd))
-            elif wants_create and (argv := _gh_pr_create_argv(step)) is not None:
-                intent = _create_intent(argv, cwd)
+            is_push = step.git is not None and step.git.subcommand == "push"
+            argv = _gh_pr_create_argv(step) if wants_create and not is_push else None
+            if not is_push and argv is None:
+                continue
+            directory = _step_directory(step, cwd)
+            if directory is None:
+                continue  # cannot say which repository it runs in: fail open
+            if step.git is not None and is_push:
+                intents.extend(_push_intents(step.git, directory))
+            elif argv is not None:
+                intent = _create_intent(argv, directory)
                 if intent is not None:
                     intents.append(intent)
         return intents
 
-    def _gh(self, hook_input: dict[str, Any]) -> GhRunner:
+    def _gh(self, directory: Path) -> GhRunner:
         if self._runner is not None:
             return self._runner
-        repo = self._cwd(hook_input)
-        return cached_gh(make_gh_runner(timeout=GH_TIMEOUT_SECONDS, cwd=repo), f"{_GUARD}:{repo}")
+        return cached_gh(
+            make_gh_runner(timeout=GH_TIMEOUT_SECONDS, cwd=directory), f"{_GUARD}:{directory}"
+        )
 
     def _lookup(self, runner: GhRunner, args: Sequence[str]) -> list[_OpenPr]:
         """``gh`` once, through the failure memory.
@@ -331,11 +362,16 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Match a PR creation or a push this guard would judge, without calling gh."""
-        return bool(self._intents(hook_input))
+        intents = self._intents(hook_input)
+        self._memo = (hook_input, intents)
+        return bool(intents)
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny a per-ticket PR while CI is busy; advise on a CI-rerunning push."""
-        intents = self._intents(hook_input)
+        memo = self._memo
+        intents = (
+            memo[1] if memo is not None and memo[0] is hook_input else self._intents(hook_input)
+        )
         command = self._command(hook_input)
         urgent = _URGENT.search(command.rstrip())
         if intents and urgent is not None and is_acceptable_reason(urgent.group(1)):
@@ -345,10 +381,10 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
                 decision=Decision.ALLOW,
                 context=[f"{_GUARD}: allowed by `# ci-urgent: {reason}` (logged)."],
             )
-        runner = self._gh(hook_input)
         context: list[str] = []
         try:
             for intent in intents:
+                runner = self._gh(intent.directory)
                 if intent.kind == "create":
                     deny = self._judge_create(runner, intent.branch)
                     if deny is not None:
