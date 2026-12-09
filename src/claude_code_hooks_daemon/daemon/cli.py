@@ -7037,8 +7037,8 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
 
 #: ``scratch-sweep``'s default budget: the whole run, not one entry (Plan 00627 Task 1.7).
 SCRATCH_SWEEP_DEFAULT_SECONDS: Final[float] = 300.0
-SECONDS_PER_MINUTE: Final[float] = 60.0
-SECONDS_PER_HOUR: Final[float] = 60.0 * SECONDS_PER_MINUTE
+SECONDS_PER_MINUTE: Final[float] = float(Timeout.SECONDS_PER_MINUTE)
+SECONDS_PER_HOUR: Final[float] = float(Timeout.SECONDS_PER_HOUR)
 #: A finished background record is never released sooner than this, whatever
 #: ``branches.evacuation_quiet_minutes`` says (0 must not release at once).
 FINISHED_RELEASE_MIN_QUIET_SECONDS: Final[float] = SECONDS_PER_MINUTE
@@ -8150,9 +8150,14 @@ def _scratch_review_request(
     if isinstance(entries, str):
         return refused(entries)
     relative = _scratch_relative_root(sources, sweep_root)[1]
+    store = _scratch_review_store(sources)
+    try:
+        store.prune(sources.wall_clock())
+    except OSError as exc:
+        print(f"scratch-sweep request: expired reviews were not pruned: {exc}", file=sys.stderr)
     try:
         request, prompt = new_request(relative, args.reason, entries, now=sources.wall_clock())
-        _scratch_review_store(sources).save_request(request)
+        store.save_request(request)
     except (ReviewError, OSError) as exc:
         return refused(str(exc))
     print(prompt, end="")
@@ -8176,11 +8181,38 @@ def _scratch_review_pressure(sources: _ScratchSources, sweep_root: Any, request:
         for entry in request.entries
     )
     return Pressure(
-        idle_hours=sources.config.scratch.caps.pressure_idle_minutes / SECONDS_PER_MINUTE,
+        idle_hours=sources.config.scratch.caps.pressure_idle_minutes / Timeout.MINUTES_PER_HOUR,
         ttl_hours=sweep_root.ttl_hours or 0.0,
         consented=frozenset(key for key, _ in identities),
         identities=identities,
     )
+
+
+def _scratch_review_changes(
+    sources: _ScratchSources, sweep_root: Any, request: Any, approved: frozenset[str], now: float
+) -> Any:
+    """Each approved entry changed since its review, name to what changed, or a refusal.
+
+    ``now`` is read before the fresh classification, so an entry's rebuilt last
+    activity is never later than its real one. An entry gone or not walked to the end
+    is left to the apply core, which judges every entry again at claim time.
+    """
+    from claude_code_hooks_daemon.core.scratch_review import entry_change
+
+    rows = {row.name: row for row in sources.classify(sweep_root).rows}
+    present = [name for name in sorted(approved) if name in rows and rows[name].walk_complete]
+    current = _scratch_review_facts(sweep_root, rows, present)
+    if isinstance(current, str):
+        return current
+    recorded = {entry.name: entry for entry in request.entries}
+    return {
+        facts.name: why
+        for facts in current
+        for why in [
+            entry_change(recorded[facts.name], facts, reviewed_at=request.created_at, now=now)
+        ]
+        if why
+    }
 
 
 def _scratch_review_apply(
@@ -8190,7 +8222,9 @@ def _scratch_review_apply(
 
     Refused without a recorded verdict, after a withdrawal, when already applied, or
     when the reviewer approved nothing. Each approved entry must still be the inode
-    the request read (device, inode, birth), and is judged again at claim time: a
+    the request read (device, inode, birth). A review holds for
+    ``REVIEW_LIFETIME_HOURS``, and an entry written to since it was reviewed is kept and
+    named: either needs a fresh review. Each entry is judged again at claim time: a
     ``.scratch-keep``, a live process or a tracked-file reference keeps it. Every
     archive is restorable with ``scratch-sweep restore``. Only the main checkout acts.
     """
@@ -8200,7 +8234,11 @@ def _scratch_review_apply(
         OUTCOME_ARCHIVED,
         RESTORE_COMMAND,
     )
-    from claude_code_hooks_daemon.core.scratch_review import ReviewError
+    from claude_code_hooks_daemon.core.scratch_review import (
+        REVIEW_LIFETIME_HOURS,
+        ReviewError,
+        review_expired,
+    )
 
     request_id: str = args.reviewed
 
@@ -8235,9 +8273,27 @@ def _scratch_review_apply(
             f"request {request_id} has no recorded verdict; dispatch its prompt to the "
             "reviewer and let it finish first"
         )
+    now = sources.wall_clock()
+    if review_expired(request, now=now):
+        return refused(
+            f"request {request_id} is older than a review holds ({REVIEW_LIFETIME_HOURS:g} h); "
+            "request a fresh review"
+        )
     approved = verdict.approved & frozenset(entry.name for entry in request.entries)
     if not approved:
         return refused(f"the reviewer approved no entry of {request_id}")
+    changed = _scratch_review_changes(sources, sweep_root, request, approved, now)
+    if isinstance(changed, str):
+        return refused(changed)
+    for name, why in sorted(changed.items()):
+        print(
+            f"scratch-sweep apply: kept {name}: it changed since its review ({why}); "
+            "request a fresh review to archive it",
+            file=sys.stderr,
+        )
+    approved = approved - changed.keys()
+    if not approved:
+        return refused("every approved entry changed since its review; request a fresh review")
     sources = dataclasses.replace(
         sources, store_checkout=_scratch_checkout(sources.repo, sources.repo)[1]
     )

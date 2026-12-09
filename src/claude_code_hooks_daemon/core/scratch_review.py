@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core.branch_reject import (
     DispatchCall,
     ReviewStop,
@@ -40,6 +41,13 @@ from claude_code_hooks_daemon.utils.model_tiers import OPUS, family_rank, resolv
 
 #: Where the review state lives, under the main checkout.
 STATE_DIR_PARTS: Final[tuple[str, str]] = ("untracked", "scratch-review")
+
+#: How long a review holds, from the moment its request read the entries. Past it the
+#: entries may have been reused, so apply refuses and the store prunes the request.
+REVIEW_LIFETIME_HOURS: Final[float] = 24.0
+#: Slack when comparing an entry's last activity, rebuilt from the idle hours a request
+#: records, with its last activity now: covers float rounding, never a real write.
+_ACTIVITY_SLACK_SECONDS: Final[float] = 1.0
 
 #: The reply block the reviewer returns, one ``<name>: ARCHIVE|KEEP: <reason>`` line each.
 REPLY_HEADER: Final[str] = "SCRATCH-SWEEP VERDICT "
@@ -59,6 +67,8 @@ _STOPS: Final[str] = "stops"
 _VERDICTS: Final[str] = "verdicts"
 _WITHDRAWN: Final[str] = "withdrawn"
 _APPLIED: Final[str] = "applied"
+#: Every record kind keyed by a request id, the request itself excluded.
+_REQUEST_RECORDS: Final[tuple[str, ...]] = (_DISPATCHES, _STOPS, _VERDICTS, _WITHDRAWN, _APPLIED)
 _ENTRY_SEPARATOR: Final[str] = ": "
 
 #: The outcomes of :func:`record_review_stop`.
@@ -275,6 +285,36 @@ def new_request(
     return request, prompt
 
 
+def review_expired(request: ReviewRequest, *, now: float) -> bool:
+    """Whether ``request`` is past :data:`REVIEW_LIFETIME_HOURS`, so it needs a fresh review."""
+    return now - request.created_at > REVIEW_LIFETIME_HOURS * Timeout.SECONDS_PER_HOUR
+
+
+def entry_change(
+    recorded: EntryFacts, current: EntryFacts, *, reviewed_at: float, now: float
+) -> str:
+    """What changed in an entry since its review read it; "" when nothing did.
+
+    New work shows as other byte, file or directory counts, another git state, or a
+    last activity (mtime or ctime) later than the one the review saw. Time passing
+    alone changes nothing: the idle hours grow, the last activity stays put.
+    """
+    counts = (
+        ("bytes", recorded.size_bytes, current.size_bytes),
+        ("files", recorded.files, current.files),
+        ("directories", recorded.directories, current.directories),
+        ("git state", recorded.git, current.git),
+    )
+    for label, before, after in counts:
+        if before != after:
+            return f"its {label} changed from {before!r} to {after!r}"
+    seen = reviewed_at - recorded.idle_hours * Timeout.SECONDS_PER_HOUR
+    last = now - current.idle_hours * Timeout.SECONDS_PER_HOUR
+    if last > seen + _ACTIVITY_SLACK_SECONDS:
+        return "it was written to after its review"
+    return ""
+
+
 class ReviewStore:
     """The review state: one JSON file per record, each created exclusively."""
 
@@ -365,6 +405,53 @@ class ReviewStore:
         data = {"request_id": request_id, "archived": dict(archived), "applied_at": at}
         return self._create(self._file(_APPLIED, request_id), data)
 
+    def prune(self, now: float) -> int:
+        """Remove every record of a request past its lifetime; returns how many files went.
+
+        A request is aged by its recorded ``created_at`` (an unreadable one by its file's
+        mtime) and its request file goes first, so a request pruned halfway reads as
+        unknown and can be neither dispatched nor applied. A record whose request is
+        gone is aged by its own mtime.
+        """
+        cutoff = now - REVIEW_LIFETIME_HOURS * Timeout.SECONDS_PER_HOUR
+        expired: set[str] = set()
+        for target in self._records(_REQUESTS):
+            created = self._request_time(target)
+            if created is not None and created < cutoff:
+                target.unlink(missing_ok=True)
+                expired.add(target.stem)
+        live = {target.stem for target in self._records(_REQUESTS)}
+        removed = len(expired)
+        for kind in _REQUEST_RECORDS:
+            for target in self._records(kind):
+                if target.stem in live:
+                    continue
+                written = _mtime(target)
+                if target.stem in expired or (written is not None and written < cutoff):
+                    target.unlink(missing_ok=True)
+                    removed += 1
+        return removed
+
+    def _records(self, kind: str) -> list[Path]:
+        """Every record file of ``kind`` whose name is a request id."""
+        folder = self.path / kind
+        if not folder.is_dir():
+            return []
+        return sorted(
+            target
+            for target in folder.glob(f"*{_JSON_SUFFIX}")
+            if _ID_PATTERN.fullmatch(target.stem)
+        )
+
+    def _request_time(self, target: Path) -> float | None:
+        """When the request in ``target`` was made; None when it is already gone."""
+        try:
+            request = self.read_request(target.stem)
+        except ReviewError:
+            # Unreadable or malformed: aged by when it was written instead.
+            return _mtime(target)
+        return None if request is None else request.created_at
+
     def read_applied(self, request_id: str) -> dict[str, str] | None:
         """Entry name to archive id of the request's apply, or None when never applied."""
         data = self._read(self._file(_APPLIED, request_id))
@@ -374,6 +461,14 @@ class ReviewStore:
         if not isinstance(archived, dict):
             raise ReviewError(f"applied record of {request_id} is malformed")
         return {str(name): str(archive_id) for name, archive_id in archived.items()}
+
+
+def _mtime(target: Path) -> float | None:
+    """``target``'s mtime; None when it is gone (a concurrent prune took it)."""
+    try:
+        return target.stat().st_mtime
+    except FileNotFoundError:
+        return None
 
 
 def entry_git_state(path: Path) -> str:

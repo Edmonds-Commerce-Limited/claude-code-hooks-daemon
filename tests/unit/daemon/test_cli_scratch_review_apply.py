@@ -15,9 +15,11 @@ from pathlib import Path
 import pytest
 from tests.support.scratch_tree import ScratchTree, build_git_project
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core.scratch_review import (
     DECISION_ARCHIVE,
     DECISION_KEEP,
+    REVIEW_LIFETIME_HOURS,
     EntryDecision,
     ReviewStore,
     ReviewVerdict,
@@ -220,5 +222,76 @@ class TestTheEntryIsJudgedAgainAtApplyTime:
         _verdict(tree, request_id, **{"old-copy": DECISION_ARCHIVE})
         tree.file("old-copy/.scratch-keep", b"hold\n")
         tree.set_tree_mtime("old-copy", now - 2 * _DAY)
-        assert _apply(tree, request_id, now=now) == 0
+        # The marker is a new file, so the entry changed since its review and is kept.
+        assert _apply(tree, request_id, now=now) == 1
         assert (tree.root / "old-copy" / "a.txt").exists()
+
+
+class TestAStaleOrChangedReviewNeedsAFreshOne:
+    def test_a_review_past_its_lifetime_is_refused(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
+    ) -> None:
+        _idle(tree, "old-copy", now)
+        request_id = _request(tree, capsys, "old-copy", now=now)
+        _verdict(tree, request_id, **{"old-copy": DECISION_ARCHIVE})
+        later = now + (REVIEW_LIFETIME_HOURS + 1) * Timeout.SECONDS_PER_HOUR
+        assert _apply(tree, request_id, now=later) == 1
+        assert "fresh review" in capsys.readouterr().err
+        assert (tree.root / "old-copy" / "a.txt").exists()
+        assert _store(tree).read_applied(request_id) is None
+
+    def test_new_work_written_since_the_review_keeps_the_entry(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
+    ) -> None:
+        _idle(tree, "old-copy", now)
+        request_id = _request(tree, capsys, "old-copy", now=now)
+        _verdict(tree, request_id, **{"old-copy": DECISION_ARCHIVE})
+        tree.file("old-copy/b.txt", b"new work", mtime=now - 2 * _DAY)
+        assert _apply(tree, request_id, now=now) == 1
+        err = capsys.readouterr().err
+        assert "changed since its review" in err
+        assert "fresh review" in err
+        assert (tree.root / "old-copy" / "b.txt").read_bytes() == b"new work"
+        assert _store(tree).read_applied(request_id) is None
+
+    def test_a_rewritten_file_of_the_same_size_keeps_the_entry(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
+    ) -> None:
+        _idle(tree, "old-copy", now)
+        request_id = _request(tree, capsys, "old-copy", now=now)
+        _verdict(tree, request_id, **{"old-copy": DECISION_ARCHIVE})
+        tree.file("old-copy/a.txt", b"omega", mtime=now - 60)
+        assert _apply(tree, request_id, now=now) == 1
+        assert "changed since its review" in capsys.readouterr().err
+        assert (tree.root / "old-copy" / "a.txt").read_bytes() == b"omega"
+
+    def test_a_changed_entry_is_kept_while_an_unchanged_one_goes(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
+    ) -> None:
+        _idle(tree, "old-copy", now)
+        _idle(tree, "reused", now)
+        request_id = _request(tree, capsys, "old-copy", "reused", now=now)
+        _verdict(tree, request_id, **{"old-copy": DECISION_ARCHIVE, "reused": DECISION_ARCHIVE})
+        tree.file("reused/b.txt", b"new work", mtime=now - 2 * _DAY)
+        assert _apply(tree, request_id, now=now) == 0
+        assert "reused" in capsys.readouterr().err
+        assert not (tree.root / "old-copy").exists()
+        assert (tree.root / "reused" / "b.txt").exists()
+        applied = _store(tree).read_applied(request_id)
+        assert applied is not None
+        assert set(applied) == {"old-copy"}
+
+
+class TestRequestPrunesExpiredReviews:
+    def test_an_expired_request_is_pruned_by_the_next_request(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
+    ) -> None:
+        _idle(tree, "old-copy", now)
+        _idle(tree, "other", now)
+        stale = _request(tree, capsys, "old-copy", now=now)
+        _verdict(tree, stale, **{"old-copy": DECISION_ARCHIVE})
+        later = now + (REVIEW_LIFETIME_HOURS + 1) * Timeout.SECONDS_PER_HOUR
+        fresh = _request(tree, capsys, "other", now=later)
+        assert _store(tree).read_request(stale) is None
+        assert _store(tree).read_verdict(stale) is None
+        assert _store(tree).read_request(fresh) is not None

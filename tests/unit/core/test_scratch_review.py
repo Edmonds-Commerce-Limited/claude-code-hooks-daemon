@@ -8,14 +8,21 @@ from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core.scratch_review import (
+    DECISION_ARCHIVE,
+    REVIEW_LIFETIME_HOURS,
+    EntryDecision,
     EntryFacts,
     ReviewRefusedError,
     ReviewRequest,
     ReviewStore,
+    ReviewVerdict,
     compose_prompt,
+    entry_change,
     entry_git_state,
     new_request,
+    review_expired,
 )
 from claude_code_hooks_daemon.core.scratch_review_markers import PROMPT_MARKER, prompt_nonce
 from tests.support.scratch_tree import commit_file, git
@@ -109,6 +116,93 @@ class TestReviewStore:
         store.save_request(request)
         with pytest.raises(ReviewRefusedError):
             store.save_request(request)
+
+
+_LIFETIME_SECONDS = REVIEW_LIFETIME_HOURS * Timeout.SECONDS_PER_HOUR
+
+
+class TestReviewExpiry:
+    def test_a_request_inside_its_lifetime_holds(self) -> None:
+        request, _prompt = new_request("untracked/scratch", "stale", (_facts(),), now=1000.0)
+        assert not review_expired(request, now=1000.0 + _LIFETIME_SECONDS)
+
+    def test_a_request_past_its_lifetime_has_expired(self) -> None:
+        request, _prompt = new_request("untracked/scratch", "stale", (_facts(),), now=1000.0)
+        assert review_expired(request, now=1001.0 + _LIFETIME_SECONDS)
+
+
+class TestEntryChange:
+    def test_an_entry_only_older_now_is_unchanged(self) -> None:
+        later = _facts(idle_hours=_BASE.idle_hours + 2.0)
+        hours = 2.0 * Timeout.SECONDS_PER_HOUR
+        assert entry_change(_BASE, later, reviewed_at=1000.0, now=1000.0 + hours) == ""
+
+    @pytest.mark.parametrize(
+        ("overrides", "named"),
+        [
+            ({"size_bytes": 4096}, "bytes"),
+            ({"files": 4}, "files"),
+            ({"directories": 2}, "directories"),
+            ({"git": "clean checkout at abc1234 on main"}, "git state"),
+        ],
+    )
+    def test_a_changed_count_or_git_state_is_named(
+        self, overrides: dict[str, Any], named: str
+    ) -> None:
+        why = entry_change(_BASE, _facts(**overrides), reviewed_at=1000.0, now=1000.0)
+        assert named in why
+
+    def test_a_write_after_the_review_is_a_change(self) -> None:
+        written = _facts(idle_hours=0.0)
+        assert "written to" in entry_change(_BASE, written, reviewed_at=1000.0, now=1000.0)
+
+
+def _verdict_for(request_id: str) -> ReviewVerdict:
+    return ReviewVerdict(
+        request_id=request_id,
+        decisions=(EntryDecision("old-copy", DECISION_ARCHIVE, "judged"),),
+        session_id="s",
+        agent_id="a",
+        models=("claude-opus-5-5",),
+        reply_sha256="0" * 64,
+        recorded_at=0.0,
+    )
+
+
+class TestReviewStorePrune:
+    def test_every_record_of_an_expired_request_is_removed(self, tmp_path: Path) -> None:
+        store = ReviewStore(tmp_path)
+        old, _prompt = new_request("untracked/scratch", "stale", (_facts(),), now=1000.0)
+        store.save_request(old)
+        assert store.create_verdict(_verdict_for(old.request_id))
+        assert store.create_applied(old.request_id, {}, 1000.0)
+        store.withdraw(old.request_id)
+        removed = store.prune(now=1001.0 + _LIFETIME_SECONDS)
+        assert removed == 3
+        assert store.read_request(old.request_id) is None
+        assert store.read_applied(old.request_id) is None
+        assert not store.withdrawn(old.request_id)
+
+    def test_a_live_request_is_kept(self, tmp_path: Path) -> None:
+        store = ReviewStore(tmp_path)
+        live, _prompt = new_request("untracked/scratch", "stale", (_facts(),), now=1000.0)
+        store.save_request(live)
+        assert store.create_verdict(_verdict_for(live.request_id))
+        assert store.prune(now=1000.0 + _LIFETIME_SECONDS) == 0
+        assert store.read_request(live.request_id) == live
+        assert store.read_verdict(live.request_id) is not None
+
+    def test_an_orphaned_record_older_than_the_lifetime_is_removed(self, tmp_path: Path) -> None:
+        store = ReviewStore(tmp_path)
+        orphan = "a" * 32
+        assert store.create_verdict(_verdict_for(orphan))
+        written = (tmp_path / "verdicts" / f"{orphan}.json").stat().st_mtime
+        assert store.prune(now=written + _LIFETIME_SECONDS - 1.0) == 0
+        assert store.prune(now=written + _LIFETIME_SECONDS + 1.0) == 1
+        assert store.read_verdict(orphan) is None
+
+    def test_an_empty_store_prunes_nothing(self, tmp_path: Path) -> None:
+        assert ReviewStore(tmp_path / "absent").prune(now=1.0) == 0
 
 
 class TestEntryGitState:

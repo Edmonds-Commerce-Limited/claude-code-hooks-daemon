@@ -45,6 +45,7 @@ _Three-vote removal of unmerged branches with no recovery bundle (Plan 00637), a
 - `issue-report` accepts shell-variable paths and refuses absolute paths behind `=` (#517).
 - `mkplan.bash --journal` finds a legacy three-digit plan folder.
 - Shipped `health.md` skill doc uses a placeholder socket path.
+- `scratch-sweep apply --reviewed` refuses a review older than 24 hours and keeps any approved entry written to since its review; expired review records are pruned (#608).
 
 ### Removed
 
