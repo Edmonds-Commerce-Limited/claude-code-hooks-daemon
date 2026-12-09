@@ -25,6 +25,7 @@ from claude_code_hooks_daemon.core.scratch_review import (
     ReviewVerdict,
 )
 from claude_code_hooks_daemon.core.scratch_review_markers import prompt_nonce
+from claude_code_hooks_daemon.daemon import cli as cli_module
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_sweep
 
 _DAY = 86400.0
@@ -214,7 +215,7 @@ class TestTheEntryIsJudgedAgainAtApplyTime:
         assert _apply(tree, request_id, now=now, cwds=held) == 0
         assert (tree.root / "old-copy" / "a.txt").exists()
 
-    def test_a_scratch_keep_marker_added_since_holds_it(
+    def test_a_scratch_keep_marker_added_since_review_is_a_change(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
     ) -> None:
         _idle(tree, "old-copy", now)
@@ -222,9 +223,32 @@ class TestTheEntryIsJudgedAgainAtApplyTime:
         _verdict(tree, request_id, **{"old-copy": DECISION_ARCHIVE})
         tree.file("old-copy/.scratch-keep", b"hold\n")
         tree.set_tree_mtime("old-copy", now - 2 * _DAY)
-        # The marker is a new file, so the entry changed since its review and is kept.
         assert _apply(tree, request_id, now=now) == 1
+        assert "changed since its review" in capsys.readouterr().err
         assert (tree.root / "old-copy" / "a.txt").exists()
+
+    def test_a_scratch_keep_marker_the_change_check_missed_holds_it_at_claim_time(
+        self,
+        tree: ScratchTree,
+        capsys: pytest.CaptureFixture[str],
+        now: float,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A marker landing after the change check ran is still read by the apply core.
+
+        The change check is made to see the recorded state unchanged, so only the core's
+        fresh classification at claim time stands between the marker and the archive.
+        """
+        _idle(tree, "old-copy", now)
+        request_id = _request(tree, capsys, "old-copy", now=now)
+        _verdict(tree, request_id, **{"old-copy": DECISION_ARCHIVE})
+        tree.file("old-copy/.scratch-keep", b"hold\n")
+        tree.set_tree_mtime("old-copy", now - 2 * _DAY)
+        monkeypatch.setattr(cli_module, "_scratch_review_changes", lambda *_args: {})
+        assert _apply(tree, request_id, now=now) == 0
+        assert (tree.root / "old-copy" / "a.txt").exists()
+        assert (tree.root / "old-copy" / ".scratch-keep").exists()
+        assert _store(tree).read_applied(request_id) == {}
 
 
 class TestAStaleOrChangedReviewNeedsAFreshOne:

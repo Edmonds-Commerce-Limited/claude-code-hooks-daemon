@@ -1034,8 +1034,9 @@ class HandlerRegistry:
 def handler_config_key(name: str) -> str:
     """The config key of a handler class name: CamelCase to snake_case, ``_handler`` stripped.
 
-    Public because the config layer and the generators derive keys with it too. Cached: a pure function of a class name, called for every handler class on every
-    config validation (Plan 00652 H7), so a name is converted once per process.
+    Public because the config layer and the generators derive keys with it too. Cached:
+    a pure function of a class name, called for every handler class on every config
+    validation (Plan 00652 H7), so a name is converted once per process.
 
     Args:
         name: CamelCase string
