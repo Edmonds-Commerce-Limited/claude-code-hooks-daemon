@@ -7241,9 +7241,10 @@ def run_scratch_sweep_apply_step(
     relative = _scratch_relative_root(sources, sweep_root)[1]
     parts = [(relative, result), *((f"{relative}/{name}", sub) for name, sub in sessions)]
     _print_unconfirmed_apply(parts)
-    # Issue #608: an entry the walk could not finish is kept for this run, never archived.
-    for name in scratch_sweep.deferred_entries(fresh):
-        print(f"  deferred: {relative}/{name} (its walk did not finish; kept this run)")
+    # Issue #608: an entry the apply pass's own walk could not finish was kept, never archived.
+    for root, part in parts:
+        for name in part.deferred:
+            print(f"  deferred: {root}/{name} (its walk did not finish; kept this run)")
     return 0
 
 

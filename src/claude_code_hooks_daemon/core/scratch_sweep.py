@@ -28,8 +28,10 @@ from __future__ import annotations
 import dataclasses
 import enum
 import os
+import re
 import stat
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -81,6 +83,7 @@ from claude_code_hooks_daemon.core.scratch_verdict import (
 )
 from claude_code_hooks_daemon.core.scratch_walk import (
     EntryStats,
+    Node,
     NodeKind,
     ScandirFn,
     WalkBudget,
@@ -246,20 +249,21 @@ def blocking_reasons(report: SweepReport) -> tuple[str, ...]:
     return report.incomplete_reasons if report.blocking is None else report.blocking
 
 
+def unwalked_rows(report: SweepReport) -> tuple[str, ...]:
+    """``report``'s own entries (not its session children) whose walk did not finish."""
+    return tuple(row.name for row in report.rows if not row.walk_complete)
+
+
 def deferred_entries(report: SweepReport) -> tuple[str, ...]:
     """Every entry, root and session children (``session/child``), whose walk did not finish.
 
     Such an entry is kept for this run: it is never actionable, and it is the
     reason a report can be incomplete while its other entries may still be swept.
     """
-    own = [row.name for row in report.rows if not row.walk_complete]
     children = [
-        f"{Path(sub.root).name}/{row.name}"
-        for sub in report.sessions
-        for row in sub.rows
-        if not row.walk_complete
+        f"{Path(sub.root).name}/{name}" for sub in report.sessions for name in unwalked_rows(sub)
     ]
-    return (*own, *children)
+    return (*unwalked_rows(report), *children)
 
 
 @dataclass(frozen=True)
@@ -516,7 +520,7 @@ class _Pointers:
     unknown: tuple[str, ...] = ()
     #: The entry was not walked to the end, so where its pointers lead is unknown.
     unwalked: bool = False
-    #: The entry holds a path a git pointer can name (:data:`_GIT_DATA_NAMES`).
+    #: The entry holds a path a git pointer can name (:func:`_holds_git_data`).
     holds_git_data: bool = False
 
 
@@ -526,6 +530,34 @@ class _Pointers:
 _GIT_DATA_NAMES = frozenset(
     {".git", "objects", "pack", "HEAD", "commondir", "gitdir", "refs", "packed-refs"}
 )
+#: An object store's own directories: an ``alternates`` line names the store
+#: itself, whatever it is called, so these mark one under any name.
+_OBJECT_STORE_DIRS = frozenset({"info", "pack"})
+#: A loose object: ``<2 hex>/<38 hex>`` (SHA-1) or ``<2 hex>/<62 hex>`` (SHA-256).
+_LOOSE_OBJECT = re.compile(r"[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})")
+
+
+def _holds_git_data(nodes: Iterable[Node]) -> bool:
+    """True when any node is something a git pointer can lead into.
+
+    A git name (:data:`_GIT_DATA_NAMES`), an object store's ``info/`` or
+    ``pack/`` directory, or a loose object file inside a two-hex-character
+    directory below the entry root (review of issue #608: a store of loose
+    objects alone carries no git name).
+    """
+    for node in nodes:
+        path = PurePosixPath(node.path)
+        if path.name in _GIT_DATA_NAMES:
+            return True
+        if node.kind is NodeKind.DIRECTORY and path.name in _OBJECT_STORE_DIRS:
+            return True
+        if (
+            node.kind is NodeKind.FILE
+            and len(path.parts) >= 3
+            and _LOOSE_OBJECT.fullmatch(f"{path.parent.name}/{path.name}")
+        ):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -578,7 +610,7 @@ def _entry_pointers(
     if not walk.complete:
         return _Pointers(unwalked=True)
     nodes = {node.path for node in walk.value.nodes}
-    holds_git_data = any(PurePosixPath(path).name in _GIT_DATA_NAMES for path in nodes)
+    holds_git_data = _holds_git_data(walk.value.nodes)
     into: set[tuple[str, str]] = set()
     unknown: list[str] = []
     for marker in walk.value.git_markers:

@@ -974,6 +974,38 @@ class TestCrossEntryDependencies:
         assert blocking_reasons(report) == ()
         assert deferred_entries(report) == ("box",)
 
+    @pytest.mark.parametrize(
+        "held",
+        ["ab/" + "c" * 38, "info/packs", "pack/p.pack"],
+        ids=["loose-objects", "info-directory", "pack-directory"],
+    )
+    def test_an_object_store_under_any_name_is_held_while_an_entry_is_unfinished(
+        self, tmp_path: Path, held: str
+    ) -> None:
+        # Review of #608: an alternates line names an object store directly, so a
+        # store/ holding only loose objects (no git-like name) is still git data.
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("zbig/objects/info/alternates", b"../../store\n")
+        tree.file("zbig/inner/a.txt")
+        tree.file(f"store/{held}", b"object")
+        _old(tree, now)
+        report = _sweep(tree, now=now, refused=("zbig/inner",))
+        store = next(row for row in report.rows if row.name == "store")
+        assert store.verdict.value == "STUCK"
+        assert any("zbig was not walked" in reason for reason in store.reasons)
+        assert deferred_entries(report) == ("zbig",)
+
+    def test_a_two_hex_directory_of_ordinary_files_is_not_git_data(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("zbig/inner/a.txt")
+        tree.file("notes/ab/readme.txt", b"notes")
+        _old(tree, now)
+        report = _sweep(tree, now=now, refused=("zbig/inner",))
+        notes = next(row for row in report.rows if row.name == "notes")
+        assert not any("zbig was not walked" in reason for reason in notes.reasons)
+
     def test_an_unreadable_pointer_still_blocks_the_whole_report(self, tmp_path: Path) -> None:
         tree = build_scratch_tree(tmp_path)
         now = _now()

@@ -61,6 +61,22 @@ def now() -> float:
     return time.time() + 3 * _DAY
 
 
+class _SlowOnListings(_SlowEntry):
+    """Jumps past the deadline only on the chosen listings of ``name`` (1 is the first)."""
+
+    def __init__(self, name: str, *listings: int) -> None:
+        super().__init__(name)
+        self.listings = frozenset(listings)
+        self.seen = 0
+
+    def scandir(self, path: str) -> Any:
+        if Path(path).name == self.name:
+            self.seen += 1
+            if self.seen in self.listings:
+                self.now += _JUMP_SECONDS
+        return os.scandir(path)
+
+
 def _project(tree: ScratchTree) -> Path:
     return tree.base / "project"
 
@@ -128,6 +144,30 @@ class TestTheHousekeepingStepDefersOnlyTheUnfinishedEntry:
         assert _step(tree, _SlowEntry("zbig"), now) == 0
         assert (tree.root / "store" / "objects" / "pack" / "p.pack").exists()
         assert "removed 0 entries" in capsys.readouterr().out
+
+    def test_an_entry_deferred_only_by_the_apply_classification_is_reported(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
+    ) -> None:
+        # Review of #608: the deferred list is the apply pass's own, not the first look's.
+        _due(tree, "old", now)
+        _due(tree, "zbig", now)
+        slow = _SlowOnListings("zbig", 2)
+        assert _step(tree, slow, now) == 0
+        out = capsys.readouterr().out
+        assert slow.seen >= 2
+        assert not (tree.root / "old").exists()
+        assert (tree.root / "zbig" / "a.txt").read_bytes() == b"alpha"
+        assert "deferred: untracked/scratch/zbig" in out
+
+    def test_an_entry_deferred_only_by_the_first_look_is_swept_and_not_reported(
+        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
+    ) -> None:
+        _due(tree, "zbig", now)
+        assert _step(tree, _SlowOnListings("zbig", 1), now) == 0
+        out = capsys.readouterr().out
+        assert not (tree.root / "zbig").exists()
+        assert "removed 1 entry" in out
+        assert "deferred" not in out
 
     def test_an_unreadable_entry_is_deferred_and_the_rest_swept(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float

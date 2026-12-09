@@ -99,6 +99,7 @@ from claude_code_hooks_daemon.core.scratch_sweep import (
     SweepReport,
     blocking_reasons,
     pending_verdict,
+    unwalked_rows,
 )
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
 from claude_code_hooks_daemon.utils.birth_time import BirthStamp, birth_stamp
@@ -360,6 +361,9 @@ class ApplyResult:
     unfinished_adoptions: tuple[AdoptEvent, ...]
     audit: StoreAudit
     notes: tuple[str, ...]
+    #: Entries this run's own classification could not walk to the end: kept, never
+    #: claimed (issue #608). The run's report, never an earlier one, names them.
+    deferred: tuple[str, ...] = ()
 
 
 def _no_step(step: str, name: str) -> None:
@@ -443,6 +447,7 @@ def apply_sweep(
         unfinished_adoptions=adoptions,
         audit=audit,
         notes=tuple(notes),
+        deferred=unwalked_rows(report),
     )
 
 
