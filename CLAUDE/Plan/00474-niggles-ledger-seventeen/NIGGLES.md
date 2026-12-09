@@ -10705,3 +10705,33 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. A reader sees "no state" during a sync.
 
 **Status**: ⬜ Open. Wanted: keep the state outside the swapped tree, or document that it can be absent while a sync runs.
+
+### N926 — staged_lint_gate does not run black, so formatting drift reaches CI
+
+**Source**: coordinator seat, 9 December 2026.
+
+**Evidence**: Two agent commits tonight (PRs #577 and #582) failed the CI black check. `staged_lint_gate` checks staged files at commit time but not black formatting; each failure cost a CI round trip. Repro: stage a `.py` file black would reformat, commit, and the gate allows it.
+
+**Severity**: MEDIUM. Every drifted commit costs a full CI cycle.
+
+**Status**: ⬜ Open. Wanted: the commit gate runs `black --check` on staged `.py` files, and its deny names the command that fixes them.
+
+### N927 — destructive_git denies a `gh issue close --comment` whose prose quotes "git worktree remove"
+
+**Source**: coordinator seat, 9 December 2026.
+
+**Evidence**: R-GIT-WORKTREE-REMOVE-FORCE denied `gh issue close N --comment "<prose>"` when the prose quoted "git worktree remove". Same class as #546: quoted message prose is read as a command. Workaround: `--body-file`.
+
+**Severity**: LOW. A workaround exists but the denial is a false positive.
+
+**Status**: ⬜ Open. Wanted: the guard ignores text inside quoted `gh` comment/body values, as it already does for git commit messages.
+
+### N928 — CI "Full suite fallback / tests py3.11 unit" is the slowest CI job, so merges queue behind it
+
+**Source**: coordinator seat, 9 December 2026.
+
+**Evidence**: The leg runs the longest CI job; with five or six PR runs at once every merge queues behind it. Evidence: the run timings of the PRs open on 9 December 2026.
+
+**Severity**: MEDIUM. Throttles every merge.
+
+**Status**: ⬜ Open. Wanted: shard the unit leg further, or find the slow tests with `pytest --durations` and speed or split them.
