@@ -875,6 +875,9 @@ def bash_text_for_shlex(text: str) -> str | None:
                 return None
             out.append(text[index : end + 1])
             index = end + 1
+        elif text.startswith('$"', index):
+            # Locale translation: bash reads $"..." as the plain double-quoted string.
+            index += 1
         elif text.startswith("$'", index):
             decoded = ansi_c_string(text, index + 2)
             if decoded is None:

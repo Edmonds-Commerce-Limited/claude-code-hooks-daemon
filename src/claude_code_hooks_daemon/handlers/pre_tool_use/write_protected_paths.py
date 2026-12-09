@@ -26,9 +26,9 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, ClassVar, Final
+from typing import Any, ClassVar, Final, NamedTuple
 
 from claude_code_hooks_daemon.constants import HandlerTag, HookInputField
 from claude_code_hooks_daemon.constants.handlers import HandlerID
@@ -583,7 +583,13 @@ def _segment_could_match(token: str, listed: str, *, dotted: bool = False) -> bo
     token_prefix = _WILDCARDS.split(token, maxsplit=1)[0]
     listed_prefix = _WILDCARDS.split(listed, maxsplit=1)[0]
     shorter, longer = sorted((token_prefix, listed_prefix), key=len)
-    return longer.startswith(shorter)
+    if not longer.startswith(shorter):
+        return False
+    # ... and so must the text after each one's last wildcard.
+    token_suffix = _WILDCARDS.split(token)[-1]
+    listed_suffix = _WILDCARDS.split(listed)[-1]
+    shorter, longer = sorted((token_suffix, listed_suffix), key=len)
+    return longer.endswith(shorter)
 
 
 def _could_match(token: Sequence[str], listed: Sequence[str], *, dotted: bool = False) -> bool:
@@ -594,8 +600,10 @@ def _could_match(token: Sequence[str], listed: Sequence[str], *, dotted: bool = 
     if not listed:
         return False
     if listed[0] == _RECURSIVE:
-        return _could_match(token, listed[1:], dotted=dotted) or _could_match(
-            token[1:], listed, dotted=dotted
+        # A git pathspec's trailing wildcard names files, not a directory to search below.
+        absorbs = not (dotted and _WILDCARDS.search(token[0]))
+        return _could_match(token, listed[1:], dotted=dotted) or (
+            absorbs and _could_match(token[1:], listed, dotted=dotted)
         )
     return _segment_could_match(token[0], listed[0], dotted=dotted) and _could_match(
         token[1:], listed[1:], dotted=dotted
@@ -607,20 +615,33 @@ _LONG_MAGIC_RE: Final[re.Pattern[str]] = re.compile(r"^:\(([^)]*)\)")
 _SHORT_MAGIC_RE: Final[re.Pattern[str]] = re.compile(r"^:([!^/]*):?")
 
 
-def _strip_pathspec_magic(operand: str) -> tuple[str, bool]:
-    """``operand`` without a git pathspec's magic prefix, and whether it is from the top.
+class _Pathspec(NamedTuple):
+    """A git pathspec read apart from its magic."""
+
+    text: str
+    from_top: bool
+    exclude: bool = False
+    icase: bool = False
+
+
+def _strip_pathspec_magic(operand: str) -> _Pathspec:
+    """``operand`` without a git pathspec's magic prefix, and what the magic said.
 
     ``:(glob).env.*`` and ``:/.env.x`` name ``.env.*`` and ``.env.x``; the latter from
-    the top of the repository rather than from the working directory.
+    the top of the repository rather than from the working directory. An exclusion
+    (``:!x``, ``:(exclude)x``) selects nothing itself, and ``:(icase)`` ignores case.
     """
     long = _LONG_MAGIC_RE.match(operand)
     if long is not None:
         words = long.group(1).split(",")
-        return operand[long.end() :], "top" in words
+        return _Pathspec(
+            operand[long.end() :], "top" in words, "exclude" in words, "icase" in words
+        )
     short = _SHORT_MAGIC_RE.match(operand)
     if short is not None and operand != ":":
-        return operand[short.end() :], "/" in short.group(1)
-    return operand, False
+        magic = short.group(1)
+        return _Pathspec(operand[short.end() :], "/" in magic, "!" in magic or "^" in magic)
+    return _Pathspec(operand, False)
 
 
 def _names_chain(written: Sequence[str], glob: str) -> bool:
@@ -853,7 +874,9 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         for listed in self._globs():
             parts = _segments(listed)
             if any(
-                _could_match(written, parts[start:], dotted=True) for start in range(len(parts))
+                _could_match(written, parts[start:], dotted=True)
+                for start in range(len(parts))
+                if parts[start] != _RECURSIVE
             ):
                 return listed
         return None
@@ -1536,15 +1559,48 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         """
         if operand.startswith(_PATHSPEC_FROM_FILE):
             return next(iter(self._globs()), None)
-        pathspec, from_top = _strip_pathspec_magic(operand)
+        spec = _strip_pathspec_magic(operand)
+        # An exclusion, or nothing at all, leaves the rest of the tree selected.
+        pathspec = spec.text if spec.text and not spec.exclude else "."
+        if not spec.icase:
+            return self._pathspec_from(pathspec, spec.from_top, roots, base, untrusted)
+        return self._folded(
+            lambda: self._pathspec_from(
+                pathspec.lower(), spec.from_top, [r.lower() for r in roots], base.lower(), untrusted
+            )
+        )
+
+    def _folded(self, judge: Callable[[], str | None]) -> str | None:
+        """Run ``judge`` with every listed glob lower-cased; the glob returned is the listed one."""
+        listed = self._paths
+        lowered = [glob.lower() for glob in self._globs()]
+        self._paths = lowered
+        try:
+            glob = judge()
+        finally:
+            self._paths = listed
+        return None if glob is None else self._globs()[lowered.index(glob)]
+
+    def _pathspec_from(
+        self, pathspec: str, from_top: bool, roots: Sequence[str], base: str, untrusted: bool
+    ) -> str | None:
+        """The glob a pathspec, read from the top or from ``base``, names."""
         for where in roots if from_top else [base]:
+            if pathspec == ".":
+                # The whole tree below ``where``: it holds every listed file under it.
+                glob = self._protecting(where, roots)
+                if glob is not None:
+                    return glob
+                continue
             glob = (
                 self._pathspec_naming(pathspec, roots, [where])
                 if _WILDCARDS.search(pathspec)
                 else None
             )
             if glob is None:
-                glob = self._operand_naming(pathspec, roots, where, untrusted, parent=True)
+                glob = self._operand_naming(
+                    pathspec, roots, where, untrusted, parent=True, dotted=True
+                )
             if glob is not None:
                 return glob
         return None
