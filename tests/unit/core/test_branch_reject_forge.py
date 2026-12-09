@@ -346,13 +346,11 @@ class TestSingleUseAcrossCheckouts:
     def test_the_rate_cap_counts_removals_made_in_other_worktrees(
         self, repo: Path, store: RejectStore, tmp_path: Path
     ) -> None:
-        config = BranchRejectConfig(two_reviewer_after=1, refuse_after=1)
+        config = BranchRejectConfig(refuse_after=1)
         _git(repo, "branch", "twin", "feat")
         _issue(repo, store)
         assert _delete(repo, _checkout_route(repo, config)).deleted == ("feat",)
         _issue(repo, store, branch="twin", reviewer=_reviewer(agent_id="reviewer2"))
-        # Past two_reviewer_after the twin needs two concessions to be agreed at all.
-        _issue(repo, store, branch="twin", reviewer=_reviewer(agent_id="reviewer3"))
         linked = tmp_path / "linked"
         _git(repo, "worktree", "add", "-q", "--detach", str(linked), "main")
         other = _checkout_route(linked, config)
@@ -365,7 +363,7 @@ class TestSingleUseAcrossCheckouts:
     def test_a_git_refused_removal_does_not_count_toward_the_shared_rate(
         self, repo: Path, store: RejectStore
     ) -> None:
-        config = BranchRejectConfig(two_reviewer_after=1, refuse_after=1)
+        config = BranchRejectConfig(refuse_after=1)
         _issue(repo, store)
         route = _checkout_route(repo, config)
         lock = repo / ".git" / "refs" / "heads" / "feat.lock"

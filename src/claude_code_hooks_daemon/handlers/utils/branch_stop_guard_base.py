@@ -100,6 +100,10 @@ class BranchStopGuardBase(StopHandlerBase):
     def _handoff(self, hook_input: dict[str, Any]) -> bool:
         return False
 
+    def _agent_cwd(self, hook_input: dict[str, Any]) -> Path | None:
+        """The stopping sub-agent's cwd; the main thread judges no agent worktree."""
+        return None
+
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """A real stop that names its session."""
         return not is_synthetic_event(hook_input) and bool(
@@ -119,6 +123,7 @@ class BranchStopGuardBase(StopHandlerBase):
                 session_id=str(hook_input.get(HookInputField.SESSION_ID) or ""),
                 agent_id=self._agent_id(hook_input),
                 handoff=self._handoff(hook_input),
+                agent_cwd=self._agent_cwd(hook_input),
                 now=time.time(),
                 transcript_path=str(
                     hook_input.get(HookInputField.TRANSCRIPT_PATH)

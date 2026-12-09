@@ -83,13 +83,13 @@ bundle is removed.
 
 ### Phase 3: Record and report
 
-- [ ] 🔄 **Task 3.1**: Ledger line (`remote: true`, verdict id, reviewer, tip)
+- [x] ✅ **Task 3.1**: Ledger line (`remote: true`, verdict id, reviewer, tip)
   and a daily-report line listing each retired branch; `branch-reject digest`
   shows them. Built: the ledger line carries the remote name (N763 schema),
   `branch-reject report [--hours N]` prints one line per retired remote
   branch, and the digest lists it as `(remote)`. Open: a live check on any
   seat, folded into Task 4.5's acceptance (the bundle field goes with D8; the
-  seat no longer matters after D3).
+  seat no longer matters after D3). Closed by D3 and D8 (Task 4.5's report line).
 
 ### Phase 4: Three-vote removal, no bundles, time-boxed parking
 
@@ -129,8 +129,7 @@ session.
   keep-then-complete runs (still open: the live runs need a real session).
   Built: `plan_vote` picks the vote; the `hooks-daemon-branch-reject-decider`
   agent; unresolved threads are evidence (`open_review_evidence`), not a
-  refusal. `two_reviewer_after` still asks two defenders (D5 says it should
-  not; left for Task 4.9 with the config change).
+  refusal. Task 4.9 removed `two_reviewer_after`, so vote 2 is one defender (D5).
 - [x] ✅ **Task 4.4** (D7): KEEP creates completion work that must end. Only a
   vote-3 `complete` writes the completion record (`branch-keep` machinery, Plan
   00641 date rule) citing a plan task or issue; uncited keeps are named by the
@@ -186,11 +185,24 @@ session.
   deletion as an act (test in
   `tests/unit/handlers/pre_tool_use/test_human_approval_check.py`).
   Acceptance: the guard entries above carry no human ask.
-- [ ] ⬜ **Task 4.9**: docs (branch practice template and deployed copy,
+- [x] ✅ **Task 4.9**: docs (branch practice template and deployed copy,
   the defender and decider agent definitions), release notes, targeted QA. A
   pin test enumerates every `delete-branch` tier and asserts the only tier
   that deletes work no proof clears is `rejected-voted`, and that it requires
   vote 1 plus a concession or a vote-3 `remove`; then an independent review.
+  Built: Branch Practice in `Worktree.core.md` (template and deployed copy,
+  byte-identical), agent versions 1.2.1 and 1.0.1, release note 124, pin test
+  `tests/unit/core/test_branch_delete_tier_pin.py`; no config key changed
+  beyond `bundle_dir` and `two_reviewer_after` (manifest v3.79.0 holds
+  both). Review fixes: vote 2 is always one defender (`DEFENDERS_PER_VOTE`,
+  the digest reports `deferring`); the park clock is Task 4.6's work-keyed
+  `ParkHistory` (paused by a block, Task 4.7), which the docs describe; the tier pin derives what deletes unproven work from
+  `delete_branches` itself, and `delete_branches` now refuses any reported
+  tier that is neither a proof nor routed through the votes. Follow-ups, not
+  small: a delayed decider `remove` can
+  expire before the rate window reopens; citations are checked for shape
+  only; the sweep counts a parked kept branch as parked. The independent
+  review remains.
 
 ## Dependencies
 

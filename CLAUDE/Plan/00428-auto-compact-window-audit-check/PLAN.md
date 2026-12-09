@@ -1,6 +1,6 @@
 # Plan 00428: auto compact window audit check
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-09-17
 **GitHub Issue**: #46
 **Owner**: dev
@@ -138,6 +138,16 @@ compiled bundle, not that no source exists.
 - [ ] ⬜ **Task 2.1**: `_check_auto_compact_window` modelled on
   `_check_max_output_tokens`, appended to `_run_checks()`, RED test first, with
   the ceiling and unset behaviour taken from Phase 1 rather than the issue.
+
+### Phase 3: Presence-only advisories (issue #543)
+
+- [x] ✅ **Task 3.1**: Presence-only SessionStart advisories in
+  `ccy_supervisor_integrity`, built without waiting on Phase 1 because they
+  assert no ceiling and parse nothing of Claude Code's (the narrower form Task
+  1.1 names). One advisory fires when neither the `autoCompactWindow` setting
+  nor `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set. The other fires when a ccy
+  session's project has no supervisor files, or has them unarmed. Phases 1-2
+  stay open for the owner.
 
 ## Success Criteria
 

@@ -16,3 +16,13 @@ config_changes:
         Delete bundle_dir from branches.reject in .claude/hooks-daemon.yaml.
         Bundles already written under untracked/branch-rejects are no longer
         read and can be deleted.
+    - key: branches.reject.two_reviewer_after
+      description: >-
+        Vote 2 of the branch removal route is always one defender (Plan 00637
+        Phase 4, decision D5): a busy removal window no longer asks a second
+        defender, it only defers an agreed deletion past refuse_after. The
+        branches.reject block rejects unknown keys, so a config that still sets
+        two_reviewer_after fails to load until the key is deleted.
+      migration_note: >-
+        Delete two_reviewer_after from branches.reject in .claude/hooks-daemon.yaml.
+        refuse_after keeps its meaning as the deferral limit.
