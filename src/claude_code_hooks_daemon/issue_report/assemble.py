@@ -77,6 +77,7 @@ class ReportFields:
     config_considered: tuple[ConfigConsideration, ...] = ()
     handler: str | None = None
     source_citation: str | None = None
+    code_mode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +114,7 @@ def _sections(fields: ReportFields) -> list[str]:
         f"| Install mode | {fields.install_mode} |",
         f"| Platform | {fields.platform} |",
         f"| Handler | {fields.handler or _NOT_STATED} |",
+        f"| Code Mode | {fields.code_mode or _NOT_STATED} |",
         "",
         "## Expected",
         "",
