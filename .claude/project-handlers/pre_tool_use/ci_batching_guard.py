@@ -1,0 +1,437 @@
+"""CiBatchingGuardHandler - one batch, one push, one CI run (Plan 00653).
+
+PROJECT-SPECIFIC, dogfooded here before any promotion to a library handler.
+CLAUDE/QA.md ("The Batched Integration Gate") already says to merge ready
+branches `--no-ff` into ONE integration branch and push it once. A rule stated
+in prose and enforced by nothing got broken: one day carried about twenty
+per-ticket pull requests, each with its own full CI run, and follow-up pushes
+re-ran CI on them again (evidence in the plan folder).
+
+What it does, on a Bash command:
+
+* `gh pr create` whose head is not `batch/*` or `release/*`, aimed at `main`,
+  while another non-release pull request to `main` has CI queued or in
+  progress: DENY, naming the busy pull request and the open `batch/*` one if
+  there is one, with the merge to run instead.
+* `git push` to a branch with an open pull request to `main` (not `batch/*` or
+  `release/*`): ADVISE that each push is a full CI run, so batch the fixes.
+
+A trailing shell comment `# ci-urgent: <specific reason>` lets a genuine hotfix
+through; it is logged with a `CI-URGENT` line.
+
+Cost: `matches` reads only the command text, and never calls `gh`. `handle`
+then asks `gh` once, with a short timeout, through the shared 60-second answer
+cache. This is a throughput guard, not a safety guard, so it fails OPEN: an
+unreachable or unreadable `gh` allows with an advisory, and the failure is
+remembered briefly so an offline machine does not pay the timeout every call.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from claude_code_hooks_daemon.core import AcceptanceTest, GatingResult, TestType
+from claude_code_hooks_daemon.core.branch_block import cached_gh
+from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
+from claude_code_hooks_daemon.core.hook_result import Decision
+from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+from claude_code_hooks_daemon.utils.escape_hatch import is_acceptable_reason
+from claude_code_hooks_daemon.utils.git_commit_parsing import (
+    GitInvocation,
+    SimpleCommand,
+    is_assignment_word,
+    simple_commands,
+)
+from claude_code_hooks_daemon.utils.git_invocation_directory import (
+    invocation_directory,
+    placement_problem,
+)
+from claude_code_hooks_daemon.utils.git_sync import current_branch
+from claude_code_hooks_daemon.utils.github_issue_validity import (
+    GhError,
+    GhRunner,
+    make_gh_runner,
+)
+from claude_code_hooks_daemon.utils.shell_segmentation import peel_command_wrappers
+from claude_code_hooks_daemon.utils.unknown_verdict import unknown_verdict_allow
+
+logger = logging.getLogger(__name__)
+
+RULE_ID: Final[str] = "R-CI-BATCH-PR-CREATE"
+_GUARD: Final[str] = "ci_batching_guard"
+_QA_DOC: Final[str] = 'CLAUDE/QA.md, "The Batched Integration Gate"'
+
+_RULE: Final[Rule] = Rule(
+    rule_id=RULE_ID,
+    blocked=(
+        "`gh pr create` for a branch that is not `batch/*` or `release/*` while another "
+        "pull request to main has CI queued or in progress"
+    ),
+    why=(
+        "Every per-ticket pull request, and every push to it, is a full CI run; parallel "
+        "runs queue behind each other and re-pushes cancel and restart them"
+    ),
+    fix=(
+        "Merge the branch `--no-ff` into the open `batch/*` integration branch and push "
+        f"that once ({_QA_DOC}); a genuine hotfix appends `# ci-urgent: <reason>`"
+    ),
+    verbose=(
+        "CLAUDE/QA.md batches CI: merge ready branches --no-ff into ONE integration\n"
+        "branch (batch/<version>), then one push and one CI run. Opening a pull request\n"
+        "per ticket multiplies the runs. A genuine hotfix that cannot wait appends a\n"
+        "trailing `# ci-urgent: <specific reason>` comment, which is allowed and logged."
+    ),
+)
+
+_MAIN: Final[str] = "main"
+#: Heads that ARE the batched shape, so never judged.
+_EXEMPT_PREFIXES: Final[tuple[str, ...]] = ("batch/", "release/")
+_BATCH_PREFIX: Final[str] = "batch/"
+_RELEASE_PREFIX: Final[str] = "release/"
+_HEADS_PREFIX: Final[str] = "refs/heads/"
+
+#: How long one `gh` lookup may hold up a Bash call.
+GH_TIMEOUT_SECONDS: Final[float] = 3.0
+#: How long a failed lookup is remembered before `gh` is asked again.
+FAILURE_MEMORY_SECONDS: Final[float] = 60.0
+#: The most busy pull requests a deny names.
+_MAX_NAMED: Final[int] = 3
+
+#: Check-run statuses and status-context states that mean CI has not finished.
+_BUSY_STATES: Final[frozenset[str]] = frozenset(
+    {"QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED", "EXPECTED"}
+)
+
+#: A trailing shell comment; the reason may not carry a quote, so a marker
+#: inside a quoted argument (`echo '# ci-urgent: x' && ...`) never matches.
+_URGENT: Final[re.Pattern[str]] = re.compile(r"(?:^|\s)#\s*ci-urgent:([^'\"\n]*)\Z")
+
+_PR_CREATE_VALUED: Final[frozenset[str]] = frozenset(
+    {
+        "-H", "--head", "-B", "--base", "-t", "--title", "-b", "--body", "-F",
+        "--body-file", "-a", "--assignee", "-l", "--label", "-m", "--milestone",
+        "-p", "--project", "-r", "--reviewer", "-T", "--template", "-R", "--repo",
+    }
+)  # fmt: skip
+_PUSH_VALUED: Final[frozenset[str]] = frozenset(
+    {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+)
+#: Push forms that move no single PR branch this guard can name.
+_PUSH_SKIP_FLAGS: Final[frozenset[str]] = frozenset(
+    {"--tags", "--all", "--mirror", "--delete", "-d"}
+)
+
+_PR_LIST_FIELDS: Final[str] = "number,headRefName,baseRefName,statusCheckRollup"
+_PR_LIST_LIMIT: Final[str] = "100"
+
+
+@dataclass(frozen=True)
+class _Intent:
+    """One CI-triggering action a command takes: `create` a PR or `push` a branch."""
+
+    kind: str
+    branch: str | None
+
+
+@dataclass(frozen=True)
+class _OpenPr:
+    number: int
+    head: str
+    base: str
+    busy: bool
+
+
+def _flag_value(argv: Sequence[str], short: str, long: str) -> str | None:
+    """The value of ``short``/``long`` in ``argv`` (``-H x``, ``--head x``, ``--head=x``)."""
+    for index, word in enumerate(argv):
+        if word.startswith(f"{long}="):
+            return word.split("=", 1)[1]
+        if word in (short, long) and index + 1 < len(argv):
+            return argv[index + 1]
+    return None
+
+
+def _positionals(arguments: Sequence[str], valued: frozenset[str]) -> list[str]:
+    """The non-flag words of ``arguments``, skipping the value of a valued flag."""
+    found: list[str] = []
+    skip = False
+    for word in arguments:
+        if skip:
+            skip = False
+        elif word.startswith("-") and word != "-":
+            skip = word in valued
+        else:
+            found.append(word)
+    return found
+
+
+def _exempt(branch: str | None) -> bool:
+    return branch is not None and (branch == _MAIN or branch.startswith(_EXEMPT_PREFIXES))
+
+
+def _gh_pr_create_argv(step: SimpleCommand) -> tuple[str, ...] | None:
+    """The words after ``gh pr create`` when ``step`` runs it, else None."""
+    words = step.words
+    start = 0
+    while start < len(words) and is_assignment_word(words[start]):
+        start += 1
+    _, offset = peel_command_wrappers(words[start:])
+    argv = words[start + offset :]
+    if len(argv) < 3 or argv[0].rsplit("/", 1)[-1] != "gh":
+        return None
+    if argv[1] != "pr" or argv[2] != "create":
+        return None
+    return tuple(argv[3:])
+
+
+def _create_intent(argv: tuple[str, ...], cwd: Path) -> _Intent | None:
+    if _flag_value(argv, "-R", "--repo") is not None:
+        return None  # another repository: its CI is not this guard's to judge
+    base = _flag_value(argv, "-B", "--base")
+    if base is not None and base != _MAIN:
+        return None
+    head = _flag_value(argv, "-H", "--head")
+    branch = head.rsplit(":", 1)[-1] if head else current_branch(cwd)
+    return None if _exempt(branch) else _Intent("create", branch)
+
+
+def _push_intents(run: GitInvocation, cwd: Path) -> list[_Intent]:
+    if _PUSH_SKIP_FLAGS & set(run.arguments):
+        return []
+    refspecs = _positionals(run.arguments, _PUSH_VALUED)[1:]
+    intents: list[_Intent] = []
+    for refspec in refspecs or ["HEAD"]:
+        source, _, destination = refspec.lstrip("+").rpartition(":")
+        if ":" in refspec and not source:
+            continue  # `:branch` deletes it
+        branch: str | None = (destination or refspec).removeprefix(_HEADS_PREFIX)
+        if branch == "HEAD":
+            if placement_problem(run, cwd) is not None:
+                continue
+            branch = current_branch(invocation_directory(run, cwd))
+        if branch and not _exempt(branch):
+            intents.append(_Intent("push", branch))
+    return intents
+
+
+def _busy(rollup: object) -> bool:
+    if not isinstance(rollup, list):
+        return False
+    for check in rollup:
+        if not isinstance(check, dict):
+            continue
+        state = check.get("status") or check.get("state")
+        if isinstance(state, str) and state.upper() in _BUSY_STATES:
+            return True
+    return False
+
+
+def _parse_prs(text: str) -> list[_OpenPr]:
+    """Open pull requests from a ``gh pr list --json`` answer.
+
+    Raises:
+        GhError: When the answer is not a JSON list of pull requests.
+    """
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise GhError(f"gh pr list answered with non-JSON ({exc})") from exc
+    if not isinstance(data, list):
+        raise GhError("gh pr list did not answer with a JSON list")
+    prs: list[_OpenPr] = []
+    for item in data:
+        if not isinstance(item, dict):
+            raise GhError("gh pr list answered with a non-object entry")
+        number, head, base = item.get("number"), item.get("headRefName"), item.get("baseRefName")
+        if not isinstance(number, int) or not isinstance(head, str):
+            raise GhError("gh pr list entry lacks a number or headRefName")
+        base_name = base if isinstance(base, str) else _MAIN
+        prs.append(_OpenPr(number, head, base_name, _busy(item.get("statusCheckRollup"))))
+    return prs
+
+
+class CiBatchingGuardHandler(PreToolUseHandlerBase):
+    """Deny per-ticket PRs while CI is busy; advise on pushes that re-run CI."""
+
+    def __init__(self, runner: GhRunner | None = None) -> None:
+        super().__init__(
+            handler_id="ci-batching-guard",
+            # 61 - a free slot in the workflow band, checked by
+            # tests/integration/test_project_handler_priority_collisions.py.
+            priority=61,
+            terminal=True,
+            tags=["project", "blocking", "workflow", "ci"],
+        )
+        self._runner = runner
+        self._failed_at: float | None = None
+        self._failure: str = ""
+
+    @staticmethod
+    def _cwd(hook_input: dict[str, Any]) -> Path:
+        cwd = hook_input.get("cwd")
+        if isinstance(cwd, str) and cwd:
+            return Path(cwd)
+        from claude_code_hooks_daemon.core.project_context import ProjectContext
+
+        return Path(str(ProjectContext.project_root()))
+
+    @staticmethod
+    def _command(hook_input: dict[str, Any]) -> str:
+        if hook_input.get("tool_name") != "Bash":
+            return ""
+        tool_input = hook_input.get("tool_input", {})
+        command = tool_input.get("command", "") if isinstance(tool_input, dict) else ""
+        return command if isinstance(command, str) else ""
+
+    def _intents(self, hook_input: dict[str, Any]) -> list[_Intent]:
+        """What the command does that runs CI; text checks first, no ``gh`` call."""
+        command = self._command(hook_input)
+        wants_create = "gh" in command and "create" in command
+        if not wants_create and "push" not in command:
+            return []
+        cwd = self._cwd(hook_input)
+        intents: list[_Intent] = []
+        for step in simple_commands(command):
+            if step.git is not None and step.git.subcommand == "push":
+                intents.extend(_push_intents(step.git, cwd))
+            elif wants_create and (argv := _gh_pr_create_argv(step)) is not None:
+                intent = _create_intent(argv, cwd)
+                if intent is not None:
+                    intents.append(intent)
+        return intents
+
+    def _gh(self, hook_input: dict[str, Any]) -> GhRunner:
+        if self._runner is not None:
+            return self._runner
+        repo = self._cwd(hook_input)
+        return cached_gh(make_gh_runner(timeout=GH_TIMEOUT_SECONDS, cwd=repo), f"{_GUARD}:{repo}")
+
+    def _lookup(self, runner: GhRunner, args: Sequence[str]) -> list[_OpenPr]:
+        """``gh`` once, through the failure memory.
+
+        Raises:
+            GhError: When gh failed now, or failed within the last
+                :data:`FAILURE_MEMORY_SECONDS`.
+        """
+        now = time.monotonic()
+        if self._failed_at is not None and now - self._failed_at < FAILURE_MEMORY_SECONDS:
+            raise GhError(self._failure)
+        try:
+            return _parse_prs(runner(args))
+        except GhError as exc:
+            self._failed_at, self._failure = now, str(exc)
+            raise
+
+    def matches(self, hook_input: dict[str, Any]) -> bool:
+        """Match a PR creation or a push this guard would judge, without calling gh."""
+        return bool(self._intents(hook_input))
+
+    def handle(self, hook_input: dict[str, Any]) -> GatingResult:
+        """Deny a per-ticket PR while CI is busy; advise on a CI-rerunning push."""
+        intents = self._intents(hook_input)
+        command = self._command(hook_input)
+        urgent = _URGENT.search(command.rstrip())
+        if intents and urgent is not None and is_acceptable_reason(urgent.group(1)):
+            reason = urgent.group(1).strip()
+            logger.info("CI-URGENT %s: %s", ",".join(i.kind for i in intents), reason)
+            return GatingResult(
+                decision=Decision.ALLOW,
+                context=[f"{_GUARD}: allowed by `# ci-urgent: {reason}` (logged)."],
+            )
+        runner = self._gh(hook_input)
+        context: list[str] = []
+        try:
+            for intent in intents:
+                if intent.kind == "create":
+                    deny = self._judge_create(runner, intent.branch)
+                    if deny is not None:
+                        return GatingResult(decision=Decision.DENY, reason=deny)
+                elif intent.branch is not None:
+                    context.extend(self._judge_push(runner, intent.branch))
+        except GhError as exc:
+            return unknown_verdict_allow(
+                _GUARD,
+                f"whether pull requests to main have CI running, because {exc}",
+                f"Batch per {_QA_DOC} anyway; the guard retries gh after "
+                f"{FAILURE_MEMORY_SECONDS:g}s",
+            )
+        return GatingResult(decision=Decision.ALLOW, context=context)
+
+    def _judge_create(self, runner: GhRunner, branch: str | None) -> str | None:
+        args = ["pr", "list", "--base", _MAIN, "--state", "open"]
+        prs = self._lookup(runner, [*args, "--json", _PR_LIST_FIELDS, "--limit", _PR_LIST_LIMIT])
+        others = [pr for pr in prs if pr.head != branch and not pr.head.startswith(_RELEASE_PREFIX)]
+        busy = [pr for pr in others if pr.busy]
+        if not busy:
+            return None
+        batch = next((pr for pr in others if pr.head.startswith(_BATCH_PREFIX)), None)
+        return self._reason(busy, batch, branch or "<this branch>")
+
+    def _judge_push(self, runner: GhRunner, branch: str) -> list[str]:
+        args = ["pr", "list", "--head", branch, "--state", "open"]
+        prs = self._lookup(runner, [*args, "--json", _PR_LIST_FIELDS, "--limit", "5"])
+        open_to_main = [pr for pr in prs if pr.head == branch and pr.base == _MAIN]
+        if not open_to_main:
+            return []
+        number = open_to_main[0].number
+        return [
+            f"{_GUARD}: `{branch}` has open pull request #{number} to main, so this push "
+            "is a full CI run (and cancels the one in flight). Batch fixes: commit them all, "
+            f"push once, or merge the branch into the open batch/* branch ({_QA_DOC})."
+        ]
+
+    @staticmethod
+    def _reason(busy: list[_OpenPr], batch: _OpenPr | None, branch: str) -> str:
+        named = ", ".join(f"#{pr.number} ({pr.head})" for pr in busy[:_MAX_NAMED])
+        if batch is not None:
+            target = (
+                f"Open batch: `{batch.head}` (#{batch.number}). Merge this branch into it:\n"
+                f"  git merge --no-ff {branch}   # run on {batch.head}\n"
+                f"then push {batch.head} once, when the batch is assembled."
+            )
+        else:
+            target = (
+                "There is no open batch/* pull request. Create the integration branch from "
+                "main (batch/<next-version>), then:\n"
+                f"  git merge --no-ff {branch}   # run on the batch branch\n"
+                "and open ONE pull request for the batch."
+            )
+        return (
+            f"{RuleFormatter().headline(_RULE)}\n\n"
+            f"CI BATCHING - CI is already queued or running on {named}.\n\n"
+            "A pull request per ticket is a full CI run each, plus one per follow-up push. "
+            f"{_QA_DOC} batches instead: one integration branch, one push, one CI run.\n\n"
+            f"{target}\n\n"
+            "A genuine hotfix that cannot wait: append `# ci-urgent: <specific reason>` "
+            "to the command. It is allowed and logged."
+        )
+
+    def get_rules(self) -> list[Rule]:
+        """The rule behind this handler's deny."""
+        return [_RULE]
+
+    def get_claude_md(self) -> str | None:
+        return None
+
+    def get_acceptance_tests(self) -> list[AcceptanceTest]:
+        # A deny needs another pull request's CI to be running, which an
+        # acceptance run must not arrange; the unit tests cover the denies.
+        return [
+            AcceptanceTest(
+                title="Allow a pr create mentioned in an echo",
+                command="echo 'gh pr create --fill'",
+                description="Mentioning a pull request creation is not running one",
+                expected_decision=Decision.ALLOW,
+                expected_message_patterns=[],
+                safety_notes="Uses echo - safe to execute",
+                test_type=TestType.BLOCKING,
+                dispatch_as_bash=True,
+            ),
+        ]

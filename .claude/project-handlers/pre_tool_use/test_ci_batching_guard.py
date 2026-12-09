@@ -1,0 +1,287 @@
+"""Tests for CiBatchingGuardHandler (Plan 00653).
+
+One pull request per ticket, each with its own full CI run and a fresh run on
+every follow-up push, is the shape CLAUDE/QA.md ("The Batched Integration Gate")
+replaces with one integration branch, one push and one CI run. This guard denies
+a new per-ticket pull request while another one's CI is still busy, and advises
+on a push that re-runs CI on an open pull request.
+"""
+
+import json
+import logging
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ci_batching_guard import RULE_ID, CiBatchingGuardHandler
+
+from claude_code_hooks_daemon.core.hook_result import Decision
+from claude_code_hooks_daemon.utils.github_issue_validity import GhError
+
+_CURRENT = "agent-feature-x"
+
+
+def _check(status: str) -> dict[str, str]:
+    return {"__typename": "CheckRun", "name": "QA", "status": status}
+
+
+def _pr(number: int, head: str, *checks: dict[str, str], base: str = "main") -> dict[str, Any]:
+    return {
+        "number": number,
+        "headRefName": head,
+        "baseRefName": base,
+        "statusCheckRollup": list(checks),
+    }
+
+
+class FakeGh:
+    """A gh runner answering `pr list` from canned pull requests."""
+
+    def __init__(self, prs: list[dict[str, Any]], *, fail: bool = False) -> None:
+        self.prs = prs
+        self.fail = fail
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, args: Sequence[str]) -> str:
+        self.calls.append(tuple(args))
+        if self.fail:
+            raise GhError("gh timed out after 3s")
+        prs = self.prs
+        if "--head" in args:
+            head = args[list(args).index("--head") + 1]
+            prs = [pr for pr in prs if pr["headRefName"] == head]
+        return json.dumps(prs)
+
+
+@pytest.fixture(autouse=True)
+def _branch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("ci_batching_guard.current_branch", lambda _directory: _CURRENT)
+
+
+def _input(command: str, tmp_path: Path) -> dict[str, Any]:
+    return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+
+
+def _handler(gh: FakeGh) -> CiBatchingGuardHandler:
+    return CiBatchingGuardHandler(runner=gh)
+
+
+BUSY_TICKET = _pr(601, "agent-other", _check("IN_PROGRESS"))
+QUEUED_TICKET = _pr(602, "agent-queued", _check("QUEUED"))
+DONE_TICKET = _pr(603, "agent-done", _check("COMPLETED"))
+BUSY_RELEASE = _pr(604, "release/v3.80.0", _check("IN_PROGRESS"))
+BUSY_BATCH = _pr(615, "batch/v3.79.0", _check("IN_PROGRESS"))
+
+
+class TestInit:
+    def test_identity(self) -> None:
+        handler = CiBatchingGuardHandler()
+        assert handler.name == "ci-batching-guard"
+        assert handler.terminal is True
+        assert [rule.rule_id for rule in handler.get_rules()] == [RULE_ID]
+
+    def test_acceptance_tests_defined(self) -> None:
+        assert CiBatchingGuardHandler().get_acceptance_tests()
+
+
+class TestMatchesIsCheap:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git status",
+            "echo 'gh pr create --fill'",
+            "gh pr view 12 --comments",
+            "gh pr list",
+            "git push origin batch/v3.79.0",
+            "git push origin release/v3.80.0",
+            "git push origin main",
+            "git push --tags",
+        ],
+    )
+    def test_no_match_never_calls_gh(self, command: str, tmp_path: Path) -> None:
+        gh = FakeGh([BUSY_TICKET])
+        handler = _handler(gh)
+        assert handler.matches(_input(command, tmp_path)) is False
+        assert gh.calls == []
+
+    def test_non_bash_tool_does_not_match(self, tmp_path: Path) -> None:
+        handler = _handler(FakeGh([]))
+        hook_input = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": "x", "content": "gh pr create"},
+        }
+        assert handler.matches(hook_input) is False
+
+    def test_pr_create_matches_without_gh(self, tmp_path: Path) -> None:
+        gh = FakeGh([BUSY_TICKET])
+        assert _handler(gh).matches(_input("gh pr create --fill", tmp_path)) is True
+        assert gh.calls == []
+
+    def test_batch_head_pr_create_does_not_match(self, tmp_path: Path) -> None:
+        command = "gh pr create --head batch/v3.80.0 --fill"
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
+
+    def test_release_head_pr_create_does_not_match(self, tmp_path: Path) -> None:
+        command = "gh pr create -H release/v3.80.0 --fill"
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
+
+    def test_pr_create_against_other_base_does_not_match(self, tmp_path: Path) -> None:
+        command = "gh pr create --base batch/v3.80.0 --fill"
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
+
+    def test_current_batch_branch_does_not_match(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("ci_batching_guard.current_branch", lambda _d: "batch/v3.80.0")
+        assert _handler(FakeGh([])).matches(_input("git push", tmp_path)) is False
+
+
+class TestPrCreate:
+    @pytest.mark.parametrize("busy", [BUSY_TICKET, QUEUED_TICKET, BUSY_BATCH])
+    def test_denies_while_another_pr_ci_is_busy(self, busy: dict[str, Any], tmp_path: Path) -> None:
+        handler = _handler(FakeGh([busy]))
+        result = handler.handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+        assert RULE_ID in (result.reason or "")
+        assert f"#{busy['number']}" in (result.reason or "")
+        assert "QA.md" in (result.reason or "")
+
+    def test_deny_names_the_open_batch(self, tmp_path: Path) -> None:
+        handler = _handler(FakeGh([BUSY_TICKET, _pr(615, "batch/v3.79.0")]))
+        result = handler.handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+        assert "batch/v3.79.0" in (result.reason or "")
+        assert "#615" in (result.reason or "")
+        assert f"git merge --no-ff {_CURRENT}" in (result.reason or "")
+
+    def test_deny_without_batch_says_to_create_one(self, tmp_path: Path) -> None:
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input("gh pr create --fill", tmp_path))
+        assert "no open batch/" in (result.reason or "")
+
+    def test_head_flag_names_the_branch(self, tmp_path: Path) -> None:
+        command = "gh pr create --head=agent-named --base main --fill"
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+        assert "git merge --no-ff agent-named" in (result.reason or "")
+
+    def test_owner_prefixed_head_is_read(self, tmp_path: Path) -> None:
+        command = "gh pr create -H someone:batch/v3.80.0 --fill"
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
+
+    @pytest.mark.parametrize("quiet", [[], [DONE_TICKET], [BUSY_RELEASE]])
+    def test_allows_when_no_other_ci_is_busy(
+        self, quiet: list[dict[str, Any]], tmp_path: Path
+    ) -> None:
+        result = _handler(FakeGh(quiet)).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert not result.context
+
+    def test_own_pr_does_not_count(self, tmp_path: Path) -> None:
+        own = _pr(620, _CURRENT, _check("IN_PROGRESS"))
+        result = _handler(FakeGh([own])).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.ALLOW
+
+    def test_pending_status_context_counts_as_busy(self, tmp_path: Path) -> None:
+        status = {"__typename": "StatusContext", "context": "ci", "state": "PENDING"}
+        result = _handler(FakeGh([_pr(601, "agent-other", status)])).handle(
+            _input("gh pr create --fill", tmp_path)
+        )
+        assert result.decision == Decision.DENY
+
+    def test_wrapped_and_chained_command_is_judged(self, tmp_path: Path) -> None:
+        command = "git push -u origin HEAD && GH_PAGER= gh pr create --fill"
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+
+class TestPush:
+    def test_push_to_branch_with_open_pr_advises(self, tmp_path: Path) -> None:
+        gh = FakeGh([_pr(610, "agent-fix", _check("COMPLETED"))])
+        result = _handler(gh).handle(_input("git push origin agent-fix", tmp_path))
+        assert result.decision == Decision.ALLOW
+        text = "\n".join(result.context)
+        assert "#610" in text
+        assert "full CI run" in text
+        assert "batch" in text
+
+    def test_bare_push_reads_current_branch(self, tmp_path: Path) -> None:
+        gh = FakeGh([_pr(611, _CURRENT)])
+        result = _handler(gh).handle(_input("git push", tmp_path))
+        assert any("#611" in line for line in result.context)
+
+    def test_head_refspec_reads_current_branch(self, tmp_path: Path) -> None:
+        gh = FakeGh([_pr(611, _CURRENT)])
+        result = _handler(gh).handle(_input("git push -u origin HEAD", tmp_path))
+        assert any("#611" in line for line in result.context)
+
+    def test_refspec_destination_is_used(self, tmp_path: Path) -> None:
+        gh = FakeGh([_pr(612, "agent-dest")])
+        result = _handler(gh).handle(
+            _input("git push origin local:refs/heads/agent-dest", tmp_path)
+        )
+        assert any("#612" in line for line in result.context)
+
+    def test_push_without_open_pr_is_silent(self, tmp_path: Path) -> None:
+        result = _handler(FakeGh([])).handle(_input("git push origin agent-new", tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert not result.context
+
+    def test_pr_to_other_base_is_silent(self, tmp_path: Path) -> None:
+        gh = FakeGh([_pr(613, "agent-stacked", base="batch/v3.80.0")])
+        result = _handler(gh).handle(_input("git push origin agent-stacked", tmp_path))
+        assert not result.context
+
+    def test_delete_push_does_not_match(self, tmp_path: Path) -> None:
+        handler = _handler(FakeGh([_pr(610, "agent-fix")]))
+        assert handler.matches(_input("git push origin --delete agent-fix", tmp_path)) is False
+        assert handler.matches(_input("git push origin :agent-fix", tmp_path)) is False
+
+
+class TestEscapeHatch:
+    def test_ci_urgent_allows_and_logs(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        gh = FakeGh([BUSY_TICKET])
+        command = "gh pr create --fill  # ci-urgent: production install broken, hotfix #999"
+        with caplog.at_level(logging.INFO):
+            result = _handler(gh).handle(_input(command, tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert gh.calls == []
+        assert any("CI-URGENT" in record.getMessage() for record in caplog.records)
+        assert any("ci-urgent" in line for line in result.context)
+
+    @pytest.mark.parametrize("reason", ["", "because", "tbd"])
+    def test_placeholder_reason_is_not_honoured(self, reason: str, tmp_path: Path) -> None:
+        command = f"gh pr create --fill # ci-urgent: {reason}"
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_hatch_must_trail_the_command(self, tmp_path: Path) -> None:
+        command = "echo '# ci-urgent: real outage' && gh pr create --fill"
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+
+class TestFailOpen:
+    def test_gh_failure_allows_with_advisory(self, tmp_path: Path) -> None:
+        result = _handler(FakeGh([], fail=True)).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert any("could not fully decide" in line for line in result.context)
+
+    def test_unparseable_gh_answer_allows_with_advisory(self, tmp_path: Path) -> None:
+        def garbage(_args: Sequence[str]) -> str:
+            return "not json"
+
+        result = CiBatchingGuardHandler(runner=garbage).handle(
+            _input("gh pr create --fill", tmp_path)
+        )
+        assert result.decision == Decision.ALLOW
+        assert result.context
+
+    def test_failure_is_remembered_briefly(self, tmp_path: Path) -> None:
+        gh = FakeGh([], fail=True)
+        handler = _handler(gh)
+        handler.handle(_input("gh pr create --fill", tmp_path))
+        handler.handle(_input("gh pr create --fill", tmp_path))
+        assert len(gh.calls) == 1

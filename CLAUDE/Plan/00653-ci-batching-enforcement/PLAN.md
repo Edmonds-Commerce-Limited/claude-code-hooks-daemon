@@ -1,0 +1,68 @@
+# Plan 00653: ci batching enforcement
+
+**Status**: In Progress
+**Created**: 2026-12-09
+**Owner**: dev
+**Priority**: Medium
+**Recommended Executor**: Sonnet
+**Execution Strategy**: Single-Threaded
+
+## Overview
+
+Owner request (hooks-daemon questions room): dogfood a project handler that
+enforces the batched CI shape of [CLAUDE/QA.md](../../QA.md) ("The Batched
+Integration Gate"), and promote it to a library handler if it proves itself.
+
+On 2026-12-09 the coordinator opened one pull request per ticket (#588 to #613)
+and then pushed fixes onto them, so every ticket cost one or more full CI runs.
+QA.md already said to batch; nothing enforced it. Batch #615 is the corrected
+shape. The evidence is in [EVIDENCE.md](EVIDENCE.md).
+
+## Goals
+
+- Deny `gh pr create` for a branch outside `batch/*` and `release/*` while another
+  non-release pull request to main has CI queued or running, naming the open batch.
+- Advise on a `git push` to a branch with an open pull request to main.
+- A logged `# ci-urgent: <reason>` escape hatch for a genuine hotfix.
+- Fail open when `gh` is unreachable; no `gh` call unless the command text matches.
+
+## Non-Goals
+
+- Blocking pushes: a push is advised only.
+- Changing the CI workflows or their concurrency settings.
+- Shipping it as a library handler in this plan (see Promotion Criteria).
+
+## Tasks
+
+### Phase 1: Evidence and handler
+
+- [x] ✅ **Task 1.1**: Measure the day's per-PR CI load from `gh pr list` and `gh run list` (EVIDENCE.md)
+- [x] ✅ **Task 1.2**: Tests first: `.claude/project-handlers/pre_tool_use/test_ci_batching_guard.py`
+- [x] ✅ **Task 1.3**: Handler `ci_batching_guard.py` (rule `R-CI-BATCH-PR-CREATE`, priority 61), reusing `simple_commands`, `peel_command_wrappers`, `make_gh_runner`, `cached_gh`, `is_acceptable_reason` and `unknown_verdict_allow`
+- [x] ✅ **Task 1.4**: Note it in `.claude/hooks-daemon.yaml` (project handlers are enabled by the master switch)
+
+### Phase 2: Dogfood
+
+- [ ] ⬜ **Task 2.1**: Restart the daemon on main after merge and confirm the handler loads
+- [ ] ⬜ **Task 2.2**: Record denies, advisories, `CI-URGENT` and `UNKNOWN-VERDICT ci_batching_guard` log lines over the next releases
+- [ ] ⬜ **Task 2.3**: Decide promotion against the criteria below
+
+## Promotion Criteria
+
+Promote to a library handler only when, over the next three releases:
+
+- CI runs per merged ticket fall to about one per batch (baseline below: about 1.8 QA runs per PR plus one main push run per merge).
+- Every deny was a true positive: no deny on a batch, release or legitimately parallel pull request; any false positive is fixed and covered by a test first.
+- `ci-urgent` is used rarely and each use names a real hotfix.
+- `gh` fail-open stays rare (`UNKNOWN-VERDICT` lines) and the handler adds no measurable hot-path cost to ordinary Bash calls.
+- The branch prefixes, base branch and busy-check states become config options, since another project names its batch and release branches differently.
+
+## Success Criteria
+
+- [x] Project-handler tests, ruff, black and mypy pass on the new files
+- [ ] Promotion decision recorded with the dogfood evidence
+- [ ] Any library-handler follow-up ships through the pending-release holding area like other unreleased work
+
+## Delivery & Milestones
+
+- Handler and plan: this branch's commit

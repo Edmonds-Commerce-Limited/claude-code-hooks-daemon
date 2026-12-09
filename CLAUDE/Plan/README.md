@@ -18,6 +18,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00651: word roles quoted message data in bash guards](00651-word-roles-quoted-message-data-in-bash-guards/PLAN.md) - In Progress (#478 and #486: one shared word-role classifier, so text in a quoted message argument is no longer judged as a path, a move or a git sub-command; executed and file-operand words judged as before; design in DESIGN.md, phases shipped one guard at a time)
 
+- [00653: ci batching enforcement](00653-ci-batching-enforcement/PLAN.md) - In Progress (owner request: dogfood a project handler enforcing the batched CI gate of QA.md; `ci_batching_guard` denies a per-ticket `gh pr create` while another PR's CI is busy and advises on CI-rerunning pushes; evidence in EVIDENCE.md; next: dogfood, then the promotion decision)
+
 - [00652: hot path performance](00652-hot-path-performance/PLAN.md) - In Progress (owner request: measured per-tool-call hot path; Phase 0 done in MEASUREMENTS.md; top hot spot: two scratch handlers re-load the whole config on every Bash event, about 136 ms per Bash call; then the secret guard's content scan (N467) and the forwarder floor; permanent `scripts/perf/` tooling and a `perf_sweep` CPU budget)
 
 - [00600: user prompt quality scan](00600-user-prompt-quality-scan/PLAN.md) - Not Started (research done; narrow GO in RESEARCH.md: one advisory handler for three deterministic facts, a gated bare approval, a pasted credential with an opt-in block, and a command a guard will refuse; no model-backed quality judge; Phase 1 measures on recorded transcripts before anything ships)
