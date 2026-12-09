@@ -1,6 +1,6 @@
 # Plan 00634: HUMAN-approval check with a cited questions id
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-11-23
 **Owner**: joseph
 **Priority**: High
@@ -53,7 +53,7 @@ class it did not authorise.
   team's id denies; a seat not coordinator in T denies; a verified GO covers
   only its authorised classes and only inside its window; absent team
   unchanged.
-- [ ] 🔄 **Task 1.2**: Q4 (cite passing) and Q5 (who is armed): proposed
+- [x] ✅ **Task 1.2** (ruled: defaults accepted as final, Q7): Q4 (cite passing) and Q5 (who is armed): proposed
   defaults implemented behind switches, **owner ruling pending** (see Open
   design points).
 
@@ -71,7 +71,7 @@ class it did not authorise.
   instruction with P1 off, which is safe only because the mode is `advise`.
   Builder report:
   [subagent-reports/261124-task-2-3-and-p2-verify-and-subagents.md](subagent-reports/261124-task-2-3-and-p2-verify-and-subagents.md).
-- [ ] ⬜ **Task 2.4**: Live check of the verify call from a v2 seat (argv
+- [x] ✅ **Task 2.4** (closed by the Q7 ruling, live check not pursued): Live check of the verify call from a v2 seat (argv
   order, the value of `v`, the types of `item`, `from`, `body_sha256`).
 
 ### Preconditions for ever defaulting `mode: block`
@@ -81,7 +81,7 @@ From the independent review
 Owner ruling (2026-11-24): the check stays advise-only; nothing here is to be
 flipped to block or defaulted on.
 
-- [ ] 🔄 **P1 (review finding 1), bind the approval**: built OFF behind
+- [x] ✅ **P1 (kept off by default, Q7) (review finding 1), bind the approval**: built OFF behind
   `require_question`, `max_line_age_seconds` and `single_use_cites` (owner
   question O4). Default unchanged: any human questions-room line passes.
 - [x] ✅ **P2 (review finding 2), arm delegated threads**: a sub-agent is armed
@@ -92,7 +92,7 @@ flipped to block or defaulted on.
   seat's sub-agent in `block` mode could be unable either to push or to stop.
   It needs a hand-over route (e.g. sub-agents push only their own agent
   branch); the owner has not decided. Advise mode creates no conflict.
-- [ ] ⬜ **P3 (review finding 5), advise is annotation only**: `advise` allows
+- [x] ✅ **P3 (accepted, Q7) (review finding 5), advise is annotation only**: `advise` allows
   every refusal (uncited, forged, wrong team, verify unavailable, handler
   error). It must not be read as protection; only `block` enforces.
 
@@ -138,3 +138,4 @@ flipped to block or defaulted on.
 ## Delivery & Milestones
 
 - Plan filed; revised for the fedora-desktop vet and issue 369.
+- Closed by the owner ruling Q7 (2026-12-09): the proposed defaults are final, cited as a trailing comment; only coordinator seats are armed. Journal: `JOURNAL/2026-12-09/`.
