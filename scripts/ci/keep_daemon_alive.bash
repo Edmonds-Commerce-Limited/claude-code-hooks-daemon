@@ -37,5 +37,9 @@ PY
 deadline=$((SECONDS + lifetime))
 while [ "$SECONDS" -lt "$deadline" ]; do
   sleep "$interval"
-  probe || ./bin/hooks-daemon start
+  if ! probe; then
+    # A restart here hides a crash unless it is reported, so say so in the job log.
+    echo "::warning::hooks daemon was not answering on its socket; restarting it (a crash, or an idle exit despite the keep-alive)"
+    ./bin/hooks-daemon start
+  fi
 done
