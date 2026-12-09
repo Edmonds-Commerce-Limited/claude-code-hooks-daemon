@@ -15,6 +15,8 @@ import pytest
 
 from claude_code_hooks_daemon.constants import ToolName
 from claude_code_hooks_daemon.constants.timeout import Timeout
+
+NO_WAIT_SECONDS: float = 0.0  # poll once: is the recorder already idle?
 from claude_code_hooks_daemon.core.event import EventType
 from claude_code_hooks_daemon.daemon.repl_sighting import (
     REPL_SIGHTING_REFRESH_SECONDS,
@@ -176,7 +178,7 @@ class TestAFailedSpawnNeverReachesDispatch:
         _repl(recorder)
 
         assert "REPL sighting" in caplog.text
-        assert recorder.wait_idle(timeout=0) is True
+        assert recorder.wait_idle(timeout=NO_WAIT_SECONDS) is True
         assert read_repl_sighting(tmp_path) is None
 
     def test_the_next_call_retries_after_a_failed_spawn(
@@ -213,7 +215,7 @@ class TestAnyResolverFailureIsContained:
         _repl(recorder)
 
         assert "REPL sighting" in caplog.text
-        assert recorder.wait_idle(timeout=0) is True
+        assert recorder.wait_idle(timeout=NO_WAIT_SECONDS) is True
         _repl(recorder)
         assert read_repl_sighting(tmp_path) is not None
 
