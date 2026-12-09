@@ -607,9 +607,7 @@ class TestApproval:
     def test_past_refuse_after_an_agreed_deletion_defers(
         self, repo: Path, store: RejectStore, config: BranchRejectConfig
     ) -> None:
-        # Past ``two_reviewer_after`` two distinct defenders must concede.
         _issue(repo, store, reviewer=_reviewer("defender"))
-        _issue(repo, store, reviewer=_reviewer("second-defender"))
         route = _route(repo, store, config)
         with pytest.raises(RejectDeferredError) as deferred:
             approve_removal(

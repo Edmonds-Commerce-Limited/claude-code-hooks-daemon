@@ -252,7 +252,10 @@ class TestIssueRequests:
                 ),
             )
         issued = issue_requests(repo, "feat", route, reasons=REASONS)
-        assert {item.request.vote for item in issued} == {VOTE_DEFEND}
+        # Vote 2 is ONE defender whatever the rate (D5): the window only defers.
+        assert [(item.request.vote, item.request.reviewers_required) for item in issued] == [
+            (VOTE_DEFEND, 1)
+        ]
 
     def test_a_damaged_ledger_raises(self, repo: Path, route: RejectRoute) -> None:
         route.ledger_path.parent.mkdir(parents=True, exist_ok=True)

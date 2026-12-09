@@ -48,7 +48,6 @@ from claude_code_hooks_daemon.core.branch_reject import (
     read_ledger,
     read_ledger_entries,
     removals_in_window,
-    reviewers_for_rate,
     verdict_problems,
     verdict_set_problems,
 )
@@ -682,10 +681,6 @@ class TestVerdictSet:
 
 
 class TestRate:
-    @pytest.mark.parametrize(("count", "required"), [(0, 1), (2, 1), (3, 2), (9, 2), (10, 2)])
-    def test_thresholds(self, config: BranchRejectConfig, count: int, required: int) -> None:
-        assert reviewers_for_rate(count, config) == required
-
     def test_only_the_window_counts(self, config: BranchRejectConfig) -> None:
         lines = [
             _ledger_line(removed_at=NOW - 8 * DAY),
@@ -741,9 +736,6 @@ class TestAdmission:
         store.write_keep(self._keep(tip="8" * 40, commits=()))
         store.write_keep(self._keep(tip="9" * 40, commits=()))
         assert self._vote(repo, store) == VOTE_DEFEND
-
-    def test_the_rate_never_refuses_a_request(self, config: BranchRejectConfig) -> None:
-        assert reviewers_for_rate(config.refuse_after * 5, config) == 2
 
 
 class TestMainCheckout:
