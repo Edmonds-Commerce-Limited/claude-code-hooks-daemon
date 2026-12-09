@@ -127,6 +127,26 @@ class TestNothingLocalToLoseIsAllowed:
         assert (repo / "gone.txt").read_text() == "content of gone.txt\n"
 
 
+class TestACleanDirectoryIsAllowed:
+    """Issue 506: a directory is proven file by file, as a single file is."""
+
+    def test_a_clean_tracked_directory_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        decision, _ = _verdict(handler, f"git checkout {_OLD} -- sub", repo)
+        assert decision == Decision.ALLOW
+
+    def test_a_clean_nested_directory_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        (repo / "sub" / "deep").mkdir()
+        (repo / "sub" / "deep" / "d.txt").write_text("d\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-q", "-m", "deep")
+        decision, _ = _verdict(handler, "git checkout HEAD~1 -- sub", repo)
+        assert decision == Decision.ALLOW
+
+
 class TestLocalChangesStayDenied:
     def test_a_path_with_unstaged_changes_is_denied(
         self, handler: DestructiveGitHandler, repo: Path
@@ -169,10 +189,58 @@ class TestLocalChangesStayDenied:
         (repo / "sub" / "c.txt").write_text("my unsaved edit\n")
         _denied(handler, f"git checkout {_OLD} -- sub", repo)
 
-    def test_a_present_directory_is_denied_even_when_clean(
+    def test_a_present_directory_with_an_untracked_file_is_denied(
         self, handler: DestructiveGitHandler, repo: Path
     ) -> None:
+        (repo / "sub" / "mine.txt").write_text("untracked\n")
         _denied(handler, f"git checkout {_OLD} -- sub", repo)
+
+    def test_a_present_directory_with_an_ignored_file_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        (repo / ".gitignore").write_text("*.log\n")
+        _git(repo, "add", ".gitignore")
+        _git(repo, "commit", "-q", "-m", "ignore")
+        (repo / "sub" / "x.log").write_text("ignored\n")
+        _denied(handler, f"git checkout {_OLD} -- sub", repo)
+
+    def test_a_directory_with_a_deleted_tracked_file_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        (repo / "sub" / "c.txt").unlink()
+        _denied(handler, f"git checkout {_OLD} -- sub", repo)
+
+    def test_a_directory_with_a_staged_change_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        (repo / "sub" / "c.txt").write_text("staged\n")
+        _git(repo, "add", "sub/c.txt")
+        _denied(handler, f"git checkout {_OLD} -- sub", repo)
+
+    def test_a_directory_holding_a_symlink_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        (repo / "sub" / "ln").symlink_to("c.txt")
+        _git(repo, "add", "sub/ln")
+        _git(repo, "commit", "-q", "-m", "link")
+        _denied(handler, f"git checkout {_OLD} -- sub", repo)
+
+    def test_a_directory_over_the_file_cap_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(destructive_git, "_MAX_DIRECTORY_FILES", 0)
+        _denied(handler, f"git checkout {_OLD} -- sub", repo)
+
+    def test_an_unlistable_subdirectory_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        (repo / "sub" / "locked").mkdir()
+        (repo / "sub" / "locked" / "f").write_text("x\n")
+        (repo / "sub" / "locked").chmod(0)
+        try:
+            _denied(handler, f"git checkout {_OLD} -- sub", repo)
+        finally:
+            (repo / "sub" / "locked").chmod(0o755)
 
     def test_a_symlink_path_is_denied(self, handler: DestructiveGitHandler, repo: Path) -> None:
         (repo / "link.txt").symlink_to("a.txt")
