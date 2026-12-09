@@ -108,7 +108,7 @@ code.
 
 ### Phase 2: The check and the gate
 
-- [ ] ⬜ **Task 2.1**: `config/pin_check.py` `check_against_pin(config, pin)`.
+- [x] ✅ **Task 2.1**: `config/pin_check.py` `check_against_pin(config, pin)`.
   It reports FATAL (unknown under a closed node, or a value outside a pinned
   value set), IGNORED (new key under an open node) or UNJUDGEABLE (no surface
   for the pin). An unknown handler name is a fourth outcome, DEGRADED (the
@@ -117,7 +117,11 @@ code.
   `accepts_non_mapping`, union options), so `scope: main` or a reasoned
   `exclude_paths` entry is never reported FATAL; `test_surface.py`'s
   `_admits` is the reference reading. Tests use the N798 shape:
-  `branches.home` at v3.73.1 is FATAL.
+  `branches.home` at v3.73.1 is FATAL. Shipped: `check_against_pin(config, pin, surfaces_dir=)` returns a `PinCheckResult` (`judgeable`, `findings`,
+  `fatal`/`degraded`/`ignored`); `check_against_surface` judges one surface.
+  Value types are not judged (pydantic's lax mode accepts `"7"` for an int);
+  a union takes the option that fits the value's container kind with fewest
+  findings. A malformed pin raises `ValueError`.
 - [ ] ⬜ **Task 2.2**: `expected_version_commit_gate` (PreToolUse,
   `git commit`). It reuses `recorded_config_source`
   (`guard_config_commit_gate.py:83`) and takes the pin and the fields from the
