@@ -6916,7 +6916,27 @@ def _data_argument_indexes(words: list[str]) -> frozenset[int]:
     return frozenset(data)
 
 
-def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
+def _output_may_be_run(segments: list[str], separators: list[str], position: int) -> bool:
+    """Whether a later pipe stage may open or run what ``segments[position]`` prints.
+
+    An ALLOWLIST, as for a ``find``'s names: every stage the output is piped
+    to must only read text (``grep``, ``wc``, ...). A shell, ``xargs`` or any
+    stage not named reads the printed words as commands or paths
+    (``echo ./notes | sh``), so they are not mere data.
+    """
+    for later in range(position + 1, len(segments)):
+        if separators[later - 1] != "|":
+            return False
+        stage = segments[later]
+        head = segment_command_word(stage)
+        if head not in _PIPE_TEXT_CONSUMERS:
+            return True
+        if head in _AWK_HEADS and any(marker in stage for marker in _AWK_RUNNING_MARKERS):
+            return True
+    return False
+
+
+def _note_plain_segment(segment: str, walk: _DirectoryWalk, *, output_is_run: bool) -> None:
     """Record the words of a segment that moves nowhere: its first is a command name, the rest are read.
 
     GitHub #406. Only the first word of a balanced segment counts as a name; a
@@ -6953,8 +6973,13 @@ def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
         else -1
     )
     option_values = _set_option_values(words)
-    data_only = _data_argument_indexes(words) | _revision_word_indexes(
-        [_CLOSED_SUBSTITUTION_TAIL.sub("", word) for word in words], subcommand_at
+    data_only = (
+        frozenset()
+        if output_is_run
+        else _data_argument_indexes(words)
+        | _revision_word_indexes(
+            [_CLOSED_SUBSTITUTION_TAIL.sub("", word) for word in words], subcommand_at
+        )
     )
     # Only words in front of the command word may be assignments; tracked as a running flag
     # so the cost stays linear in the segment's length.
@@ -6999,7 +7024,9 @@ def _note_plain_segment(segment: str, walk: _DirectoryWalk) -> None:
 
 def _walk_directory_changes(text: str, walk: _DirectoryWalk, depth: int) -> None:
     """Feed every directory change in ``text`` to ``walk``, wherever bash runs it."""
-    for segment in _COMMAND_SEGMENT_SEPARATORS.split(text):
+    segments = _COMMAND_SEGMENT_SEPARATORS.split(text)
+    separators = _COMMAND_SEGMENT_SEPARATORS.findall(text)
+    for position, segment in enumerate(segments):
         assignment = _ASSIGNMENT_SEGMENT.fullmatch(segment)
         if assignment is not None:
             # `D=inner; cd "$D"` moves to inner (review 614b R4).
@@ -7009,7 +7036,9 @@ def _walk_directory_changes(text: str, walk: _DirectoryWalk, depth: int) -> None
             walk.assign(assignment.group(1), value)
             # The value is still walked: `x="$(env -C d cat l)"` moves inside it.
         if not _may_change_directory(segment):
-            _note_plain_segment(segment, walk)
+            _note_plain_segment(
+                segment, walk, output_is_run=_output_may_be_run(segments, separators, position)
+            )
             continue
         words = _shell_words(segment)
         loose = words is None

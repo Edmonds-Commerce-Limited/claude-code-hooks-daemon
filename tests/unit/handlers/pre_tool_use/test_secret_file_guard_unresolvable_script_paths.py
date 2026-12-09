@@ -211,3 +211,25 @@ def test_a_word_that_opens_a_file_after_a_computed_cd_is_still_unplaced(
     assert _denied(project, "Write", "scripts/test-v.bash", content) is (
         project.variant == "unscanned"
     )
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["echo ./notes | sh", "printf './notes' | bash", "echo notes/x | xargs cat"],
+    ids=["echo-to-sh", "printf-to-bash", "echo-to-xargs"],
+)
+def test_printed_words_piped_into_a_runner_after_a_computed_cd_are_still_unplaced(
+    project: Project, line: str
+) -> None:
+    """A shell or `xargs` reading the printed text opens it, so its words are reads again."""
+    content = SHEBANG + 'cd "$dir"\n' + line + "\n"
+    assert _denied(project, "Write", "scripts/test-u.bash", content) is (
+        project.variant == "unscanned"
+    )
+
+
+def test_printed_words_reaching_no_runner_after_a_computed_cd_are_allowed(
+    project: Project,
+) -> None:
+    content = SHEBANG + 'cd "$dir"\necho notes\necho ./notes | wc -l\n'
+    assert _denied(project, "Write", "scripts/test-t.bash", content) is False
