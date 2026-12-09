@@ -699,3 +699,37 @@ class TestForwardedAgentSocket:
         assert env["SSH_AUTH_SOCK"] == "/run/fwd.sock"
         assert env["GIT_TERMINAL_PROMPT"] == "0"
         assert not any(name in env for name in self._FORBIDDEN)
+
+
+class TestBranchUpstreamStatus:
+    """Ahead/behind of a NAMED branch versus its own upstream, whatever is checked out."""
+
+    def test_behind_while_another_branch_is_checked_out(self, tmp_path: Path) -> None:
+        remote, clone = _make_remote_and_clone(tmp_path)
+        _run(clone, "checkout", "-b", "elsewhere")
+        _advance_remote(tmp_path, remote, commits=3)
+        assert git_sync.fetch_all(clone) is True
+        status = git_sync.branch_upstream_status(clone, "main")
+        assert status == git_sync.UpstreamStatus(
+            branch="main", upstream="origin/main", behind=3, ahead=0
+        )
+
+    def test_in_sync(self, tmp_path: Path) -> None:
+        _, clone = _make_remote_and_clone(tmp_path)
+        status = git_sync.branch_upstream_status(clone, "main")
+        assert status is not None
+        assert (status.behind, status.ahead) == (0, 0)
+
+    def test_none_when_branch_has_no_upstream(self, tmp_path: Path) -> None:
+        _, clone = _make_remote_and_clone(tmp_path)
+        _run(clone, "branch", "local-only")
+        assert git_sync.branch_upstream_status(clone, "local-only") is None
+
+    def test_none_when_branch_does_not_exist(self, tmp_path: Path) -> None:
+        _, clone = _make_remote_and_clone(tmp_path)
+        assert git_sync.branch_upstream_status(clone, "no-such-branch") is None
+
+    def test_none_when_not_a_repo(self, tmp_path: Path) -> None:
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        assert git_sync.branch_upstream_status(plain, "main") is None

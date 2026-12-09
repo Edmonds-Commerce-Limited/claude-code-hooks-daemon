@@ -193,6 +193,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GitRepo,
+    branch_ref,
     git_visible_ancestor_dirs,
     git_visible_paths,
     parse_worktree_porcelain,
@@ -12152,6 +12153,27 @@ def cmd_worktree_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _stale_base_note(repo_root: Path, base_branch: str) -> str | None:
+    """A line naming the base when it is behind its remote-tracking ref; None otherwise.
+
+    The reap predicate measures against the LOCAL base and fetches nothing, so a
+    local base that has fallen behind reports every worktree merged only on the
+    remote as unmerged (#536). The refusals alone cannot say why; this does.
+    """
+    status = git_sync.branch_upstream_status(repo_root, base_branch)
+    if status is None or status.behind == 0:
+        return None
+    tip = run_git(repo_root, "rev-parse", "--verify", "--quiet", branch_ref(base_branch))
+    commit = tip.stdout.strip()[:12] if tip.returncode == 0 else "unreadable"
+    return (
+        f"NOTE    base {base_branch} ({commit}) is {status.behind} "
+        f"{'commit' if status.behind == 1 else 'commits'} behind "
+        f"{status.upstream} as of the last fetch: a worktree merged only on "
+        f"{status.upstream} is measured as unmerged here. Fast-forward {base_branch} "
+        f"to {status.upstream} and run again"
+    )
+
+
 def cmd_worktree_reap(
     args: argparse.Namespace,
     *,
@@ -12235,6 +12257,9 @@ def cmd_worktree_reap(
             file=sys.stderr,
         )
         return 2
+    stale_note = _stale_base_note(repo_root, base_branch)
+    if stale_note is not None:
+        print(stale_note)
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
     raw_only = getattr(args, "only", None)
