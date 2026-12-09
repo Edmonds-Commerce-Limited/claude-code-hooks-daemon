@@ -7230,6 +7230,11 @@ def run_scratch_sweep_apply_step(
         git_runner=git_runner,
         store_checkout=_scratch_checkout(repo, repo)[1],
     )
+    # Issue #608: detached worktrees proven safe go first (no human step); the rest are
+    # listed with the agent command that sends them to review.
+    from claude_code_hooks_daemon.daemon.scratch_worktrees_cli import run_worktrees
+
+    run_worktrees(sources, apply=True, regenerable=config.branches.cleanup_after_merge.regenerable)
     fresh = sources.classify(sweep_root)
     blocking = scratch_sweep.blocking_reasons(fresh)
     if blocking:
@@ -8046,6 +8051,17 @@ def _scratch_worktrees(args: argparse.Namespace, sources: _ScratchSources) -> in
 
     main = _scratch_checkout(sources.repo, sources.repo)[1]
     sources = dataclasses.replace(sources, store_checkout=main)
+    reattach = getattr(args, "reattach", None)
+    if reattach is not None:
+        from claude_code_hooks_daemon.core.scratch_worktree_route import reattach_worktree
+
+        path = reattach if reattach.is_absolute() else main / reattach
+        problem = reattach_worktree(main, path)
+        if problem:
+            print(f"scratch-sweep worktrees: reattach refused: {problem}", file=sys.stderr)
+            return 1
+        print(f"scratch-sweep worktrees: reattached {path}")
+        return 0
     return run_worktrees(
         sources,
         apply=bool(getattr(args, "worktrees_apply", False)),
@@ -16697,6 +16713,14 @@ def build_parser() -> argparse.ArgumentParser:
         dest="worktrees_apply",
         action="store_true",
         help="Remove the proven worktrees (the default only reports)",
+    )
+    parser_scratch_worktrees.add_argument(
+        "--reattach",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Re-register a worktree `scratch-sweep restore` put back, from the record "
+        "archived with it (HEAD, index, reflog, per-worktree refs)",
     )
     parser_scratch_apply = scratch_actions.add_parser(
         "apply",

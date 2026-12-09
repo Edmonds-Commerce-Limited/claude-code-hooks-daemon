@@ -744,6 +744,62 @@ def _held_by_own_remote(sha: str, repo: _Repo, project: ProjectGit) -> bool:
     )
 
 
+def _local_remote_path(url: str, base: Path) -> Path | None:
+    """The directory a remote URL names on this host, or None for a network URL."""
+    if "://" in url:
+        scheme, _, rest = url.partition("://")
+        return Path(rest) if scheme == "file" else None
+    head = url.split("/", 1)[0]
+    if ":" in head:
+        return None  # scp-like host:path
+    return Path(os.path.normpath(base / url))
+
+
+def _foreign_problems(
+    repo: _Repo, project: ProjectGit, config: Sequence[tuple[str, str]], root: Path
+) -> list[str]:
+    """Why a foreign clone's own remote-tracking refs prove nothing (issue #608 review).
+
+    Its refs stand for a remote only when that remote is elsewhere and the clone holds
+    every object itself: a remote on a local path under the project (or the scratch
+    root) may be swept too, borrowed objects live in another store, and a shallow clone
+    or a partial clone missing promisor objects cannot be restored whole from itself.
+    """
+    problems: list[str] = []
+    base = repo.work_tree or repo.gitdir
+    places = [Path(os.path.realpath(project.root)), Path(os.path.realpath(root))]
+    for key, value in config:
+        if not _REMOTE_URL.fullmatch(key):
+            continue
+        local = _local_remote_path(value.strip(), base)
+        if local is not None and any(
+            _inside(Path(os.path.realpath(local)), place) for place in places
+        ):
+            problems.append(
+                f"its remote {key[len('remote.') : -len('.url')]} is a local path under the project"
+            )
+    if os.path.lexists(repo.common / "objects" / "info" / "alternates"):
+        problems.append("it borrows objects from another repository")
+    if os.path.lexists(repo.common / "shallow"):
+        problems.append("it is a shallow clone")
+    partial = any(
+        (key.endswith(".promisor") and value.strip().lower() in _GIT_TRUE)
+        or key == "extensions.partialclone"
+        for key, value in config
+    )
+    if partial:
+        listing = _checked(
+            _nested(repo, project, "rev-list", "--objects", "--all", "--missing=print"),
+            f"{repo.marker}: listing missing objects",
+        )
+        missing = [line for line in listing.splitlines() if line.startswith("?")]
+        if missing:
+            problems.append(
+                f"{len(missing)} object(s) are missing (a partial clone): only its remote holds them"
+            )
+    return problems
+
+
 def _held_by_verified(sha: str, project: ProjectGit) -> bool:
     result = project.runner(
         project.root,
@@ -1059,8 +1115,6 @@ def _related_problems(
             )
     elif not project.verified:
         problems.append(f"no live-verified remote tip ({project.verified_note or 'none'})")
-    elif len(tips) > MAX_TIPS:
-        problems.append(f"{len(tips)} ref tips, more than {MAX_TIPS} are proved")
     else:
         unheld = [sha for sha in sorted(tips) if not _held_by_verified(sha, project)]
         if unheld:
@@ -1203,6 +1257,7 @@ def _classify_one(
         )
         problems = [
             *worktree_problems,
+            *(_foreign_problems(repo, project, config, root) if foreign else ()),
             *_related_problems(repo, project, refs, root, worktree_heads, foreign=foreign),
         ]
         if problems:

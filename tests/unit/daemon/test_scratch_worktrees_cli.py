@@ -21,7 +21,11 @@ from claude_code_hooks_daemon.core.scratch_review import (
     ReviewStore,
     ReviewVerdict,
 )
-from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_sweep
+from claude_code_hooks_daemon.daemon.cli import (
+    build_parser,
+    cmd_scratch_sweep,
+    run_scratch_sweep_apply_step,
+)
 from claude_code_hooks_daemon.daemon.scratch_worktrees_cli import (
     run_worktree_apply,
     run_worktree_request,
@@ -181,3 +185,31 @@ class TestVerbWiring:
         captured = capsys.readouterr()
         assert "[scratch-sweep review] nonce" in captured.out
         assert "apply --reviewed" in captured.err
+
+
+class TestHousekeepingPass:
+    def test_the_apply_step_removes_proven_worktrees_and_lists_the_rest(
+        self, gp: GitProject, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (gp.project / ".claude" / "hooks-daemon").mkdir(parents=True)
+        clean = _wt(gp, "wt1")
+        dirty = _wt(gp, "wt2", dirty=True)
+        run_scratch_sweep_apply_step(gp.project, process_cwds=dict)
+        out = capsys.readouterr().out
+        assert not clean.exists()
+        assert (dirty / "draft.txt").exists()
+        assert "scratch-sweep request --worktree wt2" in out
+
+
+class TestReattachVerb:
+    def test_a_folder_with_no_manifest_is_refused(
+        self, gp: GitProject, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (gp.project / ".claude" / "hooks-daemon").mkdir(parents=True)
+        (gp.project / "untracked" / "wt9").mkdir(parents=True)
+        args = build_parser().parse_args(
+            ["scratch-sweep", "worktrees", "--reattach", "untracked/wt9"]
+        )
+        args.project_root = gp.project
+        assert cmd_scratch_sweep(args, process_cwds=dict) == 1
+        assert "manifest" in capsys.readouterr().err

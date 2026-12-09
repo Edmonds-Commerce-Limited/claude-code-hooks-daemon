@@ -86,3 +86,50 @@ class TestAllowedConfig:
         findings = _classify(gp, "aqc")
         assert findings.stuck == ()
         assert findings.protected == ()
+
+
+class TestForeignCloneUnproven:
+    def test_a_remote_that_is_a_local_path_under_the_project_is_unproven(
+        self, gp: GitProject
+    ) -> None:
+        target = _foreign(gp, "aqc")
+        local = gp.project / "untracked" / "mirror.git"
+        git(gp.tree.base, "clone", "-q", "--bare", str(gp.tree.base / "other.git"), str(local))
+        git(target, "remote", "set-url", "origin", str(local))
+        assert "local path" in " ".join(_classify(gp, "aqc").protected)
+
+    def test_borrowed_objects_make_it_unproven(self, gp: GitProject) -> None:
+        target = _foreign(gp, "aqc")
+        alternates = target / ".git" / "objects" / "info" / "alternates"
+        alternates.parent.mkdir(parents=True, exist_ok=True)
+        alternates.write_text(f"{gp.tree.base / 'other.git' / 'objects'}\n")
+        assert "borrows objects" in " ".join(_classify(gp, "aqc").protected)
+
+    def test_a_shallow_clone_is_unproven(self, gp: GitProject) -> None:
+        _foreign(gp, "seed")
+        bare = gp.tree.base / "other.git"
+        commit_file(gp.tree.base / "other-seed", "two.txt", "2\n")
+        git(gp.tree.base / "other-seed", "push", "-q", str(bare), "main")
+        git(
+            gp.tree.root, "clone", "-q", "--depth", "1", f"file://{bare}", str(gp.tree.root / "aqc")
+        )
+        assert "shallow" in " ".join(_classify(gp, "aqc").protected)
+
+    def test_missing_promisor_objects_make_it_unproven(self, gp: GitProject) -> None:
+        _foreign(gp, "seed")
+        bare = gp.tree.base / "other.git"
+        seed = gp.tree.base / "other-seed"
+        commit_file(seed, "README", "changed\n")
+        git(seed, "push", "-q", str(bare), "main")
+        git(bare, "config", "uploadpack.allowFilter", "true")
+        git(
+            gp.tree.root,
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            f"file://{bare}",
+            str(gp.tree.root / "aqc"),
+        )
+        findings = _classify(gp, "aqc")
+        assert findings.stuck == ()
+        assert "missing" in " ".join(findings.protected)

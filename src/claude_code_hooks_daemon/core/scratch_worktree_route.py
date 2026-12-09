@@ -20,7 +20,9 @@ here is agent-runnable; none needs a human:
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -72,6 +74,14 @@ REQUEST_COMMAND: Final[str] = (
 UNPROVEN_VERDICT: Final[str] = "UNPROVEN WORKTREE"
 #: The archive verdict (and retention class) of a reviewed worktree archive.
 ARCHIVE_VERDICT: Final[str] = "UNCERTAIN"
+#: Where the commits an archived worktree's record alone held are pinned.
+PIN_PREFIX: Final[str] = "refs/scratch-archive/"
+#: The copy of the worktree's git record packed inside the archived tree.
+ADMIN_COPY: Final[str] = ".scratch-archive-worktree-record"
+#: The manifest packed inside the archived tree: the pins and the restore commands.
+MANIFEST: Final[str] = ".scratch-archive-worktree.json"
+_PIN_AUTHOR: Final[str] = "hooks-daemon scratch-sweep"
+_PIN_EMAIL: Final[str] = "scratch-sweep@hooks-daemon.invalid"
 #: Directories walked for a nested repository before the scan gives up (and holds).
 MAX_SCAN_NODES: Final[int] = 200_000
 
@@ -287,9 +297,138 @@ def original_prefix(project_root: Path, candidate: Candidate) -> str:
     return path_relative_to(parent, Path(os.path.realpath(project_root))).as_posix()
 
 
-def restore_command(prefix: str, archive_id: str) -> str:
-    """The command that puts an archived worktree back."""
-    return f"hooks-daemon scratch-sweep --root {prefix} restore {archive_id}"
+def restore_command(prefix: str, archive_id: str, name: str) -> str:
+    """The commands that put an archived worktree back: its files, then its git record."""
+    return (
+        f"hooks-daemon scratch-sweep --root {prefix} restore {archive_id} && "
+        f"hooks-daemon scratch-sweep worktrees --reattach {prefix}/{name}"
+    )
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = run_git(cwd, *args)
+    if result.returncode != 0:
+        raise WorktreeRouteError(f"git {args[0]} failed: {result.stderr.strip()[:200]}")
+    return result.stdout.strip()
+
+
+def pin_worktree(project_root: Path, candidate: Candidate, archive_id: str) -> dict[str, str]:
+    """Pin every commit the worktree's record alone holds under ``refs/scratch-archive/<id>/``.
+
+    Pruning the record deletes its HEAD, index, HEAD reflog and per-worktree refs, so
+    each is pinned in the shared ref store first: ``head``, ``reflog-N``, ``index`` (the
+    staged tree as a commit whose parent is HEAD) and ``worktree/<name>``. Returns
+    ref -> sha.
+
+    Raises:
+        WorktreeRouteError: If git cannot read or write one of them.
+    """
+    path = candidate.path
+    prefix = f"{PIN_PREFIX}{archive_id}/"
+    head = _git(path, "rev-parse", "--verify", "HEAD^{commit}")
+    pins = {f"{prefix}head": head}
+    reflog = run_git(path, "log", "-g", "--format=%H", "HEAD")
+    shas = reflog.stdout.split() if reflog.returncode == 0 else []
+    for index, sha in enumerate(dict.fromkeys(shas)):
+        pins[f"{prefix}reflog-{index}"] = sha
+    tree = _git(path, "write-tree")
+    pins[f"{prefix}index"] = _git(
+        path,
+        "-c",
+        f"user.name={_PIN_AUTHOR}",
+        "-c",
+        f"user.email={_PIN_EMAIL}",
+        "commit-tree",
+        tree,
+        "-p",
+        head,
+        "-m",
+        f"staged index of the archived worktree {candidate.record_id}",
+    )
+    listing = _git(path, "for-each-ref", "--format=%(objectname) %(refname)", *_PER_WORKTREE_REFS)
+    for line in filter(None, listing.splitlines()):
+        sha, _, ref = line.partition(" ")
+        pins[f"{prefix}worktree/{ref.removeprefix('refs/')}"] = sha
+    for ref, sha in pins.items():
+        _git(project_root, "update-ref", ref, sha)
+    return pins
+
+
+def _unpin(project_root: Path, pins: Mapping[str, str]) -> None:
+    """Drop the pins of an archive that was not made (its worktree is still in place)."""
+    for ref in pins:
+        result = run_git(project_root, "update-ref", "-d", ref)
+        if result.returncode != 0:
+            raise WorktreeRouteError(f"pin {ref} not removed: {result.stderr.strip()[:200]}")
+
+
+def _stage_restore_kit(
+    candidate: Candidate, archive_id: str, pins: Mapping[str, str], prefix: str
+) -> None:
+    """Copy the worktree's git record into the tree and write the manifest beside it.
+
+    Both are packed with the tree, so a restore brings back the record whole (HEAD,
+    index, reflog, per-worktree refs) and :func:`reattach_worktree` re-registers it.
+    """
+    admin = Path(_git(candidate.path, "rev-parse", "--absolute-git-dir"))
+    shutil.copytree(admin, candidate.path / ADMIN_COPY, symlinks=True)
+    manifest = {
+        "archive_id": archive_id,
+        "record_id": candidate.record_id,
+        "head": pins[f"{PIN_PREFIX}{archive_id}/head"],
+        "pins": dict(pins),
+        "restore": restore_command(prefix, archive_id, candidate.path.name),
+        "by_hand": (
+            f"git worktree add --detach <path> {PIN_PREFIX}{archive_id}/head, then "
+            f"git read-tree {PIN_PREFIX}{archive_id}/index in it"
+        ),
+    }
+    (candidate.path / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
+def _unstage_restore_kit(path: Path) -> None:
+    if (path / ADMIN_COPY).is_dir():
+        shutil.rmtree(path / ADMIN_COPY)
+    (path / MANIFEST).unlink(missing_ok=True)
+
+
+def reattach_worktree(project_root: Path, path: Path) -> str:
+    """Re-register a restored worktree from the record packed with it; "" on success.
+
+    The record copy goes back to ``<common>/worktrees/<id>`` with its ``gitdir``
+    pointing at ``path``, so HEAD, index, reflog and per-worktree refs are as they were.
+    """
+    manifest_path = path / MANIFEST
+    if not manifest_path.is_file() or not (path / ADMIN_COPY).is_dir():
+        return f"{path} holds no archived-worktree manifest ({MANIFEST})"
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        record_id = str(manifest["record_id"])
+        head = str(manifest["head"])
+    except (OSError, ValueError, KeyError) as exc:
+        return f"{manifest_path} is unreadable: {exc}"
+    if not record_id or "/" in record_id or record_id in {".", ".."}:
+        return f"{manifest_path} names no usable record id"
+    try:
+        common = Path(_git(project_root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    except WorktreeRouteError as exc:
+        return str(exc)
+    admin = common / "worktrees" / record_id
+    if os.path.lexists(admin):
+        return (
+            f"the worktree record {record_id} exists again: re-add it by hand from {manifest_path}"
+        )
+    try:
+        shutil.copytree(path / ADMIN_COPY, admin, symlinks=True)
+        (admin / "gitdir").write_text(f"{path / _GIT_MARKER}\n")
+        (path / _GIT_MARKER).write_text(f"{_GITDIR_PREFIX} {admin}\n")
+    except OSError as exc:
+        return f"the record could not be put back: {exc}"
+    found = run_git(path, "rev-parse", "HEAD")
+    if found.returncode != 0 or found.stdout.strip() != head:
+        return f"the reattached worktree's HEAD is not {head}"
+    _unstage_restore_kit(path)
+    return ""
 
 
 def archive_worktree(
@@ -309,9 +448,17 @@ def archive_worktree(
     except (OSError, RuntimeError) as exc:
         return ArchiveOutcome(error=f"not marked as this side's worktree: {exc}")
     prefix = original_prefix(settings.project_root, candidate)
+    archive_id = new_archive_id()
     try:
-        archive_id = _pack_and_remove(store, candidate, settings, prefix, live)
+        pins = pin_worktree(settings.project_root, candidate, archive_id)
     except WorktreeRouteError as exc:
+        return ArchiveOutcome(error=str(exc))
+    try:
+        _stage_restore_kit(candidate, archive_id, pins, prefix)
+        _pack_and_remove(store, candidate, settings, prefix, live, archive_id)
+    except (WorktreeRouteError, OSError) as exc:
+        _unstage_restore_kit(candidate.path)
+        _unpin(settings.project_root, pins)
         return ArchiveOutcome(error=str(exc))
     note = prune_records(settings.project_root)
     if "not pruned" in note:
@@ -325,6 +472,7 @@ def _pack_and_remove(
     settings: ArchiveSettings,
     prefix: str,
     live: LiveCheck,
+    archive_id: str,
 ) -> str:
     name = candidate.path.name
     parent_fd = open_dir(candidate.path.parent)
@@ -335,7 +483,6 @@ def _pack_and_remove(
                     parent_fd, name, max_inodes=settings.max_inodes, max_depth=settings.max_depth
                 )
             )
-            archive_id = new_archive_id()
             record_claim(
                 store,
                 expected,
@@ -404,7 +551,7 @@ def _archive_claimed(
         archive_size=packed.size,
         sha256=packed.sha256,
         skipped=packed.skipped,
-        restore_command=restore_command(prefix, packed.archive_id),
+        restore_command=restore_command(prefix, packed.archive_id, name),
     )
     try:
         store.append(record)
@@ -477,8 +624,11 @@ def stamp_matches(candidate: Candidate, facts: EntryFacts) -> bool:
 
 
 __all__ = [
+    "ADMIN_COPY",
     "ARCHIVE_VERDICT",
+    "MANIFEST",
     "MAX_SCAN_NODES",
+    "PIN_PREFIX",
     "REQUEST_COMMAND",
     "ROUTE_COMMAND",
     "UNPROVEN_VERDICT",
@@ -493,7 +643,9 @@ __all__ = [
     "find_detached",
     "judge",
     "original_prefix",
+    "pin_worktree",
     "prune_records",
+    "reattach_worktree",
     "remove_proven",
     "restore_command",
     "stamp_matches",

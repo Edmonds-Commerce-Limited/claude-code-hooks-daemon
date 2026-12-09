@@ -15,9 +15,16 @@ worktrees, and the scratch sweep's message said to repair or delete them by hand
   `hooks-daemon scratch-sweep request --worktree <id>... --reason "<why>"`. Dispatch the printed prompt to the
   `hooks-daemon-scratch-sweep-reviewer` agent, then `hooks-daemon scratch-sweep apply --reviewed <request-id>`
   packs each approved worktree whole, nested repositories included, into the scratch archive store, removes it
-  and prunes its record. Restore one with `hooks-daemon scratch-sweep --root <its parent> restore <archive-id>`.
+  and prunes its record. Before the prune, the worktree's HEAD, every HEAD-reflog commit, its staged index (as a
+  commit) and its per-worktree refs are pinned under `refs/scratch-archive/<archive-id>/`, and its git record is
+  packed with the tree. Restore one with `hooks-daemon scratch-sweep --root <its parent> restore <archive-id>`, then
+  `hooks-daemon scratch-sweep worktrees --reattach <path>`: HEAD, index, reflog and untracked files all come back.
+- `hooks-daemon housekeeping --run scratch-sweep-apply` runs the proven-only worktree pass first; it lists each
+  unproven worktree with the request command and never archives one unreviewed.
 - A clone of ANOTHER repository nested in scratch is now proved against its own remote-tracking refs, under the
-  nested-git isolation (no fetch), instead of staying PROTECTED for ever. `remote.<name>.gh-resolved` (from
+  nested-git isolation (no fetch), instead of staying PROTECTED for ever. It stays unproven (reviewed route) when
+  its remote URL is a local path under the project, it borrows objects (`alternates`), it is shallow, or a partial
+  clone is missing promisor objects. Like every scratch entry, a proven one is only ever archived restorably. `remote.<name>.gh-resolved` (from
   `gh repo clone`) and the partial-clone keys (`remote.<name>.promisor`, `remote.<name>.partialclonefilter`,
   `extensions.partialclone`) no longer make a nested repository STUCK; nested git runs with
   `GIT_NO_LAZY_FETCH=1` and `protocol.allow=never`, so a promisor clone cannot fetch.

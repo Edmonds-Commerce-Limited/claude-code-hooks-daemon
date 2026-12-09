@@ -7,19 +7,24 @@ in its scratch root and in ``untracked/wt*``, judged and cleared with no human s
 from __future__ import annotations
 
 import datetime
+import os
 from pathlib import Path
 
 import pytest
 
 from claude_code_hooks_daemon.core.scratch_archive import ArchiveStore
+from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
 from claude_code_hooks_daemon.core.scratch_archive_pack import find_gnu_tar
+from claude_code_hooks_daemon.core.scratch_archive_restore import restore
 from claude_code_hooks_daemon.core.scratch_worktree_route import (
+    PIN_PREFIX,
     ROUTE_COMMAND,
     ArchiveSettings,
     Candidate,
     archive_worktree,
     find_detached,
     judge,
+    reattach_worktree,
     remove_proven,
     worktree_proof,
 )
@@ -178,3 +183,61 @@ class TestArchiveWorktree:
 
     def test_route_command_is_agent_runnable(self) -> None:
         assert ROUTE_COMMAND.startswith("hooks-daemon scratch-sweep worktrees")
+
+
+def _settings(gp: GitProject) -> ArchiveSettings:
+    return ArchiveSettings(
+        project_root=gp.project,
+        checkout=str(gp.project),
+        tar=find_gnu_tar(),
+        max_inodes=100_000,
+        clock=lambda: datetime.datetime.now(datetime.UTC),
+        retention_hours={"DISPOSABLE": 1.0, "UNCERTAIN": 2.0},
+    )
+
+
+class TestArchivedWorktreeRestores:
+    def test_unlanded_commit_staged_change_and_untracked_file_all_come_back(
+        self, gp: GitProject
+    ) -> None:
+        target = _detached(gp, gp.project / "untracked" / "wt1")
+        unlanded = commit_file(target, "unlanded.txt", "only here\n")
+        (target / "src" / "app.py").write_text("staged\n")
+        git(target, "add", "src/app.py")
+        (target / "draft.txt").write_text("untracked\n")
+        store_path = gp.project / "untracked" / "scratch-archive"
+        with ArchiveStore.open(store_path) as store, store.lock():
+            outcome = archive_worktree(store, _only(gp), _settings(gp), live=_nothing_live)
+            record = store.read_index().by_id(outcome.archive_id)
+        assert outcome.error == "", outcome
+        assert not target.exists()
+        pins = git(gp.project, "for-each-ref", "--format=%(refname)", PIN_PREFIX)
+        assert f"{PIN_PREFIX}{outcome.archive_id}/head" in pins
+        assert f"{PIN_PREFIX}{outcome.archive_id}/index" in pins
+        assert record is not None and "--reattach" in record.restore_command
+        git(gp.project, "reflog", "expire", "--expire=now", "--all")
+        git(gp.project, "gc", "-q", "--prune=now")
+        root_fd = open_dir(gp.project / "untracked")
+        try:
+            with ArchiveStore.open(store_path) as store, store.lock():
+                restore(
+                    store,
+                    outcome.archive_id,
+                    root_fd,
+                    root_path="untracked",
+                    tar=find_gnu_tar(),
+                    max_inodes=100_000,
+                )
+        finally:
+            os.close(root_fd)
+        assert reattach_worktree(gp.project, target) == ""
+        assert git(target, "rev-parse", "HEAD") == unlanded
+        assert git(target, "diff", "--cached", "--name-only") == "src/app.py"
+        assert (target / "draft.txt").read_text() == "untracked\n"
+        assert str(target) in git(gp.project, "worktree", "list", "--porcelain")
+        assert git(target, "status", "--porcelain", "--", "src/app.py").startswith("M ")
+
+    def test_reattach_refuses_a_folder_with_no_manifest(self, gp: GitProject) -> None:
+        folder = gp.project / "untracked" / "wt9"
+        folder.mkdir(parents=True)
+        assert "manifest" in reattach_worktree(gp.project, folder)
