@@ -119,8 +119,10 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
 - [ ] ⬜ **Task 2.3 (H3)**: measure with hyperfine whether pointing the hook command at the relay directly (socket
   path fixed at install, the bash forwarder kept as `--fallback`) removes the forwarder floor; land it if it does and
   every relay fallback and fail-closed test stays green. Acceptance: whole-hook p50 for `read` down by at least 8 ms.
-- [ ] ⬜ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read
-  the peer's environment once per connection. Acceptance: the socket-minus-in-process gap for `read` halved.
+- [x] ✅ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read
+  the peer's environment once per connection. Acceptance: the socket-minus-in-process gap for `read` halved. Done,
+  acceptance not met: both steps removed, 0.06 ms CPU saved per `read` (0.14 ms per 16 KB Write) of a gap of about
+  5 ms; the rest is the connection and the executor hop (MEASUREMENTS.md section 11).
 - [x] ✅ **Task 2.5 (H5)**: memoise the pure shell-parsing helpers for one request (keyed by the command string), so
   each distinct input is parsed once. Acceptance: per-request call counts from section 5 at most one per distinct
   input; `bash` handler time outside H1 down by at least 30%. Done: `bash` request 14.17 to 8.00 ms CPU, handler

@@ -71,6 +71,7 @@ from claude_code_hooks_daemon.utils.cli_command import recovery_command
 from claude_code_hooks_daemon.utils.cron_hosts import (
     PeerHostname,
     hostname_override_of_process,
+    peer_hostname_from_environ,
     process_environ,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -276,18 +277,40 @@ def _peer_pid(writer: asyncio.StreamWriter) -> tuple[int | None, str | None]:
     return pid, None
 
 
+#: A :func:`process_environ` result: ``(environ, None)`` or ``(None, why)``.
+_PeerEnviron = tuple[dict[str, str] | None, str | None]
+
+
+def _read_peer_environ(peer: tuple[int | None, str | None]) -> _PeerEnviron | None:
+    """Read the connected peer's environment once, for every stamp that needs it (Plan 00652 H4).
+
+    The hostname and teamchat stamps both read ``/proc/<pid>/environ``; one read
+    per connection serves both. None for an unknown or non-positive pid, which
+    leaves each stamp's own handling of that case (and its log line) unchanged.
+    """
+    pid = peer[0]
+    if pid is None or pid <= 0:
+        return None
+    return process_environ(pid)
+
+
 def _peer_hostname(
-    writer: asyncio.StreamWriter, peer: tuple[int | None, str | None] | None = None
+    writer: asyncio.StreamWriter,
+    peer: tuple[int | None, str | None] | None = None,
+    peer_environ: _PeerEnviron | None = None,
 ) -> PeerHostname:
     """The hostname override of the process on the other end of a Unix socket.
 
     The peer's pid comes from :func:`_peer_pid` (or the already-queried ``peer``),
-    then its environment is read. Where the pid is unknown, or the kernel reports
-    pid 0 (a peer in another PID namespace), the result is unreadable and says why.
+    then its environment is read, unless ``peer_environ`` already holds that read.
+    Where the pid is unknown, or the kernel reports pid 0 (a peer in another PID
+    namespace), the result is unreadable and says why.
     """
     pid, reason = peer if peer is not None else _peer_pid(writer)
     if pid is None:
         return PeerHostname(unreadable_because=reason)
+    if peer_environ is not None:
+        return peer_hostname_from_environ(*peer_environ)
     return hostname_override_of_process(pid)
 
 
@@ -328,6 +351,7 @@ def _stamp_session_hostname(
     hook_input: Any,
     writer: asyncio.StreamWriter,
     peer: tuple[int | None, str | None] | None = None,
+    peer_environ: _PeerEnviron | None = None,
 ) -> None:
     """Stamp the session's hostname override on an event-socket payload (Plan 00470 Task 6.1).
 
@@ -346,7 +370,7 @@ def _stamp_session_hostname(
     """
     if not isinstance(hook_input, dict) or HookInputField.SESSION_HOSTNAME in hook_input:
         return
-    hostname = _peer_hostname(writer, peer)
+    hostname = _peer_hostname(writer, peer, peer_environ)
     if hostname.unreadable_because is not None:
         logger.debug("No session hostname stamped: %s", hostname.unreadable_because)
     if hostname.override is not None:
@@ -360,7 +384,11 @@ _TEAMCHAT_STAMPS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _stamp_teamchat_signals(hook_input: Any, peer: tuple[int | None, str | None]) -> None:
+def _stamp_teamchat_signals(
+    hook_input: Any,
+    peer: tuple[int | None, str | None],
+    peer_environ: _PeerEnviron | None = None,
+) -> None:
     """Stamp the session's teamchat signals on an event-socket payload (Plan 00631 Task 2.2).
 
     Same reason and route as :func:`_stamp_session_hostname`: the relay copies
@@ -379,7 +407,7 @@ def _stamp_teamchat_signals(hook_input: Any, peer: tuple[int | None, str | None]
     pid = peer[0]
     if pid is None or pid <= 0:
         return
-    environ, reason = process_environ(pid)
+    environ, reason = peer_environ if peer_environ is not None else process_environ(pid)
     if environ is None:
         logger.debug("No teamchat signals stamped: %s", reason)
         return
@@ -2184,8 +2212,9 @@ class HooksDaemon:
         if isinstance(hook_input, dict) and event_json_key == _STATUS_WIRE_KEY:
             raw_text = hook_input.pop(HookInputField.RAW_TEXT, False) is True
 
-        request_data = json.dumps({"event": event_json_key, "hook_input": hook_input})
-        response = await self._process_request(request_data, arrival_time=arrival_time)
+        response = await self._process_request(
+            {"event": event_json_key, "hook_input": hook_input}, arrival_time=arrival_time
+        )
         if event_json_key == _PRE_TOOL_USE_WIRE_KEY and not _pre_tool_use_response_looks_valid(
             response
         ):
@@ -2265,8 +2294,9 @@ class HooksDaemon:
                 await writer.drain()
             else:
                 peer = _peer_pid(writer)  # one SO_PEERCRED query for both stamps
-                _stamp_session_hostname(hook_input, writer, peer)
-                _stamp_teamchat_signals(hook_input, peer)
+                peer_environ = _read_peer_environ(peer)  # one environ read for both
+                _stamp_session_hostname(hook_input, writer, peer, peer_environ)
+                _stamp_teamchat_signals(hook_input, peer, peer_environ)
                 _stamp_peer_pid(hook_input, writer, peer)
                 await self._answer_event(
                     event_json_key, hook_input, writer, arrival_time=arrival_time
@@ -2768,7 +2798,7 @@ class HooksDaemon:
 
     async def _process_request(
         self,
-        request_data: str,
+        request_data: str | dict[str, Any],
         *,
         arrival_time: float | None = None,
         peer: tuple[int | None, str | None] | None = None,
@@ -2776,7 +2806,10 @@ class HooksDaemon:
         """Process incoming hook request.
 
         Args:
-            request_data: JSON-encoded request string
+            request_data: JSON-encoded request string, or the request already
+                decoded (the event-socket path parses the payload itself, so it
+                hands the envelope over without an encode and decode round trip,
+                Plan 00652 H4). The decoded form is used as is, not copied.
             peer: ``_peer_pid`` result of the legacy socket connection. When given,
                 the payload's ``hooks_daemon_peer_pid`` is replaced by it (any
                 caller-supplied value is dropped); the event-socket path stamps
@@ -2790,11 +2823,14 @@ class HooksDaemon:
         Returns:
             Response dictionary with result or error
         """
-        try:
-            request = json.loads(request_data)
-        except json.JSONDecodeError as e:
-            logger.error("Malformed JSON request: %s", e)
-            return {"error": f"Malformed JSON: {e}"}
+        if isinstance(request_data, dict):
+            request: Any = request_data
+        else:
+            try:
+                request = json.loads(request_data)
+            except json.JSONDecodeError as e:
+                logger.error("Malformed JSON request: %s", e)
+                return {"error": f"Malformed JSON: {e}"}
 
         # Extract request fields
         request_id = request.get("request_id")
