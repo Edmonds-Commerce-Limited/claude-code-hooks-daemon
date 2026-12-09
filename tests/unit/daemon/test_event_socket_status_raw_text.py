@@ -56,6 +56,11 @@ def _no_session_hostname_override(monkeypatch: pytest.MonkeyPatch) -> None:
         "claude_code_hooks_daemon.daemon.server.hostname_override_of_process",
         lambda pid: PeerHostname(),
     )
+    # The event socket reads the peer environment once for every stamp (Plan 00652 H4).
+    monkeypatch.setattr(
+        "claude_code_hooks_daemon.daemon.server.process_environ",
+        lambda pid: ({}, None),
+    )
 
 
 @pytest.fixture

@@ -193,6 +193,29 @@ the length of one chain run only; a mutable result is handed out as a copy.
 `tests/integration/test_request_memo_equivalence.py` runs 43 events through two controllers, one with the memo
 scope replaced by a no-op, and every response is identical.
 
+## 11. H4: one decode and one environment read per event-socket request
+
+Two steps came out of `_handle_event_client`: the `json.dumps` of the envelope and the `json.loads` of it again
+in `_process_request` (which now takes the decoded envelope), and the second `/proc/<pid>/environ` read (one read
+now serves the hostname and teamchat stamps). Median CPU of each removed step, 2,000 runs, this host:
+
+| Payload    | dumps and loads removed | environ read removed | Saved per event |
+| ---------- | ----------------------- | -------------------- | --------------- |
+| `read`     | 0.010 ms                | 0.052 ms             | 0.06 ms         |
+| `bash`     | 0.010 ms                | 0.052 ms             | 0.06 ms         |
+| `write4k`  | 0.035 ms                | 0.052 ms             | 0.09 ms         |
+| `write16k` | 0.092 ms                | 0.052 ms             | 0.14 ms         |
+
+Socket path, daemon side only: a stub controller behind `_handle_event_client` on a real Unix socket, one connect,
+send, half-close and read per sample, 1,000 samples after 50 warm-up, three runs each, median wall ms (load about
+40): `read` 1.47 to 1.50 before, 1.31 to 1.41 after; `write16k` 1.59 to 1.86 before, 1.47 to 1.62 after.
+
+Acceptance (socket-minus-in-process gap for `read` halved) is NOT met by this change: what it removes is about
+0.06 ms of a gap measured at about 5 ms. The rest of the transport floor (about 1.4 ms with no handlers at all) is
+the connection itself and the executor hop, outside H4's two named steps. Verdict equivalence:
+`tests/unit/daemon/test_event_socket_single_decode.py` sends every standard payload through both forms and
+compares the responses and the request the controller saw.
+
 ## Tools
 
 - py-spy 0.4.4 and pyinstrument 5.1.4, installed from PyPI into a throwaway venv under the worktree's `untracked/`.

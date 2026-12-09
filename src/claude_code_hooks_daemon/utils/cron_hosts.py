@@ -120,7 +120,19 @@ def hostname_override_of_process(pid: int) -> PeerHostname:
     Args:
         pid: The process id. A non-positive id (an unknown peer) is unreadable.
     """
-    environ, reason = process_environ(pid)
+    return peer_hostname_from_environ(*process_environ(pid))
+
+
+def peer_hostname_from_environ(environ: dict[str, str] | None, reason: str | None) -> PeerHostname:
+    """The :class:`PeerHostname` a :func:`process_environ` result describes.
+
+    Lets a caller that already read a process's environment for another purpose
+    judge its hostname override without reading ``/proc/<pid>/environ`` again.
+
+    Args:
+        environ: The environment, or None when it could not be read.
+        reason: Why it could not be read (used only when ``environ`` is None).
+    """
     if environ is None:
         return PeerHostname(unreadable_because=reason)
     return PeerHostname(override=hostname_override(environ))

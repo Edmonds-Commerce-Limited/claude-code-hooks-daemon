@@ -145,7 +145,7 @@ class TestAnUnreadablePeerStampsNothing:
         monkeypatch.setattr(
             server,
             "_peer_hostname",
-            lambda writer, peer=None: PeerHostname(unreadable_because="gone"),
+            lambda writer, peer=None, peer_environ=None: PeerHostname(unreadable_because="gone"),
         )
         payload: dict[str, Any] = {"hook_event_name": "Stop"}
         # _peer_hostname is replaced above, so the writer is never touched.
