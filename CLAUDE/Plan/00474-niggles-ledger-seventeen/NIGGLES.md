@@ -10858,6 +10858,8 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 ### N941 — session-actions lists `[ACTION_REQUIRED] scratch_sweep` with no reason or fix, and still lists it after a successful apply
 
+Related: [N910](#n910) records the same scratch_sweep symptom; fix them together.
+
 **Source**: Coordinator sweep, 2026-12-09 (Plan 00474). Related: N910 (the refusal side of the same item).
 
 **Evidence**: after `scratch-sweep-apply` removed 10 entries and held the rest as not due, session-actions still printed `[ACTION_REQUIRED] scratch_sweep`. The line carries neither the failing condition nor a fix, so the reader cannot tell what to do.
