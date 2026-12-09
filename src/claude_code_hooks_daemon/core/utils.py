@@ -20,6 +20,7 @@ from claude_code_hooks_daemon.utils.heredoc_operators import (
     remove_line_continuations,
     scan_heredocs,
 )
+from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     DATA_SINKS,
     body_may_run,
@@ -566,6 +567,12 @@ def bash_write_destinations(
     ).destinations
 
 
+def _fresh_write_scan(scan: BashWriteScan) -> BashWriteScan:
+    """``scan`` with its own list, for a caller of the memoised scan below."""
+    return scan._replace(destinations=list(scan.destinations))
+
+
+@request_memoised(_fresh_write_scan)
 def scan_bash_write_destinations(
     command: str, *, include_heredoc_bodies: bool = False, include_mutations: bool = False
 ) -> BashWriteScan:

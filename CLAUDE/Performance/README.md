@@ -83,7 +83,8 @@ Set by Plan 00652 Task 1.2. `scripts/perf/hot_path_bench.py` sends the standard 
 (`scripts/perf/payloads/`: Bash pre and post, Edit, Read, and Writes of 1, 4 and 16 KB) through a controller
 built the way daemon start-up builds it, and times every PreToolUse and PostToolUse handler's `matches()` and
 `handle()` in CPU time. `CLAUDE/Performance/hot-path-budget.json` holds the budget: a median request CPU per
-payload, a 10 ms ceiling for any one handler, and named overrides for a handler that is known to cost more
+payload, a 5 ms ceiling for any one handler (one full config load costs 20 ms on the measuring host since H7,
+so a ceiling of 10 let a planted load slip under it on faster CI hardware), and named overrides for a handler that is known to cost more
 (the secret-file guard's Write scan, until Plan 00652 H2 lands).
 
 The `perf_sweep` test `tests/integration/test_hot_path_budget.py` runs it over a throwaway project carrying the
