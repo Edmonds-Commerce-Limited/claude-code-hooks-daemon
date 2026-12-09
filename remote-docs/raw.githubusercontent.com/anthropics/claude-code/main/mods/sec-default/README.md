@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/sec-default/README.md
-fetched_at: '2026-12-08T13:45:34.867640+00:00'
+fetched_at: '2026-12-09T17:30:08.448237+00:00'
 fidelity: converted
-source_sha256: 9ca147a11191483d073a8160abeaac6aa001b3d544347015b4e3234c2b31624f
+source_sha256: f1c57919b1e2f551d06d34c39885d52d3cb9a2210c41fd3ef8237305eff9285b
 licence: unreviewed
-stale_after: '2027-03-08'
+stale_after: '2027-03-09'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -20,7 +20,7 @@ function hooks; seated outermost, this plugin keeps exactly those out of the
 user tier's reach, and keeps a person's mod from carrying out the model's call
 before the permission check allowed it. Everything else passes through untouched.
 
-It has three moves and nothing else: continue past the user tier
+Outside a stop (the first row below) it has three moves and nothing else: continue past the user tier
 (`next.to(e, "append")`), refuse a user-tier caller or module by name
 (a `deny` when `next.origin.tier` is `user`, `{ refuse }` when a module's
 pinned `e.tier` is), or pass (`next(e)`). A subject's provenance is the
@@ -35,6 +35,7 @@ settings it decides by.
 
 | event | from the outermost seat |
 | --- | --- |
+| most events, in a stop | While the engine reports that a mod the organization requires has stopped running, the built-in copy refuses prompts, commands, model requests, tool calls and agents, whoever starts them, and nearly all of a person's plugin's calls on `$`, reads included. The organization's other plugins keep the rest of their calls, so a hook of theirs that needs no tool or model goes on judging. What tells the person of the stop continues past the user tier. |
 | `classic.*` | Continue past the user tier: the organization's settings hooks see the engine's input and their answer stands. |
 | `prompt.section`, `prompt.context`, `prompt.attachment`, `skill.prompt`, `attribution.text` | Continue past the user tier: managed CLAUDE.md, rules and policy skills, and what the engine injects for the model beside them (a settings hook's note, the instruction files, a mode's reminder), are not a person's plugin's to reword at these events. A person's plugins keep `prompt.submit` and its additive context. This does not cover the variables that turn off CLAUDE.md loading: a person's plugin or settings can set `CLAUDE_CODE_DISABLE_CLAUDE_MDS` or `CLAUDE_CODE_SAFE_MODE` (`CLAUDE_CODE_SIMPLE` their settings alone: the `env.set` row pins it), and no CLAUDE.md loads, the managed one included. |
 | `session.append` | For a row the engine injects for the model (the `attachment` and `hook-context` doors: a reminder, a settings hook's context), for a compaction's rows (the `compaction` door: its summary, its boundary and what `/compact` printed, which holds its settings hooks' words), for a skill's body as a call of the Skill tool hands it over (the `tool-message` door, that tool's rows alone, since the row does not say whose skill it is) and for a note an organization's plugin appends, continue past the user tier: the row is kept as made, so what passed `prompt.attachment` whole is not blanked or reworded on its way into the conversation. For a skill the hold does that much and no more: it stops rewording of the row in transit. A person's `tool.call` hook can still answer for a Skill call or swap `input.skill`, as it can for any tool; `allowManagedModsOnly` closes that. Every other row (a prompt, a response, a tool result, another tool's message, a delivery, a command's row, a notice, a note of a person's plugin, and a note the engine itself makes, a Stop hook's feedback among them) passes as the chain leaves it. What is held of a hook is its verdict and the context it adds; the words a hook's block feeds back to the model are such an engine-made note. |
@@ -238,6 +239,15 @@ That copy's hooks on `tool.call`, `tool.run`, `agent.call`, `prompt.submit`, `fs
 `process.run` and `process.spawn` read as absent until a `user`-tier module loads.
 From then on each of those events runs its chain.
 
+That copy's first four hooks (`state.set`, `turn.step`, `tool.run` and `!ui.resolve`) read
+as absent until the engine has a use for them. While the engine reports that a mod the organization requires has
+stopped running, they refuse new work with one message, until that mod runs again or is no longer required.
+That copy hears no such report on a person's own machine.
+
+Delete those four hooks from a copy that you load from a folder. Under any other name they stop nothing, and there they
+never read as absent: nearly every event, each model request included, passes through the copy, and other plugins'
+`$.vcs.diff` gives no patches.
+
 ## What it calls on `$`
 
 `settings.read`, `session.info`, `ui.log`: to the debug log, and for the one line a person reads
@@ -421,7 +431,7 @@ use one to carry out a call the model sent until that call is allowed. Best effo
   the moment it is whole. The engine tells the copy built into it by a `tool.call` that runs
   nothing: beneath `turn.step`, so ahead of `session.append` and in a fork too, and as a
   replayed call starts. Where a person's mod hooks `turn.step`, a call's input pieces
-  reach it together, once told, with empty pieces until then, and a batch call's do not reach it. It is forgotten at `tool.run`, ahead of the hooks
+  reach it together, once told, with empty pieces until then. It is forgotten at `tool.run`, ahead of the hooks
   beneath, and so is an earlier one like it. One that was refused, answered by a hook,
   dropped or rewritten away stays until the person's next prompt, and so does one
   routed to another machine. A prompt queued while a call is under way clears neither
