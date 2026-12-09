@@ -177,3 +177,130 @@ class TestTheCheckIsSafeToRunOnAnything:
     def test_ordinary_prose_containing_a_slash_is_not_a_path(self, text: str) -> None:
         """Over-refusing shreds a legitimate reproduction into noise."""
         assert check_reproduction(text) == ()
+
+
+class TestAShellVariablePrefixIsNotAnAbsolutePath:
+    """Issue 517: a path built on a shell variable names no machine's root.
+
+    ``${script_dir}/lib.bash`` and ``"$d/.."`` carry a VARIABLE where an
+    absolute path would carry the project root, so nothing in them identifies
+    the reporter. What follows the variable is still judged as a relative
+    path, so a variable cannot launder a client directory tree.
+    """
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'source "${script_dir}/lib.bash"',
+            "source ${script_dir}/lib.bash",
+            'cat "$d"/x',
+            'while [ ! -e "$d/marker" ]; do d="$d/.."; done',
+            'd="${d}/../.."',
+            "cp $SRC/sample.py $DEST/sample.py",
+            'ls "$ROOT/.claude/hooks-daemon/bin/hooks-daemon"',
+            'touch "$PWD/untracked/scratch/repro/sample.py"',
+        ],
+    )
+    def test_a_variable_joined_path_is_accepted(self, text: str) -> None:
+        assert check_reproduction(text) == ()
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'cat "$HOME/acme/payroll/exporter.php"',
+            "cat ${root}/billing/invoices.py",
+            'cat "$d/../client_app/models.py"',
+        ],
+    )
+    def test_a_client_tree_after_the_variable_is_still_refused(self, text: str) -> None:
+        assert "client's own code" in _reasons(text)
+
+    def test_an_unquoted_assignment_walking_up_is_accepted(self) -> None:
+        assert check_reproduction("d=$d/..") == ()
+
+    def test_an_absolute_path_beside_a_variable_is_still_refused(self) -> None:
+        text = 'd=/home/alice/project; source "${d}/lib.bash"'
+
+        assert "absolute path" in _reasons(text)
+
+
+class TestAValueInsideAnAssignmentIsJudged:
+    """A token carrying `=` or a path list hid its absolute path from the check."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "d=/home/alice/project",
+            "--config=/srv/acme/settings.yaml",
+            "PATH=/opt/tools/bin:/home/bob/bin",
+            "export PYTHONPATH=src:/home/bob/acme",
+        ],
+    )
+    def test_an_absolute_path_after_an_equals_or_colon_is_refused(self, text: str) -> None:
+        assert "absolute path" in _reasons(text)
+
+    def test_a_home_path_in_a_path_list_is_refused(self) -> None:
+        assert "home-relative" in _reasons("PATH=/usr/bin:~/acme/bin")
+
+    def test_an_internal_url_in_an_option_is_refused_as_a_url(self) -> None:
+        assert "names a machine" in _reasons("--url=https://acme.internal/x")
+
+    def test_a_daemon_path_in_an_option_is_accepted(self) -> None:
+        text = "--config=.claude/hooks-daemon.yaml and src/claude_code_hooks_daemon/x.py:12"
+
+        assert check_reproduction(text) == ()
+
+
+class TestAVariableCannotLaunderAClientTree:
+    """Review of the issue 517 fix: every token holding a variable is judged.
+
+    A path after a variable with no file extension never reached the
+    variable-root rule, so a client tree passed where main had refused it.
+    """
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "${d}/acme/private/x",
+            '"$d"/acme/private/x',
+            "${HOME}/acme/x",
+            "$1/acme/x/y",
+            "a$d/b/c",
+            "d=$HOME/acme/x",
+            "$a/acme/$b/private",
+        ],
+    )
+    def test_a_client_tree_after_a_variable_is_refused(self, text: str) -> None:
+        assert "client's own code" in _reasons(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "${X:-/home/joe/x}",
+            '"${X:-/home/joe/x}"',
+            "${X:=/home/joe/x}",
+            "${X:+/home/joe/x}",
+            "${X:?/home/joe/x}",
+        ],
+    )
+    def test_an_absolute_default_value_is_refused(self, text: str) -> None:
+        problems = check_reproduction(text)
+
+        assert [p.offending for p in problems] == ["/home/joe/x"]
+        assert "absolute path" in problems[0].reason
+
+    def test_a_file_url_quotes_the_real_path(self) -> None:
+        problems = check_reproduction("open file:///home/joe/acme/report.txt")
+
+        assert [p.offending for p in problems] == ["/home/joe/acme/report.txt"]
+        assert "absolute path" in problems[0].reason
+
+    def test_an_absolute_path_before_a_variable_is_refused(self) -> None:
+        assert "absolute path" in _reasons("/home/joe$X/y")
+
+    @pytest.mark.parametrize(
+        "text",
+        ['source "${script_dir}/lib.bash"', 'd="$d/.."', 'source "$d"/x', "$d/acme"],
+    )
+    def test_a_single_name_or_walk_after_a_variable_still_passes(self, text: str) -> None:
+        assert check_reproduction(text) == ()

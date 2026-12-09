@@ -83,7 +83,36 @@ _ALLOWED_URL_HOST: Final[str] = "github.com"
 
 _URL_RE: Final[re.Pattern[str]] = re.compile(r"\b(?:https?|ftp|ssh|git)://(?P<host>[^/\s]+)")
 
-_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"[^\s'\"`,;()\[\]{}<>]+")
+#: A shell variable reference, optionally inside double quotes: `$d`,
+#: `"$d"`, `${script_dir}`. Kept whole by the tokeniser, because its braces
+#: and quotes would otherwise split `${script_dir}/lib.bash` into a bare
+#: `/lib.bash` that reads as an absolute path (issue 517).
+_SHELL_VAR: Final[str] = r'"?\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*|[0-9])"?'
+
+_TOKEN_RE: Final[re.Pattern[str]] = re.compile(rf"(?:{_SHELL_VAR}|[^\s'\"`,;()\[\]{{}}<>])+")
+
+#: One variable reference, used to cut a piece into the literal text around
+#: its variables. Every piece holding one is judged by that literal text,
+#: whatever it looks like, so a variable can never carry a client tree past
+#: the check that a bare path would have met.
+_SHELL_VAR_RE: Final[re.Pattern[str]] = re.compile(_SHELL_VAR)
+
+#: Where one token carries several values: an assignment or option
+#: (`d=/home/alice`, `--config=/srv/x`), a parameter expansion's default
+#: (`${X:-/home/joe}`, also `:=`, `:+`, `:?`), and a colon-separated path list
+#: (`PATH=/opt/a:/home/bob/bin`). Judged whole, such a token starts with
+#: neither `/` nor `~` and its absolute path went unexamined. A colon splits
+#: only before `/` or `~`, so `sed_blocker.py:112` stays one piece, and the
+#: URL check runs before the colon split so `https://` is not cut apart.
+_ASSIGNMENT_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r":[-=+?]|=")
+
+#: A `file://` URL carries a local path, not a host. Its path is judged, and
+#: quoted, as the path the author wrote rather than as `///home/…`.
+_FILE_URL_PREFIX: Final[str] = "file://"
+_PATH_LIST_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r":(?=[/~])")
+
+#: Segments that only move up or stay put, and so name no directory.
+_NAVIGATION_SEGMENTS: Final[frozenset[str]] = frozenset({".", ".."})
 
 #: A Windows path: a drive letter (`C:\Users\…`) or a UNC share
 #: (`\\server\share`). Claude Code runs on Windows, and these carry a username
@@ -146,6 +175,47 @@ def _looks_like_a_path(token: str) -> bool:
     return bool(_LOOKS_LIKE_PATH_RE.search(token))
 
 
+def _client_code_problem(token: str) -> ReproductionProblem:
+    return ReproductionProblem(
+        offending=token,
+        reason=(
+            "this path is the client's own code, not the daemon's, so it cannot be "
+            f"published. Build a fixture under {SCRATCH_PREFIX} that reproduces the "
+            "behaviour, or declare "
+            f"{CANNOT_REPRODUCE_SENTINEL} if the bug genuinely resists that."
+        ),
+    )
+
+
+def _path_names(literal: str) -> list[str]:
+    """The directory and file names in a literal, without ``.``/``..`` walks."""
+    return [seg for seg in literal.split("/") if seg and seg not in _NAVIGATION_SEGMENTS]
+
+
+def _variable_piece_problem(piece: str, literals: list[str]) -> ReproductionProblem | None:
+    """Judge a piece holding shell variables by the literal text around them.
+
+    The text BEFORE the first variable is an ordinary path, so ``/home/joe$X``
+    is refused as absolute. Each variable then stands where a root would, so
+    what follows it carries nothing about the reporter when it names at most
+    one thing: ``${script_dir}/lib.bash``, ``$d/..``. Two or more names across
+    the whole piece are a directory tree and must be a daemon path, so neither
+    a missing extension nor a second variable (``$a/acme/$b/private``) can
+    carry a client's tree past the check.
+    """
+    head, *tails = (literal.replace('"', "") for literal in literals)
+    if head and _looks_like_a_path(head):
+        head_problem = _path_problem(head)
+        if head_problem is not None:
+            return head_problem
+    named_tails = [tail.lstrip("/") for tail in tails if _path_names(tail)]
+    if sum(len(_path_names(tail)) for tail in named_tails) <= 1:
+        return None
+    if len(named_tails) == 1 and named_tails[0].startswith(_DAEMON_PREFIXES):
+        return None
+    return _client_code_problem(piece)
+
+
 def _path_problem(token: str) -> ReproductionProblem | None:
     if _WINDOWS_PATH_RE.match(token):
         return ReproductionProblem(
@@ -176,15 +246,41 @@ def _path_problem(token: str) -> ReproductionProblem | None:
     normalised = token.removeprefix("./")
     if normalised.startswith(_DAEMON_PREFIXES):
         return None
-    return ReproductionProblem(
-        offending=token,
-        reason=(
-            "this path is the client's own code, not the daemon's, so it cannot be "
-            f"published. Build a fixture under {SCRATCH_PREFIX} that reproduces the "
-            "behaviour, or declare "
-            f"{CANNOT_REPRODUCE_SENTINEL} if the bug genuinely resists that."
-        ),
-    )
+    return _client_code_problem(token)
+
+
+def _token_pieces(token: str) -> list[str]:
+    """Split a token into the separately-judged values it carries.
+
+    A URL piece is kept whole; every other piece is split further at a path
+    list's colons. Empty pieces are dropped.
+    """
+    pieces: list[str] = []
+    for value in _ASSIGNMENT_SPLIT_RE.split(token):
+        part = _strip_file_scheme(value)
+        if _is_url(part):
+            pieces.append(part)
+        else:
+            pieces.extend(_PATH_LIST_SPLIT_RE.split(part))
+    return [piece for piece in pieces if piece]
+
+
+def _strip_file_scheme(value: str) -> str:
+    """The local path a ``file://`` URL names, or the value unchanged."""
+    if value.lower().startswith(_FILE_URL_PREFIX):
+        return value[len(_FILE_URL_PREFIX) :]
+    return value
+
+
+def _piece_problem(piece: str) -> ReproductionProblem | None:
+    if _is_url(piece):
+        return _url_problem(piece)
+    literals = _SHELL_VAR_RE.split(piece)
+    if len(literals) > 1:
+        return _variable_piece_problem(piece, literals)
+    if _looks_like_a_path(piece):
+        return _path_problem(piece)
+    return None
 
 
 def _declares_no_reproduction(text: str) -> bool:
@@ -213,14 +309,11 @@ def check_reproduction(text: str) -> tuple[ReproductionProblem, ...]:
     seen: set[str] = set()
 
     for token in _TOKEN_RE.findall(text):
-        if token in seen:
-            continue
-        problem = _url_problem(token) if _is_url(token) else None
-        if problem is None and not _is_url(token) and _looks_like_a_path(token):
-            problem = _path_problem(token)
-        if problem is not None:
-            seen.add(token)
-            problems.append(problem)
+        for piece in _token_pieces(token):
+            problem = _piece_problem(piece)
+            if problem is not None and problem.offending not in seen:
+                seen.add(problem.offending)
+                problems.append(problem)
 
     # Checked after the path rules, so a leak is never hidden behind one of
     # these structural messages.
