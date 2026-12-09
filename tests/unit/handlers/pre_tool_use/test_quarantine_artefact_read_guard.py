@@ -29,7 +29,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import quarantine_artefact_r
 from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_guard import (
     QuarantineArtefactReadGuardHandler,
 )
-from claude_code_hooks_daemon.utils import protected_file_index
+from claude_code_hooks_daemon.utils import protected_file_index, shell_expansion
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
     ResolutionFailedError,
@@ -622,6 +622,19 @@ class TestEvaluationErrorIsAllowedWithAdvisory:
         assert result.decision == Decision.DENY
         assert result.reason is not None
         assert RuleID.QUARANTINE_ARTEFACT_READ in result.reason
+
+    def test_nesting_past_the_scanner_bound_is_denied_not_an_advisory(
+        self, handler: QuarantineArtefactReadGuardHandler, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GitHub #484: nesting depth alone sent the call to the literal-only check,
+        which expands no brace, so a brace-spelled artefact beside it passed."""
+
+        def _raise(self: Any, hook_input: dict[str, Any]) -> str | None:
+            raise shell_expansion.SpanNestingTooDeepError("simulated depth bound")
+
+        monkeypatch.setattr(QuarantineArtefactReadGuardHandler, "_evaluate_matched_pattern", _raise)
+        result = handler.handle(_hook_input("Bash", {"command": "cat some-ordinary-file"}))
+        assert result.decision == Decision.DENY
 
     def test_a_raise_on_the_read_tool_is_an_advisory(
         self, handler: QuarantineArtefactReadGuardHandler, monkeypatch: pytest.MonkeyPatch
