@@ -62,16 +62,15 @@ Mode on for this repo's own sessions and proves the guards hold there.
   permission-modes pages into `remote-docs/` (PR #505)
 - [ ] ⬜ **Task 1.5**: Measure what Task 1.2 could not: (a) PermissionRequest
   per inner call, in a session whose permission mode asks; (b) whether a timed
-  out PreToolUse refuses the call in Code Mode (overlaps Task 4.2); (c) whether
-  a `!` command in the prompt bypasses tool hooks (needs a human: the owner was
-  asked on 2026-12-08 to type `! sed -n 1p README.md`)
+  out PreToolUse refuses the call in Code Mode (overlaps Task 4.2); (c) MEASURED:
+  a `!` command bypasses tool hooks (JOURNAL/2026-12-09/085142Z-finding-de32c4.md). (a) and (b) remain
 
 ### Phase 2: Guard-gap fixes (TDD, before enabling)
 
 - [x] ✅ **Task 2.1**: Decided (coordinator, engineering call): `onFailure: "block"` on both PreToolUse and PermissionRequest, because both are decision
   hooks and a guard daemon fails closed. Recovery when the forwarder itself
   cannot start: a human runs `! bin/hooks-daemon repair` in the prompt; Task 1.2
-  must confirm that a `!` command bypasses tool hooks in Code Mode, and the
+  confirmed (Task 1.5(c), JOURNAL/2026-12-09/085142Z-finding-de32c4.md) that a `!` command bypasses tool hooks in Code Mode, and the
   recovery line goes into the forwarder's failure message
 - [x] ✅ **Task 2.2**: Emit the chosen `onFailure` from `canonical_hook_entry()`
   and reconcile existing installs through the settings merge and
@@ -157,7 +156,8 @@ Mode on for this repo's own sessions and proves the guards hold there.
 - [x] Every blocking guard that covers searches covers `Grep` and `Glob` too
   (Task 2.3).
 - [x] Acceptance tests pass in a Code Mode session of this repo.
-- [ ] `REPL` hook payload contracts are committed.
+- [x] `REPL` hook payload contracts are committed
+  (`contracts/claude-code-hooks/PreToolUse.json`, `PostToolUse.json`, `PostToolBatch.json`).
 - [x] The release consequences are written in the pending-release holding area
   `CLAUDE/UPGRADES/UNRELEASED/` and cited here (Task 4.3: the release-notes
   callout; no config key changed, so no config-changes manifest).

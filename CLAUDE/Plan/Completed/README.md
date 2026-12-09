@@ -4,7 +4,13 @@ Plans older than the 30 highest-numbered completed plans (see [../README.md](../
 
 ## Completed Plans (Archive)
 
+- [00603: supervisor idle compact at 30 percent](00603-supervisor-idle-compact-at-30-percent/PLAN.md) - Complete at the archiving commit (owner ruling Q7: built and shipped, idle compaction not armed by default, reopen if wanted; release note 004 in the holding area `CLAUDE/UPGRADES/UNRELEASED`)
+
+- [00602: long running command guard](00602-long-running-command-guard/PLAN.md) - Complete at merge `eaa1f829e` + the archiving commit (main-thread Bash that may exceed 30 seconds must run in the background or carry a timeout; shipped in v3.75.0, default-off for clients; Task 1.1 (transcript mining) cancelled as out of scope for v1; release notes 057 and 060)
+
 - [00601: session state contract and schemas](00601-session-state-contract-and-schemas/PLAN.md) - Complete at `896c8806b` + the archiving commit (niggle N616: `session-state --json` and `--watch`, versioned JSON Schemas shipped in the package, `schema_version` on `mode-history --json`, contract guide; release note 056; unreleased)
+
+- [00599: claude md ownership statement and hint drops](00599-claude-md-ownership-statement-and-hint-drops/PLAN.md) - Complete at merges `b0bff26d8` + `7e534918e` (review fixes) + the archiving commit (a `claude_md.ownership` toggle, on by default, leads the injected CLAUDE.md block with the ownership sentence and drives once-per-session hint drops; `off` silences all; release note 055 and config-changes manifest v3.75.0.yaml)
 
 - [00598: resolve venv prefers own slug over sibling view](00598-resolve-venv-prefers-own-slug-over-sibling-view/PLAN.md) - Complete at merge `81ebd9bf9` + CI fix `0be1b9d19` (main CI run 42967283894 green) + the archiving commit (GitHub #199, closed: an own-slug venv is probed first among equal ranks; a failing venv of another path's slug is skipped without the drift warning; release note 054)
 

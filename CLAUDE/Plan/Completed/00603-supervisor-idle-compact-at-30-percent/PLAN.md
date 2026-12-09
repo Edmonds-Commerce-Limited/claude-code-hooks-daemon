@@ -1,6 +1,6 @@
 # Plan 00603: supervisor idle compact at 30 percent
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-11-11
 **Owner**: joseph
 **Priority**: High
@@ -45,15 +45,16 @@ The owner asked for two things. First, make sure Claude Code's own idle compacti
 
 ### Phase 3: Proof
 
-- [ ] 🔄 **Task 3.1**: Run it dry first and read `decision.log` for a day of real use, then arm it. Report how often it fires and the context size at each firing.
+- [x] ✅ **Task 3.1** (owner ruling Q7: idle compaction is not armed by default; reopen if wanted): Run it dry first and read `decision.log` for a day of real use, then arm it. Report how often it fires and the context size at each firing.
 
 ## Success Criteria
 
-- [ ] The supervisor compacts once, at a true idle of 600 s in the orange tier or higher (30% of a 1M window), and never while a background task or sub-agent is running.
-- [ ] A session sitting in orange after a compaction is not compacted again within the cooldown.
-- [ ] `idleCompaction` is verified on, with a test that fails if the optimal-config check stops reporting a disabler.
-- [ ] The pending-release holding area has a release note for the new trigger (058, released in v3.75.0) and for the orange-tier and 600 s defaults (`CLAUDE/UPGRADES/UNRELEASED/release-notes/004-supervisor-idle-compaction-at-the-orange-tier.md`).
+- [x] The supervisor compacts once, at a true idle of 600 s in the orange tier or higher (30% of a 1M window), and never while a background task or sub-agent is running.
+- [x] A session sitting in orange after a compaction is not compacted again within the cooldown.
+- [x] `idleCompaction` is verified on, with a test that fails if the optimal-config check stops reporting a disabler.
+- [x] The pending-release holding area has a release note for the new trigger (058, released in v3.75.0) and for the orange-tier and 600 s defaults (`CLAUDE/UPGRADES/UNRELEASED/release-notes/004-supervisor-idle-compaction-at-the-orange-tier.md`).
 
 ## Delivery & Milestones
 
 - Plan filed from an owner request on 11 November 2026.
+- Closed by the owner ruling Q7 (2026-12-09): not armed by default; reopen if wanted. Journal: `JOURNAL/2026-12-09/`.
