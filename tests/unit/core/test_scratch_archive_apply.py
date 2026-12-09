@@ -528,6 +528,32 @@ class TestResumeReclaimExpireOrder:
         result = apply_sweep(store, FakeFacts([]).facts(), settings(root, tar, later(13)))
         assert [(o.archive_id, o.outcome) for o in result.expired] == [(archive_id, "expired")]
 
+    def test_an_expired_archive_drops_its_pins_in_the_same_run(
+        self, root: Path, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        archive_id = archive_e1(root, store, tar)
+        dropped: list[str] = []
+
+        def drop(expired_id: str) -> str:
+            dropped.append(expired_id)
+            return "pin trouble"
+
+        run = dataclasses.replace(settings(root, tar, later(13)), drop_pins=drop)
+        result = apply_sweep(store, FakeFacts([]).facts(), run)
+        assert dropped == [archive_id]
+        assert any("pin trouble" in note for note in result.notes)
+
+    def test_a_held_archive_keeps_its_pins(
+        self, root: Path, store: ArchiveStore, tar: TarTool
+    ) -> None:
+        archive_e1(root, store, tar)
+        dropped: list[str] = []
+        run = dataclasses.replace(
+            settings(root, tar, later(1)), drop_pins=lambda i: dropped.append(i) or ""
+        )
+        apply_sweep(store, FakeFacts([]).facts(), run)
+        assert dropped == []
+
     def test_a_run_with_expiry_off_expires_nothing(
         self, root: Path, store: ArchiveStore, tar: TarTool
     ) -> None:

@@ -7115,6 +7115,10 @@ def cmd_scratch_sweep(
     if action == "status" and not applying:
         # Status walks nothing it acts on: it neither starts at nor moves the cursor.
         return _scratch_status(args, dataclasses.replace(sources, walk_cursor=None))
+    if action == "worktrees" and not applying:
+        return _scratch_worktrees(args, sources)
+    if action == "request" and not applying and getattr(args, "worktree", False):
+        return _scratch_worktree_request(args, sources)
     if action == "request" and not applying:
         return _scratch_review_request(args, sources, sweep_root)
     if action == "apply" and not applying:
@@ -7250,6 +7254,7 @@ def run_scratch_sweep_apply_step(
         progress=_scratch_progress(),
         walk_cursor=_scratch_walk_cursor(repo),
     )
+    _scratch_worktree_pass(sources, config)
     fresh = sources.classify(sweep_root)
     blocking = scratch_sweep.blocking_reasons(fresh)
     if blocking:
@@ -7989,6 +7994,7 @@ def _scratch_apply_core(
         entry_in_use,
     )
     from claude_code_hooks_daemon.core.scratch_archive_pack import PackRefused, find_gnu_tar
+    from claude_code_hooks_daemon.core.scratch_archive_pins import drop_archive_pins
     from claude_code_hooks_daemon.core.scratch_references import build_references
     from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
 
@@ -8061,6 +8067,8 @@ def _scratch_apply_core(
         # A detached worktree the sweep archives has its record pruned afterwards (N880).
         release_worktrees=WorktreeRelease(sources.repo),
         only=only,
+        # Issue #608: an expired worktree archive's pinned commits go with it.
+        drop_pins=lambda archive_id: drop_archive_pins(sources.repo, archive_id),
     )
     if not settings.expire and only is None:
         print(
@@ -8087,6 +8095,84 @@ def _scratch_apply_core(
         # classification of THIS run started at the same entry (WalkCursor).
         sources.walk_cursor.record(str(sweep_root.path), apply_reports[0].resume_from)
     return result, sessions
+
+
+def _scratch_worktree_pass(sources: _ScratchSources, config: Config) -> None:
+    """Issue #608: the proven-only worktree pass of the housekeeping apply step.
+
+    Detached worktrees proven safe go first (no human step); the rest are listed with
+    the agent command that sends them to review. A failure is a failed sub-step: it is
+    logged and reported, and the scratch sweep still runs.
+    """
+    from claude_code_hooks_daemon.core.scratch_worktree_route import WorktreeRouteError
+    from claude_code_hooks_daemon.daemon import scratch_worktrees_cli
+    from claude_code_hooks_daemon.daemon.housekeeping import SCRATCH_SWEEP_APPLY_STEP
+
+    failure = ""
+    try:
+        code = scratch_worktrees_cli.run_worktrees(
+            sources, apply=True, regenerable=config.branches.cleanup_after_merge.regenerable
+        )
+        if code != 0:
+            failure = f"exit {code}"
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        WorktreeRouteError,
+        subprocess.SubprocessError,
+    ) as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+    if failure:
+        logger.warning("%s: worktree pass failed: %s", SCRATCH_SWEEP_APPLY_STEP, failure)
+        print(
+            f"{SCRATCH_SWEEP_APPLY_STEP}: worktree pass failed ({failure}); the scratch sweep "
+            "still runs",
+            file=sys.stderr,
+        )
+
+
+def _scratch_worktrees(args: argparse.Namespace, sources: _ScratchSources) -> int:
+    """``scratch-sweep worktrees [--apply]``: the detached-worktree route (issue #608 step 4)."""
+    import dataclasses
+
+    from claude_code_hooks_daemon.daemon.scratch_worktrees_cli import run_worktrees
+
+    main = _scratch_checkout(sources.repo, sources.repo)[1]
+    sources = dataclasses.replace(sources, store_checkout=main)
+    reattach = getattr(args, "reattach", None)
+    if reattach is not None:
+        from claude_code_hooks_daemon.core.scratch_worktree_route import reattach_worktree
+
+        path = reattach if reattach.is_absolute() else main / reattach
+        problem = reattach_worktree(main, path)
+        if problem:
+            print(f"scratch-sweep worktrees: reattach refused: {problem}", file=sys.stderr)
+            return 1
+        print(f"scratch-sweep worktrees: reattached {path}")
+        return 0
+    return run_worktrees(
+        sources,
+        apply=bool(getattr(args, "worktrees_apply", False)),
+        regenerable=sources.config.branches.cleanup_after_merge.regenerable,
+    )
+
+
+def _scratch_worktree_request(args: argparse.Namespace, sources: _ScratchSources) -> int:
+    """``scratch-sweep request --worktree ID... --reason R`` (issue #608 step 4)."""
+    import dataclasses
+
+    from claude_code_hooks_daemon.daemon.scratch_worktrees_cli import run_worktree_request
+
+    main = _scratch_checkout(sources.repo, sources.repo)[1]
+    sources = dataclasses.replace(sources, store_checkout=main)
+    return run_worktree_request(
+        sources,
+        _scratch_review_store(sources),
+        list(args.entries),
+        args.reason,
+        regenerable=sources.config.branches.cleanup_after_merge.regenerable,
+    )
 
 
 def _scratch_review_store(sources: _ScratchSources) -> Any:
@@ -8255,7 +8341,7 @@ def _scratch_review_apply(
         OUTCOME_ARCHIVED,
         RESTORE_COMMAND,
     )
-    from claude_code_hooks_daemon.core.scratch_review import ReviewError
+    from claude_code_hooks_daemon.core.scratch_review import WORKTREE_ROOT, ReviewError
 
     request_id: str = args.reviewed
 
@@ -8279,7 +8365,7 @@ def _scratch_review_apply(
     relative = _scratch_relative_root(sources, sweep_root)[1]
     if request is None:
         return refused(f"no such request {request_id}")
-    if request.root != relative:
+    if request.root not in (relative, WORKTREE_ROOT):
         return refused(f"request {request_id} names {request.root}, not {relative}")
     if withdrawn:
         return refused(f"the verdict of {request_id} was withdrawn")
@@ -8296,6 +8382,10 @@ def _scratch_review_apply(
     sources = dataclasses.replace(
         sources, store_checkout=_scratch_checkout(sources.repo, sources.repo)[1]
     )
+    if request.root == WORKTREE_ROOT:
+        from claude_code_hooks_daemon.daemon.scratch_worktrees_cli import run_worktree_apply
+
+        return run_worktree_apply(sources, store, request, approved)
     pressure = _scratch_review_pressure(sources, sweep_root, request)
     outcome = _scratch_apply_core(sources, sweep_root, pressure, only=approved)
     if isinstance(outcome, str):
@@ -16694,6 +16784,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_scratch_request.add_argument(
         "--reason", required=True, help="Why these entries can go (one line, at most 1000 chars)"
+    )
+    parser_scratch_request.add_argument(
+        "--worktree",
+        action="store_true",
+        help="The ENTRY arguments are detached worktree ids `scratch-sweep worktrees` "
+        "printed for review (issue #608)",
+    )
+    parser_scratch_worktrees = scratch_actions.add_parser(
+        "worktrees",
+        help="Judge every detached worktree under scratch and untracked/wt*, one progress "
+        "line each; --apply removes each proven safe (git worktree remove, never forced) "
+        "and prints the review request for the rest (issue #608)",
+    )
+    parser_scratch_worktrees.add_argument(
+        "--apply",
+        dest="worktrees_apply",
+        action="store_true",
+        help="Remove the proven worktrees (the default only reports)",
+    )
+    parser_scratch_worktrees.add_argument(
+        "--reattach",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Re-register a worktree `scratch-sweep restore` put back, from the record "
+        "archived with it (HEAD, index, reflog, per-worktree refs)",
     )
     parser_scratch_apply = scratch_actions.add_parser(
         "apply",

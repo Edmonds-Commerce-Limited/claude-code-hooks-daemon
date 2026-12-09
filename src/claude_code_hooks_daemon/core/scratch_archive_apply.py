@@ -331,6 +331,9 @@ class ApplySettings:
     #: The reviewed route (issue #608): only these top-level names may be archived, each
     #: bound by ``pressure.identities`` whether due or not. None: every actionable row.
     only: frozenset[str] | None = None
+    #: Called with each archive id expiry deleted, to drop the refs that pinned its
+    #: worktree's commits (issue #608); returns "" or a note. None: nothing pinned.
+    drop_pins: Callable[[str], str] | None = None
 
 
 #: Why a row outside :attr:`ApplySettings.only` was left.
@@ -1007,7 +1010,7 @@ def _expire(
         return False
 
     try:
-        return expire_due(
+        outcomes = expire_due(
             store,
             clock=settings.clock,
             retention_hours=settings.retention_hours,
@@ -1016,3 +1019,10 @@ def _expire(
     except (ExpiryRefused, StoreRefused) as exc:
         notes.append(f"expiry did not run: {exc}")
         return ()
+    if settings.drop_pins is not None:
+        for outcome in outcomes:
+            if outcome.outcome in ("expired", "finished"):
+                note = settings.drop_pins(outcome.archive_id)
+                if note:
+                    notes.append(note)
+    return outcomes
