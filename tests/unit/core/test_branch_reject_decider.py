@@ -9,6 +9,7 @@ defers a deletion the votes agreed on.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,6 +17,8 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchRejectConfig
 from claude_code_hooks_daemon.core import branch_reject
+from claude_code_hooks_daemon.core.branch_block import BranchBlockError, Lookups, default_lookups
+from claude_code_hooks_daemon.core.branch_keep import CompletionKeep
 from claude_code_hooks_daemon.core.branch_reject import (
     DECISION_COMPLETE,
     DECISION_CONCEDE,
@@ -53,8 +56,10 @@ from claude_code_hooks_daemon.core.branch_reject_markers import (
 )
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
 from claude_code_hooks_daemon.install.agent_assets import BRANCH_REJECT_DECIDER_AGENT_NAME
+from claude_code_hooks_daemon.utils.github_issue_validity import GhError
 from tests.unit.core.test_branch_reject import (
     DAY,
+    HOUR,
     NOW,
     OPUS,
     REASONS,
@@ -134,6 +139,32 @@ def _decide(
     )
     store.write_verdict(verdict)
     return verdict
+
+
+def _lookups(
+    *,
+    issues: frozenset[int] = frozenset({12, 13}),
+    plans: dict[int, str] | None = None,
+    gh_error: str = "",
+    plan_error: str = "",
+) -> Lookups:
+    """Citation lookups: the issues that exist, each plan's status, or an unreadable source."""
+    known = {637: "In Progress", 500: "Complete"} if plans is None else plans
+
+    def gh(args: Sequence[str]) -> str:
+        if gh_error:
+            raise GhError(gh_error)
+        number = int(args[1].rsplit("/", 1)[1])
+        if number not in issues:
+            raise GhError("gh exited 1: gh: Not Found (HTTP 404)")
+        return f"{number}\n"
+
+    def plan_status(number: int) -> str | None:
+        if plan_error:
+            raise BranchBlockError(plan_error)
+        return known.get(number)
+
+    return Lookups(gh=gh, plan_status=plan_status, default_ref="main")
 
 
 def _approve(repo: Path, route: RejectRoute) -> branch_reject.RemovalApproval:
@@ -619,6 +650,103 @@ class TestApproval:
         assert "human" not in message
 
 
+class TestADeferredRemoveStaysActionable:
+    """A vote-3 ``remove`` the rate window defers stays actionable until the window
+    reopens, and only on the tip it was voted on (Plan 00637 Task 4.9 follow-up)."""
+
+    def _defer(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> tuple[Verdict, float]:
+        decider = _decide(repo, store, _keep(repo, store))
+        route = _route(repo, store, config)
+        with pytest.raises(RejectDeferredError):
+            approve_removal(
+                repo, "feat", _tip(repo), route, default_ref="main", pending=config.refuse_after
+            )
+        return decider, NOW + config.window_days * DAY
+
+    def test_the_deferral_is_recorded_against_the_verdict(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        decider, reopens = self._defer(repo, store, config)
+        held = store.deferral(decider.verdict_id)
+        assert held is not None
+        assert (held.tip, held.reopens_at) == (decider.tip, reopens)
+
+    def test_it_is_still_actionable_once_the_window_reopens(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        decider, reopens = self._defer(repo, store, config)
+        later = reopens + HOUR
+        # Past the verdict's own lifetime: without the deferral it would have expired.
+        assert later > decider.issued_at + config.verdict_lifetime_hours * HOUR
+        approval = _approve(repo, _route(repo, store, config, now=later))
+        assert [v.verdict_id for v in approval.verdicts] == [decider.verdict_id]
+
+    def test_without_a_deferral_the_same_delay_expires(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        _decide(repo, store, _keep(repo, store))
+        later = NOW + config.window_days * DAY + HOUR
+        with pytest.raises(RejectRefusedError, match="expired"):
+            _approve(repo, _route(repo, store, config, now=later))
+
+    def test_it_expires_a_lifetime_after_the_window_reopens(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        _decider, reopens = self._defer(repo, store, config)
+        late = reopens + config.verdict_lifetime_hours * HOUR
+        with pytest.raises(RejectRefusedError, match="expired"):
+            _approve(repo, _route(repo, store, config, now=late))
+
+    def test_a_tip_moved_since_the_vote_is_never_deleted(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        _decider, reopens = self._defer(repo, store, config)
+        _git(repo, "switch", "-q", "feat")
+        _commit(repo, "src/more.py", "y = 2\n", "more")
+        _git(repo, "switch", "-q", "main")
+        with pytest.raises(RejectRefusedError, match="no reviewer verdict"):
+            _approve(repo, _route(repo, store, config, now=reopens + HOUR))
+
+    def test_a_deferral_naming_another_tip_holds_nothing(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        decider = _decide(repo, store, _keep(repo, store))
+        reopens = NOW + config.window_days * DAY
+        store.record_deferral(branch_reject.Deferral(decider.verdict_id, "f" * 40, reopens, NOW))
+        with pytest.raises(RejectRefusedError, match="expired"):
+            _approve(repo, _route(repo, store, config, now=reopens + HOUR))
+
+    def test_a_deferral_past_one_window_is_ignored(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        decider = _decide(repo, store, _keep(repo, store))
+        reopens = NOW + 3 * config.window_days * DAY
+        store.record_deferral(branch_reject.Deferral(decider.verdict_id, decider.tip, reopens, NOW))
+        with pytest.raises(RejectRefusedError, match="expired"):
+            _approve(repo, _route(repo, store, config, now=NOW + 2 * DAY))
+
+    def test_a_later_deferral_only_ever_extends(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        decider, reopens = self._defer(repo, store, config)
+        store.record_deferral(
+            branch_reject.Deferral(decider.verdict_id, decider.tip, NOW + DAY, NOW)
+        )
+        held = store.deferral(decider.verdict_id)
+        assert held is not None
+        assert held.reopens_at == reopens
+
+    def test_a_damaged_deferral_fails_closed(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        decider, reopens = self._defer(repo, store, config)
+        (store.root / "deferrals" / f"{decider.verdict_id}.json").write_text("{", encoding="utf-8")
+        with pytest.raises(branch_reject.RejectError):
+            _approve(repo, _route(repo, store, config, now=reopens + HOUR))
+
+
 class TestTheDispatchGate:
     def test_the_shipped_decider_is_the_type_the_gate_expects(self) -> None:
         assert BRANCH_REJECT_DECIDER_AGENT_NAME == DECIDER_AGENT_TYPE
@@ -769,11 +897,15 @@ class TestCompletionFinality:
     ) -> None:
         self._complete(repo, store, config)
         refs = ("refs/heads/main",)
-        cited = branch_reject.cite_kept_branch(store, repo, "feat", "#12", default_refs=refs)
+        cited = branch_reject.cite_kept_branch(
+            store, repo, "feat", "#12", default_refs=refs, lookups=_lookups()
+        )
         assert cited.citation == "#12"
         _git(repo, "merge", "-q", "--no-ff", "--no-edit", "feat")
         with pytest.raises(RejectRefusedError, match="no standing completion record"):
-            branch_reject.cite_kept_branch(store, repo, "feat", "#13", default_refs=refs)
+            branch_reject.cite_kept_branch(
+                store, repo, "feat", "#13", default_refs=refs, lookups=_lookups()
+            )
         with pytest.raises(RejectRefusedError, match="no standing completion record"):
             branch_reject.extend_kept_branch(
                 store, repo, "feat", "more", default_refs=refs, now=NOW + DAY, days=7
@@ -809,3 +941,86 @@ class TestCompletionFinality:
             _stop_reviewer(store, request, prompt, DECISION_COMPLETE)
         # The record file survived the crash, but its verdict is recorded as withdrawn.
         assert store.completions() == []
+
+
+class TestACitationResolves:
+    """`branch-reject cite` resolves its citation: a plan folder that exists (live or
+    Completed/) or an issue that exists; gh unavailable refuses, never crashes."""
+
+    def _cite(
+        self,
+        repo: Path,
+        store: RejectStore,
+        config: BranchRejectConfig,
+        citation: str,
+        lookups: Lookups,
+    ) -> CompletionKeep:
+        TestCompletionFinality()._complete(repo, store, config)
+        return branch_reject.cite_kept_branch(
+            store, repo, "feat", citation, default_refs=("refs/heads/main",), lookups=lookups
+        )
+
+    @pytest.mark.parametrize(
+        "citation", ["Plan 00637 Task 4.9", "plan 00637", "Plan 00500 Task 1.1", "#12", "issue #13"]
+    )
+    def test_an_existing_plan_or_issue_is_cited(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig, citation: str
+    ) -> None:
+        assert self._cite(repo, store, config, citation, _lookups()).citation == citation
+
+    @pytest.mark.parametrize(
+        ("citation", "named"), [("Plan 09999 Task 1.1", "no plan 09999"), ("#99", "no issue #99")]
+    )
+    def test_a_missing_plan_or_issue_is_refused(
+        self,
+        repo: Path,
+        store: RejectStore,
+        config: BranchRejectConfig,
+        citation: str,
+        named: str,
+    ) -> None:
+        with pytest.raises(RejectRefusedError, match=named):
+            self._cite(repo, store, config, citation, _lookups())
+        assert [keep.citation for keep in store.completions()] == [""]
+
+    def test_gh_unavailable_refuses_with_a_clear_message(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        with pytest.raises(RejectRefusedError) as refused:
+            self._cite(repo, store, config, "#12", _lookups(gh_error="gh is not installed"))
+        message = str(refused.value)
+        assert "#12 could not be checked" in message
+        assert "gh is not installed" in message
+        assert [keep.citation for keep in store.completions()] == [""]
+
+    def test_an_unreadable_plan_tree_refuses(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        with pytest.raises(RejectRefusedError, match="could not be checked"):
+            self._cite(
+                repo, store, config, "Plan 00637", _lookups(plan_error="the plan tree is gone")
+            )
+
+    def test_an_unexpected_gh_answer_refuses(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        def gh(_args: Sequence[str]) -> str:
+            return "not a number"
+
+        lookups = Lookups(gh=gh, plan_status=lambda _n: None, default_ref="main")
+        with pytest.raises(RejectRefusedError, match="could not be checked"):
+            self._cite(repo, store, config, "#12", lookups)
+
+    def test_the_real_plan_reader_finds_live_and_completed_plans(self, repo: Path) -> None:
+        plans = repo / "CLAUDE" / "Plan"
+        (plans / "00001-live").mkdir(parents=True)
+        (plans / "00001-live" / "PLAN.md").write_text("# Plan 00001\n\n**Status**: In Progress\n")
+        (plans / "Completed" / "00002-done").mkdir(parents=True)
+        (plans / "Completed" / "00002-done" / "PLAN.md").write_text(
+            "# Plan 00002\n\n**Status**: Complete\n"
+        )
+        lookups = replace(default_lookups(repo, "main"), gh=_lookups().gh)
+        branch_reject.resolve_citation("Plan 00001 Task 1.1", lookups)
+        branch_reject.resolve_citation("Plan 00002", lookups)
+        with pytest.raises(RejectRefusedError, match="no plan 00003"):
+            branch_reject.resolve_citation("Plan 00003", lookups)

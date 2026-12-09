@@ -51,13 +51,12 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     worktrees_by_branch,
 )
 from claude_code_hooks_daemon.core.branch_keep import (
-    COMPLETION_ENDED,
     COMPLETION_OVERDUE,
-    BranchKeepError,
-    CompletionKeep,
-    completion_default_refs,
+    KeptWork,
     completion_due,
-    completion_state,
+    kept_branch_names,
+    read_completion_keeps,
+    standing_kept_work,
 )
 from claude_code_hooks_daemon.core.branch_park import (
     EXPIRED_PARK_ROUTES,
@@ -1024,75 +1023,11 @@ def _duplicates(new_name: str, groups: list[_Work], remote: str) -> list[_Work]:
 # --- the verdict ----------------------------------------------------------------------
 
 
-def _completion_keeps(repo: Path, config: BranchesConfig) -> tuple[list[CompletionKeep], str]:
-    """The completion records vote 3's ``complete`` wrote (Plan 00637 D7), or why unread.
-
-    Function-local import: handler discovery must not load ``branch_reject``
-    (pinned by ``test_branch_reject_markers``), and this module loads with the guard.
-    """
-    from claude_code_hooks_daemon.core.branch_reject import RejectError, RejectStore, main_checkout
-
-    try:
-        store = RejectStore(main_checkout(repo) / config.reject.state_dir)
-        return store.completions(), ""
-    except RejectError as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason="branch_creation: the completion records are unreadable, so kept branches "
-            "are neither named nor counted open; the report says so",
-        )
-        return [], str(exc)
-
-
 def _date(timestamp: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(timestamp))
 
 
-@dataclass(frozen=True)
-class _KeptWork:
-    """A kept branch whose work has not ended: its newest standing record and state."""
-
-    keep: CompletionKeep
-    #: ``live`` or ``overdue``; empty when git could not answer (``error`` says why).
-    state: str
-    error: str = ""
-
-
-def _kept_work(
-    repo: Path,
-    keeps: list[CompletionKeep],
-    default: str | None,
-    config: BranchesConfig,
-    now: float,
-) -> list[_KeptWork]:
-    """The kept branches still holding completion work (D7), newest record per scope.
-
-    A record whose work has ended (merged, deleted, or the name now holds other work:
-    :func:`completion_ended`) holds nothing, so a reused name is never named or counted
-    by an earlier keep. A record git cannot judge is kept, with the error, so an
-    unanswered read is reported rather than read as ended. With no default branch
-    nothing can be judged and nothing is returned.
-    """
-    from claude_code_hooks_daemon.core.branch_reject import completion_days
-
-    if default is None:
-        return []
-    days = completion_days(config)
-    refs = completion_default_refs(default, config.remote)
-    newest: dict[tuple[str, str], _KeptWork] = {}
-    for keep in sorted(keeps, key=lambda candidate: candidate.recorded_at):
-        try:
-            state = completion_state(repo, keep, default_refs=refs, now=now, max_age_days=days)
-        except BranchKeepError as exc:
-            newest[(keep.branch, keep.remote)] = _KeptWork(keep, "", str(exc))
-            continue
-        if state != COMPLETION_ENDED:
-            newest[(keep.branch, keep.remote)] = _KeptWork(keep, state)
-    return list(newest.values())
-
-
-def _kept_lines(kept: list[_KeptWork], config: BranchesConfig) -> list[str]:
+def _kept_lines(kept: list[KeptWork], config: BranchesConfig) -> list[str]:
     """One line per kept branch that needs action: uncited, overdue, or unreadable (D7)."""
     from claude_code_hooks_daemon.core.branch_reject import cite_command, completion_days
 
@@ -1221,9 +1156,7 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
         raise RuntimeError(f"git for-each-ref failed: {read}")
     refs, default = read
     groups: dict[Pool, list[_Work]] = {pool: [] for pool in Pool}
-    keeps, _ = _completion_keeps(repo, config)
-    kept_work = _kept_work(repo, keeps, default, config, time.time())
-    kept = frozenset(work.keep.branch for work in kept_work)
+    kept = kept_branch_names(repo, config, default, time.time())
     parks = read_park_records(repo)
     for work in _pool_groups(repo, config, refs, default, labels or {}, parks, kept):
         if work.pool is not None:
@@ -1301,8 +1234,8 @@ def creation_report(
             return CreationReport()
     labels = labels or {}
     moment = time.time() if now is None else now
-    keeps, keeps_unread = _completion_keeps(repo, config)
-    kept_work = _kept_work(repo, keeps, default, config, moment)
+    keeps, keeps_unread = read_completion_keeps(repo, config)
+    kept_work = standing_kept_work(repo, keeps, default, config, moment)
     parks = read_park_records(repo)
     all_groups = _pool_groups(
         repo,

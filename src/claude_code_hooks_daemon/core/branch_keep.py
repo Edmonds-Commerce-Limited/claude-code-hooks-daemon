@@ -56,6 +56,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
@@ -469,8 +470,10 @@ COMPLETION_ENDED: Final[str] = "ended"
 _SECONDS_PER_DAY: Final[float] = 86_400.0
 #: What a citation may name: a plan (optionally its task) or a GitHub issue.
 _CITATION: Final[re.Pattern[str]] = re.compile(
-    r"(?i:plan) \d{5}(?: (?i:task) \d+(?:\.\d+)*)?|(?:(?i:issue) )?#\d+"
+    r"(?i:plan) (?P<plan>\d{5})(?: (?i:task) \d+(?:\.\d+)*)?|(?:(?i:issue) )?#(?P<issue>\d+)"
 )
+CITED_PLAN: Final[str] = "plan"
+CITED_ISSUE: Final[str] = "issue"
 
 
 @dataclass(frozen=True)
@@ -645,19 +648,33 @@ def completion_state(
     return COMPLETION_LIVE
 
 
-def cite_completion(keep: CompletionKeep, citation: str) -> CompletionKeep:
-    """The record citing ``citation``: ``Plan NNNNN [Task X.Y]`` or ``[issue ]#N``.
+def citation_target(citation: str) -> tuple[str, int]:
+    """What a citation names: (``CITED_PLAN``, plan number) or (``CITED_ISSUE``, issue number).
 
     Raises:
         BranchKeepError: The citation names neither a plan task nor an issue.
     """
-    stripped = citation.strip()
-    if not _CITATION.fullmatch(stripped):
+    match = _CITATION.fullmatch(citation.strip())
+    if match is None:
         raise BranchKeepError(
             f"a completion keep cites a plan task or a GitHub issue ('Plan 00637 Task 4.4', "
             f"'#512'), got {citation!r}"
         )
-    return replace(keep, citation=stripped)
+    if match["plan"] is not None:
+        return CITED_PLAN, int(match["plan"])
+    return CITED_ISSUE, int(match["issue"])
+
+
+def cite_completion(keep: CompletionKeep, citation: str) -> CompletionKeep:
+    """The record citing ``citation``: ``Plan NNNNN [Task X.Y]`` or ``[issue ]#N``.
+
+    Checks the shape only; the caller resolves what it names.
+
+    Raises:
+        BranchKeepError: The citation names neither a plan task nor an issue.
+    """
+    citation_target(citation)
+    return replace(keep, citation=citation.strip())
 
 
 def extend_completion(
@@ -681,3 +698,81 @@ def extend_completion(
             "and merge it, or lodge a `branch-reject request`"
         )
     return replace(keep, extended_at=now, extension_reason=stripped)
+
+
+# --- kept work: what the creation guard and the inventory count as open (D7) ---------
+
+
+def read_completion_keeps(repo: Path, config: BranchesConfig) -> tuple[list[CompletionKeep], str]:
+    """The completion records vote 3's ``complete`` wrote (Plan 00637 D7), or why unread.
+
+    Function-local import: handler discovery must not load ``branch_reject``
+    (pinned by ``test_branch_reject_markers``), and this module loads with the guards.
+    """
+    from claude_code_hooks_daemon.core.branch_reject import RejectError, RejectStore, main_checkout
+
+    try:
+        store = RejectStore(main_checkout(repo) / config.reject.state_dir)
+        return store.completions(), ""
+    except RejectError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch_keep: the completion records are unreadable, so kept branches "
+            "are neither named nor counted open; the creation report says so",
+        )
+        return [], str(exc)
+
+
+@dataclass(frozen=True)
+class KeptWork:
+    """A kept branch whose work has not ended: its newest standing record and state."""
+
+    keep: CompletionKeep
+    #: ``live`` or ``overdue``; empty when git could not answer (``error`` says why).
+    state: str
+    error: str = ""
+
+
+def standing_kept_work(
+    repo: Path,
+    keeps: Sequence[CompletionKeep],
+    default: str | None,
+    config: BranchesConfig,
+    now: float,
+) -> list[KeptWork]:
+    """The kept branches still holding completion work (D7), newest record per scope.
+
+    A record whose work has ended (merged, deleted, or the name now holds other work:
+    :func:`completion_ended`) holds nothing, so a reused name is never named or counted
+    by an earlier keep. A record git cannot judge is kept, with the error, so an
+    unanswered read is reported rather than read as ended. With no default branch
+    nothing can be judged and nothing is returned.
+    """
+    if default is None:
+        return []
+    days = config.effective_pool_max_age("merged")
+    refs = completion_default_refs(default, config.remote)
+    newest: dict[tuple[str, str], KeptWork] = {}
+    for keep in sorted(keeps, key=lambda candidate: candidate.recorded_at):
+        try:
+            state = completion_state(repo, keep, default_refs=refs, now=now, max_age_days=days)
+        except BranchKeepError as exc:
+            newest[(keep.branch, keep.remote)] = KeptWork(keep, "", str(exc))
+            continue
+        if state != COMPLETION_ENDED:
+            newest[(keep.branch, keep.remote)] = KeptWork(keep, state)
+    return list(newest.values())
+
+
+def kept_branch_names(
+    repo: Path, config: BranchesConfig, default: str | None, now: float
+) -> frozenset[str]:
+    """The branch names a standing completion record holds: open work, parked or not (D7).
+
+    The one reading the creation guard's pools and the inventory's both count by.
+    """
+    keeps, _ = read_completion_keeps(repo, config)
+    return frozenset(
+        work.keep.branch for work in standing_kept_work(repo, keeps, default, config, now)
+    )

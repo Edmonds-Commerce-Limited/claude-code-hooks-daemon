@@ -149,10 +149,8 @@ session.
   ended on merge or deletion), stored in the branch-reject state dir by
   `record_review_stop`; `vote_epoch` gives per-work finality and the lapse
   round; `branch-reject cite` and `branch-reject extend`; the stop guard's
-  `OVERDUE_KEEP` check. Open for Task 4.9: a citation is checked for shape
-  only (the plan or issue is not resolved); the sweep's inventory pools do
-  not yet count a parked kept branch as open (the creation guard does); the
-  acceptance entry runs only in a live session.
+  `OVERDUE_KEEP` check. The citation and the sweep's pools were finished in
+  Task 4.9's follow-ups. Open: the acceptance entry runs only in a live session.
 - [x] ✅ **Task 4.5** (D8): remove recovery bundles. Delete `write_bundle`,
   `bundle_problems`, `restore_commands`, the ledger bundle field and
   `branches.reject.bundle_dir`; tier `rejected-voted`. Daily report and
@@ -198,11 +196,18 @@ session.
   the digest reports `deferring`); the park clock is Task 4.6's work-keyed
   `ParkHistory` (paused by a block, Task 4.7), which the docs describe; the tier pin derives what deletes unproven work from
   `delete_branches` itself, and `delete_branches` now refuses any reported
-  tier that is neither a proof nor routed through the votes. Follow-ups, not
-  small: a delayed decider `remove` can
-  expire before the rate window reopens; citations are checked for shape
-  only; the sweep counts a parked kept branch as parked. The independent
-  review remains.
+  tier that is neither a proof nor routed through the votes. Opus reviewed
+  and approved #559 and #560. Follow-ups built: a rate-deferred agreed vote
+  writes a `Deferral` record (verdict id, tip, reopening time), so its
+  lifetime runs from the reopening and the tip binding still refuses moved
+  work (`test_branch_reject_decider.py` `TestADeferredRemoveStaysActionable`);
+  `branch-reject cite` resolves its citation (`resolve_citation`: a plan
+  folder live or in `Completed/` through the block lookups' plan reader, an
+  issue through `gh api`; missing refuses, an unanswering `gh` refuses with
+  the reason; `TestACitationResolves`); `branch_keep.kept_branch_names` is
+  the one kept-work reading the creation guard's pools and the inventory use,
+  so a parked kept branch is open work in the sweep too
+  (`tests/unit/core/test_branch_inventory_kept.py`).
 
 ## Dependencies
 
@@ -229,7 +234,10 @@ session.
   `branches.parked.max_age_days` for the same work; BLOCKED names a
   resolvable blocker; no message asks a human to delete a branch (pinned by
   tests); config change and release note in the holding area
-  (`CLAUDE/UPGRADES/UNRELEASED/`).
+  (`CLAUDE/UPGRADES/UNRELEASED/`). Every clause is pinned by a test except
+  "every KEEP has cited completion work": a vote-3 `complete` writes an
+  uncited record and the creation guard only names it, so no test asserts a
+  KEEP cannot stand uncited.
 
 ## Delivery & Milestones
 

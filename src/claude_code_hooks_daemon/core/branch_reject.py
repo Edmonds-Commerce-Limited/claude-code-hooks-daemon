@@ -39,9 +39,12 @@ from typing import Any
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchRejectConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.branch_block import BranchBlockError, Lookups
 from claude_code_hooks_daemon.core.branch_keep import (
+    CITED_PLAN,
     BranchKeepError,
     CompletionKeep,
+    citation_target,
     cite_completion,
     completion_due,
     completion_ended,
@@ -60,6 +63,7 @@ from claude_code_hooks_daemon.core.branch_reject_markers import (
     is_reviewer_dispatch as is_reviewer_dispatch,  # re-export: callers name it here
 )
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
+from claude_code_hooks_daemon.utils.github_issue_validity import GhError
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.model_fallback_records import parse_fallback_payload
 from claude_code_hooks_daemon.utils.model_tiers import OPUS, family_rank, resolve_model_family
@@ -131,6 +135,8 @@ _CONSUMED = "consumed"
 _CONSUMED_AGENTS = "consumed-agents"
 _CANCELLED = "cancelled"
 _FAILURES = "failures"
+#: Agreed votes the removal-rate window deferred, by verdict id (D5).
+_DEFERRALS = "deferrals"
 _DIGEST_FILE = "digest.json"
 _ENTRY_KEY = re.compile(r"[0-9a-f]{64}")
 
@@ -653,6 +659,39 @@ class FailureRecord:
         )
 
 
+@dataclass(frozen=True)
+class Deferral:
+    """An agreed vote the removal-rate window deferred: it stays usable until it reopens.
+
+    Bound to the verdict's tip, so it never carries a vote over to moved work, and
+    honoured only within one window of when it was written (:meth:`RejectStore.held_until`).
+    """
+
+    verdict_id: str
+    tip: str
+    reopens_at: float
+    deferred_at: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": SCHEMA_VERSION,
+            "verdict_id": self.verdict_id,
+            "tip": self.tip,
+            "reopens_at": self.reopens_at,
+            "deferred_at": self.deferred_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Deferral:
+        _schema(data)
+        return cls(
+            verdict_id=_str(data, "verdict_id"),
+            tip=_str(data, "tip"),
+            reopens_at=_float(data, "reopens_at"),
+            deferred_at=_float(data, "deferred_at"),
+        )
+
+
 def agent_key(agent_id: str) -> str:
     """The record id a reviewer agent's consumed marker is filed under."""
     return hashlib.sha256(agent_id.encode("utf-8")).hexdigest()[: _ID_BYTES * 2]
@@ -948,6 +987,36 @@ class RejectStore:
             agents.update(record.reviewer_agent_ids)
         return frozenset(agents)
 
+    def record_deferral(self, deferral: Deferral) -> None:
+        """Record that the rate window deferred a verdict; a later reopening only extends."""
+        held = self.deferral(deferral.verdict_id)
+        if held is not None and held.tip == deferral.tip and held.reopens_at >= deferral.reopens_at:
+            return
+        self._write(_DEFERRALS, deferral.verdict_id, deferral.to_dict())
+
+    def deferral(self, verdict_id: str) -> Deferral | None:
+        """The verdict's deferral record, or None; raises RejectError on damage."""
+        data = self._read(_DEFERRALS, verdict_id)
+        if data is None:
+            return None
+        record = Deferral.from_dict(data)
+        if record.verdict_id != verdict_id:
+            raise RejectError(f"the deferral record of {verdict_id} names {record.verdict_id}")
+        return record
+
+    def held_until(self, verdict: Verdict, *, window_days: int) -> float | None:
+        """When the rate window that deferred ``verdict`` reopens, or None when none holds it.
+
+        A record for another tip, or one reopening later than one window after it was
+        written (no real deferral can), holds nothing.
+        """
+        record = self.deferral(verdict.verdict_id)
+        if record is None or record.tip != verdict.tip:
+            return None
+        if record.reopens_at > record.deferred_at + window_days * _SECONDS_PER_DAY:
+            return None
+        return record.reopens_at
+
     def cancel_removal(self, removal: str) -> None:
         """Record that git refused the removal keyed ``removal``: it then counts as none."""
         self._create(_CANCELLED, removal, {"schema": SCHEMA_VERSION, "removal": removal})
@@ -1171,11 +1240,17 @@ def _citation_problems(verdict: Verdict, repo: Path, default_ref: str) -> list[s
     return problems
 
 
-def _time_problems(verdict: Verdict, now: float, config: BranchRejectConfig) -> list[str]:
+def _time_problems(
+    verdict: Verdict, now: float, config: BranchRejectConfig, *, held_until: float | None = None
+) -> list[str]:
+    """The verdict's lifetime runs from its issue, or from when a rate deferral reopens."""
     if verdict.issued_at > now:
         return ["the verdict is issued in the future"]
-    if now >= verdict.issued_at + config.verdict_lifetime_hours * _SECONDS_PER_HOUR:
-        return ["the verdict has expired"]
+    start = verdict.issued_at if held_until is None else max(verdict.issued_at, held_until)
+    if now >= start + config.verdict_lifetime_hours * _SECONDS_PER_HOUR:
+        if held_until is None:
+            return ["the verdict has expired"]
+        return [f"the verdict has expired (its rate deferral reopened at {_utc(held_until)})"]
     return []
 
 
@@ -1256,7 +1331,8 @@ def verdict_problems(
         problems += _coverage_problems(verdict)
         problems += _citation_problems(verdict, repo, default_ref)
     problems += _git_problems(verdict, repo, default_ref)
-    problems += _time_problems(verdict, now, config)
+    held = store.held_until(verdict, window_days=config.window_days)
+    problems += _time_problems(verdict, now, config, held_until=held)
     if verdict.verdict_id in consumed or verdict.nonce in consumed:
         problems.append("the verdict was already used for a removal")
     if verdict.reviewer.agent_id in consumed_agents:
@@ -1457,6 +1533,52 @@ def _named_completion(
     return max(named, key=lambda keep: keep.recorded_at)
 
 
+#: A ``gh`` failure that means the issue does not exist, not that gh could not answer.
+_GH_NOT_FOUND = ("HTTP 404", "Not Found")
+
+
+def resolve_citation(citation: str, lookups: Lookups) -> None:
+    """Refuse a citation whose plan folder (live or Completed/) or issue does not exist.
+
+    Fails closed: a plan tree or a ``gh`` that cannot answer refuses with the reason,
+    never crashes and never reads as "exists". Raises RejectRefusedError.
+    """
+    try:
+        kind, number = citation_target(citation)
+    except BranchKeepError as exc:
+        raise RejectRefusedError(str(exc)) from exc
+    if kind == CITED_PLAN:
+        try:
+            status = lookups.plan_status(number)
+        except BranchBlockError as exc:
+            raise RejectRefusedError(
+                f"plan {number:05d} could not be checked, so it cannot be cited: {exc}"
+            ) from exc
+        if status is None:
+            raise RejectRefusedError(
+                f"no plan {number:05d} exists (live or Completed/): file the completion work "
+                "under a plan that exists, or under an issue"
+            )
+        return
+    try:
+        answer = lookups.gh(["api", f"repos/{{owner}}/{{repo}}/issues/{number}", "--jq", ".number"])
+    except GhError as exc:
+        if any(marker in str(exc) for marker in _GH_NOT_FOUND):
+            raise RejectRefusedError(
+                f"no issue #{number} exists: file the completion work under an issue that "
+                "exists, or under a plan task"
+            ) from exc
+        raise RejectRefusedError(
+            f"issue #{number} could not be checked, so it cannot be cited ({exc}); cite it "
+            "again once gh answers, or cite the plan task that holds the work"
+        ) from exc
+    if answer.strip() != str(number):
+        raise RejectRefusedError(
+            f"issue #{number} could not be checked, so it cannot be cited: gh answered "
+            f"{answer.strip()[:80]!r}"
+        )
+
+
 def cite_kept_branch(
     store: RejectStore,
     repo: Path,
@@ -1465,17 +1587,20 @@ def cite_kept_branch(
     *,
     remote: str = "",
     default_refs: Sequence[str],
+    lookups: Lookups,
 ) -> CompletionKeep:
     """Cite the plan task or issue that holds the newest completion work of ``branch``.
 
-    Raises RejectRefusedError when there is no standing record or the citation is not a
-    plan task or issue, and RejectError on a damaged store or an unanswered git read.
+    The citation must resolve (:func:`resolve_citation`). Raises RejectRefusedError when
+    there is no standing record or the citation is not an existing plan or issue, and
+    RejectError on a damaged store or an unanswered git read.
     """
     keep = _named_completion(store, repo, branch, remote=remote, default_refs=default_refs)
     try:
         cited = cite_completion(keep, citation)
     except BranchKeepError as exc:
         raise RejectRefusedError(str(exc)) from exc
+    resolve_citation(cited.citation, lookups)
     store.write_completion(cited)
     return cited
 
@@ -3196,6 +3321,9 @@ def approve_removal(
         )
     if used.removals >= route.config.refuse_after:
         reopens = window_reopens_at(used.removal_times, pending, now=route.now, config=route.config)
+        for verdict in valid:
+            # The agreed votes stay usable until the window reopens, on this tip only.
+            route.store.record_deferral(Deferral(verdict.verdict_id, tip, reopens, route.now))
         raise RejectDeferredError(
             f"the votes agreed, but the removal is deferred: {used.removals} removals in "
             f"{route.config.window_days} days reach refuse_after {route.config.refuse_after}. "
