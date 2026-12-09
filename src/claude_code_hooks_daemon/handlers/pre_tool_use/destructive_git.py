@@ -2,6 +2,7 @@
 
 import functools
 import logging
+import os
 import re
 import shlex
 import stat
@@ -92,7 +93,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     run_git,
 )
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
-from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir, path_is_file
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     blank_leading_cd_operand,
@@ -2331,6 +2332,52 @@ def _checkout_paths_loss(directory: Path, paths: tuple[str, ...]) -> str | None:
         return f"a named path could not be read ({error.strerror or type(error).__name__})"
 
 
+# A directory named to a checkout is judged file by file; past this many files it is not proven.
+_MAX_DIRECTORY_FILES: Final[int] = 5000
+
+
+def _directory_files(directory: Path, name: str, indexed: list[_IndexEntry]) -> list[str]:
+    """Every file path under the real directory ``name``: on disk or in the index.
+
+    Symlinks are listed, never followed, so a symlinked directory is one name that the
+    per-file proof then denies. Files only on disk are untracked or ignored work the
+    checkout might overwrite, and files only in the index are deleted in the working
+    tree; both are denied by the per-file proof, which is why the union is taken.
+
+    Raises:
+        _CheckoutUnproven: When the directory holds more than ``_MAX_DIRECTORY_FILES`` files
+            or a subdirectory cannot be listed.
+    """
+    found: dict[str, None] = dict.fromkeys(entry.path for entry in indexed)
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    for root_text, subdirectories, files in os.walk(
+        directory / name, onerror=unreadable, followlinks=False
+    ):
+        root = Path(root_text)
+        relative = path_relative_to(root, directory)
+        for child in (*files, *(sub for sub in subdirectories if (root / sub).is_symlink())):
+            found[(relative / child).as_posix()] = None
+        if len(found) > _MAX_DIRECTORY_FILES:
+            raise _CheckoutUnproven(f"`{name}` holds more than {_MAX_DIRECTORY_FILES} files")
+    return list(found)
+
+
+def _expand_directories(directory: Path, paths: tuple[str, ...]) -> tuple[str, ...]:
+    """``paths`` with each real directory replaced by the files it holds."""
+    listed = _index_records_by_name(directory, list(paths))
+    names: dict[str, None] = {}
+    for name in paths:
+        target = directory / name
+        if path_is_dir(target, unreadable_means=True) and not target.is_symlink():
+            names.update(dict.fromkeys(_directory_files(directory, name, listed[name])))
+        else:
+            names[name] = None
+    return tuple(names)
+
+
 def _checkout_paths_proof(directory: Path, paths: tuple[str, ...]) -> str | None:
     """:func:`_checkout_paths_loss` without its error translation."""
     top = run_git(directory, "rev-parse", "--show-toplevel", timeout=Timeout.GIT_CONTEXT)
@@ -2338,11 +2385,12 @@ def _checkout_paths_proof(directory: Path, paths: tuple[str, ...]) -> str | None
         return f"`{directory}` is not in a git working tree git could read"
     top_level = Path(top.stdout.strip()).resolve()
     base = directory.resolve()
+    files = _expand_directories(directory, paths)
     index = _index_records_by_name(
-        directory, [*paths, *(parent for name in paths for parent in _parents(name))]
+        directory, [*files, *(parent for name in files for parent in _parents(name))]
     )
     present: list[tuple[str, _IndexEntry]] = []
-    for name in paths:
+    for name in files:
         target = directory / name
         parent_problem = _parent_problem(directory, name, index)
         if parent_problem is not None:
