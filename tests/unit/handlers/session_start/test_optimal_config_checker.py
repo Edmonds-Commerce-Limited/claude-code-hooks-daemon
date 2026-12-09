@@ -1355,3 +1355,138 @@ class TestAcceptanceTests:
         patterns = handler.get_acceptance_tests()[0].expected_message_patterns
         assert patterns
         assert all(re.search(pattern, rendered) for pattern in patterns)
+
+
+class TestAutoCompactWindowCheck:
+    """Audit CLAUDE_CODE_AUTO_COMPACT_WINDOW against its documented grammar only."""
+
+    NAME = "Auto Compact Window"
+    VAR = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+
+    @pytest.fixture
+    def handler(self) -> Any:
+        from claude_code_hooks_daemon.handlers.session_start.optimal_config_checker import (
+            OptimalConfigCheckerHandler,
+        )
+
+        handler = OptimalConfigCheckerHandler()
+        handler.installed_version_reader = lambda: None
+        return handler
+
+    @pytest.fixture(autouse=True)
+    def _no_ambient(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(self.VAR, raising=False)
+
+    def _check(self, handler: Any, user: dict[str, Any]) -> Any:
+        with patch.object(handler, "_read_global_settings", return_value=user):
+            checks = handler._run_checks(_NO_PROJECT)
+        return next(c for c in checks if c["name"] == self.NAME)
+
+    def test_unset_does_not_warn(self, handler: Any) -> None:
+        check = self._check(handler, {})
+        assert check["passed"] is True
+        assert check.get("warn") is not True
+        assert "not set" in check["current"].lower()
+
+    @pytest.mark.parametrize("value", ["100000", "600000", "1000000", "5000000"])
+    def test_plain_count_at_or_above_floor_is_ok_with_no_ceiling(
+        self, handler: Any, value: str
+    ) -> None:
+        check = self._check(handler, {"env": {self.VAR: value}})
+        assert check["passed"] is True
+        assert check.get("warn") is not True
+        assert value in check["current"]
+
+    def test_integer_json_value_is_ok(self, handler: Any) -> None:
+        assert self._check(handler, {"env": {self.VAR: 200000}})["passed"] is True
+
+    def test_environment_value_is_read_and_sourced(
+        self, handler: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(self.VAR, "300000")
+        check = self._check(handler, {})
+        assert check["passed"] is True
+        assert "environment" in check["current"]
+
+    def test_below_floor_warns_citing_documented_floor(self, handler: Any) -> None:
+        check = self._check(handler, {"env": {self.VAR: "99999"}})
+        assert check["passed"] is False
+        assert check["warn"] is True
+        assert "100000" in check["current"]
+
+    @pytest.mark.parametrize("value", ["auto", "lots", "-5", "1.5", "200 k", "k"])
+    def test_not_a_token_count_warns(self, handler: Any, value: str) -> None:
+        check = self._check(handler, {"env": {self.VAR: value}})
+        assert check["passed"] is False
+        assert check["warn"] is True
+        assert "not honour" in check["current"]
+
+    @pytest.mark.parametrize("value", ["200k", "200K", "1m", "1M"])
+    def test_suffix_ok_on_new_enough_claude_code(self, handler: Any, value: str) -> None:
+        handler.installed_version_reader = lambda: "2.1.304"
+        check = self._check(handler, {"env": {self.VAR: value}})
+        assert check["passed"] is True
+        assert check.get("warn") is not True
+
+    def test_suffix_warns_on_known_older_claude_code(self, handler: Any) -> None:
+        handler.installed_version_reader = lambda: "2.1.303"
+        check = self._check(handler, {"env": {self.VAR: "200k"}})
+        assert check["passed"] is False
+        assert check["warn"] is True
+        assert "2.1.304" in check["current"]
+
+    def test_suffix_at_the_floor_is_ok(self, handler: Any) -> None:
+        handler.installed_version_reader = lambda: "2.1.304"
+        check = self._check(handler, {"env": {self.VAR: "100k"}})
+        assert check["passed"] is True
+        assert check.get("warn") is not True
+
+    @pytest.mark.parametrize("value", ["50k", "99k", "0k", "0M"])
+    def test_suffix_expanding_below_floor_warns(self, handler: Any, value: str) -> None:
+        handler.installed_version_reader = lambda: "2.1.304"
+        check = self._check(handler, {"env": {self.VAR: value}})
+        assert check["passed"] is False
+        assert check["warn"] is True
+        assert "below the documented 100000 floor" in check["current"]
+
+    def test_below_floor_suffix_reports_the_floor_without_probing_the_version(
+        self, handler: Any
+    ) -> None:
+        def reader() -> str | None:
+            raise AssertionError("the value is wrong on any version; do not probe")
+
+        handler.installed_version_reader = reader
+        check = self._check(handler, {"env": {self.VAR: "50k"}})
+        assert check["warn"] is True
+        assert "50000 tokens" in check["current"]
+        assert "100000 floor" in check["current"]
+
+    @pytest.mark.parametrize("value", ["0.5M", "1.5k", "kk", "2G"])
+    def test_fractional_or_unknown_suffix_is_not_a_token_count(
+        self, handler: Any, value: str
+    ) -> None:
+        handler.installed_version_reader = lambda: "2.1.304"
+        check = self._check(handler, {"env": {self.VAR: value}})
+        assert check["warn"] is True
+        assert "not honour" in check["current"]
+
+    def test_suffix_with_unknown_version_reports_without_warning(self, handler: Any) -> None:
+        check = self._check(handler, {"env": {self.VAR: "200k"}})
+        assert check["passed"] is True
+        assert check.get("warn") is not True
+        assert "200k" in check["current"]
+        assert "unknown" in check["current"]
+
+    def test_version_is_not_probed_for_a_plain_count(self, handler: Any) -> None:
+        def reader() -> str | None:
+            raise AssertionError("claude --version must not be probed")
+
+        handler.installed_version_reader = reader
+        assert self._check(handler, {"env": {self.VAR: "200000"}})["passed"] is True
+
+    def test_default_reader_is_the_contract_staleness_probe(self) -> None:
+        from claude_code_hooks_daemon.handlers.session_start.optimal_config_checker import (
+            OptimalConfigCheckerHandler,
+        )
+
+        assert callable(OptimalConfigCheckerHandler().installed_version_reader)

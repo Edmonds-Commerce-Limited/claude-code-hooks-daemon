@@ -1,6 +1,6 @@
 # Plan 00428: auto compact window audit check
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-09-17
 **GitHub Issue**: #46
 **Owner**: dev
@@ -126,18 +126,27 @@ compiled bundle, not that no source exists.
 
 ### Phase 1: Owner decisions
 
-- [ ] ⬜ **Task 1.1**: Rule on whether the handler audits a variable whose
+- [x] ✅ **Task 1.1**: Rule on whether the handler audits a variable whose
   semantics this repository cannot verify, and if so whether it asserts a
-  ceiling or only reports the value.
-- [ ] ⬜ **Task 1.2**: Rule on the default ceiling and on whether unset warns.
-- [ ] ⬜ **Task 1.3**: Establish whether a citable public source for the
-  variable's grammar exists.
+  ceiling or only reports the value. Ruled in `JOURNAL/2026-12-09/085652Z-decision-972f68.md`: build it, asserting
+  only the documented grammar, no ceiling.
+- [x] ✅ **Task 1.2**: Rule on the default ceiling and on whether unset warns.
+  Ruled in `JOURNAL/2026-12-09/085652Z-decision-972f68.md`: no default ceiling; unset does not warn (Task 3.1's
+  presence-only advisory covers it).
+- [x] ✅ **Task 1.3**: Establish whether a citable public source for the
+  variable's grammar exists. It does: vendored
+  `remote-docs/code.claude.com/docs/en/env-vars.md` line 225 (token count of
+  100000 or more; k/M suffix needs Claude Code 2.1.304), cited in `JOURNAL/2026-12-09/085652Z-decision-972f68.md`.
 
 ### Phase 2: Build (only if Phase 1 says build)
 
-- [ ] ⬜ **Task 2.1**: `_check_auto_compact_window` modelled on
+- [x] ✅ **Task 2.1**: `_check_auto_compact_window` modelled on
   `_check_max_output_tokens`, appended to `_run_checks()`, RED test first, with
   the ceiling and unset behaviour taken from Phase 1 rather than the issue.
+  Built in `optimal_config_checker.py` (`TestAutoCompactWindowCheck` in
+  `tests/unit/handlers/session_start/test_optimal_config_checker.py`); the
+  suffix version floor is `MIN_CLAUDE_CODE_VERSION_FOR_COMPACT_WINDOW_SUFFIX`
+  in `utils/hook_registration.py`.
 
 ### Phase 3: Presence-only advisories (issue #543)
 
@@ -151,9 +160,12 @@ compiled bundle, not that no source exists.
 
 ## Success Criteria
 
-- [ ] Each decision above is recorded here with its reasoning.
-- [ ] #46 carries a comment pointing at the ruling, so it is not re-triaged
-  from scratch by a later tick.
+- [x] Each decision above is recorded here with its reasoning (Tasks 1.1-1.3
+  cite the journal ruling and the vendored docs line).
+- [x] Every release-bound consequence is in the pending-release holding area:
+  `UNRELEASED/release-notes/143-auto-compact-window-check.md`.
+- [x] #46 carries a comment pointing at the ruling, so it is not re-triaged
+  from scratch by a later tick (coordinator comments on merge).
 
 ## Delivery & Milestones
 
