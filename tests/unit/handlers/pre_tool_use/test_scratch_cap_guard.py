@@ -111,6 +111,13 @@ def test_an_unlexable_command_that_creates_a_directory_is_denied(tmp_path: Path)
     assert handler.handle(_bash(UNLEXABLE_MKDIR, tmp_path)).decision == Decision.DENY
 
 
+def test_a_prefix_strip_before_a_multiline_string_is_allowed(tmp_path: Path) -> None:
+    """Issue #609: the ``#`` in ``${p#*|}`` is no comment, so nothing is unreadable."""
+    _write(tmp_path, _entry("a", "EXPIRED", 200, due=True))
+    command = "bash -c 'p=a|b; N=${p#*|}; echo \"line one\n\nline two\"'"
+    assert not _handler(tmp_path).matches(_bash(command, tmp_path))
+
+
 @pytest.mark.parametrize(
     "command",
     [
