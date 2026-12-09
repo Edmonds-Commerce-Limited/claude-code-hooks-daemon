@@ -1009,9 +1009,7 @@ class RejectStore:
         for verdict_id in verdict_ids:
             path = self._path(_DEFERRALS, verdict_id)
             try:
-                path.unlink()
-            except FileNotFoundError:
-                continue
+                path.unlink(missing_ok=True)
             except OSError as exc:
                 raise RejectError(f"could not remove {path}: {exc}") from exc
 

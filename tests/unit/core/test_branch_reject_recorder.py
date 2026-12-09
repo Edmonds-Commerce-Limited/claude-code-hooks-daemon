@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -64,12 +65,16 @@ TIP = "1" * 40
 DEFAULT = "2" * 40
 
 
-def _no_lookup(*_args: object) -> str | None:
+def _no_gh(_args: Sequence[str]) -> str:
+    raise AssertionError("a vote-2 verdict resolves no citation")
+
+
+def _no_plan_status(_number: int) -> str | None:
     raise AssertionError("a vote-2 verdict resolves no citation")
 
 
 #: A vote-2 stop never consults a lookup: only a vote-3 `complete` cites work.
-NO_LOOKUPS = Lookups(gh=_no_lookup, plan_status=_no_lookup, default_ref=None)
+NO_LOOKUPS = Lookups(gh=_no_gh, plan_status=_no_plan_status, default_ref=None)
 
 
 @pytest.fixture
