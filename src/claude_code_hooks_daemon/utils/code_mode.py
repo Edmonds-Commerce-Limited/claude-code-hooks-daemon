@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+
 logger = logging.getLogger(__name__)
 
 CODE_MODE_ENV_VAR: Final[str] = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
@@ -130,8 +132,14 @@ def code_mode_report_line(*, requested: bool, untracked_dir: Path, now: float) -
     try:
         sighting = read_repl_sighting(untracked_dir)
     except (OSError, ValueError) as exc:
-        logger.warning("Cannot read the REPL sighting record: %s", exc)
-        return f"{requested_text}; the daemon's REPL sighting record is unreadable"
+        # A record that cannot be read proves no sighting, so the report says
+        # none was seen rather than inventing one; the cause goes to the log.
+        log_and_continue(
+            logger,
+            exc,
+            reason="an unreadable REPL sighting record is reported as no sighting",
+        )
+        sighting = None
     if sighting is None:
         return f"{requested_text}; no REPL tool call seen by the daemon since it started"
     minutes = max(0, int(now - sighting.seen_at) // _SECONDS_PER_MINUTE)

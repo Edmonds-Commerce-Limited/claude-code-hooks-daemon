@@ -128,12 +128,23 @@ class TestCodeModeReportLine:
 
         assert line == "requested (env); no REPL tool call seen by the daemon since it started"
 
-    def test_an_unreadable_record_is_said_not_guessed(self, tmp_path: Path) -> None:
-        (tmp_path / REPL_SIGHTING_FILENAME).write_text("not json")
+    @pytest.mark.parametrize("content", ["not json", "[]", json.dumps({"seen_at": "x"})])
+    def test_a_corrupt_record_degrades_to_no_sighting(
+        self, tmp_path: Path, content: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        (tmp_path / REPL_SIGHTING_FILENAME).write_text(content)
 
         line = code_mode_report_line(requested=False, untracked_dir=tmp_path, now=_NOW)
 
-        assert line == "not requested (env); the daemon's REPL sighting record is unreadable"
+        assert line == "not requested (env); no REPL tool call seen by the daemon since it started"
+        assert "unreadable REPL sighting record" in caplog.text
+
+    def test_an_unreadable_record_degrades_to_no_sighting(self, tmp_path: Path) -> None:
+        (tmp_path / REPL_SIGHTING_FILENAME).mkdir()
+
+        line = code_mode_report_line(requested=True, untracked_dir=tmp_path, now=_NOW)
+
+        assert line == "requested (env); no REPL tool call seen by the daemon since it started"
 
     def test_no_path_or_variable_name_leaks(self, tmp_path: Path) -> None:
         write_repl_sighting(tmp_path, ReplSighting(seen_at=_NOW, session_id=_SESSION))

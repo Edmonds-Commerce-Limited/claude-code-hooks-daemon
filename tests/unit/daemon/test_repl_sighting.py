@@ -163,6 +163,61 @@ class TestAFailedWriteNeverReachesDispatch:
         assert "REPL sighting" in caplog.text
 
 
+class TestAFailedSpawnNeverReachesDispatch:
+    def test_a_spawner_that_raises_returns_normally(
+        self, tmp_path: Path, clock: _Clock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def _no_threads(work: Callable[[], None]) -> None:
+            raise RuntimeError("can't start new thread")
+
+        recorder = ReplSightingRecorder(
+            dir_resolver=lambda: tmp_path, clock=clock, spawn=_no_threads
+        )
+        _repl(recorder)
+
+        assert "REPL sighting" in caplog.text
+        assert recorder.wait_idle(timeout=0) is True
+        assert read_repl_sighting(tmp_path) is None
+
+    def test_the_next_call_retries_after_a_failed_spawn(
+        self, tmp_path: Path, clock: _Clock, spawner: _Spawner
+    ) -> None:
+        fail = [True]
+
+        def _flaky(work: Callable[[], None]) -> None:
+            if fail[0]:
+                fail[0] = False
+                raise RuntimeError("can't start new thread")
+            spawner(work)
+
+        recorder = ReplSightingRecorder(dir_resolver=lambda: tmp_path, clock=clock, spawn=_flaky)
+        _repl(recorder)
+        _repl(recorder)
+
+        assert read_repl_sighting(tmp_path) is not None
+
+
+class TestAnyResolverFailureIsContained:
+    def test_an_unexpected_resolver_error_is_logged_and_retried(
+        self, tmp_path: Path, clock: _Clock, spawner: _Spawner, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        calls = [0]
+
+        def _resolver() -> Path:
+            calls[0] += 1
+            if calls[0] == 1:
+                raise KeyError("boom")
+            return tmp_path
+
+        recorder = ReplSightingRecorder(dir_resolver=_resolver, clock=clock, spawn=spawner)
+        _repl(recorder)
+
+        assert "REPL sighting" in caplog.text
+        assert recorder.wait_idle(timeout=0) is True
+        _repl(recorder)
+        assert read_repl_sighting(tmp_path) is not None
+
+
 class TestTheDefaultSpawnIsABackgroundThread:
     def test_the_write_lands(self, tmp_path: Path) -> None:
         recorder = ReplSightingRecorder(dir_resolver=lambda: tmp_path)

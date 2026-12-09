@@ -85,7 +85,18 @@ class ReplSightingRecorder:
                 return
             self._last_written = sighting
             self._idle.clear()
-        self._spawn(lambda: self._write(sighting))
+        try:
+            self._spawn(lambda: self._write(sighting))
+        except RuntimeError as exc:
+            self._forget(sighting)
+            log_and_continue(
+                logger,
+                exc,
+                reason=(
+                    "no thread could be started to record the REPL sighting; dispatch must "
+                    "not fail for a report detail, and the next REPL call retries"
+                ),
+            )
 
     def wait_idle(self, timeout: float) -> bool:
         """Wait for the latest write to finish (for tests and shutdown).
@@ -98,10 +109,18 @@ class ReplSightingRecorder:
         """
         return self._idle.wait(timeout)
 
+    def _forget(self, sighting: ReplSighting) -> None:
+        """Undo a sighting that was not written, so the next call retries it."""
+        with self._lock:
+            if self._last_written == sighting:
+                self._last_written = None
+            self._idle.set()
+
     def _write(self, sighting: ReplSighting) -> None:
         try:
             write_repl_sighting(self._dir_resolver(), sighting)
         except RuntimeError as exc:
+            self._forget(sighting)
             log_and_continue(
                 logger,
                 exc,
@@ -111,12 +130,26 @@ class ReplSightingRecorder:
                 ),
             )
         except OSError as exc:
+            self._forget(sighting)
             log_and_continue(
                 logger,
                 exc,
                 reason=(
                     "an unwritable REPL sighting record loses only the Code Mode line of a "
                     "later report; the hook result is already decided"
+                ),
+            )
+        except Exception as exc:
+            # The resolver is injected and runs on a bare thread: anything it
+            # raises would otherwise end the thread with a stderr traceback
+            # and leave the throttle believing the sighting was written.
+            self._forget(sighting)
+            log_and_continue(
+                logger,
+                exc,
+                reason=(
+                    "an unexpected failure while recording the REPL sighting loses only the "
+                    "Code Mode line of a later report; the hook result is already decided"
                 ),
             )
         finally:
