@@ -1,7 +1,7 @@
 # Drafted by Plan 00637 Phase 4 (branches.reject.bundle_dir removed; recovery bundles are gone)
 # and Plan 00649 (plans on a meta branch).
 version: "3.79.0"
-date: "UNRELEASED"
+date: "2026-12-09"
 
 breaking: true
 
@@ -24,6 +24,27 @@ config_changes:
       example_yaml: |
         plan_workflow:
           storage: hybrid
+    - key: handlers.pre_tool_use.destructive_git.options.generated_paths
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (#465). A list of repository-relative globs naming tracked files
+        the project regenerates. A per-file restore or `git checkout -- <file>`
+        of a tracked regular file matching one is then allowed, since it
+        discards nothing the project cannot rebuild. Default `[]`: nothing is
+        exempt, so the option is opt-in. A value that is not a safe list of
+        patterns is refused by validation.
+      migration_note: >-
+        Nothing to do. Declare it only if your project regenerates tracked
+        files (a lock file, a built bundle) and wants a per-file discard of
+        them allowed.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            destructive_git:
+              options:
+                generated_paths:
+                  - "docs/generated/**"
   removed:
     - key: branches.reject.bundle_dir
       description: >-
