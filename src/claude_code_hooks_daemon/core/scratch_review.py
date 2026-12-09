@@ -304,9 +304,10 @@ class ReviewStore:
         except OSError as exc:
             raise ReviewError(f"could not read {target}: {exc}") from exc
         try:
-            return json.loads(text)
+            parsed: object = json.loads(text)
         except ValueError as exc:
             raise ReviewError(f"{target} is not JSON: {exc}") from exc
+        return parsed
 
     def save_request(self, request: ReviewRequest) -> None:
         """Record ``request``; a request id is never reused."""
