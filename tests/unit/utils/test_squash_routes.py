@@ -13,7 +13,7 @@ import pytest
 
 from claude_code_hooks_daemon.utils.squash_routes import (
     SquashRoute,
-    soft_reset_invocations,
+    ambiguous_reset_invocations,
     squash_route,
 )
 
@@ -31,9 +31,6 @@ class TestRebaseRoutes:
             "env GIT_SEQUENCE_EDITOR=true git rebase -i main",
             "export GIT_SEQUENCE_EDITOR=true; git rebase -i main",
             "git -c sequence.editor=true rebase -i main",
-            "git rebase --exec 'make test' main",
-            "git rebase --exec='make test' main",
-            "git rebase -x 'make test' main",
             "bash -c 'git rebase --autosquash main'",
         ],
     )
@@ -48,6 +45,9 @@ class TestRebaseRoutes:
             "git rebase --no-autosquash main",
             "git rebase --continue",
             "git rebase --abort",
+            "git rebase --exec 'make test' main",
+            "git rebase --exec='make test' main",
+            "git rebase -x 'make test' main",
             "echo git rebase --autosquash main",
             "git commit -m 'never use git rebase --autosquash'",
         ],
@@ -95,9 +95,15 @@ class TestResetRoutes:
             "git reset HEAD~4 && git add -A && git commit -m one",
             "git reset --soft $(git merge-base HEAD main) && git commit -m one",
             "cd sub && git reset --soft abc1234 && git commit -m one",
+            "git reset --soft HEAD~3",
+            "git reset --soft origin/main",
+            "git reset --mixed origin/main",
+            "git reset HEAD~1",
+            "git reset abc1234",
+            "git commit -m one && git reset --soft HEAD~1",
         ],
     )
-    def test_reset_then_commit_is_a_route(self, command: str) -> None:
+    def test_reset_moving_the_tip_is_a_route_on_any_branch(self, command: str) -> None:
         assert squash_route(command) is SquashRoute.RESET
 
     @pytest.mark.parametrize(
@@ -107,8 +113,12 @@ class TestResetRoutes:
             "git reset HEAD a.py && git commit -m one",
             "git reset a.py && git commit -m one",
             "git reset --soft HEAD && git commit -m one",
-            "git commit -m one && git reset --soft HEAD~1",
-            "git reset --soft HEAD~3",
+            "git reset",
+            "git reset HEAD",
+            "git reset -- a.py",
+            "git reset HEAD -- a.py",
+            "git reset --soft",
+            "git reset --hard HEAD~1",
             "echo git reset --soft HEAD~3 && git commit -m one",
         ],
     )
@@ -116,20 +126,21 @@ class TestResetRoutes:
         assert squash_route(command) is None
 
 
-class TestSoftResetInvocations:
-    def test_soft_reset_to_an_older_commit_is_returned(self) -> None:
-        found = soft_reset_invocations("git -C sub reset --soft HEAD~3")
-        assert [run.arguments for run in found] == [("--soft", "HEAD~3")]
+class TestAmbiguousResetInvocations:
+    def test_mode_less_reset_to_a_word_is_returned_with_the_word(self) -> None:
+        found = ambiguous_reset_invocations("git -C sub reset origin/main")
+        assert [(run.arguments, word) for run, word in found] == [(("origin/main",), "origin/main")]
 
     @pytest.mark.parametrize(
         "command",
         [
-            "git reset --soft HEAD",
-            "git reset --soft",
-            "git reset --hard HEAD~1",
-            "git reset a.py",
-            "echo git reset --soft HEAD~3",
+            "git reset",
+            "git reset HEAD",
+            "git reset -- a.py",
+            "git reset --soft origin/main",
+            "git reset HEAD~1",
+            "echo git reset origin/main",
         ],
     )
-    def test_other_resets_are_not_returned(self, command: str) -> None:
-        assert soft_reset_invocations(command) == []
+    def test_unambiguous_resets_are_not_returned(self, command: str) -> None:
+        assert ambiguous_reset_invocations(command) == []

@@ -4,12 +4,16 @@ Issue #629: a squash merge is only one way to collapse a topic's commits into
 new shas. The local routes reach the same end without any merge at all:
 
 * a rebase that rewrites its todo list -- ``--autosquash`` (or
-  ``rebase.autoSquash`` set for the run), a todo rewritten by a scripted
-  ``GIT_SEQUENCE_EDITOR`` / ``sequence.editor``, or ``--exec`` inserting steps;
+  ``rebase.autoSquash`` set for the run), or a todo rewritten by a scripted
+  ``GIT_SEQUENCE_EDITOR`` / ``sequence.editor``. ``--exec`` only inserts
+  test steps and folds nothing, so it is not one;
 * a ``git commit --fixup=`` / ``--squash=``, made only to be folded by such a
   rebase;
-* ``git reset --soft`` (or ``--mixed``) to an older commit followed by a
-  ``git commit`` in the same command, which re-records the topic as one commit.
+* ``git reset --soft`` (or ``--mixed``, or a mode-less reset to a revision) to
+  another commit, on any branch: it moves the tip and keeps the changes, the
+  first half of re-recording a topic as one commit. The commit that completes
+  the squash usually comes in a later call, so the reset alone is the route.
+  Bare ``git reset`` and path-only ``git reset [HEAD] -- <paths>`` move no tip.
 
 Every route is read from :func:`git_invocations`, then kept only when its
 subcommand also appears in the command-position view of the command, so a
@@ -33,8 +37,6 @@ _COMMIT: Final[str] = "commit"
 _RESET: Final[str] = "reset"
 
 _AUTOSQUASH: Final[str] = "--autosquash"
-_EXEC_LONG: Final[str] = "--exec"
-_EXEC_SHORT: Final[str] = "-x"
 _CONFIG_OPTION: Final[str] = "-c"
 #: ``-c`` keys that make a rebase rewrite its own todo list, lower-cased.
 _TODO_REWRITING_CONFIG_KEYS: Final[frozenset[str]] = frozenset(
@@ -71,9 +73,9 @@ _REVISION_WORD: Final[re.Pattern[str]] = re.compile(
 class SquashRoute(StrEnum):
     """Which squash route a command takes."""
 
-    REBASE = "git rebase that rewrites its todo list (autosquash, scripted editor, --exec)"
+    REBASE = "git rebase that rewrites its todo list (autosquash, scripted editor)"
     COMMIT = "git commit --fixup / --squash"
-    RESET = "git reset to an older commit followed by git commit"
+    RESET = "git reset --soft/--mixed to another commit"
 
 
 def executable_git_runs(command: str) -> list[GitInvocation]:
@@ -107,11 +109,8 @@ def _config_values(run: GitInvocation) -> list[str]:
 
 def _rewrites_todo(run: GitInvocation, executable_text: str) -> bool:
     """Whether the rebase ``run`` rewrites its todo list."""
-    for argument in run.arguments:
-        if argument in (_AUTOSQUASH, _EXEC_SHORT):
-            return True
-        if argument == _EXEC_LONG or argument.startswith(f"{_EXEC_LONG}="):
-            return True
+    if _AUTOSQUASH in run.arguments:
+        return True
     for value in _config_values(run):
         if value.split("=", 1)[0].lower() in _TODO_REWRITING_CONFIG_KEYS:
             return True
@@ -171,27 +170,25 @@ def squash_route(command: str) -> SquashRoute | None:
             return SquashRoute.REBASE
         if run.subcommand == _COMMIT and _makes_fold_commit(run):
             return SquashRoute.COMMIT
-    reset_positions = [
-        run.position for run in runs if run.subcommand == _RESET and _moves_tip_back(run)
-    ]
-    if reset_positions and any(
-        run.subcommand == _COMMIT and run.position > min(reset_positions) for run in runs
-    ):
-        return SquashRoute.RESET
+        if run.subcommand == _RESET and _moves_tip_back(run):
+            return SquashRoute.RESET
     return None
 
 
-def soft_reset_invocations(command: str) -> list[GitInvocation]:
-    """Every ``git reset --soft <older commit>`` ``command`` runs.
+def ambiguous_reset_invocations(command: str) -> list[tuple[GitInvocation, str]]:
+    """Each mode-less ``git reset <word>`` whose word may be a path or a revision.
 
-    The caller judges each against git state: on the default branch it is the
-    first half of a squash even without a commit in the same command.
+    Only git state can tell them apart, so the caller resolves ``word`` in the
+    repository the run reaches: a word naming a commit other than HEAD's is a
+    tip-moving reset (:data:`SquashRoute.RESET`).
     """
-    found: list[GitInvocation] = []
+    found: list[tuple[GitInvocation, str]] = []
     for run in executable_git_runs(command):
         if run.subcommand != _RESET:
             continue
         mode, target = _reset_target(run)
-        if mode == _SOFT and target is not None and target not in _CURRENT_COMMIT_NAMES:
-            found.append(run)
+        if mode is not None or target is None or target in _CURRENT_COMMIT_NAMES:
+            continue
+        if _REVISION_WORD.match(target) is None:
+            found.append((run, target))
     return found

@@ -53,11 +53,12 @@ from claude_code_hooks_daemon.utils.default_branch_landing import (
     reapplied_onto_default,
 )
 from claude_code_hooks_daemon.utils.forge_settings import enabling_command
-from claude_code_hooks_daemon.utils.git_sync import current_branch, resolve_default_branch
+from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 from claude_code_hooks_daemon.utils.shell_segmentation import strip_inert_spans
 from claude_code_hooks_daemon.utils.squash_routes import (
     SquashRoute,
-    soft_reset_invocations,
+    ambiguous_reset_invocations,
     squash_route,
 )
 
@@ -203,7 +204,7 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
     (
         RuleID.GIT_REBASE_SQUASH,
         "a `git rebase` that rewrites its todo list (--autosquash, a scripted "
-        "sequence editor, --exec)",
+        "sequence editor)",
         "Re-lands the topic under new shas; history no longer says what happened",
         "Keep the commits as they are and land with git merge --no-ff",
         _SQUASH_ROUTE_VERBOSE,
@@ -217,9 +218,8 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
     ),
     (
         RuleID.GIT_RESET_SQUASH,
-        "`git reset --soft`/`--mixed` to an older commit followed by a commit, "
-        "or a bare `git reset --soft` on the default branch",
-        "Collapses the topic's commits into one new commit",
+        "`git reset --soft`/`--mixed` (or a mode-less reset) to another commit, on any branch",
+        "Moves the tip and keeps the changes: the first half of collapsing commits into one",
         "Keep the commits as they are and land with git merge --no-ff",
         _SQUASH_ROUTE_VERBOSE,
     ),
@@ -261,7 +261,7 @@ _RULE_LABELS: Final[dict[str, str]] = {
     RuleID.GH_PR_MERGE_REBASE: "gh pr merge --rebase",
     RuleID.GIT_REBASE_SQUASH: "a todo-rewriting git rebase",
     RuleID.GIT_COMMIT_SQUASH: "git commit --fixup/--squash",
-    RuleID.GIT_RESET_SQUASH: "git reset then git commit",
+    RuleID.GIT_RESET_SQUASH: "a git reset --soft/--mixed to another commit",
     RuleID.GIT_MERGE_FF_DEFAULT: "a fast-forward of the default branch",
     RuleID.GIT_PUSH_NON_MERGE_DEFAULT: "a push of non-merge commits to the default branch",
     RuleID.GIT_REAPPLY_DEFAULT: "a cherry-pick or rebase on the default branch",
@@ -338,11 +338,16 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         layout = self._project_layout
         return layout.plan_dir if layout is not None else DEFAULT_PLAN_DIR
 
-    def _soft_resets_default(self, command: str, cwd: Path) -> bool:
-        for run in soft_reset_invocations(command):
+    @staticmethod
+    def _resets_to_a_revision(command: str, cwd: Path) -> bool:
+        """Whether a mode-less ``git reset <word>`` names a commit other than HEAD's."""
+        for run, word in ambiguous_reset_invocations(command):
             for repo in invocation_directories(run, cwd):
-                default = self._default_for(repo)
-                if default is not None and current_branch(repo) == default:
+                if (repo / word).exists():
+                    continue
+                target = run_git(repo, "rev-parse", "--verify", "--quiet", f"{word}^{{commit}}")
+                head = run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD")
+                if target.returncode == 0 and target.stdout.strip() != head.stdout.strip():
                     return True
         return False
 
@@ -359,7 +364,7 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
 
     def _state_finding(self, command: str, cwd: Path) -> tuple[str, str] | None:
         """(rule_id, detail) for a rule only git state can decide, or None."""
-        if self._soft_resets_default(command, cwd):
+        if self._resets_to_a_revision(command, cwd):
             return RuleID.GIT_RESET_SQUASH, ""
         reapplied = reapplied_onto_default(command, cwd, self._default_for)
         if reapplied:
@@ -456,9 +461,9 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             "- **Squash/rebase merges**: `git merge --squash`, `gh pr merge --squash`, `gh pr merge --rebase`.\n"
             "- **Local squash routes**: a `git rebase` that rewrites its todo list "
             "(`--autosquash`, a scripted `GIT_SEQUENCE_EDITOR` / "
-            "`-c sequence.editor`, `--exec`); `git commit --fixup`/`--squash`; "
-            "`git reset --soft`/`--mixed` to an older commit followed by a commit, and "
-            "a bare `git reset --soft` on the default branch.\n"
+            "`-c sequence.editor`); `git commit --fixup`/`--squash`; "
+            "`git reset --soft`/`--mixed` (or a mode-less reset) to another commit on any "
+            "branch. Bare `git reset` and `git reset [HEAD] -- <paths>` stay allowed.\n"
             "- **Fast-forward landings**: `git merge --ff-only`, `git merge --ff`, a plain "
             "`git merge` that would fast-forward, and `git pull --ff-only <remote> <branch>` "
             "while the default branch is checked out. Syncing the default branch "

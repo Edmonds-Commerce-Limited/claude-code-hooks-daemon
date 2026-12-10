@@ -553,7 +553,6 @@ class TestSquashRoutesDeny:
             ("git rebase --autosquash main", RuleID.GIT_REBASE_SQUASH),
             ("GIT_SEQUENCE_EDITOR=true git rebase -i main", RuleID.GIT_REBASE_SQUASH),
             ("git -c sequence.editor=true rebase -i main", RuleID.GIT_REBASE_SQUASH),
-            ("git rebase --exec 'make test' main", RuleID.GIT_REBASE_SQUASH),
             ("git commit --fixup=abc123", RuleID.GIT_COMMIT_SQUASH),
             ("git commit --squash abc123", RuleID.GIT_COMMIT_SQUASH),
             ("git reset --soft HEAD~3 && git commit -m one", RuleID.GIT_RESET_SQUASH),
@@ -571,6 +570,7 @@ class TestSquashRoutesDeny:
         "command",
         [
             "git rebase main",
+            "git rebase --exec 'make test' main",
             "git commit -m 'plain'",
             "git reset HEAD a.py && git commit -m one",
             "echo git commit --fixup=abc",
@@ -588,7 +588,7 @@ class TestSquashRoutesDeny:
         assert result.decision == Decision.ALLOW
 
 
-class TestSoftResetOnDefaultBranch:
+class TestResetToAnotherCommit:
     def test_bare_soft_reset_on_main_is_denied(self, clone: Path) -> None:
         commit_content(clone, "two")
         handler = AncestryPreservingMergeHandler()
@@ -596,11 +596,33 @@ class TestSoftResetOnDefaultBranch:
         assert handler.matches(hook_input) is True
         assert handler.handle(hook_input).rule == RuleID.GIT_RESET_SQUASH
 
-    def test_bare_soft_reset_on_a_topic_branch_is_allowed(self, clone: Path) -> None:
+    def test_bare_soft_reset_on_a_topic_branch_is_denied(self, clone: Path) -> None:
         run_git(clone, "checkout", "-b", "topic")
         commit_content(clone, "two")
         handler = AncestryPreservingMergeHandler()
-        assert handler.matches(_bash_in("git reset --soft HEAD~1", clone)) is False
+        hook_input = _bash_in("git reset --soft HEAD~1", clone)
+        assert handler.handle(hook_input).rule == RuleID.GIT_RESET_SQUASH
+
+    def test_mode_less_reset_to_a_branch_name_is_denied(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "topic")
+        commit_content(clone, "two")
+        handler = AncestryPreservingMergeHandler()
+        hook_input = _bash_in("git reset origin/main", clone)
+        assert handler.handle(hook_input).rule == RuleID.GIT_RESET_SQUASH
+
+    @pytest.mark.parametrize(
+        "command", ["git reset", "git reset HEAD", "git reset -- a.txt", "git reset main"]
+    )
+    def test_resets_that_move_no_tip_are_allowed(self, clone: Path, command: str) -> None:
+        handler = AncestryPreservingMergeHandler()
+        assert handler.matches(_bash_in(command, clone)) is False
+
+    def test_reset_of_a_path_named_like_a_branch_is_allowed(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "topic")
+        commit_content(clone, "two")
+        (clone / "main").write_text("x\n", encoding="utf-8")
+        handler = AncestryPreservingMergeHandler()
+        assert handler.matches(_bash_in("git reset main", clone)) is False
 
 
 class TestFastForwardIntoDefaultBranch:
