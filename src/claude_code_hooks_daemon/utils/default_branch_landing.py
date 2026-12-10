@@ -568,6 +568,51 @@ def _pull_rebase_requested(run: GitInvocation, repo: Path) -> bool:
 _REAPPLYING_RUNS: Final[frozenset[str]] = frozenset({_CHERRY_PICK, _REBASE, _PULL})
 
 
+_ONTO: Final[str] = "--onto"
+
+
+def _rebase_bases(arguments: Sequence[str]) -> list[str] | None:
+    """The upstream and any ``--onto`` base of a rebase, or None if it does anything else.
+
+    Only ``git rebase [--onto <base>] <upstream>`` qualifies: any other option
+    (``-i``, ``--exec``, ``--root``, ...), a ``<branch>`` argument or an
+    implied upstream may rewrite commits even when the bases are HEAD.
+    """
+    bases: list[str] = []
+    upstreams: list[str] = []
+    index = 0
+    while index < len(arguments):
+        argument = arguments[index]
+        if argument == _ONTO and index + 1 < len(arguments):
+            bases.append(arguments[index + 1])
+            index += 2
+            continue
+        if argument.startswith(f"{_ONTO}="):
+            bases.append(argument.removeprefix(f"{_ONTO}="))
+        elif argument.startswith("-"):
+            return None
+        else:
+            upstreams.append(argument)
+        index += 1
+    return bases + upstreams if len(upstreams) == 1 else None
+
+
+def _rebase_is_no_op(site: RunSite, sites: Sequence[RunSite]) -> bool:
+    """Whether the rebase ``site`` re-applies nothing: every base is HEAD's own commit.
+
+    Judged only for the first git run of its repository in the command, so
+    HEAD and the bases are read as the rebase will see them; resolving them
+    costs git calls on this deny path alone.
+    """
+    if any(other.repo == site.repo and other.run.position < site.run.position for other in sites):
+        return False
+    bases = _rebase_bases(site.run.arguments)
+    if bases is None:
+        return False
+    head = _resolves(site.directory, _HEAD)
+    return head is not None and all(_resolves(site.directory, base) == head for base in bases)
+
+
 def _reapplies(run: GitInvocation, repo: Path, default: str) -> bool:
     if run.subcommand in (_CHERRY_PICK, _REBASE):
         return not any(argument in _SEQUENCE_EXITS for argument in run.arguments)
@@ -577,13 +622,16 @@ def _reapplies(run: GitInvocation, repo: Path, default: str) -> bool:
 def reapplied_onto_default(command: str, cwd: Path, default_for: DefaultResolver) -> list[str]:
     """Each cherry-pick, rebase or rebasing pull ``command`` runs on the default branch."""
     found: list[str] = []
-    for site in run_sites(command, cwd, _REAPPLYING_RUNS):
+    sites = run_sites(command, cwd, _REAPPLYING_RUNS)
+    for site in sites:
         if site.run.subcommand not in _REAPPLYING_RUNS:
             continue
         default = default_for(site.directory)
         if default is None or default not in _rewritten_branches(site):
             continue
-        if _reapplies(site.run, site.directory, default):
+        if _reapplies(site.run, site.directory, default) and not (
+            site.run.subcommand == _REBASE and _rebase_is_no_op(site, sites)
+        ):
             found.append(_describe(site.run))
     return found
 
