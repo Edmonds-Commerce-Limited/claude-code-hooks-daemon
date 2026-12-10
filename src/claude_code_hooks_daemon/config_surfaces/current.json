@@ -1555,6 +1555,7 @@
        "disclosure_reset_session_start",
        "docs_qa_sweep",
        "failsafe_cron_session_advisor",
+       "forge_settings_advisor",
        "git_filemode_checker",
        "git_upstream_checker",
        "gitignore_safety_checker",

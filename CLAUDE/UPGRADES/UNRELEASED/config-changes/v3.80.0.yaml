@@ -1,0 +1,58 @@
+# Drafted by Plan 00655 (issue #629: landings on the default branch are merge commits).
+version: "3.80.0"
+date: "UNRELEASED"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: handlers.pre_tool_use.ancestry_preserving_merge.options.allow_direct_commits
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (issue #629). ancestry_preserving_merge now denies a git push that
+        adds non-merge commits to the default branch. Setting this option to
+        true lets such direct commits through the push guard and nothing else:
+        squash routes, fast-forward landings and squash/rebase merges stay
+        blocked. Default false. Switching it on is the repository owner's
+        decision and is reported as a guard weakening.
+      migration_note: >-
+        Nothing to do. Leave it off unless the repository owner has agreed to
+        direct commits on the default branch for this repository.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            ancestry_preserving_merge:
+              options:
+                allow_direct_commits: true
+    - key: handlers.session_start.forge_settings_advisor
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (issue #629). At session start, names any GitHub repository setting
+        that undoes merge-commit landings: squash or rebase merging allowed,
+        required linear history on the default branch, force pushes to it not
+        prevented, or branch protection the token cannot read. Reads gh api at
+        most once a day (cached); advisory only; without a usable gh it stays
+        silent and logs why.
+      example_yaml: |
+        handlers:
+          session_start:
+            forge_settings_advisor:
+              enabled: true
+              priority: 72
+  changed:
+    - key: handlers.pre_tool_use.ancestry_preserving_merge
+      description: >-
+        Widened (issue #629) from squash/rebase merges to every route that lands
+        work without a merge commit: todo-rewriting rebases, git commit
+        --fixup/--squash, a reset followed by a commit, fast-forwards and
+        cherry-picks/rebases on the default branch, pushes of non-merge commits
+        to it, gh pr merge -s/-r, gh api squash/rebase merges and writes to the
+        default branch's ref, and gh commands switching on squash/rebase
+        merging, linear history or force pushes. The MUST_SQUASH_BECAUSE escape
+        hatch is removed; there is none.
+      migration_note: >-
+        Land work with git merge --no-ff or gh pr merge --merge. Remove any
+        MUST_SQUASH_BECAUSE prefix from scripts or instructions; it no longer
+        bypasses anything.
