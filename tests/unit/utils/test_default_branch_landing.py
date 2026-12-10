@@ -379,6 +379,25 @@ class TestReappliedOntoDefault:
         run_git(clone, "config", "pull.rebase", "true")
         assert _reapply(f"git -C {clone} pull --ff-only", tmp_path) == []
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git rebase main topic",
+            "git rebase --onto main main~0 topic",
+            "git rebase -X theirs main topic",
+        ],
+    )
+    def test_rebase_of_a_named_topic_from_main_is_not_found(
+        self, clone: Path, command: str
+    ) -> None:
+        """I3: a rebase with a branch argument rewrites that branch, not main."""
+        _topic(clone)
+        assert _reapply(command, clone) == []
+
+    def test_rebase_naming_main_as_its_branch_from_a_topic_is_found(self, clone: Path) -> None:
+        _on_topic(clone)
+        assert _reapply("git rebase topic main", clone) != []
+
     def test_rebasing_pull_of_a_topic_with_nothing_local_is_found(self, clone: Path) -> None:
         assert _reapply("git pull --rebase origin topic", clone) != []
 
