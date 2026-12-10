@@ -19,6 +19,7 @@ import pytest
 
 from claude_code_hooks_daemon.utils.default_branch_landing import (
     LandingPolicy,
+    default_moved_before_push,
     direct_commits_pushed,
     fast_forward_landings,
     reapplied_onto_default,
@@ -295,3 +296,85 @@ class TestReappliedOntoDefault:
     def test_reapplying_on_a_topic_branch_is_not_found(self, clone: Path, command: str) -> None:
         run_git(clone, "checkout", "-b", "topic")
         assert _reapply(command, clone) == []
+
+
+def _on_topic(repo: Path) -> None:
+    """A topic one commit ahead of main, checked out."""
+    _topic(repo)
+    run_git(repo, "checkout", "topic")
+
+
+def _moved(command: str, cwd: Path) -> list[str]:
+    return default_moved_before_push(command, cwd, _default_for, _REMOTE)
+
+
+class TestSwitchesInTheSameCommand:
+    """C1: a switch earlier in the command decides the branch later runs judge."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git checkout main && git merge --ff-only topic && git push origin main",
+            "git switch main && git merge topic",
+            "git checkout main; git merge --ff-only topic",
+        ],
+    )
+    def test_fast_forward_after_a_switch_to_main_is_found(self, clone: Path, command: str) -> None:
+        _on_topic(clone)
+        assert _ff(command, clone) != []
+
+    def test_fast_forward_after_a_switch_away_from_main_is_not_found(self, clone: Path) -> None:
+        _topic(clone)
+        run_git(clone, "branch", "other")
+        assert _ff("git checkout other && git merge --ff-only topic", clone) == []
+
+    def test_cherry_pick_after_a_switch_to_main_is_found(self, clone: Path) -> None:
+        _on_topic(clone)
+        assert _reapply("git switch main && git cherry-pick topic && git push", clone) != []
+
+    def test_rebase_after_a_switch_away_from_main_is_not_found(self, clone: Path) -> None:
+        _topic(clone)
+        assert _reapply("git checkout topic && git rebase main", clone) == []
+
+    def test_rebasing_pull_after_a_switch_to_main_is_found(self, clone: Path) -> None:
+        _commit_file(clone, "src/a.py", "local work on main")
+        _on_topic(clone)
+        assert _reapply("git checkout main && git pull --rebase && git push", clone) != []
+
+
+class TestDefaultMovedBeforePush:
+    """C1: a push in the same command as a run that may move the default branch."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git checkout main && git merge --ff-only topic && git push origin main",
+            "git switch main && git cherry-pick topic && git push",
+            "git checkout main && git reset --hard topic && git push origin main",
+            "git branch -f main topic && git push origin main",
+            "git update-ref refs/heads/main topic && git push origin main",
+            "git checkout -B main topic && git push origin main",
+            "git push origin main:main && git checkout main && git merge topic; git push",
+        ],
+    )
+    def test_push_after_a_default_move_is_found(self, clone: Path, command: str) -> None:
+        _on_topic(clone)
+        assert _moved(command, clone) != []
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git checkout main && git merge --no-ff topic && git push origin main",
+            "git checkout main && git pull --ff-only && git push origin main",
+            "git checkout main && git merge --ff-only origin/main && git push",
+            "git merge --ff-only main && git push origin topic",
+            "git checkout main && git merge --ff-only topic && git push origin topic",
+            "git push origin main && git checkout main && git merge topic",
+            "git merge topic",
+        ],
+    )
+    def test_push_without_a_default_move_before_it_is_not_found(
+        self, clone: Path, command: str
+    ) -> None:
+        _on_topic(clone)
+        assert _moved(command, clone) == []

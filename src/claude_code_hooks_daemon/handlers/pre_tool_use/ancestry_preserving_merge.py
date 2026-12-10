@@ -39,6 +39,7 @@ from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.plan_links import DEFAULT_PLAN_DIR
+from claude_code_hooks_daemon.utils.branch_simulation import invocation_directories
 from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_INVOCATION,
     SUBCOMMAND_SEPARATOR_CHARS,
@@ -47,9 +48,9 @@ from claude_code_hooks_daemon.utils.command_position import command_position_seg
 from claude_code_hooks_daemon.utils.default_branch_landing import (
     DirectCommit,
     LandingPolicy,
+    default_moved_before_push,
     direct_commits_pushed,
     fast_forward_landings,
-    invocation_directories,
     reapplied_onto_default,
 )
 from claude_code_hooks_daemon.utils.forge_settings import enabling_command
@@ -64,6 +65,12 @@ from claude_code_hooks_daemon.utils.squash_routes import (
 
 # Mode values (mirrors git_stash's mode option, Plan 00207 Task 1.2).
 _MODE_BLOCK = "block"
+#: Detail for a push whose range an earlier run of the same command changes.
+_MOVED_BEFORE_PUSH: Final[str] = (
+    "The same command moves the default branch before it pushes, so the push "
+    "cannot be judged from the branch as it is now. Run the push in a separate "
+    "call, after the move, so the commits it adds are judged: "
+)
 _MODE_WARN = "warn"
 
 # A command segment does not cross a shell sub-command separator, matching the
@@ -203,8 +210,7 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
     ),
     (
         RuleID.GIT_REBASE_SQUASH,
-        "a `git rebase` that rewrites its todo list (--autosquash, a scripted "
-        "sequence editor)",
+        "a `git rebase` that rewrites its todo list (--autosquash, a scripted " "sequence editor)",
         "Re-lands the topic under new shas; history no longer says what happened",
         "Keep the commits as they are and land with git merge --no-ff",
         _SQUASH_ROUTE_VERBOSE,
@@ -374,6 +380,9 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             return RuleID.GIT_MERGE_FF_DEFAULT, "Would fast-forward: " + "; ".join(landings)
         if self._allow_direct_commits:
             return None
+        moved = default_moved_before_push(command, cwd, self._default_for, self._branches.remote)
+        if moved:
+            return RuleID.GIT_PUSH_NON_MERGE_DEFAULT, _MOVED_BEFORE_PUSH + "; ".join(moved)
         commits = self._pushed_direct_commits(command, cwd)
         if commits:
             return RuleID.GIT_PUSH_NON_MERGE_DEFAULT, _describe_commits(commits)
