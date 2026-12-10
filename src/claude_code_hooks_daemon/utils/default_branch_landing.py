@@ -15,6 +15,12 @@ readings back it, each taking the git runs a command makes (with the ``cd`` /
   add to the remote default branch, walked first-parent from the pushed tip
   down to the remote-tracking tip. A merge's second-parent history is the
   merged topic and is not judged.
+* :func:`default_moved_before_push` -- a push in the same command as an
+  earlier run that may move the local default branch, whose range the push
+  reading cannot compute from the refs as they are when the hook fires.
+
+Each run is judged on every branch it may run on, with the switches earlier
+in the same command simulated (:mod:`...utils.branch_simulation`).
 
 Exempt from the push reading, per the owner's rulings on the issue: the root
 commit, a commit whose every path lies in the configured plan directory (until
@@ -30,11 +36,17 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final
 
-from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, invocation_moves
-from claude_code_hooks_daemon.utils.git_facts import landing_directories
+from claude_code_hooks_daemon.utils.branch_simulation import (
+    Branch,
+    RunSite,
+    rebase_branch,
+    run_sites,
+)
+from claude_code_hooks_daemon.utils.branch_simulation import (
+    positionals as _positionals,
+)
+from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation
 from claude_code_hooks_daemon.utils.git_repo import run_git
-from claude_code_hooks_daemon.utils.git_sync import current_branch
-from claude_code_hooks_daemon.utils.squash_routes import executable_git_runs
 
 #: Resolves the default branch of the repository a directory belongs to.
 DefaultResolver = Callable[[Path], "str | None"]
@@ -93,27 +105,6 @@ class DirectCommit:
     paths: tuple[str, ...]
 
 
-def invocation_directories(run: GitInvocation, cwd: Path) -> tuple[Path, ...]:
-    """Every directory ``run`` may execute in, starting from ``cwd``."""
-    moves, optional = invocation_moves(run)
-    return landing_directories(moves, optional, cwd) or (cwd,)
-
-
-def _positionals(arguments: Sequence[str], valued: frozenset[str]) -> list[str]:
-    found: list[str] = []
-    skip = False
-    for argument in arguments:
-        if skip:
-            skip = False
-            continue
-        if argument in valued:
-            skip = True
-            continue
-        if not argument.startswith("-"):
-            found.append(argument)
-    return found
-
-
 def _resolves(repo: Path, rev: str) -> str | None:
     result = run_git(repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
@@ -123,11 +114,11 @@ def _is_sync(target: str, default: str, remote: str) -> bool:
     return target in {default, f"{remote}/{default}", f"{remote}/{_HEAD}"} | _UPSTREAM_NAMES
 
 
-def _would_fast_forward(repo: Path, target: str) -> bool:
-    """Whether a plain ``git merge target`` in ``repo`` fast-forwards HEAD."""
+def _would_fast_forward(repo: Path, target: str, branch: str) -> bool:
+    """Whether a plain ``git merge target`` run on ``branch`` fast-forwards it."""
     if run_git(repo, "config", "--get", _MERGE_FF_CONFIG).stdout.strip().lower() == _FALSE:
         return False
-    head = _resolves(repo, _HEAD)
+    head = _resolves(repo, f"{_HEADS_PREFIX}{branch}")
     tip = _resolves(repo, target)
     if head is None or tip is None or head == tip:
         return False
@@ -157,28 +148,38 @@ def fast_forward_landings(
 ) -> list[str]:
     """Each merge/pull in ``command`` that fast-forwards the default branch onto work."""
     found: list[str] = []
-    for run in executable_git_runs(command):
-        wanted = _ff_target(run)
+    for site in run_sites(command, cwd):
+        wanted = _ff_target(site.run)
         if wanted is None:
             continue
         target, explicit = wanted
-        for repo in invocation_directories(run, cwd):
-            default = default_for(repo)
-            if default is None or current_branch(repo) != default:
-                continue
-            if _is_sync(target, default, remote):
-                continue
-            if _resolves(repo, target) is None:
-                continue
-            if explicit or _would_fast_forward(repo, target):
-                found.append(f"git {run.subcommand} {' '.join(run.arguments)}".strip())
+        repo = site.directory
+        default = default_for(repo)
+        if default is None or default not in site.branches:
+            continue
+        if _is_sync(target, default, remote):
+            continue
+        if _resolves(repo, target) is None:
+            continue
+        if explicit or _would_fast_forward(repo, target, default):
+            found.append(_describe(site.run))
     return found
 
 
+def _describe(run: GitInvocation) -> str:
+    return f"git {run.subcommand} {' '.join(run.arguments)}".strip()
+
+
 def _pushed_sources(
-    arguments: Sequence[str], branch: str | None, default: str
+    arguments: Sequence[str], branch: Branch, default: str
 ) -> tuple[str | None, list[str]] | None:
-    """The remote named and every source pushed onto the default branch."""
+    """The remote named and every source pushed onto the default branch.
+
+    ``branch`` is the branch the push runs on (None: detached), which may be
+    a branch an earlier switch in the same command checks out, so HEAD is
+    spelled as that branch's ref rather than read from the repository now.
+    """
+    head = f"{_HEADS_PREFIX}{branch}" if branch is not None else _HEAD
     if any(argument in _PUSH_NON_MOVING for argument in arguments):
         return None
     positionals = _positionals(arguments, _PUSH_VALUED)
@@ -189,7 +190,7 @@ def _pushed_sources(
     if not refspecs:
         if "--tags" in arguments or branch != default:
             return remote, []
-        return remote, [_HEAD]
+        return remote, [head]
     sources: list[str] = []
     for refspec in refspecs:
         source, _, destination = refspec.removeprefix("+").partition(":")
@@ -199,7 +200,7 @@ def _pushed_sources(
         if destination == _HEAD:
             destination = branch or _HEAD
         if destination.removeprefix(_HEADS_PREFIX) == default:
-            sources.append(source)
+            sources.append(head if source == _HEAD else source)
     return remote, sources
 
 
@@ -256,14 +257,15 @@ def direct_commits_pushed(
 ) -> list[DirectCommit]:
     """The non-exempt non-merge commits ``command``'s pushes add to the default branch."""
     found: dict[str, DirectCommit] = {}
-    for run in executable_git_runs(command):
-        if run.subcommand != _PUSH:
+    for site in run_sites(command, cwd):
+        if site.run.subcommand != _PUSH:
             continue
-        for repo in invocation_directories(run, cwd):
-            default = default_for(repo)
-            if default is None:
-                continue
-            pushed = _pushed_sources(run.arguments, current_branch(repo), default)
+        repo = site.directory
+        default = default_for(repo)
+        if default is None:
+            continue
+        for branch in site.branches:
+            pushed = _pushed_sources(site.run.arguments, branch, default)
             if pushed is None:
                 continue
             named_remote, sources = pushed
@@ -275,6 +277,15 @@ def direct_commits_pushed(
                     if not _exempt(parents, subject, paths, policy):
                         found.setdefault(sha, DirectCommit(sha=sha, subject=subject, paths=paths))
     return list(found.values())
+
+
+def _pushes_default(site: RunSite, default: str) -> bool:
+    """Whether the push ``site`` may update the remote default branch."""
+    for branch in site.branches:
+        pushed = _pushed_sources(site.run.arguments, branch, default)
+        if pushed is not None and pushed[1]:
+            return True
+    return False
 
 
 _CHERRY_PICK: Final[str] = "cherry-pick"
@@ -318,13 +329,104 @@ def _reapplies(run: GitInvocation, repo: Path) -> bool:
 def reapplied_onto_default(command: str, cwd: Path, default_for: DefaultResolver) -> list[str]:
     """Each cherry-pick, rebase or rebasing pull ``command`` runs on the default branch."""
     found: list[str] = []
-    for run in executable_git_runs(command):
-        if run.subcommand not in (_CHERRY_PICK, _REBASE, _PULL):
+    for site in run_sites(command, cwd):
+        if site.run.subcommand not in (_CHERRY_PICK, _REBASE, _PULL):
             continue
-        for repo in invocation_directories(run, cwd):
-            default = default_for(repo)
-            if default is None or current_branch(repo) != default:
-                continue
-            if _reapplies(run, repo):
-                found.append(f"git {run.subcommand} {' '.join(run.arguments)}".strip())
+        default = default_for(site.directory)
+        if default is None or default not in _rewritten_branches(site):
+            continue
+        if _reapplies(site.run, site.directory):
+            found.append(_describe(site.run))
+    return found
+
+
+def _rewritten_branches(site: RunSite) -> frozenset[Branch]:
+    """The branches a run may rewrite: a rebase's ``<branch>`` argument, else HEAD's."""
+    named = rebase_branch(site.run)
+    return frozenset({named}) if named is not None else site.branches
+
+
+_RESET: Final[str] = "reset"
+_AM: Final[str] = "am"
+_BRANCH: Final[str] = "branch"
+_UPDATE_REF: Final[str] = "update-ref"
+_CHECKOUT: Final[str] = "checkout"
+_SWITCH: Final[str] = "switch"
+#: Runs that move the branch checked out when they run on it.
+_MOVES_CHECKED_OUT: Final[frozenset[str]] = frozenset({_CHERRY_PICK, _REBASE, _RESET, _AM})
+#: ``git branch`` options that force a branch onto another commit, by rename or reset.
+_BRANCH_FORCING: Final[frozenset[str]] = frozenset(
+    {"-f", "--force", "-m", "-M", "--move", "-c", "-C", "--copy"}
+)
+#: Switch options that reset an existing branch to a start point.
+_FORCE_CREATING: Final[frozenset[str]] = frozenset({"-B", "-C", "--force-create"})
+_RESET_KEEPING_HEAD: Final[frozenset[str]] = frozenset({_HEAD, "@"})
+
+
+def _names_default(words: Sequence[str], default: str) -> bool:
+    return any(word.removeprefix(_HEADS_PREFIX) == default for word in words)
+
+
+def _moves_default(site: RunSite, default: str, remote: str) -> bool:
+    """Whether ``site`` may move the local default branch onto other commits."""
+    run = site.run
+    arguments = run.arguments
+    if run.subcommand == _BRANCH:
+        return any(a in _BRANCH_FORCING for a in arguments) and _names_default(
+            _positionals(arguments, frozenset()), default
+        )
+    if run.subcommand == _UPDATE_REF:
+        words = _positionals(arguments, frozenset({"-m"}))
+        return bool(words) and words[0].removeprefix(_HEADS_PREFIX) == default
+    if run.subcommand in (_CHECKOUT, _SWITCH):
+        return any(
+            argument in _FORCE_CREATING
+            and index + 1 < len(arguments)
+            and arguments[index + 1] == default
+            for index, argument in enumerate(arguments)
+        )
+    if default not in _rewritten_branches(site):
+        return False
+    if run.subcommand == _RESET:
+        words = _positionals(arguments, frozenset())
+        return bool(words) and words[0] not in _RESET_KEEPING_HEAD
+    if run.subcommand in _MOVES_CHECKED_OUT:
+        return not any(argument in _SEQUENCE_EXITS for argument in arguments)
+    wanted = _ff_target(run) if run.subcommand in (_MERGE, _PULL) else None
+    if run.subcommand == _MERGE and _NO_FF in arguments:
+        return False
+    return wanted is not None and not _is_sync(wanted[0], default, remote)
+
+
+def default_moved_before_push(
+    command: str, cwd: Path, default_for: DefaultResolver, remote: str
+) -> list[str]:
+    """Each push to the default branch that an earlier run of ``command`` may change.
+
+    The push reading computes what a push adds from the refs as they are when
+    the hook fires. A run earlier in the same command that moves the local
+    default branch (a fast-forward, a re-application, a reset, a forced
+    branch move) changes that answer before the push runs, so such a push is
+    reported for the caller to refuse; pushed in a call of its own, it is
+    judged against the moved branch. A ``--no-ff`` merge and a sync with the
+    remote copy add no direct commit and do not count; a commit made earlier
+    in the command is left to the push-time hook.
+    """
+    sites = run_sites(command, cwd)
+    found: list[str] = []
+    for index, push in enumerate(sites):
+        if push.run.subcommand != _PUSH:
+            continue
+        default = default_for(push.directory)
+        if default is None or not _pushes_default(push, default):
+            continue
+        movers = [
+            earlier
+            for earlier in sites[:index]
+            if earlier.repo == push.repo
+            and earlier.run.position < push.run.position
+            and _moves_default(earlier, default, remote)
+        ]
+        if movers:
+            found.append(f"{_describe(movers[-1].run)}, then {_describe(push.run)}")
     return found

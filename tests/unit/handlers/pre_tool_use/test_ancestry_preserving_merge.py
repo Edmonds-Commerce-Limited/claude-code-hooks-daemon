@@ -722,6 +722,23 @@ class TestPushGuard:
     def test_push_with_no_cwd_is_not_judged(self) -> None:
         assert AncestryPreservingMergeHandler().matches(_bash("git push origin main")) is False
 
+    def test_push_after_a_default_move_in_the_same_command_is_denied(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "topic")
+        commit_content(clone, "topic work")
+        hook_input = _bash_in("git branch -f main topic && git push origin main", clone)
+        result = AncestryPreservingMergeHandler().handle(hook_input)
+        assert result.decision == Decision.DENY
+        assert result.rule == RuleID.GIT_PUSH_NON_MERGE_DEFAULT
+        assert "separate call" in (result.reason or "")
+
+    def test_push_after_a_default_move_is_allowed_with_direct_commits(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "topic")
+        commit_content(clone, "topic work")
+        handler = AncestryPreservingMergeHandler()
+        handler._allow_direct_commits = True
+        hook_input = _bash_in("git branch -f main topic && git push origin main", clone)
+        assert handler.matches(hook_input) is False
+
 
 class TestAcceptanceCoverage:
     def test_every_rule_has_a_deny_acceptance_test(self) -> None:
