@@ -186,6 +186,23 @@ class TestPrePushRelandings:
         finding = self._finding(project, base, AncestryPreservingMergeHandler())
         assert f"re-lands {original[:12]} from topic" in finding
 
+    def test_own_topic_rebased_then_merged_with_its_remote_copy_stale_is_allowed(
+        self, project: Path
+    ) -> None:
+        """Review finding S1: origin/topic holds the pre-rebase commit of the topic that lands."""
+        _git(project, "checkout", "--quiet", "-b", "topic")
+        _commit(project, "src/feature.py", "feature")
+        _git(project, "push", "--quiet", "origin", "topic")
+        _git(project, "checkout", "--quiet", "main")
+        _commit(project, "CLAUDE/Plan/00001-x/PLAN.md", "plan")
+        _git(project, "push", "--quiet", "origin", "main")
+        base = _remote_main(project)
+        _git(project, "checkout", "--quiet", "topic")
+        _git(project, "rebase", "--quiet", "main")
+        _git(project, "checkout", "--quiet", "main")
+        _git(project, "merge", "--quiet", "--no-ff", "-m", "Merge topic", "topic")
+        assert self._finding(project, base, AncestryPreservingMergeHandler()) == ""
+
     def test_merged_topic_then_a_revert_is_allowed(self, project: Path) -> None:
         _merge_topic(project)
         _git(project, "push", "--quiet", "origin", "main")

@@ -154,6 +154,36 @@ class TestRelandedCommits:
         assert [r.original for r in found] == [original]
         assert found[0].ref in {"topic", "origin/topic"}
 
+    def test_own_topic_rebased_and_merged_with_a_stale_remote_copy_is_not_found(
+        self, clone: Path
+    ) -> None:
+        """origin/topic holds the pre-rebase commit, but topic itself is what lands."""
+        _topic(clone)
+        run_git(clone, "push", _REMOTE, "topic")
+        _commit_file(clone, "src/other.py", "main moved on")
+        run_git(clone, "push", _REMOTE, _DEFAULT)
+        run_git(clone, "checkout", "topic")
+        run_git(clone, "rebase", _DEFAULT)
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "topic")
+        assert _reading(clone).relandings == ()
+
+    def test_stale_remote_copy_of_a_differently_named_branch_is_still_found(
+        self, clone: Path
+    ) -> None:
+        """Only the SAME-named local branch landing excuses its remote-tracking copy."""
+        original = _topic(clone)
+        run_git(clone, "push", _REMOTE, "topic")
+        run_git(clone, "branch", "-D", "topic")
+        _commit_file(clone, "src/other.py", "main moved on")
+        run_git(clone, "push", _REMOTE, _DEFAULT)
+        run_git(clone, "checkout", "-b", "topic-v2", f"{_REMOTE}/topic")
+        run_git(clone, "rebase", _DEFAULT)
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "topic-v2")
+        found = _reading(clone).relandings
+        assert [(r.original, r.ref) for r in found] == [(original, "origin/topic")]
+
     def test_remote_tracking_ref_alone_holds_the_original(self, clone: Path) -> None:
         original = _topic(clone)
         run_git(clone, "push", _REMOTE, "topic")

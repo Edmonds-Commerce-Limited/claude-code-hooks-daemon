@@ -26,6 +26,11 @@ The reading, shared by the PreToolUse push guard and the git pre-push hook:
   change equal paths), by ONE ``git diff-tree --stdin`` fed to ONE
   ``git patch-id``, not a process per commit.
 
+* **Own stale copy**: a candidate held only by ``<remote>/<X>`` while the local
+  branch ``<X>`` is held by the pushed tip is passed over. That is the topic
+  itself, pushed, then rebased and merged: its remote-tracking ref still names
+  the pre-rebase commits until the next push or fetch.
+
 HEAD's own branch is NOT excluded from the candidates: a branch the pushed tip
 holds contributes nothing anyway, and an original checked out while its copy
 is pushed is exactly the case to catch.
@@ -176,21 +181,58 @@ def _is_default_copy(refname: str, default: str) -> bool:
     return leaf in (default, "HEAD")
 
 
-def _holding_ref(repo: Path, sha: str, default: str) -> str:
-    """The short name of a branch ref holding ``sha``: a local branch first."""
+def _holding_refs(repo: Path, sha: str, default: str) -> list[str]:
+    """The full names of the branch refs holding ``sha``, the default branch's copies aside."""
     listed = run_git(
         repo, "for-each-ref", "--contains", sha, "--format=%(refname)", _HEADS, _REMOTES
     )
-    names = [
-        name
-        for name in listed.stdout.split()
-        if listed.returncode == 0 and not _is_default_copy(name, default)
-    ]
+    if listed.returncode != 0:
+        return []
+    return [name for name in listed.stdout.split() if not _is_default_copy(name, default)]
+
+
+def _short_ref(refs: Sequence[str], sha: str) -> str:
+    """The short name of one of ``refs``, a local branch first; ``sha`` shortened if none."""
     for prefix in (_HEADS, _REMOTES):
-        for name in names:
+        for name in refs:
             if name.startswith(prefix):
                 return name.removeprefix(prefix)
     return sha[:_SHORT_SHA]
+
+
+@dataclass(frozen=True)
+class _TipView:
+    """What the pushed tip already lands, read once per reading and only on a match."""
+
+    #: Short names of the local branches the pushed tip holds.
+    landed_branches: frozenset[str]
+    #: The repository's remote names, longest first, to split a remote-tracking ref.
+    remotes: tuple[str, ...]
+
+    @classmethod
+    def read(cls, repo: Path, tip: str) -> _TipView:
+        merged = run_git(repo, "for-each-ref", "--merged", tip, "--format=%(refname)", _HEADS)
+        remotes = run_git(repo, "remote")
+        landed = merged.stdout.split() if merged.returncode == 0 else []
+        names = remotes.stdout.split() if remotes.returncode == 0 else []
+        return cls(
+            landed_branches=frozenset(name.removeprefix(_HEADS) for name in landed),
+            remotes=tuple(sorted(names, key=len, reverse=True)),
+        )
+
+    def is_own_stale_copy(self, refname: str) -> bool:
+        """Whether ``refname`` is ``<remote>/<X>`` while the local branch ``<X>`` has landed.
+
+        That remote-tracking ref still holds the commits ``X`` had before it was
+        rebased; the push lands ``X`` itself, so its old copy is no re-land source.
+        """
+        tracked = refname.removeprefix(_REMOTES)
+        if tracked == refname:
+            return False
+        for remote in self.remotes:
+            if tracked.startswith(f"{remote}/"):
+                return tracked.removeprefix(f"{remote}/") in self.landed_branches
+        return False
 
 
 def _path_key(paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -249,19 +291,24 @@ def relanded_commits(
     if not pairs:
         return RelandReading(window_capped=capped)
     authors = _authorship(repo, [sha for commit, shas in pairs for sha in (commit[0], *shas)])
+    view: _TipView | None = None
     relandings: list[Relanding] = []
     for (sha, _parents, subject, _paths), shas in pairs:
         author = authors.get(sha)
         original = next((o for o in shas if o != sha and authors.get(o) == author), None)
-        if author is not None and original is not None:
-            relandings.append(
-                Relanding(
-                    sha=sha,
-                    subject=subject,
-                    original=original,
-                    ref=_holding_ref(repo, original, default),
-                )
+        if author is None or original is None:
+            continue
+        holding = _holding_refs(repo, original, default)
+        if holding:
+            view = view or _TipView.read(repo, tip)
+            holding = [ref for ref in holding if not view.is_own_stale_copy(ref)]
+            if not holding:
+                continue
+        relandings.append(
+            Relanding(
+                sha=sha, subject=subject, original=original, ref=_short_ref(holding, original)
             )
+        )
     return RelandReading(relandings=tuple(relandings), window_capped=capped)
 
 
