@@ -49,8 +49,10 @@ config_changes:
         --fixup/--squash, a reset followed by a commit, fast-forwards and
         cherry-picks/rebases on the default branch, pushes of non-merge commits
         to it, gh pr merge -s/-r, gh api squash/rebase merges and writes to the
-        default branch's ref, and gh commands switching on squash/rebase
-        merging, linear history or force pushes. The MUST_SQUASH_BECAUSE escape
+        default branch's ref, gh commands switching on squash/rebase
+        merging, linear history or force pushes, and pushes to the default
+        branch that re-land another branch's commits under new ids (matched by
+        git patch-id; Plan 00655). The MUST_SQUASH_BECAUSE escape
         hatch is removed; there is none.
       migration_note: >-
         Land work with git merge --no-ff or gh pr merge --merge. Remove any

@@ -1,0 +1,271 @@
+"""A topic re-landed on the default branch under new commit ids (Plan 00655 Task 2.7).
+
+Owner rule (issue #629): work lands on the default branch only by merging its
+ORIGINAL commits. A cherry-pick, or a rebased copy pushed as another branch and
+merged, lands the same change under a new id: the branch holding the original
+never reads as merged, and no merge records where the work came from. The
+direct-commit reading cannot see this when the copy arrives behind a
+``--no-ff`` merge, because the copy is then on a merge's second parent.
+
+The reading, shared by the PreToolUse push guard and the git pre-push hook:
+
+* **New commits**: every non-merge commit a push makes reachable from the
+  default branch (``base..tip``, all parents), less the commits the owner's
+  rulings exempt (:func:`...default_branch_landing.exempt_commit`).
+* **Candidates**: the non-merge commits other branch refs hold (local branches
+  and remote-tracking refs, never the default branch or a remote's ``HEAD``)
+  that the pushed tip does NOT hold. That is the unmerged work on other
+  branches, newest first, capped at ``cap``; a capped window is reported, never
+  passed over in silence.
+* **Match**: a new commit whose ``git patch-id --stable`` equals a candidate's
+  is a re-landing of that candidate. Patch-ids are computed only for commits
+  whose changed-path set some commit on the other side shares (equal patches
+  change equal paths), by ONE ``git diff-tree --stdin`` fed to ONE
+  ``git patch-id``, not a process per commit.
+
+HEAD's own branch is NOT excluded from the candidates: a branch the pushed tip
+holds contributes nothing anyway, and an original checked out while its copy
+is pushed is exactly the case to catch.
+
+Fails open on a git that cannot answer (no reading, a debug log line): the
+direct-commit reading still stands, and a broken git must not brick pushes.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from claude_code_hooks_daemon.utils.default_branch_landing import (
+    DefaultResolver,
+    LandingPolicy,
+    LoggedCommit,
+    PushedRange,
+    exempt_commit,
+    log_commits,
+    pushed_default_ranges,
+)
+from claude_code_hooks_daemon.utils.git_repo import run_git
+
+logger = logging.getLogger(__name__)
+
+#: How many commits each side of the comparison reads before the window is capped.
+RELAND_WINDOW: Final[int] = 1000
+
+_HEADS: Final[str] = "refs/heads/"
+_REMOTES: Final[str] = "refs/remotes/"
+_SHORT_SHA: Final[int] = 12
+_LISTED: Final[int] = 10
+
+
+@dataclass(frozen=True)
+class Relanding:
+    """A pushed commit carrying the same patch as a commit another ref holds."""
+
+    sha: str
+    subject: str
+    #: The commit it copies, held by ``ref`` and not by the pushed tip.
+    original: str
+    #: The short name of a ref holding ``original`` (a local or remote-tracking branch).
+    ref: str
+
+
+@dataclass(frozen=True)
+class RelandReading:
+    """What one or more pushes re-land, and whether a window was capped."""
+
+    relandings: tuple[Relanding, ...] = ()
+    window_capped: bool = False
+
+    def combined(self, other: RelandReading) -> RelandReading:
+        """Both readings as one, each re-landed commit listed once."""
+        seen = {relanding.sha for relanding in self.relandings}
+        extra = tuple(r for r in other.relandings if r.sha not in seen)
+        return RelandReading(
+            relandings=self.relandings + extra,
+            window_capped=self.window_capped or other.window_capped,
+        )
+
+
+def _candidate_revisions(default: str) -> list[str]:
+    """Every branch ref but the default branch's copies, as ``git log`` revisions."""
+    return [
+        f"--exclude={default}",
+        "--branches",
+        f"--exclude=*/{default}",
+        "--exclude=*/HEAD",
+        "--remotes",
+    ]
+
+
+def _windowed(commits: list[LoggedCommit], cap: int) -> tuple[list[LoggedCommit], bool]:
+    """The first ``cap`` commits, and whether there were more (read with ``cap + 1``)."""
+    return commits[:cap], len(commits) > cap
+
+
+def _patch_ids(repo: Path, shas: Sequence[str]) -> dict[str, str]:
+    """``{sha: patch-id}`` for every commit in ``shas`` with a non-empty diff.
+
+    One ``git diff-tree --stdin`` (binary-safe, renames off) piped to one
+    ``git patch-id --stable``. Empty when git cannot answer.
+    """
+    diff = run_git(
+        repo,
+        "diff-tree",
+        "-p",
+        "--binary",
+        "--full-index",
+        "--no-renames",
+        "--no-color",
+        "--no-ext-diff",
+        "--stdin",
+        stdin_text="".join(f"{sha}\n" for sha in shas),
+    )
+    if diff.returncode != 0:
+        logger.debug("reland reading skipped: git diff-tree failed: %s", diff.stderr.strip())
+        return {}
+    ids = run_git(repo, "patch-id", "--stable", stdin_text=diff.stdout)
+    if ids.returncode != 0:
+        logger.debug("reland reading skipped: git patch-id failed: %s", ids.stderr.strip())
+        return {}
+    found: dict[str, str] = {}
+    for line in ids.stdout.splitlines():
+        words = line.split()
+        if len(words) == 2:
+            found[words[1]] = words[0]
+    return found
+
+
+def _is_default_copy(refname: str, default: str) -> bool:
+    if refname == f"{_HEADS}{default}":
+        return True
+    if not refname.startswith(_REMOTES):
+        return False
+    leaf = refname.rsplit("/", 1)[-1]
+    return leaf in (default, "HEAD")
+
+
+def _holding_ref(repo: Path, sha: str, default: str) -> str:
+    """The short name of a branch ref holding ``sha``: a local branch first."""
+    listed = run_git(
+        repo, "for-each-ref", "--contains", sha, "--format=%(refname)", _HEADS, _REMOTES
+    )
+    names = [
+        name
+        for name in listed.stdout.split()
+        if listed.returncode == 0 and not _is_default_copy(name, default)
+    ]
+    for prefix in (_HEADS, _REMOTES):
+        for name in names:
+            if name.startswith(prefix):
+                return name.removeprefix(prefix)
+    return sha[:_SHORT_SHA]
+
+
+def _path_key(paths: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(sorted(set(paths)))
+
+
+def relanded_commits(
+    repo: Path,
+    tip: str,
+    base: str | None,
+    default: str,
+    policy: LandingPolicy,
+    cap: int = RELAND_WINDOW,
+) -> RelandReading:
+    """The commits ``base..tip`` adds that copy a commit another branch still holds.
+
+    ``base`` None (the remote's default branch is unknown here) reads nothing:
+    the git pre-push hook, which always has the remote's sha, reads it then.
+    """
+    if base is None:
+        return RelandReading()
+    logged, new_capped = _windowed(
+        log_commits(repo, [tip, "--not", base], no_merges=True, limit=cap + 1), cap
+    )
+    new = [
+        commit
+        for commit in logged
+        if commit[3] and not exempt_commit(commit[1], commit[2], commit[3], policy)
+    ]
+    if not new:
+        return RelandReading(window_capped=new_capped)
+    held, held_capped = _windowed(
+        log_commits(
+            repo,
+            [*_candidate_revisions(default), "--not", tip],
+            no_merges=True,
+            limit=cap + 1,
+        ),
+        cap,
+    )
+    capped = new_capped or held_capped
+    new_keys = {_path_key(commit[3]) for commit in new}
+    candidates = [commit for commit in held if commit[3] and _path_key(commit[3]) in new_keys]
+    held_keys = {_path_key(commit[3]) for commit in candidates}
+    new = [commit for commit in new if _path_key(commit[3]) in held_keys]
+    if not new:
+        return RelandReading(window_capped=capped)
+    ids = _patch_ids(repo, [commit[0] for commit in (*new, *candidates)])
+    originals: dict[str, str] = {}
+    for commit in candidates:
+        patch_id = ids.get(commit[0])
+        if patch_id is not None:
+            originals.setdefault(patch_id, commit[0])
+    relandings: list[Relanding] = []
+    for sha, _parents, subject, _paths in new:
+        original = originals.get(ids.get(sha, ""))
+        if original is not None and original != sha:
+            relandings.append(
+                Relanding(
+                    sha=sha,
+                    subject=subject,
+                    original=original,
+                    ref=_holding_ref(repo, original, default),
+                )
+            )
+    return RelandReading(relandings=tuple(relandings), window_capped=capped)
+
+
+def relandings_in_ranges(ranges: Sequence[PushedRange], policy: LandingPolicy) -> RelandReading:
+    """The re-landings of every pushed range, combined."""
+    reading = RelandReading()
+    for pushed in ranges:
+        reading = reading.combined(
+            relanded_commits(pushed.repo, pushed.tip, pushed.base, pushed.default, policy)
+        )
+    return reading
+
+
+def relanded_commits_pushed(
+    command: str,
+    cwd: Path,
+    default_for: DefaultResolver,
+    remote: str,
+    policy: LandingPolicy,
+) -> RelandReading:
+    """The re-landings ``command``'s pushes to a default branch would carry."""
+    return relandings_in_ranges(pushed_default_ranges(command, cwd, default_for, remote), policy)
+
+
+def describe_relandings(reading: RelandReading) -> str:
+    """One line per re-landed commit for a refusal; says when a window was capped."""
+    lines = [
+        f"  {r.sha[:_SHORT_SHA]} re-lands {r.original[:_SHORT_SHA]} from {r.ref} "
+        f"under a new id: merge {r.ref} instead ({r.subject})"
+        for r in reading.relandings[:_LISTED]
+    ]
+    hidden = len(reading.relandings) - _LISTED
+    if hidden > 0:
+        lines.append(f"  ... and {hidden} more")
+    text = "Commits this push lands as copies of another branch's commits:\n" + "\n".join(lines)
+    if reading.window_capped:
+        text += (
+            "\n\nThe comparison window was capped (the newest commits on each side were "
+            "compared, older ones were not), so this list may be incomplete."
+        )
+    return text

@@ -1,0 +1,231 @@
+"""Tests for reland_detection: a topic re-landed under new commit ids (Plan 00655 Task 2.7).
+
+Owner rule (issue #629): work lands on the default branch only by merging its
+original commits. A cherry-pick or a rebased copy that lands instead carries the
+same change under a new id, so the original branch never reads as merged. The
+reading compares the patch-id of every commit a push adds to the default branch
+with the commits other branch refs hold that the pushed tip does not.
+
+Every test builds a real repository with a bare "remote" under ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.utils.default_branch_landing import LandingPolicy
+from claude_code_hooks_daemon.utils.reland_detection import (
+    RelandReading,
+    describe_relandings,
+    relanded_commits,
+    relanded_commits_pushed,
+)
+from tests.support.git_fixtures import run_git
+
+_REMOTE = "origin"
+_DEFAULT = "main"
+_PLAN_DIR = "CLAUDE/Plan"
+_GENERATED = "Auto: hooks daemon regenerated CLAUDE.md handler guidance"
+_POLICY = LandingPolicy(plan_dir=_PLAN_DIR, generated_claude_md_subject=_GENERATED)
+
+
+def _default_for(_repo: Path) -> str | None:
+    return _DEFAULT
+
+
+def _sha(repo: Path, rev: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", rev],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _commit_file(repo: Path, rel_path: str, text: str) -> str:
+    path = repo / rel_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{text}\n", encoding="utf-8")
+    run_git(repo, "add", rel_path)
+    run_git(repo, "commit", "-m", text)
+    return _sha(repo, "HEAD")
+
+
+@pytest.fixture
+def clone(tmp_path: Path) -> Path:
+    """A clone on ``main`` in sync with a bare ``origin`` holding one root commit."""
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    run_git(seed, "init", "-b", _DEFAULT)
+    for key, value in (("user.email", "t@t"), ("user.name", "tester")):
+        run_git(seed, "config", key, value)
+    run_git(seed, "config", "commit.gpgsign", "false")
+    _commit_file(seed, "README.md", "root")
+    bare = tmp_path / "remote.git"
+    run_git(tmp_path, "clone", "--bare", str(seed), str(bare))
+    work = tmp_path / "work"
+    run_git(tmp_path, "clone", str(bare), str(work))
+    for key, value in (("user.email", "t@t"), ("user.name", "tester")):
+        run_git(work, "config", key, value)
+    run_git(work, "config", "commit.gpgsign", "false")
+    return work
+
+
+def _topic(repo: Path, name: str = "topic", path: str = "src/feature.py") -> str:
+    """A topic one commit ahead of main; main checked out again. Returns its commit."""
+    run_git(repo, "checkout", "-b", name, _DEFAULT)
+    sha = _commit_file(repo, path, f"{name} work")
+    run_git(repo, "checkout", _DEFAULT)
+    return sha
+
+
+def _merge(repo: Path, branch: str) -> None:
+    run_git(repo, "merge", "--no-ff", "-m", f"Merge {branch}", branch)
+
+
+def _reading(repo: Path, cap: int = 1000) -> RelandReading:
+    base = _sha(repo, f"{_REMOTE}/{_DEFAULT}")
+    return relanded_commits(repo, _sha(repo, _DEFAULT), base, _DEFAULT, _POLICY, cap=cap)
+
+
+class TestRelandedCommits:
+    def test_cherry_pick_onto_a_merge_branch_then_merged_is_found(self, clone: Path) -> None:
+        original = _topic(clone)
+        run_git(clone, "checkout", "-b", "main-merge-branch", _DEFAULT)
+        run_git(clone, "cherry-pick", "-x", "topic")
+        copy = _sha(clone, "HEAD")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "main-merge-branch")
+        reading = _reading(clone)
+        assert [(r.sha, r.original, r.ref) for r in reading.relandings] == [
+            (copy, original, "topic")
+        ]
+
+    def test_cherry_pick_straight_onto_main_is_found(self, clone: Path) -> None:
+        original = _topic(clone)
+        run_git(clone, "cherry-pick", "-x", "topic")
+        reading = _reading(clone)
+        assert [r.original for r in reading.relandings] == [original]
+
+    def test_a_no_ff_merge_of_the_topic_is_not_found(self, clone: Path) -> None:
+        _topic(clone)
+        _merge(clone, "topic")
+        assert _reading(clone).relandings == ()
+
+    def test_a_revert_of_a_merged_topic_is_not_found(self, clone: Path) -> None:
+        _topic(clone)
+        _merge(clone, "topic")
+        run_git(clone, "push", _REMOTE, _DEFAULT)
+        run_git(clone, "fetch", _REMOTE)
+        run_git(clone, "checkout", "-b", "undo", _DEFAULT)
+        run_git(clone, "revert", "--no-edit", "topic")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "undo")
+        assert _reading(clone).relandings == ()
+
+    def test_rebased_copy_merged_while_the_original_ref_exists_is_found(self, clone: Path) -> None:
+        original = _topic(clone)
+        run_git(clone, "push", _REMOTE, "topic")
+        _commit_file(clone, "CLAUDE/Plan/00001-x/PLAN.md", "main moved on")
+        run_git(clone, "checkout", "-b", "topic-v2", "topic")
+        run_git(clone, "rebase", _DEFAULT)
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "topic-v2")
+        found = _reading(clone).relandings
+        assert [r.original for r in found] == [original]
+        assert found[0].ref in {"topic", "origin/topic"}
+
+    def test_remote_tracking_ref_alone_holds_the_original(self, clone: Path) -> None:
+        original = _topic(clone)
+        run_git(clone, "push", _REMOTE, "topic")
+        run_git(clone, "branch", "-D", "topic")
+        run_git(clone, "cherry-pick", "-x", original)
+        found = _reading(clone).relandings
+        assert [(r.original, r.ref) for r in found] == [(original, "origin/topic")]
+
+    def test_plan_only_copy_is_exempt(self, clone: Path) -> None:
+        _topic(clone, path="CLAUDE/Plan/00002-y/PLAN.md")
+        run_git(clone, "cherry-pick", "-x", "topic")
+        assert _reading(clone).relandings == ()
+
+    def test_same_paths_but_different_change_is_not_found(self, clone: Path) -> None:
+        _topic(clone)
+        _commit_file(clone, "src/feature.py", "a different change")
+        assert _reading(clone).relandings == ()
+
+    def test_empty_commits_are_not_matched(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "topic", _DEFAULT)
+        run_git(clone, "commit", "--allow-empty", "-m", "empty one")
+        run_git(clone, "checkout", _DEFAULT)
+        run_git(clone, "commit", "--allow-empty", "-m", "empty two")
+        assert _reading(clone).relandings == ()
+
+    def test_unknown_base_reads_nothing(self, clone: Path) -> None:
+        _topic(clone)
+        run_git(clone, "cherry-pick", "-x", "topic")
+        reading = relanded_commits(clone, _sha(clone, _DEFAULT), None, _DEFAULT, _POLICY)
+        assert reading == RelandReading(relandings=(), window_capped=False)
+
+    def test_window_cap_is_reported(self, clone: Path) -> None:
+        _topic(clone, "one", "src/one.py")
+        _topic(clone, "two", "src/two.py")
+        _commit_file(clone, "src/three.py", "three")
+        reading = _reading(clone, cap=1)
+        assert reading.window_capped is True
+        assert reading.relandings == ()
+
+    def test_window_not_capped_when_under_the_limit(self, clone: Path) -> None:
+        _topic(clone)
+        _commit_file(clone, "src/three.py", "three")
+        assert _reading(clone).window_capped is False
+
+
+class TestRelandedCommitsPushed:
+    def test_push_of_main_carrying_a_copy_is_found(self, clone: Path) -> None:
+        original = _topic(clone)
+        run_git(clone, "checkout", "-b", "main-merge-branch", _DEFAULT)
+        run_git(clone, "cherry-pick", "-x", "topic")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "main-merge-branch")
+        reading = relanded_commits_pushed(
+            "git push origin main", clone, _default_for, _REMOTE, _POLICY
+        )
+        assert [r.original for r in reading.relandings] == [original]
+
+    def test_push_of_a_topic_branch_is_not_read(self, clone: Path) -> None:
+        _topic(clone)
+        run_git(clone, "checkout", "-b", "copy", _DEFAULT)
+        run_git(clone, "cherry-pick", "-x", "topic")
+        reading = relanded_commits_pushed(
+            "git push origin copy", clone, _default_for, _REMOTE, _POLICY
+        )
+        assert reading.relandings == ()
+
+    def test_a_command_with_no_push_is_not_read(self, clone: Path) -> None:
+        _topic(clone)
+        run_git(clone, "cherry-pick", "-x", "topic")
+        reading = relanded_commits_pushed("git status", clone, _default_for, _REMOTE, _POLICY)
+        assert reading.relandings == ()
+
+
+class TestDescribeRelandings:
+    def test_names_copy_original_and_ref(self, clone: Path) -> None:
+        original = _topic(clone)
+        run_git(clone, "cherry-pick", "-x", "topic")
+        copy = _sha(clone, "HEAD")
+        text = describe_relandings(_reading(clone))
+        assert f"{copy[:12]} re-lands {original[:12]} from topic under a new id" in text
+        assert "merge topic instead" in text
+
+    def test_capped_window_is_said(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "two", _DEFAULT)
+        _commit_file(clone, "src/older.py", "older work")
+        _commit_file(clone, "src/newer.py", "newer work")
+        run_git(clone, "checkout", _DEFAULT)
+        run_git(clone, "cherry-pick", "-x", "two")
+        text = describe_relandings(_reading(clone, cap=1))
+        assert "re-lands" in text
+        assert "window" in text
