@@ -289,7 +289,9 @@ class TestReappliedOntoDefault:
         run_git(clone, "config", "pull.rebase", "true")
         assert _reapply("git pull", clone) != []
 
-    @pytest.mark.parametrize("command", ["git cherry-pick abc1234", "git rebase main", "git pull --rebase"])
+    @pytest.mark.parametrize(
+        "command", ["git cherry-pick abc1234", "git rebase main", "git pull --rebase"]
+    )
     def test_reapplying_on_a_topic_branch_is_not_found(self, clone: Path, command: str) -> None:
         run_git(clone, "checkout", "-b", "topic")
         assert _reapply(command, clone) == []

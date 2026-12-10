@@ -247,8 +247,7 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
     ),
     (
         RuleID.FORGE_LINEAR_SETTING,
-        "a `gh` command enabling squash/rebase merges, required linear history or force "
-        "pushes",
+        "a `gh` command enabling squash/rebase merges, linear history or force pushes",
         "Lets the forge undo merge-commit landings; the owner's decision",
         "Leave the setting and ask the repository owner",
         _FORGE_VERBOSE,

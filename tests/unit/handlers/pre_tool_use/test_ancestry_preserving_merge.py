@@ -747,4 +747,7 @@ class TestForgeSettingCommands:
         assert handler.handle(_bash(command)).rule == RuleID.FORGE_LINEAR_SETTING
 
     def test_enabling_merge_commits_is_allowed(self) -> None:
-        assert AncestryPreservingMergeHandler().matches(_bash("gh repo edit --enable-merge-commit")) is False
+        assert (
+            AncestryPreservingMergeHandler().matches(_bash("gh repo edit --enable-merge-commit"))
+            is False
+        )

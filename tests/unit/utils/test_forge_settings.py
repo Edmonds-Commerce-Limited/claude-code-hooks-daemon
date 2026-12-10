@@ -42,7 +42,9 @@ class TestForgeFindings:
 
     def test_required_linear_history_in_protection_is_flagged(self) -> None:
         protection = {**_PROTECTED, "required_linear_history": {"enabled": True}}
-        assert any("required_linear_history" in f for f in forge_findings(_CLEAN_REPO, protection, []))
+        assert any(
+            "required_linear_history" in f for f in forge_findings(_CLEAN_REPO, protection, [])
+        )
 
     def test_required_linear_history_in_a_ruleset_is_flagged(self) -> None:
         rules = [{"type": "required_linear_history"}, {"type": "non_fast_forward"}]

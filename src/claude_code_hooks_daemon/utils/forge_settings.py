@@ -21,6 +21,7 @@ recognises an agent command that would switch one of them on.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -28,7 +29,10 @@ from pathlib import Path
 from typing import Any, Final
 
 from claude_code_hooks_daemon.utils.command_position import command_position_segments
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.shell_segmentation import strip_inert_spans
+
+logger = logging.getLogger(__name__)
 
 #: Runs ``gh <args>`` and answers ``(returncode, stdout, stderr)``.
 GhRunner = Callable[[Sequence[str]], "tuple[int, str, str]"]
@@ -84,10 +88,15 @@ def forge_findings(
 
 
 def _read_cache(cache_path: Path, now: float) -> list[str] | None:
-    try:
-        data = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    """Fresh cached findings; None when there is no cache or it is stale or malformed.
+
+    Raises:
+        OSError: the cache file exists but cannot be read.
+        ValueError: the cache file is not JSON.
+    """
+    if not cache_path.is_file():
         return None
+    data = json.loads(cache_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         return None
     at = data.get(_CACHE_AT)
@@ -101,9 +110,7 @@ def _read_cache(cache_path: Path, now: float) -> list[str] | None:
 
 def _write_cache(cache_path: Path, now: float, findings: list[str]) -> None:
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(
-        json.dumps({_CACHE_AT: now, _CACHE_FINDINGS: findings}), encoding="utf-8"
-    )
+    cache_path.write_text(json.dumps({_CACHE_AT: now, _CACHE_FINDINGS: findings}), encoding="utf-8")
 
 
 class _ReadFailedError(Exception):
@@ -129,9 +136,7 @@ def _fetch(run_gh: GhRunner) -> list[str]:
     default = str(repo.get("default_branch") or "")
     if not default:
         raise _ReadFailedError("the repository object names no default branch")
-    protection = _query(
-        run_gh, f"{_REPO_ENDPOINT}/branches/{default}/protection", missing_ok=True
-    )
+    protection = _query(run_gh, f"{_REPO_ENDPOINT}/branches/{default}/protection", missing_ok=True)
     rules = _query(run_gh, f"{_REPO_ENDPOINT}/rules/branches/{default}", missing_ok=True)
     return forge_findings(
         repo,
@@ -142,7 +147,16 @@ def _fetch(run_gh: GhRunner) -> list[str]:
 
 def read_forge_settings(run_gh: GhRunner, cache_path: Path, *, now: float) -> ForgeReading:
     """The forge findings, from the cache when it is fresh; fail-open with a reason."""
-    cached = _read_cache(cache_path, now)
+    try:
+        cached = _read_cache(cache_path, now)
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"forge settings cache {cache_path} is unreadable; it is refetched and rewritten",
+            level=logging.INFO,
+        )
+        cached = None
     if cached is not None:
         return ForgeReading(findings=cached)
     try:
