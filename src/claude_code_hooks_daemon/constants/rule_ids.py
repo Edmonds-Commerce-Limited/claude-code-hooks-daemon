@@ -300,7 +300,7 @@ class RuleID:
     STOP_CONFIRMATION_QUESTION: str = "R-STOP-CONFIRMATION-QUESTION"
 
     # ------------------------------------------------------------------
-    # ancestry_preserving_merge handler — 11 rules (one per route, issue #629)
+    # ancestry_preserving_merge handler — 12 rules (one per route, issue #629)
     # ------------------------------------------------------------------
 
     #: git merge --squash — severs ancestry, git branch -d refuses forever.
@@ -329,6 +329,9 @@ class RuleID:
 
     #: git cherry-pick / rebase / rebasing pull while the default branch is checked out.
     GIT_REAPPLY_DEFAULT: str = "R-GIT-REAPPLY-DEFAULT"
+
+    #: git push landing a cherry-picked or rebased copy of another branch's commit (Plan 00655).
+    GIT_PUSH_RELANDED_TOPIC: str = "R-GIT-PUSH-RELANDED-TOPIC"
 
     #: gh command switching on squash/rebase merges, linear history or force pushes.
     FORGE_LINEAR_SETTING: str = "R-FORGE-LINEAR-SETTING"

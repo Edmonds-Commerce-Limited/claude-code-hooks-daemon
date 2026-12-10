@@ -394,7 +394,7 @@ class TestGetRules:
 
     def test_returns_eleven_rules(self, handler: AncestryPreservingMergeHandler) -> None:
         rules = handler.get_rules()
-        assert len(rules) == 11
+        assert len(rules) == 12
         assert all(isinstance(rule, Rule) for rule in rules)
 
     def test_rule_ids_match_constants(self, handler: AncestryPreservingMergeHandler) -> None:
@@ -408,6 +408,7 @@ class TestGetRules:
             RuleID.GIT_MERGE_FF_DEFAULT,
             RuleID.GIT_PUSH_NON_MERGE_DEFAULT,
             RuleID.GIT_REAPPLY_DEFAULT,
+            RuleID.GIT_PUSH_RELANDED_TOPIC,
             RuleID.FORGE_LINEAR_SETTING,
             RuleID.GH_API_DEFAULT_REF_WRITE,
         }
@@ -757,6 +758,90 @@ class TestPushGuard:
         handler._allow_direct_commits = True
         hook_input = _bash_in("git branch -f main topic && git push origin main", clone)
         assert handler.matches(hook_input) is False
+
+
+def _cherry_picked_behind_a_merge(repo: Path) -> str:
+    """A topic's commit cherry-picked onto a merge branch merged --no-ff into main.
+
+    Returns the topic's original commit; main is checked out.
+    """
+    run_git(repo, "checkout", "-b", "topic")
+    commit_content(repo, "topic work")
+    original = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    run_git(repo, "checkout", "-b", "main-merge-branch", "main")
+    run_git(repo, "cherry-pick", "-x", "topic")
+    run_git(repo, "checkout", "main")
+    run_git(repo, "merge", "--no-ff", "-m", "Merge main-merge-branch", "main-merge-branch")
+    return original
+
+
+class TestRelandedTopicPush:
+    """Plan 00655 Task 2.7: a push landing a copy of another branch's commit is denied."""
+
+    def test_copy_behind_a_merge_is_denied_naming_the_topic(self, clone: Path) -> None:
+        original = _cherry_picked_behind_a_merge(clone)
+        handler = AncestryPreservingMergeHandler()
+        result = handler.handle(_bash_in("git push origin main", clone))
+        assert result.decision == Decision.DENY
+        assert result.rule == RuleID.GIT_PUSH_RELANDED_TOPIC
+        assert f"re-lands {original[:12]} from topic" in (result.reason or "")
+        assert "merge topic instead" in (result.reason or "")
+
+    def test_no_ff_merge_of_the_topic_is_allowed(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "topic")
+        commit_content(clone, "topic work")
+        run_git(clone, "checkout", "main")
+        run_git(clone, "merge", "--no-ff", "-m", "Merge topic", "topic")
+        assert AncestryPreservingMergeHandler().matches(_bash_in("git push", clone)) is False
+
+    def test_allow_direct_commits_does_not_allow_a_copy(self, clone: Path) -> None:
+        _cherry_picked_behind_a_merge(clone)
+        handler = AncestryPreservingMergeHandler()
+        handler._allow_direct_commits = True
+        result = handler.handle(_bash_in("git push origin main", clone))
+        assert result.rule == RuleID.GIT_PUSH_RELANDED_TOPIC
+
+    def test_direct_copy_on_main_is_reported_as_a_relanding(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "topic")
+        commit_content(clone, "topic work")
+        run_git(clone, "checkout", "main")
+        run_git(clone, "cherry-pick", "-x", "topic")
+        result = AncestryPreservingMergeHandler().handle(_bash_in("git push origin main", clone))
+        assert result.rule == RuleID.GIT_PUSH_RELANDED_TOPIC
+        assert "Non-merge commits this push adds" in (result.reason or "")
+
+    def test_stacked_branch_on_a_rebased_topic_is_allowed_with_advice(self, clone: Path) -> None:
+        """Review finding S2: landing rebased A is correct; B still holds A's old commit."""
+
+        def commit(name: str) -> None:
+            (clone / f"{name}.txt").write_text(f"{name}\n", encoding="utf-8")
+            run_git(clone, "add", f"{name}.txt")
+            run_git(clone, "commit", "-m", name)
+
+        run_git(clone, "checkout", "-b", "a")
+        commit("a-work")
+        run_git(clone, "checkout", "-b", "b")
+        commit("b-work")
+        run_git(clone, "checkout", "main")
+        commit("main-work")
+        run_git(clone, "push", "origin", "main")
+        run_git(clone, "checkout", "a")
+        run_git(clone, "rebase", "main")
+        run_git(clone, "checkout", "main")
+        run_git(clone, "merge", "--no-ff", "-m", "Merge a", "a")
+        handler = AncestryPreservingMergeHandler()
+        hook_input = _bash_in("git push origin main", clone)
+        assert handler.matches(hook_input) is True
+        result = handler.handle(hook_input)
+        assert result.decision == Decision.ALLOW
+        assert any("b carries a stale copy" in line for line in result.context)
+
+    def test_push_of_a_topic_branch_is_not_judged(self, clone: Path) -> None:
+        _cherry_picked_behind_a_merge(clone)
+        hook_input = _bash_in("git push origin main-merge-branch", clone)
+        assert AncestryPreservingMergeHandler().matches(hook_input) is False
 
 
 class TestAcceptanceCoverage:

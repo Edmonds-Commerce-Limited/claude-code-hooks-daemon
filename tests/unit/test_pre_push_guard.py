@@ -147,6 +147,104 @@ class TestPrePushCommits:
         assert handler.pre_push_commits(project, ["", "too few words"]) == []
 
 
+def _relanded_by_cherry_pick(root: Path) -> str:
+    """A topic's commit cherry-picked onto a merge branch merged --no-ff into main."""
+    _git(root, "checkout", "--quiet", "-b", "topic")
+    original = _commit(root, "src/feature.py", "feature")
+    _git(root, "checkout", "--quiet", "-b", "main-merge-branch", "main")
+    _git(root, "cherry-pick", "-x", "topic")
+    _git(root, "checkout", "--quiet", "main")
+    _git(root, "merge", "--quiet", "--no-ff", "-m", "Merge main-merge-branch", "main-merge-branch")
+    return original
+
+
+class TestPrePushRelandings:
+    """Plan 00655 Task 2.7: a topic re-landed under new commit ids is refused."""
+
+    def _finding(self, root: Path, base: str, handler: AncestryPreservingMergeHandler) -> str:
+        tip = _git(root, "rev-parse", "HEAD").stdout.strip()
+        return handler.pre_push_finding(root, [_line(tip, "refs/heads/main", base)]) or ""
+
+    def test_cherry_picked_copy_behind_a_merge_is_refused(self, project: Path) -> None:
+        base = _remote_main(project)
+        original = _relanded_by_cherry_pick(project)
+        finding = self._finding(project, base, AncestryPreservingMergeHandler())
+        assert "R-GIT-PUSH-RELANDED-TOPIC" in finding
+        assert f"re-lands {original[:12]} from topic" in finding
+
+    def test_rebased_copy_merged_while_the_original_exists_is_refused(self, project: Path) -> None:
+        base = _remote_main(project)
+        _git(project, "checkout", "--quiet", "-b", "topic")
+        original = _commit(project, "src/feature.py", "feature")
+        _git(project, "push", "--quiet", "origin", "topic")
+        _git(project, "checkout", "--quiet", "main")
+        _commit(project, "CLAUDE/Plan/00001-x/PLAN.md", "plan")
+        _git(project, "checkout", "--quiet", "-b", "topic-v2", "topic")
+        _git(project, "rebase", "--quiet", "main")
+        _git(project, "checkout", "--quiet", "main")
+        _git(project, "merge", "--quiet", "--no-ff", "-m", "Merge topic-v2", "topic-v2")
+        finding = self._finding(project, base, AncestryPreservingMergeHandler())
+        assert f"re-lands {original[:12]} from topic" in finding
+
+    def test_own_topic_rebased_then_merged_with_its_remote_copy_stale_is_allowed(
+        self, project: Path
+    ) -> None:
+        """Review finding S1: origin/topic holds the pre-rebase commit of the topic that lands."""
+        _git(project, "checkout", "--quiet", "-b", "topic")
+        _commit(project, "src/feature.py", "feature")
+        _git(project, "push", "--quiet", "origin", "topic")
+        _git(project, "checkout", "--quiet", "main")
+        _commit(project, "CLAUDE/Plan/00001-x/PLAN.md", "plan")
+        _git(project, "push", "--quiet", "origin", "main")
+        base = _remote_main(project)
+        _git(project, "checkout", "--quiet", "topic")
+        _git(project, "rebase", "--quiet", "main")
+        _git(project, "checkout", "--quiet", "main")
+        _git(project, "merge", "--quiet", "--no-ff", "-m", "Merge topic", "topic")
+        assert self._finding(project, base, AncestryPreservingMergeHandler()) == ""
+
+    def test_stacked_branch_on_a_rebased_topic_is_allowed_with_a_warning(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Review finding S2: the push lands A correctly; B only needs rebasing."""
+        _git(project, "checkout", "--quiet", "-b", "a")
+        _commit(project, "src/a.py", "a work")
+        _git(project, "checkout", "--quiet", "-b", "b")
+        _commit(project, "src/b.py", "b work")
+        _git(project, "checkout", "--quiet", "main")
+        _commit(project, "src/other.py", "main moved on")
+        _git(project, "push", "--quiet", "origin", "main")
+        base = _remote_main(project)
+        _git(project, "checkout", "--quiet", "a")
+        _git(project, "rebase", "--quiet", "main")
+        _git(project, "checkout", "--quiet", "main")
+        _git(project, "merge", "--quiet", "--no-ff", "-m", "Merge a", "a")
+        assert self._finding(project, base, AncestryPreservingMergeHandler()) == ""
+        tip = _git(project, "rev-parse", "HEAD").stdout.strip()
+        code = pre_push_guard.run_pre_push_guard(project, [_line(tip, "refs/heads/main", base)])
+        assert code == 0
+        stderr = capsys.readouterr().err
+        assert "b carries a stale copy" in stderr
+        assert "rebase b onto main" in stderr
+
+    def test_merged_topic_then_a_revert_is_allowed(self, project: Path) -> None:
+        _merge_topic(project)
+        _git(project, "push", "--quiet", "origin", "main")
+        base = _remote_main(project)
+        _git(project, "checkout", "--quiet", "-b", "undo")
+        _git(project, "revert", "--no-edit", "topic")
+        _git(project, "checkout", "--quiet", "main")
+        _git(project, "merge", "--quiet", "--no-ff", "-m", "Merge undo", "undo")
+        assert self._finding(project, base, AncestryPreservingMergeHandler()) == ""
+
+    def test_allow_direct_commits_still_refuses_a_copy(self, project: Path) -> None:
+        base = _remote_main(project)
+        _relanded_by_cherry_pick(project)
+        handler = AncestryPreservingMergeHandler()
+        handler._allow_direct_commits = True
+        assert "R-GIT-PUSH-RELANDED-TOPIC" in self._finding(project, base, handler)
+
+
 class TestInstall:
     def test_installs_an_executable_hook(self, project: Path) -> None:
         assert install_pre_push_hook(project) == "installed"
@@ -245,6 +343,15 @@ class TestRealPush:
         _commit(project, "CLAUDE/Plan/00001-x/PLAN.md", "plan")
         result = _push(project)
         assert result.returncode == 0, result.stderr
+
+    def test_cherry_picked_landing_push_is_refused(self, project: Path) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        _relanded_by_cherry_pick(project)
+        result = _push(project)
+        assert result.returncode != 0
+        assert "re-lands" in result.stderr
+        assert "merge topic instead" in result.stderr
 
     def test_topic_branch_push_is_allowed(self, project: Path) -> None:
         install_pre_push_hook(project)

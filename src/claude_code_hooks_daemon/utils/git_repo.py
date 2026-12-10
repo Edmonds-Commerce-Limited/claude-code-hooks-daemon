@@ -357,6 +357,7 @@ def run_git(
     *args: str,
     timeout: float = Timeout.GIT_CONTEXT,
     env: Mapping[str, str] | None = None,
+    stdin_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git -C <cwd> <args>`` without taking git's optional index lock.
 
@@ -379,6 +380,9 @@ def run_git(
     escape the handler below and break the contract callers were told to rely on
     (two of them deleted their own except clauses citing it). A mangled
     character is visible in a log; a daemon that will not start is not.
+
+    ``stdin_text`` is written to git's standard input (a ``--stdin`` listing, or
+    a diff for ``git patch-id``); with None, git reads no input.
     """
     argv = ["git", "-C", str(cwd), *args]
     child_env = _child_environment(env)
@@ -391,6 +395,7 @@ def run_git(
     try:
         return subprocess.run(  # nosec B603 B607 — fixed argv, no shell, trusted binary
             argv,
+            input=stdin_text,
             capture_output=True,
             text=True,
             errors="replace",

@@ -17,7 +17,9 @@ route that squashes or linearises history:
   default branch;
 * a `git merge`/`git pull` that fast-forwards the default branch onto
   other work, and a `git push` that adds non-merge commits to the default
-  branch (:mod:`...utils.default_branch_landing`).
+  branch (:mod:`...utils.default_branch_landing`);
+* a `git push` to the default branch carrying a cherry-picked or rebased copy
+  of a commit another branch still holds (:mod:`...utils.reland_detection`).
 
 There is no escape hatch. The one per-repository switch,
 `allow_direct_commits`, lets direct commits reach the default branch and
@@ -52,8 +54,9 @@ from claude_code_hooks_daemon.utils.default_branch_landing import (
     default_moved_before_push,
     describe_direct_commits,
     direct_commits_in_range,
-    direct_commits_pushed,
+    direct_commits_in_ranges,
     fast_forward_landings,
+    pushed_default_ranges,
     reapplied_onto_default,
 )
 from claude_code_hooks_daemon.utils.forge_settings import (
@@ -64,6 +67,13 @@ from claude_code_hooks_daemon.utils.forge_settings import (
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 from claude_code_hooks_daemon.utils.path_predicates import path_exists
+from claude_code_hooks_daemon.utils.reland_detection import (
+    RelandReading,
+    describe_relandings,
+    reland_advisory,
+    relanded_commits,
+    relandings_in_ranges,
+)
 from claude_code_hooks_daemon.utils.shell_segmentation import strip_inert_spans
 from claude_code_hooks_daemon.utils.squash_routes import (
     SquashRoute,
@@ -192,6 +202,20 @@ _REAPPLY_VERBOSE = (
     "  sync the default branch with git pull --ff-only.\n\n"
     "Cherry-pick and rebase on your own topic branch stay allowed."
 )
+_RELAND_VERBOSE = (
+    "WHY THIS MATTERS:\n"
+    "Owner rule (issue #629): work lands on the default branch only by merging "
+    "its ORIGINAL commits. A cherry-pick, or a rebased copy pushed as another "
+    "branch and merged, carries the same change (the same git patch-id) under a "
+    "new commit id: the branch holding the original never reads as merged, and "
+    "no merge records where the work came from.\n\n"
+    "USE INSTEAD:\n"
+    "  rebuild the landing by merging the branch named below:\n"
+    "  git merge --no-ff <branch> / gh pr merge --merge <number>\n"
+    "  If that branch is obsolete, remove it once its work is proven held elsewhere.\n\n"
+    "allow_direct_commits does not cover this: it lets direct commits through, "
+    "never a cherry-pick or rebased landing."
+)
 _REF_WRITE_VERBOSE = (
     "WHY THIS MATTERS:\n"
     "A gh api write to git/refs/heads/<default branch> moves the default branch "
@@ -277,6 +301,14 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
         _REAPPLY_VERBOSE,
     ),
     (
+        RuleID.GIT_PUSH_RELANDED_TOPIC,
+        "a `git push` to the default branch carrying a cherry-picked or rebased copy of "
+        "a commit another branch still holds",
+        "Re-lands a topic under new commit ids; the original branch never reads as merged",
+        "Merge the branch holding the original commits instead of its copy",
+        _RELAND_VERBOSE,
+    ),
+    (
         RuleID.FORGE_LINEAR_SETTING,
         "a `gh` command enabling squash/rebase merges, linear history or force pushes",
         "Lets the forge undo merge-commit landings; the owner's decision",
@@ -294,6 +326,9 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
 
 #: Every route runs git or gh; a command naming neither is decided before any parsing.
 _NAMES_GIT_OR_GH: Final[re.Pattern[str]] = re.compile(r"git|gh", re.IGNORECASE)
+
+#: (rule_id, detail) a command is refused or warned for, and an advisory to give either way.
+_Judgement = tuple[tuple[str, str] | None, str | None]
 
 #: An all-zero sha in a pre-push line: no object (a delete, or a ref the remote lacks).
 _ZERO_SHA: Final[set[str]] = {"0"}
@@ -315,6 +350,7 @@ _RULE_LABELS: Final[dict[str, str]] = {
     RuleID.GIT_MERGE_FF_DEFAULT: "a fast-forward of the default branch",
     RuleID.GIT_PUSH_NON_MERGE_DEFAULT: "a push of non-merge commits to the default branch",
     RuleID.GIT_REAPPLY_DEFAULT: "a cherry-pick or rebase on the default branch",
+    RuleID.GIT_PUSH_RELANDED_TOPIC: "a push re-landing another branch's commits under new ids",
     RuleID.FORGE_LINEAR_SETTING: "a forge setting that linearises history",
     RuleID.GH_API_DEFAULT_REF_WRITE: "a gh api write to the default branch's ref",
 }
@@ -415,11 +451,6 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             generated_claude_md_subject=COMMIT_MESSAGE_GENERATED,
         )
 
-    def _pushed_direct_commits(self, command: str, cwd: Path) -> list[DirectCommit]:
-        return direct_commits_pushed(
-            command, cwd, self._default_for, self._branches.remote, self._policy()
-        )
-
     def _default_updates(self, repo: Path, lines: Sequence[str]) -> list[tuple[str, str, str]]:
         """(default, local sha, remote sha) for each pre-push line updating the default branch.
 
@@ -464,16 +495,67 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
                 found.setdefault(commit.sha, commit)
         return list(found.values())
 
+    def pre_push_relandings(self, repo: Path, lines: Sequence[str]) -> RelandReading:
+        """What a git pre-push hook's stdin lines re-land on the default branch.
+
+        Read whatever ``allow_direct_commits`` says: the owner's switch lets
+        direct commits through, never a cherry-pick or rebased landing.
+        """
+        reading = RelandReading()
+        for default, local_sha, remote_sha in self._default_updates(repo, lines):
+            if self._has_commit(repo, remote_sha):
+                reading = reading.combined(
+                    relanded_commits(repo, local_sha, remote_sha, default, self._policy())
+                )
+        return reading
+
     def pre_push_finding(self, repo: Path, lines: Sequence[str]) -> str | None:
         """What the pre-push hook reports for a push's stdin lines, or None to let it through."""
-        if self._allow_direct_commits:
-            return None
-        rule = self._rules_by_id[RuleID.GIT_PUSH_NON_MERGE_DEFAULT]
-        for default, _local_sha, remote_sha in self._default_updates(repo, lines):
-            if not self._has_commit(repo, remote_sha):
-                return _REMOTE_MOVED.format(rule_id=rule.rule_id, branch=default)
-        commits = self.pre_push_commits(repo, lines)
-        return self.pre_push_report(commits) if commits else None
+        return self.pre_push_judgement(repo, lines)[0]
+
+    def pre_push_judgement(self, repo: Path, lines: Sequence[str]) -> tuple[str | None, str | None]:
+        """(refusal or None, advisory or None) for a push's stdin lines.
+
+        The advisory is printed whether or not the push is refused: it names a
+        branch stacked on pre-rebase commits this push lands, which a correct
+        landing leaves behind and which should be rebased before it lands.
+        """
+        commits: list[DirectCommit] = []
+        if not self._allow_direct_commits:
+            rule = self._rules_by_id[RuleID.GIT_PUSH_NON_MERGE_DEFAULT]
+            for default, _local_sha, remote_sha in self._default_updates(repo, lines):
+                if not self._has_commit(repo, remote_sha):
+                    return _REMOTE_MOVED.format(rule_id=rule.rule_id, branch=default), None
+            commits = self.pre_push_commits(repo, lines)
+        relanded = self.pre_push_relandings(repo, lines)
+        defaults = [default for default, _local, _remote in self._default_updates(repo, lines)]
+        advisory = reland_advisory(relanded, defaults[0]) if defaults else None
+        finding = self._push_finding(commits, relanded)
+        if finding is None:
+            return None, advisory
+        rule = self._rules_by_id[finding[0]]
+        return (
+            f"[{rule.rule_id}] {rule.why}.\n{finding[1]}\n\n"
+            f"Fix: {rule.fix}. Full detail: hooks-daemon explain-rule {rule.rule_id}"
+        ), advisory
+
+    @staticmethod
+    def _push_finding(
+        commits: Sequence[DirectCommit], relanded: RelandReading
+    ) -> tuple[str, str] | None:
+        """(rule_id, detail) for what a push adds to the default branch, or None.
+
+        A re-landing names the branch to merge instead, so it leads; the direct
+        commits, if any, follow it in the same detail.
+        """
+        if relanded.relandings:
+            detail = describe_relandings(relanded)
+            if commits:
+                detail += "\n\n" + describe_direct_commits(commits)
+            return RuleID.GIT_PUSH_RELANDED_TOPIC, detail
+        if commits:
+            return RuleID.GIT_PUSH_NON_MERGE_DEFAULT, describe_direct_commits(commits)
+        return None
 
     @property
     def warns_only(self) -> bool:
@@ -488,40 +570,45 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             f"Fix: {rule.fix}. Full detail: hooks-daemon explain-rule {rule.rule_id}"
         )
 
-    def _state_finding(self, command: str, cwd: Path) -> tuple[str, str] | None:
-        """(rule_id, detail) for a rule only git state can decide, or None."""
+    def _state_judgement(self, command: str, cwd: Path) -> _Judgement:
+        """(rule_id, detail) for a rule only git state can decide, and any advisory."""
         ref_writes = api_ref_writes(command)
         if ref_writes and self._default_for(cwd) in ref_writes:
-            return RuleID.GH_API_DEFAULT_REF_WRITE, ""
+            return (RuleID.GH_API_DEFAULT_REF_WRITE, ""), None
         if self._resets_to_a_revision(command, cwd):
-            return RuleID.GIT_RESET_SQUASH, ""
+            return (RuleID.GIT_RESET_SQUASH, ""), None
         reapplied = reapplied_onto_default(command, cwd, self._default_for)
         if reapplied:
-            return RuleID.GIT_REAPPLY_DEFAULT, "Would re-apply: " + "; ".join(reapplied)
+            return (RuleID.GIT_REAPPLY_DEFAULT, "Would re-apply: " + "; ".join(reapplied)), None
         landings = fast_forward_landings(command, cwd, self._default_for, self._branches.remote)
         if landings:
-            return RuleID.GIT_MERGE_FF_DEFAULT, "Would fast-forward: " + "; ".join(landings)
-        if self._allow_direct_commits:
-            return None
-        moved = default_moved_before_push(command, cwd, self._default_for, self._branches.remote)
-        if moved:
-            return RuleID.GIT_PUSH_NON_MERGE_DEFAULT, _MOVED_BEFORE_PUSH + "; ".join(moved)
-        commits = self._pushed_direct_commits(command, cwd)
-        if commits:
-            return RuleID.GIT_PUSH_NON_MERGE_DEFAULT, describe_direct_commits(commits)
-        return None
+            return (RuleID.GIT_MERGE_FF_DEFAULT, "Would fast-forward: " + "; ".join(landings)), None
+        commits: list[DirectCommit] = []
+        remote = self._branches.remote
+        if not self._allow_direct_commits:
+            moved = default_moved_before_push(command, cwd, self._default_for, remote)
+            if moved:
+                detail = _MOVED_BEFORE_PUSH + "; ".join(moved)
+                return (RuleID.GIT_PUSH_NON_MERGE_DEFAULT, detail), None
+        ranges = pushed_default_ranges(command, cwd, self._default_for, remote)
+        if not ranges:
+            return None, None
+        if not self._allow_direct_commits:
+            commits = direct_commits_in_ranges(ranges, self._policy())
+        relanded = relandings_in_ranges(ranges, self._policy())
+        return self._push_finding(commits, relanded), reland_advisory(relanded, ranges[0].default)
 
-    def _finding(self, hook_input: dict[str, Any]) -> tuple[str, str] | None:
+    def _judgement(self, hook_input: dict[str, Any]) -> _Judgement:
         command = get_bash_command(hook_input)
         if not command or not _NAMES_GIT_OR_GH.search(command):
-            return None
+            return None, None
         rule_id = self._text_rule(command)
         if rule_id is not None:
-            return rule_id, ""
+            return (rule_id, ""), None
         cwd = hook_input.get(HookInputField.CWD)
         if not cwd:
-            return None
-        return self._state_finding(command, Path(str(cwd)))
+            return None, None
+        return self._state_judgement(command, Path(str(cwd)))
 
     # ------------------------------------------------------------------
     # Handler API
@@ -529,7 +616,8 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Whether the command takes any route this handler blocks."""
-        return self._finding(hook_input) is not None
+        finding, advisory = self._judgement(hook_input)
+        return finding is not None or advisory is not None
 
     def get_rules(self) -> list[Rule]:
         """Return the Rule objects backing this handler (one per route)."""
@@ -541,10 +629,13 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         In block mode, verbosity is decided per (transcript_path, rule_id) via
         the shared DisclosureTracker (Plan 00116, Decision G).
         """
-        finding = self._finding(hook_input)
+        finding, advisory = self._judgement(hook_input)
         if finding is None:
-            return GatingResult(decision=Decision.ALLOW)
+            context = [advisory] if advisory is not None else []
+            return GatingResult(decision=Decision.ALLOW, context=context)
         rule_id, detail = finding
+        if advisory is not None:
+            detail = f"{detail}\n\n{advisory}" if detail else advisory
         label = _RULE_LABELS[rule_id]
 
         if getattr(self, "_mode", _MODE_BLOCK) == _MODE_WARN:
@@ -555,6 +646,7 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
                     f"{label} lands work without a merge commit -- its commits "
                     "never become ancestors of what lands",
                     "Consider git merge --no-ff / gh pr merge --merge instead",
+                    *([advisory] if advisory is not None else []),
                 ],
                 guidance=self._warn_guidance(label),
             )
@@ -607,6 +699,14 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             "commit. Exempt: the root commit, a commit touching only the plan "
             "directory (plans and journals), and the daemon's own regenerated "
             "CLAUDE.md commit.\n"
+            "- **Re-landed topics**: a `git push` to the default branch (and the git "
+            "`pre-push` hook) carrying a commit whose `git patch-id` matches an "
+            "unmerged commit another local or remote-tracking branch holds, with the "
+            "same author and author date -- a cherry-picked or rebased copy landed "
+            "instead of the original. The refusal names the branch to merge instead. "
+            "`allow_direct_commits` does not cover it. Your own topic pushed, rebased "
+            "and merged is not refused for its stale `origin/<topic>`; a branch stacked "
+            "on it only gets a warning to rebase before it lands.\n"
             "- **Re-applied commits on the default branch**: `git cherry-pick`, "
             "`git rebase` and a rebasing `git pull` (`--rebase`, `-r` or "
             "`pull.rebase`) while the default branch is checked out. On a topic "
