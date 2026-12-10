@@ -400,6 +400,50 @@ class TestReappliedOntoDefault:
         _on_topic(clone)
         assert _reapply("git rebase topic main", clone) != []
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git rebase main",
+            "git rebase origin/main",
+            "git rebase HEAD",
+            "git rebase --onto main main",
+            "git rebase --onto=origin/main origin/main",
+        ],
+    )
+    def test_rebase_onto_head_itself_on_main_is_not_found(self, clone: Path, command: str) -> None:
+        """A rebase whose upstream (and --onto) is HEAD's own commit rewrites nothing."""
+        assert _reapply(command, clone) == []
+
+    def test_rebase_onto_its_remote_copy_with_local_commits_is_found(self, clone: Path) -> None:
+        _commit_file(clone, "src/local.py", "local work on main")
+        assert _reapply("git rebase origin/main", clone) != []
+
+    def test_rebase_of_main_behind_a_topic_is_found(self, clone: Path) -> None:
+        """Main behind the topic: the rebase fast-forwards main onto it."""
+        _topic(clone)
+        assert _reapply("git rebase topic", clone) != []
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git rebase -i topic",
+            "git rebase --exec true topic",
+            "git rebase --root",
+            "git rebase --onto origin/main topic",
+            "git rebase topic main",
+            "git rebase",
+            "git rebase no-such-ref",
+            "git fetch && git rebase topic",
+            "git checkout main && git rebase topic",
+        ],
+    )
+    def test_rebase_that_may_rewrite_main_is_still_found(self, clone: Path, command: str) -> None:
+        """Main sits on the topic's commit: any other effect, an unresolvable base
+        or an earlier git run in the command fails closed."""
+        _topic(clone)
+        run_git(clone, "reset", "--hard", "topic")
+        assert _reapply(command, clone) != []
+
     def test_rebasing_pull_of_a_topic_with_nothing_local_is_found(self, clone: Path) -> None:
         assert _reapply("git pull --rebase origin topic", clone) != []
 
