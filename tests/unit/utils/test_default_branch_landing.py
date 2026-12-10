@@ -138,6 +138,71 @@ class TestFastForwardLandings:
         assert _ff("git merge --ff-only no-such-branch", clone) == []
 
 
+def _published_topic(repo: Path) -> None:
+    """A topic one commit ahead of main, pushed to origin; main checked out."""
+    _topic(repo)
+    run_git(repo, "push", _REMOTE, "topic")
+
+
+class TestFastForwardPullsAndFetchHead:
+    """I1: a plain pull of a topic, and a merge of FETCH_HEAD, fast-forward main."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git pull origin topic",
+            "git pull --no-rebase origin topic",
+            "git pull origin topic:topic",
+            "git pull origin refs/heads/topic",
+        ],
+    )
+    def test_plain_pull_of_a_topic_is_found(self, clone: Path, command: str) -> None:
+        _published_topic(clone)
+        assert _ff(command, clone) != []
+
+    def test_pull_with_pull_ff_false_is_not_found(self, clone: Path) -> None:
+        _published_topic(clone)
+        run_git(clone, "config", "pull.ff", "false")
+        assert _ff("git pull origin topic", clone) == []
+
+    def test_pull_with_pull_ff_only_is_found_even_with_merge_ff_false(self, clone: Path) -> None:
+        _published_topic(clone)
+        run_git(clone, "config", "merge.ff", "false")
+        run_git(clone, "config", "pull.ff", "only")
+        assert _ff("git pull origin topic", clone) != []
+
+    def test_pull_of_an_unresolvable_source_fails_closed(self, clone: Path) -> None:
+        assert _ff("git pull origin not-fetched-yet", clone) != []
+
+    def test_merge_of_fetch_head_after_fetching_a_topic_is_found(self, clone: Path) -> None:
+        _published_topic(clone)
+        assert _ff("git fetch origin topic && git merge FETCH_HEAD", clone) != []
+
+    def test_ff_only_merge_of_a_fetched_topic_head_is_found(self, clone: Path) -> None:
+        _published_topic(clone)
+        run_git(clone, "fetch", _REMOTE, "topic")
+        assert _ff("git merge --ff-only FETCH_HEAD", clone) != []
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git fetch && git merge --ff-only FETCH_HEAD",
+            "git fetch origin && git merge FETCH_HEAD",
+            "git fetch origin main && git merge --ff-only FETCH_HEAD",
+        ],
+    )
+    def test_merge_of_the_fetched_default_is_a_sync(self, clone: Path, command: str) -> None:
+        _published_topic(clone)
+        assert _ff(command, clone) == []
+
+    def test_merge_of_a_fetch_head_already_on_the_remote_default_is_a_sync(
+        self, clone: Path
+    ) -> None:
+        _published_topic(clone)
+        run_git(clone, "fetch", _REMOTE)
+        assert _ff("git merge --ff-only FETCH_HEAD", clone) == []
+
+
 class TestDirectCommitsPushed:
     def test_non_merge_commit_on_main_is_found_for_implicit_push(self, clone: Path) -> None:
         _commit_file(clone, "src/a.py", "direct code commit")

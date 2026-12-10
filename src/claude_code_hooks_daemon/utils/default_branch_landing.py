@@ -75,7 +75,15 @@ _PULL_VALUED: Final[frozenset[str]] = frozenset(
     {"-s", "-X", "-j", "-o", "--strategy", "--strategy-option", "--jobs", "--depth"}
 )
 #: Names that point the default branch at itself or its upstream.
-_UPSTREAM_NAMES: Final[frozenset[str]] = frozenset({"@{u}", "@{upstream}", "FETCH_HEAD"})
+_UPSTREAM_NAMES: Final[frozenset[str]] = frozenset({"@{u}", "@{upstream}"})
+_FETCH: Final[str] = "fetch"
+_FETCH_HEAD: Final[str] = "FETCH_HEAD"
+#: The remote name meaning "this repository" to fetch and pull.
+_LOCAL_REMOTE: Final[str] = "."
+_PULL_FF_CONFIG: Final[str] = "pull.ff"
+_FETCH_VALUED: Final[frozenset[str]] = frozenset(
+    {"-j", "--jobs", "-o", "--server-option", "--depth", "--deepen", "--upload-pack"}
+)
 #: Push flags that move no branch on the remote, or only report.
 _PUSH_NON_MOVING: Final[frozenset[str]] = frozenset({"-n", "--dry-run", "-d", "--delete"})
 _PUSH_EVERY_BRANCH: Final[frozenset[str]] = frozenset({"--all", "--mirror", "--branches"})
@@ -110,19 +118,51 @@ def _resolves(repo: Path, rev: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
-def _is_sync(target: str, default: str, remote: str) -> bool:
-    return target in {default, f"{remote}/{default}", f"{remote}/{_HEAD}"} | _UPSTREAM_NAMES
+def _is_sync(repo: Path, target: str, default: str, remote: str) -> bool:
+    """Whether bringing in ``target`` only syncs the default branch with its remote copy.
+
+    By name (the branch itself, its remote copy, its upstream), or because the
+    target's commit is already on the remote default branch, so nothing lands.
+    """
+    if target in {default, f"{remote}/{default}", f"{remote}/{_HEAD}"} | _UPSTREAM_NAMES:
+        return True
+    tip = _resolves(repo, target)
+    remote_default = _remote_tip(repo, remote, default)
+    if tip is None or remote_default is None:
+        return False
+    return run_git(repo, "merge-base", "--is-ancestor", tip, remote_default).returncode == 0
 
 
-def _would_fast_forward(repo: Path, target: str, branch: str) -> bool:
-    """Whether a plain ``git merge target`` run on ``branch`` fast-forwards it."""
-    if run_git(repo, "config", "--get", _MERGE_FF_CONFIG).stdout.strip().lower() == _FALSE:
+def _ff_setting(repo: Path, keys: Sequence[str]) -> str:
+    """The first of ``keys`` set in ``repo``'s config, lower-cased, or empty."""
+    for key in keys:
+        value = run_git(repo, "config", "--get", key).stdout.strip().lower()
+        if value:
+            return value
+    return ""
+
+
+def _would_fast_forward(repo: Path, target: str, branch: str, keys: Sequence[str]) -> bool:
+    """Whether a plain merge of ``target`` run on ``branch`` fast-forwards it.
+
+    ``keys`` are the config keys that can forbid the fast-forward, most
+    specific first (``pull.ff`` before ``merge.ff`` for a pull).
+    """
+    if _ff_setting(repo, keys) == _FALSE:
         return False
     head = _resolves(repo, f"{_HEADS_PREFIX}{branch}")
     tip = _resolves(repo, target)
     if head is None or tip is None or head == tip:
         return False
     return run_git(repo, "merge-base", "--is-ancestor", head, tip).returncode == 0
+
+
+def _remote_ref(remote_name: str, refspec: str) -> str | None:
+    """The ref a fetch or pull of ``refspec`` from ``remote_name`` brings in."""
+    source = refspec.removeprefix("+").split(":", 1)[0].removeprefix(_HEADS_PREFIX)
+    if not source:
+        return None
+    return source if remote_name == _LOCAL_REMOTE else f"{remote_name}/{source}"
 
 
 def _ff_target(run: GitInvocation) -> tuple[str, bool] | None:
@@ -134,34 +174,91 @@ def _ff_target(run: GitInvocation) -> tuple[str, bool] | None:
             return None
         positionals = _positionals(arguments, _MERGE_VALUED)
         return (positionals[0], explicit) if positionals else None
-    if run.subcommand == _PULL and explicit and _NO_FF not in arguments:
+    if run.subcommand == _PULL and _NO_FF not in arguments:
         positionals = _positionals(arguments, _PULL_VALUED)
         if len(positionals) < 2:
             return None
-        source = positionals[1].removeprefix("+").split(":", 1)[0]
-        return (source, True) if source else None
+        source = _remote_ref(positionals[0], positionals[1])
+        return (source, explicit) if source else None
     return None
+
+
+def _fetched_head(site: RunSite, sites: Sequence[RunSite], default: str, remote: str) -> str:
+    """What FETCH_HEAD names when ``site`` runs, given the fetches before it in the command.
+
+    A fetch of a named ref makes it that ref's remote copy; a fetch of no ref
+    makes it the remote's default branch. With no such fetch FETCH_HEAD is
+    read from the repository as it is.
+    """
+    fetches = [
+        earlier
+        for earlier in sites
+        if earlier.repo == site.repo
+        and earlier.run.position < site.run.position
+        and earlier.run.subcommand == _FETCH
+    ]
+    if not fetches:
+        return _FETCH_HEAD
+    words = _positionals(fetches[-1].run.arguments, _FETCH_VALUED)
+    fetched_from = words[0] if words else remote
+    named = _remote_ref(fetched_from, words[1]) if len(words) > 1 else None
+    return named or f"{fetched_from}/{default}"
+
+
+@dataclass(frozen=True)
+class _Landing:
+    """What a merge or pull brings onto the branch it runs on."""
+
+    target: str
+    explicit: bool
+    #: The target names a ref the command itself fetches, or a pull's source:
+    #: if it cannot be resolved now, it cannot be judged, so it is refused.
+    must_resolve: bool
+
+
+def _landing(site: RunSite, sites: Sequence[RunSite], default: str, remote: str) -> _Landing | None:
+    wanted = _ff_target(site.run)
+    if wanted is None:
+        return None
+    target, explicit = wanted
+    must_resolve = site.run.subcommand == _PULL
+    if target == _FETCH_HEAD:
+        target = _fetched_head(site, sites, default, remote)
+        must_resolve = target != _FETCH_HEAD
+    if _is_sync(site.directory, target, default, remote):
+        return None
+    return _Landing(target=target, explicit=explicit, must_resolve=must_resolve)
 
 
 def fast_forward_landings(
     command: str, cwd: Path, default_for: DefaultResolver, remote: str
 ) -> list[str]:
-    """Each merge/pull in ``command`` that fast-forwards the default branch onto work."""
+    """Each merge/pull in ``command`` that fast-forwards the default branch onto work.
+
+    A pull's source and a FETCH_HEAD the same command fetches are judged as
+    their remote-tracking refs; one that cannot be resolved is reported (it
+    cannot be judged, so it is refused rather than allowed).
+    """
+    sites = run_sites(command, cwd)
     found: list[str] = []
-    for site in run_sites(command, cwd):
-        wanted = _ff_target(site.run)
-        if wanted is None:
-            continue
-        target, explicit = wanted
+    for site in sites:
         repo = site.directory
         default = default_for(repo)
         if default is None or default not in site.branches:
             continue
-        if _is_sync(target, default, remote):
+        landing = _landing(site, sites, default, remote)
+        if landing is None:
             continue
-        if _resolves(repo, target) is None:
+        if _resolves(repo, landing.target) is None:
+            if landing.must_resolve:
+                found.append(f"{_describe(site.run)} ({landing.target} is not fetched)")
             continue
-        if explicit or _would_fast_forward(repo, target, default):
+        keys = (
+            (_PULL_FF_CONFIG, _MERGE_FF_CONFIG)
+            if site.run.subcommand == _PULL
+            else (_MERGE_FF_CONFIG,)
+        )
+        if landing.explicit or _would_fast_forward(repo, landing.target, default, keys):
             found.append(_describe(site.run))
     return found
 
@@ -367,7 +464,7 @@ def _names_default(words: Sequence[str], default: str) -> bool:
     return any(word.removeprefix(_HEADS_PREFIX) == default for word in words)
 
 
-def _moves_default(site: RunSite, default: str, remote: str) -> bool:
+def _moves_default(site: RunSite, sites: Sequence[RunSite], default: str, remote: str) -> bool:
     """Whether ``site`` may move the local default branch onto other commits."""
     run = site.run
     arguments = run.arguments
@@ -392,10 +489,9 @@ def _moves_default(site: RunSite, default: str, remote: str) -> bool:
         return bool(words) and words[0] not in _RESET_KEEPING_HEAD
     if run.subcommand in _MOVES_CHECKED_OUT:
         return not any(argument in _SEQUENCE_EXITS for argument in arguments)
-    wanted = _ff_target(run) if run.subcommand in (_MERGE, _PULL) else None
     if run.subcommand == _MERGE and _NO_FF in arguments:
         return False
-    return wanted is not None and not _is_sync(wanted[0], default, remote)
+    return _landing(site, sites, default, remote) is not None
 
 
 def default_moved_before_push(
@@ -425,7 +521,7 @@ def default_moved_before_push(
             for earlier in sites[:index]
             if earlier.repo == push.repo
             and earlier.run.position < push.run.position
-            and _moves_default(earlier, default, remote)
+            and _moves_default(earlier, sites, default, remote)
         ]
         if movers:
             found.append(f"{_describe(movers[-1].run)}, then {_describe(push.run)}")

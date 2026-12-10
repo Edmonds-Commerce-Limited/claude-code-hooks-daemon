@@ -659,6 +659,24 @@ class TestFastForwardIntoDefaultBranch:
         hook_input = _bash_in("git merge --ff-only topic", clone)
         assert AncestryPreservingMergeHandler().matches(hook_input) is False
 
+    @pytest.mark.parametrize(
+        "command", ["git pull origin topic", "git fetch origin topic && git merge FETCH_HEAD"]
+    )
+    def test_plain_pull_and_fetch_head_landings_are_denied(self, clone: Path, command: str) -> None:
+        self._topic(clone)
+        run_git(clone, "push", "origin", "topic")
+        result = AncestryPreservingMergeHandler().handle(_bash_in(command, clone))
+        assert result.decision == Decision.DENY
+        assert result.rule == RuleID.GIT_MERGE_FF_DEFAULT
+
+    def test_checkout_main_then_ff_merge_and_push_is_denied(self, clone: Path) -> None:
+        self._topic(clone)
+        run_git(clone, "checkout", "topic")
+        command = "git checkout main && git merge --ff-only topic && git push origin main"
+        result = AncestryPreservingMergeHandler().handle(_bash_in(command, clone))
+        assert result.decision == Decision.DENY
+        assert result.rule == RuleID.GIT_MERGE_FF_DEFAULT
+
 
 class TestPushGuard:
     def test_default_allow_direct_commits_is_off(self) -> None:
