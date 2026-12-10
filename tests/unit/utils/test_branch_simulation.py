@@ -10,6 +10,7 @@ Every test builds a real repository under ``tmp_path``.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -175,6 +176,24 @@ class TestRunSites:
 
     def test_a_site_carries_the_directory_it_runs_in(self, repo: Path) -> None:
         assert _site("git merge main", repo, "merge").directory == repo
+
+
+class TestRunSitesJudgedSubcommands:
+    """Plan 00655: with none of the caller's judged subcommands present, no git runs."""
+
+    def test_no_judged_run_reads_no_repository_state(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise AssertionError(f"spawned a process: {args}")
+
+        monkeypatch.setattr(subprocess, "Popen", refuse)
+        assert run_sites("git checkout main && git status", repo, frozenset({"push"})) == []
+
+    def test_a_judged_run_keeps_every_site_for_the_simulation(self, repo: Path) -> None:
+        sites = run_sites("git checkout main && git push", repo, frozenset({"push"}))
+        assert [site.run.subcommand for site in sites] == ["checkout", "push"]
+        assert sites[1].branches == frozenset({_DEFAULT})
 
 
 class TestRebaseBranch:

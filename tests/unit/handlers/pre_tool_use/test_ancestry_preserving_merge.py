@@ -12,6 +12,7 @@ and `gh pr merge --rebase`.
 from __future__ import annotations
 
 import dataclasses
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -872,3 +873,30 @@ class TestForgeSettingCommands:
             AncestryPreservingMergeHandler().matches(_bash("gh repo edit --enable-merge-commit"))
             is False
         )
+
+
+class TestHotPathReadsNoRepositoryState:
+    """Plan 00655: a command no state rule judges spawns no git (per-Bash CPU budget)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ls -la",
+            "git status --short",
+            "git log --oneline -5",
+            "git fetch origin && git diff",
+            "git checkout -b topic && git commit -m work",
+            "gh pr list",
+            "gh api repos/o/r/pulls",
+        ],
+    )
+    def test_no_process_is_spawned(
+        self, clone: Path, command: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        handler = AncestryPreservingMergeHandler()
+
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise AssertionError(f"spawned a process: {args}")
+
+        monkeypatch.setattr(subprocess, "Popen", refuse)
+        assert handler.matches(_bash_in(command, clone)) is False

@@ -235,15 +235,22 @@ def _apply(state: _State, switch: _Switch, certain: bool) -> _State:
     return _State(current=state.current | moved.current, previous=state.previous | moved.previous)
 
 
-def run_sites(command: str, cwd: Path) -> list[RunSite]:
+def run_sites(command: str, cwd: Path, judged: frozenset[str] | None = None) -> list[RunSite]:
     """Every executable git run of ``command`` in every directory it may run in.
 
     Each carries the branches it may run on, given the switches earlier in the
     command in the same repository (keyed by working-tree top level, so a
     ``git -C`` into another repository or worktree moves only that one).
+
+    ``judged`` names the subcommands the caller reads; when the command runs
+    none of them, no repository state is read and no site is returned. Reading
+    a site's branches spawns git, so a caller that judges only some runs keeps
+    every other Bash call off that cost (the per-call hot-path CPU budget).
     """
     runs = executable_git_runs(command)
     if not runs:
+        return []
+    if judged is not None and not any(run.subcommand in judged for run in runs):
         return []
     operators = {step.position: step.operator for step in simple_commands(command)}
     located: list[_Located] = []

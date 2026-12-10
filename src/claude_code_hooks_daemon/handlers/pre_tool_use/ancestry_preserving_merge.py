@@ -291,6 +291,9 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
     ),
 )
 
+#: Every route runs git or gh; a command naming neither is decided before any parsing.
+_NAMES_GIT_OR_GH: Final[re.Pattern[str]] = re.compile(r"git|gh", re.IGNORECASE)
+
 #: How a rule reads in a warn-mode advisory.
 _RULE_LABELS: Final[dict[str, str]] = {
     RuleID.GIT_MERGE_SQUASH: "git merge --squash",
@@ -448,8 +451,8 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
 
     def _state_finding(self, command: str, cwd: Path) -> tuple[str, str] | None:
         """(rule_id, detail) for a rule only git state can decide, or None."""
-        default = self._default_for(cwd)
-        if default is not None and default in api_ref_writes(command):
+        ref_writes = api_ref_writes(command)
+        if ref_writes and self._default_for(cwd) in ref_writes:
             return RuleID.GH_API_DEFAULT_REF_WRITE, ""
         if self._resets_to_a_revision(command, cwd):
             return RuleID.GIT_RESET_SQUASH, ""
@@ -471,7 +474,7 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
 
     def _finding(self, hook_input: dict[str, Any]) -> tuple[str, str] | None:
         command = get_bash_command(hook_input)
-        if not command:
+        if not command or not _NAMES_GIT_OR_GH.search(command):
             return None
         rule_id = self._text_rule(command)
         if rule_id is not None:

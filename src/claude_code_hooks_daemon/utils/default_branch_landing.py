@@ -239,6 +239,11 @@ def _landing(site: RunSite, sites: Sequence[RunSite], default: str, remote: str)
     return _Landing(target=target, explicit=explicit, must_resolve=must_resolve)
 
 
+#: The runs each reading judges; a command with none of them reads no git state.
+_LANDING_RUNS: Final[frozenset[str]] = frozenset({_MERGE, _PULL})
+_PUSH_RUNS: Final[frozenset[str]] = frozenset({_PUSH})
+
+
 def fast_forward_landings(
     command: str, cwd: Path, default_for: DefaultResolver, remote: str
 ) -> list[str]:
@@ -248,7 +253,7 @@ def fast_forward_landings(
     their remote-tracking refs; one that cannot be resolved is reported (it
     cannot be judged, so it is refused rather than allowed).
     """
-    sites = run_sites(command, cwd)
+    sites = run_sites(command, cwd, _LANDING_RUNS)
     found: list[str] = []
     for site in sites:
         repo = site.directory
@@ -454,7 +459,7 @@ def direct_commits_pushed(
 ) -> list[DirectCommit]:
     """The non-exempt non-merge commits ``command``'s pushes add to the default branch."""
     found: dict[str, DirectCommit] = {}
-    for site in run_sites(command, cwd):
+    for site in run_sites(command, cwd, _PUSH_RUNS):
         if site.run.subcommand != _PUSH:
             continue
         repo = site.directory
@@ -560,6 +565,9 @@ def _pull_rebase_requested(run: GitInvocation, repo: Path) -> bool:
     return bool(configured) and configured != _FALSE
 
 
+_REAPPLYING_RUNS: Final[frozenset[str]] = frozenset({_CHERRY_PICK, _REBASE, _PULL})
+
+
 def _reapplies(run: GitInvocation, repo: Path, default: str) -> bool:
     if run.subcommand in (_CHERRY_PICK, _REBASE):
         return not any(argument in _SEQUENCE_EXITS for argument in run.arguments)
@@ -569,8 +577,8 @@ def _reapplies(run: GitInvocation, repo: Path, default: str) -> bool:
 def reapplied_onto_default(command: str, cwd: Path, default_for: DefaultResolver) -> list[str]:
     """Each cherry-pick, rebase or rebasing pull ``command`` runs on the default branch."""
     found: list[str] = []
-    for site in run_sites(command, cwd):
-        if site.run.subcommand not in (_CHERRY_PICK, _REBASE, _PULL):
+    for site in run_sites(command, cwd, _REAPPLYING_RUNS):
+        if site.run.subcommand not in _REAPPLYING_RUNS:
             continue
         default = default_for(site.directory)
         if default is None or default not in _rewritten_branches(site):
@@ -651,7 +659,7 @@ def default_moved_before_push(
     remote copy add no direct commit and do not count; a commit made earlier
     in the command is left to the push-time hook.
     """
-    sites = run_sites(command, cwd)
+    sites = run_sites(command, cwd, _PUSH_RUNS)
     found: list[str] = []
     for index, push in enumerate(sites):
         if push.run.subcommand != _PUSH:
