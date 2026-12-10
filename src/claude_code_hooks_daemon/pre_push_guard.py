@@ -127,10 +127,9 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
     apply_handler_options(handler, handler_options(block))
     handler._branches = config.branches
     handler._project_layout = ProjectLayout.from_config(config)
-    commits = handler.pre_push_commits(project_root, lines)
-    if not commits:
+    report = handler.pre_push_finding(project_root, lines)
+    if report is None:
         return 0
-    report = handler.pre_push_report(commits)
     if handler.warns_only:
         print(f"hooks-daemon pre-push: WARNING (mode: warn): {report}", file=sys.stderr)
         return 0

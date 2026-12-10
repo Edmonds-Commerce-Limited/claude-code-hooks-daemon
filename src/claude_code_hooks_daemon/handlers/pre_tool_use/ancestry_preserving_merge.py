@@ -294,6 +294,15 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
 #: Every route runs git or gh; a command naming neither is decided before any parsing.
 _NAMES_GIT_OR_GH: Final[re.Pattern[str]] = re.compile(r"git|gh", re.IGNORECASE)
 
+#: An all-zero sha in a pre-push line: no object (a delete, or a ref the remote lacks).
+_ZERO_SHA: Final[set[str]] = {"0"}
+
+#: The pre-push refusal when the remote's default branch is at a commit this clone lacks.
+_REMOTE_MOVED: Final[str] = (
+    "[{rule_id}] The remote's {branch} has moved since this clone last fetched it: "
+    "git fetch, merge it with a merge commit, then push."
+)
+
 #: How a rule reads in a warn-mode advisory.
 _RULE_LABELS: Final[dict[str, str]] = {
     RuleID.GIT_MERGE_SQUASH: "git merge --squash",
@@ -408,33 +417,60 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             command, cwd, self._default_for, self._branches.remote, self._policy()
         )
 
-    def pre_push_commits(self, repo: Path, lines: Sequence[str]) -> list[DirectCommit]:
-        """The direct commits a git pre-push hook's stdin lines add to the default branch.
+    def _default_updates(self, repo: Path, lines: Sequence[str]) -> list[tuple[str, str, str]]:
+        """(default, local sha, remote sha) for each pre-push line updating the default branch.
 
         Each line is ``<local ref> <local sha> <remote ref> <remote sha>``. A delete
-        (all-zero local sha) and a push to any ref but the default branch add
-        nothing. The remote's sha is the base when this clone has it; otherwise
-        the whole first-parent line is judged (fail closed), as the PreToolUse
-        push reading does with no fetched base.
+        (all-zero local sha), a creation (all-zero remote sha: the remote has no
+        default branch yet, so the push lands nothing on one) and a push to any
+        other ref are not updates.
         """
-        if self._allow_direct_commits:
-            return []
         default = self._default_for(repo)
         if default is None:
             return []
-        found: dict[str, DirectCommit] = {}
+        updates: list[tuple[str, str, str]] = []
         for line in lines:
             words = line.split()
             if len(words) != _PRE_PUSH_FIELDS:
                 continue
             _local_ref, local_sha, remote_ref, remote_sha = words
-            if set(local_sha) == {"0"} or remote_ref != f"refs/heads/{default}":
+            if _ZERO_SHA in (set(local_sha), set(remote_sha)):
                 continue
-            known = run_git(repo, "cat-file", "-e", f"{remote_sha}^{{commit}}").returncode == 0
-            base = remote_sha if set(remote_sha) != {"0"} and known else None
-            for commit in direct_commits_in_range(repo, local_sha, base, self._policy()):
+            if remote_ref == f"refs/heads/{default}":
+                updates.append((default, local_sha, remote_sha))
+        return updates
+
+    @staticmethod
+    def _has_commit(repo: Path, sha: str) -> bool:
+        return run_git(repo, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+
+    def pre_push_commits(self, repo: Path, lines: Sequence[str]) -> list[DirectCommit]:
+        """The direct commits a git pre-push hook's stdin lines add to the default branch.
+
+        Only updates whose remote sha this clone has are judged; one it lacks
+        is a remote that moved since the last fetch, which ``pre_push_finding``
+        refuses whole rather than listing commits against a stale base.
+        """
+        if self._allow_direct_commits:
+            return []
+        found: dict[str, DirectCommit] = {}
+        for _default, local_sha, remote_sha in self._default_updates(repo, lines):
+            if not self._has_commit(repo, remote_sha):
+                continue
+            for commit in direct_commits_in_range(repo, local_sha, remote_sha, self._policy()):
                 found.setdefault(commit.sha, commit)
         return list(found.values())
+
+    def pre_push_finding(self, repo: Path, lines: Sequence[str]) -> str | None:
+        """What the pre-push hook reports for a push's stdin lines, or None to let it through."""
+        if self._allow_direct_commits:
+            return None
+        rule = self._rules_by_id[RuleID.GIT_PUSH_NON_MERGE_DEFAULT]
+        for default, _local_sha, remote_sha in self._default_updates(repo, lines):
+            if not self._has_commit(repo, remote_sha):
+                return _REMOTE_MOVED.format(rule_id=rule.rule_id, branch=default)
+        commits = self.pre_push_commits(repo, lines)
+        return self.pre_push_report(commits) if commits else None
 
     @property
     def warns_only(self) -> bool:

@@ -111,13 +111,29 @@ class TestPrePushCommits:
         line = f"(delete) {_ZERO} refs/heads/main {_remote_main(project)}"
         assert handler.pre_push_commits(project, [line]) == []
 
-    def test_unknown_remote_sha_judges_whole_line(self, project: Path) -> None:
+    def test_unknown_remote_sha_is_reported_as_a_moved_remote(self, project: Path) -> None:
         tip = _commit(project, "src/direct.py", "direct")
-        found = AncestryPreservingMergeHandler().pre_push_commits(
+        report = AncestryPreservingMergeHandler().pre_push_finding(
             project, [_line(tip, "refs/heads/main", "1" * 40)]
         )
-        assert tip in [commit.sha for commit in found]
-        assert all(commit.base_unknown for commit in found)
+        assert report is not None
+        assert "The remote's main has moved" in report
+        assert "git fetch" in report
+        assert tip[:7] not in report
+
+    def test_creating_the_default_branch_on_the_remote_is_allowed(self, project: Path) -> None:
+        tip = _commit(project, "src/direct.py", "direct")
+        handler = AncestryPreservingMergeHandler()
+        assert handler.pre_push_finding(project, [_line(tip, "refs/heads/main", _ZERO)]) is None
+
+    def test_a_direct_commit_finding_lists_the_commit(self, project: Path) -> None:
+        base = _remote_main(project)
+        tip = _commit(project, "src/direct.py", "direct")
+        report = AncestryPreservingMergeHandler().pre_push_finding(
+            project, [_line(tip, "refs/heads/main", base)]
+        )
+        assert report is not None
+        assert tip[:7] in report
 
     def test_allow_direct_commits_finds_nothing(self, project: Path) -> None:
         base = _remote_main(project)
@@ -181,6 +197,32 @@ def _push(root: Path) -> subprocess.CompletedProcess[str]:
 
 
 class TestRealPush:
+    def test_first_push_to_an_empty_remote_is_allowed(self, project: Path, tmp_path: Path) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        fresh = tmp_path / "fresh.git"
+        _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(fresh))
+        _git(project, "remote", "add", "fresh", str(fresh))
+        _commit(project, "src/direct.py", "direct")
+        result = _git(project, "push", "fresh", "main", check=False)
+        assert result.returncode == 0, result.stderr
+
+    def test_push_over_an_unfetched_remote_move_is_refused(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        other = tmp_path / "other"
+        _git(tmp_path, "clone", "--quiet", str(tmp_path / "origin.git"), str(other))
+        for key, value in _IDENTITY:
+            _git(other, "config", key, value)
+        _commit(other, "src/elsewhere.py", "elsewhere")
+        _git(other, "push", "--quiet", "origin", "main")
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        _merge_topic(project)
+        result = _git(project, "push", "--force", "origin", "main", check=False)
+        assert result.returncode != 0
+        assert "The remote's main has moved" in result.stderr
+
     def test_direct_commit_push_is_refused(self, project: Path) -> None:
         install_pre_push_hook(project)
         _real_launcher(project)
