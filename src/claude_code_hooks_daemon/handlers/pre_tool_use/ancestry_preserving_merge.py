@@ -52,7 +52,11 @@ from claude_code_hooks_daemon.utils.default_branch_landing import (
     invocation_directories,
     reapplied_onto_default,
 )
-from claude_code_hooks_daemon.utils.forge_settings import enabling_command
+from claude_code_hooks_daemon.utils.forge_settings import (
+    api_merge_method,
+    api_ref_writes,
+    enabling_command,
+)
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 from claude_code_hooks_daemon.utils.shell_segmentation import strip_inert_spans
@@ -80,14 +84,21 @@ _GIT_MERGE_SQUASH_PATTERN = re.compile(
     rf"{GIT_INVOCATION}merge\b{_SEGMENT}--squash\b",
     re.IGNORECASE,
 )
+# gh pr merge's flags are case-sensitive; its short boolean flags (-d, -m, -r,
+# -s) may be clustered (`-ds`).
+_GH_PR_MERGE: Final[str] = r"(?i:\bgh\s+pr\s+merge\b)"
 _GH_PR_MERGE_SQUASH_PATTERN = re.compile(
-    rf"\bgh\s+pr\s+merge\b{_SEGMENT}--squash\b",
-    re.IGNORECASE,
+    rf"{_GH_PR_MERGE}{_SEGMENT}(?:(?i:--squash\b)|\s-[dmr]*s[dmr]*(?=\s|$))",
 )
 _GH_PR_MERGE_REBASE_PATTERN = re.compile(
-    rf"\bgh\s+pr\s+merge\b{_SEGMENT}--rebase\b",
-    re.IGNORECASE,
+    rf"{_GH_PR_MERGE}{_SEGMENT}(?:(?i:--rebase\b)|\s-[dms]*r[dms]*(?=\s|$))",
 )
+
+#: The rule a squash/rebase merge through `gh api` breaks, by its merge method.
+_API_MERGE_RULES: Final[dict[str, str]] = {
+    "squash": RuleID.GH_PR_MERGE_SQUASH,
+    "rebase": RuleID.GH_PR_MERGE_REBASE,
+}
 
 # SINGLE SOURCE OF TRUTH for the text-matched merge spellings: (pattern,
 # rule_id), first match wins in both matches() and handle().
@@ -168,6 +179,14 @@ _REAPPLY_VERBOSE = (
     "  sync the default branch with git pull --ff-only.\n\n"
     "Cherry-pick and rebase on your own topic branch stay allowed."
 )
+_REF_WRITE_VERBOSE = (
+    "WHY THIS MATTERS:\n"
+    "A gh api write to git/refs/heads/<default branch> moves the default branch "
+    "to any commit (with force=true, exactly like a force push) or deletes it. "
+    "No merge commit records what lands (issue #629).\n\n"
+    "USE INSTEAD:\n"
+    "  push a branch and land it with gh pr merge --merge <number>"
+)
 _FORGE_VERBOSE = (
     "WHY THIS MATTERS:\n"
     "Squash or rebase merging, a required linear history, or force pushes on the "
@@ -203,8 +222,7 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
     ),
     (
         RuleID.GIT_REBASE_SQUASH,
-        "a `git rebase` that rewrites its todo list (--autosquash, a scripted "
-        "sequence editor)",
+        "a `git rebase` that rewrites its todo list (--autosquash, a scripted " "sequence editor)",
         "Re-lands the topic under new shas; history no longer says what happened",
         "Keep the commits as they are and land with git merge --no-ff",
         _SQUASH_ROUTE_VERBOSE,
@@ -252,6 +270,13 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
         "Leave the setting and ask the repository owner",
         _FORGE_VERBOSE,
     ),
+    (
+        RuleID.GH_API_DEFAULT_REF_WRITE,
+        "a `gh api` write (PATCH, POST, DELETE) to git/refs/heads/<default branch>",
+        "Moves the default branch like a force push, with no merge commit",
+        "Push a branch and land it with gh pr merge --merge",
+        _REF_WRITE_VERBOSE,
+    ),
 )
 
 #: How a rule reads in a warn-mode advisory.
@@ -266,6 +291,7 @@ _RULE_LABELS: Final[dict[str, str]] = {
     RuleID.GIT_PUSH_NON_MERGE_DEFAULT: "a push of non-merge commits to the default branch",
     RuleID.GIT_REAPPLY_DEFAULT: "a cherry-pick or rebase on the default branch",
     RuleID.FORGE_LINEAR_SETTING: "a forge setting that linearises history",
+    RuleID.GH_API_DEFAULT_REF_WRITE: "a gh api write to the default branch's ref",
 }
 
 #: How many offending commits a push denial lists before summarising.
@@ -326,6 +352,9 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         for pattern, rule_id in _MERGE_SPELLING_RULES:
             if any(pattern.search(segment) for segment in segments):
                 return rule_id
+        merge_method = api_merge_method(command)
+        if merge_method is not None:
+            return _API_MERGE_RULES[merge_method]
         route = squash_route(command)
         if route is not None:
             return _SQUASH_ROUTE_RULES[route]
@@ -364,6 +393,9 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
 
     def _state_finding(self, command: str, cwd: Path) -> tuple[str, str] | None:
         """(rule_id, detail) for a rule only git state can decide, or None."""
+        default = self._default_for(cwd)
+        if default is not None and default in api_ref_writes(command):
+            return RuleID.GH_API_DEFAULT_REF_WRITE, ""
         if self._resets_to_a_revision(command, cwd):
             return RuleID.GIT_RESET_SQUASH, ""
         reapplied = reapplied_onto_default(command, cwd, self._default_for)
@@ -484,7 +516,13 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             "setting `allow_squash_merge`, `allow_rebase_merge`, "
             "`required_linear_history` or `allow_force_pushes` on. These are the "
             "owner's decision; `forge_settings_advisor` names any already on at "
-            "session start.\n\n"
+            "session start. The same switches in GraphQL (`squashMergeAllowed`, "
+            "`rebaseMergeAllowed`, `requiresLinearHistory`, `allowsForcePushes`) "
+            "are blocked too.\n"
+            "- **API merges and ref moves**: `gh pr merge -s`/`-r`, a `gh api` merge of "
+            "`pulls/<n>/merge` with `merge_method` squash or rebase (or GraphQL "
+            "`mergeMethod: SQUASH|REBASE`), and any non-GET `gh api` call to "
+            "`git/refs/heads/<default branch>`.\n\n"
             "**Use instead**:\n"
             "```\n"
             "git merge --no-ff <branch>      # merge commit, preserves ancestry\n"
@@ -498,7 +536,8 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             "agent.\n\n"
             "**Not covered**: a squash or rebase merge pressed in the GitHub web "
             "UI; the daemon sees tool calls, not browser clicks, which is why the "
-            "forge settings themselves matter."
+            "forge settings themselves matter; and a `gh api` body sent with "
+            "`--input <file>`, which the daemon cannot read."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
