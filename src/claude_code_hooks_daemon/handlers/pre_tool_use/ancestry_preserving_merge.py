@@ -63,6 +63,7 @@ from claude_code_hooks_daemon.utils.forge_settings import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
+from claude_code_hooks_daemon.utils.path_predicates import path_exists
 from claude_code_hooks_daemon.utils.shell_segmentation import strip_inert_spans
 from claude_code_hooks_daemon.utils.squash_routes import (
     SquashRoute,
@@ -394,7 +395,9 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         """Whether a mode-less ``git reset <word>`` names a commit other than HEAD's."""
         for run, word in ambiguous_reset_invocations(command):
             for repo in invocation_directories(run, cwd):
-                if (repo / word).exists():
+                # Unstattable: fall through to rev-parse, which blocks only a
+                # word that names a commit other than HEAD.
+                if path_exists(repo / word, unreadable_means=False):
                     continue
                 target = run_git(repo, "rev-parse", "--verify", "--quiet", f"{word}^{{commit}}")
                 head = run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD")
