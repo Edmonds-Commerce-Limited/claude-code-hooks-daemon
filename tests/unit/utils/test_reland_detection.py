@@ -11,6 +11,7 @@ Every test builds a real repository with a bare "remote" under ``tmp_path``.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -80,6 +81,21 @@ def _topic(repo: Path, name: str = "topic", path: str = "src/feature.py") -> str
     sha = _commit_file(repo, path, f"{name} work")
     run_git(repo, "checkout", _DEFAULT)
     return sha
+
+
+def _commit_dated(repo: Path, rel_path: str, text: str, date: str) -> str:
+    """Commit ``text`` to ``rel_path`` with author date ``date`` (an ISO 8601 stamp)."""
+    path = repo / rel_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{text}\n", encoding="utf-8")
+    run_git(repo, "add", rel_path)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", f"{text} at {date}"],
+        check=True,
+        capture_output=True,
+        env={**os.environ, "GIT_AUTHOR_DATE": date},
+    )
+    return _sha(repo, "HEAD")
 
 
 def _merge(repo: Path, branch: str) -> None:
@@ -155,6 +171,36 @@ class TestRelandedCommits:
         _topic(clone)
         _commit_file(clone, "src/feature.py", "a different change")
         assert _reading(clone).relandings == ()
+
+    def test_same_change_made_independently_on_two_branches_is_not_found(self, clone: Path) -> None:
+        """Equal patches written separately carry different author dates: not a copy."""
+        for name, date in (
+            ("fix-x", "2026-01-01T10:00:00+0000"),
+            ("fix-y", "2026-01-02T10:00:00+0000"),
+        ):
+            run_git(clone, "checkout", "-b", name, _DEFAULT)
+            _commit_dated(clone, "src/shared.py", "the same fix", date)
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "fix-x")
+        assert _reading(clone).relandings == ()
+
+    def test_same_change_by_another_author_is_not_found(self, clone: Path) -> None:
+        _topic(clone, "fix-x", "src/shared.py")
+        run_git(clone, "checkout", "-b", "fix-y", _DEFAULT)
+        (clone / "src").mkdir(exist_ok=True)
+        (clone / "src/shared.py").write_text("fix-x work\n", encoding="utf-8")
+        run_git(clone, "add", "src/shared.py")
+        run_git(clone, "-c", "user.name=someone else", "commit", "-m", "fix-x work")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "fix-y")
+        assert _reading(clone).relandings == ()
+
+    def test_cherry_pick_keeps_the_author_so_is_still_found(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "topic", _DEFAULT)
+        original = _commit_dated(clone, "src/feature.py", "dated", "2026-01-01T10:00:00+0000")
+        run_git(clone, "checkout", _DEFAULT)
+        run_git(clone, "cherry-pick", "-x", "topic")
+        assert [r.original for r in _reading(clone).relandings] == [original]
 
     def test_empty_commits_are_not_matched(self, clone: Path) -> None:
         run_git(clone, "checkout", "-b", "topic", _DEFAULT)

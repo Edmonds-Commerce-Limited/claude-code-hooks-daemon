@@ -17,8 +17,11 @@ The reading, shared by the PreToolUse push guard and the git pre-push hook:
   that the pushed tip does NOT hold. That is the unmerged work on other
   branches, newest first, capped at ``cap``; a capped window is reported, never
   passed over in silence.
-* **Match**: a new commit whose ``git patch-id --stable`` equals a candidate's
-  is a re-landing of that candidate. Patch-ids are computed only for commits
+* **Match**: a new commit whose ``git patch-id --stable`` equals a candidate's,
+  and whose author name, email and author date equal the candidate's too, is a
+  re-landing of that candidate. ``git cherry-pick`` and ``git rebase`` keep all
+  three; the same change written separately on two branches carries a different
+  author date, so it is not mistaken for a copy. Patch-ids are computed only for commits
   whose changed-path set some commit on the other side shares (equal patches
   change equal paths), by ONE ``git diff-tree --stdin`` fed to ONE
   ``git patch-id``, not a process per commit.
@@ -59,6 +62,7 @@ _HEADS: Final[str] = "refs/heads/"
 _REMOTES: Final[str] = "refs/remotes/"
 _SHORT_SHA: Final[int] = 12
 _LISTED: Final[int] = 10
+_FIELD: Final[str] = "\x1f"
 
 
 @dataclass(frozen=True)
@@ -139,6 +143,30 @@ def _patch_ids(repo: Path, shas: Sequence[str]) -> dict[str, str]:
     return found
 
 
+def _authorship(repo: Path, shas: Sequence[str]) -> dict[str, str]:
+    """``{sha: author name, email and raw author date}`` from ONE ``git log --no-walk``.
+
+    Empty when git cannot answer, so nothing matches: the reading fails open.
+    """
+    result = run_git(
+        repo,
+        "log",
+        "--no-walk=unsorted",
+        "--date=raw",
+        f"--format=%H{_FIELD}%an{_FIELD}%ae{_FIELD}%ad",
+        "--stdin",
+        stdin_text="".join(f"{sha}\n" for sha in shas),
+    )
+    if result.returncode != 0:
+        logger.debug("reland reading skipped: git log of authors failed: %s", result.stderr.strip())
+        return {}
+    found: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        sha, _, author = line.partition(_FIELD)
+        found[sha] = author
+    return found
+
+
 def _is_default_copy(refname: str, default: str) -> bool:
     if refname == f"{_HEADS}{default}":
         return True
@@ -211,15 +239,21 @@ def relanded_commits(
     if not new:
         return RelandReading(window_capped=capped)
     ids = _patch_ids(repo, [commit[0] for commit in (*new, *candidates)])
-    originals: dict[str, str] = {}
+    originals: dict[str, list[str]] = {}
     for commit in candidates:
         patch_id = ids.get(commit[0])
         if patch_id is not None:
-            originals.setdefault(patch_id, commit[0])
+            originals.setdefault(patch_id, []).append(commit[0])
+    pairs = [(commit, originals.get(ids.get(commit[0], ""), [])) for commit in new]
+    pairs = [(commit, shas) for commit, shas in pairs if shas]
+    if not pairs:
+        return RelandReading(window_capped=capped)
+    authors = _authorship(repo, [sha for commit, shas in pairs for sha in (commit[0], *shas)])
     relandings: list[Relanding] = []
-    for sha, _parents, subject, _paths in new:
-        original = originals.get(ids.get(sha, ""))
-        if original is not None and original != sha:
+    for (sha, _parents, subject, _paths), shas in pairs:
+        author = authors.get(sha)
+        original = next((o for o in shas if o != sha and authors.get(o) == author), None)
+        if author is not None and original is not None:
             relandings.append(
                 Relanding(
                     sha=sha,
