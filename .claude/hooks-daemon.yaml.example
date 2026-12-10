@@ -897,6 +897,10 @@ handlers:
       enabled: true  # Advisory only, never removes; silent when there are none
       priority: 72
 
+    forge_settings_advisor:  # Name GitHub settings that undo merge-commit landings: squash/rebase merges, linear history, force pushes (issue #629)
+      enabled: true  # Advisory only, new sessions only; reads gh api once a day, silent and logged when gh is unavailable
+      priority: 72
+
     workflow_linter_advisor:  # Suggest the actions-qa-ci workflow linter when workflows exist and none uses it (Plan 00621)
       enabled: true  # Advisory only, new sessions only; links the release page, prints no install command
       priority: 72

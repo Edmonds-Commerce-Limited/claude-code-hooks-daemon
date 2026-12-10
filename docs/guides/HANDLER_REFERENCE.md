@@ -1208,7 +1208,9 @@ handlers:
 - squash/rebase merges: `git merge --squash`, `gh pr merge --squash`, `gh pr merge --rebase`;
 - local squash routes: a `git rebase` that rewrites its todo list (`--autosquash`, a scripted `GIT_SEQUENCE_EDITOR` / `-c sequence.editor`, `--exec`), `git commit --fixup`/`--squash`, `git reset --soft`/`--mixed` to an older commit followed by a commit, and a bare `git reset --soft` on the default branch;
 - fast-forward landings (blocked) while the default branch is checked out: `git merge --ff-only`, `git merge --ff`, a plain `git merge` that would fast-forward, `git pull --ff-only <remote> <branch>`;
-- a `git push` whose new first-parent commits on the default branch include a non-merge commit, except the root commit, a commit touching only the plan directory, and the daemon's own regenerated CLAUDE.md commit.
+- a `git push` whose new first-parent commits on the default branch include a non-merge commit, except the root commit, a commit touching only the plan directory, and the daemon's own regenerated CLAUDE.md commit;
+- re-applied commits while the default branch is checked out: `git cherry-pick`, `git rebase`, and a rebasing `git pull` (`--rebase`, `-r` or `pull.rebase`);
+- forge settings that linearise history: `gh repo edit --enable-squash-merge`/`--enable-rebase-merge`, and a `gh api` write switching on `allow_squash_merge`, `allow_rebase_merge`, `required_linear_history` or `allow_force_pushes`. The companion SessionStart advisory `forge_settings_advisor` names any of these already on (read through `gh api`, cached for a day, silent and logged when `gh` is unavailable).
 
 **Options:**
 
@@ -1219,9 +1221,9 @@ handlers:
 
 **No escape hatch.** `allow_direct_commits` re-enables direct commits only; squash, rebase merges and fast-forward landings stay blocked.
 
-**Always allowed:** `git merge --no-ff`, `gh pr merge --merge`, a plain `git rebase <branch>` on your own topic branch, `--ff-only` on any other branch, and syncing the default branch with its own remote copy (`git pull --ff-only`, `git merge --ff-only origin/main`).
+**Always allowed:** `git merge --no-ff`, `gh pr merge --merge`, `git rebase` and `git cherry-pick` on your own topic branch, `--ff-only` on any other branch, and syncing the default branch with its own remote copy (`git pull --ff-only`, `git merge --ff-only origin/main`).
 
-**Not covered:** a squash or rebase merge performed through the GitHub web UI. The daemon sees tool calls, not browser clicks.
+**Not covered:** a squash or rebase merge performed through the GitHub web UI. The daemon sees tool calls, not browser clicks, which is why `forge_settings_advisor` checks the settings themselves.
 
 **Example trigger:**
 

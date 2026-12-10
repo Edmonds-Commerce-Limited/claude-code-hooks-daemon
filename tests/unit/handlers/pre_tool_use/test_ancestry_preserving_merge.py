@@ -391,9 +391,9 @@ class TestGetRules:
     def handler(self) -> AncestryPreservingMergeHandler:
         return AncestryPreservingMergeHandler()
 
-    def test_returns_eight_rules(self, handler: AncestryPreservingMergeHandler) -> None:
+    def test_returns_ten_rules(self, handler: AncestryPreservingMergeHandler) -> None:
         rules = handler.get_rules()
-        assert len(rules) == 8
+        assert len(rules) == 10
         assert all(isinstance(rule, Rule) for rule in rules)
 
     def test_rule_ids_match_constants(self, handler: AncestryPreservingMergeHandler) -> None:
@@ -406,6 +406,8 @@ class TestGetRules:
             RuleID.GIT_RESET_SQUASH,
             RuleID.GIT_MERGE_FF_DEFAULT,
             RuleID.GIT_PUSH_NON_MERGE_DEFAULT,
+            RuleID.GIT_REAPPLY_DEFAULT,
+            RuleID.FORGE_LINEAR_SETTING,
         }
         actual = {rule.rule_id for rule in handler.get_rules()}
         assert actual == expected
@@ -702,5 +704,47 @@ class TestAcceptanceCoverage:
     def test_every_rule_has_a_deny_acceptance_test(self) -> None:
         tests = AncestryPreservingMergeHandler().get_acceptance_tests()
         joined = " ".join(t.command for t in tests if t.expected_decision == Decision.DENY)
-        for spelling in ("--autosquash", "--fixup", "reset --soft", "--ff-only", "push"):
+        for spelling in (
+            "--autosquash",
+            "--fixup",
+            "reset --soft",
+            "--ff-only",
+            "push",
+            "cherry-pick",
+            "--enable-squash-merge",
+        ):
             assert spelling in joined
+
+
+class TestReapplyOntoDefaultBranch:
+    @pytest.mark.parametrize(
+        "command", ["git cherry-pick HEAD", "git rebase origin/main", "git pull --rebase"]
+    )
+    def test_reapplying_on_main_is_denied(self, clone: Path, command: str) -> None:
+        handler = AncestryPreservingMergeHandler()
+        hook_input = _bash_in(command, clone)
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).rule == RuleID.GIT_REAPPLY_DEFAULT
+
+    def test_reapplying_on_a_topic_branch_is_allowed(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "topic")
+        hook_input = _bash_in("git cherry-pick HEAD", clone)
+        assert AncestryPreservingMergeHandler().matches(hook_input) is False
+
+
+class TestForgeSettingCommands:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh repo edit --enable-squash-merge",
+            "gh api -X PATCH repos/o/r -F allow_rebase_merge=true",
+            "gh api -X PUT repos/o/r/branches/main/protection -F required_linear_history=true",
+        ],
+    )
+    def test_enabling_a_linearising_setting_is_denied(self, command: str) -> None:
+        handler = AncestryPreservingMergeHandler()
+        assert handler.matches(_bash(command)) is True
+        assert handler.handle(_bash(command)).rule == RuleID.FORGE_LINEAR_SETTING
+
+    def test_enabling_merge_commits_is_allowed(self) -> None:
+        assert AncestryPreservingMergeHandler().matches(_bash("gh repo edit --enable-merge-commit")) is False

@@ -300,7 +300,7 @@ class RuleID:
     STOP_CONFIRMATION_QUESTION: str = "R-STOP-CONFIRMATION-QUESTION"
 
     # ------------------------------------------------------------------
-    # ancestry_preserving_merge handler — 8 rules (one per route, issue #629)
+    # ancestry_preserving_merge handler — 10 rules (one per route, issue #629)
     # ------------------------------------------------------------------
 
     #: git merge --squash — severs ancestry, git branch -d refuses forever.
@@ -326,6 +326,12 @@ class RuleID:
 
     #: git push adding a non-merge commit to the default branch (issue #629).
     GIT_PUSH_NON_MERGE_DEFAULT: str = "R-GIT-PUSH-NON-MERGE-DEFAULT"
+
+    #: git cherry-pick / rebase / rebasing pull while the default branch is checked out.
+    GIT_REAPPLY_DEFAULT: str = "R-GIT-REAPPLY-DEFAULT"
+
+    #: gh command switching on squash/rebase merges, linear history or force pushes.
+    FORGE_LINEAR_SETTING: str = "R-FORGE-LINEAR-SETTING"
 
     # ------------------------------------------------------------------
     # git_message_backtick handler

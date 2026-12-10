@@ -50,7 +50,9 @@ from claude_code_hooks_daemon.utils.default_branch_landing import (
     direct_commits_pushed,
     fast_forward_landings,
     invocation_directories,
+    reapplied_onto_default,
 )
+from claude_code_hooks_daemon.utils.forge_settings import enabling_command
 from claude_code_hooks_daemon.utils.git_sync import current_branch, resolve_default_branch
 from claude_code_hooks_daemon.utils.shell_segmentation import strip_inert_spans
 from claude_code_hooks_daemon.utils.squash_routes import (
@@ -155,6 +157,26 @@ _PUSH_VERBOSE = (
     "decision, not an agent's."
 )
 
+_REAPPLY_VERBOSE = (
+    "WHY THIS MATTERS:\n"
+    "A cherry-pick, a rebase or a rebasing pull run on the default branch puts "
+    "re-applied copies of commits onto it under new shas: the original topic "
+    "never reads as merged, and no merge commit records the landing (issue #629).\n\n"
+    "USE INSTEAD:\n"
+    "  land the topic with git merge --no-ff <branch> / gh pr merge --merge <number>;\n"
+    "  sync the default branch with git pull --ff-only.\n\n"
+    "Cherry-pick and rebase on your own topic branch stay allowed."
+)
+_FORGE_VERBOSE = (
+    "WHY THIS MATTERS:\n"
+    "Squash or rebase merging, a required linear history, or force pushes on the "
+    "default branch let the forge undo merge-commit landings on its own side "
+    "(issue #629). Changing these settings is the repository owner's decision.\n\n"
+    "USE INSTEAD:\n"
+    "  leave the setting as it is and ask the owner; merge commits only:\n"
+    "  gh repo edit --enable-merge-commit"
+)
+
 # SINGLE SOURCE OF TRUTH for get_rules(): (rule_id, blocked, why, fix, verbose).
 _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
     (
@@ -215,6 +237,22 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
         "Push a branch and land it with gh pr merge --merge",
         _PUSH_VERBOSE,
     ),
+    (
+        RuleID.GIT_REAPPLY_DEFAULT,
+        "`git cherry-pick`, `git rebase` or `git pull --rebase` while the default branch "
+        "is checked out",
+        "Puts re-applied copies of commits onto the default branch",
+        "Land with git merge --no-ff; sync with git pull --ff-only",
+        _REAPPLY_VERBOSE,
+    ),
+    (
+        RuleID.FORGE_LINEAR_SETTING,
+        "a `gh` command enabling squash/rebase merges, required linear history or force "
+        "pushes",
+        "Lets the forge undo merge-commit landings; the owner's decision",
+        "Leave the setting and ask the repository owner",
+        _FORGE_VERBOSE,
+    ),
 )
 
 #: How a rule reads in a warn-mode advisory.
@@ -227,6 +265,8 @@ _RULE_LABELS: Final[dict[str, str]] = {
     RuleID.GIT_RESET_SQUASH: "git reset then git commit",
     RuleID.GIT_MERGE_FF_DEFAULT: "a fast-forward of the default branch",
     RuleID.GIT_PUSH_NON_MERGE_DEFAULT: "a push of non-merge commits to the default branch",
+    RuleID.GIT_REAPPLY_DEFAULT: "a cherry-pick or rebase on the default branch",
+    RuleID.FORGE_LINEAR_SETTING: "a forge setting that linearises history",
 }
 
 #: How many offending commits a push denial lists before summarising.
@@ -288,7 +328,9 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             if any(pattern.search(segment) for segment in segments):
                 return rule_id
         route = squash_route(command)
-        return _SQUASH_ROUTE_RULES[route] if route is not None else None
+        if route is not None:
+            return _SQUASH_ROUTE_RULES[route]
+        return RuleID.FORGE_LINEAR_SETTING if enabling_command(command) else None
 
     def _default_for(self, repo: Path) -> str | None:
         return resolve_default_branch(self._branches, repo)
@@ -320,6 +362,9 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         """(rule_id, detail) for a rule only git state can decide, or None."""
         if self._soft_resets_default(command, cwd):
             return RuleID.GIT_RESET_SQUASH, ""
+        reapplied = reapplied_onto_default(command, cwd, self._default_for)
+        if reapplied:
+            return RuleID.GIT_REAPPLY_DEFAULT, "Would re-apply: " + "; ".join(reapplied)
         landings = fast_forward_landings(command, cwd, self._default_for, self._branches.remote)
         if landings:
             return RuleID.GIT_MERGE_FF_DEFAULT, "Would fast-forward: " + "; ".join(landings)
@@ -425,7 +470,17 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             "first-parent commits on the default branch include a non-merge "
             "commit. Exempt: the root commit, a commit touching only the plan "
             "directory (plans and journals), and the daemon's own regenerated "
-            "CLAUDE.md commit.\n\n"
+            "CLAUDE.md commit.\n"
+            "- **Re-applied commits on the default branch**: `git cherry-pick`, "
+            "`git rebase` and a rebasing `git pull` (`--rebase`, `-r` or "
+            "`pull.rebase`) while the default branch is checked out. On a topic "
+            "branch they stay allowed.\n"
+            "- **Forge settings that linearise history**: `gh repo edit "
+            "--enable-squash-merge`/`--enable-rebase-merge`, and a `gh api` write "
+            "setting `allow_squash_merge`, `allow_rebase_merge`, "
+            "`required_linear_history` or `allow_force_pushes` on. These are the "
+            "owner's decision; `forge_settings_advisor` names any already on at "
+            "session start.\n\n"
             "**Use instead**:\n"
             "```\n"
             "git merge --no-ff <branch>      # merge commit, preserves ancestry\n"
@@ -438,7 +493,8 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             "only with the owner's approval for this repository -- never by an "
             "agent.\n\n"
             "**Not covered**: a squash or rebase merge pressed in the GitHub web "
-            "UI; the daemon sees tool calls, not browser clicks."
+            "UI; the daemon sees tool calls, not browser clicks, which is why the "
+            "forge settings themselves matter."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
@@ -558,6 +614,22 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
                     "untracked/; bash -n -c only parses the push, which would only "
                     "ever reach that local bare remote."
                 ),
+            ),
+            deny(
+                "git cherry-pick on the default branch",
+                f"bash -n -c 'git -C {_FF_REPO} cherry-pick topic'",
+                "Blocks re-applying a commit onto a checked-out default branch (issue #629)",
+                setup_commands=[_FF_SETUP],
+                cleanup_commands=[f"rm -rf {_FF_REPO}"],
+                safety_notes=(
+                    "The setup builds a throwaway repository under untracked/ with main "
+                    "checked out; bash -n -c only parses the cherry-pick."
+                ),
+            ),
+            deny(
+                "gh repo edit --enable-squash-merge",
+                "bash -n -c 'gh repo edit --enable-squash-merge'",
+                "Blocks switching on a forge setting that linearises history (issue #629)",
             ),
             allow(
                 "git merge --no-ff is not blocked",
