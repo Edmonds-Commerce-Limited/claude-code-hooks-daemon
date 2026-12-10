@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.utils.default_branch_landing import (
     LandingPolicy,
     direct_commits_pushed,
     fast_forward_landings,
+    reapplied_onto_default,
 )
 from tests.support.git_fixtures import commit_content, run_git
 
@@ -245,3 +246,50 @@ class TestDirectCommitsPushed:
         found = direct_commits_pushed("git push", clone, _default_for, _REMOTE, _POLICY)
         assert found[0].subject == "direct code commit"
         assert found[0].paths == ("src/a.py",)
+
+
+def _reapply(command: str, cwd: Path) -> list[str]:
+    return reapplied_onto_default(command, cwd, _default_for)
+
+
+class TestReappliedOntoDefault:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git cherry-pick abc1234",
+            "git cherry-pick -x topic",
+            "git rebase topic",
+            "git rebase -i HEAD~2",
+            "git pull --rebase",
+            "git pull -r origin main",
+            "git pull --rebase=merges origin topic",
+            "git -c pull.rebase=true pull",
+        ],
+    )
+    def test_reapplying_on_main_is_found(self, clone: Path, command: str) -> None:
+        assert _reapply(command, clone) != []
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git rebase --abort",
+            "git rebase --quit",
+            "git cherry-pick --abort",
+            "git pull --rebase=false",
+            "git pull --no-rebase",
+            "git pull",
+            "git pull --ff-only",
+            "echo git cherry-pick abc1234",
+        ],
+    )
+    def test_non_reapplying_commands_on_main_are_not_found(self, clone: Path, command: str) -> None:
+        assert _reapply(command, clone) == []
+
+    def test_plain_pull_with_pull_rebase_configured_is_found(self, clone: Path) -> None:
+        run_git(clone, "config", "pull.rebase", "true")
+        assert _reapply("git pull", clone) != []
+
+    @pytest.mark.parametrize("command", ["git cherry-pick abc1234", "git rebase main", "git pull --rebase"])
+    def test_reapplying_on_a_topic_branch_is_not_found(self, clone: Path, command: str) -> None:
+        run_git(clone, "checkout", "-b", "topic")
+        assert _reapply(command, clone) == []

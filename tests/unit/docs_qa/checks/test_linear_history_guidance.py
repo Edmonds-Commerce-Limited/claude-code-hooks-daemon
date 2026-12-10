@@ -106,7 +106,12 @@ class TestStages:
 
     @pytest.mark.parametrize(
         "rel_path",
-        ["CLAUDE/Plan/00001-x/PLAN.md", "RELEASES/v1.0.0.md", "CHANGELOG.md", "CLAUDE/UPGRADES/x.md"],
+        [
+            "CLAUDE/Plan/00001-x/PLAN.md",
+            "RELEASES/v1.0.0.md",
+            "CHANGELOG.md",
+            "CLAUDE/UPGRADES/x.md",
+        ],
     )
     def test_historical_records_are_not_judged(self, tmp_path: Path, rel_path: str) -> None:
         path = tmp_path / rel_path

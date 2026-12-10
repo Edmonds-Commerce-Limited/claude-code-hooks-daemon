@@ -44,9 +44,7 @@ STATEMENT: Final[str] = (
 
 _DEFAULT_BRANCH: Final[str] = r"(?:`?main`?|`?master`?|(?:the\s+)?default\s+branch)"
 _ADVICE_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
-    re.compile(
-        rf"\bfast[- ]forward(?:s|ed|ing)?\s+(?:the\s+)?{_DEFAULT_BRANCH}\b", re.IGNORECASE
-    ),
+    re.compile(rf"\bfast[- ]forward(?:s|ed|ing)?\s+(?:the\s+)?{_DEFAULT_BRANCH}\b", re.IGNORECASE),
     re.compile(r"\bhistory\s+linear\b|\blinear\s+history\b", re.IGNORECASE),
     re.compile(r"\bmoves?\s+(?:only\s+)?by\s+fast[- ]forward", re.IGNORECASE),
 )

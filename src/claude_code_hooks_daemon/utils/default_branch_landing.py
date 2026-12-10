@@ -8,6 +8,9 @@ readings back it, each taking the git runs a command makes (with the ``cd`` /
   default branch that would fast-forward it onto other work. Syncing the
   default branch with its own remote copy (``git pull --ff-only``,
   ``git merge --ff-only origin/main``) lands nobody's work and is not one.
+* :func:`reapplied_onto_default` -- a ``git cherry-pick``, ``git rebase`` or
+  rebasing ``git pull`` run while the default branch is checked out: each
+  puts re-applied copies of commits onto it.
 * :func:`direct_commits_pushed` -- the non-merge commits a ``git push`` would
   add to the remote default branch, walked first-parent from the pushed tip
   down to the remote-tracking tip. A merge's second-parent history is the
@@ -272,3 +275,56 @@ def direct_commits_pushed(
                     if not _exempt(parents, subject, paths, policy):
                         found.setdefault(sha, DirectCommit(sha=sha, subject=subject, paths=paths))
     return list(found.values())
+
+
+_CHERRY_PICK: Final[str] = "cherry-pick"
+_REBASE: Final[str] = "rebase"
+#: Options that end or abandon a sequence rather than re-apply anything.
+_SEQUENCE_EXITS: Final[frozenset[str]] = frozenset({"--abort", "--quit"})
+_PULL_REBASE_LONG: Final[str] = "--rebase"
+_PULL_REBASE_SHORT: Final[str] = "-r"
+_PULL_NO_REBASE: Final[frozenset[str]] = frozenset({"--no-rebase", "--rebase=false"})
+_PULL_REBASE_CONFIG: Final[str] = "pull.rebase"
+_CONFIG_FLAG: Final[str] = "-c"
+
+
+def _pull_rebases(run: GitInvocation, repo: Path) -> bool:
+    """Whether the pull ``run`` rebases: by flag, by ``-c``, or by repository config."""
+    arguments = run.arguments
+    if any(argument in _PULL_NO_REBASE for argument in arguments):
+        return False
+    if any(
+        argument in (_PULL_REBASE_LONG, _PULL_REBASE_SHORT)
+        or argument.startswith(f"{_PULL_REBASE_LONG}=")
+        for argument in arguments
+    ):
+        return True
+    options = run.global_options
+    for index, option in enumerate(options):
+        if option == _CONFIG_FLAG and index + 1 < len(options):
+            key, _, value = options[index + 1].partition("=")
+            if key.lower() == _PULL_REBASE_CONFIG:
+                return value.lower() != _FALSE
+    configured = run_git(repo, "config", "--get", _PULL_REBASE_CONFIG).stdout.strip().lower()
+    return bool(configured) and configured != _FALSE
+
+
+def _reapplies(run: GitInvocation, repo: Path) -> bool:
+    if run.subcommand in (_CHERRY_PICK, _REBASE):
+        return not any(argument in _SEQUENCE_EXITS for argument in run.arguments)
+    return run.subcommand == _PULL and _pull_rebases(run, repo)
+
+
+def reapplied_onto_default(command: str, cwd: Path, default_for: DefaultResolver) -> list[str]:
+    """Each cherry-pick, rebase or rebasing pull ``command`` runs on the default branch."""
+    found: list[str] = []
+    for run in executable_git_runs(command):
+        if run.subcommand not in (_CHERRY_PICK, _REBASE, _PULL):
+            continue
+        for repo in invocation_directories(run, cwd):
+            default = default_for(repo)
+            if default is None or current_branch(repo) != default:
+                continue
+            if _reapplies(run, repo):
+                found.append(f"git {run.subcommand} {' '.join(run.arguments)}".strip())
+    return found
