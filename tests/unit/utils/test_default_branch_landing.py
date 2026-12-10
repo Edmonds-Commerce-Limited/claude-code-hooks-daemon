@@ -1,0 +1,247 @@
+"""Tests for default_branch_landing: how work reaches the default branch (issue #629).
+
+Owner rule: a landing on the default branch is a merge commit. Two readings of
+a command against real git state back that rule:
+
+* ``fast_forward_landings`` -- a ``git merge``/``git pull`` that would move the
+  default branch by fast-forward onto someone's work;
+* ``direct_commits_pushed`` -- the non-merge commits a ``git push`` would add to
+  the remote default branch, first-parent, minus the commits the rule exempts.
+
+Every test builds a real repository with a bare "remote" under ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.utils.default_branch_landing import (
+    LandingPolicy,
+    direct_commits_pushed,
+    fast_forward_landings,
+)
+from tests.support.git_fixtures import commit_content, run_git
+
+_REMOTE = "origin"
+_DEFAULT = "main"
+_PLAN_DIR = "CLAUDE/Plan"
+_GENERATED = "Auto: hooks daemon regenerated CLAUDE.md handler guidance"
+_POLICY = LandingPolicy(plan_dir=_PLAN_DIR, generated_claude_md_subject=_GENERATED)
+
+
+def _default_for(_repo: Path) -> str | None:
+    return _DEFAULT
+
+
+def _identity(repo: Path) -> None:
+    run_git(repo, "config", "user.email", "t@t")
+    run_git(repo, "config", "user.name", "tester")
+    run_git(repo, "config", "commit.gpgsign", "false")
+
+
+def _commit_file(repo: Path, rel_path: str, message: str) -> None:
+    path = repo / rel_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{message}\n", encoding="utf-8")
+    run_git(repo, "add", rel_path)
+    run_git(repo, "commit", "-m", message)
+
+
+@pytest.fixture
+def clone(tmp_path: Path) -> Path:
+    """A clone on ``main`` in sync with a bare ``origin`` holding one root commit."""
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    run_git(seed, "init", "-b", _DEFAULT)
+    _identity(seed)
+    commit_content(seed, "root")
+    bare = tmp_path / "remote.git"
+    run_git(tmp_path, "clone", "--bare", str(seed), str(bare))
+    work = tmp_path / "work"
+    run_git(tmp_path, "clone", str(bare), str(work))
+    _identity(work)
+    return work
+
+
+def _topic(repo: Path, name: str = "topic") -> None:
+    """A topic branch one commit ahead of main; main stays checked out."""
+    run_git(repo, "checkout", "-b", name)
+    commit_content(repo, f"{name} work")
+    run_git(repo, "checkout", _DEFAULT)
+
+
+def _ff(command: str, cwd: Path) -> list[str]:
+    return fast_forward_landings(command, cwd, _default_for, _REMOTE)
+
+
+def _pushed(command: str, cwd: Path, policy: LandingPolicy = _POLICY) -> list[str]:
+    return [
+        found.sha for found in direct_commits_pushed(command, cwd, _default_for, _REMOTE, policy)
+    ]
+
+
+class TestFastForwardLandings:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git merge --ff-only topic",
+            "git merge --ff topic",
+            "git merge topic",
+            "git pull --ff-only . topic",
+        ],
+    )
+    def test_fast_forward_of_main_onto_a_topic_is_found(self, clone: Path, command: str) -> None:
+        _topic(clone)
+        assert _ff(command, clone) != []
+
+    def test_found_through_dash_c_from_another_directory(self, clone: Path, tmp_path: Path) -> None:
+        _topic(clone)
+        assert _ff(f"git -C {clone} merge --ff-only topic", tmp_path) != []
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git merge --no-ff topic",
+            "git merge --ff-only origin/main",
+            "git merge --ff-only main",
+            "git pull --ff-only",
+            "git pull --ff-only origin main",
+            "git pull",
+            "git merge --abort",
+            "echo git merge --ff-only topic",
+        ],
+    )
+    def test_merge_commits_and_syncs_are_not_found(self, clone: Path, command: str) -> None:
+        _topic(clone)
+        assert _ff(command, clone) == []
+
+    def test_plain_merge_that_cannot_fast_forward_is_not_found(self, clone: Path) -> None:
+        _topic(clone)
+        commit_content(clone, "main moved on")
+        assert _ff("git merge topic", clone) == []
+
+    def test_plain_merge_with_merge_ff_false_is_not_found(self, clone: Path) -> None:
+        _topic(clone)
+        run_git(clone, "config", "merge.ff", "false")
+        assert _ff("git merge topic", clone) == []
+
+    def test_fast_forward_on_a_topic_branch_is_not_found(self, clone: Path) -> None:
+        _topic(clone, "other")
+        run_git(clone, "checkout", "-b", "work-branch")
+        assert _ff("git merge --ff-only other", clone) == []
+
+    def test_unknown_target_is_not_found(self, clone: Path) -> None:
+        assert _ff("git merge --ff-only no-such-branch", clone) == []
+
+
+class TestDirectCommitsPushed:
+    def test_non_merge_commit_on_main_is_found_for_implicit_push(self, clone: Path) -> None:
+        _commit_file(clone, "src/a.py", "direct code commit")
+        assert len(_pushed("git push", clone)) == 1
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git push origin main",
+            "git push origin HEAD:main",
+            "git push origin +main:refs/heads/main",
+            "git push -u origin main",
+            "git push --force-with-lease origin main",
+        ],
+    )
+    def test_explicit_refspecs_naming_main_are_found(self, clone: Path, command: str) -> None:
+        _commit_file(clone, "src/a.py", "direct code commit")
+        assert len(_pushed(command, clone)) == 1
+
+    def test_pushing_a_topic_onto_main_from_the_topic_is_found(self, clone: Path) -> None:
+        _topic(clone)
+        run_git(clone, "checkout", "topic")
+        assert len(_pushed("git push origin HEAD:main", clone)) == 1
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git push origin topic",
+            "git push --dry-run origin main",
+            "git push --delete origin topic",
+            "git push origin :topic",
+            "git push --tags",
+            "echo git push origin main",
+        ],
+    )
+    def test_pushes_that_do_not_move_main_are_not_found(self, clone: Path, command: str) -> None:
+        _commit_file(clone, "src/a.py", "direct code commit")
+        assert _pushed(command, clone) == []
+
+    def test_a_merge_commit_landing_is_not_found(self, clone: Path) -> None:
+        _topic(clone)
+        run_git(clone, "merge", "--no-ff", "-m", "Merge topic", "topic")
+        assert _pushed("git push origin main", clone) == []
+
+    def test_commits_behind_a_merge_second_parent_are_not_counted(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "topic")
+        _commit_file(clone, "src/one.py", "topic one")
+        _commit_file(clone, "src/two.py", "topic two")
+        run_git(clone, "checkout", _DEFAULT)
+        run_git(clone, "merge", "--no-ff", "-m", "Merge topic", "topic")
+        assert _pushed("git push", clone) == []
+
+    def test_plan_directory_only_commit_is_exempt(self, clone: Path) -> None:
+        _commit_file(clone, f"{_PLAN_DIR}/00001-x/PLAN.md", "plan")
+        _commit_file(clone, f"{_PLAN_DIR}/00001-x/JOURNAL/entry.md", "journal")
+        assert _pushed("git push origin main", clone) == []
+
+    def test_commit_touching_plan_dir_and_code_is_found(self, clone: Path) -> None:
+        (clone / "src").mkdir()
+        (clone / "src" / "a.py").write_text("x\n", encoding="utf-8")
+        plan = clone / _PLAN_DIR / "00001-x"
+        plan.mkdir(parents=True)
+        (plan / "PLAN.md").write_text("x\n", encoding="utf-8")
+        run_git(clone, "add", "-A")
+        run_git(clone, "commit", "-m", "mixed")
+        assert len(_pushed("git push origin main", clone)) == 1
+
+    def test_configured_plan_directory_is_honoured(self, clone: Path) -> None:
+        _commit_file(clone, "docs/plans/00001-x/PLAN.md", "plan")
+        policy = LandingPolicy(plan_dir="docs/plans/", generated_claude_md_subject=_GENERATED)
+        assert _pushed("git push origin main", clone, policy) == []
+        assert len(_pushed("git push origin main", clone)) == 1
+
+    def test_generated_claude_md_commit_is_exempt(self, clone: Path) -> None:
+        _commit_file(clone, "CLAUDE.md", _GENERATED)
+        assert _pushed("git push origin main", clone) == []
+
+    def test_generated_subject_on_other_files_is_found(self, clone: Path) -> None:
+        _commit_file(clone, "src/a.py", _GENERATED)
+        assert len(_pushed("git push origin main", clone)) == 1
+
+    def test_only_the_new_commits_are_judged(self, clone: Path) -> None:
+        _commit_file(clone, "src/a.py", "already pushed")
+        run_git(clone, "push", "origin", _DEFAULT)
+        _topic(clone)
+        run_git(clone, "merge", "--no-ff", "-m", "Merge topic", "topic")
+        assert _pushed("git push origin main", clone) == []
+
+    def test_root_commit_is_exempt(self, tmp_path: Path) -> None:
+        bare = tmp_path / "empty.git"
+        run_git(tmp_path, "init", "--bare", "-b", _DEFAULT, str(bare))
+        work = tmp_path / "fresh"
+        work.mkdir()
+        run_git(work, "init", "-b", _DEFAULT)
+        _identity(work)
+        run_git(work, "remote", "add", _REMOTE, str(bare))
+        _commit_file(work, "README.md", "initial commit")
+        assert _pushed("git push -u origin main", work) == []
+        _commit_file(work, "src/a.py", "second, direct")
+        assert len(_pushed("git push -u origin main", work)) == 1
+
+    def test_unresolvable_source_is_not_found(self, clone: Path) -> None:
+        assert _pushed("git push origin no-such-branch:main", clone) == []
+
+    def test_found_commit_carries_subject_and_paths(self, clone: Path) -> None:
+        _commit_file(clone, "src/a.py", "direct code commit")
+        found = direct_commits_pushed("git push", clone, _default_for, _REMOTE, _POLICY)
+        assert found[0].subject == "direct code commit"
+        assert found[0].paths == ("src/a.py",)

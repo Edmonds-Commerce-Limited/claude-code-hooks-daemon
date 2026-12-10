@@ -730,8 +730,8 @@ class TestClaudeMdInjectorAutoCommit:
         must succeed.
         """
         from claude_code_hooks_daemon.core.claude_md_injector import (
-            _COMMIT_MESSAGE_GENERATED,
             _COMMIT_MESSAGE_WITH_USER_EDITS,
+            COMMIT_MESSAGE_GENERATED,
             ClaudeMdInjector,
         )
 
@@ -754,7 +754,7 @@ class TestClaudeMdInjectorAutoCommit:
             check=False,
         ).stdout.strip()
         assert message in (
-            _COMMIT_MESSAGE_GENERATED,
+            COMMIT_MESSAGE_GENERATED,
             _COMMIT_MESSAGE_WITH_USER_EDITS.strip(),
         ), f"unexpected auto-commit message: {message!r}"
 

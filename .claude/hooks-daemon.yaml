@@ -442,11 +442,12 @@ handlers:
       enabled: true
       priority: 20
 
-    ancestry_preserving_merge: # Blocks git merge --squash / gh pr merge --squash|--rebase (Plan 00207)
-      enabled: true
+    ancestry_preserving_merge: # Landings are merge commits: blocks squash routes, ff landings on main,
+      enabled: true            # and pushes of direct commits to main (Plan 00207, issue #629)
       priority: 19
       options:
         mode: block             # Block ancestry-severing merges (use --no-ff / gh pr merge --merge)
+        allow_direct_commits: false  # Switch on only with the owner's approval for this repository
 
     merge_to_main_approval: # A human approves the parent-to-main merge when
       enabled: true          # worktree.merge_to_main_requires_human_approval is true (Plan 00367);

@@ -300,7 +300,7 @@ class RuleID:
     STOP_CONFIRMATION_QUESTION: str = "R-STOP-CONFIRMATION-QUESTION"
 
     # ------------------------------------------------------------------
-    # ancestry_preserving_merge handler — 3 rules (one per severing spelling)
+    # ancestry_preserving_merge handler — 8 rules (one per route, issue #629)
     # ------------------------------------------------------------------
 
     #: git merge --squash — severs ancestry, git branch -d refuses forever.
@@ -311,6 +311,21 @@ class RuleID:
 
     #: gh pr merge --rebase — GitHub's rebase-merge integration button.
     GH_PR_MERGE_REBASE: str = "R-GH-PR-MERGE-REBASE"
+
+    #: git rebase rewriting its todo list (--autosquash, scripted sequence editor, --exec).
+    GIT_REBASE_SQUASH: str = "R-GIT-REBASE-SQUASH"
+
+    #: git commit --fixup / --squash — a commit made only to be folded away.
+    GIT_COMMIT_SQUASH: str = "R-GIT-COMMIT-SQUASH"
+
+    #: git reset --soft/--mixed then git commit, or a bare reset --soft on the default branch.
+    GIT_RESET_SQUASH: str = "R-GIT-RESET-SQUASH"
+
+    #: git merge/pull fast-forwarding the default branch onto other work (issue #629).
+    GIT_MERGE_FF_DEFAULT: str = "R-GIT-MERGE-FF-DEFAULT"
+
+    #: git push adding a non-merge commit to the default branch (issue #629).
+    GIT_PUSH_NON_MERGE_DEFAULT: str = "R-GIT-PUSH-NON-MERGE-DEFAULT"
 
     # ------------------------------------------------------------------
     # git_message_backtick handler

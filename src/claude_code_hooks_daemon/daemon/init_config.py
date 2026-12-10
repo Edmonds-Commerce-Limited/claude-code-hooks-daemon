@@ -312,7 +312,7 @@ class ConfigTemplate:
             "    git_message_backtick: {enabled: true, priority: 20}  "
             "# Block backticks in a double-quoted git -m (bash executes them)\n"
             "    ancestry_preserving_merge: {enabled: true, priority: 19}  "
-            "# Block squash/rebase merges that sever ancestry\n"
+            "# Landings are merge commits: squash routes, ff landings, direct pushes\n"
             "    merge_to_main_approval: {enabled: true, priority: 20}  "
             "# A human approves a parent-to-main merge when worktree.merge_to_main_requires_human_approval is true\n"
             "    human_approval_check: {enabled: true, priority: 21, options: {mode: advise, coordinator_seats_only: true}}  "
