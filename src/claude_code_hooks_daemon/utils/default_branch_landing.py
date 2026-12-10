@@ -87,6 +87,12 @@ _FETCH_VALUED: Final[frozenset[str]] = frozenset(
 #: Push flags that move no branch on the remote, or only report.
 _PUSH_NON_MOVING: Final[frozenset[str]] = frozenset({"-n", "--dry-run", "-d", "--delete"})
 _PUSH_EVERY_BRANCH: Final[frozenset[str]] = frozenset({"--all", "--mirror", "--branches"})
+_REPO_OPTION: Final[str] = "--repo"
+_PUSH_DEFAULT_CONFIG: Final[str] = "push.default"
+_PUSH_SIMPLE: Final[str] = "simple"
+_PUSH_NOTHING: Final[str] = "nothing"
+_PUSH_MATCHING: Final[str] = "matching"
+_PUSH_TO_UPSTREAM: Final[frozenset[str]] = frozenset({"upstream", "tracking"})
 _PUSH_VALUED: Final[frozenset[str]] = frozenset(
     {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
 )
@@ -111,6 +117,9 @@ class DirectCommit:
     sha: str
     subject: str
     paths: tuple[str, ...]
+    #: True when the remote's default branch was not fetched, so the commit's
+    #: whole first-parent history was judged rather than only what is new.
+    base_unknown: bool = False
 
 
 def _resolves(repo: Path, rev: str) -> str | None:
@@ -267,38 +276,130 @@ def _describe(run: GitInvocation) -> str:
     return f"git {run.subcommand} {' '.join(run.arguments)}".strip()
 
 
-def _pushed_sources(
-    arguments: Sequence[str], branch: Branch, default: str
-) -> tuple[str | None, list[str]] | None:
-    """The remote named and every source pushed onto the default branch.
+def _push_remote_option(arguments: Sequence[str]) -> str | None:
+    """The value of ``--repo``, in either spelling, or None."""
+    for index, argument in enumerate(arguments):
+        if argument.startswith(f"{_REPO_OPTION}="):
+            return argument.split("=", 1)[1]
+        if argument == _REPO_OPTION and index + 1 < len(arguments):
+            return arguments[index + 1]
+    return None
 
-    ``branch`` is the branch the push runs on (None: detached), which may be
-    a branch an earlier switch in the same command checks out, so HEAD is
-    spelled as that branch's ref rather than read from the repository now.
-    """
-    head = f"{_HEADS_PREFIX}{branch}" if branch is not None else _HEAD
-    if any(argument in _PUSH_NON_MOVING for argument in arguments):
+
+def _config(repo: Path, key: str) -> str:
+    return run_git(repo, "config", "--get", key).stdout.strip()
+
+
+def _remote_name(repo: Path, named: str) -> str:
+    """``named`` as a configured remote: itself, or the remote whose URL it is."""
+    listed = run_git(repo, "config", "--get-regexp", r"^remote\..*\.url$")
+    for line in listed.stdout.splitlines():
+        key, _, url = line.partition(" ")
+        name = key.removeprefix("remote.").removesuffix(".url")
+        if named in (name, url):
+            return name
+    return named
+
+
+def _default_push_remote(repo: Path, branch: Branch, fallback: str) -> str:
+    """The remote a push naming none goes to, as git chooses it."""
+    keys = [f"branch.{branch}.pushRemote", "remote.pushDefault", f"branch.{branch}.remote"]
+    if branch is None:
+        keys = ["remote.pushDefault"]
+    for key in keys:
+        value = _config(repo, key)
+        if value:
+            return value
+    return fallback
+
+
+def _qualified(ref: str) -> str:
+    return ref if ref.startswith("refs/") else f"{_HEADS_PREFIX}{ref}"
+
+
+def _glob_source(source: str, destination: str, default: str) -> str | None:
+    """The source a ``*`` refspec pushes onto the default branch, or None."""
+    target = f"{_HEADS_PREFIX}{default}"
+    prefix, _, suffix = _qualified(destination).partition("*")
+    if not (target.startswith(prefix) and target.endswith(suffix)):
         return None
-    positionals = _positionals(arguments, _PUSH_VALUED)
-    remote = positionals[0] if positionals else None
-    refspecs = positionals[1:]
-    if any(argument in _PUSH_EVERY_BRANCH for argument in arguments):
-        return remote, [default]
-    if not refspecs:
-        if "--tags" in arguments or branch != default:
-            return remote, []
-        return remote, [head]
+    matched = target[len(prefix) : len(target) - len(suffix)]
+    return _qualified(source).replace("*", matched, 1)
+
+
+def _refspec_sources(refspecs: Sequence[str], branch: Branch, head: str, default: str) -> list[str]:
+    """Every source among ``refspecs`` whose destination is the default branch."""
     sources: list[str] = []
     for refspec in refspecs:
         source, _, destination = refspec.removeprefix("+").partition(":")
         if not source:
             continue
         destination = destination or source
+        if "*" in destination:
+            globbed = _glob_source(source, destination, default)
+            if globbed is not None:
+                sources.append(globbed)
+            continue
         if destination == _HEAD:
             destination = branch or _HEAD
         if destination.removeprefix(_HEADS_PREFIX) == default:
             sources.append(head if source == _HEAD else source)
-    return remote, sources
+    return sources
+
+
+def _implicit_sources(
+    repo: Path, remote: str, branch: Branch, head: str, default: str
+) -> list[str]:
+    """What a push naming no refspec sends onto the default branch.
+
+    ``remote.<name>.push`` refspecs first, else ``push.default`` (git's
+    default, ``simple``, pushes the branch to its own name).
+    """
+    configured = run_git(repo, "config", "--get-all", f"remote.{remote}.push").stdout.split()
+    if configured:
+        return _refspec_sources(configured, branch, head, default)
+    mode = _config(repo, _PUSH_DEFAULT_CONFIG).lower() or _PUSH_SIMPLE
+    if mode == _PUSH_NOTHING:
+        return []
+    if mode == _PUSH_MATCHING:
+        own = f"{_HEADS_PREFIX}{default}"
+        return [own] if _resolves(repo, own) is not None else []
+    if branch is None:
+        return []
+    if mode in _PUSH_TO_UPSTREAM:
+        merge = _config(repo, f"branch.{branch}.merge")
+        return [head] if merge.removeprefix(_HEADS_PREFIX) == default else []
+    return [head] if branch == default else []
+
+
+def _pushed_sources(
+    repo: Path, arguments: Sequence[str], branch: Branch, default: str, fallback_remote: str
+) -> tuple[str, list[str]] | None:
+    """The remote a push goes to, and every source it pushes onto the default branch.
+
+    ``branch`` is the branch the push runs on (None: detached), which may be
+    a branch an earlier switch in the same command checks out, so HEAD is
+    spelled as that branch's ref rather than read from the repository now.
+    The remote is ``--repo`` or the first positional (a URL of a configured
+    remote counts as that remote), else the one git would choose.
+    """
+    if any(argument in _PUSH_NON_MOVING for argument in arguments):
+        return None
+    head = f"{_HEADS_PREFIX}{branch}" if branch is not None else _HEAD
+    named = _push_remote_option(arguments)
+    words = _positionals(arguments, _PUSH_VALUED)
+    if named is None and words:
+        named, words = words[0], words[1:]
+    remote = (
+        _remote_name(repo, named) if named else _default_push_remote(repo, branch, fallback_remote)
+    )
+    if any(argument in _PUSH_EVERY_BRANCH for argument in arguments):
+        return remote, [f"{_HEADS_PREFIX}{default}"]
+    if words:
+        return remote, _refspec_sources(words, branch, head, default)
+    if "--tags" in arguments:
+        return remote, []
+    return remote, _implicit_sources(repo, remote, branch, head, default)
 
 
 def _remote_tip(repo: Path, remote: str, default: str) -> str | None:
@@ -309,7 +410,7 @@ _LoggedCommit = tuple[str, int, str, tuple[str, ...]]
 
 
 def _new_commits(repo: Path, source: str, base: str | None) -> list[_LoggedCommit]:
-    exclusion = [base] if base is not None else ["--remotes"]
+    exclusion = ["--not", base] if base is not None else []
     result = run_git(
         repo,
         "-c",
@@ -320,7 +421,6 @@ def _new_commits(repo: Path, source: str, base: str | None) -> list[_LoggedCommi
         "--name-only",
         _LOG_FORMAT,
         source,
-        "--not",
         *exclusion,
     )
     if result.returncode != 0:
@@ -362,24 +462,41 @@ def direct_commits_pushed(
         if default is None:
             continue
         for branch in site.branches:
-            pushed = _pushed_sources(site.run.arguments, branch, default)
+            pushed = _pushed_sources(repo, site.run.arguments, branch, default, remote)
             if pushed is None:
                 continue
-            named_remote, sources = pushed
-            base = _remote_tip(repo, named_remote or remote, default)
+            pushed_to, sources = pushed
+            base = _remote_tip(repo, pushed_to, default)
             for source in sources:
-                if _resolves(repo, source) is None:
+                tip = _resolves(repo, source)
+                if tip is None:
                     continue
-                for sha, parents, subject, paths in _new_commits(repo, source, base):
-                    if not _exempt(parents, subject, paths, policy):
-                        found.setdefault(sha, DirectCommit(sha=sha, subject=subject, paths=paths))
+                for commit in direct_commits_in_range(repo, tip, base, policy):
+                    found.setdefault(commit.sha, commit)
     return list(found.values())
 
 
-def _pushes_default(site: RunSite, default: str) -> bool:
+def direct_commits_in_range(
+    repo: Path, tip: str, base: str | None, policy: LandingPolicy
+) -> list[DirectCommit]:
+    """The non-exempt non-merge commits on ``tip``'s first-parent line that ``base`` lacks.
+
+    The one reading both the PreToolUse push guard and the git pre-push hook
+    use. ``base`` None (the remote's default branch is not known) judges the
+    whole first-parent history: the push cannot be shown to add nothing, so
+    it fails closed, and each commit says so.
+    """
+    return [
+        DirectCommit(sha=sha, subject=subject, paths=paths, base_unknown=base is None)
+        for sha, parents, subject, paths in _new_commits(repo, tip, base)
+        if not _exempt(parents, subject, paths, policy)
+    ]
+
+
+def _pushes_default(site: RunSite, default: str, remote: str) -> bool:
     """Whether the push ``site`` may update the remote default branch."""
     for branch in site.branches:
-        pushed = _pushed_sources(site.run.arguments, branch, default)
+        pushed = _pushed_sources(site.directory, site.run.arguments, branch, default, remote)
         if pushed is not None and pushed[1]:
             return True
     return False
@@ -540,7 +657,7 @@ def default_moved_before_push(
         if push.run.subcommand != _PUSH:
             continue
         default = default_for(push.directory)
-        if default is None or not _pushes_default(push, default):
+        if default is None or not _pushes_default(push, default, remote):
             continue
         movers = [
             earlier
@@ -552,3 +669,25 @@ def default_moved_before_push(
         if movers:
             found.append(f"{_describe(movers[-1].run)}, then {_describe(push.run)}")
     return found
+
+
+_LISTED_COMMITS: Final[int] = 10
+_SHORT_SHA: Final[int] = 12
+
+
+def describe_direct_commits(commits: Sequence[DirectCommit]) -> str:
+    """The offending commits, one line each, for a denial; says when the base was unknown."""
+    lines = [
+        f"  {commit.sha[:_SHORT_SHA]} {commit.subject}" for commit in commits[:_LISTED_COMMITS]
+    ]
+    hidden = len(commits) - _LISTED_COMMITS
+    if hidden > 0:
+        lines.append(f"  ... and {hidden} more")
+    text = "Non-merge commits this push adds to the default branch:\n" + "\n".join(lines)
+    if any(commit.base_unknown for commit in commits):
+        text += (
+            "\n\nThe remote's default branch is not fetched here, so what the push adds "
+            "cannot be told from what the remote already has: every commit on the pushed "
+            "line was judged. Fetch the remote's default branch first, then push again."
+        )
+    return text

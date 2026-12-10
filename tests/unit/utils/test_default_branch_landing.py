@@ -13,6 +13,7 @@ Every test builds a real repository with a bare "remote" under ``tmp_path``.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ import pytest
 from claude_code_hooks_daemon.utils.default_branch_landing import (
     LandingPolicy,
     default_moved_before_push,
+    describe_direct_commits,
     direct_commits_pushed,
     fast_forward_landings,
     reapplied_onto_default,
@@ -489,3 +491,82 @@ class TestDefaultMovedBeforePush:
     ) -> None:
         _on_topic(clone)
         assert _moved(command, clone) == []
+
+
+def _origin_url(repo: Path) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _pushed_topic_with_work(repo: Path) -> None:
+    """On a topic one direct commit ahead of main, already pushed as the topic."""
+    run_git(repo, "checkout", "-b", "topic")
+    _commit_file(repo, "src/topic.py", "topic direct commit")
+    run_git(repo, "push", _REMOTE, "topic")
+
+
+class TestPushDestinations:
+    """I4: every way a push can name the remote and the destination."""
+
+    @pytest.mark.parametrize(
+        "command", ["git push --repo=origin topic:main", "git push --repo origin topic:main"]
+    )
+    def test_repo_option_names_the_remote(self, clone: Path, command: str) -> None:
+        _pushed_topic_with_work(clone)
+        assert len(_pushed(command, clone)) == 1
+
+    def test_url_of_a_configured_remote_uses_that_remote(self, clone: Path) -> None:
+        _pushed_topic_with_work(clone)
+        assert len(_pushed(f"git push {_origin_url(clone)} topic:main", clone)) == 1
+
+    def test_unfetched_remote_fails_closed(self, clone: Path, tmp_path: Path) -> None:
+        _pushed_topic_with_work(clone)
+        other = tmp_path / "other.git"
+        run_git(tmp_path, "init", "--bare", "-b", _DEFAULT, str(other))
+        found = direct_commits_pushed(
+            f"git push {other} topic:main", clone, _default_for, _REMOTE, _POLICY
+        )
+        assert [commit.subject for commit in found] == ["topic direct commit"]
+        assert found[0].base_unknown is True
+        assert "Fetch the remote's default branch first" in describe_direct_commits(found)
+
+    def test_fetched_remote_commit_is_not_marked_unknown(self, clone: Path) -> None:
+        _commit_file(clone, "src/a.py", "direct code commit")
+        found = direct_commits_pushed("git push", clone, _default_for, _REMOTE, _POLICY)
+        assert found[0].base_unknown is False
+
+    def test_push_default_upstream_to_main_is_found(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "work", "origin/main")
+        _commit_file(clone, "src/a.py", "direct code commit")
+        run_git(clone, "config", "push.default", "upstream")
+        assert len(_pushed("git push", clone)) == 1
+
+    def test_remote_push_refspec_config_is_used(self, clone: Path) -> None:
+        _pushed_topic_with_work(clone)
+        run_git(clone, "config", "remote.origin.push", "refs/heads/topic:refs/heads/main")
+        assert len(_pushed("git push origin", clone)) == 1
+        assert len(_pushed("git push", clone)) == 1
+
+    def test_glob_refspec_onto_main_is_found(self, clone: Path) -> None:
+        _commit_file(clone, "src/a.py", "direct code commit")
+        assert len(_pushed("git push origin 'refs/heads/*:refs/heads/*'", clone)) == 1
+
+    def test_push_default_matching_pushes_main_from_a_topic(self, clone: Path) -> None:
+        _commit_file(clone, "src/a.py", "direct code commit")
+        run_git(clone, "checkout", "-b", "topic")
+        run_git(clone, "config", "push.default", "matching")
+        assert len(_pushed("git push", clone)) == 1
+
+    def test_push_default_nothing_pushes_nothing(self, clone: Path) -> None:
+        _commit_file(clone, "src/a.py", "direct code commit")
+        run_git(clone, "config", "push.default", "nothing")
+        assert _pushed("git push", clone) == []
+
+    def test_push_default_current_from_a_topic_is_not_found(self, clone: Path) -> None:
+        _pushed_topic_with_work(clone)
+        run_git(clone, "config", "push.default", "current")
+        assert _pushed("git push", clone) == []

@@ -49,6 +49,7 @@ from claude_code_hooks_daemon.utils.default_branch_landing import (
     DirectCommit,
     LandingPolicy,
     default_moved_before_push,
+    describe_direct_commits,
     direct_commits_pushed,
     fast_forward_landings,
     reapplied_onto_default,
@@ -302,8 +303,6 @@ _RULE_LABELS: Final[dict[str, str]] = {
 }
 
 #: How many offending commits a push denial lists before summarising.
-_LISTED_COMMITS: Final[int] = 10
-_SHORT_SHA: Final[int] = 12
 
 
 class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
@@ -418,7 +417,7 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             return RuleID.GIT_PUSH_NON_MERGE_DEFAULT, _MOVED_BEFORE_PUSH + "; ".join(moved)
         commits = self._pushed_direct_commits(command, cwd)
         if commits:
-            return RuleID.GIT_PUSH_NON_MERGE_DEFAULT, _describe_commits(commits)
+            return RuleID.GIT_PUSH_NON_MERGE_DEFAULT, describe_direct_commits(commits)
         return None
 
     def _finding(self, hook_input: dict[str, Any]) -> tuple[str, str] | None:
@@ -717,14 +716,3 @@ _PUSH_SETUP: Final[str] = (
     f"&& echo direct > {_PUSH_REPO}/direct.txt && git -C {_PUSH_REPO} add direct.txt "
     f"&& git -C {_PUSH_REPO} {_GIT_ID} commit -q -m direct"
 )
-
-
-def _describe_commits(commits: list[DirectCommit]) -> str:
-    """The offending commits, one line each, for the denial."""
-    lines = [
-        f"  {commit.sha[:_SHORT_SHA]} {commit.subject}" for commit in commits[:_LISTED_COMMITS]
-    ]
-    hidden = len(commits) - _LISTED_COMMITS
-    if hidden > 0:
-        lines.append(f"  ... and {hidden} more")
-    return "Non-merge commits this push adds to the default branch:\n" + "\n".join(lines)
