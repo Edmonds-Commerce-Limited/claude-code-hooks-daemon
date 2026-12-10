@@ -333,6 +333,7 @@ class TestReappliedOntoDefault:
         ],
     )
     def test_reapplying_on_main_is_found(self, clone: Path, command: str) -> None:
+        _commit_file(clone, "src/local.py", "local work on main")
         assert _reapply(command, clone) != []
 
     @pytest.mark.parametrize(
@@ -352,8 +353,34 @@ class TestReappliedOntoDefault:
         assert _reapply(command, clone) == []
 
     def test_plain_pull_with_pull_rebase_configured_is_found(self, clone: Path) -> None:
+        _commit_file(clone, "src/local.py", "local work on main")
         run_git(clone, "config", "pull.rebase", "true")
         assert _reapply("git pull", clone) != []
+
+    @pytest.mark.parametrize(
+        "command",
+        ["git pull --ff-only", "git pull", "git pull --ff-only origin main", "git pull --rebase"],
+    )
+    def test_rebasing_pull_with_nothing_local_is_not_found(self, clone: Path, command: str) -> None:
+        """I2: a rebase of no local commits re-applies nothing; --ff-only never rebases."""
+        run_git(clone, "config", "pull.rebase", "true")
+        assert _reapply(command, clone) == []
+
+    def test_ff_only_pull_with_local_commits_and_pull_rebase_is_not_found(
+        self, clone: Path
+    ) -> None:
+        _commit_file(clone, "src/local.py", "local work on main")
+        run_git(clone, "config", "pull.rebase", "true")
+        assert _reapply("git pull --ff-only", clone) == []
+
+    def test_ff_only_pull_in_a_reference_clone_is_not_found(
+        self, clone: Path, tmp_path: Path
+    ) -> None:
+        run_git(clone, "config", "pull.rebase", "true")
+        assert _reapply(f"git -C {clone} pull --ff-only", tmp_path) == []
+
+    def test_rebasing_pull_of_a_topic_with_nothing_local_is_found(self, clone: Path) -> None:
+        assert _reapply("git pull --rebase origin topic", clone) != []
 
     @pytest.mark.parametrize(
         "command", ["git cherry-pick abc1234", "git rebase main", "git pull --rebase"]

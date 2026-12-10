@@ -779,6 +779,7 @@ class TestReapplyOntoDefaultBranch:
         "command", ["git cherry-pick HEAD", "git rebase origin/main", "git pull --rebase"]
     )
     def test_reapplying_on_main_is_denied(self, clone: Path, command: str) -> None:
+        commit_content(clone, "local work on main")
         handler = AncestryPreservingMergeHandler()
         hook_input = _bash_in(command, clone)
         assert handler.matches(hook_input) is True

@@ -396,8 +396,34 @@ _PULL_REBASE_CONFIG: Final[str] = "pull.rebase"
 _CONFIG_FLAG: Final[str] = "-c"
 
 
-def _pull_rebases(run: GitInvocation, repo: Path) -> bool:
-    """Whether the pull ``run`` rebases: by flag, by ``-c``, or by repository config."""
+def _pull_rebases(run: GitInvocation, repo: Path, default: str) -> bool:
+    """Whether the pull ``run`` re-applies commits onto ``default``.
+
+    It must rebase (by flag, by ``-c`` or by repository config; ``--ff-only``
+    wins over all three, as git honours it) and have something to re-apply:
+    a source other than the default branch, or local commits the upstream
+    lacks. A rebase of nothing re-applies nothing.
+    """
+    if _FF_ONLY in run.arguments or not _pull_rebase_requested(run, repo):
+        return False
+    words = _positionals(run.arguments, _PULL_VALUED)
+    if len(words) > 1:
+        source = _remote_ref(_LOCAL_REMOTE, words[1])
+        if source is not None and source != default:
+            return True
+    return _has_local_commits(repo, default)
+
+
+def _has_local_commits(repo: Path, branch: str) -> bool:
+    """Whether ``branch`` has commits its upstream lacks (True when that is unknown)."""
+    result = run_git(repo, "rev-list", "--count", f"{branch}@{{u}}..{branch}")
+    if result.returncode != 0:
+        return True
+    return result.stdout.strip() != "0"
+
+
+def _pull_rebase_requested(run: GitInvocation, repo: Path) -> bool:
+    """Whether the pull ``run`` is asked to rebase: by flag, ``-c`` or repository config."""
     arguments = run.arguments
     if any(argument in _PULL_NO_REBASE for argument in arguments):
         return False
@@ -417,10 +443,10 @@ def _pull_rebases(run: GitInvocation, repo: Path) -> bool:
     return bool(configured) and configured != _FALSE
 
 
-def _reapplies(run: GitInvocation, repo: Path) -> bool:
+def _reapplies(run: GitInvocation, repo: Path, default: str) -> bool:
     if run.subcommand in (_CHERRY_PICK, _REBASE):
         return not any(argument in _SEQUENCE_EXITS for argument in run.arguments)
-    return run.subcommand == _PULL and _pull_rebases(run, repo)
+    return run.subcommand == _PULL and _pull_rebases(run, repo, default)
 
 
 def reapplied_onto_default(command: str, cwd: Path, default_for: DefaultResolver) -> list[str]:
@@ -432,7 +458,7 @@ def reapplied_onto_default(command: str, cwd: Path, default_for: DefaultResolver
         default = default_for(site.directory)
         if default is None or default not in _rewritten_branches(site):
             continue
-        if _reapplies(site.run, site.directory):
+        if _reapplies(site.run, site.directory, default):
             found.append(_describe(site.run))
     return found
 
