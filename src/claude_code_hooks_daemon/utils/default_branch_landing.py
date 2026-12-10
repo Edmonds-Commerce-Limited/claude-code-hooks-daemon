@@ -411,26 +411,42 @@ def _remote_tip(repo: Path, remote: str, default: str) -> str | None:
     return _resolves(repo, f"refs/remotes/{remote}/{default}")
 
 
-_LoggedCommit = tuple[str, int, str, tuple[str, ...]]
+#: (sha, parent count, subject, paths changed against the first parent).
+LoggedCommit = tuple[str, int, str, tuple[str, ...]]
 
 
-def _new_commits(repo: Path, source: str, base: str | None) -> list[_LoggedCommit]:
-    exclusion = ["--not", base] if base is not None else []
+def log_commits(
+    repo: Path,
+    revisions: Sequence[str],
+    *,
+    first_parent: bool = False,
+    no_merges: bool = False,
+    limit: int | None = None,
+) -> list[LoggedCommit]:
+    """The commits ``git log <revisions>`` walks, newest first, from ONE git process.
+
+    Empty when git fails: each reading built on it fails open on a git it
+    cannot run, as the push reading always has.
+    """
+    options = [
+        *(["--first-parent"] if first_parent else []),
+        *(["--no-merges"] if no_merges else []),
+        *([f"--max-count={limit}"] if limit is not None else []),
+    ]
     result = run_git(
         repo,
         "-c",
         "core.quotepath=off",
         "log",
-        "--first-parent",
+        *options,
         "--no-renames",
         "--name-only",
         _LOG_FORMAT,
-        source,
-        *exclusion,
+        *revisions,
     )
     if result.returncode != 0:
         return []
-    commits: list[_LoggedCommit] = []
+    commits: list[LoggedCommit] = []
     for record in result.stdout.split(_RECORD)[1:]:
         header, _, body = record.partition("\n")
         sha, parents, subject = [*header.split(_FIELD), "", ""][:3]
@@ -439,7 +455,19 @@ def _new_commits(repo: Path, source: str, base: str | None) -> list[_LoggedCommi
     return commits
 
 
-def _exempt(parent_count: int, subject: str, paths: tuple[str, ...], policy: LandingPolicy) -> bool:
+def _new_commits(repo: Path, source: str, base: str | None) -> list[LoggedCommit]:
+    exclusion = ["--not", base] if base is not None else []
+    return log_commits(repo, [source, *exclusion], first_parent=True)
+
+
+def exempt_commit(
+    parent_count: int, subject: str, paths: tuple[str, ...], policy: LandingPolicy
+) -> bool:
+    """Whether the owner's rulings exempt a commit from the merge-commit-only rule.
+
+    A merge or the root commit (any parent count but one), a commit touching
+    only the plan directory, and the daemon's regenerated CLAUDE.md commit.
+    """
     if parent_count != 1:
         return True
     prefix = policy.plan_dir.strip("/") + "/"
@@ -458,7 +486,27 @@ def direct_commits_pushed(
     policy: LandingPolicy,
 ) -> list[DirectCommit]:
     """The non-exempt non-merge commits ``command``'s pushes add to the default branch."""
-    found: dict[str, DirectCommit] = {}
+    return direct_commits_in_ranges(
+        pushed_default_ranges(command, cwd, default_for, remote), policy
+    )
+
+
+@dataclass(frozen=True)
+class PushedRange:
+    """One update a push would make to the default branch: ``base..tip`` in ``repo``."""
+
+    repo: Path
+    default: str
+    tip: str
+    #: The remote's default branch as this clone last fetched it; None when unknown.
+    base: str | None
+
+
+def pushed_default_ranges(
+    command: str, cwd: Path, default_for: DefaultResolver, remote: str
+) -> list[PushedRange]:
+    """Every update ``command``'s pushes would make to a remote default branch."""
+    ranges: list[PushedRange] = []
     for site in run_sites(command, cwd, _PUSH_RUNS):
         if site.run.subcommand != _PUSH:
             continue
@@ -474,10 +522,19 @@ def direct_commits_pushed(
             base = _remote_tip(repo, pushed_to, default)
             for source in sources:
                 tip = _resolves(repo, source)
-                if tip is None:
-                    continue
-                for commit in direct_commits_in_range(repo, tip, base, policy):
-                    found.setdefault(commit.sha, commit)
+                if tip is not None:
+                    ranges.append(PushedRange(repo=repo, default=default, tip=tip, base=base))
+    return ranges
+
+
+def direct_commits_in_ranges(
+    ranges: Sequence[PushedRange], policy: LandingPolicy
+) -> list[DirectCommit]:
+    """The direct commits of every range, each listed once."""
+    found: dict[str, DirectCommit] = {}
+    for pushed in ranges:
+        for commit in direct_commits_in_range(pushed.repo, pushed.tip, pushed.base, policy):
+            found.setdefault(commit.sha, commit)
     return list(found.values())
 
 
@@ -494,7 +551,7 @@ def direct_commits_in_range(
     return [
         DirectCommit(sha=sha, subject=subject, paths=paths, base_unknown=base is None)
         for sha, parents, subject, paths in _new_commits(repo, tip, base)
-        if not _exempt(parents, subject, paths, policy)
+        if not exempt_commit(parents, subject, paths, policy)
     ]
 
 
