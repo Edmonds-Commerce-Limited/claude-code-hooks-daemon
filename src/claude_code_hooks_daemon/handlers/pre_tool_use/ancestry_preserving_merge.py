@@ -70,6 +70,7 @@ from claude_code_hooks_daemon.utils.path_predicates import path_exists
 from claude_code_hooks_daemon.utils.reland_detection import (
     RelandReading,
     describe_relandings,
+    reland_advisory,
     relanded_commits,
     relandings_in_ranges,
 )
@@ -326,6 +327,9 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
 #: Every route runs git or gh; a command naming neither is decided before any parsing.
 _NAMES_GIT_OR_GH: Final[re.Pattern[str]] = re.compile(r"git|gh", re.IGNORECASE)
 
+#: (rule_id, detail) a command is refused or warned for, and an advisory to give either way.
+_Judgement = tuple[tuple[str, str] | None, str | None]
+
 #: An all-zero sha in a pre-push line: no object (a delete, or a ref the remote lacks).
 _ZERO_SHA: Final[set[str]] = {"0"}
 
@@ -507,21 +511,33 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
 
     def pre_push_finding(self, repo: Path, lines: Sequence[str]) -> str | None:
         """What the pre-push hook reports for a push's stdin lines, or None to let it through."""
+        return self.pre_push_judgement(repo, lines)[0]
+
+    def pre_push_judgement(self, repo: Path, lines: Sequence[str]) -> tuple[str | None, str | None]:
+        """(refusal or None, advisory or None) for a push's stdin lines.
+
+        The advisory is printed whether or not the push is refused: it names a
+        branch stacked on pre-rebase commits this push lands, which a correct
+        landing leaves behind and which should be rebased before it lands.
+        """
         commits: list[DirectCommit] = []
         if not self._allow_direct_commits:
             rule = self._rules_by_id[RuleID.GIT_PUSH_NON_MERGE_DEFAULT]
             for default, _local_sha, remote_sha in self._default_updates(repo, lines):
                 if not self._has_commit(repo, remote_sha):
-                    return _REMOTE_MOVED.format(rule_id=rule.rule_id, branch=default)
+                    return _REMOTE_MOVED.format(rule_id=rule.rule_id, branch=default), None
             commits = self.pre_push_commits(repo, lines)
-        finding = self._push_finding(commits, self.pre_push_relandings(repo, lines))
+        relanded = self.pre_push_relandings(repo, lines)
+        defaults = [default for default, _local, _remote in self._default_updates(repo, lines)]
+        advisory = reland_advisory(relanded, defaults[0]) if defaults else None
+        finding = self._push_finding(commits, relanded)
         if finding is None:
-            return None
+            return None, advisory
         rule = self._rules_by_id[finding[0]]
         return (
             f"[{rule.rule_id}] {rule.why}.\n{finding[1]}\n\n"
             f"Fix: {rule.fix}. Full detail: hooks-daemon explain-rule {rule.rule_id}"
-        )
+        ), advisory
 
     @staticmethod
     def _push_finding(
@@ -554,43 +570,45 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             f"Fix: {rule.fix}. Full detail: hooks-daemon explain-rule {rule.rule_id}"
         )
 
-    def _state_finding(self, command: str, cwd: Path) -> tuple[str, str] | None:
-        """(rule_id, detail) for a rule only git state can decide, or None."""
+    def _state_judgement(self, command: str, cwd: Path) -> _Judgement:
+        """(rule_id, detail) for a rule only git state can decide, and any advisory."""
         ref_writes = api_ref_writes(command)
         if ref_writes and self._default_for(cwd) in ref_writes:
-            return RuleID.GH_API_DEFAULT_REF_WRITE, ""
+            return (RuleID.GH_API_DEFAULT_REF_WRITE, ""), None
         if self._resets_to_a_revision(command, cwd):
-            return RuleID.GIT_RESET_SQUASH, ""
+            return (RuleID.GIT_RESET_SQUASH, ""), None
         reapplied = reapplied_onto_default(command, cwd, self._default_for)
         if reapplied:
-            return RuleID.GIT_REAPPLY_DEFAULT, "Would re-apply: " + "; ".join(reapplied)
+            return (RuleID.GIT_REAPPLY_DEFAULT, "Would re-apply: " + "; ".join(reapplied)), None
         landings = fast_forward_landings(command, cwd, self._default_for, self._branches.remote)
         if landings:
-            return RuleID.GIT_MERGE_FF_DEFAULT, "Would fast-forward: " + "; ".join(landings)
+            return (RuleID.GIT_MERGE_FF_DEFAULT, "Would fast-forward: " + "; ".join(landings)), None
         commits: list[DirectCommit] = []
         remote = self._branches.remote
         if not self._allow_direct_commits:
             moved = default_moved_before_push(command, cwd, self._default_for, remote)
             if moved:
-                return RuleID.GIT_PUSH_NON_MERGE_DEFAULT, _MOVED_BEFORE_PUSH + "; ".join(moved)
+                detail = _MOVED_BEFORE_PUSH + "; ".join(moved)
+                return (RuleID.GIT_PUSH_NON_MERGE_DEFAULT, detail), None
         ranges = pushed_default_ranges(command, cwd, self._default_for, remote)
         if not ranges:
-            return None
+            return None, None
         if not self._allow_direct_commits:
             commits = direct_commits_in_ranges(ranges, self._policy())
-        return self._push_finding(commits, relandings_in_ranges(ranges, self._policy()))
+        relanded = relandings_in_ranges(ranges, self._policy())
+        return self._push_finding(commits, relanded), reland_advisory(relanded, ranges[0].default)
 
-    def _finding(self, hook_input: dict[str, Any]) -> tuple[str, str] | None:
+    def _judgement(self, hook_input: dict[str, Any]) -> _Judgement:
         command = get_bash_command(hook_input)
         if not command or not _NAMES_GIT_OR_GH.search(command):
-            return None
+            return None, None
         rule_id = self._text_rule(command)
         if rule_id is not None:
-            return rule_id, ""
+            return (rule_id, ""), None
         cwd = hook_input.get(HookInputField.CWD)
         if not cwd:
-            return None
-        return self._state_finding(command, Path(str(cwd)))
+            return None, None
+        return self._state_judgement(command, Path(str(cwd)))
 
     # ------------------------------------------------------------------
     # Handler API
@@ -598,7 +616,8 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Whether the command takes any route this handler blocks."""
-        return self._finding(hook_input) is not None
+        finding, advisory = self._judgement(hook_input)
+        return finding is not None or advisory is not None
 
     def get_rules(self) -> list[Rule]:
         """Return the Rule objects backing this handler (one per route)."""
@@ -610,10 +629,13 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         In block mode, verbosity is decided per (transcript_path, rule_id) via
         the shared DisclosureTracker (Plan 00116, Decision G).
         """
-        finding = self._finding(hook_input)
+        finding, advisory = self._judgement(hook_input)
         if finding is None:
-            return GatingResult(decision=Decision.ALLOW)
+            context = [advisory] if advisory is not None else []
+            return GatingResult(decision=Decision.ALLOW, context=context)
         rule_id, detail = finding
+        if advisory is not None:
+            detail = f"{detail}\n\n{advisory}" if detail else advisory
         label = _RULE_LABELS[rule_id]
 
         if getattr(self, "_mode", _MODE_BLOCK) == _MODE_WARN:
@@ -624,6 +646,7 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
                     f"{label} lands work without a merge commit -- its commits "
                     "never become ancestors of what lands",
                     "Consider git merge --no-ff / gh pr merge --merge instead",
+                    *([advisory] if advisory is not None else []),
                 ],
                 guidance=self._warn_guidance(label),
             )

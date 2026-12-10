@@ -127,7 +127,9 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
     apply_handler_options(handler, handler_options(block))
     handler._branches = config.branches
     handler._project_layout = ProjectLayout.from_config(config)
-    report = handler.pre_push_finding(project_root, lines)
+    report, advisory = handler.pre_push_judgement(project_root, lines)
+    if advisory is not None:
+        print(f"hooks-daemon pre-push: WARNING: {advisory}", file=sys.stderr)
     if report is None:
         return 0
     if handler.warns_only:

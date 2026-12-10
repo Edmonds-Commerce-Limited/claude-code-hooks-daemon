@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.utils.default_branch_landing import LandingPolicy
 from claude_code_hooks_daemon.utils.reland_detection import (
     RelandReading,
     describe_relandings,
+    reland_advisory,
     relanded_commits,
     relanded_commits_pushed,
 )
@@ -184,6 +185,37 @@ class TestRelandedCommits:
         found = _reading(clone).relandings
         assert [(r.original, r.ref) for r in found] == [(original, "origin/topic")]
 
+    def test_stacked_branch_holding_the_pre_rebase_base_is_stale_not_relanded(
+        self, clone: Path
+    ) -> None:
+        """Review finding S2: B was stacked on A; A was rebased and merged; B is untouched."""
+        original = _topic(clone, "a", "src/a.py")
+        run_git(clone, "checkout", "-b", "b", "a")
+        _commit_file(clone, "src/b.py", "b work")
+        run_git(clone, "checkout", _DEFAULT)
+        _commit_file(clone, "src/other.py", "main moved on")
+        run_git(clone, "push", _REMOTE, _DEFAULT)
+        run_git(clone, "checkout", "a")
+        run_git(clone, "rebase", _DEFAULT)
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "a")
+        reading = _reading(clone)
+        assert reading.relandings == ()
+        assert [(r.original, r.ref) for r in reading.stale] == [(original, "b")]
+
+    def test_branch_whose_copied_commit_sits_above_its_own_work_is_still_found(
+        self, clone: Path
+    ) -> None:
+        """A commit picked off the top of a branch is a cherry-pick, not a stale base."""
+        run_git(clone, "checkout", "-b", "topic", _DEFAULT)
+        _commit_file(clone, "src/first.py", "first")
+        original = _commit_file(clone, "src/second.py", "second")
+        run_git(clone, "checkout", _DEFAULT)
+        run_git(clone, "cherry-pick", "-x", original)
+        reading = _reading(clone)
+        assert [r.original for r in reading.relandings] == [original]
+        assert reading.stale == ()
+
     def test_remote_tracking_ref_alone_holds_the_original(self, clone: Path) -> None:
         original = _topic(clone)
         run_git(clone, "push", _REMOTE, "topic")
@@ -285,6 +317,28 @@ class TestRelandedCommitsPushed:
         run_git(clone, "cherry-pick", "-x", "topic")
         reading = relanded_commits_pushed("git status", clone, _default_for, _REMOTE, _POLICY)
         assert reading.relandings == ()
+
+
+class TestRelandAdvisory:
+    def test_names_the_stacked_branch_and_says_rebase(self, clone: Path) -> None:
+        _topic(clone, "a", "src/a.py")
+        run_git(clone, "checkout", "-b", "b", "a")
+        _commit_file(clone, "src/b.py", "b work")
+        run_git(clone, "checkout", _DEFAULT)
+        _commit_file(clone, "src/other.py", "main moved on")
+        run_git(clone, "push", _REMOTE, _DEFAULT)
+        run_git(clone, "checkout", "a")
+        run_git(clone, "rebase", _DEFAULT)
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "a")
+        text = reland_advisory(_reading(clone), _DEFAULT) or ""
+        assert "b carries a stale copy" in text
+        assert "rebase b onto main before it lands" in text
+
+    def test_nothing_to_say_is_none(self, clone: Path) -> None:
+        _topic(clone)
+        _merge(clone, "topic")
+        assert reland_advisory(_reading(clone), _DEFAULT) is None
 
 
 class TestDescribeRelandings:

@@ -26,6 +26,10 @@ The reading, shared by the PreToolUse push guard and the git pre-push hook:
   change equal paths), by ONE ``git diff-tree --stdin`` fed to ONE
   ``git patch-id``, not a process per commit.
 
+* **Stacked branch**: when every ref holding an original is a branch stacked
+  on it (the originals at its base, its own work above them), the push is a
+  correct landing of the rebased topic: it is not refused, and those branches
+  are named in an advisory (:func:`reland_advisory`) to rebase before landing.
 * **Own stale copy**: a candidate held only by ``<remote>/<X>`` while the local
   branch ``<X>`` is held by the pushed tip is passed over. That is the topic
   itself, pushed, then rebased and merged: its remote-tracking ref still names
@@ -43,7 +47,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -87,14 +91,20 @@ class RelandReading:
     """What one or more pushes re-land, and whether a window was capped."""
 
     relandings: tuple[Relanding, ...] = ()
+    #: Copies a correct landing makes of commits a branch stacked on them still holds;
+    #: ``ref`` names that branch, which should be rebased before it lands.
+    stale: tuple[Relanding, ...] = ()
     window_capped: bool = False
 
     def combined(self, other: RelandReading) -> RelandReading:
-        """Both readings as one, each re-landed commit listed once."""
+        """Both readings as one, each re-landed commit (and each stale copy) listed once."""
         seen = {relanding.sha for relanding in self.relandings}
         extra = tuple(r for r in other.relandings if r.sha not in seen)
+        seen_stale = {(r.sha, r.ref) for r in self.stale}
+        extra_stale = tuple(r for r in other.stale if (r.sha, r.ref) not in seen_stale)
         return RelandReading(
             relandings=self.relandings + extra,
+            stale=self.stale + extra_stale,
             window_capped=self.window_capped or other.window_capped,
         )
 
@@ -292,7 +302,7 @@ def relanded_commits(
         return RelandReading(window_capped=capped)
     authors = _authorship(repo, [sha for commit, shas in pairs for sha in (commit[0], *shas)])
     view: _TipView | None = None
-    relandings: list[Relanding] = []
+    matched: list[tuple[Relanding, list[str]]] = []
     for (sha, _parents, subject, _paths), shas in pairs:
         author = authors.get(sha)
         original = next((o for o in shas if o != sha and authors.get(o) == author), None)
@@ -304,12 +314,57 @@ def relanded_commits(
             holding = [ref for ref in holding if not view.is_own_stale_copy(ref)]
             if not holding:
                 continue
-        relandings.append(
-            Relanding(
-                sha=sha, subject=subject, original=original, ref=_short_ref(holding, original)
+        matched.append((Relanding(sha=sha, subject=subject, original=original, ref=""), holding))
+    return _classified(repo, tip, matched, capped)
+
+
+def _stacked_on_copies(repo: Path, refname: str, tip: str, copied: frozenset[str]) -> bool:
+    """Whether ``refname``'s unlanded commits are copied commits with its own work on top.
+
+    Oldest first, the branch must hold one or more of ``copied`` and then one
+    or more commits that are not, with no copied commit above its own work: the
+    shape a branch stacked on a topic keeps after that topic is rebased and lands.
+    A copied commit sitting above the branch's own work was picked off it instead.
+    """
+    listed = run_git(
+        repo, "rev-list", "--reverse", "--topo-order", "--no-merges", refname, "--not", tip
+    )
+    if listed.returncode != 0:
+        return False
+    shas = listed.stdout.split()
+    base = 0
+    while base < len(shas) and shas[base] in copied:
+        base += 1
+    own = shas[base:]
+    return base > 0 and bool(own) and not any(sha in copied for sha in own)
+
+
+def _classified(
+    repo: Path, tip: str, matched: Sequence[tuple[Relanding, list[str]]], capped: bool
+) -> RelandReading:
+    """Split matched copies into re-landings and stale copies a stacked branch carries.
+
+    A copy is a re-landing when any ref holding its original is a source: a
+    branch whose unlanded work is the original itself (or holds no ref at all).
+    When every holding ref is stacked on the originals, the push is a correct
+    landing of the rebased topic, and those refs only need rebasing.
+    """
+    copied = frozenset(relanding.original for relanding, _refs in matched)
+    stacked: dict[str, bool] = {}
+    relandings: list[Relanding] = []
+    stale: list[Relanding] = []
+    for relanding, holding in matched:
+        for ref in holding:
+            if ref not in stacked:
+                stacked[ref] = _stacked_on_copies(repo, ref, tip, copied)
+        sources = [ref for ref in holding if not stacked[ref]]
+        if sources or not holding:
+            relandings.append(replace(relanding, ref=_short_ref(sources, relanding.original)))
+        else:
+            stale.extend(
+                replace(relanding, ref=_short_ref([ref], relanding.original)) for ref in holding
             )
-        )
-    return RelandReading(relandings=tuple(relandings), window_capped=capped)
+    return RelandReading(relandings=tuple(relandings), stale=tuple(stale), window_capped=capped)
 
 
 def relandings_in_ranges(ranges: Sequence[PushedRange], policy: LandingPolicy) -> RelandReading:
@@ -331,6 +386,27 @@ def relanded_commits_pushed(
 ) -> RelandReading:
     """The re-landings ``command``'s pushes to a default branch would carry."""
     return relandings_in_ranges(pushed_default_ranges(command, cwd, default_for, remote), policy)
+
+
+def reland_advisory(reading: RelandReading, default: str) -> str | None:
+    """What a push that is let through should still hear, or None.
+
+    Names each branch stacked on pre-rebase commits this push lands, which
+    should be rebased onto ``default`` before it lands.
+    """
+    by_ref: dict[str, list[Relanding]] = {}
+    for relanding in reading.stale:
+        by_ref.setdefault(relanding.ref, []).append(relanding)
+    lines = [
+        f"  {ref} carries a stale copy of {len(carried)} commit(s) this push lands under "
+        f"new ids ({', '.join(r.original[:_SHORT_SHA] for r in carried[:_LISTED])}): "
+        f"rebase {ref} onto {default} before it lands, so the old copies drop out"
+        for ref, carried in by_ref.items()
+    ]
+    if not lines:
+        return None
+    header = "Branches stacked on pre-rebase commits of the work this push lands:"
+    return header + "\n" + "\n".join(lines)
 
 
 def describe_relandings(reading: RelandReading) -> str:

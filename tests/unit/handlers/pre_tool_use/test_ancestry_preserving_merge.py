@@ -812,6 +812,32 @@ class TestRelandedTopicPush:
         assert result.rule == RuleID.GIT_PUSH_RELANDED_TOPIC
         assert "Non-merge commits this push adds" in (result.reason or "")
 
+    def test_stacked_branch_on_a_rebased_topic_is_allowed_with_advice(self, clone: Path) -> None:
+        """Review finding S2: landing rebased A is correct; B still holds A's old commit."""
+
+        def commit(name: str) -> None:
+            (clone / f"{name}.txt").write_text(f"{name}\n", encoding="utf-8")
+            run_git(clone, "add", f"{name}.txt")
+            run_git(clone, "commit", "-m", name)
+
+        run_git(clone, "checkout", "-b", "a")
+        commit("a-work")
+        run_git(clone, "checkout", "-b", "b")
+        commit("b-work")
+        run_git(clone, "checkout", "main")
+        commit("main-work")
+        run_git(clone, "push", "origin", "main")
+        run_git(clone, "checkout", "a")
+        run_git(clone, "rebase", "main")
+        run_git(clone, "checkout", "main")
+        run_git(clone, "merge", "--no-ff", "-m", "Merge a", "a")
+        handler = AncestryPreservingMergeHandler()
+        hook_input = _bash_in("git push origin main", clone)
+        assert handler.matches(hook_input) is True
+        result = handler.handle(hook_input)
+        assert result.decision == Decision.ALLOW
+        assert any("b carries a stale copy" in line for line in result.context)
+
     def test_push_of_a_topic_branch_is_not_judged(self, clone: Path) -> None:
         _cherry_picked_behind_a_merge(clone)
         hook_input = _bash_in("git push origin main-merge-branch", clone)

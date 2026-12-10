@@ -203,6 +203,30 @@ class TestPrePushRelandings:
         _git(project, "merge", "--quiet", "--no-ff", "-m", "Merge topic", "topic")
         assert self._finding(project, base, AncestryPreservingMergeHandler()) == ""
 
+    def test_stacked_branch_on_a_rebased_topic_is_allowed_with_a_warning(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Review finding S2: the push lands A correctly; B only needs rebasing."""
+        _git(project, "checkout", "--quiet", "-b", "a")
+        _commit(project, "src/a.py", "a work")
+        _git(project, "checkout", "--quiet", "-b", "b")
+        _commit(project, "src/b.py", "b work")
+        _git(project, "checkout", "--quiet", "main")
+        _commit(project, "src/other.py", "main moved on")
+        _git(project, "push", "--quiet", "origin", "main")
+        base = _remote_main(project)
+        _git(project, "checkout", "--quiet", "a")
+        _git(project, "rebase", "--quiet", "main")
+        _git(project, "checkout", "--quiet", "main")
+        _git(project, "merge", "--quiet", "--no-ff", "-m", "Merge a", "a")
+        assert self._finding(project, base, AncestryPreservingMergeHandler()) == ""
+        tip = _git(project, "rev-parse", "HEAD").stdout.strip()
+        code = pre_push_guard.run_pre_push_guard(project, [_line(tip, "refs/heads/main", base)])
+        assert code == 0
+        stderr = capsys.readouterr().err
+        assert "b carries a stale copy" in stderr
+        assert "rebase b onto main" in stderr
+
     def test_merged_topic_then_a_revert_is_allowed(self, project: Path) -> None:
         _merge_topic(project)
         _git(project, "push", "--quiet", "origin", "main")
