@@ -31,10 +31,14 @@ The reading, shared by the PreToolUse push guard and the git pre-push hook:
   on it (the originals at its base, its own work above them), the push is a
   correct landing of the rebased topic: it is not refused, and those branches
   are named in an advisory (:func:`reland_advisory`) to rebase before landing.
+  That holds only when a branch landing the copy once held the original (its
+  reflog or its remote-tracking ref): a branch's oldest commit cherry-picked
+  forward leaves the same shape, and is refused.
 * **Own stale copy**: a candidate held only by ``<remote>/<X>`` while the local
-  branch ``<X>`` is held by the pushed tip is passed over. That is the topic
-  itself, pushed, then rebased and merged: its remote-tracking ref still names
-  the pre-rebase commits until the next push or fetch.
+  branch ``<X>`` is held by the pushed tip AND carries the copy is passed over.
+  That is the topic itself, pushed, then rebased and merged: its remote-tracking
+  ref still names the pre-rebase commits until the next push or fetch. A local
+  ``<X>`` that landed earlier, or never held work, excuses nothing.
 
 HEAD's own branch is NOT excluded from the candidates: a branch the pushed tip
 holds contributes nothing anyway, and an original checked out while its copy
@@ -49,6 +53,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Final
 
@@ -216,39 +221,114 @@ def _short_ref(refs: Sequence[str], sha: str) -> str:
     return sha[:_SHORT_SHA]
 
 
-@dataclass(frozen=True)
 class _TipView:
-    """What the pushed tip already lands, read once per reading and only on a match."""
+    """What the pushed tip already lands, read lazily: nothing until a match asks.
 
-    #: Short names of the local branches the pushed tip holds.
-    landed_branches: frozenset[str]
-    #: The repository's remote names, longest first, to split a remote-tracking ref.
-    remotes: tuple[str, ...]
+    Every read is cached, so each git call runs at most once per branch or per
+    copied commit in one reading: the cost grows with the matches, not with
+    the repository's branch count.
+    """
 
-    @classmethod
-    def read(cls, repo: Path, tip: str) -> _TipView:
-        merged = run_git(repo, "for-each-ref", "--merged", tip, "--format=%(refname)", _HEADS)
-        remotes = run_git(repo, "remote")
-        landed = merged.stdout.split() if merged.returncode == 0 else []
-        names = remotes.stdout.split() if remotes.returncode == 0 else []
-        return cls(
-            landed_branches=frozenset(name.removeprefix(_HEADS) for name in landed),
-            remotes=tuple(sorted(names, key=len, reverse=True)),
+    def __init__(self, repo: Path, tip: str, base: str) -> None:
+        self._repo = repo
+        self._tip = tip
+        self._base = base
+        self._carried: dict[str, frozenset[str]] = {}
+        self._landers: dict[str, tuple[str, ...]] = {}
+        self._old_copies: dict[str, frozenset[str]] = {}
+
+    @cached_property
+    def landed_branches(self) -> frozenset[str]:
+        """Short names of the local branches the pushed tip holds."""
+        merged = run_git(
+            self._repo, "for-each-ref", "--merged", self._tip, "--format=%(refname)", _HEADS
         )
+        landed = merged.stdout.split() if merged.returncode == 0 else []
+        return frozenset(name.removeprefix(_HEADS) for name in landed)
 
-    def is_own_stale_copy(self, refname: str) -> bool:
-        """Whether ``refname`` is ``<remote>/<X>`` while the local branch ``<X>`` has landed.
+    @cached_property
+    def remotes(self) -> tuple[str, ...]:
+        """The repository's remote names, longest first, to split a remote-tracking ref."""
+        listed = run_git(self._repo, "remote")
+        names = listed.stdout.split() if listed.returncode == 0 else []
+        return tuple(sorted(names, key=len, reverse=True))
+
+    def _rev_set(self, *args: str, stdin_text: str | None = None) -> frozenset[str]:
+        listed = run_git(self._repo, "rev-list", *args, stdin_text=stdin_text)
+        return frozenset(listed.stdout.split()) if listed.returncode == 0 else frozenset()
+
+    def _carried_by(self, branch: str) -> frozenset[str]:
+        """The commits landed ``branch`` adds over the pushed range's base (part of the push)."""
+        if branch not in self._carried:
+            self._carried[branch] = self._rev_set(f"{_HEADS}{branch}", "--not", self._base)
+        return self._carried[branch]
+
+    def is_own_stale_copy(self, refname: str, copy: str) -> bool:
+        """Whether ``refname`` is ``<remote>/<X>`` while landed local ``<X>`` carries ``copy``.
 
         That remote-tracking ref still holds the commits ``X`` had before it was
-        rebased; the push lands ``X`` itself, so its old copy is no re-land source.
+        rebased; the push lands ``X`` itself, with the rebased copy on it, so its
+        old copy is no re-land source. A local ``X`` that does not carry the copy
+        (it landed earlier, or never held work) excuses nothing: the copy came
+        from somewhere else.
         """
         tracked = refname.removeprefix(_REMOTES)
         if tracked == refname:
             return False
         for remote in self.remotes:
             if tracked.startswith(f"{remote}/"):
-                return tracked.removeprefix(f"{remote}/") in self.landed_branches
+                branch = tracked.removeprefix(f"{remote}/")
+                return branch in self.landed_branches and copy in self._carried_by(branch)
         return False
+
+    def _landing_branches(self, copy: str, default: str) -> tuple[str, ...]:
+        """The landed local branches (the default branch aside) that carry ``copy``."""
+        if copy not in self._landers:
+            listed = run_git(
+                self._repo,
+                "for-each-ref",
+                "--contains",
+                copy,
+                "--merged",
+                self._tip,
+                "--format=%(refname)",
+                _HEADS,
+            )
+            names = listed.stdout.split() if listed.returncode == 0 else []
+            self._landers[copy] = tuple(
+                name.removeprefix(_HEADS) for name in names if name != f"{_HEADS}{default}"
+            )
+        return self._landers[copy]
+
+    def _old_copy_of(self, branch: str) -> frozenset[str]:
+        """The commits ``branch``'s old tips hold that the pushed tip does not.
+
+        Old tips are its reflog entries and its remote-tracking refs: where its
+        pre-rebase commits still are after a rebase lands it.
+        """
+        if branch not in self._old_copies:
+            reflog = run_git(self._repo, "log", "-g", "--format=%H", f"{_HEADS}{branch}")
+            tips = reflog.stdout.split() if reflog.returncode == 0 else []
+            patterns = [f"{_REMOTES}{remote}/{branch}" for remote in self.remotes]
+            if patterns:
+                tracked = run_git(self._repo, "for-each-ref", "--format=%(objectname)", *patterns)
+                if tracked.returncode == 0:
+                    tips.extend(tracked.stdout.split())
+            stdin = "".join(f"{sha}\n" for sha in tips) + f"^{self._tip}\n"
+            self._old_copies[branch] = self._rev_set("--stdin", stdin_text=stdin)
+        return self._old_copies[branch]
+
+    def landed_by_rebase(self, copy: str, original: str, default: str) -> bool:
+        """Whether a branch landing ``copy`` once held ``original`` itself (before a rebase).
+
+        Separates a rebased topic, whose stacked branches only need rebasing, from
+        a commit cherry-picked off the bottom of a longer branch, which no landing
+        branch ever held.
+        """
+        return any(
+            original in self._old_copy_of(branch)
+            for branch in self._landing_branches(copy, default)
+        )
 
 
 def _path_key(paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -307,7 +387,7 @@ def relanded_commits(
     if not pairs:
         return RelandReading(window_capped=capped)
     authors = _authorship(repo, [sha for commit, shas in pairs for sha in (commit[0], *shas)])
-    view: _TipView | None = None
+    view = _TipView(repo, tip, base)
     matched: list[tuple[Relanding, list[str]]] = []
     for (sha, _parents, subject, _paths), shas in pairs:
         author = authors.get(sha)
@@ -316,12 +396,11 @@ def relanded_commits(
             continue
         holding = _holding_refs(repo, original, default)
         if holding:
-            view = view or _TipView.read(repo, tip)
-            holding = [ref for ref in holding if not view.is_own_stale_copy(ref)]
+            holding = [ref for ref in holding if not view.is_own_stale_copy(ref, sha)]
             if not holding:
                 continue
         matched.append((Relanding(sha=sha, subject=subject, original=original, ref=""), holding))
-    return _classified(repo, tip, matched, capped)
+    return _classified(repo, tip, matched, capped, view, default)
 
 
 def _stacked_on_copies(repo: Path, refname: str, tip: str, copied: frozenset[str]) -> bool:
@@ -346,14 +425,22 @@ def _stacked_on_copies(repo: Path, refname: str, tip: str, copied: frozenset[str
 
 
 def _classified(
-    repo: Path, tip: str, matched: Sequence[tuple[Relanding, list[str]]], capped: bool
+    repo: Path,
+    tip: str,
+    matched: Sequence[tuple[Relanding, list[str]]],
+    capped: bool,
+    view: _TipView,
+    default: str,
 ) -> RelandReading:
     """Split matched copies into re-landings and stale copies a stacked branch carries.
 
     A copy is a re-landing when any ref holding its original is a source: a
     branch whose unlanded work is the original itself (or holds no ref at all).
     When every holding ref is stacked on the originals, the push is a correct
-    landing of the rebased topic, and those refs only need rebasing.
+    landing of the rebased topic, and those refs only need rebasing; but only
+    when a branch landing the copy once held the original itself (its reflog or
+    remote-tracking ref), since a branch's oldest commit cherry-picked forward
+    leaves the same shape behind.
     """
     copied = frozenset(relanding.original for relanding, _refs in matched)
     stacked: dict[str, bool] = {}
@@ -364,6 +451,9 @@ def _classified(
             if ref not in stacked:
                 stacked[ref] = _stacked_on_copies(repo, ref, tip, copied)
         sources = [ref for ref in holding if not stacked[ref]]
+        rebased = not sources and bool(holding)
+        if rebased and not view.landed_by_rebase(relanding.sha, relanding.original, default):
+            sources = list(holding)
         if sources or not holding:
             relandings.append(replace(relanding, ref=_short_ref(sources, relanding.original)))
         else:

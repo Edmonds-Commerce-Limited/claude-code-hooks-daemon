@@ -99,6 +99,16 @@ def _commit_dated(repo: Path, rel_path: str, text: str, date: str) -> str:
     return _sha(repo, "HEAD")
 
 
+def _other_clone(repo: Path, branch: str) -> Path:
+    """A second clone of the origin on ``branch``, as another machine would push from."""
+    other = repo.parent / "other"
+    run_git(repo.parent, "clone", "-b", branch, str(repo.parent / "remote.git"), str(other))
+    for key, value in (("user.email", "t@t"), ("user.name", "tester")):
+        run_git(other, "config", key, value)
+    run_git(other, "config", "commit.gpgsign", "false")
+    return other
+
+
 def _merge(repo: Path, branch: str) -> None:
     run_git(repo, "merge", "--no-ff", "-m", f"Merge {branch}", branch)
 
@@ -215,6 +225,86 @@ class TestRelandedCommits:
         reading = _reading(clone)
         assert [r.original for r in reading.relandings] == [original]
         assert reading.stale == ()
+
+    def test_round_two_pushed_from_another_clone_and_cherry_picked_is_found(
+        self, clone: Path
+    ) -> None:
+        """Re-review S1-FN: local topic landed round one; origin/topic moved on since.
+
+        The local topic being merged does not excuse origin/topic: the copy that
+        lands is on another branch, and local topic does not carry it.
+        """
+        _topic(clone)
+        run_git(clone, "push", _REMOTE, "topic")
+        _merge(clone, "topic")
+        run_git(clone, "push", _REMOTE, _DEFAULT)
+        other = _other_clone(clone, "topic")
+        round_two = _commit_file(other, "src/round2.py", "round two")
+        run_git(other, "push", _REMOTE, "topic")
+        run_git(clone, "fetch", _REMOTE)
+        run_git(clone, "checkout", "-b", "t2", _DEFAULT)
+        run_git(clone, "cherry-pick", "-x", f"{_REMOTE}/topic")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "t2")
+        found = _reading(clone).relandings
+        assert [(r.original, r.ref) for r in found] == [(round_two, "origin/topic")]
+
+    def test_empty_local_branch_of_the_same_name_does_not_excuse_its_remote(
+        self, clone: Path
+    ) -> None:
+        """Re-review S1-FN2: local topic sits at main; origin/topic is another clone's work."""
+        run_git(clone, "branch", "topic", _DEFAULT)
+        other = _other_clone(clone, _DEFAULT)
+        run_git(other, "checkout", "-b", "topic")
+        theirs = _commit_file(other, "src/theirs.py", "their work")
+        run_git(other, "push", _REMOTE, "topic")
+        run_git(clone, "fetch", _REMOTE)
+        run_git(clone, "checkout", "-b", "t2", _DEFAULT)
+        run_git(clone, "cherry-pick", "-x", f"{_REMOTE}/topic")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "t2")
+        found = _reading(clone).relandings
+        assert [(r.original, r.ref) for r in found] == [(theirs, "origin/topic")]
+
+    def test_oldest_commit_of_a_longer_branch_cherry_picked_forward_is_found(
+        self, clone: Path
+    ) -> None:
+        """Re-review S4b: fix1 under fix2 on maint, fix1 picked onto fwd and merged.
+
+        The shape looks stacked, but no landed branch ever held fix1 itself
+        (no origin copy, no reflog entry), so it is a cherry-pick, not a rebase.
+        """
+        run_git(clone, "checkout", "-b", "maint", _DEFAULT)
+        fix1 = _commit_file(clone, "src/fix1.py", "fix one")
+        _commit_file(clone, "src/fix2.py", "fix two")
+        run_git(clone, "checkout", "-b", "fwd", _DEFAULT)
+        run_git(clone, "cherry-pick", "-x", fix1)
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "fwd")
+        reading = _reading(clone)
+        assert [(r.original, r.ref) for r in reading.relandings] == [(fix1, "maint")]
+        assert reading.stale == ()
+
+    def test_stacked_branch_whose_base_landed_from_a_pushed_copy_is_stale(
+        self, clone: Path
+    ) -> None:
+        """The landed branch's remote-tracking copy holding the originals also counts."""
+        original = _topic(clone, "a", "src/a.py")
+        run_git(clone, "push", _REMOTE, "a")
+        run_git(clone, "checkout", "-b", "b", "a")
+        _commit_file(clone, "src/b.py", "b work")
+        run_git(clone, "checkout", _DEFAULT)
+        _commit_file(clone, "src/other.py", "main moved on")
+        run_git(clone, "push", _REMOTE, _DEFAULT)
+        run_git(clone, "checkout", "-b", "a2", "a")
+        run_git(clone, "branch", "-D", "a")
+        run_git(clone, "rebase", _DEFAULT)
+        run_git(clone, "branch", "-m", "a")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "a")
+        reading = _reading(clone)
+        assert reading.relandings == ()
+        assert (original, "b") in [(r.original, r.ref) for r in reading.stale]
 
     def test_remote_tracking_ref_alone_holds_the_original(self, clone: Path) -> None:
         original = _topic(clone)
