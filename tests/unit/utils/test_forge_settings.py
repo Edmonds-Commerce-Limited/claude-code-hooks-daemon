@@ -18,6 +18,8 @@ import pytest
 
 from claude_code_hooks_daemon.utils.forge_settings import (
     CACHE_TTL_SECONDS,
+    api_merge_method,
+    api_ref_writes,
     enabling_command,
     forge_findings,
     read_forge_settings,
@@ -113,6 +115,31 @@ class TestReadForgeSettings:
         assert reading.reason is None
         assert any("force push" in finding for finding in reading.findings)
 
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            (1, "", "gh: Not Found (HTTP 404)"),
+            (1, "", "gh: Must have admin rights to Repository. (HTTP 403)"),
+            (1, "", "gh: Resource not accessible by integration (HTTP 403)"),
+        ],
+    )
+    def test_unreadable_protection_is_not_read_as_no_protection(
+        self, tmp_path: Path, answer: tuple[int, str, str]
+    ) -> None:
+        gh = _FakeGh(_answers(protection=answer))
+        reading = read_forge_settings(gh, tmp_path / "forge.json", now=1.0)
+        assert reading.reason is None
+        assert not any("not prevented" in finding for finding in reading.findings)
+        assert any("cannot read" in finding for finding in reading.findings)
+
+    def test_unreadable_protection_still_reports_the_repository_settings(
+        self, tmp_path: Path
+    ) -> None:
+        repo = {**_CLEAN_REPO, "allow_squash_merge": True}
+        gh = _FakeGh(_answers(repo=repo, protection=(1, "", "gh: Not Found (HTTP 404)")))
+        reading = read_forge_settings(gh, tmp_path / "forge.json", now=1.0)
+        assert any("allow_squash_merge" in finding for finding in reading.findings)
+
     def test_gh_failure_fails_open_with_a_reason(self, tmp_path: Path) -> None:
         def broken(_args: Sequence[str]) -> tuple[int, str, str]:
             return 127, "", "gh: command not found"
@@ -150,6 +177,15 @@ class TestEnablingCommand:
             "gh api -X PUT repos/o/r/branches/main/protection -F allow_force_pushes=true",
             "gh api -X PATCH repos/o/r --input - <<< '{\"allow_squash_merge\": true}'",
             "gh api -X POST repos/o/r/rulesets -f 'rules[][type]=required_linear_history'",
+            "gh api graphql -f query='mutation { updateRepository(input: "
+            '{repositoryId: "R", squashMergeAllowed: true}) { clientMutationId } }\'',
+            "gh api graphql -f query='mutation { updateRepository(input: "
+            '{repositoryId: "R", rebaseMergeAllowed:true}) { clientMutationId } }\'',
+            "gh api graphql -f query='mutation { updateBranchProtectionRule(input: "
+            '{branchProtectionRuleId: "B", requiresLinearHistory: true}) { clientMutationId } }\'',
+            "gh api graphql -f query='mutation { updateBranchProtectionRule(input: "
+            '{branchProtectionRuleId: "B", allowsForcePushes: true}) { clientMutationId } }\'',
+            "gh api repos/o/r -X GET && gh api -X PATCH repos/o/r -F allow_squash_merge=true",
         ],
     )
     def test_enabling_commands_are_recognised(self, command: str) -> None:
@@ -162,10 +198,93 @@ class TestEnablingCommand:
             "gh repo edit --enable-squash-merge=false",
             "gh api -X PATCH repos/o/r -F allow_squash_merge=false",
             "gh api repos/o/r",
+            "gh api -X GET repos/o/r -F allow_squash_merge=true",
             "gh api -X PATCH repos/o/r -F allow_merge_commit=true",
+            'gh api graphql -f query=\'query { repository(owner: "o", name: "r") '
+            "{ squashMergeAllowed } }'",
             "echo gh repo edit --enable-squash-merge",
             "git commit -m 'never run gh repo edit --enable-squash-merge'",
         ],
     )
     def test_other_commands_are_not_recognised(self, command: str) -> None:
         assert enabling_command(command) is None
+
+
+class TestApiMergeMethod:
+    @pytest.mark.parametrize(
+        ("command", "method"),
+        [
+            ("gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=squash", "squash"),
+            ("gh api --method PUT repos/o/r/pulls/12/merge -f merge_method=rebase", "rebase"),
+            ("gh api -X PUT repos/o/r/pulls/12/merge -f 'merge_method=squash'", "squash"),
+            (
+                "gh api -X PUT repos/o/r/pulls/12/merge --input - <<< "
+                '\'{"merge_method": "rebase"}\'',
+                "rebase",
+            ),
+            (
+                "gh api graphql -f query='mutation { mergePullRequest(input: "
+                '{pullRequestId: "P", mergeMethod: SQUASH}) { clientMutationId } }\'',
+                "squash",
+            ),
+            (
+                "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: "
+                '{pullRequestId: "P", mergeMethod:REBASE}) { clientMutationId } }\'',
+                "rebase",
+            ),
+            (
+                "gh api repos/o/r -X GET && "
+                "gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=squash",
+                "squash",
+            ),
+        ],
+    )
+    def test_squash_and_rebase_api_merges_are_recognised(self, command: str, method: str) -> None:
+        assert api_merge_method(command) == method
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh api -X PUT repos/o/r/pulls/12/merge",
+            "gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=merge",
+            "gh api repos/o/r/pulls/12/merge",
+            "gh api -X PATCH repos/o/r -f merge_method=squash",
+            "echo gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=squash",
+            "gh api graphql -f query='mutation { mergePullRequest(input: "
+            '{pullRequestId: "P", mergeMethod: MERGE}) { clientMutationId } }\'',
+        ],
+    )
+    def test_merge_commit_and_read_calls_are_not_recognised(self, command: str) -> None:
+        assert api_merge_method(command) is None
+
+
+class TestApiRefWrites:
+    @pytest.mark.parametrize(
+        ("command", "branches"),
+        [
+            ("gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc -F force=true", ["main"]),
+            ("gh api repos/o/r/git/refs/heads/main -f sha=abc", ["main"]),
+            ("gh api --method POST 'repos/o/r/git/refs/heads/release/1'", ["release/1"]),
+            ("gh api -X DELETE repos/o/r/git/refs/heads/main", ["main"]),
+            (
+                "gh api repos/o/r -X GET && gh api -X PATCH repos/o/r/git/refs/heads/main "
+                "-f sha=abc",
+                ["main"],
+            ),
+        ],
+    )
+    def test_non_get_ref_calls_name_their_branch(self, command: str, branches: list[str]) -> None:
+        assert api_ref_writes(command) == branches
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh api repos/o/r/git/refs/heads/main",
+            "gh api -X GET repos/o/r/git/refs/heads/main",
+            "gh api repos/o/r/git/refs/heads/main --jq .object.sha",
+            "echo gh api -X PATCH repos/o/r/git/refs/heads/main",
+            "gh api -X PATCH repos/o/r -F allow_merge_commit=true",
+        ],
+    )
+    def test_reads_and_other_endpoints_name_nothing(self, command: str) -> None:
+        assert api_ref_writes(command) == []

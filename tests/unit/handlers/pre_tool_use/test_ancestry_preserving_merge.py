@@ -391,9 +391,9 @@ class TestGetRules:
     def handler(self) -> AncestryPreservingMergeHandler:
         return AncestryPreservingMergeHandler()
 
-    def test_returns_ten_rules(self, handler: AncestryPreservingMergeHandler) -> None:
+    def test_returns_eleven_rules(self, handler: AncestryPreservingMergeHandler) -> None:
         rules = handler.get_rules()
-        assert len(rules) == 10
+        assert len(rules) == 11
         assert all(isinstance(rule, Rule) for rule in rules)
 
     def test_rule_ids_match_constants(self, handler: AncestryPreservingMergeHandler) -> None:
@@ -408,6 +408,7 @@ class TestGetRules:
             RuleID.GIT_PUSH_NON_MERGE_DEFAULT,
             RuleID.GIT_REAPPLY_DEFAULT,
             RuleID.FORGE_LINEAR_SETTING,
+            RuleID.GH_API_DEFAULT_REF_WRITE,
         }
         actual = {rule.rule_id for rule in handler.get_rules()}
         assert actual == expected
@@ -769,6 +770,68 @@ class TestReapplyOntoDefaultBranch:
         run_git(clone, "checkout", "-b", "topic")
         hook_input = _bash_in("git cherry-pick HEAD", clone)
         assert AncestryPreservingMergeHandler().matches(hook_input) is False
+
+
+class TestGhMergeShortFlagsAndApi:
+    @pytest.mark.parametrize(
+        ("command", "rule_id"),
+        [
+            ("gh pr merge -s 12", RuleID.GH_PR_MERGE_SQUASH),
+            ("gh pr merge 12 -r", RuleID.GH_PR_MERGE_REBASE),
+            ("gh pr merge -ds 12", RuleID.GH_PR_MERGE_SQUASH),
+            ("gh pr merge 12 -rd", RuleID.GH_PR_MERGE_REBASE),
+            (
+                "gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=squash",
+                RuleID.GH_PR_MERGE_SQUASH,
+            ),
+            (
+                "gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=rebase",
+                RuleID.GH_PR_MERGE_REBASE,
+            ),
+        ],
+    )
+    def test_short_flags_and_api_merges_are_denied(self, command: str, rule_id: str) -> None:
+        handler = AncestryPreservingMergeHandler()
+        assert handler.matches(_bash(command)) is True
+        assert handler.handle(_bash(command)).rule == rule_id
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh pr merge -m 12",
+            "gh pr merge -d --merge 12",
+            "gh pr merge 12 --merge -t 'subject -s'",
+            "gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=merge",
+        ],
+    )
+    def test_merge_commit_spellings_stay_allowed(self, command: str) -> None:
+        assert AncestryPreservingMergeHandler().matches(_bash(command)) is False
+
+
+class TestGhApiDefaultRefWrite:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc -F force=true",
+            "gh api -X DELETE repos/o/r/git/refs/heads/main",
+            "gh api repos/o/r -X GET && gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc",
+        ],
+    )
+    def test_moving_the_default_branch_ref_is_denied(self, clone: Path, command: str) -> None:
+        handler = AncestryPreservingMergeHandler()
+        hook_input = _bash_in(command, clone)
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).rule == RuleID.GH_API_DEFAULT_REF_WRITE
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh api repos/o/r/git/refs/heads/main",
+            "gh api -X PATCH repos/o/r/git/refs/heads/topic -f sha=abc -F force=true",
+        ],
+    )
+    def test_reads_and_other_branches_are_allowed(self, clone: Path, command: str) -> None:
+        assert AncestryPreservingMergeHandler().matches(_bash_in(command, clone)) is False
 
 
 class TestForgeSettingCommands:

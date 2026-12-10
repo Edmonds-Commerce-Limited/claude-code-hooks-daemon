@@ -300,7 +300,7 @@ class RuleID:
     STOP_CONFIRMATION_QUESTION: str = "R-STOP-CONFIRMATION-QUESTION"
 
     # ------------------------------------------------------------------
-    # ancestry_preserving_merge handler — 10 rules (one per route, issue #629)
+    # ancestry_preserving_merge handler — 11 rules (one per route, issue #629)
     # ------------------------------------------------------------------
 
     #: git merge --squash — severs ancestry, git branch -d refuses forever.
@@ -332,6 +332,9 @@ class RuleID:
 
     #: gh command switching on squash/rebase merges, linear history or force pushes.
     FORGE_LINEAR_SETTING: str = "R-FORGE-LINEAR-SETTING"
+
+    #: gh api write to git/refs/heads/<default> — moves the default branch like a force push.
+    GH_API_DEFAULT_REF_WRITE: str = "R-GH-API-DEFAULT-REF-WRITE"
 
     # ------------------------------------------------------------------
     # git_message_backtick handler

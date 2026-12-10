@@ -42,6 +42,9 @@ CACHE_TTL_SECONDS: Final[float] = 24 * 60 * 60.0
 _REPO_ENDPOINT: Final[str] = "repos/{owner}/{repo}"
 _API: Final[str] = "api"
 _NOT_FOUND_MARKERS: Final[tuple[str, ...]] = ("404", "not protected", "not found")
+# Only this answer means "no protection". Reading protection needs admin rights,
+# so a 403 or a bare 404 from a non-admin token says nothing about the branch.
+_UNPROTECTED_MARKER: Final[str] = "branch not protected"
 _CACHE_AT: Final[str] = "at"
 _CACHE_FINDINGS: Final[str] = "findings"
 _LINEAR_RULE: Final[str] = "required_linear_history"
@@ -63,9 +66,18 @@ def _enabled(block: Any) -> bool:
 
 
 def forge_findings(
-    repo: dict[str, Any], protection: dict[str, Any] | None, rules: list[Any]
+    repo: dict[str, Any],
+    protection: dict[str, Any] | None,
+    rules: list[Any],
+    *,
+    protection_readable: bool = True,
 ) -> list[str]:
-    """Each setting of ``repo`` that defeats merge-commit landings, as a sentence."""
+    """Each setting of ``repo`` that defeats merge-commit landings, as a sentence.
+
+    ``protection`` is None for an unprotected branch. With
+    ``protection_readable`` False the token could not read the protection at
+    all, so nothing is concluded from it and the finding says so instead.
+    """
     default = str(repo.get("default_branch") or "the default branch")
     rule_types = {str(rule.get(_RULE_TYPE)) for rule in rules if isinstance(rule, dict)}
     findings: list[str] = []
@@ -77,7 +89,12 @@ def forge_findings(
         findings.append(
             f"required_linear_history is on for {default}: the forge refuses merge commits"
         )
-    if protection is not None and _enabled(protection.get("allow_force_pushes")):
+    if not protection_readable:
+        findings.append(
+            f"cannot read the branch protection of {default} (it needs admin rights): "
+            "whether it allows force pushes or requires linear history is unchecked"
+        )
+    elif protection is not None and _enabled(protection.get("allow_force_pushes")):
         findings.append(f"force pushes to {default} are allowed by its branch protection")
     elif protection is None and _NON_FAST_FORWARD_RULE not in rule_types:
         findings.append(
@@ -136,13 +153,30 @@ def _fetch(run_gh: GhRunner) -> list[str]:
     default = str(repo.get("default_branch") or "")
     if not default:
         raise _ReadFailedError("the repository object names no default branch")
-    protection = _query(run_gh, f"{_REPO_ENDPOINT}/branches/{default}/protection", missing_ok=True)
+    protection, protection_readable = _query_protection(run_gh, default)
     rules = _query(run_gh, f"{_REPO_ENDPOINT}/rules/branches/{default}", missing_ok=True)
     return forge_findings(
         repo,
-        protection if isinstance(protection, dict) else None,
+        protection,
         rules if isinstance(rules, list) else [],
+        protection_readable=protection_readable,
     )
+
+
+def _query_protection(run_gh: GhRunner, default: str) -> tuple[dict[str, Any] | None, bool]:
+    """(protection or None when unprotected, whether the token could read it)."""
+    endpoint = f"{_REPO_ENDPOINT}/branches/{default}/protection"
+    code, stdout, stderr = run_gh([_API, endpoint])
+    if code != 0:
+        if _UNPROTECTED_MARKER in stderr.lower():
+            return None, True
+        logger.info("gh api %s unreadable (%s): %s", endpoint, code, stderr.strip())
+        return None, False
+    try:
+        protection = json.loads(stdout)
+    except ValueError as exc:
+        raise _ReadFailedError(f"gh api {endpoint} answered unreadable JSON: {exc}") from exc
+    return (protection if isinstance(protection, dict) else None), True
 
 
 def read_forge_settings(run_gh: GhRunner, cache_path: Path, *, now: float) -> ForgeReading:
@@ -176,12 +210,81 @@ _ENABLE_MERGE_FLAG: Final[re.Pattern[str]] = re.compile(
     r"--enable-(squash|rebase)-merge(?:=(\S+))?"
 )
 _FALSE_VALUES: Final[frozenset[str]] = frozenset({"false", "0", "no"})
-_GET_METHOD: Final[re.Pattern[str]] = re.compile(r"(?:-X|--method)[=\s]+GET\b", re.IGNORECASE)
+_GET: Final[str] = "GET"
+_POST: Final[str] = "POST"
+_API_METHOD: Final[re.Pattern[str]] = re.compile(r"(?:-X|--method)(?:=|\s+)[\"']?([A-Za-z]+)")
+# gh api sends a body, and so defaults to POST, when given a field or an input.
+_API_BODY_FLAG: Final[re.Pattern[str]] = re.compile(
+    r"(?:^|\s)(?:-[fF]|--field\b|--raw-field\b|--input\b)"
+)
 _SETTING_ON: Final[re.Pattern[str]] = re.compile(
-    r"(allow_squash_merge|allow_rebase_merge|allow_force_pushes|required_linear_history)"
+    r"(allow_squash_merge|allow_rebase_merge|allow_force_pushes|required_linear_history"
+    r"|squashMergeAllowed|rebaseMergeAllowed|requiresLinearHistory|allowsForcePushes)"
     r"(?:\]|\[enabled\])?[\"']?\s*[:=]\s*[\"']?(?:true|1)\b",
     re.IGNORECASE,
 )
+_PULL_MERGE_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"\bpulls/\d+/merge\b")
+_REST_MERGE_METHOD: Final[re.Pattern[str]] = re.compile(
+    r"merge_method[\"']?\s*[:=]\s*[\"']?(squash|rebase)\b", re.IGNORECASE
+)
+_GRAPHQL_MERGE_METHOD: Final[re.Pattern[str]] = re.compile(r"\bmergeMethod\s*:\s*(SQUASH|REBASE)\b")
+_HEAD_REF_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"\bgit/refs/heads/([^\s'\"?]+)")
+
+
+def _written_api_calls(command: str) -> list[str]:
+    """The text after ``gh api`` of each call in ``command`` that is not a GET.
+
+    Each call is read within its own command segment, so a GET elsewhere in
+    the command does not excuse a write. A body sent with ``--input <file>``
+    is not visible here.
+    """
+    calls: list[str] = []
+    for segment in command_position_segments(strip_inert_spans(command)):
+        call = _GH_API.search(segment)
+        if call is None:
+            continue
+        rest = segment[call.end() :]
+        explicit = _API_METHOD.search(rest)
+        if explicit is not None:
+            method = explicit.group(1).upper()
+        else:
+            method = _POST if _API_BODY_FLAG.search(rest) else _GET
+        if method != _GET:
+            calls.append(rest)
+    return calls
+
+
+def api_merge_method(command: str) -> str | None:
+    """``squash``/``rebase`` when a ``gh api`` call merges a pull request that way, else None.
+
+    Covers the REST merge endpoint (``pulls/<n>/merge`` with ``merge_method``)
+    and the GraphQL ``mergeMethod`` argument (``mergePullRequest``,
+    ``enablePullRequestAutoMerge``).
+    """
+    for call in _written_api_calls(command):
+        if _PULL_MERGE_ENDPOINT.search(call):
+            rest_method = _REST_MERGE_METHOD.search(call)
+            if rest_method is not None:
+                return rest_method.group(1).lower()
+        graphql_method = _GRAPHQL_MERGE_METHOD.search(call)
+        if graphql_method is not None:
+            return graphql_method.group(1).lower()
+    return None
+
+
+def api_ref_writes(command: str) -> list[str]:
+    """Branches whose ref a non-GET ``gh api`` call to ``git/refs/heads/<branch>`` moves.
+
+    A PATCH there moves the branch to any commit (with ``force``, like a
+    force push); a DELETE removes it.
+    """
+    return [
+        match.group(1)
+        for call in _written_api_calls(command)
+        for match in _HEAD_REF_ENDPOINT.finditer(call)
+    ]
+
+
 _LINEAR_RULE_TYPE: Final[re.Pattern[str]] = re.compile(
     r"type\]?[\"']?\s*[:=]\s*[\"']?required_linear_history", re.IGNORECASE
 )
@@ -196,13 +299,10 @@ def enabling_command(command: str) -> str | None:
                 value = (match.group(2) or "true").strip("'\"").lower()
                 if value not in _FALSE_VALUES:
                     return f"gh repo edit --enable-{match.group(1)}-merge"
-    if not any(_GH_API.search(segment) for segment in segments):
-        return None
-    if _GET_METHOD.search(command):
-        return None
-    setting = _SETTING_ON.search(command)
-    if setting is not None:
-        return f"gh api setting {setting.group(1)} on"
-    if _LINEAR_RULE_TYPE.search(command):
-        return "gh api adding a required_linear_history rule"
+    for call in _written_api_calls(command):
+        setting = _SETTING_ON.search(call)
+        if setting is not None:
+            return f"gh api setting {setting.group(1)} on"
+        if _LINEAR_RULE_TYPE.search(call):
+            return "gh api adding a required_linear_history rule"
     return None
