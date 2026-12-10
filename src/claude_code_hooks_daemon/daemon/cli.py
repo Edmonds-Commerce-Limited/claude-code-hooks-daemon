@@ -3247,7 +3247,10 @@ def cmd_repair(args: argparse.Namespace) -> int:
     log = build_log_path(daemon_dir, _fingerprint_of(venv_path))
     try:
         with venv_lock(daemon_dir, on_wait=print, holder="repair", log=log):
-            return _repair_venv_locked(daemon_dir, venv_path, env)
+            rc = _repair_venv_locked(daemon_dir, venv_path, env)
+        if rc == 0:
+            _repair_pre_push_hook(project_root)
+        return rc
     except VenvLockTimeout as exc:
         print(f"ERROR: {exc}")
         return 1
@@ -3271,6 +3274,20 @@ def cmd_repair(args: argparse.Namespace) -> int:
 def _fingerprint_of(venv_path: Path) -> str:
     """The fingerprint a ``venv-<fingerprint>`` directory is named by."""
     return venv_path.name.removeprefix(_VENV_DIR_PREFIX + "-")
+
+
+def _repair_pre_push_hook(project_root: Path) -> None:
+    """Reinstall the default-branch landing hook (Plan 00655) and say what happened.
+
+    A hook that cannot be written is reported, not fatal: the venv repair the
+    caller asked for has already succeeded, and the hook fails open anyway.
+    """
+    from claude_code_hooks_daemon import pre_push_guard
+
+    try:
+        print(f"pre-push hook: {pre_push_guard.install_pre_push_hook(project_root)}")
+    except OSError as exc:
+        print(f"WARNING: pre-push hook could not be installed: {exc}")
 
 
 def _repair_venv_locked(daemon_dir: Path, venv_path: Path, env: dict[str, str]) -> int:
@@ -15441,6 +15458,11 @@ def build_parser() -> argparse.ArgumentParser:
     from claude_code_hooks_daemon.daemon.plans_cli import register_plans_parser
 
     register_plans_parser(subparsers)
+
+    # pre-push-guard (Plan 00655): run by the git pre-push hook
+    from claude_code_hooks_daemon.pre_push_guard import register_pre_push_parser
+
+    register_pre_push_parser(subparsers)
 
     # plan-qa command (Plan 00144) — sweep / staged gate / single-file lint
     parser_plan_qa = subparsers.add_parser(

@@ -1,0 +1,315 @@
+"""The git pre-push hook that keeps the default branch merge-commit-only (Plan 00655 Task 2.6).
+
+Every test runs real git against a bare remote: what matters is what ``git push``
+does with the hook in place, so a mock would prove nothing.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon import pre_push_guard
+from claude_code_hooks_daemon.handlers.pre_tool_use.ancestry_preserving_merge import (
+    AncestryPreservingMergeHandler,
+)
+from claude_code_hooks_daemon.pre_push_guard import (
+    PRE_PUSH_REFUSED_EXIT,
+    install_pre_push_hook,
+)
+from tests.support.git_fixtures import git_setup_timeout
+
+_IDENTITY = ("user.email", "pre-push-tester@test.invalid"), ("user.name", "Pre Push Tester")
+_ZERO = "0" * 40
+
+
+def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=check,
+        timeout=git_setup_timeout(),
+    )
+
+
+def _commit(root: Path, relative: str, message: str) -> str:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{message}\n")
+    _git(root, "add", relative)
+    _git(root, "commit", "--quiet", "-m", message)
+    return _git(root, "rev-parse", "HEAD").stdout.strip()
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """A project on ``main`` whose ``origin`` is a bare repository it has pushed to."""
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(origin))
+    root = tmp_path / "proj"
+    root.mkdir()
+    _git(root, "init", "--quiet", "-b", "main")
+    for key, value in _IDENTITY:
+        _git(root, "config", key, value)
+    (root / ".gitignore").write_text("/bin/\n")
+    _commit(root, "README.md", "init")
+    _git(root, "remote", "add", "origin", str(origin))
+    _git(root, "push", "--quiet", "-u", "origin", "main")
+    return root
+
+
+def _remote_main(root: Path) -> str:
+    return _git(root, "rev-parse", "origin/main").stdout.strip()
+
+
+def _line(local: str, remote_ref: str, remote_sha: str) -> str:
+    return f"refs/heads/main {local} {remote_ref} {remote_sha}"
+
+
+def _merge_topic(root: Path) -> None:
+    _git(root, "checkout", "--quiet", "-b", "topic")
+    _commit(root, "src/feature.py", "feature")
+    _git(root, "checkout", "--quiet", "main")
+    _git(root, "merge", "--quiet", "--no-ff", "-m", "Merge topic", "topic")
+
+
+class TestPrePushCommits:
+    def test_direct_commit_to_default_is_found(self, project: Path) -> None:
+        base = _remote_main(project)
+        tip = _commit(project, "src/direct.py", "direct")
+        found = AncestryPreservingMergeHandler().pre_push_commits(
+            project, [_line(tip, "refs/heads/main", base)]
+        )
+        assert [commit.sha for commit in found] == [tip]
+        assert not found[0].base_unknown
+
+    def test_merge_commit_is_allowed(self, project: Path) -> None:
+        base = _remote_main(project)
+        _merge_topic(project)
+        tip = _git(project, "rev-parse", "HEAD").stdout.strip()
+        handler = AncestryPreservingMergeHandler()
+        assert handler.pre_push_commits(project, [_line(tip, "refs/heads/main", base)]) == []
+
+    def test_plan_only_commit_is_allowed(self, project: Path) -> None:
+        base = _remote_main(project)
+        tip = _commit(project, "CLAUDE/Plan/00001-x/PLAN.md", "plan")
+        handler = AncestryPreservingMergeHandler()
+        assert handler.pre_push_commits(project, [_line(tip, "refs/heads/main", base)]) == []
+
+    def test_other_remote_ref_is_ignored(self, project: Path) -> None:
+        tip = _commit(project, "src/direct.py", "direct")
+        handler = AncestryPreservingMergeHandler()
+        assert handler.pre_push_commits(project, [_line(tip, "refs/heads/topic", _ZERO)]) == []
+
+    def test_delete_is_ignored(self, project: Path) -> None:
+        handler = AncestryPreservingMergeHandler()
+        line = f"(delete) {_ZERO} refs/heads/main {_remote_main(project)}"
+        assert handler.pre_push_commits(project, [line]) == []
+
+    def test_unknown_remote_sha_judges_whole_line(self, project: Path) -> None:
+        tip = _commit(project, "src/direct.py", "direct")
+        found = AncestryPreservingMergeHandler().pre_push_commits(
+            project, [_line(tip, "refs/heads/main", "1" * 40)]
+        )
+        assert tip in [commit.sha for commit in found]
+        assert all(commit.base_unknown for commit in found)
+
+    def test_allow_direct_commits_finds_nothing(self, project: Path) -> None:
+        base = _remote_main(project)
+        tip = _commit(project, "src/direct.py", "direct")
+        handler = AncestryPreservingMergeHandler()
+        handler._allow_direct_commits = True
+        assert handler.pre_push_commits(project, [_line(tip, "refs/heads/main", base)]) == []
+
+    def test_blank_and_malformed_lines_are_ignored(self, project: Path) -> None:
+        handler = AncestryPreservingMergeHandler()
+        assert handler.pre_push_commits(project, ["", "too few words"]) == []
+
+
+class TestInstall:
+    def test_installs_an_executable_hook(self, project: Path) -> None:
+        assert install_pre_push_hook(project) == "installed"
+        hook = project / ".git" / "hooks" / "pre-push"
+        assert os.access(hook, os.X_OK)
+        assert install_pre_push_hook(project) == "present"
+
+    def test_existing_hook_is_chained_not_replaced(self, project: Path) -> None:
+        hooks = project / ".git" / "hooks"
+        existing = hooks / "pre-push"
+        existing.write_text("#!/bin/sh\nexit 0\n")
+        assert install_pre_push_hook(project) == "installed"
+        assert (hooks / "pre-push.local").read_text() == "#!/bin/sh\nexit 0\n"
+
+    def test_existing_hook_and_chained_hook_is_left_alone(self, project: Path) -> None:
+        hooks = project / ".git" / "hooks"
+        (hooks / "pre-push").write_text("#!/bin/sh\nexit 0\n")
+        (hooks / "pre-push.local").write_text("#!/bin/sh\nexit 0\n")
+        assert install_pre_push_hook(project) == "manual"
+        assert (hooks / "pre-push").read_text() == "#!/bin/sh\nexit 0\n"
+
+    def test_shared_hooks_path_is_never_written(self, project: Path, tmp_path: Path) -> None:
+        shared = tmp_path / "shared-hooks"
+        _git(project, "config", "core.hooksPath", str(shared))
+        assert install_pre_push_hook(project) == "manual"
+        assert not shared.exists()
+
+    def test_not_a_repository_is_manual(self, tmp_path: Path) -> None:
+        assert install_pre_push_hook(tmp_path) == "manual"
+
+
+def _install_launcher(root: Path, body: str) -> None:
+    launcher = root / "bin" / "hooks-daemon"
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text(body)
+    launcher.chmod(0o755)
+
+
+def _real_launcher(root: Path) -> None:
+    """A launcher that runs this test's own daemon CLI, as ``bin/hooks-daemon`` would."""
+    _install_launcher(
+        root, f'#!/bin/sh\nexec "{sys.executable}" -m claude_code_hooks_daemon.daemon.cli "$@"\n'
+    )
+
+
+def _push(root: Path) -> subprocess.CompletedProcess[str]:
+    return _git(root, "push", "origin", "main", check=False)
+
+
+class TestRealPush:
+    def test_direct_commit_push_is_refused(self, project: Path) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        tip = _commit(project, "src/direct.py", "direct")
+        result = _push(project)
+        assert result.returncode != 0
+        assert tip[:7] in result.stderr
+        assert _git(project, "ls-remote", "origin", "main").stdout.split()[0] != tip
+
+    def test_merge_push_is_allowed(self, project: Path) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        _merge_topic(project)
+        result = _push(project)
+        assert result.returncode == 0, result.stderr
+
+    def test_plan_only_push_is_allowed(self, project: Path) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        _commit(project, "CLAUDE/Plan/00001-x/PLAN.md", "plan")
+        result = _push(project)
+        assert result.returncode == 0, result.stderr
+
+    def test_topic_branch_push_is_allowed(self, project: Path) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        _git(project, "checkout", "--quiet", "-b", "topic")
+        _commit(project, "src/topic.py", "topic")
+        result = _git(project, "push", "origin", "topic", check=False)
+        assert result.returncode == 0, result.stderr
+
+    def test_disabled_handler_allows(self, project: Path) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        config = project / ".claude" / "hooks-daemon.yaml"
+        config.parent.mkdir()
+        config.write_text(
+            "version: '2.0'\nhandlers:\n  pre_tool_use:\n"
+            "    ancestry_preserving_merge:\n      enabled: false\n"
+        )
+        _commit(project, "src/direct.py", "direct")
+        result = _push(project)
+        assert result.returncode == 0, result.stderr
+
+    def test_warn_mode_allows_and_says_so(self, project: Path) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        config = project / ".claude" / "hooks-daemon.yaml"
+        config.parent.mkdir()
+        config.write_text(
+            "version: '2.0'\nhandlers:\n  pre_tool_use:\n"
+            "    ancestry_preserving_merge:\n      options:\n        mode: warn\n"
+        )
+        tip = _commit(project, "src/direct.py", "direct")
+        result = _push(project)
+        assert result.returncode == 0, result.stderr
+        assert tip[:7] in result.stderr
+
+    def test_failing_chained_hook_aborts_and_sees_stdin(self, project: Path) -> None:
+        hooks = project / ".git" / "hooks"
+        (hooks / "pre-push").write_text(
+            '#!/bin/sh\ncat > "$PWD/chained-stdin"\necho "$@" > "$PWD/chained-args"\nexit 7\n'
+        )
+        (hooks / "pre-push").chmod(0o755)
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        _merge_topic(project)
+        result = _push(project)
+        assert result.returncode != 0
+        assert "refs/heads/main" in (project / "chained-stdin").read_text()
+        assert (project / "chained-args").read_text().startswith("origin ")
+
+    def test_passing_chained_hook_lets_the_guard_run(self, project: Path) -> None:
+        hooks = project / ".git" / "hooks"
+        (hooks / "pre-push").write_text('#!/bin/sh\ntouch "$PWD/chained-ran"\n')
+        (hooks / "pre-push").chmod(0o755)
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        _commit(project, "src/direct.py", "direct")
+        result = _push(project)
+        assert (project / "chained-ran").is_file()
+        assert result.returncode != 0
+
+    def test_no_launcher_fails_open_with_a_warning(self, project: Path) -> None:
+        install_pre_push_hook(project)
+        _commit(project, "src/direct.py", "direct")
+        result = _push(project)
+        assert result.returncode == 0, result.stderr
+        assert "landing check was skipped" in result.stderr
+
+    def test_broken_launcher_fails_open_with_a_warning(self, project: Path) -> None:
+        install_pre_push_hook(project)
+        _install_launcher(project, "#!/bin/sh\necho broken >&2\nexit 1\n")
+        _commit(project, "src/direct.py", "direct")
+        result = _push(project)
+        assert result.returncode == 0, result.stderr
+        assert "landing check was skipped" in result.stderr
+
+
+class TestRepair:
+    def test_repair_installs_and_reports(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from claude_code_hooks_daemon.daemon.cli import _repair_pre_push_hook
+
+        _repair_pre_push_hook(project)
+        assert "pre-push hook: installed" in capsys.readouterr().out
+        assert (project / ".git" / "hooks" / "pre-push").is_file()
+
+    def test_repair_reports_a_write_failure(
+        self, project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.daemon.cli import _repair_pre_push_hook
+
+        def refuse(_root: Path) -> str:
+            raise PermissionError("read-only hooks directory")
+
+        monkeypatch.setattr(pre_push_guard, "install_pre_push_hook", refuse)
+        _repair_pre_push_hook(project)
+        assert "read-only hooks directory" in capsys.readouterr().out
+
+
+class TestGuardExitCodes:
+    def test_refused_exit_is_distinct_from_a_crash(self) -> None:
+        assert PRE_PUSH_REFUSED_EXIT not in (0, 1, 2)
+
+    def test_unreadable_config_cannot_judge(self, project: Path) -> None:
+        config = project / ".claude" / "hooks-daemon.yaml"
+        config.parent.mkdir()
+        config.write_text("handlers: [not, a, mapping\n")
+        code = pre_push_guard.run_pre_push_guard(project, ["x"])
+        assert code not in (0, PRE_PUSH_REFUSED_EXIT)

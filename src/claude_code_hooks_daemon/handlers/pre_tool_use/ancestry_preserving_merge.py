@@ -28,6 +28,7 @@ cannot see a squash/rebase merge pressed in the GitHub web UI.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -50,6 +51,7 @@ from claude_code_hooks_daemon.utils.default_branch_landing import (
     LandingPolicy,
     default_moved_before_push,
     describe_direct_commits,
+    direct_commits_in_range,
     direct_commits_pushed,
     fast_forward_landings,
     reapplied_onto_default,
@@ -70,6 +72,8 @@ from claude_code_hooks_daemon.utils.squash_routes import (
 
 # Mode values (mirrors git_stash's mode option, Plan 00207 Task 1.2).
 _MODE_BLOCK = "block"
+#: Words in one line git hands a pre-push hook: local ref, local sha, remote ref, remote sha.
+_PRE_PUSH_FIELDS: Final[int] = 4
 #: Detail for a push whose range an earlier run of the same command changes.
 _MOVED_BEFORE_PUSH: Final[str] = (
     "The same command moves the default branch before it pushes, so the push "
@@ -386,16 +390,61 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
                     return True
         return False
 
-    def _pushed_direct_commits(self, command: str, cwd: Path) -> list[DirectCommit]:
+    def _policy(self) -> LandingPolicy:
         # Imported here: core.claude_md_injector imports the handler registry's
         # neighbours, and a module-level import would make this handler load it.
         from claude_code_hooks_daemon.core.claude_md_injector import COMMIT_MESSAGE_GENERATED
 
-        policy = LandingPolicy(
+        return LandingPolicy(
             plan_dir=self._plan_dir(),
             generated_claude_md_subject=COMMIT_MESSAGE_GENERATED,
         )
-        return direct_commits_pushed(command, cwd, self._default_for, self._branches.remote, policy)
+
+    def _pushed_direct_commits(self, command: str, cwd: Path) -> list[DirectCommit]:
+        return direct_commits_pushed(
+            command, cwd, self._default_for, self._branches.remote, self._policy()
+        )
+
+    def pre_push_commits(self, repo: Path, lines: Sequence[str]) -> list[DirectCommit]:
+        """The direct commits a git pre-push hook's stdin lines add to the default branch.
+
+        Each line is ``<local ref> <local sha> <remote ref> <remote sha>``. A delete
+        (all-zero local sha) and a push to any ref but the default branch add
+        nothing. The remote's sha is the base when this clone has it; otherwise
+        the whole first-parent line is judged (fail closed), as the PreToolUse
+        push reading does with no fetched base.
+        """
+        if self._allow_direct_commits:
+            return []
+        default = self._default_for(repo)
+        if default is None:
+            return []
+        found: dict[str, DirectCommit] = {}
+        for line in lines:
+            words = line.split()
+            if len(words) != _PRE_PUSH_FIELDS:
+                continue
+            _local_ref, local_sha, remote_ref, remote_sha = words
+            if set(local_sha) == {"0"} or remote_ref != f"refs/heads/{default}":
+                continue
+            known = run_git(repo, "cat-file", "-e", f"{remote_sha}^{{commit}}").returncode == 0
+            base = remote_sha if set(remote_sha) != {"0"} and known else None
+            for commit in direct_commits_in_range(repo, local_sha, base, self._policy()):
+                found.setdefault(commit.sha, commit)
+        return list(found.values())
+
+    @property
+    def warns_only(self) -> bool:
+        """Whether ``mode: warn`` is set, so a finding is reported but allowed."""
+        return self._mode == _MODE_WARN
+
+    def pre_push_report(self, commits: Sequence[DirectCommit]) -> str:
+        """What the pre-push hook prints for ``commits``: the rule, the commits and the fix."""
+        rule = self._rules_by_id[RuleID.GIT_PUSH_NON_MERGE_DEFAULT]
+        return (
+            f"[{rule.rule_id}] {rule.why}.\n{describe_direct_commits(commits)}\n\n"
+            f"Fix: {rule.fix}. Full detail: hooks-daemon explain-rule {rule.rule_id}"
+        )
 
     def _state_finding(self, command: str, cwd: Path) -> tuple[str, str] | None:
         """(rule_id, detail) for a rule only git state can decide, or None."""
