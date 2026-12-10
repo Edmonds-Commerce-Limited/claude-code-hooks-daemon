@@ -387,7 +387,7 @@ R-WRITE-OUTSIDE-PROJECT-ROOT: a write whose target is outside the repository roo
 <enforced-handlers>
 Every other enforcing handler. key: what it blocks [its rule IDs]. A block message gives the rule's fix.
 absolute_path: `Read`/`Write`/`Edit` file_path requires absolute path [R-ABSOLUTE-PATH-REQUIRED]
-ancestry_preserving_merge: `git merge --squash` [R-GIT-MERGE-SQUASH R-GH-PR-MERGE-SQUASH R-GH-PR-MERGE-REBASE]
+ancestry_preserving_merge: `git merge --squash` [R-GIT-MERGE-SQUASH R-GH-PR-MERGE-SQUASH R-GH-PR-MERGE-REBASE R-GIT-REBASE-SQUASH R-GIT-COMMIT-SQUASH R-GIT-RESET-SQUASH R-GIT-MERGE-FF-DEFAULT R-GIT-PUSH-NON-MERGE-DEFAULT R-GIT-REAPPLY-DEFAULT R-FORGE-LINEAR-SETTING R-GH-API-DEFAULT-REF-WRITE]
 artifact_publish_blocker: publishing an artefact via the `Artifact` tool [R-ARTIFACT-PUBLISH]
 ask_user_question_blocker: AskUserQuestion while running unattended [R-ASK-USER-QUESTION-UNJUSTIFIED]
 auto_approve_reads: a permission request for a tool that is not Read, Glob or Grep [R-PERMISSION-REQUEST-NON-READ-TOOL]
