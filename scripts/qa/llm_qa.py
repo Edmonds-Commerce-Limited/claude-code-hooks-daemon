@@ -1955,7 +1955,7 @@ def combine_verdicts(judged: Sequence[PathVerdict]) -> str:
     """One full path means the full gate; one tested document means targeted.
 
     New commits that change no file (a commit and its revert) are docs-only,
-    not unmoved: ``--ff-only`` refuses until ``main`` is merged in.
+    not unmoved: the landing's ancestry check refuses until ``main`` is merged in.
     """
     kinds = {verdict.kind for verdict in judged}
     if PATH_FULL in kinds:
@@ -2040,7 +2040,7 @@ def _recorded_base(root: Path, git: GitBytesRunner) -> tuple[str, str]:
 
 
 def uncommitted_paths(root: Path, git: GitBytesRunner = _run_git_bytes) -> list[str]:
-    """Tracked changes and untracked, not-ignored files: what ``--ff-only`` leaves behind."""
+    """Tracked changes and untracked, not-ignored files: what the landing merge leaves behind."""
     code, output = git(["status", "--porcelain", "-z", "--untracked-files=all"], root)
     if code != 0:
         raise MainMovedError(f"git status exited {code}, so the tree cannot be judged clean")
@@ -2061,8 +2061,8 @@ def _refuse_uncommitted(root: Path, git: GitBytesRunner, action: str) -> None:
     if dirty:
         shown = ", ".join(dirty[:3]) + (", ..." if len(dirty) > 3 else "")
         raise MainMovedError(
-            f"{action}: the tree has uncommitted changes ({shown}), and --ff-only lands "
-            "only HEAD. Commit them (or remove them), then run the check again"
+            f"{action}: the tree has uncommitted changes ({shown}), and the landing "
+            "merge takes only HEAD. Commit them (or remove them), then run the check again"
         )
 
 
@@ -2113,7 +2113,7 @@ def certify_head(
     """Record HEAD as the head the full gate passed on, and return it.
 
     ``judged`` is the tree the passing run judged; it must still be the tree,
-    and the tree must be clean, because ``--ff-only`` lands only HEAD. Outside
+    and the tree must be clean, because the landing merge takes only HEAD. Outside
     a batch (no branch, or no base recorded) nothing is recorded: None.
 
     Raises:
@@ -2198,8 +2198,8 @@ def _head_uncertified(root: Path, git: GitBytesRunner) -> str | None:
     dirty = uncommitted_paths(root, git)
     if dirty:
         return (
-            f"the tree has uncommitted changes ({', '.join(dirty[:3])}), which --ff-only "
-            f"would not land: commit or remove them, then run `llm_qa.py {_SELECTION_ALL}`"
+            f"the tree has uncommitted changes ({', '.join(dirty[:3])}), which the landing "
+            f"merge would not take: commit or remove them, then run `llm_qa.py {_SELECTION_ALL}`"
         )
     head = _commit_of("HEAD", root, git)
     if head != certified:
@@ -2277,7 +2277,7 @@ def _judge_range(
     selection = select(root, f"{base}..{tip}") if any(map(_needs_mapping, moved)) else {}
     judged = [judge_path(path, selection) for path in moved]
     if not judged:
-        reason = "new commits that change no file; --ff-only still needs main merged in"
+        reason = "new commits that change no file; the landing still needs main merged in"
     else:
         counts = {kind: sum(1 for j in judged if j.kind == kind) for kind in _PATH_KINDS}
         reason = (
@@ -2301,8 +2301,8 @@ def main_moved(
     a clean tree, the verdict is ``head-moved`` whatever ``main`` did, save
     when all HEAD adds to that head is ``main`` merged in, which is judged as
     that movement (review 6 m8). It is also ``head-moved`` when ``main`` is
-    still the base but HEAD does not contain it (review 5 n2): ``--ff-only``
-    would refuse, and running the check again would only say the same thing.
+    still the base but HEAD does not contain it (review 5 n2): the landing's
+    ancestry check would refuse, and running the check again would only say the same thing.
 
     Raises:
         MainMovedError: no base is recorded, a ref does not resolve, or git or
@@ -2319,7 +2319,7 @@ def main_moved(
     if main == base and not contains_main:
         reason = (
             f"HEAD does not contain {main_ref} {main[:_SHORT_SHA]}, the batch base: its merge "
-            f"was backed out, so --ff-only would refuse. Merge it back in, then run "
+            f"was backed out, so the landing would refuse. Merge it back in, then run "
             f"`llm_qa.py {_SELECTION_ALL}` on the merged head"
         )
         return MainMoved(VERDICT_HEAD_MOVED, base, main, [], reason, head, merge_first=True)
@@ -2585,7 +2585,7 @@ def finish_batch(
             f"{main_ref} is at {main[:_SHORT_SHA]}, which is not the certified head "
             f"{certified[:_SHORT_SHA]} nor a two-parent merge of it into what it contains, with "
             "its tree: what landed is not what the gate passed. Land exactly that head "
-            f"(git merge --ff-only {certified}) before finishing"
+            f"(git merge --no-ff --no-edit {certified}) before finishing"
         )
     _delete_ref(batch_base_ref(root, git), root, git)
     _delete_ref(certified_name, root, git)
@@ -2635,8 +2635,9 @@ def _print_verdict(outcome: MainMoved, main_ref: str, root: Path) -> None:
         print(f"  [{judged.kind}] {judged.path}: {judged.why}")
     if outcome.verdict == VERDICT_UNMOVED:
         print(
-            f"NEXT: from the main checkout, git merge --ff-only {outcome.head} (the certified "
-            f"head of {integration_branch(root)}), then push. If --ff-only refuses, {main_ref} "
+            f"NEXT: from the main checkout, git merge --no-ff --no-edit {outcome.head} (the "
+            f"certified head of {integration_branch(root)}, landed as a merge commit), then push. "
+            f"If git merge-base --is-ancestor {main_ref} {outcome.head} fails, {main_ref} "
             "moved again: run this command again."
         )
     elif outcome.verdict == VERDICT_HEAD_MOVED:
