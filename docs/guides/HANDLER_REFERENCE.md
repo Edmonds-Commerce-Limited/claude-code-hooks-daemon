@@ -1000,7 +1000,7 @@ handlers:
 
 **`source_disable` (opt-in, ships off):** for a project that never wants the Artifact tool at all. On the first PreToolUse event after a daemon start, the handler ensures the project's `.claude/settings.json` carries `"enableArtifact": false` — the documented Claude Code switch (honoured in project settings from Claude Code v2.1.242; once any file sets it false, no file can turn it back on) that removes the tool and its multi-thousand-token schema from every **new** session. The write is additive (other keys preserved), idempotent (no write when already `false`), atomic, and takes a one-shot backup at `settings.json.bak.pre-artifact-source-disable` before the first rewrite; failures are logged, never raised. The call-time deny stays as the in-session backstop, since settings are read only at session start. Note the trade: a new session also loses the allowed `list` action, because the whole tool is gone.
 
-**No escape hatch — by design.** Unlike [`git_stash`](#git_stash) and [`ancestry_preserving_merge`](#ancestry_preserving_merge), this handler accepts no `MUST_..._BECAUSE` declaration. Those hatches cover actions whose consequences stay inside the repository; publishing leaves it. An agent able to type its own justification would have self-authorised disclosure, which is the precise thing this guard exists to prevent — the same reasoning behind `delete-branch` never deleting unproven work, whatever its caller declares.
+**No escape hatch — by design.** Unlike [`git_stash`](#git_stash), this handler accepts no `MUST_..._BECAUSE` declaration. Those hatches cover actions whose consequences stay inside the repository; publishing leaves it. An agent able to type its own justification would have self-authorised disclosure, which is the precise thing this guard exists to prevent — the same reasoning behind `delete-branch` never deleting unproven work, whatever its caller declares.
 
 **Not covered:** a human publishing through the claude.ai UI. The daemon sees tool calls, not browser clicks — the same honest limitation [`ancestry_preserving_merge`](#ancestry_preserving_merge) records about the GitHub merge button. This handler also does not scan artefact **content**; that is [`sensitive_content`](#sensitive_content)'s job and it already ran when the file was written.
 
@@ -1203,33 +1203,35 @@ handlers:
 | **Type**       | Blocking (block mode) or Advisory (warn mode) |
 | **Event**      | PreToolUse                                    |
 
-**Description:** Blocks (or, in `warn` mode, advises against) merge integrations that sever ancestry: `git merge --squash`, `gh pr merge --squash`, and `gh pr merge --rebase`. A squash merge collapses every commit into one new commit on the target; a rebase merge replays them with new shas. Either way the branch's commits never become ancestors of the target, so `git branch -d` (the safe, battle-tested delete) refuses the branch forever, even though its content is fully upstream. Only a `--no-ff` merge commit preserves ancestry.
+**Description:** Owner rule (issue #629), on by default: history is kept as it happened, and work reaches the default branch only as a merge commit. Blocks (or, in `warn` mode, advises against):
+
+- squash/rebase merges: `git merge --squash`, `gh pr merge --squash`, `gh pr merge --rebase`;
+- local squash routes: a `git rebase` that rewrites its todo list (`--autosquash`, a scripted `GIT_SEQUENCE_EDITOR` / `-c sequence.editor`, `--exec`), `git commit --fixup`/`--squash`, `git reset --soft`/`--mixed` to an older commit followed by a commit, and a bare `git reset --soft` on the default branch;
+- fast-forward landings (blocked) while the default branch is checked out: `git merge --ff-only`, `git merge --ff`, a plain `git merge` that would fast-forward, `git pull --ff-only <remote> <branch>`;
+- a `git push` whose new first-parent commits on the default branch include a non-merge commit, except the root commit, a commit touching only the plan directory, and the daemon's own regenerated CLAUDE.md commit;
+- re-applied commits while the default branch is checked out: `git cherry-pick`, `git rebase`, and a rebasing `git pull` (`--rebase`, `-r` or `pull.rebase`);
+- forge settings that linearise history: `gh repo edit --enable-squash-merge`/`--enable-rebase-merge`, and a `gh api` write switching on `allow_squash_merge`, `allow_rebase_merge`, `required_linear_history` or `allow_force_pushes`. The companion SessionStart advisory `forge_settings_advisor` names any of these already on (read through `gh api`, cached for a day, silent and logged when `gh` is unavailable).
 
 **Options:**
 
-| Option | Values          | Default | Description                                                                       |
-| ------ | --------------- | ------- | --------------------------------------------------------------------------------- |
-| `mode` | `block`, `warn` | `block` | `block` hard-blocks the ancestry-severing command; `warn` allows with an advisory |
+| Option                 | Values          | Default | Description                                                                                                                        |
+| ---------------------- | --------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`                 | `block`, `warn` | `block` | `block` hard-blocks; `warn` allows with an advisory                                                                                |
+| `allow_direct_commits` | `true`, `false` | `false` | `true` lets the push guard pass direct commits to the default branch. Switch on only with the owner's approval for this repository |
 
-- **`block`** (default) -- Blocks `git merge --squash`, `gh pr merge --squash`, `gh pr merge --rebase`. This is the shipped default; ancestry survives every merge so `git branch -d` stays usable.
-- **`warn`** -- Allows the command through with an advisory warning naming the ancestry-preserving alternative.
+**No escape hatch.** `allow_direct_commits` re-enables direct commits only; squash, rebase merges and fast-forward landings stay blocked.
 
-**Escape hatch (block mode):** prefix the command with a non-empty `MUST_SQUASH_BECAUSE` reason and the handler stands aside (covers both the squash and rebase-merge spellings):
+**Always allowed:** `git merge --no-ff`, `gh pr merge --merge`, `git rebase` and `git cherry-pick` on your own topic branch, `--ff-only` on any other branch, and syncing the default branch with its own remote copy (`git pull --ff-only`, `git merge --ff-only origin/main`).
 
-```bash
-MUST_SQUASH_BECAUSE="platform mandates squash-only merging"; git merge --squash feature-branch
-```
-
-**Always allowed:** `git merge`, `git merge --no-ff`, `gh pr merge --merge` (all preserve ancestry), and a LOCAL `git rebase <branch>` on your own feature branch before merging -- it is the REBASE MERGE *integration button* that severs ancestry, not local rebasing.
-
-**Not covered:** a squash or rebase merge performed through the GitHub web UI. The daemon sees tool calls, not browser clicks.
+**Not covered:** a squash or rebase merge performed through the GitHub web UI. The daemon sees tool calls, not browser clicks, which is why `forge_settings_advisor` checks the settings themselves.
 
 **Example trigger:**
 
 ```bash
 git merge --squash feature-branch
-gh pr merge --squash 123
-gh pr merge --rebase 123
+git rebase --autosquash main
+git merge --ff-only feature-branch   # on main: blocked
+git push origin main                 # with a direct code commit on main
 ```
 
 **Config example:**
@@ -1241,7 +1243,8 @@ handlers:
       enabled: true
       priority: 19
       options:
-        mode: "block"  # default; use "warn" for advisory-only
+        mode: "block"                # default; use "warn" for advisory-only
+        allow_direct_commits: false  # owner's approval only
 ```
 
 ---

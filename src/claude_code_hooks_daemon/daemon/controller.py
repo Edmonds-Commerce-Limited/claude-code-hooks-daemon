@@ -501,6 +501,14 @@ class DaemonController:
         def start_relay_repair() -> None:
             self._start_relay_repair(workspace_root, config_path, reusable_config)
 
+        # The git pre-push hook that keeps the default branch merge-commit-only
+        # (Plan 00655). Deferred only: it writes into the clone's hooks directory,
+        # which a controller built by a test or the docs CLI must not.
+        def install_pre_push_hook() -> None:
+            from claude_code_hooks_daemon.pre_push_guard import install_pre_push_hook
+
+            logger.info("pre-push hook: %s", install_pre_push_hook(workspace_root))
+
         # Validate configuration at startup (fail-open: degraded mode on errors).
         # Never deferred: degraded mode changes how requests are answered.
         if defer_nonessential_startup:
@@ -511,6 +519,7 @@ class DaemonController:
                 ("agent-asset sync", sync_agent_assets),
                 ("directory-role-rules sync", sync_directory_role_rules),
                 ("relay repair", start_relay_repair),
+                ("pre-push hook install", install_pre_push_hook),
             ]
         else:
             inject_claude_md()

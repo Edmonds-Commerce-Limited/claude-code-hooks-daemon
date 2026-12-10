@@ -665,6 +665,11 @@ _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
         "instructions and the agent clears it in one command per venv, so nothing "
         "needs to stay resident once it has been read"
     ),
+    "ForgeSettingsAdvisorHandler": (
+        "T4 fires once at a new session naming each forge setting that undoes "
+        "merge-commit landings; it never denies anything, and the owner changes "
+        "the settings, so nothing needs to stay resident once it has been read"
+    ),
     "WorkflowLinterAdvisorHandler": (
         "T4 fires once at a new session naming the workflow linter, what it checks "
         "and its release page; it never denies anything, so there is no block to "

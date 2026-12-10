@@ -222,7 +222,7 @@ _RULE_IDS_PREFIX = "IDs: "
 # swept in too. Committing them is fine; CLAIMING they were a regeneration is
 # not — that is how a real change gets skipped in review. Two messages, chosen
 # by whether the diff reaches outside the generated block.
-_COMMIT_MESSAGE_GENERATED = "Auto: hooks daemon regenerated CLAUDE.md handler guidance"
+COMMIT_MESSAGE_GENERATED = "Auto: hooks daemon regenerated CLAUDE.md handler guidance"
 _COMMIT_MESSAGE_WITH_USER_EDITS = (
     "Auto: hooks daemon committed CLAUDE.md\n\n"
     "This commit CHANGES CONTENT OUTSIDE the generated <hooksdaemon> block, so\n"
@@ -1424,12 +1424,12 @@ class ClaudeMdInjector:
         """
         show = run_git(cwd, "show", f"{_GIT_HEAD_REF}:./{filename}")
         if show.returncode != 0:
-            return _COMMIT_MESSAGE_GENERATED
+            return COMMIT_MESSAGE_GENERATED
 
         committed_user_content = ClaudeMdInjector._extract_user_content(show.stdout)
         current_user_content = ClaudeMdInjector._extract_user_content(current)
         if committed_user_content == current_user_content:
-            return _COMMIT_MESSAGE_GENERATED
+            return COMMIT_MESSAGE_GENERATED
         return _COMMIT_MESSAGE_WITH_USER_EDITS
 
     @staticmethod

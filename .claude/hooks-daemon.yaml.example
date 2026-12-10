@@ -200,11 +200,12 @@ handlers:
       priority: 20         # stdout replaces the text, silently. Use single quotes
                            # or -F <file>. Escaped \` and 'single quotes' are fine.
 
-    ancestry_preserving_merge: # BLOCKS git merge --squash / gh pr merge --squash|--rebase (severs ancestry).
-      enabled: true             # Escape hatch: MUST_SQUASH_BECAUSE="reason"; git merge --squash <branch>
+    ancestry_preserving_merge: # BLOCKS squash/rebase merges, local squash routes, ff landings on the
+      enabled: true             # default branch, and pushes of direct commits to it. No escape hatch.
       priority: 19
       # options:
       #   mode: block            # block (default) | warn (advisory only)
+      #   allow_direct_commits: false  # switch on only with the owner's approval for this repository
 
     merge_to_main_approval: # A human approves the parent-to-main merge when
       enabled: false         # worktree.merge_to_main_requires_human_approval is true (Plan 00367)
@@ -894,6 +895,10 @@ handlers:
 
     unproven_venv_advisor:  # List venvs the code cannot prove stale, with evidence and the removal command (Plan 00517)
       enabled: true  # Advisory only, never removes; silent when there are none
+      priority: 72
+
+    forge_settings_advisor:  # Name GitHub settings that undo merge-commit landings: squash/rebase merges, linear history, force pushes (issue #629)
+      enabled: true  # Advisory only, new sessions only; reads gh api once a day, silent and logged when gh is unavailable
       priority: 72
 
     workflow_linter_advisor:  # Suggest the actions-qa-ci workflow linter when workflows exist and none uses it (Plan 00621)

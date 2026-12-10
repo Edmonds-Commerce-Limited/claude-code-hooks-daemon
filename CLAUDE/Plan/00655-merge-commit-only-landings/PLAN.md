@@ -39,7 +39,9 @@ The daemon was the source of the opposite advice: its own process docs told ever
 - [ ] 🔄 **Task 2.2**: Block `--ff-only` into the default branch.
 - [ ] 🔄 **Task 2.3**: Refuse a push adding non-merge commits to the default branch, with the plan-only exemption and the per-repository direct-commit setting (off by default).
 - [ ] 🔄 **Task 2.4**: Docs QA check against fast-forward and linear-history landing guidance.
-- [ ] ⬜ **Task 2.5**: Independent review of Phase 2, then merge.
+- [ ] 🔄 **Task 2.5**: Independent review of Phase 2, then merge. The review (`subagent-reports/261210-guards-review-opus.md`) asked for changes; the fixes are in progress.
+- [x] ✅ **Task 2.6**: Check pushes at push time too: a git `pre-push` hook, on by default and chained to any project hook, sharing the push guard's reading. Installed by the daemon's deferred start-up and by `hooks-daemon repair`; it fails open with a stderr warning when the daemon cannot run.
+- [ ] ⬜ **Task 2.7**: Detect re-landed topics by patch-id at push time (links #628's patch-equivalence work).
 
 ## Success Criteria
 
