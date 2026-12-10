@@ -16,7 +16,8 @@ The reading, shared by the PreToolUse push guard and the git pre-push hook:
   and remote-tracking refs, never the default branch or a remote's ``HEAD``)
   that the pushed tip does NOT hold. That is the unmerged work on other
   branches, newest first, capped at ``cap``; a capped window is reported, never
-  passed over in silence.
+  passed over in silence: in the refusal when something matched, otherwise in
+  the advisory (:func:`reland_advisory`) the push guard and pre-push hook give.
 * **Match**: a new commit whose ``git patch-id --stable`` equals a candidate's,
   and whose author name, email and author date equal the candidate's too, is a
   re-landing of that candidate. ``git cherry-pick`` and ``git rebase`` keep all
@@ -72,6 +73,11 @@ _REMOTES: Final[str] = "refs/remotes/"
 _SHORT_SHA: Final[int] = 12
 _LISTED: Final[int] = 10
 _FIELD: Final[str] = "\x1f"
+_CAPPED_UNMATCHED: Final[str] = (
+    f"The re-landing check found no copied commit, but its window was capped: only the "
+    f"newest {RELAND_WINDOW:,} commits on each side were compared, older ones were not "
+    f"compared, so a copy among them would not have been seen."
+)
 
 
 @dataclass(frozen=True)
@@ -392,8 +398,10 @@ def reland_advisory(reading: RelandReading, default: str) -> str | None:
     """What a push that is let through should still hear, or None.
 
     Names each branch stacked on pre-rebase commits this push lands, which
-    should be rebased onto ``default`` before it lands.
+    should be rebased onto ``default`` before it lands, and says when a capped
+    window found no re-landing (a refusal says so in its own text instead).
     """
+    parts: list[str] = []
     by_ref: dict[str, list[Relanding]] = {}
     for relanding in reading.stale:
         by_ref.setdefault(relanding.ref, []).append(relanding)
@@ -403,10 +411,12 @@ def reland_advisory(reading: RelandReading, default: str) -> str | None:
         f"rebase {ref} onto {default} before it lands, so the old copies drop out"
         for ref, carried in by_ref.items()
     ]
-    if not lines:
-        return None
-    header = "Branches stacked on pre-rebase commits of the work this push lands:"
-    return header + "\n" + "\n".join(lines)
+    if lines:
+        header = "Branches stacked on pre-rebase commits of the work this push lands:"
+        parts.append(header + "\n" + "\n".join(lines))
+    if reading.window_capped and not reading.relandings:
+        parts.append(_CAPPED_UNMATCHED)
+    return "\n\n".join(parts) if parts else None
 
 
 def describe_relandings(reading: RelandReading) -> str:

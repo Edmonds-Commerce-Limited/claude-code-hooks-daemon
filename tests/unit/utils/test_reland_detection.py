@@ -335,10 +335,26 @@ class TestRelandAdvisory:
         assert "b carries a stale copy" in text
         assert "rebase b onto main before it lands" in text
 
+    def test_capped_window_with_nothing_found_is_said(self, clone: Path) -> None:
+        _topic(clone, "one", "src/one.py")
+        _topic(clone, "two", "src/two.py")
+        _commit_file(clone, "src/one.py", "different")
+        text = reland_advisory(_reading(clone, cap=1), _DEFAULT) or ""
+        assert "capped" in text
+        assert "not compared" in text
+
     def test_nothing_to_say_is_none(self, clone: Path) -> None:
         _topic(clone)
         _merge(clone, "topic")
         assert reland_advisory(_reading(clone), _DEFAULT) is None
+
+    def test_capped_window_with_a_refusal_leaves_the_cap_to_the_refusal(self, clone: Path) -> None:
+        run_git(clone, "checkout", "-b", "two", _DEFAULT)
+        _commit_file(clone, "src/older.py", "older work")
+        _commit_file(clone, "src/newer.py", "newer work")
+        run_git(clone, "checkout", _DEFAULT)
+        run_git(clone, "cherry-pick", "-x", "two")
+        assert reland_advisory(_reading(clone, cap=1), _DEFAULT) is None
 
 
 class TestDescribeRelandings:
