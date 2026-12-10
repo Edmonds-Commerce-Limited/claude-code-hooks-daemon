@@ -826,9 +826,19 @@ class TestFinishing:
 
     def test_finish_refuses_before_the_certified_head_is_on_main(self, repo: Path) -> None:
         _start(repo)
-        with pytest.raises(llm_qa.MainMovedError, match="--ff-only"):
+        with pytest.raises(llm_qa.MainMovedError, match="--no-ff"):
             llm_qa.finish_batch(repo, "main")
         assert _certified(repo) is not None
+
+    def test_finish_accepts_the_certified_head_landed_as_a_merge_commit(self, repo: Path) -> None:
+        """Owner rule (#629): the documented landing is `git merge --no-ff <certified>`."""
+        _start(repo)
+        certified = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "merge", "-q", "--no-ff", "--no-edit", certified)
+        _git(repo, "checkout", "-q", _BRANCH)
+        llm_qa.finish_batch(repo, "main")
+        assert _certified(repo) is None
 
     def test_finish_removes_both_refs_once_the_batch_landed(self, repo: Path) -> None:
         _start(repo)
@@ -858,8 +868,9 @@ class TestExactlyTheCertifiedHeadLands:
         certified = _git(repo, "rev-parse", "HEAD")
         assert llm_qa.main_moved_command([], root=repo) == llm_qa.EXIT_SUCCESS
         out = capsys.readouterr().out
-        assert f"git merge --ff-only {certified}" in out
-        assert f"--ff-only {_BRANCH}" not in out
+        assert f"git merge --no-ff --no-edit {certified}" in out
+        assert _BRANCH + " " not in out.split("git merge", 1)[1].split("(", 1)[0]
+        assert "--ff-only" not in out
 
     def test_the_verdict_carries_the_certified_head(self, repo: Path) -> None:
         _start(repo)
@@ -1076,7 +1087,8 @@ class TestTheCommand:
         assert self._run(repo) == llm_qa.EXIT_SUCCESS
         out = capsys.readouterr().out
         assert f"VERDICT: {llm_qa.VERDICT_UNMOVED}" in out
-        assert "--ff-only" in out
+        assert "git merge --no-ff" in out
+        assert "--ff-only" not in out
 
     @pytest.mark.parametrize(
         ("files", "verdict", "exit_code"),
@@ -1133,7 +1145,7 @@ class TestTheCommand:
         out = capsys.readouterr().out
         assert f"VERDICT: {llm_qa.VERDICT_HEAD_MOVED}" in out
         assert "llm_qa.py all" in out
-        assert "--ff-only" not in out
+        assert "git merge --no-ff" not in out
 
     def test_start_twice_needs_restart_through_the_command(
         self, repo: Path, capsys: pytest.CaptureFixture[str]

@@ -116,10 +116,14 @@ def test_every_verdict_reaches_its_branch_under_errexit(
 
 @pytest.mark.parametrize("index", range(_DOCUMENTED_SNIPPETS))
 @pytest.mark.parametrize("exit_code", _EXIT_CODES)
-def test_only_unmoved_fast_forwards_main(tmp_path: Path, index: int, exit_code: int) -> None:
+def test_only_unmoved_lands_main_with_a_merge_commit(
+    tmp_path: Path, index: int, exit_code: int
+) -> None:
+    """Owner rule (#629): a landing on main is a merge commit, never a fast-forward."""
     _, git_log = _run(_snippets()[index], exit_code, tmp_path)
-    merged = git_log.exists() and "merge --ff-only" in git_log.read_text(encoding="utf-8")
-    assert merged == (exit_code == _UNMOVED)
+    calls = git_log.read_text(encoding="utf-8") if git_log.exists() else ""
+    assert ("merge --no-ff" in calls) == (exit_code == _UNMOVED)
+    assert "--ff-only" not in calls
 
 
 @pytest.mark.parametrize("index", range(_DOCUMENTED_SNIPPETS))
@@ -128,4 +132,6 @@ def test_unmoved_lands_the_certified_sha_not_the_branch(tmp_path: Path, index: i
     _, git_log = _run(_snippets()[index], _UNMOVED, tmp_path)
     calls = git_log.read_text(encoding="utf-8")
     assert "rev-parse refs/integration/certified/" in calls
-    assert f"merge --ff-only {_CERTIFIED_SHA}" in calls
+    assert f"merge-base --is-ancestor HEAD {_CERTIFIED_SHA}" in calls
+    assert f"merge --no-ff --no-edit {_CERTIFIED_SHA}" in calls
+    assert calls.index("merge-base --is-ancestor") < calls.index("merge --no-ff")

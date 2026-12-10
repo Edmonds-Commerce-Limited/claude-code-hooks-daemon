@@ -226,7 +226,8 @@ The coordinator, never a sub-agent:
    not caught: that is a limit of comparing states.
 5. **Green:** runs `./scripts/qa/llm_qa.py main-moved` and follows its verdict
    (below) until it says `unmoved`. Then, from the main checkout,
-   `git merge --ff-only <certified sha>`, restarts the daemon, and pushes. The
+   `git merge --no-ff --no-edit <certified sha>` (a merge commit, never a
+   fast-forward, rebase, cherry-pick or squash), restarts the daemon, and pushes. The
    sha is the one `unmoved` prints, or
    `$(git rev-parse refs/integration/certified/<branch>)`. Never merge the
    branch NAME: a commit that reached the branch after the check was never
@@ -238,17 +239,19 @@ The coordinator, never a sub-agent:
 
 Step 5 as a script. `|| rc=$?` keeps a non-zero verdict from ending a
 `set -euo pipefail` script before the `case` runs, and each non-zero branch
-exits with the verdict, so nothing after it runs. It fast-forwards to the
-certified sha, never the branch name. Here `my-integration-branch` stands for the
+exits with the verdict, so nothing after it runs. It lands the certified sha,
+never the branch name, as a merge commit, after checking that `main` has not
+moved past it. Here `my-integration-branch` stands for the
 integration branch and `/workspace` for the main checkout:
 
 ```bash
 rc=0
 ./scripts/qa/llm_qa.py main-moved || rc=$?
 case $rc in
-  0) # unmoved: fast-forward main to EXACTLY the certified head, by its sha
+  0) # unmoved: land EXACTLY the certified head, by its sha, as a merge commit
      certified=$(git rev-parse refs/integration/certified/my-integration-branch)
-     git -C /workspace merge --ff-only "$certified" ;;
+     git -C /workspace merge-base --is-ancestor HEAD "$certified"
+     git -C /workspace merge --no-ff --no-edit "$certified" ;;
   7) # head-moved: run the printed steps on a clean tree, then check again
      echo "head-moved: run the printed steps, then the gate on a clean tree"
      exit "$rc" ;;
@@ -340,19 +343,19 @@ paths, so a file moved out of `src/` is judged by the path it left.
 
 The integration head is judged FIRST. Unless `HEAD` is the certified head and
 the tree is clean, the verdict is `head-moved`, whatever `main` did: a commit or
-merge after the gate, or an uncommitted change `--ff-only` would not land, has
+merge after the gate, or an uncommitted change the landing merge would not take, has
 not been through the gate. The exception is a clean `HEAD` that holds nothing
 past the certified head but `main` merged in, by the rule `--advance` applies
 (step 3 below): that is judged as the movement merged, with its recheck, so
 checking again between the merge and `--advance` never asks for a second
 `llm_qa.py all`. It is also `head-moved` when `main` is still the base but
-`HEAD` does not contain it (the merge of `main` was backed out): `--ff-only`
-would refuse, so the printed steps merge `main` back in first.
+`HEAD` does not contain it (the merge of `main` was backed out): the landing's
+ancestry check would refuse, so the printed steps merge `main` back in first.
 
 | Verdict      | Exit | When                                                                        | Recheck, run exactly as printed                                                                           |
 | ------------ | ---- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `head-moved` | 7    | `HEAD` is not the certified head, the tree is dirty, or `HEAD` lacks `main` | `llm_qa.py all` on a clean tree (after merging `main` when it is missing), then `main-moved` again        |
-| `unmoved`    | 0    | `main` is still the batch base                                              | None: fast-forward                                                                                        |
+| `unmoved`    | 0    | `main` is still the batch base                                              | None: land it with `git merge --no-ff`                                                                    |
 | `docs-only`  | 5    | Every path is docs, or new commits change no file                           | `plan_qa docs_qa british_english sensitive_content repo_hygiene doc_truth doc_snippets handler_reference` |
 | `targeted`   | 6    | A tested document, and nothing needing the full gate                        | `llm_qa.py changed` plus the docs-only tools `changed` does not run, with `--range <base>..<main>`        |
 | `full-gate`  | 4    | Any full-gate path, or `main` was rewritten                                 | `llm_qa.py all`                                                                                           |
@@ -390,7 +393,8 @@ after a red batch: `main` was merged before the gate re-ran, so the gate that
 certified the head already covers `main`, and a second `llm_qa.py all` on the
 same head would repeat it.
 
-**If `git merge --ff-only` refuses**, `main` moved after the last check: run
+**If the ancestry check refuses** (`git merge-base --is-ancestor main <certified sha>`
+fails), `main` moved after the last check: run
 `main-moved` again and follow the loop from there. It never re-runs anything
 the advanced base, or a gate on the same tree, already covers.
 
@@ -470,11 +474,11 @@ pins them, including every path the third review of Plan 00463 named.
   human to delete: `git branch -d` refuses an unmerged branch, and `-D` is not
   an agent's to run.
 
-**After the fast-forward, before the push**, restart the daemon in the main
+**After the merge, before the push**, restart the daemon in the main
 checkout and check `bin/hooks-daemon status`. The gate ran under the integration
 worktree's venv, so a dependency the batch added may be missing from the main
 checkout's. If either step fails, **do not push**. The batch is still local, and
-`main` was the batch base when it fast-forwarded, so
+`main` was the batch base when it merged, so
 `git reset --keep "$(git rev-parse refs/integration/base/<branch>)"` puts local
 `main` back exactly where it was. `--keep` refuses rather than discard an
 uncommitted change, and it is not the denied `--hard`. Then fix the cause on a
@@ -499,7 +503,7 @@ does not keep it.
 | Who                  | Runs                                                                                                                                                                                                                   | Hands over                                                                |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | Sub-agent (any kind) | `./scripts/qa/llm_qa.py changed`, plus named tools the change calls for (`llm_qa.py handler_reference docs_qa ...`) and `pytest` on explicit test files or directories narrower than `tests/unit`                      | A commit hash and the targeted results                                    |
-| Coordinator          | The same `llm_qa.py changed` over the combined head when it merges branches (`--no-ff`), or the static checks under "Before Merging" for a branch with no targeted result. `llm_qa.py all` only at release preparation | A fast-forward of `main`, or the failures sent back to the branch's agent |
+| Coordinator          | The same `llm_qa.py changed` over the combined head when it merges branches (`--no-ff`), or the static checks under "Before Merging" for a branch with no targeted result. `llm_qa.py all` only at release preparation | A merge commit on `main`, or the failures sent back to the branch's agent |
 
 Two details of the split, because a green targeted run by name or import
 selects nothing that guards a property every handler or payload read must
@@ -1282,7 +1286,7 @@ Coordinator - every ready branch merged --no-ff into one worktree from main,
               llm_qa.py changed on the combined head (or the static checks
               under "Before Merging" for a branch with no targeted result)
     ↓
-Fast-forward main (ONLY after all 4 gates AND the combined targeted run pass)
+Merge into main with --no-ff (ONLY after all 4 gates AND the combined targeted run pass)
 ```
 
 **See `CLAUDE/AgentTeam.md` for complete agent team workflow details.**
