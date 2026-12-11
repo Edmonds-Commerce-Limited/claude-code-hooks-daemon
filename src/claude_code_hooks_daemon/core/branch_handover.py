@@ -47,6 +47,7 @@ from claude_code_hooks_daemon.core.holder_refs import (
     to_remote,
 )
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches, matches_any_glob
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import (
     LIST_LIMIT,
@@ -354,7 +355,12 @@ def live_holder_proof(
         try:
             found = handed_over(repo, config, default, keep=lookup(repo))
         except (HandoverReadError, GhError) as exc:
-            logger.warning("holder proof unavailable: %s", exc)
+            log_and_continue(
+                logger,
+                exc,
+                reason="holder proof unavailable, so no branch is proven held",
+                level=logging.WARNING,
+            )
             return {}
         live = _live_holders(repo, config) if found else {}
         if live is None:

@@ -23,7 +23,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import (
@@ -358,11 +358,27 @@ def read_labels(path: Path) -> dict[str, dict[str, str | None]]:
 # --- reading refs ---------------------------------------------------------------------
 
 
-def _read_refs(repo: Path, config: BranchesConfig) -> tuple[list[_Ref], str | None] | str:
-    """Every local (and remote) ref plus the default name, or git's error text."""
+class _RefRead(NamedTuple):
+    """What one ``for-each-ref`` of the branch guard reads."""
+
+    refs: list[_Ref]
+    default: str | None
+    #: The local copies of the remote's non-branch holder refs (Plan 00656 R1).
+    holders: tuple[str, ...]
+
+
+def _read_refs(repo: Path, config: BranchesConfig) -> _RefRead | str:
+    """Every local (and remote) ref, the default name and the holder copies, or git's error text.
+
+    The holder copies ride the same ``for-each-ref`` so the creation verdict stays
+    within its call budget; they are never refs of their own.
+    """
+    holder_namespaces = local_patterns(config)
+    holder_prefixes = tuple(f"{namespace}/" for namespace in holder_namespaces)
     namespaces = [_HEADS.rstrip("/")]
     if config.wip.count_remote:
         namespaces.append(f"{_REMOTES}{config.remote}")
+    namespaces.extend(holder_namespaces)
     result = run_git(
         repo, "for-each-ref", f"--format={_FORMAT}", *namespaces, timeout=branch_metadata_timeout()
     )
@@ -374,6 +390,7 @@ def _read_refs(repo: Path, config: BranchesConfig) -> tuple[list[_Ref], str | No
     # agree on the default whatever `wip.count_remote` says.
     default = git_sync.resolve_default_branch(config, repo)
     refs: list[_Ref] = []
+    holders: list[str] = []
     # Not splitlines(): it also breaks on \x1c-\x1e, which a trailer value may hold.
     for line in result.stdout.split("\n"):
         fields = line.split(_FIELD_SEP)
@@ -381,6 +398,9 @@ def _read_refs(repo: Path, config: BranchesConfig) -> tuple[list[_Ref], str | No
             continue
         refname, tip, committed, _symref, parked, author = fields
         if refname == head_ref:
+            continue
+        if holder_prefixes and refname.startswith(holder_prefixes):
+            holders.append(refname)
             continue
         local = refname.startswith(_HEADS)
         name = refname.removeprefix(_HEADS) if local else refname.removeprefix(remote_prefix)
@@ -395,7 +415,7 @@ def _read_refs(repo: Path, config: BranchesConfig) -> tuple[list[_Ref], str | No
                 author.strip().removeprefix("<").removesuffix(">"),
             )
         )
-    return refs, default
+    return _RefRead(refs, default, tuple(holders))
 
 
 def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
@@ -511,7 +531,11 @@ def _default_targets(config: BranchesConfig, refs: list[_Ref], default: str | No
 
 
 def _merged_refnames(
-    repo: Path, config: BranchesConfig, refs: list[_Ref], default: str | None
+    repo: Path,
+    config: BranchesConfig,
+    refs: list[_Ref],
+    default: str | None,
+    holders: Sequence[str] = (),
 ) -> set[str]:
     """Refs already in the default branch (remote copy or local), in one git call.
 
@@ -525,7 +549,7 @@ def _merged_refnames(
     namespaces = [_HEADS.rstrip("/"), f"{_REMOTES}{config.remote}"]
     # A tip held by a copy of a remote holder ref (refs/archive/* by default, refreshed
     # by the hygiene run) is handed over too (Plan 00656 R1), so it is not open work.
-    holders = _holder_copies(repo, config)
+    # ``holders`` comes from the one :func:`_read_refs` listing.
     result = run_git(
         repo,
         "for-each-ref",
@@ -540,24 +564,6 @@ def _merged_refnames(
     merged = {line for line in result.stdout.splitlines() if line}
     merged -= _unstarted_refnames(repo, config, refs, default, merged)
     return merged | _proven_refnames(repo, config, refs, targets, merged)
-
-
-def _holder_copies(repo: Path, config: BranchesConfig) -> list[str]:
-    """The local copies of the remote's non-branch holder refs; empty when none or unreadable."""
-    patterns = local_patterns(config)
-    if not patterns:
-        return []
-    listed = run_git(
-        repo,
-        "for-each-ref",
-        "--format=%(refname)",
-        *patterns,
-        timeout=branch_metadata_timeout(),
-    )
-    if listed.returncode != 0:
-        logger.info("branch_creation: holder copies unreadable: %s", listed.stderr.strip())
-        return []
-    return [ref for ref in listed.stdout.splitlines() if ref]
 
 
 def _unstarted_refnames(
@@ -1111,6 +1117,7 @@ def _pool_groups(
     labels: Labels,
     parks: Mapping[str, ParkRecord],
     kept: frozenset[str] = frozenset(),
+    holders: Sequence[str] = (),
 ) -> list[_Work]:
     """Every connected piece of work with its pool: the one builder verdict and report use.
 
@@ -1133,7 +1140,7 @@ def _pool_groups(
         parks,
     )
     work_refs = [replace(ref, parked=False) if ref.name in kept else ref for ref in work_refs]
-    merged = _merged_refnames(repo, config, refs, default)
+    merged = _merged_refnames(repo, config, refs, default, holders)
     carried = _carried_refnames(repo, config, work_refs, refs, default, merged)
     return _work_groups(work_refs, merged, labels, carried)
 
@@ -1176,11 +1183,11 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     read = _read_refs(repo, config)
     if isinstance(read, str):
         raise RuntimeError(f"git for-each-ref failed: {read}")
-    refs, default = read
+    refs, default, holders = read
     groups: dict[Pool, list[_Work]] = {pool: [] for pool in Pool}
     kept = kept_branch_names(repo, config, default, time.time())
     parks = read_park_records(repo)
-    for work in _pool_groups(repo, config, refs, default, labels or {}, parks, kept):
+    for work in _pool_groups(repo, config, refs, default, labels or {}, parks, kept, holders):
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
@@ -1245,7 +1252,7 @@ def creation_report(
     if isinstance(read, str):
         line = f"Branch limit: could not judge this creation (git: {read})."
         return CreationReport((ReportSection(None, False, False, (line,)),))
-    refs, default = read
+    refs, default, holders = read
     if name_is_branch and new_name is not None:
         if any(ref.local and ref.name == new_name for ref in refs):
             return CreationReport()
@@ -1267,6 +1274,7 @@ def creation_report(
         labels,
         parks,
         frozenset(work.keep.branch for work in kept_work),
+        holders,
     )
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)

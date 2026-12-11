@@ -14,6 +14,7 @@ NEW (absent from the file before the edit, or from HEAD); the SWEEP advises on e
 markdown file holding one, which is the periodic check over the plan folders.
 """
 
+import logging
 import re
 from typing import Final
 
@@ -24,7 +25,10 @@ from claude_code_hooks_daemon.docs_qa.types import (
     Finding,
     Severity,
 )
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
+
+_LOG = logging.getLogger(__name__)
 
 CHECK_ID: Final[str] = "scratch-reference"
 STATEMENT: Final[str] = (
@@ -129,7 +133,10 @@ def _run_sweep(context: CheckContext) -> list[Finding]:
             continue
         try:
             text = (context.project_root / rel_path).read_text(encoding="utf-8")
-        except OSError:
+        except OSError as exc:
+            log_and_continue(
+                _LOG, exc, reason=f"{rel_path}: unreadable, not scanned", level=logging.DEBUG
+            )
             continue
         findings.extend(
             _finding(rel_path, line, reference, Severity.ADVISE)

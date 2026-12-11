@@ -25,6 +25,7 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
 from claude_code_hooks_daemon.core.scratch_deletion import append_event, tally
 from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 
 _LOG = logging.getLogger(__name__)
@@ -55,7 +56,10 @@ def _marker_inside(path: Path, depth: int = _MARKER_DEPTH) -> bool:
                         return True
                     if level < depth and each.is_dir(follow_symlinks=False):
                         pending.append((each.path, level + 1))
-        except NotADirectoryError:
+        except NotADirectoryError as exc:
+            log_and_continue(
+                _LOG, exc, reason=f"{current}: a file holds no keep marker", level=logging.DEBUG
+            )
             continue
         except OSError as exc:
             _LOG.warning("%s: unreadable, treated as holding a keep marker: %s", current, exc)

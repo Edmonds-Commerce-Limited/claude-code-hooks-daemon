@@ -7169,7 +7169,13 @@ def _scratch_references(repo: Path) -> int:
             if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
                 continue
             text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"{rel}: unreadable or not text, not scanned",
+                level=logging.DEBUG,
+            )
             continue
         if "\0" in text:
             continue

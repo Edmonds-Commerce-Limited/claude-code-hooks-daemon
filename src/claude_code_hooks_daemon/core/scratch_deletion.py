@@ -123,6 +123,9 @@ def run_scratch_deletion(
             delete_unarchived(fd, name)
         except (RemoveRefused, ClaimRefused, OSError, ValueError) as exc:
             emit(f"scratch-sweep-apply: {name} NOT deleted: {exc}")
+            log_and_continue(
+                _LOG, exc, reason=f"{name}: not deleted, kept as it was", level=logging.WARNING
+            )
             continue
         finally:
             os.close(fd)
