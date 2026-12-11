@@ -1,0 +1,4 @@
+Kept-Reason: merged (#638, b3adba69); worktree leftovers block reaping. Cleared by the #642 merged-worktree disposal in the v3.80 pre-release clean-up (owner direction 2026-12-11). Remove this keep then.
+Kept-Branch: human-approval-advise-only
+Kept-By: dev
+Kept-At: 2026-12-11T08:49:19Z
