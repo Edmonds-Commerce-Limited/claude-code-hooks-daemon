@@ -133,6 +133,20 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 "  `branches.merged.max_age_days`. A branch a worktree holds is not stale."
             ),
         )
+        self._single_branch_rule = Rule(
+            rule_id=RuleID.BRANCH_SINGLE_BRANCH_MODE,
+            blocked="creating a named branch in a `branches.mode: single-branch` repository",
+            why="This repository's workflow is to commit on the default branch and push; "
+            "a named branch is the branching the workflow exists to avoid",
+            fix="commit on the default branch and push; for parallel sub-agent work dispatch "
+            'the Agent with `isolation: "worktree"`, whose branch lands on the default branch',
+            verbose=(
+                "WHY:\n"
+                "  `branches.mode: single-branch` declares a repository with no feature\n"
+                "  branches and no pull requests. Only the daemon-made worktree branch of an\n"
+                "  isolated sub-agent is allowed, and it must land on the default branch."
+            ),
+        )
         self._rules_by_id: dict[str, Rule] = {
             RuleID.BRANCH_DORMANT: self._dormant_rule,
             RuleID.BRANCH_PARKED_POOL: self._parked_rule,
@@ -142,7 +156,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
 
     def get_rules(self) -> list[Rule]:
         """Return the Rules backing this handler's deny paths."""
-        return [self._rule, self._dormant_rule, self._parked_rule, self._merged_rule]
+        return [
+            self._rule,
+            self._dormant_rule,
+            self._parked_rule,
+            self._merged_rule,
+            self._single_branch_rule,
+        ]
 
     def _project_root(self) -> Path:
         if self._project_root_override is not None:
@@ -215,8 +235,25 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     lines.append(nested)
         return lines
 
+    def _single_branch_verdict(self, hook_input: dict[str, Any]) -> GatingResult:
+        """Single-branch mode: an isolated dispatch passes, every named creation is refused."""
+        if self._is_isolated_dispatch(hook_input):
+            return GatingResult(decision=Decision.ALLOW)
+        names = [creation.name for creation in created_branches(get_bash_command(hook_input) or "")]
+        reason = "\n".join(
+            [
+                self._formatter.headline(self._single_branch_rule),
+                "",
+                f"Refused: {', '.join(f'`{name}`' for name in names if name) or 'a new branch'}.",
+                f"Fix: {self._single_branch_rule.fix}",
+            ]
+        )
+        return GatingResult(decision=Decision.DENY, reason=reason)
+
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny at the cap in block mode; otherwise allow with any warning lines."""
+        if self._branches.single_branch:
+            return self._single_branch_verdict(hook_input)
         verdicts = self._verdicts(hook_input)
         lines = [line for verdict in verdicts for line in verdict.lines]
         advice = self._practice_advisories(hook_input)

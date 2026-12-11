@@ -141,10 +141,13 @@ evacuation path that exists today.
   default counts; force, `+`, delete, `--all`, `--tags`, `--no-verify` and unreadable words stay
   acts. A fast-forward or true merge of ephemeral branches also drops out; a squash, a `gh`
   merge or a named branch does not (`test_human_approval_single_branch.py`).
-- [ ] ⬜ **Task 2.2**: `branch_creation_guard` + rule `R-BRANCH-SINGLE-BRANCH-MODE`: every creation
+- [x] ✅ **Task 2.2**: `branch_creation_guard` + rule `R-BRANCH-SINGLE-BRANCH-MODE`: every creation
   route refused; isolated dispatch allowed; feature-branch mode unchanged (regression tests).
-- [ ] ⬜ **Task 2.3**: `worktree_create`: record ephemeral branches; refuse while an expired
-  unlanded one exists.
+  The pools are not consulted in this mode (`test_branch_creation_single_branch.py`).
+- [x] ✅ **Task 2.3**: `worktree_create`: record ephemeral branches; refuse while an expired
+  unlanded one exists. The record is the creator record it already wrote; the pool caps are
+  skipped in this mode, and an unreadable record or default branch refuses
+  (`test_worktree_create_single_branch.py`).
 
 ### Phase 3: Stop and hygiene
 
