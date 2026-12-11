@@ -1,6 +1,6 @@
 # Plan 00655: merge commit only landings
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-12-10
 **Owner**: dev
 **Priority**: High
@@ -31,24 +31,27 @@ The daemon was the source of the opposite advice: its own process docs told ever
 ### Phase 1: Guidance and settings
 
 - [x] ✅ **Task 1.1**: Repository settings: merge commits only, squash and rebase off; `main` protected against force pushes and deletion, linear history not required.
-- [ ] 🔄 **Task 1.2**: Rewrite the landing docs (AgentTeam, QA, Worktree, IssueSdlc), the `llm_qa.py main-moved` landing step and the cherry-pick advice (PR #633).
+- [x] ✅ **Task 1.2**: Rewrite the landing docs (AgentTeam, QA, Worktree, IssueSdlc), the `llm_qa.py main-moved` landing step and the cherry-pick advice (PR #633).
 
 ### Phase 2: Enforcement
 
-- [ ] 🔄 **Task 2.1**: Block every squash route and remove `MUST_SQUASH_BECAUSE`.
-- [ ] 🔄 **Task 2.2**: Block `--ff-only` into the default branch.
-- [ ] 🔄 **Task 2.3**: Refuse a push adding non-merge commits to the default branch, with the plan-only exemption and the per-repository direct-commit setting (off by default).
-- [ ] 🔄 **Task 2.4**: Docs QA check against fast-forward and linear-history landing guidance.
-- [ ] 🔄 **Task 2.5**: Independent review of Phase 2, then merge. The review (`subagent-reports/261210-guards-review-opus.md`) asked for changes; the fixes are in progress.
+- [x] ✅ **Task 2.1**: Block every squash route and remove `MUST_SQUASH_BECAUSE`.
+- [x] ✅ **Task 2.2**: Block `--ff-only` into the default branch.
+- [x] ✅ **Task 2.3**: Refuse a push adding non-merge commits to the default branch, with the plan-only exemption and the per-repository direct-commit setting (off by default).
+- [x] ✅ **Task 2.4**: Docs QA check against fast-forward and linear-history landing guidance.
+- [x] ✅ **Task 2.5**: Independent review of Phase 2, then merge. The review (`subagent-reports/261210-guards-review-opus.md`) asked for changes; the fixes landed in PR #634 and the no-op rebase fix in PR #635.
 - [x] ✅ **Task 2.6**: Check pushes at push time too: a git `pre-push` hook, on by default and chained to any project hook, sharing the push guard's reading. Installed by the daemon's deferred start-up and by `hooks-daemon repair`; it fails open with a stderr warning when the daemon cannot run.
 - [x] ✅ **Task 2.7**: Detect re-landed topics by patch-id at push time (links #628's patch-equivalence work). Rule `R-GIT-PUSH-RELANDED-TOPIC`; notes in `subagent-reports/261210-reland-patch-id-opus.md`.
 
 ## Success Criteria
 
-- [ ] No shipped doc or advice recommends a fast-forward, rebase, cherry-pick or squash landing.
-- [ ] Each guard is on by default, with unit and acceptance tests.
-- [ ] A release-notes callout for each user-visible change sits in the pending-release holding area (`CLAUDE/UPGRADES/UNRELEASED/release-notes/`).
+- [x] No shipped doc or advice recommends a fast-forward, rebase, cherry-pick or squash landing.
+- [x] Each guard is on by default, with unit and acceptance tests.
+- [x] A release-notes callout for each user-visible change sits in the pending-release holding area (`CLAUDE/UPGRADES/UNRELEASED/release-notes/`).
 
 ## Delivery & Milestones
 
-- Phase 1 guidance: PR #633.
+- Phase 1 guidance: PR #633, merge `e855dcd9b`.
+- Phase 2 enforcement and pre-push hook (Tasks 2.1-2.6): PR #634, merge `a24c93147`; no-op rebase fix: PR #635, merge `bfacf971f`.
+- Re-landed topic detection (Task 2.7): PR #636, merge `7eff0f24a`.
+- Release-notes callouts: `CLAUDE/UPGRADES/UNRELEASED/release-notes/001-landings-are-merge-commits.md` and `002-merge-commit-landings-enforced.md`.
