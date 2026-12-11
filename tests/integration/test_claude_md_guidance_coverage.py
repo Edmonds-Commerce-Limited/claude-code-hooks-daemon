@@ -526,6 +526,26 @@ _DORMANT_IN_THIS_PROJECT: dict[str, _DormancyExemption] = {
     ),
 }
 
+# Handlers that EARN resident guidance but are switched OFF in this repository's
+# own config, so the injector never loads them and their section is absent. This
+# is not dormancy: a dormant handler is enabled and reports is_dormant(); these are
+# not loaded at all. The value is the dotted `enabled` key. The drift check below
+# fails the moment that key reads anything but an explicit false, so the exemption
+# cannot outlive the decision behind it. HumanApprovalCheckHandler ships disabled
+# pending the owner's review of coordinator-level behaviours (#638).
+_DISABLED_IN_THIS_PROJECT: dict[str, str] = {
+    "HumanApprovalCheckHandler": "handlers.pre_tool_use.human_approval_check.enabled",
+}
+
+
+def _still_disabled(value: object) -> bool:
+    """Whether a raw config read keeps a disabled exemption valid.
+
+    Only an explicit false counts: an absent key falls back to the handler's
+    default, which a raw YAML read cannot see, and any other value enables it.
+    """
+    return value is False
+
 
 # Handlers that correctly return None. The reason is the point: it is what a
 # future auditor reads instead of re-deriving the verdict by hand.
@@ -1049,6 +1069,7 @@ class TestGuidanceActuallyReachesClaudeMd:
             f"{class_name} (name={classes[class_name]().name})"
             for class_name in _EARNS_GUIDANCE
             if class_name not in _DORMANT_IN_THIS_PROJECT
+            and class_name not in _DISABLED_IN_THIS_PROJECT
             and classes[class_name]().name not in present
             and classes[class_name]().config_key not in present
         )
@@ -1229,6 +1250,34 @@ class TestTheDormancyExemptionsAreStillTrue:
             f"that — its section would be dropped for some OTHER reason."
         )
         assert handler.is_dormant() is True
+
+    @pytest.mark.parametrize("class_name", sorted(_DISABLED_IN_THIS_PROJECT))
+    def test_every_disabled_exemption_is_still_disabled(self, class_name: str) -> None:
+        dotted_key = _DISABLED_IN_THIS_PROJECT[class_name]
+        value = self._config_value(dotted_key)
+        assert _still_disabled(value), (
+            f"{class_name} is exempted from CLAUDE.md guidance coverage because "
+            f"`{dotted_key}` is false in this project, but the config now reads "
+            f"{value!r}. Enabled again, its guidance must reach CLAUDE.md: remove it "
+            f"from _DISABLED_IN_THIS_PROJECT and restart the daemon to regenerate the block."
+        )
+
+    @pytest.mark.parametrize(
+        ("value", "still_disabled"),
+        [(False, True), (True, False), (None, False), ("false", False), (0, False)],
+    )
+    def test_the_disabled_drift_check_fires_once_re_enabled(
+        self, value: object, still_disabled: bool
+    ) -> None:
+        """Re-enabling the handler, or dropping the key, must void the exemption."""
+        assert _still_disabled(value) is still_disabled
+
+    @pytest.mark.parametrize("class_name", sorted(_DISABLED_IN_THIS_PROJECT))
+    def test_a_disabled_handler_still_earns_guidance(self, class_name: str) -> None:
+        """Off here is not exempt everywhere: a project that enables it gets the section."""
+        assert class_name in _EARNS_GUIDANCE
+        assert class_name not in _EXEMPT_FROM_GUIDANCE
+        assert class_name not in _DORMANT_IN_THIS_PROJECT
 
     @pytest.mark.parametrize("class_name", sorted(_DORMANT_IN_THIS_PROJECT))
     def test_a_dormant_handler_still_earns_guidance(self, class_name: str) -> None:

@@ -87,6 +87,10 @@ branch's tip is always an ancestor of the branch it landed in.
   the `scratch-sweep-apply` apply core out of `daemon/cli.py` into a core function
   that returns its result instead of printing, then call it from
   `core/branch_hygiene_runner.py` and add its count to the one line.
+- [ ] ⬜ **Task 2.9**: `scratch_liveness.finished_quiet_seconds` is read by nothing.
+  Either wire it into the liveness classification it was added for (a finished
+  background command's directory stays live until this long after it ends) or
+  remove the key with a config-changes entry. Raised in the #642 review.
 - [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Blocked
   on the teamchat history contract (Plan 00636 Task 1.2):
   the teamchat history adapter (`utils/owner_wait_bus.py`) has no verified

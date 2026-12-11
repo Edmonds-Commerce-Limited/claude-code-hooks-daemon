@@ -875,7 +875,7 @@ def _held_worktree_advice(repo: Path, name: str, held_by: Path) -> tuple[str, li
         )
     return (
         f"{where}, which holds scratch (untracked/scratch/) a removal would lose; "
-        "`worktree-reap --reap` archives it and removes the worktree; run the "
+        "`worktree-reap --reap` deletes it permanently and removes the worktree; run the "
         "command below (it names any entry to file by hand first)",
         [daemon_cli_command_for_docs("worktree-reap", "--reap", "--only", shlex.quote(reap_name))],
     )

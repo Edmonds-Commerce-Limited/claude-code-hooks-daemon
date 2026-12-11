@@ -7815,6 +7815,7 @@ class _ScratchSources:
     def cwds(self) -> Any:
         from claude_code_hooks_daemon.core.scratch_liveness import (
             ProcessCwdReading,
+            checkout_owner_uids,
             read_process_cwds,
         )
 
@@ -7822,7 +7823,8 @@ class _ScratchSources:
             return self.shared_reading()
         if self.process_cwds is not None:
             return ProcessCwdReading(self.process_cwds(), ())
-        return read_process_cwds()
+        owners = checkout_owner_uids(self.repo, self.repo / "untracked" / "scratch")
+        return read_process_cwds(checkout_owners=owners)
 
     def project_git(self) -> Any:
         from claude_code_hooks_daemon.core.scratch_repos import build_project_git
@@ -16247,7 +16249,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scratch_actions = parser_scratch_sweep.add_subparsers(dest="scratch_action")
     parser_scratch_restore = scratch_actions.add_parser(
-        "restore", help="Restore an archived entry into the scratch root"
+        "restore", help="Restore an entry from an archive an older version made"
     )
     parser_scratch_restore.add_argument("archive_id", help="The archive id --apply printed")
     parser_scratch_restore.add_argument(
