@@ -375,6 +375,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: deptry src/
 
+      # N957: the full tier also runs every tool the code tier's llm_qa
+      # "changed" set carries (semgrep, authored_path_stat, docs_qa, ...), so a
+      # landing that introduces a finding is red on main itself rather than on
+      # the next pull request. One Python is enough for static checks. The
+      # tool-set line is the code tier's, unchanged; the unit test
+      # tests/unit/qa/test_full_tier_runs_every_targeted_tool.py pins that.
+      - name: Targeted QA tools (the code tier's set)
+        if: ${{ !cancelled() && matrix.python-version == '3.13' }}
+        run: |
+          read -r -a checks <<< "$(python -c 'import sys; sys.path.insert(0, "scripts/qa"); import llm_qa; print(" ".join(n for n in llm_qa.CHANGED_TOOL_NAMES if n != "changed_tests"))')"
+          ./scripts/qa/llm_qa.py "${checks[@]}"
+
   # Plan 00572 Task 2.1: does the code or docs tier need the whole suite?
   # Only when the change mapper cannot cover a changed file (unmapped, which
   # includes too broad). Its own job, so the sharded fallback starts as soon
