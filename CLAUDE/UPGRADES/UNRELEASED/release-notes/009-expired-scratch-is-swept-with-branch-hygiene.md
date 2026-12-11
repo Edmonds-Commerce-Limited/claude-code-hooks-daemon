@@ -1,0 +1,11 @@
+# Callout: expired scratch is deleted by the automatic branch-hygiene run
+
+**Plan**: 00656
+**Audience**: everyone
+
+The automatic branch-hygiene run (at most once per interval, in the background) now also applies the expired-scratch sweep, in the daemon's own process, and adds the number of entries it deleted to the run's one summary line. It is the same apply as `hooks-daemon housekeeping --run scratch-sweep-apply` and keeps every guard: the TTL, a `.scratch-keep` marker, an entry in use, this session's directory, and the `scratch` config. Deletion is permanent. It prints nothing into the daemon's output; a failure is logged and never stops the branch part of the run.
+
+- **Expect**: scratch entries past their TTL (24h by default) disappear without a `scratch-sweep-apply` run.
+- **Turn it off**: set `scratch.untracked_ttl` for `scratch` to `"*"` (never cleared). No new on or off key was added.
+- **New, opt-in**: `scratch.finished_quiet_seconds` (unset by default, no change). Set it and a tracked background command that is no longer shown running stops holding its scratch entry once the entry has been unchanged that long; a running process, an open file or a path a live command names still holds it.
+- **Root-owned checkout**: a checkout owned by root and swept by a non-root user keeps every entry, because some root process is always unreadable. That fails safe.

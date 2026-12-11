@@ -81,12 +81,22 @@ branch's tip is always an ancestor of the branch it landed in.
 - [x] ✅ **Task 2.4**: R4 drop the running-agent hand-over state from the stop
   gate. Out of scope: `branch_block` keeps its own state.
 - [x] ✅ **Task 2.5**: R5 pool warning once per pool or ledger change.
-- [ ] ⬜ **Task 2.8**: R2 expired-scratch sweep in the same automatic run. Taken out
+- [x] ✅ **Task 2.8**: R2 expired-scratch sweep in the same automatic run. Taken out
   of the v3.80.0 PR: run as a child process, it needs a bandit suppression only the
   owner may add, and run in-process it prints into the daemon's output. Route: move
   the `scratch-sweep-apply` apply core out of `daemon/cli.py` into a core function
   that returns its result instead of printing, then call it from
   `core/branch_hygiene_runner.py` and add its count to the one line.
+  Done: `core/scratch_apply.py` (`apply_expired_scratch`, typed `ScratchApplyResult`,
+  prints nothing); the CLI step prints from it unchanged; the runner calls it
+  in-process, no new config key (`scratch.untracked_ttl` `"*"` is the off switch).
+- [x] ✅ **Task 2.9**: `scratch_liveness.finished_quiet_seconds` is read by nothing.
+  Either wire it into the liveness classification it was added for (a finished
+  background command's directory stays live until this long after it ends) or
+  remove the key with a config-changes entry. Raised in the #642 review.
+  Done: no config key existed, only the `LivenessInputs` field, and no reader asked
+  for `release_finished`. Wired as the opt-in `scratch.finished_quiet_seconds`
+  (unset by default, so behaviour is unchanged until a project sets it).
 - [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Blocked
   on the teamchat history contract (Plan 00636 Task 1.2):
   the teamchat history adapter (`utils/owner_wait_bus.py`) has no verified
