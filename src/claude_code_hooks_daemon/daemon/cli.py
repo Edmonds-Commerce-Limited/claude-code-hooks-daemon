@@ -11029,6 +11029,7 @@ def cmd_release_authorise(args: argparse.Namespace) -> int:
             allowed_teams=tuple(config.release_authorise.teams),
             root=project_root,
             now_ms=int(time.time() * 1000),
+            requested_args=getattr(args, "args", None),
         )
     except ReleaseAuthoriseError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -16575,6 +16576,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_release_authorise.add_argument(
         "--json", action="store_true", help="Print the accepted record as JSON"
+    )
+    parser_release_authorise.add_argument(
+        "--args",
+        nargs="+",
+        default=None,
+        metavar="ARG",
+        help="The release a standing grant is used for, e.g. --args minor accept-wip (#646)",
     )
     parser_release_authorise.set_defaults(func=cmd_release_authorise)
 

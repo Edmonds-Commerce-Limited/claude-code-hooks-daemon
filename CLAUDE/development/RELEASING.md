@@ -10,8 +10,10 @@ teamchat that `bin/hooks-daemon release-authorise` accepted. An agent must
 never start, resume, or complete a release on its own initiative.**
 
 **The teamchat route** (Plan 00643 Task 1.7, minimal form): the human posts
-`/release [major|minor|patch|X.Y.Z] [accept-wip|hotfix]` as the FIRST line of a
-message; a seat runs
+`/release [major|minor|patch|X.Y.Z] [accept-wip|hotfix]` on a line of its own,
+anywhere in a message (#646). Lines inside a quote (`>`) or a code fence are
+ignored, the first line that parses fully wins, and two parseable `/release`
+lines that disagree refuse the message, naming both. A seat runs
 `bin/hooks-daemon release-authorise --teamchat <event-id> --team <team>`, which
 asks `teamchat verify` about that one event and accepts it only when it is
 verified, from a human (never an agent or peer seat), from a team listed in
@@ -22,6 +24,25 @@ arguments are those the human typed, no others, and the final token names the
 route. An agent's or a peer's message never counts, and a
 refusal means no release. Coordinator-started releases are a separate, later
 route (Plan 00643).
+
+**A standing grant** (#646) approves releases ahead of time, for when the human
+will be away. It is one line of its own:
+
+```text
+/release grant minor accept-wip until 2026-12-13T23:59Z
+```
+
+The full form is `/release grant <minor|patch>[,...] [accept-wip] until YYYY-MM-DDTHH:MMZ [uses N]`: `uses` defaults to 1 (at most 10), the expiry is
+UTC and at most 7 days after the message, and `major`, explicit versions and
+`hotfix` are never grantable. A misspelt bump, mode or keyword refuses the
+whole grant, naming the accepted spellings; prose ("go ahead this weekend")
+grants nothing. Each release under it names itself:
+`release-authorise --teamchat <grant-event-id> --team <team> --args minor accept-wip`, which re-verifies the grant message, checks the args against its
+scope, its expiry and its remaining uses, and writes the usual authorisation
+file (`authorised_by: teamchat:<grant-event-id>`, window ending at the sooner
+of 24 hours and the grant's expiry). **A use is spent only when Stage 0 passes**
+(the consume below records it in `untracked/release-grant-uses.jsonl`), so an
+attempt that stops before then can be retried under the same grant.
 
 The state file records which route started the release as `authorised_by`:
 `terminal` or `teamchat:<event-id>`. `invoke.sh` decides it and prints
