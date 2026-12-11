@@ -6,9 +6,12 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
 from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner
+from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult
 
 CONFIG = BranchesConfig()
 
@@ -85,3 +88,104 @@ def test_linked_worktrees_share_one_run(tmp_path: Path) -> None:
     runner.kick(root, CONFIG)
     runner.kick(linked, CONFIG)
     assert calls == [root]
+
+
+def _scratch_result(*names: str, errors: tuple[str, ...] = ()) -> ScratchApplyResult:
+    return ScratchApplyResult(removed=names, deleted=len(names), freed_bytes=10, errors=errors)
+
+
+class TestScratchInTheSameRun:
+    """Task 2.8: the expired-scratch apply runs in-process and joins the ONE summary line."""
+
+    def test_the_scratch_count_joins_the_one_branch_line(self, tmp_path: Path) -> None:
+        removal = HandoverRemoval(local=("feat",), remote=("origin/feat",))
+        runner = HygieneRunner(
+            sweep=lambda _r, _c: removal,
+            scratch=lambda _r: _scratch_result("a", "b", "c"),
+            start=_inline,
+            clock=lambda: 0.0,
+        )
+        runner.kick(tmp_path, CONFIG)
+        line = runner.take_report(tmp_path)
+        assert line is not None
+        assert "feat" in line
+        assert "3 expired scratch" in line
+        assert "\n" not in line
+        assert runner.take_report(tmp_path) is None
+
+    def test_scratch_alone_still_reports_one_line(self, tmp_path: Path) -> None:
+        runner = HygieneRunner(
+            sweep=lambda _r, _c: HandoverRemoval(),
+            scratch=lambda _r: _scratch_result("a"),
+            start=_inline,
+            clock=lambda: 0.0,
+        )
+        runner.kick(tmp_path, CONFIG)
+        line = runner.take_report(tmp_path)
+        assert line is not None
+        assert "1 expired scratch" in line
+
+    def test_no_scratch_removed_adds_nothing(self, tmp_path: Path) -> None:
+        runner = HygieneRunner(
+            sweep=lambda _r, _c: HandoverRemoval(),
+            scratch=lambda _r: _scratch_result(),
+            start=_inline,
+            clock=lambda: 0.0,
+        )
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) is None
+
+    def test_a_scratch_failure_does_not_stop_the_branch_part(self, tmp_path: Path) -> None:
+        def broken(_repo: Path) -> ScratchApplyResult:
+            raise RuntimeError("scratch broke")
+
+        removal = HandoverRemoval(local=("feat",), remote=("origin/feat",))
+        runner = HygieneRunner(
+            sweep=lambda _r, _c: removal, scratch=broken, start=_inline, clock=lambda: 0.0
+        )
+        runner.kick(tmp_path, CONFIG)
+        line = runner.take_report(tmp_path)
+        assert line is not None
+        assert "feat" in line
+        assert "scratch" not in line
+
+    def test_a_scratch_refusal_is_logged_and_the_branch_part_still_reports(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        refused = ScratchApplyResult(refusal="the config could not be read")
+        removal = HandoverRemoval(local=("feat",), remote=("origin/feat",))
+        runner = HygieneRunner(
+            sweep=lambda _r, _c: removal,
+            scratch=lambda _r: refused,
+            start=_inline,
+            clock=lambda: 0.0,
+        )
+        with caplog.at_level("WARNING"):
+            runner.kick(tmp_path, CONFIG)
+        assert "the config could not be read" in caplog.text
+        assert runner.take_report(tmp_path) is not None
+
+    def test_the_scratch_step_prints_nothing(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        runner = HygieneRunner(
+            sweep=lambda _r, _c: HandoverRemoval(),
+            scratch=lambda _r: _scratch_result("a"),
+            start=_inline,
+            clock=lambda: 0.0,
+        )
+        runner.kick(tmp_path, CONFIG)
+        captured = capsys.readouterr()
+        assert (captured.out, captured.err) == ("", "")
+
+    def test_the_default_step_runs_the_real_apply_in_process_and_prints_nothing(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """No scratch directory here: the real core refuses, silently, and nothing breaks."""
+        runner = HygieneRunner(
+            sweep=lambda _r, _c: HandoverRemoval(), start=_inline, clock=lambda: 0.0
+        )
+        runner.kick(tmp_path, CONFIG)
+        captured = capsys.readouterr()
+        assert (captured.out, captured.err) == ("", "")
+        assert runner.take_report(tmp_path) is None
