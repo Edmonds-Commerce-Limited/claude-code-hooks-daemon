@@ -53,6 +53,7 @@ def _state(ci: Any = None, **extra: Any) -> dict[str, Any]:
         "authorised_by_human_at": "2026-10-22T10:00:00Z",
         "last_completed_step": 8,
         "notes": "scope confirmed",
+        "authorised_by": "terminal",
     }
     if ci is not None:
         state["ci"] = ci
@@ -265,3 +266,61 @@ class TestResolveHead:
         monkeypatch.setattr(check.subprocess, "run", lambda *a, **k: Failed())
         with pytest.raises(check.ReleaseCiError, match="head-unresolvable"):
             check.resolve_head()
+
+
+class TestAuthorisationConsumed:
+    """#646 review ruling 1: a teamchat release that skipped the Stage 0 consume never tags.
+
+    The used file sits at the main checkout, the state file's grandparent.
+    """
+
+    EVENT = "$evt1"
+
+    def _used(self, root: Path, event: str) -> None:
+        used = root / check.USED_AUTHORISATION_FILE
+        used.parent.mkdir(parents=True, exist_ok=True)
+        used.write_text(json.dumps({"event_id": event}), encoding="utf-8")
+
+    def test_terminal_needs_no_consume(self, tmp_path: Path) -> None:
+        check.check_authorisation_consumed(_state(), tmp_path)
+
+    def test_teamchat_without_the_used_file_refuses(self, tmp_path: Path) -> None:
+        with pytest.raises(check.ReleaseCiError, match="authorisation-not-consumed"):
+            check.check_authorisation_consumed(
+                _state(authorised_by=f"teamchat:{self.EVENT}"), tmp_path
+            )
+
+    def test_teamchat_with_another_events_used_file_refuses(self, tmp_path: Path) -> None:
+        self._used(tmp_path, "$other")
+        with pytest.raises(check.ReleaseCiError, match="authorisation-not-consumed"):
+            check.check_authorisation_consumed(
+                _state(authorised_by=f"teamchat:{self.EVENT}"), tmp_path
+            )
+
+    def test_teamchat_with_its_used_file_passes(self, tmp_path: Path) -> None:
+        self._used(tmp_path, self.EVENT)
+        check.check_authorisation_consumed(_state(authorised_by=f"teamchat:{self.EVENT}"), tmp_path)
+
+    @pytest.mark.parametrize("value", [None, "", "teamchat:", "someone", 5])
+    def test_a_missing_or_unknown_route_refuses(self, tmp_path: Path, value: Any) -> None:
+        state = _state()
+        if value is None:
+            del state["authorised_by"]
+        else:
+            state["authorised_by"] = value
+        with pytest.raises(check.ReleaseCiError, match="authorised-by"):
+            check.check_authorisation_consumed(state, tmp_path)
+
+    def test_a_run_that_skipped_consume_cannot_reach_tagging(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        state_file = tmp_path / "untracked" / "release-state.json"
+        state_file.parent.mkdir(parents=True)
+        state_file.write_text(
+            json.dumps(_state(_record(), authorised_by=f"teamchat:{self.EVENT}")), encoding="utf-8"
+        )
+        code = check.main(
+            ["--state-file", str(state_file)], head_resolver=lambda: SHA, fetch_run=_live()
+        )
+        assert code == 1
+        assert "authorisation-not-consumed" in capsys.readouterr().err

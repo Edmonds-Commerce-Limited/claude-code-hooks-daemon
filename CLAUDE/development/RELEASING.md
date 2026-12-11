@@ -13,7 +13,14 @@ never start, resume, or complete a release on its own initiative.**
 `/release [major|minor|patch|X.Y.Z] [accept-wip|hotfix]` on a line of its own,
 anywhere in a message (#646). Lines inside a quote (`>`) or a code fence are
 ignored, the first line that parses fully wins, and two parseable `/release`
-lines that disagree refuse the message, naming both. A seat runs
+lines that disagree refuse the message, naming both. A `/release` line that is
+NOT the message's first line counts only when no other line says `not`,
+`don't`, `do not`, `never`, `hold`, `wait`, `stop` or `cancel` (any
+case); otherwise the message is refused, naming the line to send as line 1. A
+false refusal costs the human one message; a pasted command accepted by
+mistake would cost a release. The same rule applies to a grant line. While one
+event's approval is pending (unused and inside its window), no other event's
+approval can replace it. A seat runs
 `bin/hooks-daemon release-authorise --teamchat <event-id> --team <team>`, which
 asks `teamchat verify` about that one event and accepts it only when it is
 verified, from a human (never an agent or peer seat), from a team listed in
@@ -162,7 +169,10 @@ release branch starts a new run. Two things read it:
 - `scripts/release/check_release_ci.py` (Step 13) exits non-zero with one named
   reason unless the conclusion is `success`, `head_sha` equals the commit at
   HEAD, and `gh run view <run_id>` still reports the same conclusion and head
-  commit.
+  commit. It also reads `authorised_by` (required: `terminal` or
+  `teamchat:<event-id>`) and, on the teamchat route, refuses unless
+  `untracked/release-authorisation.used.json` names that event, so a release
+  whose Stage 0 skipped `--consume` never reaches merge or tag (#646).
 
 Rules for reading it:
 
@@ -522,7 +532,15 @@ worktrees — and every code gate would pass.
 
 ```bash
 bin/hooks-daemon release-slate-check
+# teamchat route: the exact line the invoke.sh prompt prints, e.g.
+bin/hooks-daemon release-slate-check --consume 'teamchat:<event-id>'
 ```
+
+On the teamchat route, run the command exactly as the prompt prints it:
+`--consume` is not optional. A Stage 0 run without it leaves the approval
+unused, and Step 13 (`check_release_ci.py`) then refuses to merge or tag
+(`authorisation-not-consumed`) until `release-slate-check --consume` has
+passed for this release's event.
 
 | Exit | Meaning                                                                                                    | Pipeline                                         |
 | ---- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
