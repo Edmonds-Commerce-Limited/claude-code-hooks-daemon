@@ -136,14 +136,74 @@ class TestParseReleaseArgs:
             "",
             "release patch",
             " /release patch",
-            "hi\n/release patch",
+            "hi\n  /release patch",
             "/releases patch",
             "/releasepatch",
         ],
     )
-    def test_first_line_must_start_with_release(self, text: str) -> None:
+    def test_a_message_with_no_release_line_refuses(self, text: str) -> None:
         with pytest.raises(ReleaseAuthoriseError, match="/release"):
             parse_release_args(text)
+
+    def test_the_no_release_line_refusal_names_the_line_to_send(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="on a line of its own"):
+            parse_release_args("ok, go ahead")
+
+
+class TestReleaseLineAnywhere:
+    """#646 part A: the first line that parses fully as `/release` authorises."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("hi\n/release patch", ["patch"]),
+            ("Approved, ship it.\n\n/release minor accept-wip\nthanks", ["minor", "accept-wip"]),
+            ("/release the next minor once it lands\n/release minor", ["minor"]),
+            ("/release minor\n/release minor", ["minor"]),
+            ("/release minor accept-wip\r\nmore", ["minor", "accept-wip"]),
+        ],
+    )
+    def test_a_later_line_parses(self, text: str, expected: list[str]) -> None:
+        assert parse_release_args(text) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "> /release major\n/release patch",
+            "  > /release major\n/release patch",
+            "```\n/release major\n```\n/release patch",
+            "~~~text\n/release major\n~~~\n/release patch",
+        ],
+    )
+    def test_quoted_and_fenced_lines_are_ignored(self, text: str) -> None:
+        assert parse_release_args(text) == ["patch"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "> /release patch",
+            "```\n/release patch\n```",
+            "```\n/release patch",
+        ],
+    )
+    def test_only_a_quoted_or_fenced_release_line_refuses(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="on a line of its own"):
+            parse_release_args(text)
+
+    def test_two_parseable_lines_that_disagree_refuse_naming_both(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError) as caught:
+            parse_release_args("/release patch\nactually\n/release minor accept-wip")
+        message = str(caught.value)
+        assert "/release patch" in message
+        assert "/release minor accept-wip" in message
+
+    def test_prose_only_release_lines_report_the_first_lines_reason(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="unrecognised word 'the'"):
+            parse_release_args("/release the next minor\n/release please")
+
+    def test_an_invalid_release_line_refuses_even_when_another_parses(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="hotfix"):
+            parse_release_args("/release minor hotfix\n/release patch")
 
 
 class TestRefusals:

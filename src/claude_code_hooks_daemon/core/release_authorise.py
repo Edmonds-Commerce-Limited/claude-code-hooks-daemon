@@ -46,6 +46,10 @@ class ReleaseAuthoriseError(Exception):
     """The message does not authorise a release; the text says why."""
 
 
+class InvalidReleaseLine(ReleaseAuthoriseError):
+    """A ``/release`` line whose own arguments are invalid, not merely prose after them."""
+
+
 @dataclass(frozen=True)
 class Authorisation:
     """One accepted human release authorisation."""
@@ -105,33 +109,91 @@ def run_teamchat_verify(event_id: str, team: str) -> str:
     return done.stdout
 
 
-def parse_release_args(text: str) -> list[str]:
-    """Parse the ``/release`` arguments from the first line of a message.
+_FENCES: Final = ("```", "~~~")
+_QUOTE: Final = ">"
+#: What a refusal tells the human to send when no line authorises.
+_LINE_TO_SEND: Final = (
+    "send /release [major|minor|patch|X.Y.Z] [accept-wip|hotfix] on a line of its own"
+)
+
+
+def _parse_release_line(line: str) -> list[str]:
+    """The arguments of one line that starts with the ``/release`` word.
 
     An optional bump (major, minor, patch or X.Y.Z) then an optional mode
-    (accept-wip or hotfix); the first other token ends the arguments and the
-    rest of the message is commentary.
+    (accept-wip or hotfix); punctuation may follow, a word may not.
 
     Raises:
-        ReleaseAuthoriseError: When the first line does not start with ``/release``.
+        ReleaseAuthoriseError: On a word after the arguments, or a hotfix that is
+            not a patch.
     """
-    first_line = text.split("\n", 1)[0]
-    tokens = first_line.split()
-    if not tokens or tokens[0] != _RELEASE_WORD or not first_line.startswith(_RELEASE_WORD):
-        raise ReleaseAuthoriseError("refused: the first line must start with /release")
-    rest = tokens[1:]
+    rest = line.split()[1:]
     args: list[str] = []
     if rest and (rest[0] in _BUMPS or _VERSION.match(rest[0])):
         args.append(rest.pop(0))
     if rest and rest[0] in _MODES:
         args.append(rest.pop(0))
     if "hotfix" in args and _NOT_HOTFIX_BUMPS.intersection(args):
-        raise ReleaseAuthoriseError("refused: a hotfix is a patch release, not major or minor")
+        raise InvalidReleaseLine("refused: a hotfix is a patch release, not major or minor")
     for token in rest:
         if any(char.isalnum() for char in token):
             raise ReleaseAuthoriseError(
-                f"refused: unrecognised word {token!r} after /release on the first line "
-                "(commentary belongs from line 2)"
+                f"refused: unrecognised word {token!r} after /release "
+                f"(commentary belongs on its own line; {_LINE_TO_SEND})"
+            )
+    return args
+
+
+def _release_lines(text: str) -> list[str]:
+    """Every line starting with the ``/release`` word, outside quotes and code fences."""
+    found: list[str] = []
+    fenced = False
+    for raw in text.split("\n"):
+        line = raw.rstrip("\r")
+        stripped = line.lstrip()
+        if stripped.startswith(_FENCES):
+            fenced = not fenced
+            continue
+        if fenced or stripped.startswith(_QUOTE):
+            continue
+        tokens = line.split()
+        if tokens and tokens[0] == _RELEASE_WORD and line.startswith(_RELEASE_WORD):
+            found.append(line)
+    return found
+
+
+def parse_release_args(text: str) -> list[str]:
+    """The ``/release`` arguments a human's message carries (#646 part A).
+
+    The first line that starts with ``/release`` and parses fully authorises;
+    every other line is commentary. A line inside a ``>`` quote or a code fence
+    never counts, so a quoted command cannot authorise. A ``/release`` line with
+    words after its arguments is prose and is passed over, but a line whose
+    arguments are themselves invalid (a hotfix that is not a patch) refuses the
+    message. Two parseable lines asking for different releases refuse it too.
+
+    Raises:
+        ReleaseAuthoriseError: When no line authorises, a line is invalid, or two
+            lines disagree; the text says which, and what to send.
+    """
+    parsed: list[tuple[str, list[str]]] = []
+    first_error: ReleaseAuthoriseError | None = None
+    for line in _release_lines(text):
+        try:
+            parsed.append((line.strip(), _parse_release_line(line)))
+        except InvalidReleaseLine:
+            raise
+        except ReleaseAuthoriseError as exc:
+            first_error = first_error or exc
+    if not parsed:
+        if first_error is not None:
+            raise first_error
+        raise ReleaseAuthoriseError(f"refused: no line starts with /release ({_LINE_TO_SEND})")
+    first_line, args = parsed[0]
+    for line, other in parsed[1:]:
+        if other != args:
+            raise ReleaseAuthoriseError(
+                f"refused: two /release lines disagree: {first_line!r} and {line!r}; " "send one"
             )
     return args
 
