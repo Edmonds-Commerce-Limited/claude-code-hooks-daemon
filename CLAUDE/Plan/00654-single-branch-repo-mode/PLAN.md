@@ -21,7 +21,7 @@ is what should be avoided.
 Today every branch-related handler assumes feature-branch work: a coordinator seat needs a cited
 human approval for each routine push, a named branch is allowed while under the WIP cap, and the
 sweeps report branches the workflow should never have. No config key states the workflow:
-`src/claude_code_hooks_daemon/config/models.py` had no `repo_mode`/`single_branch`; `BranchesConfig` (models.py:2623) has
+`src/claude_code_hooks_daemon/config/models.py` had no `repo_mode`/`single_branch`; `BranchesConfig` (models.py:2628) has
 `default`, `home`, `integration_lines`, `wip`, `stop_guard` and the pools only.
 
 Related: Plan 00502 (merge requires approval) owns the approval-gate default for worktree merges;
