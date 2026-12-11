@@ -1031,11 +1031,12 @@ class HandlerRegistry:
 
 
 @functools.cache
-def _to_snake_case(name: str) -> str:
-    """Convert CamelCase to snake_case.
+def handler_config_key(name: str) -> str:
+    """The config key of a handler class name: CamelCase to snake_case, ``_handler`` stripped.
 
-    Cached: a pure function of a class name, called for every handler class on every
-    config validation (Plan 00652 H7), so a name is converted once per process.
+    Public because the config layer and the generators derive keys with it too. Cached:
+    a pure function of a class name, called for every handler class on every config
+    validation (Plan 00652 H7), so a name is converted once per process.
 
     Args:
         name: CamelCase string
@@ -1096,7 +1097,7 @@ def _get_config_key(class_name: str) -> str:
         return constant_key
 
     # FALLBACK: Auto-generate with deprecation warning
-    auto_key = _to_snake_case(class_name)
+    auto_key = handler_config_key(class_name)
     logger.warning(
         "Handler %s not found in HandlerID constants, using auto-generated key '%s'. "
         "Add a HandlerID constant for this handler.",

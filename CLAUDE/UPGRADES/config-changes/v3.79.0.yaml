@@ -1,0 +1,68 @@
+# Drafted by Plan 00637 Phase 4 (branches.reject.bundle_dir removed; recovery bundles are gone)
+# and Plan 00649 (plans on a meta branch).
+version: "3.79.0"
+date: "2026-12-09"
+
+breaking: true
+
+config_changes:
+  added:
+    - key: plan_workflow.storage
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (Plan 00649). Where NEW plans are stored. `tree` (the default)
+        keeps every plan in the code tree, exactly as before. `hybrid` keeps
+        existing plans in the tree and creates new ones on an orphan meta
+        branch (`plan_workflow.meta_branch`, default `plans`), mounted in a
+        shared worktree (`plan_workflow.meta_worktree`). Commit and push the
+        meta branch with `bin/hooks-daemon plans commit` and `plans push`;
+        raw git commit, merge or push inside the meta worktree is denied.
+      migration_note: >-
+        Nothing to do. Leave it at `tree` unless you want plans kept off your
+        code branches; switching to `hybrid` is opt-in.
+      example_yaml: |
+        plan_workflow:
+          storage: hybrid
+    - key: handlers.pre_tool_use.destructive_git.options.generated_paths
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (#465). A list of repository-relative globs naming tracked files
+        the project regenerates. A per-file restore or `git checkout -- <file>`
+        of a tracked regular file matching one is then allowed, since it
+        discards nothing the project cannot rebuild. Default `[]`: nothing is
+        exempt, so the option is opt-in. A value that is not a safe list of
+        patterns is refused by validation.
+      migration_note: >-
+        Nothing to do. Declare it only if your project regenerates tracked
+        files (a lock file, a built bundle) and wants a per-file discard of
+        them allowed.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            destructive_git:
+              options:
+                generated_paths:
+                  - "docs/generated/**"
+  removed:
+    - key: branches.reject.bundle_dir
+      description: >-
+        The no-value branch removal route no longer writes a recovery bundle, so
+        the bundle directory is gone (Plan 00637 Phase 4, decision D8). The
+        branches.reject block rejects unknown keys, so a config that still sets
+        bundle_dir fails to load until the key is deleted.
+      migration_note: >-
+        Delete bundle_dir from branches.reject in .claude/hooks-daemon.yaml.
+        Bundles already written under untracked/branch-rejects are no longer
+        read and can be deleted.
+    - key: branches.reject.two_reviewer_after
+      description: >-
+        Vote 2 of the branch removal route is always one defender (Plan 00637
+        Phase 4, decision D5): a busy removal window no longer asks a second
+        defender, it only defers an agreed deletion past refuse_after. The
+        branches.reject block rejects unknown keys, so a config that still sets
+        two_reviewer_after fails to load until the key is deleted.
+      migration_note: >-
+        Delete two_reviewer_after from branches.reject in .claude/hooks-daemon.yaml.
+        refuse_after keeps its meaning as the deferral limit.

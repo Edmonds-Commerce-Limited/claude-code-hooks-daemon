@@ -1133,7 +1133,7 @@ class TestDocsGeneratorNullPriority:
         # ``handlers.sort(key=lambda h: h[3])`` actually COMPARES the priorities
         # (a one-element sort never compares, so it would not reproduce).
         from claude_code_hooks_daemon.daemon.docs_generator import DocsGenerator
-        from claude_code_hooks_daemon.handlers.registry import _to_snake_case
+        from claude_code_hooks_daemon.handlers.registry import handler_config_key
 
         null_cls = _make_handler_class(
             name="aaa-null-prio",
@@ -1148,8 +1148,8 @@ class TestDocsGeneratorNullPriority:
             module_name="claude_code_hooks_daemon.handlers.pre_tool_use.bbb_set_prio",
         )
         registry = _make_registry(null_cls, set_cls)
-        null_key = _to_snake_case(null_cls.__name__)
-        set_key = _to_snake_case(set_cls.__name__)
+        null_key = handler_config_key(null_cls.__name__)
+        set_key = handler_config_key(set_cls.__name__)
         config: dict[str, Any] = {
             "pre_tool_use": {
                 null_key: {"enabled": True, "priority": None, "options": {}},
@@ -1172,7 +1172,7 @@ class TestDocsGeneratorActiveHandlers:
 
     def test_returns_only_enabled_handlers_with_event_and_priority(self) -> None:
         from claude_code_hooks_daemon.daemon.docs_generator import DocsGenerator
-        from claude_code_hooks_daemon.handlers.registry import _to_snake_case
+        from claude_code_hooks_daemon.handlers.registry import handler_config_key
 
         on_cls = _make_handler_class(
             name="zzz-on",
@@ -1188,8 +1188,8 @@ class TestDocsGeneratorActiveHandlers:
         )
         config: dict[str, Any] = {
             "pre_tool_use": {
-                _to_snake_case(on_cls.__name__): {"enabled": True},
-                _to_snake_case(off_cls.__name__): {"enabled": False},
+                handler_config_key(on_cls.__name__): {"enabled": True},
+                handler_config_key(off_cls.__name__): {"enabled": False},
             },
         }
         gen = DocsGenerator(config=config, registry=_make_registry(on_cls, off_cls))

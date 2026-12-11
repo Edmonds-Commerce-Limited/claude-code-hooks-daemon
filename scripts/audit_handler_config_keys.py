@@ -3,7 +3,7 @@
 
 This script identifies mismatches between:
 - HandlerID.*.config_key (what constants claim)
-- _to_snake_case(class_name) (what registry actually uses)
+- handler_config_key(class_name) (what registry actually uses)
 """
 
 import re

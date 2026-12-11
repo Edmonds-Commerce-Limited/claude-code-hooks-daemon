@@ -679,6 +679,9 @@ class Priority:
     # Plan 00621 Task 2.2: suggest the workflow linter. Shares slot 72 for the
     # same reason: cheap, silent when not applicable, and the band is full.
     WORKFLOW_LINTER_ADVISOR = 72
+    # Issue #629: forge settings that undo merge-commit landings. Slot 72 for the
+    # same reason: cached, silent when clean, and the band is full.
+    FORGE_SETTINGS_ADVISOR = 72
     # Plan 00416 Task 2.3: the supervisor directive sensor -- so ADVISORY_MAX
     # widens by one again. Last is REQUIRED here, not merely tidy: it counts
     # what is still ACTION_REQUIRED after every other handler has run, and

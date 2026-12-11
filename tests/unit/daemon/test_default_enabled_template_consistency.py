@@ -69,6 +69,9 @@ _EXPECTED_OPT_IN_CONFIG_KEYS = {
     # Plan 00602: a project that runs suites in the foreground on purpose keeps
     # it off; enabled in the daemon's own repository first.
     "long_running_command_guard",
+    # Owner ruling: coordinators must not be human-gated unattended; off until
+    # the owner has reviewed the coordinator-level behaviours.
+    "human_approval_check",
 }
 
 

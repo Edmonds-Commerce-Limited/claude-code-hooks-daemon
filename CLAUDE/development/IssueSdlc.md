@@ -455,9 +455,11 @@ Red QA ends the tick: report, leave `agent-working` on, do not merge.
 
 At Step 5 `main` was merged into the issue branch (or the branches into an
 integration branch), and that head is what passed the targeted run. From the main checkout, on the
-default branch, `git merge --ff-only <that head's sha>` (the SHA, never the
-branch name), restart the daemon and check `bin/hooks-daemon status`, then
-`git push`. If the daemon fails after the fast-forward, do not push.
+default branch, check `git merge-base --is-ancestor main <that head's sha>`,
+then `git merge --no-ff --no-edit <that head's sha>` (the SHA, never the
+branch name; a merge commit, never a fast-forward), restart the daemon and
+check `bin/hooks-daemon status`, then `git push`. If the daemon fails after
+the merge, do not push.
 
 A restart can add a commit of its own on top: when the merge changed a handler's
 guidance, the daemon commits the regenerated CLAUDE.md block ("Auto: hooks daemon
@@ -465,12 +467,14 @@ regenerated CLAUDE.md handler guidance"). Push it along with the merge. After th
 commit, `HEAD^1..HEAD` names only the regenerated block, so any range check after
 the merge must start from the pre-merge `main` sha.
 
-If `--ff-only` refuses, `main` moved after Step 5: merge `main` into the
+If the ancestry check fails, `main` moved after Step 5: merge `main` into the
 branch under test again, run `./scripts/qa/llm_qa.py changed` again, and repeat.
 CI on the pushed head is the second line, in the tier the change needs
 ([../QA.md](../QA.md), "CI tiers"), and a red CI is a red `main`.
 
 Never `--squash`, never `--rebase` — both sever ancestry and are blocked here.
+Never land by fast-forward (`--ff-only`) or cherry-pick either: every landing
+on `main` is a merge commit.
 Never force-push. If `worktree.merge_to_main_requires_human_approval` is ever
 switched on, the merge is denied: that is the configured answer, so report the
 branch as verified and ready, and stop.

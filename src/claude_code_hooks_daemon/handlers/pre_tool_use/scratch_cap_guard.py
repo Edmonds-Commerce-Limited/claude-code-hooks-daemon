@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.core import Decision, GatingResult
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+from claude_code_hooks_daemon.core.scratch_review_markers import reviewed_route_advice
 from claude_code_hooks_daemon.core.scratch_verdict_types import Verdict
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -196,7 +197,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
             reason=(
                 f"{RuleFormatter().verbose(_RULE)}\n\n"
                 f"Over the block cap: {over}.\nLargest entries:\n{largest}\n\n"
-                f"Run `{_sweep_command()}`, then retry."
+                f"Run `{_sweep_command()}`, then retry. {reviewed_route_advice()}"
             ),
         )
 
@@ -207,7 +208,8 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
             "command that creates a directory tree under a scratch root (`mkdir`, `git clone`, "
             "`git init`, `git worktree add`, `cp -r`, `tar -x`, `mktemp -d`) is denied "
             "(R-SCRATCH-CAP). A `Write` and a redirect into a file are never denied.\n\n"
-            f"**Instead**: run `{_sweep_command()}`, then retry. If only "
+            f"**Instead**: run `{_sweep_command()}`, then retry. {reviewed_route_advice()} "
+            "If only "
             "LIVE, KEPT or PROTECTED entries keep scratch over the cap, the deny is an "
             "advisory naming them."
         )

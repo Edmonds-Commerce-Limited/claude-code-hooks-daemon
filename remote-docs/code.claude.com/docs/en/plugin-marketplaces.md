@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugin-marketplaces.md
-fetched_at: '2026-12-08T13:45:13.976369+00:00'
+fetched_at: '2026-12-09T17:29:41.764778+00:00'
 fidelity: converted
 source_sha256: 8ff75a21144eb153f1ee0f157c3679c177fcb846c74b54bd70793a23b2239885
 licence: unreviewed
-stale_after: '2027-03-08'
+stale_after: '2027-03-09'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

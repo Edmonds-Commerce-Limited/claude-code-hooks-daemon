@@ -30,5 +30,6 @@ def test_the_adapter_still_prints_the_concrete_command() -> None:
     assert owner_started.startswith(NOTIFY_PROGRAM)
 
 
-def test_board_note_takes_the_status_command_from_the_kit_adapter() -> None:
-    assert teamchat_seat.STATUS_COMMAND in coordinator_board.BOARD_NOTE
+def test_board_note_is_a_pointer_at_the_coordinator_skill() -> None:
+    assert "teamchat:coordinator" in coordinator_board.BOARD_NOTE
+    assert teamchat_seat.STATUS_COMMAND not in coordinator_board.BOARD_NOTE

@@ -15,10 +15,10 @@ from claude_code_hooks_daemon.core.router import EventRouter
 from claude_code_hooks_daemon.handlers.registry import (
     EVENT_TYPE_MAPPING,
     HandlerRegistry,
-    _to_snake_case,
     clear_discovery_cache,
     event_dir_name_matches_module,
     get_registry,
+    handler_config_key,
     is_discoverable_handler,
 )
 
@@ -656,44 +656,44 @@ class TestEventDirNameMatchesModule:
 
 
 class TestSnakeCaseConverter:
-    """Tests for _to_snake_case helper."""
+    """Tests for handler_config_key helper."""
 
     def test_simple_camel_case(self) -> None:
         """Should convert simple CamelCase to snake_case and strip _handler suffix."""
-        assert _to_snake_case("HelloWorld") == "hello_world"
-        assert _to_snake_case("MyHandler") == "my"  # _handler suffix stripped
+        assert handler_config_key("HelloWorld") == "hello_world"
+        assert handler_config_key("MyHandler") == "my"  # _handler suffix stripped
 
     def test_acronyms(self) -> None:
         """Should handle acronyms correctly and strip _handler suffix."""
-        assert _to_snake_case("HTTPHandler") == "http"  # _handler suffix stripped
-        assert _to_snake_case("URLParser") == "url_parser"  # No _handler suffix
+        assert handler_config_key("HTTPHandler") == "http"  # _handler suffix stripped
+        assert handler_config_key("URLParser") == "url_parser"  # No _handler suffix
 
     def test_single_word(self) -> None:
         """Should handle single words."""
-        assert _to_snake_case("Handler") == "handler"
-        assert _to_snake_case("Test") == "test"
+        assert handler_config_key("Handler") == "handler"
+        assert handler_config_key("Test") == "test"
 
     def test_already_snake_case(self) -> None:
         """Should handle already snake_case strings."""
-        assert _to_snake_case("already_snake_case") == "already_snake_case"
+        assert handler_config_key("already_snake_case") == "already_snake_case"
 
     def test_numbers(self) -> None:
         """Should handle numbers in names and strip _handler suffix."""
-        assert _to_snake_case("Handler2") == "handler2"  # No _handler suffix
-        assert _to_snake_case("Test123Handler") == "test123"  # _handler suffix stripped
+        assert handler_config_key("Handler2") == "handler2"  # No _handler suffix
+        assert handler_config_key("Test123Handler") == "test123"  # _handler suffix stripped
 
     def test_multiple_uppercase(self) -> None:
         """Should handle multiple consecutive uppercase letters."""
-        assert _to_snake_case("HTTPSConnection") == "https_connection"
+        assert handler_config_key("HTTPSConnection") == "https_connection"
 
     def test_real_handler_names(self) -> None:
         """Should correctly convert real handler class names to match config keys."""
         # These match the actual config keys in hooks-daemon.yaml
-        assert _to_snake_case("DestructiveGitHandler") == "destructive_git"  # Config key
+        assert handler_config_key("DestructiveGitHandler") == "destructive_git"  # Config key
         assert (
-            _to_snake_case("BashErrorDetectorHandler") == "bash_error_detector"
+            handler_config_key("BashErrorDetectorHandler") == "bash_error_detector"
         )  # If had Handler suffix
-        assert _to_snake_case("HelloWorldHandler") == "hello_world"  # Config key pattern
+        assert handler_config_key("HelloWorldHandler") == "hello_world"  # Config key pattern
 
 
 class TestDiscoverEdgeCases:

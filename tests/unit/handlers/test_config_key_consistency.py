@@ -2,14 +2,14 @@
 
 This test ensures that HandlerID constants are the actual single source of truth
 for config keys: the registry (``_get_config_key``) looks up each handler class's
-HandlerID constant first, and only auto-generates a key via ``_to_snake_case``
+HandlerID constant first, and only auto-generates a key via ``handler_config_key``
 for a class with no constant declared.
 """
 
 from claude_code_hooks_daemon.constants.handlers import HandlerID
 from claude_code_hooks_daemon.handlers.registry import (
     _get_config_key_from_constant,
-    _to_snake_case,
+    handler_config_key,
     iter_builtin_handler_classes,
 )
 
@@ -18,7 +18,7 @@ class TestConfigKeyConsistency:
     """Tests for config key consistency between constants and registry."""
 
     def test_all_handler_constants_match_auto_generated_keys(self) -> None:
-        """Test that all HandlerID.*.config_key match _to_snake_case(class_name)."""
+        """Test that all HandlerID.*.config_key match handler_config_key(class_name)."""
         mismatches = []
 
         for attr_name in dir(HandlerID):
@@ -30,7 +30,7 @@ class TestConfigKeyConsistency:
                 continue
 
             constant_key = attr.config_key
-            auto_generated_key = _to_snake_case(attr.class_name)
+            auto_generated_key = handler_config_key(attr.class_name)
 
             if constant_key != auto_generated_key:
                 mismatches.append(
@@ -72,7 +72,7 @@ class TestConfigKeyConsistency:
 
         assert not fallback_used, (
             f"{len(fallback_used)} handler(s) have no HandlerID constant and fell "
-            f"back to _to_snake_case: {fallback_used}"
+            f"back to handler_config_key: {fallback_used}"
         )
 
     def test_previously_mismatched_handlers_now_fixed(self) -> None:
@@ -92,15 +92,15 @@ class TestConfigKeyConsistency:
         # Verify all previously broken handlers now have matching keys
         for handler_name in previously_broken:
             handler_meta = getattr(HandlerID, handler_name)
-            auto_generated = _to_snake_case(handler_meta.class_name)
+            auto_generated = handler_config_key(handler_meta.class_name)
 
             assert handler_meta.config_key == auto_generated, (
                 f"{handler_name}: constant '{handler_meta.config_key}' should match "
                 f"auto-generated '{auto_generated}' (FIXED)"
             )
 
-    def test_to_snake_case_conversion_accuracy(self) -> None:
-        """Test that _to_snake_case() correctly converts class names.
+    def testhandler_config_key_conversion_accuracy(self) -> None:
+        """Test that handler_config_key() correctly converts class names.
 
         This validates the auto-generation logic is working correctly.
         """
@@ -112,10 +112,10 @@ class TestConfigKeyConsistency:
         ]
 
         for class_name, expected_key in test_cases:
-            actual_key = _to_snake_case(class_name)
+            actual_key = handler_config_key(class_name)
             assert (
                 actual_key == expected_key
-            ), f"_to_snake_case('{class_name}') = '{actual_key}', expected '{expected_key}'"
+            ), f"handler_config_key('{class_name}') = '{actual_key}', expected '{expected_key}'"
 
     def test_handler_id_constants_have_required_fields(self) -> None:
         """Test that all HandlerID constants have required fields.

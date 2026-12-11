@@ -731,7 +731,7 @@ class WorktreeFileCopyHandler(PreToolUseHandlerBase):
             "are blocked too. A bare `.` is the working directory: a literal `cd` earlier in "
             "the same command decides it, and a `cd` into a worktree makes `.` that worktree.\n\n"
             "**Allowed**: operations within the same worktree branch. "
-            "**To merge changes**: use `git merge` or `git cherry-pick` instead."
+            "**To merge changes**: use `git merge --no-ff` instead (never cherry-pick, rebase or squash)."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

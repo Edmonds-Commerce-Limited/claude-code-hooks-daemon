@@ -1,11 +1,10 @@
 """Tests for the coordinator board note (Plan 00636 Task 2.5, s7 and B5).
 
-On SessionStart a coordinator seat is told where peers' state comes from
-(`teamchat status`, never teamchat's files) and that a seat it cannot read is
-unknown, not down. The handler runs no `teamchat status`, opens no teamchat
-file and relays no status text (the only command it runs is the shared
-`whoami` seat probe): the `teamchat status` output contract is not
-on disk, so nothing is parsed. Advisory only. A declared worker, no team and a
+On SessionStart a coordinator seat gets a one-line pointer at the
+teamchat:coordinator skill, the source of truth for reading peers' state; the
+daemon restates none of it. The handler runs no `teamchat status`, opens no
+teamchat file and relays no status text (the only command it runs is the shared
+`whoami` seat probe). Advisory only. A declared worker, no team and a
 sub-agent are untouched; an unreadable role or probe stays armed.
 """
 
@@ -45,6 +44,7 @@ from claude_code_hooks_daemon.utils.teamchat_seat import (
 
 RUNTIME = "/tmp/teamchat/run-a"
 KIT = "/opt/teamchat-kit"
+BOARD = "COORDINATOR BOARD"
 
 
 def _seats(role: str | None = "coordinator", duty: str = "coordinator") -> SeatContext:
@@ -105,22 +105,18 @@ class TestIdentity:
 
 
 class TestNote:
-    def test_coordinator_gets_the_board_note(self) -> None:
+    def test_coordinator_gets_a_one_line_pointer_at_the_skill(self) -> None:
         text = _text(_handler(), _input())
-        assert "teamchat status" in text
-        assert "unknown, not down" in text
-        assert "status.json" in text  # names the files it must not read
+        assert text.startswith("COORDINATOR BOARD")
+        assert "teamchat:coordinator" in text
+        assert "source of truth" in text
+        assert "\n" not in text
 
-    def test_note_hedges_where_the_board_lives_and_keeps_unknown_not_down(self) -> None:
-        """The note does not assert what teamchat shows: the output contract is not on disk."""
+    def test_note_restates_nothing_the_skill_owns(self) -> None:
         text = _text(_handler(), _input())
-        assert "peers' state, where teamchat shows it, is `teamchat status`" in text
-        assert "peers' state, in one view, is `teamchat status`" not in text
-        assert "unknown, not down" in text
-
-    def test_note_restarts_and_reassigns_nothing(self) -> None:
-        text = _text(_handler(), _input())
-        assert "never restarts" in text
+        assert "teamchat status" not in text
+        assert "status.json" not in text
+        assert "unknown, not down" not in text
 
     def test_note_carries_no_rule_id_and_no_waiting_wording(self) -> None:
         text = _text(_handler(), _input())
@@ -128,7 +124,7 @@ class TestNote:
         assert "STOPPING BECAUSE" not in text
 
     def test_coordinator_duty_on_another_role_is_armed(self) -> None:
-        assert "teamchat status" in _text(_handler(_seats("probe", "coordinator")), _input())
+        assert BOARD in _text(_handler(_seats("probe", "coordinator")), _input())
 
 
 class TestGate:
@@ -146,18 +142,18 @@ class TestGate:
         assert handler._resolver.calls == 0
 
     def test_unknown_role_stays_armed(self) -> None:
-        assert "teamchat status" in _text(_handler(_seats(None)), _input())
+        assert BOARD in _text(_handler(_seats(None)), _input())
 
     def test_unresolved_probe_stays_armed(self) -> None:
         unresolved = SeatContext.unresolved(ProbeReason.COMMAND_TIMEOUT)
-        assert "teamchat status" in _text(_handler(unresolved), _input())
+        assert BOARD in _text(_handler(unresolved), _input())
 
     @pytest.mark.parametrize("exc", [RuntimeError("probe"), RecursionError(), ValueError("x")])
     def test_a_raising_resolver_counts_as_armed_and_never_raises(
         self, exc: BaseException, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.WARNING):
-            assert "teamchat status" in _text(_handler(exc), _input())
+            assert BOARD in _text(_handler(exc), _input())
 
     def test_the_probe_runs_once_per_event(self) -> None:
         handler = _handler()
@@ -226,7 +222,7 @@ class TestRealDispatch:
         runner = _FakeRunner(CommandOutcome(CommandStatus.OK, fx.COORDINATOR_ONLY, 0))
         handler = _with_runner(_registered(), runner)
         opened = _record_opens(monkeypatch)
-        assert "teamchat status" in _text(handler, _stamped())
+        assert BOARD in _text(handler, _stamped())
         # Only `whoami` runs (never `status`), and nothing is opened: no file at all,
         # so nothing under the seat store, state root or run directory (invariant 5).
         assert runner.calls == [whoami_argv(KIT)]

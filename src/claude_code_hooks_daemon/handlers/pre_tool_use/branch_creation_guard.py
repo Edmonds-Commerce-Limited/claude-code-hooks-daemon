@@ -302,23 +302,26 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 ],
                 safety_notes=(
                     "bash -n -c only parses the command. Setup writes one scratch branch and "
-                    "one completion record; cleanup removes both"
+                    "one completion record bound to its tip (a record with no tip names no work, so it is "
+                    "read as ended); cleanup points the branch at HEAD and deletes it with -d"
                 ),
                 setup_commands=[
                     "git branch acceptance-kept-probe "
                     '"$(git commit-tree "HEAD^{tree}" -p HEAD -m acceptance-kept-probe)"',
                     'd="$(git rev-parse --path-format=absolute --git-common-dir)/../'
                     'untracked/branch-reject-state/completions" && mkdir -p "$d" && '
+                    't="$(git rev-parse refs/heads/acceptance-kept-probe)" && '
                     'printf \'%s\' \'{"schema": 1, "verdict_id": "ace00000000000000000000000004a44", '
-                    '"branch": "acceptance-kept-probe", "tip": "", "commits": [], '
-                    '"remote": "", "recorded_at": '
+                    '"branch": "acceptance-kept-probe", "tip": "\'"$t"\'", '
+                    '"commits": ["\'"$t"\'"], "remote": "", "recorded_at": '
                     '\'"$(date +%s)"\', "citation": "", "extended_at": null, '
                     '"extension_reason": ""}\' > "$d/ace00000000000000000000000004a44.json"',
                 ],
                 cleanup_commands=[
                     'rm -f "$(git rev-parse --path-format=absolute --git-common-dir)/../'
                     'untracked/branch-reject-state/completions/ace00000000000000000000000004a44.json"',
-                    "git update-ref -d refs/heads/acceptance-kept-probe",
+                    "git branch -f acceptance-kept-probe HEAD",
+                    "git branch -d acceptance-kept-probe",
                 ],
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,

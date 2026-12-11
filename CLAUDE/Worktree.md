@@ -277,8 +277,9 @@ the coordinator alike:
 
 A sub-agent hands over targeted results and a commit hash. The coordinator
 merges every ready branch `--no-ff` into ONE integration worktree created from
-current `main`, runs `llm_qa.py changed` over the combined head, and
-fast-forwards `main` to that head's SHA (never the branch name). If `main`
+current `main`, runs `llm_qa.py changed` over the combined head, and lands
+that head's SHA (never the branch name) on `main` with a merge commit,
+`git merge --no-ff`: never a fast-forward, rebase, cherry-pick or squash. If `main`
 moved meanwhile, merge it into the integration branch and run `changed` again.
 A branch with no targeted result of its own gets the static checks in
 [QA.md](QA.md), "Before Merging: the Coordinator's Check", first.

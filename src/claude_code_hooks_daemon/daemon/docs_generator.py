@@ -317,7 +317,10 @@ class DocsGenerator:
             handlers_by_event: Dict to populate, keyed by event directory name
             include_disabled: Include disabled handlers
         """
-        from claude_code_hooks_daemon.handlers.registry import _to_snake_case, config_skip_reason
+        from claude_code_hooks_daemon.handlers.registry import (
+            config_skip_reason,
+            handler_config_key,
+        )
 
         for event_dir_name in EVENT_TYPE_MAPPING:
             event_config = self._config.get(event_dir_name, {})
@@ -339,7 +342,7 @@ class DocsGenerator:
                 if not event_dir_name_matches_module(event_dir_name, handler_class.__module__):
                     continue
 
-                config_key = _to_snake_case(handler_class_name)
+                config_key = handler_config_key(handler_class_name)
                 handler_config = event_config.get(config_key, {})
                 # An absent block defers to the handler's declared default,
                 # as `register_all` does (Plan 00483 N55).

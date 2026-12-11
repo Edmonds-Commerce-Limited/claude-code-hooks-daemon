@@ -175,8 +175,8 @@ class AgentIsolationAdvisorHandler(PreToolUseHandlerBase):
             f"and that failure is silent — the losing agent sees its changes "
             f"committed by someone else, or not at all.\n\n"
             f'CONSIDER: pass `isolation: "worktree"` to the Agent tool so this '
-            f"agent gets its own checkout. Merge back with `git merge` or "
-            f"`git cherry-pick`.\n\n"
+            f"agent gets its own checkout. Merge back with `git merge --no-ff` "
+            f"(never cherry-pick, rebase or squash).\n\n"
             f"KEEP THE SHARED TREE when the agent needs it — daemon restart "
             f"verification and client-mode testing are anchored to the project "
             f"root and do NOT work in a worktree. Isolation is the default worth "
@@ -191,8 +191,8 @@ class AgentIsolationAdvisorHandler(PreToolUseHandlerBase):
             "another Agent without isolation is flagged (advisory, never blocked).\n\n"
             "Agents in one working tree share a single `.git/index`, so a peer's "
             "bare `git commit` can silently absorb another agent's staged work.\n\n"
-            '**Prefer**: `isolation: "worktree"` on the Agent tool, then `git merge` '
-            "or `git cherry-pick` to bring work back.\n\n"
+            '**Prefer**: `isolation: "worktree"` on the Agent tool, then '
+            "`git merge --no-ff` to bring work back (never cherry-pick, rebase or squash).\n\n"
             "**Keep the shared tree** for agents that need the real project root — "
             "daemon restart verification and client-mode testing do not work in a "
             "worktree."

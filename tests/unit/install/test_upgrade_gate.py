@@ -773,13 +773,22 @@ class TestBreakingManifests:
 class TestTheRealTree:
     """Review MAJOR 3: the published manifests must not stop every v3.64 client."""
 
-    def test_a_v3_64_client_upgrading_to_the_current_release_is_not_escalated(
+    def test_a_v3_64_client_is_escalated_only_by_a_genuinely_breaking_manifest(
         self, project: Path, untracked: Path
     ) -> None:
+        """A manifest may claim ``breaking: true`` only when it removes, renames or
+        changes a key (RELEASING.md); any other claim would halt every client."""
+        import yaml
+
         from claude_code_hooks_daemon.version import __version__
 
         report = _acked(_REPO_UPGRADES_ROOT, project, untracked, "3.64.1", __version__)
-        assert report.escalations == [], report.escalations
+        for reason in report.escalations:
+            assert "config-changes manifest declares breaking: true: " in reason, reason
+            relative = reason.split("declares breaking: true: ", 1)[1]
+            manifest = yaml.safe_load((_REPO_UPGRADES_ROOT / relative).read_text())
+            changes = manifest.get("config_changes") or {}
+            assert any(changes.get(kind) for kind in ("removed", "renamed", "changed")), relative
         assert report.verdict is GateVerdict.PROCEED
 
 

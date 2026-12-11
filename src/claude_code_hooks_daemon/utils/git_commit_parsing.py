@@ -777,6 +777,15 @@ def _commit_moves(run: GitInvocation) -> tuple[str | None, ...]:
     return tuple(moves)
 
 
+def invocation_moves(run: GitInvocation) -> tuple[tuple[str | None, ...], int]:
+    """Where ``run`` goes from its starting directory, and how many moves are optional.
+
+    The pair ``git_facts.landing_directories`` takes, for a caller judging any git
+    run rather than a commit.
+    """
+    return _commit_moves(run), _optional_moves(run)
+
+
 def _form_of(run: GitInvocation) -> CommitForm:
     """The :class:`CommitForm` of the ``git commit`` invocation ``run``."""
     options = list(run.arguments)

@@ -5,6 +5,52 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.79.0] - 2026-12-09
+
+_Three-vote removal of unmerged branches with no recovery bundle (Plan 00637), a per-release config surface (Plan 00645), agent-reviewed scratch clearing (#608), opt-in plans on a meta branch (Plan 00649), hot-path performance work (Plan 00652), and many guard, install and upgrade fixes. Breaking: config keys `branches.reject.bundle_dir` and `branches.reject.two_reviewer_after` are removed. No handlers removed or renamed._
+
+### Added
+
+- **BREAKING**: `branch-reject request` requires `--reasons`; unmerged branches are removed by three votes (requester reasons, Opus defender, Opus decider) on any seat with no recovery bundle; `branch-reject cite` and `extend` track finishing a kept branch; parking is time-boxed (Plan 00637).
+- Config surface per release: `src/claude_code_hooks_daemon/config_surfaces/` ships each release's accepted keys, values and handler names, and a config can be judged against its pinned release; manifests are cross-checked against the surfaces (Plan 00645).
+- `plan_workflow.storage` (default `tree`, opt-in `hybrid`): new plans on an orphan meta branch, committed with `hooks-daemon plans commit` and `plans push` (Plan 00649).
+- `hooks-daemon scratch-sweep request`, the `hooks-daemon-scratch-sweep-reviewer` agent and `scratch-sweep apply --reviewed`: agent-reviewed clearing of over-cap scratch (#608).
+- `hooks-daemon --version`.
+- `hooks-daemon ping`: exits 0 only when the daemon answers a request (a liveness probe; degraded-but-answering passes, unlike `health`), and the keep-alive script uses it to detect a hung daemon.
+- `hooks-daemon branch-block`: record a branch as waiting on a blocker the daemon can check (a GitHub issue or pull request, a plan, or another branch); a blocked branch runs no park clock and counts outside the capped pools until the blocker resolves (Plan 00637).
+- Rule R-GIT-META-WORKTREE-RAW denies raw git commit, merge or push inside the plans meta worktree (Plan 00649).
+- Auto Compact Window check in `optimal_config_checker`; `ccy_supervisor_integrity` warns when no compaction mechanism is set up (Plan 00428, #543).
+- Bug and issue reports record Code Mode (Plan 00650).
+- `install.sh` creates a missing `.claude/`; `HANDLER_PROFILE` documented (#396, #397, #398).
+- `union_members` accessor; the manifest check judges an in-prep release.
+- `worktree-reap` accepts every proof `delete-branch` accepts and judges against `origin/<default>` (#596).
+
+### Changed
+
+- Performance: config loads cost less than half the CPU, Bash commands are parsed once per hook call, event-socket payloads are decoded once (Plan 00652).
+- Plan time-estimate rule passes behaviour parameters (cooldown, TTL) and blocks more real estimates (R-PLAN-TIME-ESTIMATE).
+- `plan-qa` and `docs-qa` exit 1 only on a block-level finding.
+- `secret_file_guard` denies a script whose scan did not finish (R-SECRET-SCRIPT-AUTHOR), joins split variable names, and no longer denies words that open no path or plain words after a computed `cd` in a large project (#474, #484, #516, #607).
+- `destructive_git` reads a `--reason` value as prose, allows per-file discard of project-declared generated files, and allows `git checkout <ref> -- <clean directory>` (#465, #506, #546).
+- `write_protected_paths` reads ANSI-C quoted names and git pathspecs (#533).
+- `worktree-reap` names a stale base; the sub-agent stop guard judges its own worktree (#536, #540).
+- `flaggable_content_channel_guard` accepts exclusions of an unrooted glob (#598).
+- Daemon provision, install and upgrade are refused in a linked git worktree (#597).
+- Scratch sweep: an unfinished walk defers only that entry (#608).
+
+### Fixed
+
+- A `#` inside a Bash word no longer starts a comment in the shared lexer (#609).
+- Transport toggle: a failed `off` stays off and a pending marker is surfaced (#383).
+- `issue-report` accepts shell-variable paths and refuses absolute paths behind `=` (#517).
+- `mkplan.bash --journal` finds a legacy three-digit plan folder.
+- Shipped `health.md` skill doc uses a placeholder socket path.
+- `scratch-sweep apply --reviewed` refuses a review older than 24 hours and keeps any approved entry written to since its review; expired review records are pruned (#608).
+
+### Removed
+
+- Config keys `branches.reject.bundle_dir` and `branches.reject.two_reviewer_after` (Plan 00637).
+
 ## [3.78.0] - 2026-12-08
 
 _PreToolUse and PermissionRequest forwarders fail closed on Claude Code 2.1.295+ (Plan 00650), a coordinator seat can retire an unmerged remote branch judged no-value (Plan 00637), Bash guards share a word-roles model so quoted message data is not read as a path or command (Plan 00651), and several guard and upgrade fixes. No breaking changes, no removed handlers, no renamed config keys._

@@ -23,6 +23,8 @@ from claude_code_hooks_daemon.core.scratch_repos import build_project_git
 from claude_code_hooks_daemon.core.scratch_sweep import (
     HashBudget,
     SweepReport,
+    blocking_reasons,
+    deferred_entries,
     render_table,
     report_json,
     run_sweep,
@@ -949,17 +951,70 @@ class TestCrossEntryDependencies:
         assert not report.complete
         assert any("alternates" in reason for reason in report.incomplete_reasons)
 
-    def test_an_entry_not_walked_to_the_end_makes_disposable_rows_stuck(
+    def test_an_entry_not_walked_to_the_end_holds_only_entries_with_git_data(
         self, tmp_path: Path
     ) -> None:
+        # Issue #608: its pointers could only lead into an entry holding git data.
         tree = build_scratch_tree(tmp_path)
         now = _now()
         tree.file("box/inner/a.txt")
         tree.file("cache/__pycache__/m.pyc", b"pyc")
+        tree.file("store/objects/pack/p.pack", b"pack")
         _old(tree, now)
         report = _sweep(tree, now=now, refused=("box/inner",))
-        assert _verdicts(report) == {"box": "STUCK", "cache": "STUCK"}
-        assert any("box was not walked" in reason for reason in report.incomplete_reasons)
+        verdicts = _verdicts(report)
+        assert (verdicts["box"], verdicts["cache"], verdicts["store"]) == (
+            "STUCK",
+            "DISPOSABLE",
+            "STUCK",
+        )
+        store = next(row for row in report.rows if row.name == "store")
+        assert any("box was not walked" in reason for reason in store.reasons)
+        assert not report.complete
+        assert blocking_reasons(report) == ()
+        assert deferred_entries(report) == ("box",)
+
+    @pytest.mark.parametrize(
+        "held",
+        ["ab/" + "c" * 38, "info/packs", "pack/p.pack"],
+        ids=["loose-objects", "info-directory", "pack-directory"],
+    )
+    def test_an_object_store_under_any_name_is_held_while_an_entry_is_unfinished(
+        self, tmp_path: Path, held: str
+    ) -> None:
+        # Review of #608: an alternates line names an object store directly, so a
+        # store/ holding only loose objects (no git-like name) is still git data.
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("zbig/objects/info/alternates", b"../../store\n")
+        tree.file("zbig/inner/a.txt")
+        tree.file(f"store/{held}", b"object")
+        _old(tree, now)
+        report = _sweep(tree, now=now, refused=("zbig/inner",))
+        store = next(row for row in report.rows if row.name == "store")
+        assert store.verdict.value == "STUCK"
+        assert any("zbig was not walked" in reason for reason in store.reasons)
+        assert deferred_entries(report) == ("zbig",)
+
+    def test_a_two_hex_directory_of_ordinary_files_is_not_git_data(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("zbig/inner/a.txt")
+        tree.file("notes/ab/readme.txt", b"notes")
+        _old(tree, now)
+        report = _sweep(tree, now=now, refused=("zbig/inner",))
+        notes = next(row for row in report.rows if row.name == "notes")
+        assert not any("zbig was not walked" in reason for reason in notes.reasons)
+
+    def test_an_unreadable_pointer_still_blocks_the_whole_report(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("broken/.git", b"not a pointer\n")
+        tree.file("cache/__pycache__/m.pyc", b"pyc")
+        _old(tree, now)
+        report = _sweep(tree, now=now)
+        assert _verdicts(report)["cache"] == "STUCK"
+        assert any("git pointer(s) unknown" in reason for reason in blocking_reasons(report))
 
 
 _SESSION = "s-20261101T000000Z-abcdefgh"

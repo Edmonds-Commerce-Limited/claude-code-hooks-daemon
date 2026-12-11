@@ -9,6 +9,7 @@ from .contract_staleness import ContractStalenessHandler
 from .coordinator_board import CoordinatorBoardHandler
 from .coordinator_conduct import CoordinatorConductHandler
 from .disclosure_reset_session_start import DisclosureResetSessionStartHandler
+from .forge_settings_advisor import ForgeSettingsAdvisorHandler
 from .git_filemode_checker import GitFilemodeCheckerHandler
 from .git_upstream_checker import GitUpstreamCheckerHandler
 from .gitignore_safety_checker import GitignoreSafetyCheckerHandler
@@ -42,6 +43,7 @@ __all__ = [
     "CoordinatorBoardHandler",
     "CoordinatorConductHandler",
     "DisclosureResetSessionStartHandler",
+    "ForgeSettingsAdvisorHandler",
     "GitFilemodeCheckerHandler",
     "GitUpstreamCheckerHandler",
     "GitignoreSafetyCheckerHandler",

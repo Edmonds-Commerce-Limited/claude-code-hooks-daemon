@@ -40,6 +40,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core.scratch_archive_apply import (
     ACTIONABLE,
     Pressure,
@@ -91,7 +92,7 @@ QUIET_BLOCKER = (
     "{name}: LIVE (not yet due): changed {idle:.0f} minute(s) ago, inside the {window}-minute "
     "quiet window (branches.evacuation_quiet_minutes)"
 )
-_SECONDS_PER_MINUTE = 60.0
+_SECONDS_PER_MINUTE = float(Timeout.SECONDS_PER_MINUTE)
 #: What an entry may hold underneath and still be evacuated (a young one also once quiet).
 #: STUCK is the sweep not deciding, and may hide KEPT or PROTECTED: it is archived
 #: never-expiring, so for a merged branch nothing is lost (N846). The live signals are
@@ -125,7 +126,11 @@ def evacuation_consent(
     """
     return consent_to(
         report,
-        Pressure(idle_hours=quiet_minutes / 60.0, ttl_hours=ttl_hours, evacuating=True),
+        Pressure(
+            idle_hours=quiet_minutes / Timeout.MINUTES_PER_HOUR,
+            ttl_hours=ttl_hours,
+            evacuating=True,
+        ),
     )
 
 

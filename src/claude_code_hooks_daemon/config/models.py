@@ -393,7 +393,7 @@ class HandlersConfig(BaseModel):
             ValueError: If child handler is enabled but parent is disabled
         """
         # Import here to avoid circular dependency
-        from claude_code_hooks_daemon.handlers.registry import HandlerRegistry, _to_snake_case
+        from claude_code_hooks_daemon.handlers.registry import HandlerRegistry, handler_config_key
 
         # Discover all handlers to check their shares_options_with attribute
         registry = HandlerRegistry()
@@ -412,7 +412,7 @@ class HandlersConfig(BaseModel):
             # We check by instantiating and seeing if they're configured for this event
             for handler_cls in all_handlers.values():
                 # Convert class name to config key (snake_case)
-                config_key = _to_snake_case(handler_cls.__name__)
+                config_key = handler_config_key(handler_cls.__name__)
 
                 # Get config for this handler in this event type
                 handler_config = event_config.get(config_key)
