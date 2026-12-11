@@ -2,7 +2,7 @@
 # and Plan 00656 (branches.holder_namespaces), and Plan 00654 (issue #616:
 # single-branch repository mode).
 version: "3.80.0"
-date: "UNRELEASED"
+date: "2026-12-11"
 
 breaking: false
 

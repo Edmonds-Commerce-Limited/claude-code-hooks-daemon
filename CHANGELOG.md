@@ -5,6 +5,45 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.80.0] - 2026-12-11
+
+_Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (Plan 00655, #629), merged branches handed over and removed automatically (Plan 00656), due scratch deleted outright with the archive store retired (Plan 00657, #632), a multi-user-safe scratch sweep (#617), and `human_approval_check` disabled by default (Plan 00634). No config change breaks an existing config; no handlers removed or renamed._
+
+### Added
+
+- `forge_settings_advisor` (SessionStart, on by default): names GitHub settings that undo merge-commit landings (#629).
+- A git `pre-push` hook the daemon installs into the clone's own hooks directory: refuses non-merge commits and re-landed topics on the default branch, fails open (#629).
+- Rule R-GIT-PUSH-RELANDED-TOPIC: a push to the default branch that re-lands another branch's commits under new ids is refused (Plan 00655).
+- `ancestry_preserving_merge.options.allow_direct_commits` (default false): the owner's opt-in for direct commits on the default branch (#629).
+- `branches.holder_namespaces`: remote ref namespaces that hold a branch's work, default `refs/heads/*` and `refs/archive/*` (Plan 00656).
+- Automatic hand-over: merged branches, their remote copies and idle merged worktrees are removed at most every ten minutes, with one line naming what went (Plan 00656).
+- `scratch-sweep purge-archives` and `scratch-sweep references`; the `scratch-reference` docs QA check blocks new concrete scratch paths in tracked markdown (Plan 00657).
+- Scratch deletion events in `untracked/scratch-disposal-events.jsonl` (Plan 00657).
+
+### Changed
+
+- **BREAKING (workflow)**: `ancestry_preserving_merge` blocks every squash route, fast-forward landings, cherry-pick and rebase on the default branch, `gh pr merge -s/-r` and squash/rebase/linear-history forge settings; the `MUST_SQUASH_BECAUSE` escape hatch is removed (Plan 00655, #629).
+- Process docs land work with `git merge --no-ff`; `llm_qa.py main-moved` prints that command (Plan 00655).
+- `housekeeping --run scratch-sweep-apply` deletes every due entry outright, with one progress and one event line each (Plan 00657, #632).
+- `worktree-reap --reap` and `branch-sweep --clean --apply` delete a proven-merged worktree's untracked leftovers with it (Plan 00657).
+- Over `branches.wip.cap`, Agent/Task dispatches and new plans are refused as well as branch creation; under it, dormant and merged pools only warn; each pool warning is said once per change (Plan 00656).
+- The remote-delete proof accepts patch-equivalence on a surviving non-default integration line (Plan 00656).
+- `human_approval_check` ships disabled; coordinator SessionStart notes are one-line pointers to the `teamchat:coordinator` skill (Plan 00634).
+- `scratch-sweep` skips other users' unreadable processes (never the checkout owner's), indexes held paths once per process-table read, prints progress on stderr and resumes a cut-short walk (#617).
+
+### Fixed
+
+- A handler disabled in this project is exempt from the CLAUDE.md coverage check.
+- The scratch-cleanup standing-authorisation text matches the no-archive sweep.
+- A leftover that a `.scratch-keep` marker holds is never disposed of.
+- The removed-key warning is said once per config parse.
+
+### Removed
+
+- Scratch archiving: `scratch-sweep --apply`, `scratch-sweep request`, `scratch-sweep apply --reviewed` and the `hooks-daemon-scratch-sweep-reviewer` agent (Plan 00657).
+- The merged-worktree evacuation route and config key `branches.evacuation_quiet_minutes` (still accepted with a deprecation warning) (Plan 00657).
+- The stop gate's hand-over of a branch to a running agent (Plan 00656).
+
 ## [3.79.0] - 2026-12-09
 
 _Three-vote removal of unmerged branches with no recovery bundle (Plan 00637), a per-release config surface (Plan 00645), agent-reviewed scratch clearing (#608), opt-in plans on a meta branch (Plan 00649), hot-path performance work (Plan 00652), and many guard, install and upgrade fixes. Breaking: config keys `branches.reject.bundle_dir` and `branches.reject.two_reviewer_after` are removed. No handlers removed or renamed._
