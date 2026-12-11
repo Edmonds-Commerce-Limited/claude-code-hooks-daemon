@@ -37,7 +37,10 @@ from claude_code_hooks_daemon.utils.hook_command_migration import (
     canonical_hook_command,
     legacy_command_bash_key,
 )
-from claude_code_hooks_daemon.utils.hook_registration import build_hook_registration
+from claude_code_hooks_daemon.utils.hook_registration import (
+    build_hook_registration,
+    daemon_hook_command_bash_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +159,7 @@ def _is_daemon_forwarder(inner: Any) -> bool:
     return (
         command == _PERMISSION_REQUEST_COMMAND
         or legacy_command_bash_key(command) == _PERMISSION_REQUEST_BASH_KEY
+        or daemon_hook_command_bash_key(command) == _PERMISSION_REQUEST_BASH_KEY
     )
 
 

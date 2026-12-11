@@ -62,7 +62,9 @@ class TestBuilder:
         command = relay_direct_hook_command(_KEY, _SELF_SPEC)
         assert "/workspace" not in command and "/home" not in command
 
-    @pytest.mark.parametrize("bash_key", ["stop", "subagent-stop", "worktree-create", "status-line"])
+    @pytest.mark.parametrize(
+        "bash_key", ["stop", "subagent-stop", "worktree-create", "status-line"]
+    )
     def test_ineligible_events_have_no_relay_command(self, bash_key: str) -> None:
         with pytest.raises(ValueError, match="not relay-eligible"):
             relay_direct_hook_command(bash_key, _SPEC)

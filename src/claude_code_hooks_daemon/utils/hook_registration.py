@@ -15,6 +15,7 @@ Validates:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -371,6 +372,8 @@ def validate_hook_commands(settings: dict[str, object]) -> list[str]:
         # Check that the command ends with the expected script name
         expected_suffix = f"/.claude/hooks/{expected_bash_key}"
         command = commands[0]
+        if relay_direct_command_bash_key(command) == expected_bash_key:
+            continue  # the relay-direct form: it names the wrapper as its fallback
         if not command.endswith(expected_suffix):
             issues.append(
                 f"{json_key} command does not end with {expected_suffix}: got {command!r}"
@@ -420,6 +423,126 @@ _HOOK_COMMAND_KEY = "command"
 HOOK_COMMAND_TEMPLATE = 'bash "$CLAUDE_PROJECT_DIR"/.claude/hooks/{bash_key}'
 # The `bash ` lead-in, shared with the migrator's already-migrated check.
 BASH_INVOCATION_PREFIX = "bash "
+
+# ---------------------------------------------------------------------------
+# Relay-direct command form (Plan 00652 Task 2.3, H3)
+# ---------------------------------------------------------------------------
+# Calls the relay without the bash forwarder in front, and falls back to the
+# forwarder when the relay cannot run (exit 13: an older binary that does not
+# know `--event`; 126 and 127: the binary never ran). Stdin is still unread in
+# all three cases, so the forwarder is a complete substitute. Design:
+# DESIGN-relay-direct.md on branch plan/plugin-system-design, under
+# CLAUDE/Plan/00658-plugin-system-design/.
+#
+# TWO-RELEASE ROLLOUT. Release N (this one) RECOGNISES both forms in the
+# settings merge, the validator, the migrator and the permission-surface strip,
+# and EMITS only the bash form. Release N+1 flips EMIT_RELAY_DIRECT_COMMANDS.
+# A rollback from N+1 to N then rewrites the commands back to bash; a rollback
+# to anything older than N would leave the event judged twice.
+EMIT_RELAY_DIRECT_COMMANDS: bool = False
+
+#: ``@name@`` marks a substitution. Not ``str.format``: the command is full of
+#: shell braces.
+RELAY_DIRECT_COMMAND_TEMPLATE = (
+    'R="${HOOKS_DAEMON_RELAY_BINARY:-$CLAUDE_PROJECT_DIR/@untracked@/bin/hooks-relay}"; '
+    '"$R" --event @bash_key@ --untracked @untracked@ '
+    '--fallback "$CLAUDE_PROJECT_DIR/.claude/hooks/@bash_key@" --timeout-ms @timeout_ms@; '
+    "rc=$?; case $rc in 13|126|127) "
+    'HOOKS_DAEMON_RELAY_UNUSED="$R" exec bash "$CLAUDE_PROJECT_DIR/.claude/hooks/@bash_key@" '
+    "--no-relay;; esac; exit $rc"
+)
+
+_RELAY_DIRECT_FIELD_PATTERNS: dict[str, str] = {
+    "bash_key": "[a-z][a-z0-9-]*",
+    "untracked": "[A-Za-z0-9_.][A-Za-z0-9_./-]*",
+    "timeout_ms": "[0-9]+",
+}
+_UNTRACKED_DIR_PATTERN = re.compile(_RELAY_DIRECT_FIELD_PATTERNS["untracked"])
+
+
+def _compile_relay_direct_pattern() -> re.Pattern[str]:
+    """The template as a regex: the first use of a field captures, later uses must repeat it."""
+    seen: set[str] = set()
+
+    def field_pattern(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name in seen:
+            return f"(?P={name})"
+        seen.add(name)
+        return f"(?P<{name}>{_RELAY_DIRECT_FIELD_PATTERNS[name]})"
+
+    return re.compile(re.sub(r"@(\w+)@", field_pattern, re.escape(RELAY_DIRECT_COMMAND_TEMPLATE)))
+
+
+_RELAY_DIRECT_PATTERN = _compile_relay_direct_pattern()
+_BASH_COMMAND_PATTERN = re.compile(
+    re.sub(r"\\\{bash_key\\\}", "(?P<bash_key>[a-z][a-z0-9-]*)", re.escape(HOOK_COMMAND_TEMPLATE))
+)
+
+
+@dataclass(frozen=True)
+class RelayDirectSpec:
+    """The install-dependent parts of a relay-direct command.
+
+    Attributes:
+        untracked_dir: The daemon untracked dir below the checkout root,
+            spelled relative (``untracked`` or ``.claude/hooks-daemon/untracked``),
+            so a tracked settings file carries no machine-specific path.
+        timeout_ms: The per-event client wait, as the forwarder guard bakes it.
+    """
+
+    untracked_dir: str
+    timeout_ms: int
+
+    def __post_init__(self) -> None:
+        parts = self.untracked_dir.split("/")
+        if (
+            _UNTRACKED_DIR_PATTERN.fullmatch(self.untracked_dir) is None
+            or ".." in parts
+            or "" in parts
+        ):
+            raise ValueError(
+                f"untracked dir must be a plain relative path below the checkout, "
+                f"got {self.untracked_dir!r}"
+            )
+        if self.timeout_ms <= 0:
+            raise ValueError(f"timeout must be positive milliseconds, got {self.timeout_ms}")
+
+
+def _relay_eligible_bash_keys() -> frozenset[str]:
+    return frozenset(m.bash_key for m in wired_event_metas() if m.relay_eligible)
+
+
+def relay_direct_hook_command(bash_key: str, spec: RelayDirectSpec) -> str:
+    """The relay-direct hook command for one relay-eligible forwarder.
+
+    Raises:
+        ValueError: ``bash_key`` is not a wired, relay-eligible event; the relay
+            is a byte pump and cannot serve Stop, WorktreeCreate or StatusLine.
+    """
+    if bash_key not in _relay_eligible_bash_keys():
+        raise ValueError(f"{bash_key!r} is not relay-eligible; it keeps the bash command")
+    return (
+        RELAY_DIRECT_COMMAND_TEMPLATE.replace("@bash_key@", bash_key)
+        .replace("@untracked@", spec.untracked_dir)
+        .replace("@timeout_ms@", str(spec.timeout_ms))
+    )
+
+
+def relay_direct_command_bash_key(command: str) -> str | None:
+    """The forwarder a relay-direct command is for, or None if it is not exactly that shape."""
+    match = _RELAY_DIRECT_PATTERN.fullmatch(command)
+    return match.group("bash_key") if match is not None else None
+
+
+def daemon_hook_command_bash_key(command: str) -> str | None:
+    """The forwarder a daemon-owned hook command is for, in EITHER current form."""
+    match = _BASH_COMMAND_PATTERN.fullmatch(command)
+    if match is not None:
+        return match.group("bash_key")
+    return relay_direct_command_bash_key(command)
+
+
 _DEFAULT_HOOK_TIMEOUT_SECONDS = Timeout.REGISTERED_HOOK_TIMEOUT
 # PreToolUse / PostToolUse carry an explicit per-invocation timeout; all other
 # forwarders use Claude Code's default. Kept in lockstep with install.py's
@@ -496,7 +619,12 @@ class ReconcileResult:
     events_added: list[str] = field(default_factory=list)
 
 
-def canonical_hook_entry(bash_key: str, *, on_failure_supported: bool = False) -> dict[str, Any]:
+def canonical_hook_entry(
+    bash_key: str,
+    *,
+    on_failure_supported: bool = False,
+    relay_direct: RelayDirectSpec | None = None,
+) -> dict[str, Any]:
     """The one INNER-hook dict every source must emit for a forwarder.
 
     Public because the settings merge (Plan 00176) REBUILDS a stale entry rather
@@ -509,10 +637,22 @@ def canonical_hook_entry(bash_key: str, *, on_failure_supported: bool = False) -
             ``onFailure`` (see :func:`on_failure_support`). Only then do the
             decision hooks carry ``"onFailure": "block"``; the default is the
             version-blind entry every version accepts.
+        relay_direct: The install's relay-direct parameters. Used only while
+            :data:`EMIT_RELAY_DIRECT_COMMANDS` is on and the event is
+            relay-eligible; otherwise the bash command is emitted.
     """
+    emit_relay = (
+        EMIT_RELAY_DIRECT_COMMANDS
+        and relay_direct is not None
+        and bash_key in _relay_eligible_bash_keys()
+    )
     command: dict[str, Any] = {
         "type": _HOOK_COMMAND_TYPE,
-        "command": HOOK_COMMAND_TEMPLATE.format(bash_key=bash_key),
+        "command": (
+            relay_direct_hook_command(bash_key, relay_direct)
+            if emit_relay and relay_direct is not None
+            else HOOK_COMMAND_TEMPLATE.format(bash_key=bash_key)
+        ),
     }
     if bash_key in _BASH_KEYS_WITH_TIMEOUT:
         command["timeout"] = _DEFAULT_HOOK_TIMEOUT_SECONDS

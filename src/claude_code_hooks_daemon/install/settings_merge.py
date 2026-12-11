@@ -52,6 +52,7 @@ from claude_code_hooks_daemon.utils.hook_registration import (
     build_hook_registration,
     canonical_hook_entry,
     expected_hook_events,
+    relay_direct_command_bash_key,
     validate_settings_hooks,
 )
 from claude_code_hooks_daemon.utils.permission_surface import (
@@ -224,6 +225,11 @@ def _daemon_bash_key(inner: Any) -> str | None:
     legacy = legacy_command_bash_key(command)
     if legacy is not None and legacy in _WIRED_BASH_KEYS:
         return legacy
+    # The relay-direct form is ours too (Plan 00652 Task 2.3): missing it here
+    # would keep it as a client hook and register the event twice.
+    relay_direct = relay_direct_command_bash_key(command)
+    if relay_direct is not None and relay_direct in _WIRED_BASH_KEYS:
+        return relay_direct
     return _CANONICAL_COMMANDS.get(command)
 
 
