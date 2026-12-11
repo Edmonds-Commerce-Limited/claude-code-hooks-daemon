@@ -46,11 +46,18 @@ default), with a warning in the result guidance and the log that names the fallb
 ### Phase 3: Review r1 (`subagent-reports/261211-review-r1-opus.md`)
 
 - [x] ✅ **Task 3.1**: Review r1 fixes: a failed fetch seeds from the last-fetched tracking ref (local HEAD only without one); the warning travels as `systemMessage` and the forwarder prints it on stderr (no SubagentStart channel exists); `seed_from: remote | head` option; release note 010 corrected with its own behaviour-change callout
+- [x] ✅ **Task 3.2**: Review r2 (`subagent-reports/261211-review-r2-opus.md`) approved; its release-note nit fixed (the warning is found in the daemon log, and stderr reaches only Claude Code's `--debug` log)
+
+### Accepted Nits
+
+- A SIGKILL from the fetch timeout during the ref update can leave `refs/remotes/<r>/<d>.lock` behind, so later fetches fail and new worktrees stay on the last-fetched ref. The start point is still an origin commit (never unpushed local work), so only freshness suffers; `git fetch` reports the leftover lock to whoever runs it by hand.
 
 ## Success Criteria
 
 - [x] `git log <remote>/<default>..<new branch>` is empty right after creation with an unpushed local commit on main
-- [x] An offline fetch falls back to local HEAD and warns
+- [x] An offline fetch falls back to the last-fetched tracking ref (local HEAD only without one) and warns
+- [x] `seed_from: head` keeps the old behaviour with no fetch
+- [ ] Lands on main after v3.80.0 with its own CI run; #655 commented and closed
 - [x] The event budget test still holds with the seed-base term
 - [x] A release note exists in `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (the pending-release holding area)
 - [x] Targeted tests, black, ruff and mypy pass
