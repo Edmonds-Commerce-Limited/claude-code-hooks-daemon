@@ -1016,6 +1016,7 @@ def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
     from claude_code_hooks_daemon.config.models import Config
 
     path = Config.project_config_path(main_checkout)
+    stat: os.stat_result | None = None
     try:
         stat = _stat_config(path)
     except OSError as exc:
@@ -1023,8 +1024,8 @@ def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
         # EACCES, EIO and the rest re-raise so the caller fails closed, not open.
         if exc.errno not in _ABSENT_ERRNOS:
             raise
-        return None
-    if not stat_module.S_ISREG(stat.st_mode):
+    # An absent config is the documented answer: ``tree`` storage, no meta worktree.
+    if stat is None or not stat_module.S_ISREG(stat.st_mode):
         return None
     signature: _FileSignature = (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns)
     # Git's racy-clean rule: a file stamped within the window of now may still be edited
