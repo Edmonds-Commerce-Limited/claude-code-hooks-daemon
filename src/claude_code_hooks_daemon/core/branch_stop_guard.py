@@ -227,11 +227,7 @@ def _judgeable(record: BranchRecord | None, config: BranchesConfig) -> bool:
     """Whether the stop judges ``record``; single-branch mode judges the default as ``include_default`` does."""
     if record is None or record.local_tip is None or record.state in _NEVER_JUDGED:
         return False
-    return (
-        config.stop_guard.include_default
-        or config.single_branch
-        or record.state not in _LINES
-    )
+    return config.stop_guard.include_default or config.single_branch or record.state not in _LINES
 
 
 def _ephemeral_record(repo: Path, name: str) -> bool:

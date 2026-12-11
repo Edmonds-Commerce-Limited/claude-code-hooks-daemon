@@ -86,9 +86,7 @@ class TestSingleBranchLines:
         _ephemeral(repo, "agent-x", age_hours=2)
         assert single_branch_lines(repo, SINGLE) == []
 
-    def test_an_overdue_ephemeral_branch_is_reported_with_the_landing_fix(
-        self, repo: Path
-    ) -> None:
+    def test_an_overdue_ephemeral_branch_is_reported_with_the_landing_fix(self, repo: Path) -> None:
         _ephemeral(repo, "agent-x", age_hours=30)
         lines = "\n".join(single_branch_lines(repo, SINGLE))
         assert "agent-x" in lines

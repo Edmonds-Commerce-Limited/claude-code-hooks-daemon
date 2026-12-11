@@ -79,9 +79,7 @@ class TestSingleBranchMode:
         # The chain appends the rule's fix; a second copy here printed it twice.
         assert "Fix:" not in result.reason
 
-    def test_a_branch_in_another_repository_is_not_judged(
-        self, repo: Path, tmp_path: Path
-    ) -> None:
+    def test_a_branch_in_another_repository_is_not_judged(self, repo: Path, tmp_path: Path) -> None:
         other = tmp_path / "other"
         other.mkdir()
         _git(other, "init", "-q", "-b", "main")

@@ -103,9 +103,7 @@ class TestPushesThatStayActs:
     def test_on_main(self, on_main: Path, command: str) -> None:
         assert ActClass.PUSH in classify_acts(command, on_main, branches=SINGLE)
 
-    @pytest.mark.parametrize(
-        "command", ["git push", "git push origin", "git push origin HEAD"]
-    )
+    @pytest.mark.parametrize("command", ["git push", "git push origin", "git push origin HEAD"])
     def test_the_current_branch_when_it_is_not_the_default(
         self, on_feature: Path, command: str
     ) -> None:

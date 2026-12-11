@@ -73,7 +73,9 @@ def _commands(judgement: StopJudgement) -> list[str]:
 
 def _ephemeral(repo: Path, name: str, *, age_hours: float) -> None:
     _git(repo, "branch", name, "main")
-    write_creator(repo, name, f"{SESSION}:", WORKTREE_CREATE_ROUTE, now=time.time() - age_hours * HOUR)
+    write_creator(
+        repo, name, f"{SESSION}:", WORKTREE_CREATE_ROUTE, now=time.time() - age_hours * HOUR
+    )
     tree = _git(repo, "rev-parse", f"{name}^{{tree}}").strip()
     sha = _git(repo, "commit-tree", tree, "-p", name, "-m", f"work on {name}").strip()
     _git(repo, "update-ref", f"refs/heads/{name}", sha)
