@@ -959,9 +959,10 @@ def _parse_meta_worktree_spec(main_checkout: Path, path: Path) -> MetaWorktreeSp
     import yaml
 
     from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
+    from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
 
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = safe_load_yaml(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         raise ValueError(f"Invalid YAML in {path}: {exc}") from exc
     block = document.get(_PLAN_WORKFLOW_KEY) if isinstance(document, dict) else None
