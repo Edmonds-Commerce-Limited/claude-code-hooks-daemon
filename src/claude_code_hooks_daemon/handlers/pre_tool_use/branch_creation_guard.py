@@ -36,6 +36,7 @@ from claude_code_hooks_daemon.core.branch_creation import (
     open_work_charge,
     read_labels,
 )
+from claude_code_hooks_daemon.core.branch_inventory import is_work_branch
 from claude_code_hooks_daemon.core.branch_practice import (
     nested_worktree_advisory,
     recovery_copy_advisory,
@@ -57,6 +58,8 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +144,20 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 "  `branches.merged.max_age_days`. A branch a worktree holds is not stale."
             ),
         )
+        self._single_branch_rule = Rule(
+            rule_id=RuleID.BRANCH_SINGLE_BRANCH_MODE,
+            blocked="creating a named branch in a `branches.mode: single-branch` repository",
+            why="This repository's workflow is to commit on the default branch and push; "
+            "a named branch is the branching the workflow exists to avoid",
+            fix="commit on the default branch and push; for parallel sub-agent work dispatch "
+            'the Agent with `isolation: "worktree"`, whose branch lands on the default branch',
+            verbose=(
+                "WHY:\n"
+                "  `branches.mode: single-branch` declares a repository with no feature\n"
+                "  branches and no pull requests. Only the daemon-made worktree branch of an\n"
+                "  isolated sub-agent is allowed, and it must land on the default branch."
+            ),
+        )
         self._rules_by_id: dict[str, Rule] = {
             RuleID.BRANCH_DORMANT: self._dormant_rule,
             RuleID.BRANCH_PARKED_POOL: self._parked_rule,
@@ -151,7 +168,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
 
     def get_rules(self) -> list[Rule]:
         """Return the Rules backing this handler's deny paths."""
-        return [self._rule, self._dormant_rule, self._parked_rule, self._merged_rule]
+        return [
+            self._rule,
+            self._dormant_rule,
+            self._parked_rule,
+            self._merged_rule,
+            self._single_branch_rule,
+        ]
 
     def _project_root(self) -> Path:
         if self._project_root_override is not None:
@@ -271,8 +294,59 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     lines.append(nested)
         return lines
 
+    @staticmethod
+    def _common_dir(directory: Path) -> Path | None:
+        """The repository ``directory`` belongs to (its git common dir), or None if unreadable."""
+        result = run_git(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if result.returncode != 0 or not result.stdout.strip():
+            return None
+        return Path(result.stdout.strip()).resolve()
+
+    def _single_branch_refusals(self, hook_input: dict[str, Any]) -> list[str]:
+        """The new work-branch names a Bash command creates in this repository.
+
+        A creation in another repository, a name the config never counts (default,
+        exempt, protected, integration) and a name already in ``refs/heads`` (a
+        reset) are not refused. A directory git cannot read is refused: the mode
+        fails closed, as feature mode's pools do.
+        """
+        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        ours = self._common_dir(self._project_root())
+        refused: list[str] = []
+        for creation in created_branches(get_bash_command(hook_input) or ""):
+            directory = self._creation_directory(creation.invocation, cwd)
+            theirs = self._common_dir(directory)
+            if ours is not None and theirs is not None and theirs != ours:
+                continue
+            name = creation.name
+            if name and theirs is not None:
+                exists = run_git(directory, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")
+                default = resolve_default_branch(self._branches, directory)
+                if exists.returncode == 0 or not is_work_branch(name, self._branches, default):
+                    continue
+            refused.append(name or "a new branch")
+        return refused
+
+    def _single_branch_verdict(self, hook_input: dict[str, Any]) -> GatingResult:
+        """Single-branch mode: an isolated dispatch passes, a new work branch here is refused."""
+        if self._is_isolated_dispatch(hook_input):
+            return GatingResult(decision=Decision.ALLOW)
+        refused = self._single_branch_refusals(hook_input)
+        if not refused:
+            return GatingResult(decision=Decision.ALLOW)
+        reason = "\n".join(
+            [
+                self._formatter.headline(self._single_branch_rule),
+                "",
+                f"Refused: {', '.join(f'`{name}`' for name in refused)}.",
+            ]
+        )
+        return GatingResult(decision=Decision.DENY, reason=reason)
+
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny at the cap in block mode; otherwise allow with any warning lines."""
+        if self._branches.single_branch:
+            return self._single_branch_verdict(hook_input)
         if self._new_work_lines:
             preflight = daemon_cli_command_for_docs("branch-preflight")
             reason = "\n".join(
@@ -335,7 +409,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "nested. While the OPEN pool is over `branches.wip.cap` (block mode), starting new "
             "work is refused too: any Agent/Task dispatch and a new plan "
             "(`mkplan.bash`, not `--journal`). Every other tool call passes, and under the "
-            "cap nothing is refused (Plan 00656)."
+            "cap nothing is refused (Plan 00656). With `branches.mode: single-branch` there "
+            "are no pools: every named creation is denied (`R-BRANCH-SINGLE-BRANCH-MODE`) "
+            "and only an isolated Agent dispatch is allowed."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
@@ -396,5 +472,26 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,
+            ),
+            AcceptanceTest(
+                title="a named branch is refused in a single-branch repository",
+                command="git switch -c acceptance-single-branch",
+                description=(
+                    "With branches.mode: single-branch every named creation is denied under "
+                    "R-BRANCH-SINGLE-BRANCH-MODE, pointing at commit-and-push and an isolated "
+                    "Agent dispatch (Plan 00654)"
+                ),
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[
+                    r"R-BRANCH-SINGLE-BRANCH-MODE",
+                    r"commit on the default branch",
+                ],
+                safety_notes="Never run: the harness cannot produce it",
+                test_type=TestType.BLOCKING,
+                harness_cannot_produce=(
+                    "This repository runs branches.mode: feature-branch, and a session cannot "
+                    "switch the mode. Covered by test_branch_creation_single_branch.py and the "
+                    "Plan 00654 client-mode probe in a single-branch fixture"
+                ),
             ),
         ]

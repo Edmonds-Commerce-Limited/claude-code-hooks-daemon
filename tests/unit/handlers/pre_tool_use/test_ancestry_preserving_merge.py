@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from tests.support.git_fixtures import commit_content, run_git
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.core.claude_md_injector import COMMIT_MESSAGE_GENERATED
@@ -733,6 +734,18 @@ class TestPushGuard:
         handler = AncestryPreservingMergeHandler()
         handler._allow_direct_commits = True
         assert handler.matches(_bash_in("git push origin main", clone)) is False
+
+    def test_single_branch_mode_allows_the_direct_push(self, clone: Path) -> None:
+        """Plan 00654: choosing single-branch mode is the owner allowing direct commits."""
+        commit_content(clone, "direct work")
+        handler = AncestryPreservingMergeHandler()
+        handler._branches = BranchesConfig.model_validate({"mode": "single-branch"})
+        assert handler.matches(_bash_in("git push origin main", clone)) is False
+
+    def test_single_branch_mode_still_denies_squash(self) -> None:
+        handler = AncestryPreservingMergeHandler()
+        handler._branches = BranchesConfig.model_validate({"mode": "single-branch"})
+        assert handler.matches(_bash("git merge --squash topic")) is True
 
     def test_allow_direct_commits_does_not_reenable_squash(self) -> None:
         handler = AncestryPreservingMergeHandler()

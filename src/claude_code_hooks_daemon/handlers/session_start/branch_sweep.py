@@ -56,6 +56,7 @@ from claude_code_hooks_daemon.core.branch_sweep import (
     effective_wip_cap,
     report_json,
     session_summary,
+    single_branch_lines,
 )
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.ownership import OwnershipHint
@@ -238,6 +239,9 @@ class BranchSweepHandler(SessionStartHandlerBase):
     def _branch_lines(self, hook_input: dict[str, Any]) -> list[str]:
         """The branch summary lines, or none."""
         root = self._get_project_root()
+        if self._branches.single_branch:
+            # Plan 00654: no pools to summarise; only branches that should not exist.
+            return single_branch_lines(root, self._branches)
         legacy = self._legacy_options()
         try:
             inventory = build_inventory(root, self._branches)
@@ -316,8 +320,11 @@ class BranchSweepHandler(SessionStartHandlerBase):
             "`behind_main_threshold` options are read for one release when "
             "`branches.wip.cap` / `branches.sweep.behind_threshold` are unset. The same summary "
             "carries a `CLAUDE.MD BLOCK` notice, recomputed at every SessionStart, when the "
-            "`<hooksdaemon>` block is stale on a home branch under `branches.home_commit: "
-            "false` or no home branch resolves to a local branch (set `branches.home`); this handler is "
+            "`<hooksdaemon>` block is stale on a home branch (feature-branch mode: run "
+            "`regenerate-docs` on a work branch and commit it there), was written and left "
+            "uncommitted (commit it with your work), or no home branch resolves to a local "
+            "branch (set `branches.home`); the daemon never commits CLAUDE.md itself "
+            "(`branches.home_commit` is deprecated and has no effect). This handler is "
             "the only carrier of that notice, so with it disabled nothing tells an agent. "
             "It also counts the no-value branch removals, git refusals and keep verdicts "
             "(Plan 00620) the owner has not yet marked read, on every source, and points at "
