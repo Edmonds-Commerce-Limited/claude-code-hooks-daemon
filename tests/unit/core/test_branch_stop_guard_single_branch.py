@@ -110,8 +110,10 @@ class TestNamedBranch:
         judgement = _judge(repo, SINGLE)
         assert ("feat", StopCheck.UNPUSHED) in _checks(judgement)
         commands = _commands(judgement)
-        assert not any("git push" in command and "feat" in command for command in commands)
+        assert not any("git push -u" in command for command in commands)
+        assert not any(command.endswith("git push origin feat") for command in commands)
         assert any("merge --no-ff feat" in command for command in commands)
+        assert any(command.endswith("git push origin main") for command in commands)
 
 
 class TestEphemeralBranch:
