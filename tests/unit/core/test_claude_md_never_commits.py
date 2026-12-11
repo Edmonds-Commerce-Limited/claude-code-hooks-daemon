@@ -227,6 +227,81 @@ class TestWorkBranch:
         assert injector.stale_notices() == []
 
 
+class TestUncommittedNoticeJudgesTheCheckoutNow:
+    """Review finding 1 and 2: the notice follows HEAD, and only a real write earns it."""
+
+    @staticmethod
+    def _carried_home(tmp_path: Path, branches: BranchesConfig) -> tuple[Path, ClaudeMdInjector]:
+        repo = _repo(tmp_path)
+        _git(repo, "checkout", "-q", "-b", "work")
+        injector = _injector(repo, branches)
+        injector.inject()
+        _git(repo, "checkout", "-q", "main")
+        return repo, injector
+
+    @staticmethod
+    def _uncommitted(injector: ClaudeMdInjector) -> list[str]:
+        return [n for n in injector.current_notices() if "uncommitted" in n]
+
+    def test_a_block_carried_onto_home_is_not_to_be_committed_there(self, tmp_path: Path) -> None:
+        _repo_path, injector = self._carried_home(tmp_path, BranchesConfig())
+        notices = self._uncommitted(injector)
+        assert len(notices) == 1
+        assert "regenerated on main" not in notices[0]
+        assert "do NOT commit it on main" in notices[0]
+        assert "work branch" in notices[0]
+        assert "git restore CLAUDE.md" in notices[0]
+
+    def test_a_single_branch_home_is_told_to_commit_it(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path)
+        injector = _injector(repo, _SINGLE)
+        injector.inject()
+        (notice,) = self._uncommitted(injector)
+        assert "commit it with your work, do not revert it" in notice
+
+    def test_a_work_branch_is_told_to_commit_it(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path)
+        _git(repo, "checkout", "-q", "-b", "work")
+        injector = _injector(repo)
+        injector.inject()
+        (notice,) = self._uncommitted(injector)
+        assert "commit it with your work, do not revert it" in notice
+
+    def test_a_detached_head_is_told_not_to_commit_it(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path)
+        _git(repo, "checkout", "-q", "-b", "work")
+        injector = _injector(repo)
+        injector.inject()
+        _git(repo, "checkout", "-q", "--detach")
+        (notice,) = self._uncommitted(injector)
+        assert "do not commit it here" in notice
+
+    def test_a_hand_edit_with_no_block_change_earns_no_notice(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path)
+        _git(repo, "checkout", "-q", "-b", "work")
+        injector = _injector(repo)
+        injector.inject()
+        _git(repo, "add", "CLAUDE.md")
+        _git(repo, "commit", "-q", "-m", "block")
+        with (repo / "CLAUDE.md").open("a") as handle:
+            handle.write("\nmy own note\n")
+        injector.inject()
+        assert self._uncommitted(injector) == []
+
+
+class TestDetachedLinkedWorktree:
+    """Review finding 5: HEAD is judged before the linked-worktree case."""
+
+    def test_regenerate_in_a_detached_linked_worktree_is_refused(self, tmp_path: Path) -> None:
+        linked = TestLinkedWorktree.linked(tmp_path)
+        _git(linked, "checkout", "-q", "--detach")
+        before = _snapshot(linked)
+        assert regenerate_refusal(linked, BranchesConfig()) is not None
+        _injector(linked, on_request=True).inject()
+        assert not _has_block(linked)
+        assert _snapshot(linked) == before
+
+
 class TestLinkedWorktree:
     """Row 4: start-up leaves it alone; regenerate-docs writes uncommitted."""
 
@@ -289,6 +364,12 @@ class TestNoGitRepository:
 class TestHomeCommitIsDeprecated:
     """``branches.home_commit`` still loads and no longer has any effect."""
 
+    @pytest.fixture(autouse=True)
+    def _fresh_once_guard(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from claude_code_hooks_daemon.config import models
+
+        monkeypatch.setattr(models, "_HOME_COMMIT_WARNED", False)
+
     @pytest.mark.parametrize("value", [True, False])
     def test_feature_mode_home_branch_behaves_the_same(self, tmp_path: Path, value: bool) -> None:
         repo = _repo(tmp_path)
@@ -308,6 +389,20 @@ class TestHomeCommitIsDeprecated:
             BranchesConfig(home_commit=False)
         assert "home_commit" in caplog.text
         assert "deprecated" in caplog.text
+
+    def test_two_loads_log_the_deprecation_once(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.config import models
+        from claude_code_hooks_daemon.config.models import Config
+
+        monkeypatch.setattr(models, "_HOME_COMMIT_WARNED", False, raising=False)
+        path = tmp_path / "hooks-daemon.yaml"
+        path.write_text("version: '2.0'\nbranches:\n  home_commit: false\n")
+        with caplog.at_level(logging.WARNING):
+            Config.load(path)
+            Config.load(path)
+        assert caplog.text.count("home_commit") == 1
 
     def test_leaving_it_unset_logs_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING):

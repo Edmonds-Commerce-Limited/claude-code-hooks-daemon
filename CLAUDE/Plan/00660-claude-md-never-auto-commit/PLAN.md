@@ -29,7 +29,9 @@ The code already refuses an off-home commit and skips a linked worktree. The def
 | A linked worktree                                        | Left alone (unchanged)                                                                                   | Written, uncommitted            |
 | Detached HEAD, or home unresolvable                      | Not written (fail safe)                                                                                  | Refused                         |
 
-`branches.home_commit` stays a valid key so existing configs load, but it has no effect. Setting it logs a deprecation notice.
+`branches.home_commit` stays a valid key so existing configs load, but it has no effect. Setting it logs a deprecation notice once per process.
+
+Carry-over: an uncommitted CLAUDE.md follows a `git checkout`, so a block written on a work branch can arrive on home. The SessionStart notice judges where HEAD is now, not where the block was written: on a work branch (or a single-branch home) it says to commit it with the work; on a feature-mode home it says the block was carried from a work branch, must not be committed there, and should be committed on the work branch or discarded with `git restore CLAUDE.md`; on a detached or unresolved HEAD it says not to commit it here. While CLAUDE.md is dirty, `git pull` can refuse if upstream touched it, and a `git checkout` to a branch whose CLAUDE.md differs is refused. Commit it on the work branch or restore it first. A hand edit that leaves the block unchanged never earns the notice. A detached HEAD in a linked worktree is refused (HEAD is judged before the worktree case).
 
 ## Goals
 
@@ -54,6 +56,7 @@ The code already refuses an off-home commit and skips a linked worktree. The def
 ### Phase 2: Review and land
 
 - [ ] ⬜ **Task 2.1**: Independent review; act on findings.
+  - Review 261211-174822 (code-reviewer): fixed the uncommitted notice to follow HEAD now (work, single-branch home, carried onto feature-mode home, detached), set `_wrote_block` only when bytes changed, logged the `home_commit` deprecation once per process, updated the upgrade script text, judged detached HEAD before the linked-worktree case, added a controller-level notice test, and documented the checkout/pull consequence.
 - [ ] ⬜ **Task 2.2**: Comment the implementation on #648. Close it when the batch lands.
 
 ## Success Criteria

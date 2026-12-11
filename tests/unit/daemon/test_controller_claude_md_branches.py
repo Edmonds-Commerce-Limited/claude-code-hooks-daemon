@@ -114,6 +114,14 @@ def test_the_notice_clears_when_the_block_is_made_current(repo: Path) -> None:
     assert provider() == []
 
 
+def test_the_uncommitted_notice_reaches_the_session_start_handler(repo: Path) -> None:
+    """Plan 00660: a block the daemon wrote and left uncommitted is told to the session."""
+    controller = _initialise(repo, BranchesConfig(mode="single-branch"))
+    provider = _sweep_handlers(controller)[0].claude_md_notices
+    assert provider is not None
+    assert any("left uncommitted" in notice and "commit it" in notice for notice in provider())
+
+
 def test_the_controller_answers_the_upgrade_script_with_the_current_notices(repo: Path) -> None:
     assert DaemonController().claude_md_notices() == []
     controller = _initialise(repo, BranchesConfig(home_commit=False))

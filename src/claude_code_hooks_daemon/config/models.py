@@ -65,6 +65,10 @@ from claude_code_hooks_daemon.utils.repo_relative_path import (
 
 logger = logging.getLogger(__name__)
 
+# The ``branches.home_commit`` deprecation is logged once per process: Config.load
+# runs at every SessionStart and worktree creation, and repeating it is noise.
+_HOME_COMMIT_WARNED = False
+
 # Single source of truth for the hook event-type config keys handled by the
 # daemon, derived from the WIRED EventID entries (constants/events.py). Used by
 # HandlersConfig's dependency-validation loop so the iterated event list cannot
@@ -2749,7 +2753,9 @@ class BranchesConfig(BaseModel):
     @model_validator(mode="after")
     def warn_home_commit_deprecated(self) -> "BranchesConfig":
         """``home_commit`` has no effect; setting it explicitly earns a deprecation notice."""
-        if "home_commit" in self.model_fields_set:
+        global _HOME_COMMIT_WARNED
+        if "home_commit" in self.model_fields_set and not _HOME_COMMIT_WARNED:
+            _HOME_COMMIT_WARNED = True
             logger.warning(
                 "branches.home_commit is deprecated and has no effect: the daemon never commits "
                 "CLAUDE.md (Plan 00660). Remove it from .claude/hooks-daemon.yaml."
