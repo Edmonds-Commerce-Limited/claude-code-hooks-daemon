@@ -131,7 +131,11 @@ branch's tip is always an ancestor of the branch it landed in.
   by re-matching its own pattern, and any revision or root the cache cannot answer for
   gets the full grep. `scratch-sweep` shares one cache across the main root and the other
   worktrees. Dry `scratch-sweep` on this checkout (5 roots, 188 entries): 64.3 s before
-  → 24.4 s after; the report matches except for ages. Tests:
+  → 24.4 s after; the report matches except for ages. Review follow-up: only revision
+  hits are shared (the working-tree grep always runs, so a reference written mid-walk
+  still counts) and the cache is a `classify`/`project_git` parameter passed by the dry
+  report only; dry sweep now 15.7 s (64.3 s → 24.4 s → 15.7 s, measured on a later
+  checkout state). Tests:
   `tests/unit/core/test_scratch_references_cache.py` (call count, equivalence over
   several roots, a session sub-root, two worktrees and an unmerged branch, fallback).
 
