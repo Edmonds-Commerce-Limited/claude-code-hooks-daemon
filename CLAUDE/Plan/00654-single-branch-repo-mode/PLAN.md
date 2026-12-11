@@ -134,9 +134,13 @@ evacuation path that exists today.
 
 ### Phase 2: Gates
 
-- [ ] ⬜ **Task 2.1**: `human_approval_check`: a push to the default branch is not an act in
+- [x] ✅ **Task 2.1**: `human_approval_check`: a push to the default branch is not an act in
   single-branch mode. Tests cover `git push`, `git push origin main`, `HEAD:main`, a push of
   another branch (still an act), `--force` (still `destructive_git`), and a delete (still an act).
+  Only a plain push (`-u`, `-q`, `-v`, `--progress`, `--atomic`) whose every destination is the
+  default counts; force, `+`, delete, `--all`, `--tags`, `--no-verify` and unreadable words stay
+  acts. A fast-forward or true merge of ephemeral branches also drops out; a squash, a `gh`
+  merge or a named branch does not (`test_human_approval_single_branch.py`).
 - [ ] ⬜ **Task 2.2**: `branch_creation_guard` + rule `R-BRANCH-SINGLE-BRANCH-MODE`: every creation
   route refused; isolated dispatch allowed; feature-branch mode unchanged (regression tests).
 - [ ] ⬜ **Task 2.3**: `worktree_create`: record ephemeral branches; refuse while an expired
