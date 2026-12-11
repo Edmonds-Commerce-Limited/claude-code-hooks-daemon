@@ -114,6 +114,36 @@ class TestFindings:
         _ledger(plan_root, "00500-some-feature", _row(3, "a") + _row(3, "b"))
         assert CHECKS[0].run(_context(tmp_path)) == []
 
+    def test_two_write_ups_headed_with_one_number_block(
+        self, plan_root: Path, tmp_path: Path
+    ) -> None:
+        """N954: the index can be clean while two write-ups share a number."""
+        folder = _ledger(plan_root, "00474-niggles-ledger-seventeen", _row(621, "a"))
+        (folder / "NIGGLES.md").write_text(
+            "# Niggles\n\n### N621 — a park fails on config.lock\n\nx\n\n"
+            "### N621 — WorktreeRemove on a fixed budget\n\ny\n"
+        )
+        findings = CHECKS[0].run(_context(tmp_path))
+        assert len(findings) == 1
+        assert "N621" in findings[0].message
+
+    def test_a_reopen_heading_keeps_its_number_without_a_finding(
+        self, plan_root: Path, tmp_path: Path
+    ) -> None:
+        folder = _ledger(plan_root, "00474-niggles-ledger-seventeen", _row(744, "a"))
+        (folder / "NIGGLES.md").write_text(
+            "### N744 — the guard refused a Write\n\nx\n\n"
+            "### N744 reopened — the message-body half\n\ny\n"
+        )
+        assert CHECKS[0].run(_context(tmp_path)) == []
+
+    def test_one_heading_and_one_row_for_a_number_is_not_a_duplicate(
+        self, plan_root: Path, tmp_path: Path
+    ) -> None:
+        folder = _ledger(plan_root, "00474-niggles-ledger-seventeen", _row(5, "a"))
+        (folder / "NIGGLES.md").write_text("### N5 — a niggle\n\nx\n")
+        assert CHECKS[0].run(_context(tmp_path)) == []
+
     def test_a_number_mentioned_outside_the_first_cell_is_not_a_row(
         self, plan_root: Path, tmp_path: Path
     ) -> None:

@@ -7512,7 +7512,9 @@ so each release meets the warning and has to work out the fix.
 **Status**: ⬜ Open. Either exclude the project's own version line from the lock hash, or add the
 `repair` step to RELEASING.md Step 12.1.
 
-### N621 — WorktreeRemove removes a worktree on a fixed 30 s budget inside a fixed event budget
+### N956 — WorktreeRemove removes a worktree on a fixed 30 s budget inside a fixed event budget
+
+Renumbered from a second "N621" by N954; the code comments and the fix commits from before that cite it as "N621 (second entry)".
 
 **Source**: the `worktree add` timeout under load (host load average near 70), found by the class sweep
 for a fixed wall-clock budget on a load-scaled subprocess.
@@ -7537,7 +7539,7 @@ and the proof walks on `GIT_BRANCH_SAFETY` (120 s), both of which scale with rep
 file index build uses `INDEX_BUILD_GIT` (120 s). The detector covers only `worktree add` and `remove`, so
 none of these is flagged.
 
-**Status**: ✅ Fixed. Class: a hard failure gated on a fixed wall-clock budget for a git call whose duration follows host load or repository size, with no retry (same class as N621 and N623). Each site now runs on `scaled_timeout(<base>, <ceiling>)` with a ceiling its caller can afford, none of them inside a pinned event budget: the auto-commit `add` and `commit` (`GIT_COMMIT` to `GIT_COMMIT_MAX` 120 s), the park and keep fetches and pushes and the `branch-sweep` lease push (`GIT_FETCH_SESSION` to `GIT_FETCH_SESSION_MAX` 120 s), the branch-safety object walks (`_git` and `cherry_unique_shas` default to `GIT_BRANCH_SAFETY` scaled to `GIT_BRANCH_SAFETY_MAX` 480 s; an explicit `timeout=` is still honoured), and the protected-file index build (`INDEX_BUILD_GIT` to `INDEX_BUILD_GIT_MAX` 480 s). The entry's `GIT_BUNDLE_CREATE` recovery-bundle call does not exist in the tree, so there was nothing to wrap. The detector now also checks every `commit`, `fetch` and `push` runner call (per call, not per function); two reviewed exceptions are allowlisted with their reason, the status-line background fetch (a failure only leaves counts stale) and `plan_numbering.remote_highest_plan_number` (a failed fetch reports the remote unchecked, and its budget is pinned to `mkplan.bash`). Defence: `tests/unit/core/test_hard_failure_calls_load_scaling.py` (each call is scaled to its ceiling under a saturated host, keeps its base on an idle one) and the widened `scripts/qa/check_fixed_worktree_budget.py`. Release note 087.
+**Status**: ✅ Fixed. Class: a hard failure gated on a fixed wall-clock budget for a git call whose duration follows host load or repository size, with no retry (same class as N956 and N623). Each site now runs on `scaled_timeout(<base>, <ceiling>)` with a ceiling its caller can afford, none of them inside a pinned event budget: the auto-commit `add` and `commit` (`GIT_COMMIT` to `GIT_COMMIT_MAX` 120 s), the park and keep fetches and pushes and the `branch-sweep` lease push (`GIT_FETCH_SESSION` to `GIT_FETCH_SESSION_MAX` 120 s), the branch-safety object walks (`_git` and `cherry_unique_shas` default to `GIT_BRANCH_SAFETY` scaled to `GIT_BRANCH_SAFETY_MAX` 480 s; an explicit `timeout=` is still honoured), and the protected-file index build (`INDEX_BUILD_GIT` to `INDEX_BUILD_GIT_MAX` 480 s). The entry's `GIT_BUNDLE_CREATE` recovery-bundle call does not exist in the tree, so there was nothing to wrap. The detector now also checks every `commit`, `fetch` and `push` runner call (per call, not per function); two reviewed exceptions are allowlisted with their reason, the status-line background fetch (a failure only leaves counts stale) and `plan_numbering.remote_highest_plan_number` (a failed fetch reports the remote unchecked, and its budget is pinned to `mkplan.bash`). Defence: `tests/unit/core/test_hard_failure_calls_load_scaling.py` (each call is scaled to its ceiling under a saturated host, keeps its base on an idle one) and the widened `scripts/qa/check_fixed_worktree_budget.py`. Release note 087.
 
 **Seen once, not reproduced (CI run 43838243803, tip a562a47a9)**: seven playbook probes expected allow and got an `R-PLAN-QA-COMMIT` deny: #38, #140, #326, #349, #350, #356, #357. The branch then carried a Plan README with 31 completed rows against a window of 30 (the plan-index test failed in the same run); main already held the fix, and the re-run on the merged tip `c9b1f0291` (run 43843588719) passed all seven. The link between the over-long index and the probes was never shown, because the probes skip locally without a live daemon. If any of these seven goes red again, match it against this entry before treating it as new.
 
@@ -10916,7 +10918,7 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Severity**: LOW. Each N621 write-up is still readable, but a reference to "N621" is ambiguous.
 
-**Status**: ⬜ Open. Wanted: renumber the second N621 write-up with the next free number. Then extend the check to `### N<n> —` headings, exempting headings marked as a reopen.
+**Status**: ✅ Fixed. The second N621 write-up (WorktreeRemove) is renumbered N956, and its code citations (`constants/timeout.py`, the WorktreeRemove load-scaling test) follow; the first N621 (the park) keeps the number. `niggle-number-unique` now also counts `### N<n> —` write-up headings in `NIGGLES.md` and `PLAN.md`, and a reopen keeps its number under its own shape, `### N<n> reopened —` (N744). A scan of all 16 ledgers (820 headings) found no other duplicate. Defence: `tests/unit/plan_qa/checks/test_niggle_number_unique.py`. Release note 006.
 
 ### N955 — the settings-deploy integration test gives a whole shell deploy five seconds, and times out under load
 

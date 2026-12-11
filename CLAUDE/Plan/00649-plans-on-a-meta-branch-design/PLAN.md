@@ -96,7 +96,8 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
   - [x] Review r3 ([report](subagent-reports/261211-review-r3-r2-fixes-opus.md)) approved the r2 fixes; its findings A (a pending upgrade riding into a plan commit) and B (a staged seed edit) are fixed. Open from r3: CRLF and a transient `git show` failure are read loosely (C).
   - [x] r1 nit: a refused `plans commit` in `mkplan.bash` names the one command that commits the folder and its row together.
   - Kept as is (r1 nit): the body fallback matches a `Plan-Commit:` line anywhere in the message, because it exists for squash messages, where the line is not in the last paragraph.
-  - Open from r1: `niggle-number-unique` does not read write-up headings (N954).
+  - [x] r1 risk 6 (N954): the second N621 write-up is renumbered N956, and `niggle-number-unique` now also reads `### N<n> —` write-up headings; `### N<n> reopened —` keeps its number. All 16 ledgers (820 headings) were scanned: no other duplicate.
+  - [x] r2 suggestion 4: a test merges two clones that upgraded on different parents; one seed results. r3 C, in part: a failing `git show` of `HEAD` raises instead of reading as a missing file; CRLF stays read loosely (the daemon writes LF).
 - [ ] ⬜ **Task 2.5**: Run real new plans on it across several seats and sub-agents, and record what breaks.
 
 ### Phase 3: Migrate existing plans (deferred; needs the owner's go-ahead)

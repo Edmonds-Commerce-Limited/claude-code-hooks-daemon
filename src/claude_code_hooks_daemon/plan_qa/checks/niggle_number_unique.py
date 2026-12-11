@@ -5,7 +5,9 @@ A niggles ledger numbers its entries ``N1``, ``N2``, ... in an index table
 append a niggle at the same time pick the same number, and the union merge on
 the plans branch keeps both rows, so nothing else notices. Numbering restarted
 across the early ledgers, so the rule is per ledger: within one ledger folder a
-niggle number heads at most one index row.
+niggle number heads at most one index row, and at most one write-up heading
+(``### N<n> —`` in ``NIGGLES.md`` or ``PLAN.md``). A reopen keeps its number
+under its own heading shape, ``### N<n> reopened —``, which is not counted.
 """
 
 import re
@@ -31,22 +33,33 @@ _REMEDIATION: Final[str] = (
 _LEDGER_MARKER: Final[str] = "-niggles-ledger-"
 _INDEX_FILES: Final[tuple[str, ...]] = ("PLAN.md", "STATUS-INDEX.md")
 _ROW_NUMBER: Final[re.Pattern[str]] = re.compile(r"^\|\s*N(\d+)\s*\|")
+_WRITE_UP_FILES: Final[tuple[str, ...]] = ("NIGGLES.md", "PLAN.md")
+_HEADING_NUMBER: Final[re.Pattern[str]] = re.compile(r"^###\s+N(\d+)\s+—")
 
 
-def _row_counts(context: CheckContext, folder: PlanFolder) -> dict[int, int]:
+def _counts(
+    context: CheckContext, folder: PlanFolder, names: tuple[str, ...], pattern: re.Pattern[str]
+) -> dict[int, int]:
     tree = context.tree
     counts: dict[int, int] = defaultdict(int)
     if tree is None:
         return counts
-    for name in _INDEX_FILES:
+    for name in names:
         path = folder.path / name
         if not tree.view.is_file(path):
             continue
         for line in tree.view.read_text(path).splitlines():
-            match = _ROW_NUMBER.match(line)
+            match = pattern.match(line)
             if match is not None:
                 counts[int(match.group(1))] += 1
     return counts
+
+
+def _repeated(context: CheckContext, folder: PlanFolder) -> list[int]:
+    """Numbers on two index rows, or under two write-up headings, of one ledger."""
+    rows = _counts(context, folder, _INDEX_FILES, _ROW_NUMBER)
+    headings = _counts(context, folder, _WRITE_UP_FILES, _HEADING_NUMBER)
+    return sorted({n for counts in (rows, headings) for n, count in counts.items() if count > 1})
 
 
 def _run(context: CheckContext) -> list[Finding]:
@@ -56,7 +69,7 @@ def _run(context: CheckContext) -> list[Finding]:
     for folder in context.tree.folders:
         if _LEDGER_MARKER not in folder.name:
             continue
-        repeated = sorted(n for n, count in _row_counts(context, folder).items() if count > 1)
+        repeated = _repeated(context, folder)
         if not repeated:
             continue
         level = commit_scoped_level(

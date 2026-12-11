@@ -1,4 +1,4 @@
-"""WorktreeRemove's git calls follow host load (Plan 00474 N621, second entry).
+"""WorktreeRemove's git calls follow host load (Plan 00474 N956).
 
 Class: a hard failure gated on a fixed wall-clock budget for a git call whose
 duration follows host load, inside an event whose total budget is pinned in

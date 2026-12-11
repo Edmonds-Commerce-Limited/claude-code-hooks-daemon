@@ -197,6 +197,35 @@ class TestSeedUpgrade:
         tip_b = _git(clone, "rev-parse", "plans").stdout
         assert tip_a == tip_b
 
+    def test_clones_that_upgrade_on_different_parents_merge_to_one_seed(
+        self, remote_project: Path, tmp_path: Path
+    ) -> None:
+        """Review r2 suggestion 4: two upgrade commits on different parents still converge."""
+        a = _meta_for(remote_project)
+        _old_branch(a)
+        _new_plan(a, "00002-early")
+        _raw_commit(a, "Plan 00002: made under v3.79.0")
+        _git(remote_project, "push", "--quiet", "origin", "plans")
+
+        b = _meta_for(_second_clone(remote_project, tmp_path))
+        assert mount(b).seed == "upgraded"
+        commit_plans(b, [_new_plan(b, "00004-from-b")], "Plan 00004: from b")
+        assert push_plans(b).pushed is True
+
+        _new_plan(a, "00003-from-a")
+        _raw_commit(a, "Plan 00003: made under v3.79.0")
+        assert mount(a).seed == "upgraded"
+        assert push_plans(a).pushed is True
+
+        tracked = _git(a.worktree, "ls-files").stdout.split()
+        for path in ("00002-early/PLAN.md", "00003-from-a/PLAN.md", "00004-from-b/PLAN.md"):
+            assert path in tracked
+        assert "Completed/README.md" in tracked
+        assert (a.worktree / ".gitattributes").read_text() == plans_meta._ATTRIBUTES_TEXT
+        assert "| Plan |" not in (a.worktree / "README.md").read_text()
+        assert _git(a.worktree, "status", "--porcelain").stdout == ""
+        assert mount(a).seed == "current"
+
     def test_an_old_branch_with_a_plan_is_upgraded_and_keeps_the_plan(self, project: Path) -> None:
         meta = _meta_for(project)
         _old_branch(meta)
@@ -283,6 +312,24 @@ class TestSeedUpgrade:
         assert report.seed.startswith("manual")
         assert "staged work" in _git(meta.worktree, "diff", "--cached").stdout
         assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "1"
+
+    def test_a_git_failure_reading_head_is_not_taken_for_a_missing_file(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review r3 C: only "no such path in HEAD" means absent; any other failure raises."""
+        meta = _meta_for(project)
+        mount(meta)
+        real_run_git = plans_meta.run_git
+
+        def failing_show(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:1] == ("show",):
+                return subprocess.CompletedProcess(list(args), 128, "", "fatal: timed out")
+            return real_run_git(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(plans_meta, "run_git", failing_show)
+        with pytest.raises(PlansError, match="timed out"):
+            plans_meta._committed_text(meta, "README.md")
+        assert plans_meta._committed_text(meta, "no-such-file") is None
 
     def test_index_add_on_a_branch_not_yet_upgraded_says_to_mount(self, project: Path) -> None:
         meta = _meta_for(project)

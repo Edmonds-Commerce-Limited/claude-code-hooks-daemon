@@ -4,7 +4,8 @@
 **Audience**: projects with niggles ledgers; projects trying `plan_workflow.storage: hybrid`
 
 **A new plan QA check, `niggle-number-unique`, blocks a commit that gives two entries in one niggles ledger the same
-number.** It reads the ledger's index tables (`PLAN.md` and `STATUS-INDEX.md`, rows headed `N<number>`). Numbering may
+number.** It reads the ledger's index tables (`PLAN.md` and `STATUS-INDEX.md`, rows headed `N<number>`) and its write-up
+headings (`### N<number> —` in `NIGGLES.md` and `PLAN.md`; a `### N<number> reopened —` heading keeps its number). Numbering may
 restart in a new ledger; the rule is per ledger. A duplicate the commit only inherited is reported, not blocked.
 
 **Hybrid storage (plans on the `plans` branch):**

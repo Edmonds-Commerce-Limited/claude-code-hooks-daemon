@@ -268,7 +268,7 @@ class Timeout:
     # to the metadata ceiling.
     GIT_BRANCH_METADATA_MAX = 10
     GIT_CREATOR_LOCK_WAIT_MAX = 10
-    # Plan 00474 N621: WorktreeRemove's `worktree remove` deletes a whole checkout
+    # Plan 00474 N956: WorktreeRemove's `worktree remove` deletes a whole checkout
     # on the GIT_WORKTREE base scaled by host load, bounded by this ceiling. Its
     # other git calls (worktree list, containment, creator record, merge probe,
     # prune) are metadata calls at GIT_BRANCH_METADATA_MAX. The event budget below
