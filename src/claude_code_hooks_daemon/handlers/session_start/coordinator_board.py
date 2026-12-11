@@ -1,19 +1,10 @@
 """CoordinatorBoardHandler - where a coordinator reads peers' state (Plan 00636 Task 2.5, s7 and B5).
 
-The coordinator retrospective (00630 DESIGN.md section 19, s7) asked for the
-parallel peers' state in one view, and B5 (section 7) for seat liveness on a
-coordinator seat. Both are to come from ``teamchat status`` (or fedora-desktop
-Plan 00251), never from teamchat's files. The output contract of ``teamchat
-status`` is not recorded in this repository and no teamchat binary is present
-to check it against, so this handler parses nothing and runs no status command: on
-SessionStart it tells a coordinator seat where the board is, that teamchat's
-files are not it, and that a seat it cannot read is unknown, not down.
-
-Advisory only: never denies, never terminal, restarts and reassigns nothing
-(DESIGN.md Q6, a supervisor action, is the owner's question). It runs no
-`teamchat status` and opens no teamchat file; the only command it runs is the
-shared `whoami` seat probe. It relays no status text, so no peer-controlled
-label reaches the context. The gate is the shared
+The teamchat:coordinator skill owns how a coordinator reads peers' state (s7, B5);
+the daemon restates none of it. On SessionStart a coordinator seat gets a one-line
+pointer at the skill. Advisory only: never denies, never terminal. It runs no
+`teamchat status`, opens no teamchat file and relays no status text; the only
+command it runs is the shared `whoami` seat probe. The gate is the shared
 ``coordinator_advisory_armed``: a declared coordinator, a coordinator duty, an
 unreadable role or an unresolved probe hear it; a declared worker, no team and
 a sub-agent do not. A fault reading the seat counts as armed.
@@ -28,7 +19,6 @@ from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.utils.team_role_gate import probe_coordinator_advisory_armed
 from claude_code_hooks_daemon.utils.teamchat_seat import (
-    STATUS_COMMAND,
     SeatContext,
     SessionSignals,
     TeamOnlyGuidance,
@@ -39,13 +29,8 @@ if TYPE_CHECKING:
     from claude_code_hooks_daemon.config.models import TeamSeatConfig
 
 BOARD_NOTE: Final[str] = (
-    "COORDINATOR BOARD (s7, B5): peers' state, where teamchat shows it, is "
-    f"`{STATUS_COMMAND}`; "
-    "run it yourself when you need the board. Never read teamchat's files for it "
-    "(status.json, the run directory, the seat store). A seat that view does not "
-    "show, or whose state you cannot read, is unknown, not down: ask it on the bus "
-    "before you reassign its work or tell the team it is gone. This note never "
-    "restarts or reassigns a seat, and the daemon does not read the board for you."
+    "COORDINATOR BOARD: how to read peers' state is set out in the teamchat:coordinator "
+    "skill, the source of truth; follow it."
 )
 
 
