@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     apply_expired_scratch,
 )
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused
+from claude_code_hooks_daemon.core.scratch_session import ensure_session_dir
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from tests.support.scratch_tree import ScratchTree, build_git_project
 
@@ -236,6 +238,32 @@ def test_a_root_that_is_never_cleared_skips_the_empty_session_pass(tree: Scratch
     result = _apply_as(tree, now, "")
     assert result.empty_sessions == ()
     assert (tree.root / _SESSION_DIR).exists()
+
+
+class TestTheEmptySessionPassHonoursTheOwner:
+    """An idle session past its TTL keeps its own empty directory; another session's goes."""
+
+    def _empty_old_session(self, tree: ScratchTree, session_id: str) -> Path:
+        born = datetime(2026, 11, 1, tzinfo=UTC)
+        made = ensure_session_dir(tree.root, session_id, now=born, checkout="c", branch=None)
+        return made.path
+
+    def test_the_owner_s_own_empty_directory_is_kept(self, tree: ScratchTree) -> None:
+        own = self._empty_old_session(tree, _SESSION_ID)
+        result = _apply_as(tree, time.time(), _SESSION_ID)
+        assert result.empty_sessions == ()
+        assert own.exists()
+
+    def test_another_session_s_empty_directory_is_removed(self, tree: ScratchTree) -> None:
+        other = self._empty_old_session(tree, _OTHER_SESSION)
+        result = _apply_as(tree, time.time(), _SESSION_ID)
+        assert result.empty_sessions == (other.name,)
+        assert not other.exists()
+
+    def test_an_unnamed_owner_removes_any_empty_directory(self, tree: ScratchTree) -> None:
+        other = self._empty_old_session(tree, _OTHER_SESSION)
+        result = _apply_as(tree, time.time(), "")
+        assert result.empty_sessions == (other.name,)
 
 
 class TestFinishedQuietSecondsReachesTheClassification:
