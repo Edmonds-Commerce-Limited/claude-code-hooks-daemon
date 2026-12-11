@@ -2979,6 +2979,16 @@ class ScratchConfig(BaseModel):
             "holds past it"
         ),
     )
+    finished_quiet_seconds: Annotated[int, Field(ge=0)] | None = Field(
+        default=None,
+        description=(
+            "How long a scratch entry must be unchanged before a tracked background command "
+            "that is no longer shown running (exited, or with no pid recorded) stops holding "
+            "it. Unset (the default): such a record holds its entry until "
+            "background_record_max_age_hours, as before. A running process, an open file or "
+            "a path a live command names still holds the entry whatever this says."
+        ),
+    )
     sweep: ScratchSweepConfig = Field(default_factory=ScratchSweepConfig)
     archive: ScratchArchiveConfig = Field(default_factory=ScratchArchiveConfig)
     keep: ScratchKeepConfig = Field(default_factory=ScratchKeepConfig)

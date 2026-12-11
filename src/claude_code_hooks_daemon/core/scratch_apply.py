@@ -133,11 +133,13 @@ class ScratchSources:
         )
 
         max_age = self.config.scratch.background_record_max_age_hours
+        release = self.config.scratch.finished_quiet_seconds is not None
         readings = [
             read_background_records(
                 path,
                 now=self.wall_clock(),
                 max_age_hours=max_age,
+                release_finished=release,
             )
             for path in (self.background_file, *self.extra_background)
         ]
@@ -211,6 +213,7 @@ class ScratchSources:
             open_paths=reading.open_paths,
             process_texts=reading.texts,
             skipped_other_users=reading.skipped_other_users,
+            finished_quiet_seconds=self.config.scratch.finished_quiet_seconds,
         )
         return scratch_sweep.run_sweep(
             sweep_root,
