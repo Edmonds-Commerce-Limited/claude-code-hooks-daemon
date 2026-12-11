@@ -335,13 +335,13 @@ def marker_keeps(kind: NodeKind | None) -> bool:
     return kind is not None
 
 
-def keep_marker_present(directory: Path, root: Path | None = None) -> bool:
+def keep_marker_present(directory: Path, root: Path) -> bool:
     """True when ``directory`` holds a keep marker now, by :func:`marker_keeps`.
 
-    ``root`` is the scratch root being swept. A directory is kept only by its own
+    ``root`` is the scratch root being swept, required so no deletion caller can lose
+    it. A directory is kept only by its own
     marker; a plain file is also kept by a marker in an ancestor up to and including
-    ``root``. A marker above ``root`` has no effect, and with no ``root`` no ancestor
-    is consulted.
+    ``root``. A marker above ``root`` has no effect.
 
     Read by ``lstat``, so a link is never followed. ``FileNotFoundError`` means
     absent; any other failure is :attr:`NodeKind.UNREAD`, read as kept. The one
@@ -367,7 +367,7 @@ def keep_marker_present(directory: Path, root: Path | None = None) -> bool:
     return marker_keeps(kind)
 
 
-def _plain_entry_keeps(entry: Path, cause: OSError, root: Path | None) -> bool:
+def _plain_entry_keeps(entry: Path, cause: OSError, root: Path) -> bool:
     """Whether a non-directory ``entry`` is kept, after ``<entry>/.scratch-keep`` gave ENOTDIR.
 
     A file holds no marker inside it, so it is kept only when it is itself named
@@ -390,10 +390,8 @@ def _plain_entry_keeps(entry: Path, cause: OSError, root: Path | None) -> bool:
         return marker_keeps(NodeKind.UNREAD)
     if entry.name == KEEP_MARKER:
         return True
-    if root is None:
-        return False
     for parent in entry.parents:
-        if keep_marker_present(parent):
+        if keep_marker_present(parent, root):
             return True
         if parent == root:
             return False

@@ -852,7 +852,7 @@ def _container_holds(
     """
     holds: list[tuple[Verdict, str]] = []
     session = root / name
-    if keep_marker_present(session):
+    if keep_marker_present(session, root):
         holds.append((Verdict.KEPT, "the session directory holds a keep marker"))
     holds.extend(
         (Verdict.LIVE, reason)

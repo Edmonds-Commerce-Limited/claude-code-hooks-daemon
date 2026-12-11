@@ -7136,9 +7136,9 @@ def cmd_scratch_sweep(
         from claude_code_hooks_daemon.core.scratch_repos import ScanCache
 
         # One cache for the report: the main root and every other worktree ask git once.
-        sources = dataclasses.replace(sources, scan_cache=ScanCache())
-        report = sources.classify(sweep_root)
-        others = _scratch_worktree_reports(sources) if args.root is None else []
+        cache = ScanCache()
+        report = sources.classify(sweep_root, cache)
+        others = _scratch_worktree_reports(sources, cache) if args.root is None else []
         if args.json:
             document = scratch_sweep.report_json(report)
             document["worktrees"] = [scratch_sweep.report_json(other) for other in others]
@@ -7333,7 +7333,7 @@ def run_scratch_sweep_apply_step(
     return 0
 
 
-def _scratch_worktree_reports(sources: "_ScratchSources") -> list[Any]:
+def _scratch_worktree_reports(sources: "_ScratchSources", scan_cache: Any = None) -> list[Any]:
     """Dry-run reports for every OTHER registered worktree's scratch root (Task 6.1).
 
     Only from the main checkout (a linked worktree sweeps its own root). A
@@ -7369,7 +7369,7 @@ def _scratch_worktree_reports(sources: "_ScratchSources") -> list[Any]:
         if sweep_root.refusal:
             logger.info("scratch-sweep: %s not swept: %s", root, sweep_root.refusal)
             continue
-        reports.append(dataclasses.replace(sources, repo=checkout).classify(sweep_root))
+        reports.append(dataclasses.replace(sources, repo=checkout).classify(sweep_root, scan_cache))
     return reports
 
 

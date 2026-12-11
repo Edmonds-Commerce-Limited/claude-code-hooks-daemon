@@ -297,23 +297,13 @@ def _revision_records(
     return [(sha, path, line, match) for sha in revs for path, line, match in per_sha[sha]]
 
 
-def _tree_records(
-    project: ProjectGit, relative_root: str, pattern: str
-) -> list[tuple[str | None, str, str, str]]:
-    """Hits in the working tree's tracked files, from the cache when it can answer."""
-    cache = project.scan_cache
-    scope = cache.scope_of(project.root, project.runner) if cache is not None else None
-    if cache is None or scope is None:
-        return list(_records(_grep(project, pattern, []), _TREE_RECORD))
-    key = (scope, f"tree:{project.root}")
-    hits = _cached_hits(cache, key, relative_root)
-    if hits is None:
-        hits = [
-            (path, line, match)
-            for _, path, line, match in _records(_grep(project, pattern, []), _TREE_RECORD)
-        ]
-        cache.greps.setdefault(key, {})[relative_root] = hits
-    return [(None, path, line, match) for path, line, match in hits]
+def _tree_records(project: ProjectGit, pattern: str) -> list[tuple[str | None, str, str, str]]:
+    """Hits in the working tree's tracked files: always a fresh grep, never the cache.
+
+    A revision never changes, so its hits are shared; the working tree changes while a
+    sweep runs, and a reference written into it between two roots must still hold.
+    """
+    return list(_records(_grep(project, pattern, []), _TREE_RECORD))
 
 
 def build_references(project: ProjectGit | None, relative_root: str | None) -> ReferenceSet:
@@ -332,7 +322,7 @@ def build_references(project: ProjectGit | None, relative_root: str | None) -> R
             raise _Unknown("no revision to search")
         pattern = _pattern(relative_root)
         found = _revision_records(project, relative_root, pattern, list(revs))
-        found.extend(_tree_records(project, relative_root, pattern))
+        found.extend(_tree_records(project, pattern))
     except _Unknown as unknown:
         return ReferenceSet(unknown=f"references from tracked files: {unknown}")
     sites: dict[str, list[str]] = {}

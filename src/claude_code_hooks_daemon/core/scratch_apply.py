@@ -92,11 +92,6 @@ class ScratchSources:
     #: classification of the run starts its walk where the last APPLY pass was cut short
     #: (issue #617). Only the apply core records the next start. None: start at the beginning.
     walk_cursor: Any = None
-    #: A :class:`~claude_code_hooks_daemon.core.scratch_repos.ScanCache` shared by the
-    #: classifications of ONE dry report (the main root and every other worktree's), so
-    #: git is asked each question once. None: each classification keeps a cache of its own,
-    #: which still lets a session sub-root reuse its parent's search.
-    scan_cache: Any = None
 
     def with_shared_reading(self) -> ScratchSources:
         """These sources, reading the process table once per run (:class:`SharedReading`)."""
@@ -183,8 +178,14 @@ class ScratchSources:
             return ProcessCwdReading(self.process_cwds(), ())
         return read_process_cwds()
 
-    def project_git(self) -> Any:
-        """The project's git view the sweep judges repositories against."""
+    def project_git(self, scan_cache: Any = None) -> Any:
+        """The project's git view the sweep judges repositories against.
+
+        ``scan_cache`` is a :class:`~claude_code_hooks_daemon.core.scratch_repos.ScanCache`
+        the caller shares across the classifications of ONE dry report. None builds a fresh
+        one, so the apply and daemon paths never carry a cache from one classification to
+        the next.
+        """
         from claude_code_hooks_daemon.core.scratch_repos import ScanCache, build_project_git
         from claude_code_hooks_daemon.utils.git_repo import run_git
         from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
@@ -194,11 +195,14 @@ class ScratchSources:
             remote=self.config.branches.remote,
             default_branch=resolve_remote_default_branch(self.config.branches, self.repo),
             runner=self.git_runner or run_git,
-            scan_cache=ScanCache() if self.scan_cache is None else self.scan_cache,
+            scan_cache=ScanCache() if scan_cache is None else scan_cache,
         )
 
-    def classify(self, sweep_root: Any) -> Any:
-        """One fresh classification: clock, process cwds, background records and git."""
+    def classify(self, sweep_root: Any, scan_cache: Any = None) -> Any:
+        """One fresh classification: clock, process cwds, background records and git.
+
+        ``scan_cache`` is passed only by the dry report, to share git's answers across its roots.
+        """
         from claude_code_hooks_daemon.core import scratch_sweep
         from claude_code_hooks_daemon.core.scratch_liveness import LivenessInputs
         from claude_code_hooks_daemon.core.scratch_walk import WalkBudget
@@ -234,7 +238,7 @@ class ScratchSources:
             ),
             inputs=inputs,
             project_root=self.repo,
-            project_git=self.project_git(),
+            project_git=self.project_git(scan_cache),
             scandir=self.scandir,
             plan_dir=self.config.plan_workflow.directory,
             classify_young_repos=self.classify_young_repos,
@@ -380,7 +384,7 @@ def _delete_due_scratch(
         name = Path(sub.root).name
         if (
             own_session is None
-            or keep_marker_present(Path(sub.root))
+            or keep_marker_present(Path(sub.root), resolved)
             or (own_session and is_session_dir_of(name, own_session))
             or sources.container_live(resolved, relative, name)
         ):
