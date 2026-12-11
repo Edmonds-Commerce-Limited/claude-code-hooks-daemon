@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.core.branch_cleanup import scratch_only, worktree_verdict_of
-from claude_code_hooks_daemon.core.worktree_verdict import KeepReason, VerdictKind
+from claude_code_hooks_daemon.core.worktree_verdict import VerdictKind
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -52,21 +52,17 @@ class TestScratchOnly:
         assert scratch_only(root, ()) is True
         verdict = worktree_verdict_of(root, ())
         assert verdict.kind is VerdictKind.REMOVE
-        assert verdict.scratch_first is True
+        assert verdict.dispose_first is True
 
-    def test_scratch_that_git_sees_as_dirty_is_kept(self, tmp_path: Path) -> None:
+    def test_scratch_that_git_sees_as_dirty_is_not_scratch_only(self, tmp_path: Path) -> None:
         root = _repo(tmp_path, ignore_untracked=False)
         _scratch(root)
         # git status reports `?? untracked/scratch/`: a dirty path, not an ignored entry.
         assert scratch_only(root, ()) is False
-        verdict = worktree_verdict_of(root, ())
-        assert verdict.kind is VerdictKind.KEEP
-        assert verdict.keep is KeepReason.DIRTY
 
-    def test_scratch_beside_a_dirty_path_is_kept(self, tmp_path: Path) -> None:
+    def test_scratch_beside_a_dirty_path_is_not_scratch_only(self, tmp_path: Path) -> None:
         root = _repo(tmp_path, ignore_untracked=True)
         _scratch(root)
         (root / "wip.txt").write_text("wip\n", encoding="utf-8")
-        verdict = worktree_verdict_of(root, ())
-        assert verdict.kind is VerdictKind.KEEP
-        assert verdict.scratch_first is False
+        assert scratch_only(root, ()) is False
+        assert worktree_verdict_of(root, ()).scratch_first is False

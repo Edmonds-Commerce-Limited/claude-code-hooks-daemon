@@ -96,7 +96,7 @@ def _branch_exists(tree: ScratchTree) -> bool:
 
 
 class TestPatchEquivalentBranch:
-    def test_a_cherry_picked_branch_with_scratch_is_archived_and_reaped(
+    def test_a_cherry_picked_branch_with_scratch_is_disposed_and_reaped(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
         _cherry_pick_onto_main(tree)
@@ -108,7 +108,7 @@ class TestPatchEquivalentBranch:
         assert rc == 0, out
         assert not _worktree(tree).exists(), out
         assert not _branch_exists(tree), out
-        assert "scratch-sweep restore" in out, out
+        assert "permanent" in out, out
 
     def test_one_patch_not_upstream_keeps_the_worktree(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]

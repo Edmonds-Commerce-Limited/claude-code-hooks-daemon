@@ -66,8 +66,8 @@ working directory or a recorded background command. It prints one progress line
 per entry, appends one event line per entry (path, size, file count, reason) to
 `untracked/scratch-disposal-events.jsonl` and ends with a summary. Archives an
 older version made are emptied once with `scratch-sweep purge-archives --apply`.
-It runs in-process, while `scratch-sweep --apply` itself still needs a human's
-typed confirmation at a terminal. Everything else in the mutating half changes config, settings, or deletes
+It runs in-process with no terminal question; `scratch-sweep` no longer has an
+`--apply` verb. Everything else in the mutating half changes config, settings, or deletes
 files — a single command that silently does all of that is worse than several
 explicit ones, so each of those steps reports what it would do and acts only
 when you name it on `--apply`. Consent is never inferred from the findings.

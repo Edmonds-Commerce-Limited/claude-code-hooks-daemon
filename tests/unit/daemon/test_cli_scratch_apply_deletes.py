@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from tests.support.scratch_tree import ScratchTree, build_git_project, commit_file
 
+from claude_code_hooks_daemon.core.scratch_session import ensure_session_dir
 from claude_code_hooks_daemon.daemon.cli import run_scratch_sweep_apply_step
 
 _DAY = 86400.0
@@ -67,6 +69,21 @@ def test_a_due_entry_is_deleted_with_no_archive_and_one_event(
     assert "deleted old" in out
     assert "deleted 1 entries" in out
     assert "alpha" not in out
+
+
+def test_an_empty_old_session_directory_is_removed_and_a_busy_one_stays(
+    tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+) -> None:
+    born = datetime(2026, 11, 1, tzinfo=UTC)
+    empty = ensure_session_dir(tree.root, "aaaaaaaa-session", now=born, checkout="c", branch=None)
+    busy = ensure_session_dir(tree.root, "bbbbbbbb-session", now=born, checkout="c", branch=None)
+    (busy.path / "work").mkdir()
+    (busy.path / "work" / "a.txt").write_text("x")
+    now = time.time()
+    assert _step(tree, now) == 0
+    assert not empty.path.exists()
+    assert busy.path.exists()
+    assert f"removed empty session directory {empty.path.name}" in capsys.readouterr().out
 
 
 def test_an_entry_inside_its_ttl_is_left(tree: ScratchTree) -> None:

@@ -97,6 +97,19 @@ class TestHandle:
         assert "docs-qa" in joined
         assert "--sweep" in joined
 
+    def test_a_planted_scratch_reference_is_reported(self, tmp_path: Path) -> None:
+        (tmp_path / "CLAUDE").mkdir()
+        (tmp_path / "CLAUDE" / "X.md").write_text(
+            "Evidence: untracked/scratch/s-20261101T000000Z-abcdefgh/notes.md\n"
+        )
+        untracked = tmp_path / "untracked"
+        patches = _patched_context(tmp_path, untracked)
+        with patches[0], patches[1]:
+            result = _handler().handle({"source": "startup"})
+        joined = "\n".join(result.context)
+        assert "scratch-reference" in joined
+        assert "CLAUDE/X.md" in joined
+
     def test_builds_and_persists_the_corpus_index(self, tmp_path: Path) -> None:
         (tmp_path / "CLAUDE").mkdir()
         (tmp_path / "CLAUDE" / "X.md").write_text("# clean\n")

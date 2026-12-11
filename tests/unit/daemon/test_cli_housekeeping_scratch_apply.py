@@ -31,7 +31,6 @@ from claude_code_hooks_daemon.daemon import cli
 from claude_code_hooks_daemon.daemon.cli import (
     build_parser,
     cmd_housekeeping,
-    cmd_scratch_sweep,
     run_scratch_sweep_apply_step,
 )
 
@@ -199,22 +198,10 @@ class TestTheStepFailsClosed:
         assert "nothing was removed" in err
 
 
-class TestTheCliVerbKeepsItsGate:
-    def test_scratch_sweep_apply_still_refuses_without_a_terminal(self, tree: ScratchTree) -> None:
-        now = time.time() + 3 * _DAY
-        _due(tree, "old", now)
-        args = build_parser().parse_args(["scratch-sweep", "--apply"])
-        args.project_root = _project(tree)
-        code = cmd_scratch_sweep(
-            args, wall_clock=lambda: now, process_cwds=lambda: {1: Path("/elsewhere")}
-        )
-        assert code == 1
-        assert not _store(_project(tree)).exists()
-        assert (tree.root / "old" / "a.txt").read_bytes() == b"alpha"
-
-    def test_the_scratch_sweep_verb_gained_no_unconfirmed_flag(self) -> None:
-        args = build_parser().parse_args(["scratch-sweep", "--apply"])
-        assert not any(key in {"run", "unconfirmed", "yes"} for key in vars(args))
+class TestTheCliVerbNoLongerApplies:
+    def test_scratch_sweep_has_no_apply_flag(self) -> None:
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["scratch-sweep", "--apply"])
 
 
 class _Recorder:

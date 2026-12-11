@@ -26,9 +26,6 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputF
 from claude_code_hooks_daemon.core import BlockingResult, Decision, ProjectContext
 from claude_code_hooks_daemon.core.branch_reject_markers import REVIEW_AGENT_TYPES
 from claude_code_hooks_daemon.core.handler_bases import SubagentStopHandlerBase
-from claude_code_hooks_daemon.core.scratch_review_markers import (
-    REVIEWER_AGENT_TYPE as SCRATCH_REVIEWER_AGENT_TYPE,
-)
 from claude_code_hooks_daemon.daemon.synthetic_traffic import is_synthetic_event
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.spend_ledger import read_agent_meta
@@ -71,7 +68,7 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
         if is_synthetic_event(hook_input):
             return False
         agent_type = _text(hook_input, HookInputField.AGENT_TYPE)
-        return agent_type in REVIEW_AGENT_TYPES or agent_type == SCRATCH_REVIEWER_AGENT_TYPE
+        return agent_type in REVIEW_AGENT_TYPES
 
     def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
         """Hand the stop to the recorder core; always allow."""
@@ -104,17 +101,6 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
                 reply=_text(hook_input, _REPLY_FIELD),
             )
             facts = read_review_transcript(transcript)
-            if stop.agent_type == SCRATCH_REVIEWER_AGENT_TYPE:
-                from claude_code_hooks_daemon.core import scratch_review
-
-                review_store = scratch_review.ReviewStore(
-                    main_checkout(self._project_root()).joinpath(*scratch_review.STATE_DIR_PARTS)
-                )
-                outcome = scratch_review.record_review_stop(
-                    review_store, stop, facts, now=time.time()
-                )
-                logger.info("scratch-sweep reviewer stop: %s", outcome)
-                return BlockingResult(decision=Decision.ALLOW)
             store = RejectStore(
                 main_checkout(self._project_root()) / self._branches.reject.state_dir
             )

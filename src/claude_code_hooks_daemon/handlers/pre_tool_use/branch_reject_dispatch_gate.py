@@ -48,16 +48,9 @@ from claude_code_hooks_daemon.core.branch_reject_markers import (
 )
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
-from claude_code_hooks_daemon.core.scratch_review_markers import (
-    REVIEWER_AGENT_TYPE as SCRATCH_REVIEWER_AGENT_TYPE,
-)
-from claude_code_hooks_daemon.core.scratch_review_markers import (
-    is_scratch_review_dispatch,
-)
 from claude_code_hooks_daemon.install.agent_assets import (
     BRANCH_REJECT_DECIDER_AGENT_NAME,
     BRANCH_REJECT_REVIEWER_AGENT_NAME,
-    SCRATCH_SWEEP_REVIEWER_AGENT_NAME,
     AgentAssetState,
     classify_agent,
     spec_by_name,
@@ -104,19 +97,10 @@ _RULE: Final[Rule] = Rule(
         "  - A nonce dispatches once. If a dispatch was refused or lost, run the\n"
         "    request again for a fresh prompt.\n"
         "  - If the deployed definition is not the shipped one, run `hooks-daemon\n"
-        "    upgrade` to redeploy it.\n\n"
-        "The same gate admits the scratch-sweep reviewer (issue #608) on the prompt\n"
-        "`hooks-daemon scratch-sweep request <entry...> --reason R` printed, under the\n"
-        f"same rules, to the `{SCRATCH_REVIEWER_AGENT_TYPE}` type."
+        "    upgrade` to redeploy it."
     ),
 )
 
-#: The headline of a refused scratch-sweep dispatch: the rule's own names branch-reject.
-_SCRATCH_BLOCKED: Final[str] = "a scratch-sweep reviewer dispatch the gate cannot admit"
-_SCRATCH_FIX: Final[str] = (
-    "Run `hooks-daemon scratch-sweep request <entry...> --reason R` and dispatch the "
-    f"printed prompt to {SCRATCH_REVIEWER_AGENT_TYPE}, byte for byte, with no model parameter"
-)
 
 
 def _text(tool_input: dict[str, Any], field: str) -> str:
@@ -167,9 +151,8 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
             return False
         subagent_type = _text(tool_input, _SUBAGENT_TYPE_FIELD)
         prompt = _text(tool_input, _PROMPT_FIELD)
-        return is_reviewer_dispatch(subagent_type, prompt) or is_scratch_review_dispatch(
-            subagent_type, prompt
-        )
+        return is_reviewer_dispatch(subagent_type, prompt)
+
 
     def get_rules(self) -> list[Rule]:
         """The single Rule backing this handler's deny."""
@@ -179,11 +162,6 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         """Admit and record the dispatch, or deny naming every problem."""
         from claude_code_hooks_daemon.core.branch_reject import RejectRefusedError, admit_dispatch
 
-        tool_input = hook_input[HookInputField.TOOL_INPUT]
-        if is_scratch_review_dispatch(
-            _text(tool_input, _SUBAGENT_TYPE_FIELD), _text(tool_input, _PROMPT_FIELD)
-        ):
-            return self._handle_scratch(hook_input)
         try:
             call, store = self._judge_inputs(hook_input)
             admit_dispatch(call, store)
@@ -191,28 +169,6 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
             return self._deny(str(exc))
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             return self._deny(f"the gate could not judge the dispatch, so it is refused: {exc}")
-        return GatingResult(decision=Decision.ALLOW)
-
-    def _handle_scratch(self, hook_input: dict[str, Any]) -> GatingResult:
-        """Admit and record a scratch-sweep review dispatch (issue #608), or deny."""
-        from claude_code_hooks_daemon.core import branch_reject, scratch_review
-
-        try:
-            call = self._dispatch_call(hook_input)
-            store = scratch_review.ReviewStore(
-                branch_reject.main_checkout(self._project_root()).joinpath(
-                    *scratch_review.STATE_DIR_PARTS
-                )
-            )
-            scratch_review.admit_dispatch(call, store)
-        except scratch_review.ReviewRefusedError as exc:
-            return self._deny(str(exc), fix=_SCRATCH_FIX, blocked=_SCRATCH_BLOCKED)
-        except (OSError, RuntimeError, ValueError, KeyError) as exc:
-            return self._deny(
-                f"the gate could not judge the dispatch, so it is refused: {exc}",
-                fix=_SCRATCH_FIX,
-                blocked=_SCRATCH_BLOCKED,
-            )
         return GatingResult(decision=Decision.ALLOW)
 
     def _judge_inputs(self, hook_input: dict[str, Any]) -> tuple[DispatchCall, RejectStore]:
@@ -243,7 +199,7 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         shipped = {
             REVIEWER_AGENT_TYPE: BRANCH_REJECT_REVIEWER_AGENT_NAME,
             DECIDER_AGENT_TYPE: BRANCH_REJECT_DECIDER_AGENT_NAME,
-            SCRATCH_REVIEWER_AGENT_TYPE: SCRATCH_SWEEP_REVIEWER_AGENT_NAME,
+
         }.get(subagent_type)
         definition_current = (
             shipped is not None
@@ -276,11 +232,7 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
             "running the request again. A review prompt under the other type or any other "
             "type, an altered prompt, a second dispatch of one "
             "nonce, a resumed agent or a model below Opus is DENIED. A refused nonce is not "
-            "reusable: run the request again for a fresh prompt.\n\n"
-            "The same rules admit the scratch-sweep reviewer: dispatch the prompt "
-            "`hooks-daemon scratch-sweep request <entry...> --reason R` prints to "
-            f"`{SCRATCH_REVIEWER_AGENT_TYPE}`, then run "
-            "`hooks-daemon scratch-sweep apply --reviewed <request-id>`."
+            "reusable: run the request again for a fresh prompt."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

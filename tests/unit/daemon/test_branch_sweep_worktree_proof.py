@@ -8,6 +8,7 @@ landed in the worktree during the archive step changes the tip, which the blocke
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tests.support.scratch_tree import build_git_project, commit_file, git
@@ -65,22 +66,26 @@ def _sweep(main: Path, evacuator: ScratchEvacuator) -> CleanupReport:
     )
 
 
-def test_a_commit_landed_after_the_plan_keeps_the_worktree(main: Path) -> None:
+def test_a_commit_landed_after_the_plan_keeps_the_worktree(
+    main: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from claude_code_hooks_daemon.core import merged_worktree_disposal
+
     worktree = main / _RELATIVE
+    real = merged_worktree_disposal.dispose_leftovers
 
-    def land_work(_branch: str, path: Path, dry_run: bool) -> tuple[bool, tuple[str, ...]]:
-        if not dry_run:
-            for child in (path / "untracked" / "scratch").iterdir():
-                child.unlink()
-            git(path, "commit", "-q", "--allow-empty", "-m", "late work")
-        return True, ()
+    def land_then_dispose(held_by: Path, **kwargs: Any) -> Any:
+        git(held_by, "commit", "-q", "--allow-empty", "-m", "late work")
+        return real(held_by, **kwargs)
 
-    report = _sweep(main, land_work)
+    monkeypatch.setattr(merged_worktree_disposal, "dispose_leftovers", land_then_dispose)
+
+    report = _sweep(main, lambda _b, _p, _d: (True, ()))
 
     lines = render(report)
     assert worktree.exists(), lines
     assert worktree not in report.removed_worktrees
-    assert any("proof" in line and "tip" in line for line in report.skipped), lines
+    assert any("changed while" in line for line in report.skipped), lines
 
 
 def test_a_plan_with_no_proof_for_a_held_worktree_refuses_the_removal(main: Path) -> None:

@@ -87,7 +87,7 @@ def test_the_fixture_worktree_is_otherwise_reapable(
     assert "REAPED" in capsys.readouterr().out
 
 
-def test_an_ignored_scratch_note_keeps_the_worktree_and_the_note(
+def test_an_ignored_scratch_note_of_a_merged_worktree_is_deleted_with_it(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     note = _worktree(repo) / "untracked" / "scratch" / "notes.md"
@@ -96,12 +96,12 @@ def test_an_ignored_scratch_note_keeps_the_worktree_and_the_note(
 
     rc = _reap(repo, reap=True)
 
-    assert note.read_text(encoding="utf-8") == "work that exists nowhere else\n"
-    line = _line_for(capsys.readouterr().out)
-    assert line.startswith("KEEP")
-    assert "untracked/" in line
-    assert rc == 1
-    assert _NAME in _git(repo, "branch", "--list", _NAME)
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert not note.exists()
+    assert "DELETED" in out
+    assert not _worktree(repo).exists()
+    assert _NAME not in _git(repo, "branch", "--list", _NAME)
 
 
 def test_the_dry_run_reports_keep_not_a_removal(

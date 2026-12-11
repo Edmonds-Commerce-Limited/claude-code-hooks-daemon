@@ -26,6 +26,10 @@ from typing import Final
 
 from claude_code_hooks_daemon.core.scratch_archive_claim import ClaimRefused, open_dir
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
+from claude_code_hooks_daemon.core.scratch_session import (
+    is_session_dir_name,
+    remove_empty_session_dir,
+)
 from claude_code_hooks_daemon.core.scratch_verdict import keep_marker_present
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
@@ -140,3 +144,36 @@ def run_scratch_deletion(
             f"{found.bytes / BYTES_PER_MB:.1f} MB, permanent, {reason})"
         )
     return DeletionSummary(len(deleted), freed, tuple(deleted))
+
+
+def remove_empty_sessions(root: Path, ttl_hours: float, now: float) -> list[str]:
+    """Remove each session directory under ``root`` that is empty and older than the TTL.
+
+    Empty means the manifest is its only file; old means the session and every child
+    it recorded were born before ``now`` less the TTL (the refusal rules live in
+    :func:`remove_empty_session_dir`). Nothing names a path inside an empty session,
+    since scratch is never archived, so nothing holds one back. Returns the names removed.
+    """
+    try:
+        root_fd = open_dir(root)
+    except (OSError, ClaimRefused) as exc:
+        log_and_continue(_LOG, exc, reason=f"scratch root {root} unreadable; no session removed")
+        return []
+    removed: list[str] = []
+    try:
+        born_before = now - ttl_hours * 3600
+        for name in sorted(child.name for child in root.iterdir()):
+            if not is_session_dir_name(name):
+                continue
+            try:
+                reason = remove_empty_session_dir(
+                    root_fd, name, born_before=born_before, held=lambda: False
+                )
+            except OSError as exc:
+                log_and_continue(_LOG, exc, reason=f"session directory {name} kept: removal failed")
+                continue
+            if not reason:
+                removed.append(name)
+    finally:
+        os.close(root_fd)
+    return removed

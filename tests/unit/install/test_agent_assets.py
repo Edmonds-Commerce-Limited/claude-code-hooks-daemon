@@ -27,7 +27,6 @@ from claude_code_hooks_daemon.install.agent_assets import (
     DOCS_QA_AGENT_NAME,
     FACT_CHECKER_AGENT_NAME,
     OPUS_SECURITY_AGENT_NAME,
-    SCRATCH_SWEEP_REVIEWER_AGENT_NAME,
     SHIPPED_AGENTS,
     AgentAction,
     AgentAssetSpec,
@@ -443,7 +442,6 @@ class TestSync:
         # Only the unconditional reviewer agents deploy; every gated agent stays off.
         assert actions.pop(BRANCH_REJECT_REVIEWER_AGENT_NAME) is AgentAction.DEPLOYED
         assert actions.pop(BRANCH_REJECT_DECIDER_AGENT_NAME) is AgentAction.DEPLOYED
-        assert actions.pop(SCRATCH_SWEEP_REVIEWER_AGENT_NAME) is AgentAction.DEPLOYED
         assert all(a is AgentAction.SKIPPED_DISABLED for a in actions.values())
 
 
