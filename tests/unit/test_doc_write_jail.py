@@ -237,6 +237,14 @@ class TestSubprocesses:
             capture_output=True,
             check=True,
         )
+        # A work branch: on the home branch regenerate-docs refuses before writing
+        # (Plan 00660), so the jail would never be exercised.
+        subprocess.run(
+            ["git", "symbolic-ref", "HEAD", "refs/heads/work"],
+            cwd=project,
+            capture_output=True,
+            check=True,
+        )
         (project / ".claude" / "hooks-daemon").mkdir(parents=True)
         init_args = argparse.Namespace(project_root=project, minimal=False, force=False)
         assert cmd_init_config(init_args) == 0
