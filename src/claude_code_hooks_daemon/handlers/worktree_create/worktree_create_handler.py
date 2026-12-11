@@ -99,6 +99,9 @@ _RETRIED_NOTE = (
 )
 _OPTION_ADD_BASE = "add_base_seconds"
 _OPTION_ADD_CEILING = "add_ceiling_seconds"
+_OPTION_SEED_FROM = "seed_from"
+SEED_FROM_REMOTE = "remote"
+SEED_FROM_HEAD = "head"
 _NOT_FOUND_HINT = (
     " [status 127 has two origins: git could not be spawned (searched PATH={path}), "
     "or a git hook such as post-checkout ran a command that was not found - in that "
@@ -181,6 +184,18 @@ class _SeedBase:
     warning: str | None
 
     @classmethod
+    def stale(cls, reason: str, remote: str, default: str, tracking: str) -> _SeedBase:
+        """The last-fetched tracking ref, with a warning that it may be behind (#655)."""
+        return cls(
+            start_point=tracking,
+            warning=(
+                f"seeded the new branch from the last-fetched copy of {remote}/{default}, "
+                f"which may be behind the remote, because {reason}. No unpushed local "
+                f"commit is on it."
+            ),
+        )
+
+    @classmethod
     def fallback(cls, reason: str, remote: str, default: str | None) -> _SeedBase:
         """Local HEAD, with a warning that names the fallback and why (#655)."""
         target = f"{remote}/{default or '<default>'}"
@@ -227,6 +242,9 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         # base and the ceiling of the load-scaled ``git worktree add`` budget.
         self._add_base_seconds: float = Timeout.GIT_WORKTREE
         self._add_ceiling_seconds: float = Timeout.GIT_WORKTREE_ADD_MAX
+        # Option ``seed_from``: ``remote`` cuts the branch from the fetched remote
+        # default, ``head`` from the main checkout's local HEAD (the old behaviour).
+        self._seed_from: str = SEED_FROM_REMOTE
 
     def _seed_entries(self) -> list[SeedEntry]:
         """Return the validated seed entries, parsing the option once."""
@@ -366,12 +384,16 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
 
         The main checkout's local HEAD may hold unpushed commits or local pull
         merges that would ride into the next pull request (#655), so the branch is
-        cut from ``<remote>/<default>`` after fetching it. Local HEAD is the
-        fallback ONLY when that cannot be had (no such remote, an unresolvable
-        default, a failed or timed-out fetch), and the fallback carries a warning
-        naming why. Every git call here runs under one deadline
+        cut from ``<remote>/<default>`` after fetching it. When the fetch fails the
+        last-fetched tracking ref is used if it exists (with a warning); local HEAD
+        is the fallback ONLY when no such ref can be had (no such remote, an
+        unresolvable default, no tracking ref), and carries a warning naming why.
+        ``seed_from: head`` skips all of this and keeps local HEAD. Every git call
+        here runs under one deadline
         (``Timeout.GIT_WORKTREE_SEED_BASE``) that the event budget is sized for.
         """
+        if self._seed_from == SEED_FROM_HEAD:
+            return _SeedBase(start_point=None, warning=None)
         config = self._branches
         remote = config.remote
         with git_deadline(time.monotonic() + Timeout.GIT_WORKTREE_SEED_BASE):
@@ -391,13 +413,6 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 timeout=Timeout.GIT_WORKTREE_SEED_FETCH,
                 env=remote_git_env(),
             )
-            if fetched.returncode != 0:
-                detail = (fetched.stderr.strip().splitlines() or ["no output"])[0]
-                return _SeedBase.fallback(
-                    f"fetching {remote}/{default} failed (status {fetched.returncode}: {detail})",
-                    remote,
-                    default,
-                )
             verified = run_git(
                 root,
                 "rev-parse",
@@ -406,7 +421,16 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 f"{tracking}^{{commit}}",
                 timeout=_cleanup_budget(),
             )
-            if verified.returncode != 0:
+            resolves = verified.returncode == 0
+            if fetched.returncode != 0:
+                detail = (fetched.stderr.strip().splitlines() or ["no output"])[0]
+                why = f"fetching {remote}/{default} failed (status {fetched.returncode}: {detail})"
+                if resolves:
+                    # A last-fetched origin ref carries no unpushed local work, so
+                    # it is still the safe start (offline, timeout, `cannot lock ref`).
+                    return _SeedBase.stale(why, remote, default, tracking)
+                return _SeedBase.fallback(why, remote, default)
+            if not resolves:
                 return _SeedBase.fallback(
                     f"{remote}/{default} does not resolve to a commit after the fetch",
                     remote,
@@ -489,6 +513,13 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         and the base may not exceed the ceiling.
         """
         problems: dict[str, str] = {}
+        if _OPTION_SEED_FROM in options and options[_OPTION_SEED_FROM] not in (
+            SEED_FROM_REMOTE,
+            SEED_FROM_HEAD,
+        ):
+            problems[_OPTION_SEED_FROM] = (
+                f"{_OPTION_SEED_FROM} must be '{SEED_FROM_REMOTE}' or '{SEED_FROM_HEAD}'"
+            )
         for key in (_OPTION_ADD_BASE, _OPTION_ADD_CEILING):
             if key in options and not _is_positive_number(options[key]):
                 problems[key] = f"{key} must be a positive number of seconds"

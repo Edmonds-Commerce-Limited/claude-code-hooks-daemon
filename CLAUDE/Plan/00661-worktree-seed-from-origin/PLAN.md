@@ -43,6 +43,10 @@ default), with a warning in the result guidance and the log that names the fallb
 - [x] ✅ **Task 2.3**: Warning in guidance and log on every fallback
 - [x] ✅ **Task 2.4**: Release note 010
 
+### Phase 3: Review r1 (`subagent-reports/261211-review-r1-opus.md`)
+
+- [x] ✅ **Task 3.1**: Review r1 fixes: a failed fetch seeds from the last-fetched tracking ref (local HEAD only without one); the warning travels as `systemMessage` and the forwarder prints it on stderr (no SubagentStart channel exists); `seed_from: remote | head` option; release note 010 corrected with its own behaviour-change callout
+
 ## Success Criteria
 
 - [x] `git log <remote>/<default>..<new branch>` is empty right after creation with an unpushed local commit on main
