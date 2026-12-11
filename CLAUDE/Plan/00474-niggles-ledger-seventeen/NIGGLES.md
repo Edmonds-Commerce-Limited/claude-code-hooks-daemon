@@ -10967,3 +10967,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: MEDIUM. A finding on main surfaces as an unrelated PR's failure, and the release PR inherits it.
 
 **Status**: ⬜ Open. Wanted: main's CI runs every check a pull request runs, so a landing that introduces a finding is red on main itself.
+
+### N961 — two test_run_test_matrix coverage tests fail on this dev host only
+
+**Source**: N957 work, 11 December 2026 (Plan 00474).
+
+**Evidence**: `tests/unit/qa/test_run_test_matrix.py::TestThePluginLoadsAfterCoverageStarts`: both `*_plugin_arguments_leave_import_time_code_measured` tests fail locally with ChildPytestError (the child pytest under `--cov` exits 3). They fail identically on an unchanged checkout of main (ad433acb4), and CI passes them. A November report (`subagent-reports/261124-pr250-ci-fix.md`) saw the same two failures and called them local-environment failures without recording a niggle.
+
+**Severity**: LOW. A known-red pair in a targeted local run teaches readers to discount real failures, and each new investigator re-derives that it is environmental.
+
+**Status**: ⬜ Open. Wanted: find what the child coverage run lacks on this host (interpreter, plugin or coverage config) and either fix it or skip with a stated reason that names the missing piece.
