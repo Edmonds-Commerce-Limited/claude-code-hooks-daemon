@@ -50,6 +50,7 @@ import fnmatch
 import logging
 import os
 import re
+import stat
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -337,8 +338,11 @@ def marker_keeps(kind: NodeKind | None) -> bool:
 def keep_marker_present(directory: Path) -> bool:
     """True when ``directory`` holds a keep marker now, by :func:`marker_keeps`.
 
-    Read by ``lstat``, so a link is never followed. Only ``FileNotFoundError``
-    means absent; any other failure is :attr:`NodeKind.UNREAD`, read as kept.
+    Read by ``lstat``, so a link is never followed. ``FileNotFoundError`` means
+    absent; any other failure is :attr:`NodeKind.UNREAD`, read as kept. The one
+    exception is ``NotADirectoryError`` for a ``directory`` that is itself a
+    non-directory entry (a plain file, #654): nothing can sit inside it, so only
+    its own name and its ancestors are checked (:func:`_plain_entry_keeps`).
     Not ``utils.path_predicates``: those follow links, so they would read a
     dangling or looping marker as absent.
     """
@@ -346,6 +350,8 @@ def keep_marker_present(directory: Path) -> bool:
         kind = kind_of(os.lstat(directory / KEEP_MARKER).st_mode)
     except FileNotFoundError:
         return marker_keeps(None)
+    except NotADirectoryError as exc:
+        return _plain_entry_keeps(directory, exc)
     except OSError as exc:
         log_and_continue(
             _LOG,
@@ -354,6 +360,31 @@ def keep_marker_present(directory: Path) -> bool:
         )
         kind = NodeKind.UNREAD
     return marker_keeps(kind)
+
+
+def _plain_entry_keeps(entry: Path, cause: OSError) -> bool:
+    """Whether a non-directory ``entry`` is kept, after ``<entry>/.scratch-keep`` gave ENOTDIR.
+
+    A file holds no marker inside it, so it is kept only when it is itself named
+    :data:`KEEP_MARKER` or an ancestor directory holds one. When the entry cannot
+    be shown to be a non-directory (it is a directory, a link, or unreadable) the
+    ENOTDIR is unexplained and reads as kept, like any other read failure.
+    """
+    try:
+        mode = os.lstat(entry).st_mode
+    except OSError as exc:
+        log_and_continue(
+            _LOG, exc, reason=f"{entry}: keep marker unreadable, read as kept (fail closed)"
+        )
+        return marker_keeps(NodeKind.UNREAD)
+    if stat.S_ISDIR(mode) or stat.S_ISLNK(mode):
+        log_and_continue(
+            _LOG, cause, reason=f"{entry}: keep marker unreadable, read as kept (fail closed)"
+        )
+        return marker_keeps(NodeKind.UNREAD)
+    if entry.name == KEEP_MARKER:
+        return True
+    return any(keep_marker_present(parent) for parent in entry.parents)
 
 
 def has_keep_marker(stats: EntryStats) -> bool:
