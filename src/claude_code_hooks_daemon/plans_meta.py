@@ -631,6 +631,11 @@ def _upgrade_seed(meta: PlansMeta) -> str:
         if on_disk not in (committed[name], text):
             return f"manual: {name} has uncommitted edits; commit them, then mount again"
     paths = sorted(wanted)
+    staged = run_git(
+        meta.worktree, "diff", "--cached", "--quiet", "HEAD", "--", *paths, timeout=_LOCAL_TIMEOUT
+    )
+    if staged.returncode != 0 and not _matches_staged(meta, wanted):
+        return "manual: a seed file has staged edits; commit them, then mount again"
     for name, text in wanted.items():
         target = meta.worktree / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -658,6 +663,16 @@ def _committed_text(meta: PlansMeta, name: str) -> str | None:
     """``name`` as ``HEAD`` of the meta worktree holds it; None when HEAD has no such file."""
     result = run_git(meta.worktree, "show", f"HEAD:{name}", timeout=_LOCAL_TIMEOUT)
     return result.stdout if result.returncode == 0 else None
+
+
+def _matches_staged(meta: PlansMeta, wanted: Mapping[str, str]) -> bool:
+    """True when every staged seed file is HEAD's text or the upgrade's (an interrupted run)."""
+    for name, text in wanted.items():
+        result = run_git(meta.worktree, "show", f":{name}", timeout=_LOCAL_TIMEOUT)
+        staged = result.stdout if result.returncode == 0 else None
+        if staged not in (_committed_text(meta, name), text):
+            return False
+    return True
 
 
 def _worktree_text(meta: PlansMeta, name: str) -> str | None:
@@ -702,6 +717,8 @@ def check_index(meta: PlansMeta) -> None:
     _require_enabled(meta)
     index = meta.worktree / INDEX_NAME
     _check_index_text(index.read_text(encoding="utf-8") if index.is_file() else "")
+    # An upgrade written but not committed would otherwise ride into the plan's commit.
+    _check_index_text(_committed_text(meta, INDEX_NAME) or "")
 
 
 def add_index_row(meta: PlansMeta, folder_name: str) -> bool:

@@ -258,6 +258,32 @@ class TestSeedUpgrade:
         assert committed == plans_meta._ATTRIBUTES_TEXT
         assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "2"
 
+    def test_index_check_refuses_while_the_upgrade_is_written_but_not_committed(
+        self, project: Path
+    ) -> None:
+        """Review r3 A: a pending upgrade must not ride into a plan commit."""
+        meta = _meta_for(project)
+        _old_branch(meta)
+        index = meta.worktree / "README.md"
+        index.write_text(index.read_text().replace(_V1_INDEX[len(plans_meta._INDEX_TEXT) :], ""))
+        assert "| Plan |" not in index.read_text()
+        with pytest.raises(PlansError, match="plans mount"):
+            plans_meta.check_index(meta)
+
+    def test_a_staged_seed_edit_is_never_committed_over(self, project: Path) -> None:
+        """Review r3 B: the work tree matches HEAD, but the index holds an edit."""
+        meta = _meta_for(project)
+        _old_branch(meta)
+        index = meta.worktree / "README.md"
+        original = index.read_text()
+        index.write_text(original + "staged work\n")
+        _git(meta.worktree, "add", "README.md")
+        index.write_text(original)
+        report = mount(meta)
+        assert report.seed.startswith("manual")
+        assert "staged work" in _git(meta.worktree, "diff", "--cached").stdout
+        assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "1"
+
     def test_index_add_on_a_branch_not_yet_upgraded_says_to_mount(self, project: Path) -> None:
         meta = _meta_for(project)
         _old_branch(meta)
