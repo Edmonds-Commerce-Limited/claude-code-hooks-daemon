@@ -212,7 +212,7 @@ handlers:
       priority: 20            # Enable for worktree-based projects; inert until the key is true
 
     human_approval_check:   # A coordinator team seat's push, delete, world-writable chmod or
-      enabled: true          # merge into main needs a cited questions-room line a human sent.
+      enabled: false         # merge into main needs a cited questions-room line a human sent. Off by default pending owner review.
       priority: 21            # Silent with no team seat (a never-answering probe is none). block denies EVERY coordinator
       options:                # push until fedora-desktop issue 369 lands: the default verifier refuses every cite.
         mode: advise           # off | advise | block

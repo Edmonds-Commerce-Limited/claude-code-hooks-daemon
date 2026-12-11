@@ -1,6 +1,7 @@
 # Plan 00650: code mode dogfood research
 
-**Status**: In Progress
+**Status**: Blocked
+**Blocked by**: the owner. The four open tasks (1.5(a), 4.2, 5.1, 5.2) need a teammate seat not in Code Mode, with a permission mode that asks; only someone on the host can launch it. Asked as hooks-daemon questions-room Q11 (`$rTJqDd2rn4b2FFFZBtD8fR-5YtMGyx_pYFBdURZpwOw`).
 **Created**: 2026-12-07
 **Owner**: dev
 **Priority**: Medium
@@ -148,7 +149,7 @@ Owner direction (`JOURNAL/2026-12-09/090015Z-decision-7eb019.md`): Code Mode and
 now, so acceptance runs in both.
 
 - [ ] ⬜ **Task 5.1**: Non-Code-Mode teammate seat, for acceptance and for
-  triaging non-Code-Mode reports. Launch requested from lts-ops; its host env
+  triaging non-Code-Mode reports. Launch asked of the owner in hooks-daemon Q11; its host env
   sets `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0`, because `.claude/ccy/ccy.env`
   defaults it on
 - [ ] ⬜ **Task 5.2**: The Task 5.1 seat runs the acceptance playbook in
