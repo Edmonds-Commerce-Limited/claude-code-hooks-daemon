@@ -186,7 +186,47 @@ class TestOneKeepMarkerRule:
         (tmp_path / KEEP_MARKER).write_text("hold\n")
         plain = tmp_path / "old.txt"
         plain.write_text("x")
-        assert keep_marker_present(plain) is True
+        assert keep_marker_present(plain, root=tmp_path) is True
+
+    def test_a_marker_at_the_swept_root_itself_keeps_a_plain_file_below_it(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "scratch"
+        (root / "s-1").mkdir(parents=True)
+        (root / KEEP_MARKER).write_text("hold\n")
+        plain = root / "s-1" / "old.txt"
+        plain.write_text("x")
+        assert keep_marker_present(plain, root=root) is True
+
+    def test_a_marker_above_the_swept_root_does_not_keep_a_plain_file(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / KEEP_MARKER).write_text("hold\n")
+        root = tmp_path / "scratch"
+        root.mkdir()
+        plain = root / "old.txt"
+        plain.write_text("x")
+        assert keep_marker_present(plain, root=root) is False
+
+    def test_a_marker_above_the_swept_root_does_not_keep_a_directory(self, tmp_path: Path) -> None:
+        (tmp_path / KEEP_MARKER).write_text("hold\n")
+        root = tmp_path / "scratch"
+        (root / "entry").mkdir(parents=True)
+        assert keep_marker_present(root / "entry", root=root) is False
+
+    def test_a_directory_is_kept_only_by_its_own_marker(self, tmp_path: Path) -> None:
+        root = tmp_path / "scratch"
+        (root / "entry").mkdir(parents=True)
+        (root / KEEP_MARKER).write_text("hold\n")
+        assert keep_marker_present(root / "entry", root=root) is False
+        (root / "entry" / KEEP_MARKER).write_text("hold\n")
+        assert keep_marker_present(root / "entry", root=root) is True
+
+    def test_a_plain_file_without_a_root_consults_no_ancestor(self, tmp_path: Path) -> None:
+        (tmp_path / KEEP_MARKER).write_text("hold\n")
+        plain = tmp_path / "old.txt"
+        plain.write_text("x")
+        assert keep_marker_present(plain) is False
 
     def test_a_plain_file_whose_own_stat_fails_keeps(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
