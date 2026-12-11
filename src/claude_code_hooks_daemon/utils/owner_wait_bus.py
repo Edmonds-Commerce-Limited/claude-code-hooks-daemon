@@ -165,6 +165,11 @@ class TeamchatOwnerWaitBus:
         return (f"{prefix} Q<n> --ask", f"{prefix} --re <event id> --ask")
 
 
+#: Question states that are never waiting: a real answered record keeps a non-null
+#: ``waiting_since_ms`` (Plan 00656 Q18), so the timestamp alone does not say.
+_FINISHED_STATES: Final[frozenset[str]] = frozenset({"answered", "closed"})
+
+
 def _unreadable(reason: str) -> BusUnreadable:
     """An unreadable answer, logged at debug (the normal case for a non-coordinator seat)."""
     logger.debug("teamchat questions unreadable: %s", reason)
@@ -190,9 +195,15 @@ def _parse_waiting(stdout: str) -> tuple[WaitingQuestion, ...] | BusUnreadable:
             return _unreadable("a record is not JSON")
         if not isinstance(record, dict):
             return _unreadable("a record is not an object")
-        if record.get("kind") != "question" or record.get("waiting_since_ms") is None:
+        if (
+            record.get("kind") != "question"
+            or record.get("state") in _FINISHED_STATES
+            or record.get("waiting_since_ms") is None
+        ):
             continue
         number, headline = record.get("n"), record.get("headline")
+        if record.get("redacted") is True or headline is None:
+            continue  # nothing to cite: skipped rather than read as unreadable
         if not isinstance(number, int) or isinstance(number, bool) or not isinstance(headline, str):
             return _unreadable("a waiting question lacks a number or headline")
         found.append(WaitingQuestion(number, headline))

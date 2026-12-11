@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Protocol
 
-from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.config.models import BranchesConfig, TeamSeatConfig
 from claude_code_hooks_daemon.constants import HandlerTag, HookInputField
 from claude_code_hooks_daemon.core import BlockingResult, Decision, ProjectContext
 from claude_code_hooks_daemon.core.branch_stop_gate import StopDecision, decide_stop
@@ -102,24 +102,31 @@ class BranchStopGuardBase(StopHandlerBase):
         # injectable so no test runs a real teamchat; a None resolver is the shared one.
         self._bus: WaitingQuestionsSource = TeamchatOwnerWaitBus()
         self._resolver: SeatResolver | None = None
+        # Injected by the registry from the top-level ``team_seat:`` block.
+        self._team_seat: TeamSeatConfig | None = None
 
     def _waiting_headlines(self, hook_input: dict[str, Any]) -> tuple[str, ...] | None:
         """Headlines of the waiting human questions of every team this seat holds.
 
-        ``None`` is "unknown" and gives no exit: no team, an unresolved seat, any
-        team whose questions cannot be read (a non-coordinator seat is the normal
-        case), or any fault. Only ever consulted for an over-cap stop.
+        ``None`` is "unknown" and gives no exit: no team, an unresolved seat, no team
+        whose questions can be read, or any fault. A team that cannot be read (a seat
+        that is only a worker there gets exit 11) is skipped, so it neither blocks
+        nor grants an exit. Only ever consulted for a stop that would be blocked.
         """
         try:
             signals = SessionSignals.from_hook_input(hook_input)
-            resolver = self._resolver if self._resolver is not None else shared_resolver(None)
+            resolver = (
+                self._resolver if self._resolver is not None else shared_resolver(self._team_seat)
+            )
             context = resolver.resolve(signals)
             teams = context.teams_held() if context.state is SeatState.RESOLVED else ()
             headlines: list[str] = []
+            readable = 0
             for team in teams:
                 answer = self._bus.waiting_questions(team, signals)
                 if isinstance(answer, BusUnreadable):
-                    return None
+                    continue
+                readable += 1
                 headlines.extend(question.headline for question in answer)
         except Exception as exc:
             log_and_continue(
@@ -128,7 +135,7 @@ class BranchStopGuardBase(StopHandlerBase):
                 reason="the waiting questions could not be read, so there is no over-cap exit",
             )
             return None
-        return tuple(headlines) if teams else None
+        return tuple(headlines) if readable else None
 
     def _project_root(self) -> Path:
         return self._project_root_override or ProjectContext.project_root()

@@ -484,7 +484,11 @@ def decide_stop(
         for f in blocking
         if not (f.check == StopCheck.DIRTY and f.branch in flying)
     ]
-    blocking = _without_cited_over_cap(blocking, waiting_headlines)
+    # The reading is only worth its teamchat call when a block would be issued: not in
+    # warn mode, and not once the guard has given way.
+    blocks = _int(state.get(_BLOCKS_KEY))
+    if branches.stop_guard.mode != "warn" and blocks < MAX_STOP_BLOCKS:
+        blocking = _without_cited_over_cap(blocking, waiting_headlines)
     context: list[str] = [
         f"Branch left behind (advisory): {f.branch}: {f.check.value}"
         + (f" ({f.note})" if f.note else "")
@@ -496,7 +500,6 @@ def decide_stop(
     if blocking and branches.stop_guard.mode == "warn":
         context.extend(f"Branch left behind: {f.branch}: {f.check.value}" for f in blocking)
     elif blocking:
-        blocks = _int(state.get(_BLOCKS_KEY))
         if blocks < MAX_STOP_BLOCKS:
             state[_BLOCKS_KEY] = blocks + 1
             reason = _deny_reason(blocking, judgement.tips, block=blocks + 1, handoff=handoff)
