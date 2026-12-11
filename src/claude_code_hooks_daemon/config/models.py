@@ -65,6 +65,9 @@ from claude_code_hooks_daemon.utils.repo_relative_path import (
 
 logger = logging.getLogger(__name__)
 
+#: A ``branches`` key that no longer does anything but is still accepted (with a warning).
+_REMOVED_EVACUATION_QUIET_KEY = "evacuation_quiet_minutes"
+
 # Single source of truth for the hook event-type config keys handled by the
 # daemon, derived from the WIRED EventID entries (constants/events.py). Used by
 # HandlersConfig's dependency-validation loop so the iterated event list cannot
@@ -2708,6 +2711,22 @@ class BranchesConfig(BaseModel):
 
     #: The retired ``branch_sweep`` option ``max_open_branches``, set by ``Config``.
     _legacy_wip_cap: int | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_removed_evacuation_quiet_minutes(cls, data: object) -> object:
+        """Accept the removed ``evacuation_quiet_minutes`` key, ignore it and warn once.
+
+        A config written before the option was removed must still load: failing
+        here would take every guard down. Any other unknown key is still refused.
+        """
+        if not isinstance(data, dict) or _REMOVED_EVACUATION_QUIET_KEY not in data:
+            return data
+        logger.warning(
+            "branches.%s was removed and is ignored; delete it from your hooks-daemon.yaml",
+            _REMOVED_EVACUATION_QUIET_KEY,
+        )
+        return {k: v for k, v in data.items() if k != _REMOVED_EVACUATION_QUIET_KEY}
 
     @field_validator("holder_namespaces")
     @classmethod
