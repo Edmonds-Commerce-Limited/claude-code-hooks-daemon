@@ -145,3 +145,50 @@ class TestDispose:
         )
         assert result.deleted is False
         assert (worktree / "untracked").exists()
+
+
+def _marked_worktree(tmp_path: Path, tracked: str, marker: str, kept: str) -> Path:
+    """A worktree where git lists an ignored keep marker and its kept file one by one.
+
+    A tracked file beside them stops `ls-files --directory` from folding them into one
+    directory entry (review of #642 at f29e5097b4).
+    """
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    (main / ".gitignore").write_text(".scratch-keep\nkeep-me.md\n")
+    (main / tracked).parent.mkdir(parents=True, exist_ok=True)
+    (main / tracked).write_text("tracked")
+    _git(main, "add", ".")
+    _git(main, "commit", "-q", "-m", "init")
+    wt = tmp_path / "wt"
+    _git(main, "worktree", "add", "-q", "-b", "wt", str(wt))
+    (wt / marker).write_text("keep")
+    (wt / kept).parent.mkdir(parents=True, exist_ok=True)
+    (wt / kept).write_text("kept work")
+    return wt
+
+
+_MARKER_CASES = [
+    pytest.param("notes/README.txt", "notes/.scratch-keep", "notes/keep-me.md", id="beside"),
+    pytest.param(
+        "notes/sub/README.txt", "notes/.scratch-keep", "notes/sub/keep-me.md", id="ancestor"
+    ),
+]
+
+
+class TestAKeepMarkerGitListsAsAFile:
+    @pytest.mark.parametrize(("tracked", "marker", "kept"), _MARKER_CASES)
+    def test_is_not_disposable(self, tmp_path: Path, tracked: str, marker: str, kept: str) -> None:
+        wt = _marked_worktree(tmp_path, tracked, marker, kept)
+        assert merged_leftovers_disposable(wt, ("notes/",)) is False
+
+    @pytest.mark.parametrize(("tracked", "marker", "kept"), _MARKER_CASES)
+    def test_is_never_deleted(self, tmp_path: Path, tracked: str, marker: str, kept: str) -> None:
+        wt = _marked_worktree(tmp_path, tracked, marker, kept)
+        result = dispose_leftovers(
+            wt, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/elsewhere")}
+        )
+        assert result.deleted is False
+        assert (wt / kept).read_text() == "kept work"
+        assert (wt / marker).exists()

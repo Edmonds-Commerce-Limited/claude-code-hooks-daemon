@@ -67,6 +67,32 @@ def _marker_inside(path: Path, depth: int = _MARKER_DEPTH) -> bool:
     return False
 
 
+def _marker_at(directory: Path) -> bool:
+    """True when ``directory`` holds a keep marker; an unreadable one counts as holding it."""
+    try:
+        os.lstat(directory / KEEP_MARKER)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        _LOG.warning("%s: unreadable, treated as holding a keep marker: %s", directory, exc)
+        return True
+    return True
+
+
+def _kept_leftover(worktree: Path, leftover: str) -> bool:
+    """True when a keep marker holds ``leftover``, which git may list file by file.
+
+    It is the marker itself, a directory from its parent up to the worktree root holds
+    one (a marker keeps its whole subtree), or a directory below it holds one.
+    """
+    relative = Path(leftover.rstrip("/"))
+    if relative.name == KEEP_MARKER:
+        return True
+    if any(_marker_at(worktree / parent) for parent in relative.parents):
+        return True
+    return _marker_inside(worktree / relative)
+
+
 def _leftovers(worktree: Path, run_fn: Callable[..., Any]) -> tuple[str, ...] | None:
     """Ignored top paths of ``worktree``; None when git cannot list them.
 
@@ -106,9 +132,9 @@ def merged_leftovers_disposable(
     leftovers = _leftovers(worktree, run_fn)
     if leftovers is None:
         return False
-    if (worktree / KEEP_MARKER).exists():
+    if _marker_at(worktree):
         return False
-    return not any(_marker_inside(worktree / each.rstrip("/")) for each in leftovers)
+    return not any(_kept_leftover(worktree, each) for each in leftovers)
 
 
 def _live_refusal(
@@ -173,8 +199,7 @@ def dispose_leftovers(
     if refusal is None and leftovers is None:
         refusal = "git could not list the leftovers"
     if refusal is None and (
-        (worktree / KEEP_MARKER).exists()
-        or any(_marker_inside(worktree / each.rstrip("/")) for each in leftovers or ())
+        _marker_at(worktree) or any(_kept_leftover(worktree, each) for each in leftovers or ())
     ):
         refusal = f"a {KEEP_MARKER} marker is inside it"
     if refusal is not None or leftovers is None:
