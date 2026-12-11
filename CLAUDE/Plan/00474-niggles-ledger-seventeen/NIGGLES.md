@@ -10928,7 +10928,7 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ⬜ Open. Wanted: treat a single-segment token that matches a known slash-command, or has no further path separator and does not exist on disk, as not a path. Or name the exception in the refusal.
 
-### N948 — a full branch pool can block cutting a release the owner has authorised
+### N950 — a full branch pool can block cutting a release the owner has authorised
 
 **Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
 
@@ -10938,7 +10938,7 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ⬜ Open. Wanted: exempt the release branch pattern from the creation cap (a default `exempt` or `integration_lines` entry, or a release-state-aware allowance while `untracked/release-state.json` names that branch). Add a regression test that a release branch can be created with a full pool.
 
-### N949 — branches already merged into main still count as open work under the "unstarted" rule
+### N951 — branches already merged into main still count as open work under the "unstarted" rule
 
 **Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
 
@@ -10947,3 +10947,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: MEDIUM. The rule exists to protect just-created work, but a branch whose worktree's agent has finished is not new work, and it crowds out real work.
 
 **Status**: ⬜ Open. Wanted: age the grace from the worktree's last activity or its agent's end rather than branch creation; or count an unstarted branch in a separate pool that does not block creation; or let the merged-worktree disposal reap a finished agent's worktree with only regenerable leftovers.
+
+### N952 — a commit on a parked branch silently un-parks it
+
+**Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
+
+**Evidence**: `post-3800-followups` was parked to free a branch-pool slot for the release branch. The next commit on it (adding ledger entries) ended the park without any message, and the open pool went straight back to its refusal point. Only a re-run of `branch-preflight` showed it. A park records the tip it was taken at, so any new commit voids it.
+
+**Severity**: MEDIUM. A pause meant to free capacity disappears on ordinary bookkeeping, and the next branch creation is refused unexpectedly.
+
+**Status**: ⬜ Open. Wanted: either keep the park across commits until its expiry or an explicit unpark, or say so at commit time ("this commit ends the park on X; the open pool is now N/M").
