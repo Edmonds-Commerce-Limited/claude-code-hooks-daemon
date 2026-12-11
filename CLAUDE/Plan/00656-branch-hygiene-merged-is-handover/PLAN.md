@@ -120,6 +120,15 @@ branch's tip is always an ancestor of the branch it landed in.
   traceback). `keep_marker_present` now treats ENOTDIR for a non-directory entry as
   no marker inside and checks only its own name and its ancestors; other errors still
   keep. `pre_push_guard` imports `project_config` from `core/scratch_apply`.
+- [x] ✅ **Task 2.11**: Scratch sweep classification: one revision grep per run, not per
+  root. `ScanCache` (`core/scratch_repos`) holds hits per (git common dir, revision, root)
+  and the live `ls-remote` tips; a session sub-root is derived from its parent root's hits
+  by re-matching its own pattern, and any revision or root the cache cannot answer for
+  gets the full grep. `scratch-sweep` shares one cache across the main root and the other
+  worktrees. Dry `scratch-sweep` on this checkout (5 roots, 188 entries): 64.3 s before
+  → 24.4 s after; the report matches except for ages. Tests:
+  `tests/unit/core/test_scratch_references_cache.py` (call count, equivalence over
+  several roots, a session sub-root, two worktrees and an unmerged branch, fallback).
 
 ### Phase 3: Ship
 
