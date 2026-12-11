@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -39,7 +39,9 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-def _guard(repo: Path, mode: str) -> BranchCreationGuardHandler:
+def _guard(
+    repo: Path, mode: Literal["feature-branch", "single-branch"]
+) -> BranchCreationGuardHandler:
     guard = BranchCreationGuardHandler()
     guard._branches = BranchesConfig(
         mode=mode, default="main", wip=BranchWipConfig(cap=10, mode="block")
@@ -74,6 +76,7 @@ class TestSingleBranchMode:
         assert guard.matches(hook_input)
         result = guard.handle(hook_input)
         assert result.decision == Decision.DENY
+        assert result.reason is not None
         assert RuleID.BRANCH_SINGLE_BRANCH_MODE in result.reason
         assert "`feat`" in result.reason
         # The chain appends the rule's fix; a second copy here printed it twice.
@@ -105,6 +108,7 @@ class TestSingleBranchMode:
             _bash("git branch -f old main && git switch -c feat", repo)
         )
         assert result.decision == Decision.DENY
+        assert result.reason is not None
         assert "`feat`" in result.reason
         assert "`old`" not in result.reason
 
