@@ -111,7 +111,8 @@ class TestCallCount:
         assert counter.count("ls-remote") == 1
         # The detached worktree's own commit is the one revision nobody else searched.
         assert counter.revision_greps() == 2
-        assert counter.tree_greps() == len(checkouts)
+        # The working tree is never shared: every root reads it fresh.
+        assert counter.tree_greps() == len(checkouts) * len(_ROOTS)
 
     def test_without_a_cache_every_root_and_checkout_runs_its_own(
         self, fixture: tuple[GitProject, tuple[Path, Path, Path]]
@@ -225,3 +226,26 @@ class TestFallback:
         build_references(shared, _ROOT)
         build_references(shared, _SESSION)
         assert counter.revision_greps() == 2
+
+
+class TestKeepWins:
+    def test_a_reference_written_into_the_tree_between_two_roots_is_seen(
+        self, fixture: tuple[GitProject, tuple[Path, Path, Path]]
+    ) -> None:
+        """Only revision hits are shared; the working tree is read fresh for every root."""
+        _, (project, _, _) = fixture
+        shared = _build(project, None, ScanCache())
+        assert "late" not in build_references(shared, _ROOT).sites
+        (project / "docs" / "ref.md").write_text("fresh untracked/scratch/sess/late\n")
+        assert "late" in build_references(shared, _SESSION).sites
+
+    def test_the_tree_is_grepped_for_every_root(
+        self, fixture: tuple[GitProject, tuple[Path, Path, Path]]
+    ) -> None:
+        _, (project, _, _) = fixture
+        counter = _Counter()
+        shared = _build(project, counter, ScanCache())
+        for root in _ROOTS:
+            build_references(shared, root)
+        assert counter.tree_greps() == len(_ROOTS)
+        assert counter.revision_greps() == 1

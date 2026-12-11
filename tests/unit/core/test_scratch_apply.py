@@ -7,9 +7,11 @@ them; the only difference is that the core hands back what it did instead of pri
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -22,6 +24,7 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     ScratchApplyResult,
     ScratchSources,
     apply_expired_scratch,
+    project_config,
 )
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused
 from claude_code_hooks_daemon.core.scratch_session import ensure_session_dir
@@ -320,3 +323,76 @@ def test_emit_receives_the_per_entry_lines(tree: ScratchTree) -> None:
         emit=lines.append,
     )
     assert any("deleted old" in line for line in lines)
+
+
+class TestTheScanCacheIsPerClassification:
+    """The shared scan cache belongs to one dry report; it is never a field of the sources."""
+
+    def test_the_sources_hold_no_scan_cache_field(self) -> None:
+        import dataclasses
+
+        assert "scan_cache" not in {f.name for f in dataclasses.fields(ScratchSources)}
+
+    def test_each_classification_builds_a_fresh_cache(
+        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import scratch_repos
+        from claude_code_hooks_daemon.core.scratch_repos import ScanCache
+
+        seen: list[object] = []
+        real = scratch_repos.build_project_git
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            seen.append(kwargs.get("scan_cache"))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(scratch_repos, "build_project_git", spy)
+        now = time.time()
+        _apply(tree, now)
+        _apply(tree, now)
+        assert seen
+        assert all(isinstance(cache, ScanCache) for cache in seen)
+        assert len({id(cache) for cache in seen}) == len(seen)
+
+    def test_a_cache_passed_to_classify_is_the_one_used(self, tree: ScratchTree) -> None:
+        from claude_code_hooks_daemon.core.scratch_repos import ScanCache
+
+        sources = ScratchSources(
+            repo=_project(tree),
+            config=project_config(_project(tree)),
+            budget_seconds=SCRATCH_SWEEP_DEFAULT_SECONDS,
+            max_inodes=SCRATCH_SWEEP_DEFAULT_MAX_INODES,
+            scandir=os.scandir,
+            wall_clock=time.time,
+            budget_clock=time.monotonic,
+            process_cwds=None,
+            git_runner=None,
+        )
+        cache = ScanCache()
+        assert sources.project_git(cache).scan_cache is cache
+        assert sources.project_git().scan_cache is not cache
+
+
+class TestEveryDeletionCallerPassesTheSweptRoot:
+    """Fail safe: the marker check on the way to a deletion always knows the swept root."""
+
+    def test_the_apply_core_and_the_sweep_verdict_pass_the_root(
+        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import scratch_sweep, scratch_verdict
+
+        real = scratch_verdict.keep_marker_present
+        roots: list[Path | None] = []
+
+        def spy(*args: Any, **kwargs: Any) -> bool:
+            roots.append(args[1] if len(args) > 1 else kwargs.get("root"))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(scratch_verdict, "keep_marker_present", spy)
+        monkeypatch.setattr(scratch_sweep, "keep_marker_present", spy)
+        now = time.time() + 3 * _DAY
+        _due(tree, f"{_SESSION_DIR}/due", now)
+        tree.set_tree_mtime(_SESSION_DIR, now - 5 * _DAY)
+        _apply_as(tree, now, _OTHER_SESSION)
+        assert roots
+        assert None not in roots

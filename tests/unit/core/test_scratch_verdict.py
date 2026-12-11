@@ -123,7 +123,7 @@ class TestOneKeepMarkerRule:
         assert marker_keeps(None) is False
 
     def test_absent_is_not_kept(self, tmp_path: Path) -> None:
-        assert keep_marker_present(tmp_path) is False
+        assert keep_marker_present(tmp_path, tmp_path) is False
 
     @pytest.mark.parametrize(
         ("shape", "kind"),
@@ -151,7 +151,7 @@ class TestOneKeepMarkerRule:
         else:
             marker.mkdir()
         assert kind_of(os.lstat(marker).st_mode) is kind
-        assert keep_marker_present(tmp_path) is True
+        assert keep_marker_present(tmp_path, tmp_path) is True
 
     @pytest.mark.parametrize("error", [PermissionError, NotADirectoryError, OSError])
     def test_an_lstat_failing_other_than_absent_keeps(
@@ -168,19 +168,19 @@ class TestOneKeepMarkerRule:
 
         monkeypatch.setattr(os, "lstat", lstat)
         monkeypatch.setattr(verdict_mod, "marker_keeps", spy)
-        assert keep_marker_present(tmp_path) is True
+        assert keep_marker_present(tmp_path, tmp_path) is True
         assert seen == [NodeKind.UNREAD]
 
     def test_a_plain_file_holds_no_marker_inside_it(self, tmp_path: Path) -> None:
         """#654: lstat of ``<file>/.scratch-keep`` is ENOTDIR, which means no marker."""
         plain = tmp_path / "old.txt"
         plain.write_text("x")
-        assert keep_marker_present(plain) is False
+        assert keep_marker_present(plain, plain.parent) is False
 
     def test_a_plain_file_named_as_the_marker_keeps(self, tmp_path: Path) -> None:
         marker = tmp_path / KEEP_MARKER
         marker.write_text("hold\n")
-        assert keep_marker_present(marker) is True
+        assert keep_marker_present(marker, tmp_path) is True
 
     def test_a_plain_file_under_a_marked_ancestor_keeps(self, tmp_path: Path) -> None:
         (tmp_path / KEEP_MARKER).write_text("hold\n")
@@ -220,11 +220,16 @@ class TestOneKeepMarkerRule:
         (root / "entry" / KEEP_MARKER).write_text("hold\n")
         assert keep_marker_present(root / "entry", root=root) is True
 
-    def test_a_plain_file_without_a_root_consults_no_ancestor(self, tmp_path: Path) -> None:
-        (tmp_path / KEEP_MARKER).write_text("hold\n")
-        plain = tmp_path / "old.txt"
-        plain.write_text("x")
-        assert keep_marker_present(plain) is False
+    def test_the_swept_root_is_a_required_argument(self, tmp_path: Path) -> None:
+        """No default: a caller that forgot the root fails loudly instead of losing protection."""
+        import inspect
+
+        assert inspect.signature(keep_marker_present).parameters["root"].default is (
+            inspect.Parameter.empty
+        )
+        call: Any = keep_marker_present
+        with pytest.raises(TypeError):
+            call(tmp_path)
 
     def test_a_plain_file_whose_own_stat_fails_keeps(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -239,7 +244,7 @@ class TestOneKeepMarkerRule:
             return real(path, *args, **kwargs)
 
         monkeypatch.setattr(os, "lstat", lstat)
-        assert keep_marker_present(plain) is True
+        assert keep_marker_present(plain, tmp_path) is True
 
     @pytest.mark.parametrize("kind", [F, L, D, S])
     def test_the_walk_and_the_lstat_agree(self, kind: NodeKind) -> None:
