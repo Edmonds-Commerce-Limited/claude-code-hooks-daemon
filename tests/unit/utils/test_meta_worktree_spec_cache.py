@@ -1,0 +1,177 @@
+"""``load_meta_worktree_spec`` parses the project config once per file version (Plan 00652)."""
+
+from __future__ import annotations
+
+import os
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+import yaml
+
+from claude_code_hooks_daemon.utils import git_repo
+from claude_code_hooks_daemon.utils.git_repo import (
+    MetaWorktreeSpec,
+    load_meta_worktree_spec,
+    reset_meta_worktree_spec_cache,
+)
+
+
+@pytest.fixture(autouse=True)
+def fresh_cache() -> Iterator[None]:
+    """Every test starts and ends with an empty cache."""
+    reset_meta_worktree_spec_cache()
+    yield
+    reset_meta_worktree_spec_cache()
+
+
+@pytest.fixture
+def parse_count(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """A one-element list counting ``yaml.safe_load`` calls."""
+    calls = [0]
+    real = yaml.safe_load
+
+    def counting(stream: str) -> object:
+        calls[0] += 1
+        return real(stream)
+
+    monkeypatch.setattr(yaml, "safe_load", counting)
+    return calls
+
+
+def write_config(main: Path, body: str) -> Path:
+    """Write ``body`` as the project config under ``main`` and return its path."""
+    path = main / ".claude" / "hooks-daemon.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+HYBRID = "version: '2.0'\nplan_workflow:\n  storage: hybrid\n"
+
+
+def branch_config(name: str) -> str:
+    """A hybrid config naming ``name`` as the meta branch."""
+    return f"plan_workflow:\n  storage: hybrid\n  meta_branch: {name}\n"
+
+
+class TestCaching:
+    """An unchanged file is parsed once."""
+
+    def test_second_call_does_not_reparse(self, tmp_path: Path, parse_count: list[int]) -> None:
+        write_config(tmp_path, HYBRID)
+        first = load_meta_worktree_spec(tmp_path)
+        second = load_meta_worktree_spec(tmp_path)
+        assert first == second
+        assert parse_count[0] == 1
+
+    def test_tree_storage_result_is_cached_too(
+        self, tmp_path: Path, parse_count: list[int]
+    ) -> None:
+        write_config(tmp_path, "version: '2.0'\nplan_workflow:\n  storage: tree\n")
+        assert load_meta_worktree_spec(tmp_path) is None
+        assert load_meta_worktree_spec(tmp_path) is None
+        assert parse_count[0] == 1
+
+    def test_invalid_block_still_raises_every_call(self, tmp_path: Path) -> None:
+        write_config(tmp_path, "plan_workflow:\n  storage: nonsense\n")
+        with pytest.raises(ValueError):
+            load_meta_worktree_spec(tmp_path)
+        with pytest.raises(ValueError):
+            load_meta_worktree_spec(tmp_path)
+
+    def test_returned_spec_is_immutable(self, tmp_path: Path) -> None:
+        write_config(tmp_path, HYBRID)
+        spec = load_meta_worktree_spec(tmp_path)
+        assert spec is not None
+        with pytest.raises(AttributeError):
+            setattr(spec, "branch", "other")
+        assert load_meta_worktree_spec(tmp_path) == MetaWorktreeSpec(
+            branch="plans", worktree=tmp_path / "untracked/plan-meta"
+        )
+
+
+class TestInvalidation:
+    """Any change to the file is seen on the next call."""
+
+    def test_edit_with_new_mtime_and_size_is_seen(self, tmp_path: Path) -> None:
+        path = write_config(tmp_path, HYBRID)
+        assert load_meta_worktree_spec(tmp_path) is not None
+        path.write_text("version: '2.0'\nplan_workflow:\n  storage: tree\n  # longer\n")
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+        assert load_meta_worktree_spec(tmp_path) is None
+
+    def test_same_size_edit_with_restored_mtime_is_seen(self, tmp_path: Path) -> None:
+        path = write_config(tmp_path, branch_config("aaaa"))
+        before = path.stat()
+        first = load_meta_worktree_spec(tmp_path)
+        assert first is not None and first.branch == "aaaa"
+        path.write_text(branch_config("bbbb"))
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert path.stat().st_size == before.st_size
+        second = load_meta_worktree_spec(tmp_path)
+        assert second is not None and second.branch == "bbbb"
+
+    def test_replaced_file_with_new_inode_is_seen(self, tmp_path: Path) -> None:
+        path = write_config(tmp_path, branch_config("aaaa"))
+        before = path.stat()
+        assert load_meta_worktree_spec(tmp_path) is not None
+        replacement = path.with_name("replacement.yaml")
+        replacement.write_text(branch_config("bbbb"))
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(replacement, path)
+        spec = load_meta_worktree_spec(tmp_path)
+        assert spec is not None and spec.branch == "bbbb"
+
+    def test_deleted_config_gives_none_like_the_uncached_path(self, tmp_path: Path) -> None:
+        path = write_config(tmp_path, HYBRID)
+        assert load_meta_worktree_spec(tmp_path) is not None
+        path.unlink()
+        assert load_meta_worktree_spec(tmp_path) is None
+
+    def test_config_appearing_later_is_seen(self, tmp_path: Path) -> None:
+        assert load_meta_worktree_spec(tmp_path) is None
+        write_config(tmp_path, HYBRID)
+        assert load_meta_worktree_spec(tmp_path) is not None
+
+
+class TestKeying:
+    """Entries are per path and the cache is bounded and thread-safe."""
+
+    def test_different_main_checkouts_do_not_share_an_entry(self, tmp_path: Path) -> None:
+        one = tmp_path / "one"
+        two = tmp_path / "two"
+        write_config(one, branch_config("aaaa"))
+        write_config(two, branch_config("bbbb"))
+        first = load_meta_worktree_spec(one)
+        second = load_meta_worktree_spec(two)
+        assert first is not None and first.branch == "aaaa"
+        assert second is not None and second.branch == "bbbb"
+        assert first.worktree.is_relative_to(one)
+
+    def test_cache_is_bounded(self, tmp_path: Path) -> None:
+        limit = git_repo.META_SPEC_CACHE_LIMIT
+        for index in range(limit + 5):
+            main = tmp_path / f"p{index}"
+            write_config(main, HYBRID)
+            load_meta_worktree_spec(main)
+        assert git_repo.meta_worktree_spec_cache_size() <= limit
+
+    def test_concurrent_first_calls_parse_once(
+        self, tmp_path: Path, parse_count: list[int]
+    ) -> None:
+        write_config(tmp_path, HYBRID)
+        results: list[MetaWorktreeSpec | None] = []
+
+        def worker() -> None:
+            results.append(load_meta_worktree_spec(tmp_path))
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert len(results) == 8 and len(set(results)) == 1
+        assert parse_count[0] == 1
