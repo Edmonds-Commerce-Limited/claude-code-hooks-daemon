@@ -237,14 +237,26 @@ class TestSubprocesses:
             capture_output=True,
             check=True,
         )
-        # A work branch: on the home branch regenerate-docs refuses before writing
-        # (Plan 00660), so the jail would never be exercised.
-        subprocess.run(
-            ["git", "symbolic-ref", "HEAD", "refs/heads/work"],
-            cwd=project,
-            capture_output=True,
-            check=True,
-        )
+        # A work branch off a local `main`: on the home branch regenerate-docs refuses
+        # before writing (Plan 00660), so the jail would never be exercised. The
+        # `main` commit makes the home resolve the same on every runner; with no
+        # local default the resolution depends on the host's git.
+        for git_args in (
+            ["symbolic-ref", "HEAD", "refs/heads/main"],
+            [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+            ["checkout", "-q", "-b", "work"],
+        ):
+            subprocess.run(["git", *git_args], cwd=project, capture_output=True, check=True)
         (project / ".claude" / "hooks-daemon").mkdir(parents=True)
         init_args = argparse.Namespace(project_root=project, minimal=False, force=False)
         assert cmd_init_config(init_args) == 0
