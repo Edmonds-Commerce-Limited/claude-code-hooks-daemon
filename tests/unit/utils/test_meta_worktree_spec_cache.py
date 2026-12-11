@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import threading
 import time
@@ -12,6 +13,7 @@ import pytest
 import yaml
 
 from claude_code_hooks_daemon.config import yaml_loading
+from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import (
     MetaWorktreeSpec,
@@ -236,6 +238,58 @@ class TestInvalidation:
         assert load_meta_worktree_spec(tmp_path) is None
         write_config(tmp_path, HYBRID)
         assert load_meta_worktree_spec(tmp_path) is not None
+
+
+class TestStatFailures:
+    """Only a path that is absent means "no config"; any other stat failure fails closed."""
+
+    @staticmethod
+    def _fail_stat(monkeypatch: pytest.MonkeyPatch, error: OSError) -> None:
+        real = Path.stat
+        # The real resolver stats the path itself (and already re-raises EACCES), which
+        # would hide the cache's own stat, so it is replaced by a pure path join.
+        monkeypatch.setattr(
+            Config,
+            "project_config_path",
+            staticmethod(lambda root: Path(root) / ".claude" / "hooks-daemon.yaml"),
+        )
+
+        def failing(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            if self.name == "hooks-daemon.yaml":
+                raise error
+            return real(self, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(Path, "stat", failing)
+
+    def test_permission_error_propagates(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        write_config(tmp_path, HYBRID)
+        self._fail_stat(monkeypatch, PermissionError(errno.EACCES, "denied"))
+        with pytest.raises(PermissionError):
+            load_meta_worktree_spec(tmp_path)
+
+    def test_io_error_propagates(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        write_config(tmp_path, HYBRID)
+        self._fail_stat(monkeypatch, OSError(errno.EIO, "io"))
+        with pytest.raises(OSError, match="io"):
+            load_meta_worktree_spec(tmp_path)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            FileNotFoundError(errno.ENOENT, "gone"),
+            NotADirectoryError(errno.ENOTDIR, "not a dir"),
+            OSError(errno.EBADF, "bad fd"),
+            OSError(errno.ELOOP, "loop"),
+        ],
+    )
+    def test_absent_errors_mean_no_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError
+    ) -> None:
+        write_config(tmp_path, HYBRID)
+        self._fail_stat(monkeypatch, error)
+        assert load_meta_worktree_spec(tmp_path) is None
 
 
 class TestKeying:
