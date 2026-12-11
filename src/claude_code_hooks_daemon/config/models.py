@@ -2368,8 +2368,8 @@ BRANCH_DEFAULT_AUTO = "auto"
 
 #: ``branches.mode`` values (Plan 00654): work on named branches, or commit and push
 #: straight to the default branch.
-BRANCH_MODE_FEATURE = "feature-branch"
-BRANCH_MODE_SINGLE = "single-branch"
+BRANCH_MODE_FEATURE: Literal["feature-branch"] = "feature-branch"
+BRANCH_MODE_SINGLE: Literal["single-branch"] = "single-branch"
 
 #: ``branches.wip.stack_max_depth`` default (Plan 00594 Task 4.6, DESIGN.md 7.1).
 DEFAULT_STACK_MAX_DEPTH = 5
