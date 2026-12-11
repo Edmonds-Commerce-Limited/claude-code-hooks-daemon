@@ -13,6 +13,8 @@ from tests.support.ladder_repo import add_open_branches, git, init_repo
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchWipConfig
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
+from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner
 from claude_code_hooks_daemon.core.branch_ladder import LadderThrottle, PressureCache
 from claude_code_hooks_daemon.handlers.user_prompt_submit.branch_pool_pressure_prompt import (
     BranchPoolPressurePromptHandler,
@@ -42,6 +44,9 @@ def _handler(tmp_path: Path, open_count: int) -> BranchPoolPressurePromptHandler
     handler._project_root_override = root
     handler._throttle = LadderThrottle()
     handler._cache = PressureCache(ttl=0.0)
+    handler._hygiene = HygieneRunner(
+        sweep=lambda repo, config: HandoverRemoval(), start=lambda job: job()
+    )
     return handler
 
 
@@ -62,6 +67,21 @@ class TestPromptHandler:
         assert handler.matches(PROMPT) is True
         assert handler.matches(PROMPT) is False
         assert handler.matches({**PROMPT, "session_id": "s2"}) is True
+
+    def test_the_hygiene_report_rides_on_the_next_prompt_once(self, tmp_path: Path) -> None:
+        """Plan 00656 R2: the run starts from a prompt; its one line is said once."""
+        handler = _handler(tmp_path, 1)
+        handler._hygiene = HygieneRunner(
+            sweep=lambda repo, config: HandoverRemoval(local=("feat",)),
+            start=lambda job: job(),
+            clock=lambda: 0.0,
+        )
+        assert handler.matches(PROMPT) is True
+        result = handler.handle(PROMPT)
+        lines = [line for line in result.context or [] if "Branch hygiene" in line]
+        assert len(lines) == 1
+        assert "feat" in lines[0]
+        assert handler.matches(PROMPT) is False
 
     def test_never_terminal(self) -> None:
         assert BranchPoolPressurePromptHandler().terminal is False
