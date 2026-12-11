@@ -1,0 +1,68 @@
+# Plan 00660: the daemon never commits CLAUDE.md
+
+**Status**: In Progress
+**Created**: 2026-12-11
+**Owner**: dev
+**Priority**: High
+**GitHub Issue**: #648
+**Recommended Executor**: Sonnet
+**Execution Strategy**: Sub-Agent Orchestration
+**Depends on**: Plan 00654 (`branches.mode: single-branch`). This branch is cut from `plan/single-branch-repo-mode`, and both land in the same post-release batch.
+
+## Overview
+
+A daemon restart that changes the generated `<hooksdaemon>` block commits CLAUDE.md, under the message "Auto: hooks daemon regenerated CLAUDE.md handler guidance", on whatever home branch the main checkout is on (`ClaudeMdInjector._auto_commit_if_dirty`). It bit four times on 11 December 2026:
+
+- Local `main` ended one commit ahead of its remote with a commit nobody reviewed (a767edf3e).
+- An earlier one (eb9ed6369) reached `origin/main` inside a later merge.
+- Branches cut from such a `main` carry the stray commit, so merged work stops looking merged.
+
+The code already refuses an off-home commit and skips a linked worktree. The defect is that any automatic commit exists at all.
+
+**Decision: the daemon never commits CLAUDE.md.** It writes into the working tree, uncommitted, wherever that cannot strand the file on a branch that only accepts reviewed commits. The session commits it with its own work. A dedicated branch was rejected: it needs someone to merge it on every regeneration, and until they do, the block on the working branch stays stale, which is the problem `home_commit: false` already has.
+
+| Where the main checkout is                               | At start-up                                                                                              | `regenerate-docs` (on request)  |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| A home branch, `branches.mode: feature-branch` (default) | Not written; a stale block is reported at SessionStart, naming `regenerate-docs` to run on a work branch | Refused, with the same guidance |
+| A home branch, `branches.mode: single-branch`            | Written, uncommitted; SessionStart says to commit it                                                     | Written, uncommitted            |
+| A work branch (not home)                                 | Written, uncommitted; SessionStart says to commit it with the work                                       | Written, uncommitted            |
+| A linked worktree                                        | Left alone (unchanged)                                                                                   | Written, uncommitted            |
+| Detached HEAD, or home unresolvable                      | Not written (fail safe)                                                                                  | Refused                         |
+
+`branches.home_commit` stays a valid key so existing configs load, but it has no effect. Setting it logs a deprecation notice.
+
+## Goals
+
+- No code path in the daemon creates a commit of CLAUDE.md.
+- A single-branch-mode repository, where home is the work branch, still gets its block refreshed.
+- A session is told when the block was written and left uncommitted, so it commits it rather than reverting it.
+
+## Non-Goals
+
+- Changing what the block contains, or the linked-worktree rule.
+- Cleaning up the stray auto-commits already in history.
+
+## Tasks
+
+### Phase 1: TDD
+
+- [ ] ⬜ **Task 1.1**: Failing tests for each row of the table, plus "no commit is ever made" on every path (assert the commit count and `HEAD` are unchanged).
+- [ ] ⬜ **Task 1.2**: Remove `_auto_commit_if_dirty` and its commit plumbing. Rework `_run_inject`, `regenerate_refusal` and `block_not_refreshed_reason` to follow the table. Add the uncommitted-write notice.
+- [ ] ⬜ **Task 1.3**: Deprecate `branches.home_commit` (config model docstring, a deprecation log, HANDLER_REFERENCE/CONFIGURATION docs, the `branch_sweep` message).
+- [ ] ⬜ **Task 1.4**: Release note, and an upgrade note that the auto-commit is gone.
+
+### Phase 2: Review and land
+
+- [ ] ⬜ **Task 2.1**: Independent review; act on findings.
+- [ ] ⬜ **Task 2.2**: Comment the implementation on #648. Close it when the batch lands.
+
+## Success Criteria
+
+- [ ] Each table row has a passing test, and no test path creates a commit.
+- [ ] Targeted QA (the injector, regenerate-docs, controller and branch_sweep tests, plus config surface) passes; batch CI runs the full suite.
+- [ ] Independent review approves.
+- [ ] Release note written in `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (the pending-release holding area).
+
+## Delivery & Milestones
+
+- Branch `fix-648-claude-md-never-auto-commit`, cut from `plan/single-branch-repo-mode` at 8d64abc1d.
