@@ -171,6 +171,38 @@ class TestOneKeepMarkerRule:
         assert keep_marker_present(tmp_path) is True
         assert seen == [NodeKind.UNREAD]
 
+    def test_a_plain_file_holds_no_marker_inside_it(self, tmp_path: Path) -> None:
+        """#654: lstat of ``<file>/.scratch-keep`` is ENOTDIR, which means no marker."""
+        plain = tmp_path / "old.txt"
+        plain.write_text("x")
+        assert keep_marker_present(plain) is False
+
+    def test_a_plain_file_named_as_the_marker_keeps(self, tmp_path: Path) -> None:
+        marker = tmp_path / KEEP_MARKER
+        marker.write_text("hold\n")
+        assert keep_marker_present(marker) is True
+
+    def test_a_plain_file_under_a_marked_ancestor_keeps(self, tmp_path: Path) -> None:
+        (tmp_path / KEEP_MARKER).write_text("hold\n")
+        plain = tmp_path / "old.txt"
+        plain.write_text("x")
+        assert keep_marker_present(plain) is True
+
+    def test_a_plain_file_whose_own_stat_fails_keeps(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        plain = tmp_path / "old.txt"
+        plain.write_text("x")
+        real = os.lstat
+
+        def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            if str(path) == str(plain):
+                raise PermissionError("cannot read")
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "lstat", lstat)
+        assert keep_marker_present(plain) is True
+
     @pytest.mark.parametrize("kind", [F, L, D, S])
     def test_the_walk_and_the_lstat_agree(self, kind: NodeKind) -> None:
         """``has_keep_marker`` reads a walked node through the same rule."""
