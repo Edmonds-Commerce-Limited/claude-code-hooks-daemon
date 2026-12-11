@@ -138,8 +138,27 @@ class ProcessCwdReading:
 PROC_ROOT = Path("/proc")
 
 
+def checkout_owner_uids(*paths: Path) -> frozenset[int]:
+    """The uids that own ``paths`` (the project root, its scratch directory).
+
+    A path that cannot be stated contributes nothing: the others still name
+    the owners, and with none at all the #617 skip applies as before.
+    """
+    owners: set[int] = set()
+    for path in paths:
+        try:
+            owners.add(path.stat().st_uid)
+        except OSError as exc:
+            log_and_continue(logger, exc, reason=f"{path}: owner unreadable", level=logging.DEBUG)
+    return frozenset(owners)
+
+
 def read_process_cwds(
-    *, proc_root: Path = PROC_ROOT, own_pid: int | None = None, euid: int | None = None
+    *,
+    proc_root: Path = PROC_ROOT,
+    own_pid: int | None = None,
+    euid: int | None = None,
+    checkout_owners: frozenset[int] = frozenset(),
 ) -> ProcessCwdReading:
     """pid -> working directory from ``<proc_root>/<pid>/cwd``, naming each pid that failed.
 
@@ -154,11 +173,16 @@ def read_process_cwds(
     (:func:`_runs_as_another_user`, ``euid`` defaulting to ours): it is skipped
     and counted in ``skipped_other_users`` (issue #617). On a multi-user host an
     ordinary user can never read root's or another user's links, so counting
-    them as unknown would leave every entry STUCK for ever. Skipping them is
-    safe because the sweep's action is restorable: an entry is packed into an
-    archive, never deleted, so a wrong "idle" on a directory only another user
-    works in costs a restore. Our own user's unreadable processes stay unknown,
-    and as root nothing is skipped.
+    them as unknown would leave every entry STUCK for ever. Removal is
+    permanent, so a user who can be working in this checkout is never skipped:
+    a process whose uid is in ``checkout_owners`` (the owners of the project
+    root and its scratch directory, which differ across a bind mount) stays
+    unknown and keeps every entry. Our own user's unreadable processes stay
+    unknown, and as root nothing is skipped.
+
+    Blind spot (#652): inside a container the host's processes are not in this
+    process table at all, so one working in a bind-mounted entry is never seen
+    and only the entry's expiry age protects it.
     No ``proc_root`` at all (a non-Linux host) reads nothing; the sweep treats
     an empty map as liveness unknown.
     """
@@ -196,11 +220,11 @@ def read_process_cwds(
                     level=logging.DEBUG,
                 )
                 continue
-            if _runs_as_another_user(entry, reader):
+            if _runs_as_another_user(entry, reader, checkout_owners):
                 log_and_continue(
                     logger,
                     exc,
-                    reason=f"process {pid} runs as another user only: skipped, packing is restorable",
+                    reason=f"process {pid} runs as another user only: skipped",
                     level=logging.DEBUG,
                 )
                 skipped += 1
@@ -216,8 +240,10 @@ _UID_LINE = "Uid:"
 _ROOT_UID = 0
 
 
-def _runs_as_another_user(proc_entry: Path, reader: int) -> bool:
-    """True when none of the process's uids is ``reader``, and ``reader`` is not root.
+def _runs_as_another_user(
+    proc_entry: Path, reader: int, checkout_owners: frozenset[int] = frozenset()
+) -> bool:
+    """True when none of the process's uids is ``reader`` or a checkout owner, and ``reader`` is not root.
 
     ``status`` is world-readable even when ``cwd`` is not; the owner of
     ``/proc/<pid>`` itself is not used, because a non-dumpable process of ours
@@ -241,7 +267,7 @@ def _runs_as_another_user(proc_entry: Path, reader: int) -> bool:
             fields = line[len(_UID_LINE) :].split()
             if not fields or not all(value.isdigit() for value in fields):
                 return False
-            return reader not in {int(value) for value in fields}
+            return not ({int(value) for value in fields} & {reader, *checkout_owners})
     return False
 
 

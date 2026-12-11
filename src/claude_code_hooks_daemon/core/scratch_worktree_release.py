@@ -3,7 +3,7 @@
 A sub-agent that runs ``git worktree add --detach`` under its session's scratch
 directory leaves a registered worktree there. ``branch-sweep`` only removes one that
 holds a merged branch, so a detached one was held for ever. It may be released, its
-loose files archived first, when nothing about it can be lost:
+loose files deleted with the entry, when nothing about it can be lost:
 
 - no branch is checked out (a branch is ``branch-sweep``'s to remove once merged);
 - its HEAD commit, and every commit its HEAD reflog names, is reachable from a shared
@@ -12,8 +12,8 @@ loose files archived first, when nothing about it can be lost:
 - no tracked file has a staged or unstaged change, and none is a gitlink (whose state
   ``status`` does not report);
 
-Untracked content needs no check here: the sweep archives the whole entry before the
-registration is removed, and the daemon's own runtime stores in it are regenerable.
+Untracked content needs no check here: it is scratch, which the sweep deletes
+permanently with the entry, and the daemon's own runtime stores in it are regenerable.
 
 :func:`worktree_hold` answers with what holds the worktree, or ``""`` when it may go.
 """
@@ -74,14 +74,14 @@ DIRTY_HOLD: Final[str] = (
 )
 GITLINK_HOLD: Final[str] = (
     "is detached but holds {count} gitlink(s) whose state is not proved, first {first}: "
-    "`hooks-daemon scratch-sweep worktrees --apply` sends it to the reviewed route, which "
-    "archives it restorably"
+    "check them in it and remove the worktree yourself; the scratch sweep holds it until "
+    "then"
 )
 #: Added to the reasons of an actionable entry that holds a releasable worktree.
 RELEASE_REASON: Final[str] = (
     "holds a detached worktree that git has not locked, whose HEAD and every HEAD-reflog "
-    "commit a shared ref holds, and with no tracked change: its files are archived first, "
-    "then its registration is pruned"
+    "commit a shared ref holds, and with no tracked change: its files are deleted "
+    "permanently with the entry, and `git worktree prune` then clears its stale record"
 )
 POINTER_HOLD: Final[str] = (
     "has a .git pointer that names no worktree record of this project: not released"

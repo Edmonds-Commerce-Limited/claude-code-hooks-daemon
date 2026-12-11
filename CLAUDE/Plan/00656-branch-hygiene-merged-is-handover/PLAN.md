@@ -31,7 +31,7 @@ branch's tip is always an ancestor of the branch it landed in.
   lines: the existing protected/special-branch config) are never auto-removed.
 - **R2 AUTO-RUN AND INFORM.** The daemon removes R1-proven branches with no
   question asked: the local branch and its worktree when clean, and the remote
-  copy too (owner ruling). It also runs the expired-scratch sweep (Task 2.8). The session's
+  copy too (owner ruling). The expired-scratch sweep is planned under Task 2.8 and is not yet part of the automatic run. The session's
   next prompt carries ONE line saying what was removed. Unmerged work, dirty
   worktrees and anything not proven stay with a person. Remote deletes go
   through the existing safe-delete proof path with a tip re-check before delete.
@@ -87,6 +87,10 @@ branch's tip is always an ancestor of the branch it landed in.
   the `scratch-sweep-apply` apply core out of `daemon/cli.py` into a core function
   that returns its result instead of printing, then call it from
   `core/branch_hygiene_runner.py` and add its count to the one line.
+- [ ] ⬜ **Task 2.9**: `scratch_liveness.finished_quiet_seconds` is read by nothing.
+  Either wire it into the liveness classification it was added for (a finished
+  background command's directory stays live until this long after it ends) or
+  remove the key with a config-changes entry. Raised in the #642 review.
 - [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Blocked
   on the teamchat history contract (Plan 00636 Task 1.2):
   the teamchat history adapter (`utils/owner_wait_bus.py`) has no verified

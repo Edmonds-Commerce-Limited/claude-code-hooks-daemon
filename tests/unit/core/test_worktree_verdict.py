@@ -30,15 +30,12 @@ def _facts(
     held: str | None = None,
     foreign_side: bool = False,
     unpushed: bool = False,
-    scratch_only: bool | None = None,
 ) -> WorktreeFacts:
-    only = blockers == (_SCRATCH,) if scratch_only is None else scratch_only
     return WorktreeFacts(
         name="wt",
         problems=problems,
         problems_text="wt is not safe to reap: " + "; ".join(p.text for p in problems),
         blockers=lambda: blockers,
-        scratch_only=lambda: only,
         describe_blockers=_describe,
         unstarted=lambda: unstarted,
         unpushed=lambda: unpushed,
@@ -86,13 +83,6 @@ class TestKeepVerdicts:
         verdict = judge_worktree(_facts(problems=(Problem(KeepReason.YOUNG, "created 4s ago"),)))
         assert verdict.keep is KeepReason.YOUNG
 
-    def test_an_unstarted_branch_needing_scratch_consent_keeps_as_young(self) -> None:
-        verdict = judge_worktree(_facts(blockers=(_SCRATCH,), unstarted="unstarted: no commit"))
-        assert verdict.keep is KeepReason.YOUNG
-        assert verdict.line("wt") == (
-            "wt: evacuation refused: unstarted: no commit; nothing was changed"
-        )
-
     def test_the_most_urgent_reason_leads_and_all_are_listed(self) -> None:
         verdict = judge_worktree(
             _facts(
@@ -120,20 +110,6 @@ class TestRemoveVerdicts:
         verdict = judge_worktree(_facts())
         assert verdict.kind is VerdictKind.REMOVE
         assert verdict.label == "remove: lossless"
-        assert verdict.scratch_first is False
-
-    def test_scratch_alone_is_lossless_once_archived(self) -> None:
-        verdict = judge_worktree(_facts(blockers=(_SCRATCH,)))
-        assert verdict.kind is VerdictKind.REMOVE
-        assert verdict.label == "remove: lossless"
-        assert verdict.scratch_first is True
-        assert verdict.blockers == (_SCRATCH,)
-
-    def test_a_path_under_scratch_is_not_scratch_alone_unless_the_predicate_says_so(self) -> None:
-        verdict = judge_worktree(_facts(blockers=(_SCRATCH + "x.txt",), scratch_only=False))
-        assert verdict.kind is VerdictKind.KEEP
-        assert verdict.keep is KeepReason.DIRTY
-        assert verdict.scratch_first is False
 
 
 class TestHumanVerdicts:

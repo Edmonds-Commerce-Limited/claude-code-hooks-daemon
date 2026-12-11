@@ -1,6 +1,6 @@
 """Fresh facts for an apply run's claim re-check (Plan 00627 Task 3.8, DESIGN.md section 5.2).
 
-:class:`~claude_code_hooks_daemon.core.scratch_archive_apply.ApplyFacts` takes
+:class:`~claude_code_hooks_daemon.core.scratch_deletion` takes
 callables; these are the ones the CLI wires. Both fail towards "not safe": an
 answer that cannot be known counts as live, or as referenced.
 

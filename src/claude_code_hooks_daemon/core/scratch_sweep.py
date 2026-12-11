@@ -64,7 +64,6 @@ from claude_code_hooks_daemon.core.scratch_repos import (
     classify_entry,
     read_small_regular_file,
 )
-from claude_code_hooks_daemon.core.scratch_review_markers import worktree_route_advice
 from claude_code_hooks_daemon.core.scratch_session import (
     MANIFEST_NAME,
     is_session_dir_name,
@@ -336,9 +335,8 @@ def run_sweep(
     ``classify_young_repos`` classifies the repositories of entries still inside
     their TTL as well; only a merged worktree's evacuation sets it (N846), so
     plain pressure mode never finds a young repository eligible.
-    ``evacuating`` marks a worktree evacuation, which archives every entry
-    restorably and never deletes one; only then does an unreadable git pointer
-    stop being a refusal of the whole sweep (N859).
+    ``evacuating`` marks a merged worktree's evacuation; only then does an
+    unreadable git pointer stop being a refusal of the whole sweep (N859).
 
     Each real session directory that is not itself a repository is judged again
     as a sub-root of its own (``SweepReport.sessions``): its children are the
@@ -501,8 +499,8 @@ def _run(
     if container is None and inputs.skipped_other_users:
         notes.append(
             f"{inputs.skipped_other_users} process(es) of other users could not be read and "
-            "were skipped: packing is restorable, and only our own user's unreadable "
-            "processes leave liveness unknown"
+            "were skipped (an entry only they work in can be judged idle and deleted), "
+            "and only our own user's unreadable processes leave liveness unknown"
         )
     if any(birth is None for birth in births.values()):
         # The filesystem reports no birth time for some entry: said once for all of them.
@@ -534,10 +532,9 @@ def _run(
         block(references.unknown)
     if dependency_unknown:
         if ctx.evacuating:
-            # A worktree evacuation archives every entry restorably and never deletes one,
-            # and an unread pointer leaves each actionable row STUCK (archived
-            # never-expiring) while every real hold still holds; what the pointer could
-            # name is the files beside it plus refs in a git dir archiving never touches.
+            # In a worktree evacuation an unread pointer leaves each actionable row
+            # STUCK while every real hold still holds; what the pointer could name is
+            # the files beside it plus refs in a git dir the evacuation never touches.
             notes.append(dependency_unknown)
         else:
             block(dependency_unknown)
@@ -760,7 +757,7 @@ def _with_dependencies(judged: list[tuple[EntryRow, _Pointers]]) -> _Dependencie
     if unknown:
         reason = (
             f"{len(unknown)} git pointer(s) unknown (first: {unknown[0]}), so which "
-            f"entries other entries depend on is unknown; {worktree_route_advice()}"
+            "entries other entries depend on is unknown"
         )
     rows: list[EntryRow] = []
     for row, _pointers in judged:
@@ -915,8 +912,7 @@ def _entry_births(root: Path, names: list[str], notes: list[str]) -> dict[str, f
 
     Read by ``statx`` without following a link. Feeds the maximum-lifetime
     backstop (Plan 00646): past ``max_lifetime_hours`` from birth an entry is
-    due however fresh its mtimes, and is still archived first, never removed
-    unarchived, and never acted on while LIVE. A birth that cannot be read is
+    due however fresh its mtimes, and is still never acted on while LIVE. A birth that cannot be read is
     reported on ``notes`` by name: that entry is judged on its mtimes alone.
     """
     births: dict[str, float | None] = {}

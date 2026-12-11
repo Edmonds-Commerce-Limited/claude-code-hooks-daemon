@@ -1321,7 +1321,7 @@ def _explain_worktree_refusal(
     made with ``ignore_worktree``; only a SAFE one earns a removal step, and never for
     the main checkout, which cannot be removed. The step is ``worktree-reap --reap
     --only <name>``, not a bare ``git worktree remove``: the reaper accepts the same
-    proof, archives the worktree's ``untracked/scratch/`` (which the force-removal
+    proof, permanently deletes the worktree's ``untracked/scratch/`` (which the force-removal
     guard blocks a bare remove on), and deletes the branch with the same engine (#596).
     """
     if not proof.is_safe:
@@ -1339,7 +1339,7 @@ def _explain_worktree_refusal(
             "worktree-reap", "--reap", "--only", shlex.quote(path.name)
         )
         step = (
-            f"run `{reap}`, which archives its untracked/scratch/, removes the worktree "
+            f"run `{reap}`, which permanently deletes its untracked/scratch/, removes the worktree "
             f"and deletes the branch (if it keeps the branch, run `{rerun}`)"
         )
     return replace(refused, detail=f"{refused.detail} ({path}); {proven}; to delete it, {step}")

@@ -138,6 +138,28 @@ class TestExtraForbid:
             BranchesConfig.model_validate(data)
 
 
+class TestRemovedEvacuationQuietMinutes:
+    """A config written for v3.77-v3.79 still loads; the key is ignored with one warning."""
+
+    def test_a_config_that_still_sets_the_removed_key_loads_with_one_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("WARNING"):
+            loaded = BranchesConfig.model_validate({"evacuation_quiet_minutes": 60, "home": ["x"]})
+        assert loaded.home == ["x"]
+        assert not hasattr(loaded, "evacuation_quiet_minutes")
+        assert "evacuation_quiet_minutes" not in loaded.model_dump()
+        warnings = [
+            r.getMessage() for r in caplog.records if "evacuation_quiet_minutes" in r.getMessage()
+        ]
+        assert len(warnings) == 1
+        assert "delete" in warnings[0].lower()
+
+    def test_other_unknown_keys_are_still_rejected_alongside_it(self) -> None:
+        with pytest.raises(ValidationError, match="not_a_key"):
+            BranchesConfig.model_validate({"evacuation_quiet_minutes": 60, "not_a_key": 1})
+
+
 class TestDormancyEffectiveValues:
     def test_presets(self) -> None:
         assert BRANCH_DORMANCY_PRESETS["standard"] == (7, 14, 30)

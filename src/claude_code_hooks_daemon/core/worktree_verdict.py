@@ -11,8 +11,8 @@ reads), and this decides which of the three it adds up to.
 Precedence, first match wins: a foreign-side worktree (another side of a shared
 checkout made it, so only that side can judge it) and an unreadable fact are
 ``human``; a live owner and the reap problems are ``keep``; ignored content a
-removal would lose is ``keep: dirty``; content that is only ``untracked/scratch/``
-is removable once archived, unless the branch is unstarted (``keep: young``).
+removal would lose is ``keep: dirty``; leftovers a merged worktree's removal may delete (scratch, reports, out files)
+are deleted with it, unless the branch is unstarted (``keep: young``).
 """
 
 from __future__ import annotations
@@ -81,10 +81,6 @@ class WorktreeFacts:
     problems_text: str
     #: Paths a removal would lose (:func:`branch_cleanup.worktree_blockers`).
     blockers: Callable[[], Sequence[str]]
-    #: Whether ``blockers`` is scratch alone (:func:`branch_cleanup.scratch_only`: nothing
-    #: dirty, and the one kept ignored entry is ``untracked/scratch/``); asked only when
-    #: ``blockers`` is not empty.
-    scratch_only: Callable[[], bool]
     #: The words for ``blockers`` after ``<name>: `` (:func:`branch_cleanup.blockers_line`).
     describe_blockers: Callable[[Sequence[str]], str]
     #: Why the branch is not proven started-and-merged (:func:`worktree_judging.unstarted_refusal`).
@@ -96,6 +92,9 @@ class WorktreeFacts:
     #: Why a live agent owns it (:func:`agent_ownership.ownership_refusal`).
     held: str | None = None
     foreign_side: bool = False
+    #: Whether every blocker is an untracked or ignored leftover a merged worktree's removal
+    #: may delete (Plan 00657); asked only when ``blockers`` is not empty.
+    disposable: Callable[[Sequence[str]], bool] = lambda _blockers: False
 
 
 @dataclass(frozen=True)
@@ -106,9 +105,10 @@ class WorktreeVerdict:
     detail: str
     keep: KeepReason | None = None
     reasons: tuple[KeepReason, ...] = ()
-    #: The paths a removal would lose; for ``remove`` only the scratch root to archive first.
+    #: The paths a removal would lose; for ``remove`` the leftovers deleted first.
     blockers: tuple[str, ...] = ()
-    scratch_first: bool = False
+    #: The blockers are leftovers deleted outright (never archived) before the removal.
+    dispose_first: bool = False
     foreign_side: bool = False
     #: ``detail`` already starts with the worktree's name (the reap refusal text does).
     names_worktree: bool = False
@@ -216,8 +216,8 @@ def judge_worktree(facts: WorktreeFacts) -> WorktreeVerdict:
     if facts.problems:
         return _problem_keep(facts)
     blockers = tuple(facts.blockers())
-    scratch = bool(blockers) and facts.scratch_only()
-    if blockers and not scratch:
+    disposal = bool(blockers) and facts.disposable(blockers)
+    if blockers and not disposal:
         return WorktreeVerdict(
             VerdictKind.KEEP,
             facts.describe_blockers(blockers),
@@ -225,21 +225,21 @@ def judge_worktree(facts: WorktreeFacts) -> WorktreeVerdict:
             reasons=(KeepReason.DIRTY,),
             blockers=blockers,
         )
-    if scratch:
+    if disposal:
         unstarted = facts.unstarted()
         if unstarted is not None:
             return WorktreeVerdict(
                 VerdictKind.KEEP,
-                f"evacuation refused: {unstarted}; nothing was changed",
+                f"disposal refused: {unstarted}; nothing was changed",
                 keep=KeepReason.YOUNG,
                 reasons=(KeepReason.YOUNG,),
                 blockers=blockers,
             )
     return WorktreeVerdict(
         VerdictKind.REMOVE,
-        facts.describe_blockers(blockers) if scratch else "nothing a removal would lose",
+        facts.describe_blockers(blockers) if disposal else "nothing a removal would lose",
         blockers=blockers,
-        scratch_first=scratch,
+        dispose_first=disposal,
     )
 
 
@@ -249,8 +249,6 @@ class VerdictCounts:
 
     kept: int
     removable: int
-    #: Of ``removable``, those whose scratch is archived first.
-    removable_scratch: int
     human: int
     foreign_side: int
     #: True when the read stopped at its time budget, so the counts are a floor.
@@ -266,7 +264,6 @@ def count_verdicts(
     return VerdictCounts(
         kept=sum(1 for v in found if v.kind is VerdictKind.KEEP),
         removable=len(removable),
-        removable_scratch=sum(1 for v in removable if v.scratch_first),
         human=sum(1 for v in found if v.kind is VerdictKind.HUMAN and not v.foreign_side),
         foreign_side=sum(1 for v in found if v.foreign_side),
         incomplete=incomplete,
@@ -285,8 +282,6 @@ def verdict_summary(counts: VerdictCounts, *, reap_command: str) -> list[str]:
     if nothing_needed and not counts.incomplete:
         return []
     parts = [f"{counts.kept} kept", f"{counts.removable} removable"]
-    if counts.removable_scratch:
-        parts[-1] += f" ({counts.removable_scratch} archives its scratch first, restorable)"
     parts += [f"{counts.human} human", f"{counts.foreign_side} foreign-side"]
     partial = " (partial: the read stopped at its time budget)" if counts.incomplete else ""
     lines = [f"Worktrees: {', '.join(parts)}{partial}."]

@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -40,8 +40,14 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     policy_refusal,
     worktree_blockers,
 )
-from claude_code_hooks_daemon.core.holder_refs import HOLDERS_PREFIX, local_patterns, to_remote
+from claude_code_hooks_daemon.core.holder_refs import (
+    HOLDERS_PREFIX,
+    fetch_holder_refs,
+    local_patterns,
+    to_remote,
+)
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches, matches_any_glob
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import (
     LIST_LIMIT,
@@ -320,6 +326,58 @@ def handed_over(
             )
         )
     return tuple(found)
+
+
+#: A branch name to (local tip, holder ref) when a live remote ref holds that tip.
+HolderProofFn = Callable[[str], "tuple[str, str] | None"]
+
+
+def live_holder_proof(
+    repo: Path,
+    config: BranchesConfig,
+    default: str,
+    *,
+    pr_lookup: Callable[[Path], frozenset[str]] | None = None,
+) -> HolderProofFn:
+    """A branch-name proof that another remote ref holds its tip, read live (Plan 00656).
+
+    The same R1 proof as handed_over, plus the remote's CURRENT tip of the holder: a
+    tracking ref can be stale, so a holder that moved, is gone or cannot be reached
+    proves nothing. Read once, on the first question. Any unreadable input (git, the
+    remote, the open pull requests) means no proof for every branch.
+    """
+    state: dict[str, dict[str, tuple[str, str]]] = {}
+
+    def read() -> dict[str, tuple[str, str]]:
+        lookup = open_pr_branches if pr_lookup is None else pr_lookup
+        if not fetch_holder_refs(repo, config):
+            return {}
+        try:
+            found = handed_over(repo, config, default, keep=lookup(repo))
+        except (HandoverReadError, GhError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="holder proof unavailable, so no branch is proven held",
+                level=logging.WARNING,
+            )
+            return {}
+        live = _live_holders(repo, config) if found else {}
+        if live is None:
+            return {}
+        proven: dict[str, tuple[str, str]] = {}
+        for handover in found:
+            ref = _holder_on_remote(config, handover.holder)
+            if handover.local_tip is not None and live.get(ref) == handover.holder_tip:
+                proven[handover.name] = (handover.local_tip, handover.holder)
+        return proven
+
+    def proof(branch: str) -> tuple[str, str] | None:
+        if "proven" not in state:
+            state["proven"] = read()
+        return state["proven"].get(branch)
+
+    return proof
 
 
 def _twin(name: str, remote_tips: dict[str, str], default: str) -> bool:

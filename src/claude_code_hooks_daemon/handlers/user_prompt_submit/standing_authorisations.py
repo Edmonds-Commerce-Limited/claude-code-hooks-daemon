@@ -93,8 +93,8 @@ AUTHORISATION_SUBAGENT_DELEGATION: Final[str] = "subagent-delegation"
 AUTHORISATION_WORKFLOWS: Final[str] = "workflow-orchestration"
 AUTHORISATION_COMMIT_PUSH_CADENCE: Final[str] = "commit-push-cadence"
 # Plan 00627 R13: running the unconfirmed scratch-apply housekeeping step
-# without asking first. Bounded to that one step: the step is the route that
-# archives every removal and never acts on a kept, in-use or in-TTL entry.
+# without asking first. Bounded to that one step: the step logs every removal
+# and never acts on a kept, in-use or in-TTL entry.
 AUTHORISATION_SCRATCH_EXPIRED_CLEANUP: Final[str] = "scratch-expired-cleanup"
 # Plan 00625: upgrading the daemon to the latest published release unattended.
 AUTHORISATION_DAEMON_AUTO_UPGRADE: Final[str] = "daemon-auto-upgrade"
@@ -159,16 +159,16 @@ _SCRATCH_EXPIRED_CLEANUP_TEXT: Final[str] = (
     f"{_SCRATCH_STEP_COMMAND}` to remove the scratch entries the sweep finds "
     "due, without asking each time. That housekeeping step is the only route "
     "this covers: do not use `rm` or any other command to remove scratch. The "
-    "step archives every entry it removes (restorable with `hooks-daemon "
-    "scratch-sweep restore <archive id>` until the archive's retention ends), "
-    "and, as `scratch-sweep --apply` does, it permanently deletes archives "
-    "already past their retention. It never acts on an entry holding a "
+    "step permanently deletes every entry it removes, with no archive and "
+    "nothing to restore (one event line per entry goes to "
+    "untracked/scratch-disposal-events.jsonl), and removes empty old session "
+    "directories. It never acts on an entry holding a "
     ".scratch-keep marker, an entry inside its TTL, or an entry in use. In use "
     "means a process has its working directory inside it or a recorded "
     "background command names it, so an old, quiet session directory can be "
-    "archived even while its owner is still running elsewhere. Never remove "
-    "scratch yourself. Report what it removed and expired (the counts, entry "
-    "names and archive ids it printed) in your next message. "
+    "deleted even while its owner is still running elsewhere. Never remove "
+    "scratch yourself. Report what it removed (the counts and entry names it "
+    "printed) in your next message. "
     f"This request is recorded in {_CONFIG_LOCATION}, where it can be read "
     "and withdrawn."
 )
@@ -216,8 +216,8 @@ _SCRATCH_EXPIRED_CLEANUP_SHORT: Final[str] = (
     f"for this project — `{_SCRATCH_STEP_COMMAND}` only, never `rm`. It skips "
     ".scratch-keep, in-TTL and in-use entries (in use = a process's working "
     "directory or a recorded background command), so a quiet session directory "
-    "can go while its owner still runs; it also permanently deletes archives "
-    "past retention. Report what it removed in your next message. Recorded in "
+    "can go while its owner still runs. It permanently deletes what it removes; "
+    "there is no archive. Report what it removed in your next message. Recorded in "
     ".claude/hooks-daemon.yaml."
 )
 
