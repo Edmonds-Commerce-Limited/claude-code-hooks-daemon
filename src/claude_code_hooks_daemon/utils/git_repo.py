@@ -28,6 +28,7 @@ import logging
 import os
 import selectors
 import signal
+import stat as stat_module
 import subprocess  # nosec B404 — only ever runs the trusted system ``git`` binary
 import threading
 import time
@@ -926,6 +927,16 @@ def meta_worktree_spec_from_config(
 #: (plus its worktrees' main checkout), so a handful is generous.
 META_SPEC_CACHE_LIMIT: Final[int] = 8
 
+#: A file stamped this recently is never reused: coarse filesystems (and ``os.utime``) let a
+#: same-size edit land in the same timestamp tick, so 2 s covers a 2 s FAT-style granularity.
+META_SPEC_RACY_WINDOW_NS: Final[int] = 2_000_000_000
+
+
+def _now_ns() -> int:
+    """The wall clock in nanoseconds, a seam so tests can inject the time."""
+    return time.time_ns()
+
+
 #: A file's identity as the cache sees it: ``(st_mtime_ns, st_size, st_ino, st_ctime_ns)``.
 #: ``st_ctime_ns`` is the kernel's own change time and cannot be set from user space,
 #: so it catches the same-size edit whose mtime was restored with ``os.utime`` or that
@@ -992,18 +1003,24 @@ def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
         stat = path.stat()
     except OSError:
         return None
-    if not path.is_file():
+    if not stat_module.S_ISREG(stat.st_mode):
         return None
     signature: _FileSignature = (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns)
+    # Git's racy-clean rule: a file stamped within the window of now may still be edited
+    # inside the same timestamp tick, which no signature can show, so it is never reused.
+    racy = _now_ns() - max(stat.st_mtime_ns, stat.st_ctime_ns) < META_SPEC_RACY_WINDOW_NS
     # The checkout as given is part of the key: the spec's worktree path is built from it,
     # so two spellings of one config file must not share a spec.
     key = (main_checkout, path.resolve())
     # The parse runs under the lock so concurrent first callers parse once, not once each.
     with _META_SPEC_LOCK:
         cached = _META_SPEC_CACHE.get(key)
-        if cached is not None and cached[0] == signature:
+        if not racy and cached is not None and cached[0] == signature:
             _META_SPEC_CACHE.move_to_end(key)
             return cached[1]
+        if racy:
+            _META_SPEC_CACHE.pop(key, None)
+            return _parse_meta_worktree_spec(main_checkout, path)
         spec = _parse_meta_worktree_spec(main_checkout, path)
         _META_SPEC_CACHE[key] = (signature, spec)
         _META_SPEC_CACHE.move_to_end(key)
