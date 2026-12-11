@@ -63,26 +63,27 @@ Run A sends 500 events per path, in sequence, in two rounds. It then runs a 500-
 every event once through each path in rotation, and ends with a 60 s idle tail. Run B (instrumented) does one socket
 burst and one forwarder burst.
 
-**Commands** (run from the worktree root). The scripts are in this session's scratch,
-`untracked/scratch/s-20261211T151919Z-437aabf5/phase1/`. They extend Plan 00659's `forwarder_bench.py` and
-`live_bench.py`.
+**Commands** (run from the worktree root). The scripts are committed in
+`CLAUDE/Plan/00658-plugin-system-design/evidence/phase1/`. They extend Plan 00659's `forwarder_bench.py` and
+`live_bench.py`. Raw outputs go to a scratch directory of the reader's choosing (`O=` below).
 
 ```bash
 PY=/workspace/untracked/venv-workspace-py313-ee75a947/bin/python
-S=untracked/scratch/s-20261211T151919Z-437aabf5/phase1
+S=CLAUDE/Plan/00658-plugin-system-design/evidence/phase1
+O=untracked/scratch/<your-session-dir>/phase1
 # Run A: plain daemon (python -m claude_code_hooks_daemon.daemon.cli --project-root . start)
-$PY $S/phase1_bench.py . $S/runA --events 500 --rounds 2 --interleave --tail-s 60
+$PY $S/phase1_bench.py . $O/runA --events 500 --rounds 2 --interleave --tail-s 60
 # Run B: instrumented daemon (audit hook, fsync counters, 2 ms sampler); dumps in runB-ctl/dump-N.json
-$PY $S/phase1_bench.py . $S/runB --instrument $PWD/$S/runB-ctl --events 500 --rounds 1 --paths socket,forwarder --tail-s 10
+$PY $S/phase1_bench.py . $O/runB --instrument $PWD/$O/runB-ctl --events 500 --rounds 1 --paths socket,forwarder --tail-s 10
 # The relay's own RSS: a stub socket holds the reply while /proc/<relay>/status is read
-$PY $S/relay_rss.py $PWD/$S/relay_rss.json 20
+$PY $S/relay_rss.py $PWD/$O/relay_rss.json 20
 # CPU attribution in process (cProfile)
-$PY /workspace/scripts/perf/hot_path_bench.py run --project $PWD --only bash --rounds 40 --profile $S/hot_bash.pstats
+$PY /workspace/scripts/perf/hot_path_bench.py run --project $PWD --only bash --rounds 40 --profile $O/hot_bash.pstats
 ```
 
-Raw outputs are under the same scratch directory: `runA/results.json`, `runB/results.json`,
-`runB-ctl/dump-{0,1,2}.json`, `relay_rss.json`, `hot_bash.pstats` and `hot_bash_top.txt`. Scratch is swept after
-24 hours, so the summaries quoted here are the durable record.
+The original raw outputs (`runA/results.json`, `runB/results.json`, `runB-ctl/dump-{0,1,2}.json`, `relay_rss.json`,
+`hot_bash.pstats` and `hot_bash_top.txt`) were in session scratch, which is swept after 24 hours. They are
+summarised in this report and its JSON, which are the durable record; a rerun writes new ones under `$O`.
 
 ## Results
 
