@@ -139,8 +139,17 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   `RelayDirectSpec` (`install/relay_direct_specs.py`: untracked dir relative from the install layout, timeout from
   `forwarder_generator.client_timeout_ms`): `cmd_settings_merge` (`run_settings_merge`, fresh install and merge),
   `cmd_reconcile_settings`, and `repair_settings_registrations` (also used by the SessionStart registration
-  checker). `install.py` stays stdlib-only and writes the bash form; the settings merge that follows rewrites it.
-  Left open for N+1: flip `EMIT_RELAY_DIRECT_COMMANDS` to True (one line). Review suggestions accepted for now: a forwarder re-run on exit 126/127 after
+  checker). `install.py` stays stdlib-only and writes the bash form; on the legacy `install.sh` path no settings
+  merge follows, which is harmless because the bash form stays valid and the next upgrade converts the file.
+  No specs are built (`{}`, bash form kept, no config loaded) while the flag is off, when the project set
+  `relay_enabled: false`, or when it set `transport.relay_binary` (the relay-direct command cannot honour a
+  configured binary and its exit-127 fallback runs the forwarder with `--no-relay`).
+  MUST FIX BEFORE the flip: `scripts/install/settings_deploy.sh` (`cmp -s "$source" "$target"`) compares the
+  client file with the shipped template, which stays in the bash form, so after the flip every upgrade prints
+  "Your settings.json differs from the daemon's; merging." and takes a backup. The comparison must treat the two
+  command forms as equivalent (or compare against the merge result); not done here because it is a shell change
+  with its own tests, not a small edit.
+  Left open for N+1: that fix, then flip `EMIT_RELAY_DIRECT_COMMANDS` to True (one line). Review suggestions accepted for now: a forwarder re-run on exit 126/127 after
   the relay already exec'd it ends in a second failure, not a wrong allow; a legacy-socket call with no peer is not
   counted in the arrival share.
 - [x] ✅ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read

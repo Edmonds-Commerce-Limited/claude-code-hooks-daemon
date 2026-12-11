@@ -24,6 +24,7 @@ from claude_code_hooks_daemon.config.models import PROJECT_CONFIG_FILE_NAMES, Co
 from claude_code_hooks_daemon.constants.events import wired_event_metas
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.install.forwarder_generator import client_timeout_ms
+from claude_code_hooks_daemon.utils import hook_registration
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.hook_registration import RelayDirectSpec
 
@@ -56,14 +57,27 @@ def _project_config(project_root: Path) -> Config:
 def relay_direct_specs(project_root: Path) -> dict[str, RelayDirectSpec]:
     """One spec per relay-eligible forwarder for the install at ``project_root``.
 
-    Keyed by the forwarder's ``bash_key``.
+    Keyed by the forwarder's ``bash_key``. Empty (so the writers keep the bash
+    form, which honours the project's transport config) when:
+
+    - ``EMIT_RELAY_DIRECT_COMMANDS`` is off: no config is loaded at all, so the
+      SessionStart repair pass stays free of a config read;
+    - the project turned the relay off (``relay_enabled: false``);
+    - the project configured ``transport.relay_binary``: the relay-direct
+      command only knows the default path and the ``HOOKS_DAEMON_RELAY_BINARY``
+      env var, and its exit-127 fallback runs the forwarder with ``--no-relay``,
+      which would skip the configured binary.
     """
-    config = _project_config(project_root)
+    if not hook_registration.EMIT_RELAY_DIRECT_COMMANDS:
+        return {}
+    transport = _project_config(project_root).daemon.transport
+    if not transport.relay_enabled or transport.relay_binary:
+        return {}
     untracked = get_untracked_dir(project_root).relative_to(project_root).as_posix()
     return {
         meta.bash_key: RelayDirectSpec(
             untracked_dir=untracked,
-            timeout_ms=client_timeout_ms(config.daemon.transport, meta.bash_key),
+            timeout_ms=client_timeout_ms(transport, meta.bash_key),
         )
         for meta in wired_event_metas()
         if meta.relay_eligible

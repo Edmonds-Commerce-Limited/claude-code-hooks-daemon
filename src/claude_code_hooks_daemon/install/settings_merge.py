@@ -601,7 +601,7 @@ def run_settings_merge(
         installed = (
             strip_permission_surface(new_default)[0] if omit_permission_surface else new_default
         )
-        if relay_direct is not None and hook_registration.EMIT_RELAY_DIRECT_COMMANDS:
+        if relay_direct and hook_registration.EMIT_RELAY_DIRECT_COMMANDS:
             hooks, _, _, _ = _merge_hooks(
                 installed.get(_HOOKS_KEY),
                 omit_permission_surface=omit_permission_surface,
