@@ -16247,7 +16247,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scratch_actions = parser_scratch_sweep.add_subparsers(dest="scratch_action")
     parser_scratch_restore = scratch_actions.add_parser(
-        "restore", help="Restore an archived entry into the scratch root"
+        "restore", help="Restore an entry from an archive an older version made"
     )
     parser_scratch_restore.add_argument("archive_id", help="The archive id --apply printed")
     parser_scratch_restore.add_argument(

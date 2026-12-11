@@ -242,8 +242,8 @@ def _exit_advice(pool: Pool) -> str:
         keep = daemon_cli_command_for_docs("branch-keep")
         return (
             "A merged branch leaves the pool by being deleted (the sweep above deletes only "
-            "what its proof shows loses nothing, and first archives a merged worktree's "
-            "untracked/scratch/ restorably when nothing in it is kept, protected or in use) "
+            "what its proof shows loses nothing, and permanently deletes a merged worktree's "
+            "untracked/scratch/ with it when nothing in it is kept, protected or in use) "
             f"or kept on purpose with `{keep} <name> --reason ...`."
         )
     if pool == Pool.PARKED:
