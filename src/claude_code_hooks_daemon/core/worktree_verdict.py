@@ -96,6 +96,9 @@ class WorktreeFacts:
     #: Why a live agent owns it (:func:`agent_ownership.ownership_refusal`).
     held: str | None = None
     foreign_side: bool = False
+    #: Whether every blocker is an untracked or ignored leftover a merged worktree's removal
+    #: may delete (Plan 00657); asked only when ``blockers`` is not empty.
+    disposable: Callable[[Sequence[str]], bool] = lambda _blockers: False
 
 
 @dataclass(frozen=True)
@@ -109,6 +112,8 @@ class WorktreeVerdict:
     #: The paths a removal would lose; for ``remove`` only the scratch root to archive first.
     blockers: tuple[str, ...] = ()
     scratch_first: bool = False
+    #: The blockers are leftovers deleted outright (never archived) before the removal.
+    dispose_first: bool = False
     foreign_side: bool = False
     #: ``detail`` already starts with the worktree's name (the reap refusal text does).
     names_worktree: bool = False
@@ -216,7 +221,8 @@ def judge_worktree(facts: WorktreeFacts) -> WorktreeVerdict:
     if facts.problems:
         return _problem_keep(facts)
     blockers = tuple(facts.blockers())
-    scratch = bool(blockers) and facts.scratch_only()
+    disposal = bool(blockers) and facts.disposable(blockers)
+    scratch = bool(blockers) and (disposal or facts.scratch_only())
     if blockers and not scratch:
         return WorktreeVerdict(
             VerdictKind.KEEP,
@@ -239,7 +245,8 @@ def judge_worktree(facts: WorktreeFacts) -> WorktreeVerdict:
         VerdictKind.REMOVE,
         facts.describe_blockers(blockers) if scratch else "nothing a removal would lose",
         blockers=blockers,
-        scratch_first=scratch,
+        scratch_first=scratch and not disposal,
+        dispose_first=disposal,
     )
 
 

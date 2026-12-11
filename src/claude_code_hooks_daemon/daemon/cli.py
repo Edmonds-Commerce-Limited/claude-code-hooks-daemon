@@ -7101,6 +7101,10 @@ def cmd_scratch_sweep(
     repo = get_project_path(getattr(args, "project_root", None))
     config = Config.load_or_default(Config.project_config_path(repo))
     action: str | None = getattr(args, "scratch_action", None)
+    if action == "references":
+        return _scratch_references(repo)
+    if action == "purge-archives":
+        return _scratch_purge_archives(repo, apply=bool(getattr(args, "purge_apply", False)))
     applying = bool(getattr(args, "apply", False))
     root = Path(args.root) if args.root is not None else repo / "untracked" / "scratch"
     if not root.is_absolute():
@@ -7172,6 +7176,89 @@ def cmd_scratch_sweep(
     if args.root is None:
         _record_scratch_inventory(sources, sources.classify(sweep_root))
     return applied
+
+
+def _scratch_references(repo: Path) -> int:
+    """``scratch-sweep references``: tracked files that name a concrete scratch entry (read-only).
+
+    Scratch is deleted when due, so each reference points at something that will be gone:
+    move the file into the plan folder and link that, or remove the reference.
+    """
+    from claude_code_hooks_daemon.docs_qa.checks.scratch_reference import concrete_references
+    from claude_code_hooks_daemon.utils.git_repo import run_git
+
+    listing = run_git(repo, "ls-files", "-z")
+    if listing.returncode != 0:
+        print(
+            f"scratch-sweep references: git ls-files failed: {listing.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return 1
+    found = files = 0
+    for rel in sorted(each for each in listing.stdout.split("\0") if each):
+        path = repo / rel
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+                continue
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "\0" in text:
+            continue
+        hits = concrete_references(text)
+        files += bool(hits)
+        found += len(hits)
+        for line, reference in hits:
+            print(f"{rel}:{line}: {reference}")
+    if not found:
+        print("scratch-sweep references: no tracked file names a scratch entry")
+        return 0
+    print(
+        f"scratch-sweep references: {found} reference(s) in {files} tracked file(s); move each "
+        "file into its plan folder (evidence/ or subagent-reports/) and link that, or remove "
+        "the reference"
+    )
+    return 0
+
+
+def _scratch_purge_archives(repo: Path, *, apply: bool) -> int:
+    """``scratch-sweep purge-archives [--apply]``: empty the archive store (Plan 00657).
+
+    A dry run unless ``apply``. The store lives in the main checkout only. One event
+    line with the count and bytes is appended when it deletes.
+    """
+    from claude_code_hooks_daemon.core.scratch_archive import StoreBusy, StoreRefused
+    from claude_code_hooks_daemon.core.scratch_archive_purge import purge_archives
+    from claude_code_hooks_daemon.core.scratch_deletion import BYTES_PER_MB, EVENTS_FILE_NAME
+
+    if not (repo / ".git").is_dir():
+        print(
+            f"scratch-sweep purge-archives: refused: {repo} is not the main checkout: "
+            "the archive store lives in the main checkout only",
+            file=sys.stderr,
+        )
+        return 1
+    store_path = repo / "untracked" / "scratch-archive"
+    try:
+        report = purge_archives(
+            store_path,
+            apply=apply,
+            events_path=repo / "untracked" / EVENTS_FILE_NAME,
+            now=time.time(),
+        )
+    except (StoreBusy, StoreRefused, OSError) as exc:
+        print(f"scratch-sweep purge-archives: refused: {exc}", file=sys.stderr)
+        return 1
+    noun = "archive" if report.archives == 1 else "archives"
+    size = f"{report.bytes / BYTES_PER_MB:.1f} MB"
+    if apply:
+        print(f"scratch-sweep purge-archives: deleted {report.archives} {noun} ({size}), permanent")
+    else:
+        print(
+            f"scratch-sweep purge-archives: would delete {report.archives} {noun} ({size}); "
+            "dry run, re-run with --apply"
+        )
+    return 0
 
 
 def run_scratch_sweep_apply_step(
@@ -7247,21 +7334,83 @@ def run_scratch_sweep_apply_step(
     blocking = scratch_sweep.blocking_reasons(fresh)
     if blocking:
         return refused("the classification is incomplete: " + "; ".join(blocking))
-    # pressure=None: due entries only, never the in-TTL ones pressure mode would pack.
-    outcome = _scratch_apply_core(sources, sweep_root, None)
-    if isinstance(outcome, str):
-        return refused(outcome)
-    result, sessions = outcome
-    after = sources.classify(sweep_root)
-    _record_scratch_inventory(sources, after)
-    relative = _scratch_relative_root(sources, sweep_root)[1]
-    parts = [(relative, result), *((f"{relative}/{name}", sub) for name, sub in sessions)]
-    _print_unconfirmed_apply(parts)
-    # Issue #608: an entry the apply pass's own walk could not finish was kept, never archived.
-    for root, part in parts:
-        for name in part.deferred:
-            print(f"  deferred: {root}/{name} (its walk did not finish; kept this run)")
+    # Due entries only, never the in-TTL ones. Scratch is deleted outright (Plan 00657).
+    _delete_due_scratch(sources, sweep_root, fresh)
+    _record_scratch_inventory(sources, sources.classify(sweep_root))
     return 0
+
+
+def _delete_due_scratch(sources: "_ScratchSources", sweep_root: Any, report: Any) -> None:
+    """Delete every due top-level entry and session child of ``report``, permanently.
+
+    One progress line and one event line per entry, then a summary. An entry that
+    holds a ``.scratch-keep`` marker, is in use (read fresh just before its deletion),
+    sits in the session directory this session owns, or whose session directory is kept
+    or in use, is left. A REFERENCED verdict does not hold an entry (Plan 00657).
+    No archive store is opened and no lock is taken.
+    """
+    from claude_code_hooks_daemon.core.scratch_archive_apply import ACTIONABLE
+    from claude_code_hooks_daemon.core.scratch_archive_facts import entry_in_use
+    from claude_code_hooks_daemon.core.scratch_deletion import (
+        BYTES_PER_MB,
+        EVENTS_FILE_NAME,
+        run_scratch_deletion,
+    )
+    from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
+    from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
+
+    sources = sources.with_shared_reading()
+    resolved, relative = _scratch_relative_root(sources, sweep_root)
+    events = (sources.store_checkout or sources.repo) / "untracked" / EVENTS_FILE_NAME
+    deletable = ACTIONABLE | {Verdict.REFERENCED}
+    own_session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+
+    def live_in(root: Path, relative_root: str) -> Callable[[str], bool]:
+        def entry_live(name: str) -> bool:
+            sources.discard_shared_reading()
+            return entry_in_use(
+                name,
+                root=root,
+                relative_root=relative_root,
+                reading=sources.cwds(),
+                background=sources.background(),
+            )
+
+        return entry_live
+
+    def due(part: Any) -> list[str]:
+        return [
+            row.name
+            for row in part.rows
+            if row.due and row.verdict in deletable and not is_session_dir_name(row.name)
+        ]
+
+    total = freed = 0
+    passes: list[tuple[Path, str, list[str]]] = [(resolved, relative, due(report))]
+    for sub in report.sessions:
+        name = Path(sub.root).name
+        if (
+            keep_marker_present(Path(sub.root))
+            or (own_session and name.endswith(f"-{own_session}"))
+            or sources.container_live(resolved, relative, name)
+        ):
+            continue
+        passes.append((resolved / name, f"{relative}/{name}", due(sub)))
+    for root, relative_root, names in passes:
+        summary = run_scratch_deletion(
+            root,
+            names,
+            in_use=live_in(root, relative_root),
+            now=sources.wall_clock(),
+            events_path=events,
+            emit=print,
+        )
+        total += summary.deleted
+        freed += summary.freed_bytes
+    print(
+        f"scratch-sweep-apply: deleted {total} entries, {freed / BYTES_PER_MB:.1f} MB freed "
+        "(permanent: scratch is never archived)"
+    )
 
 
 def _project_config(repo: Path) -> Config:
@@ -12522,6 +12671,10 @@ def cmd_worktree_reap(
         one needs a human. The refusals are the actionable output.
     """
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        dispose_leftovers,
+        merged_leftovers_disposable,
+    )
     from claude_code_hooks_daemon.core.worktree_judging import (
         facts_for_state,
         is_other_side,
@@ -12698,6 +12851,9 @@ def cmd_worktree_reap(
                 scratch_only_fn=lambda path: branch_cleanup.scratch_only(
                     path, reap_config.cleanup_after_merge.regenerable
                 ),
+                disposable_fn=lambda path, found: merged_leftovers_disposable(
+                    path, found, run_fn=git
+                ),
                 unstarted=lambda: unstarted_refusal(
                     repo_root,
                     state.branch,
@@ -12760,7 +12916,43 @@ def cmd_worktree_reap(
                 "so nothing was removed"
             )
             continue
-        if verdict.scratch_first:
+        if verdict.dispose_first:
+            # Plan 00657: a proven-merged worktree's leftovers are deleted, never archived.
+            from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
+
+            disposal = (
+                dispose_leftovers(
+                    state.path,
+                    events_path=_daemon_untracked_dir(repo_root) / EVENTS_FILE_NAME,
+                    run_fn=git,
+                )
+                if reap
+                else None
+            )
+            if disposal is None:
+                print(
+                    f"OFFER   {state.name}: --reap deletes its untracked leftovers "
+                    "(permanent, never archived) and removes it"
+                )
+            else:
+                for line in disposal.lines:
+                    print(line)
+                if not disposal.deleted:
+                    refused += 1
+                    continue
+                proof = read_proof(state.path, run_fn=git)
+                if proof is None or proof.tip != state.tip or proof.changed:
+                    refused += 1
+                    print(f"KEEP    {state.name}: it changed while its leftovers were deleted")
+                    continue
+                fresh, fresh_verdict = reread(state)
+                if fresh is None or fresh_verdict is None:
+                    refused += 1
+                    print(f"KEEP    {state.name}: no longer listed as an agent worktree")
+                    continue
+                state, verdict = fresh, fresh_verdict
+                asked = True
+        elif verdict.scratch_first:
             # Plan 00627 Task 6.2: scratch alone may be evacuated. The verdict already
             # holds the sweep's started-and-merged judgement (Plan 00646): "no commit
             # ahead" also fits a worktree that never started.
@@ -15984,9 +16176,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="STEP",
         default=None,
         help="Execute one step in-process instead of printing the pass; only "
-        "scratch-sweep-apply (archives then removes the scratch entries the sweep finds due, "
-        "without confirmation; each is restorable with scratch-sweep restore until retention "
-        "ends, and archives past retention are permanently deleted)",
+        "scratch-sweep-apply (permanently deletes the scratch entries the sweep finds due, "
+        "without confirmation and without an archive; one event line per entry)",
     )
     parser_housekeeping.add_argument(
         "--list",
@@ -16728,6 +16919,17 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         metavar="REQUEST_ID",
         help="The request id `scratch-sweep request` printed",
+    )
+    scratch_actions.add_parser(
+        "references",
+        help="List tracked files that name a concrete untracked/scratch/ entry (read-only)",
+    )
+    parser_scratch_purge = scratch_actions.add_parser(
+        "purge-archives",
+        help="Delete every archive in the store and its index (a dry run unless --apply)",
+    )
+    parser_scratch_purge.add_argument(
+        "--apply", dest="purge_apply", action="store_true", help="Delete them, permanently"
     )
     parser_scratch_status = scratch_actions.add_parser(
         "status",

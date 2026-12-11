@@ -1,0 +1,131 @@
+"""A proven-merged worktree's untracked leftovers are disposable (Plan 00657, #632).
+
+Real git repositories: a main checkout with a linked worktree holding the leftovers the
+issue names (reports, out files, commit-message files, in-TTL scratch).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+    dispose_leftovers,
+    merged_leftovers_disposable,
+)
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.fixture
+def worktree(tmp_path: Path) -> Path:
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    (main / ".gitignore").write_text("untracked/\n.claude/reports/\n")
+    (main / "tracked.txt").write_text("t")
+    _git(main, "add", ".")
+    _git(main, "commit", "-q", "-m", "init")
+    wt = tmp_path / "wt"
+    _git(main, "worktree", "add", "-q", "-b", "wt", str(wt))
+    (wt / "untracked" / "scratch" / "s-x" / "entry").mkdir(parents=True)
+    (wt / "untracked" / "scratch" / "s-x" / "entry" / "a.txt").write_text("in ttl")
+    (wt / "untracked" / "out-1.txt").write_text("out")
+    (wt / ".claude" / "reports").mkdir(parents=True)
+    (wt / ".claude" / "reports" / "r.md").write_text("report")
+    (wt / "commit-msg.txt").write_text("msg")
+    return wt
+
+
+def _blockers(wt: Path) -> tuple[str, ...]:
+    return ("untracked/", ".claude/reports/", "commit-msg.txt")
+
+
+class TestDisposable:
+    def test_leftovers_only_is_disposable(self, worktree: Path) -> None:
+        assert merged_leftovers_disposable(worktree, _blockers(worktree)) is True
+
+    def test_a_modified_tracked_file_is_not(self, worktree: Path) -> None:
+        (worktree / "tracked.txt").write_text("changed")
+        assert merged_leftovers_disposable(worktree, _blockers(worktree)) is False
+
+    def test_a_keep_marker_inside_is_not(self, worktree: Path) -> None:
+        keep = worktree / "untracked" / "scratch" / "s-x" / "entry" / ".scratch-keep"
+        keep.write_text("keep")
+        assert merged_leftovers_disposable(worktree, _blockers(worktree)) is False
+
+    def test_a_git_check_failure_blocker_is_not(self, worktree: Path) -> None:
+        assert merged_leftovers_disposable(worktree, ("<git status failed: x>",)) is False
+
+
+class TestDispose:
+    def test_deletes_every_leftover_and_writes_one_event(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        events = tmp_path / "events.jsonl"
+        result = dispose_leftovers(
+            worktree, events_path=events, process_cwds=lambda: {1: Path("/elsewhere")}
+        )
+        assert result.deleted is True
+        assert not (worktree / "untracked").exists()
+        assert not (worktree / ".claude" / "reports").exists()
+        assert not (worktree / "commit-msg.txt").exists()
+        assert (worktree / "tracked.txt").exists()
+        lines = [json.loads(line) for line in events.read_text().splitlines()]
+        assert len(lines) == 1
+        assert lines[0]["event"] == "worktree-leftovers-delete"
+        assert lines[0]["path"] == str(worktree)
+        assert lines[0]["files"] == 4
+        assert lines[0]["reason"] == "merged-worktree"
+        assert not (tmp_path / "scratch-archive").exists()
+
+    def test_a_live_process_inside_refuses(self, worktree: Path, tmp_path: Path) -> None:
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {7: worktree / "untracked"},
+        )
+        assert result.deleted is False
+        assert "live process" in result.lines[0]
+        assert (worktree / "untracked").exists()
+
+    def test_unreadable_liveness_refuses(self, worktree: Path, tmp_path: Path) -> None:
+        result = dispose_leftovers(worktree, events_path=tmp_path / "e.jsonl", process_cwds=dict)
+        assert result.deleted is False
+        assert (worktree / "untracked").exists()
+
+    def test_a_locked_worktree_refuses(self, worktree: Path, tmp_path: Path) -> None:
+        _git(worktree, "worktree", "lock", str(worktree))
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is False
+        assert "locked" in result.lines[0]
+        assert (worktree / "untracked").exists()
+
+    def test_a_keep_marker_refuses(self, worktree: Path, tmp_path: Path) -> None:
+        (worktree / "untracked" / "scratch" / "s-x" / ".scratch-keep").write_text("keep")
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is False
+        assert "scratch-keep" in result.lines[0]
+        assert (worktree / "untracked").exists()
+
+    def test_tracked_changes_refuse(self, worktree: Path, tmp_path: Path) -> None:
+        (worktree / "tracked.txt").write_text("changed")
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is False
+        assert (worktree / "untracked").exists()

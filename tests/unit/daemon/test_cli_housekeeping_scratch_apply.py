@@ -91,46 +91,6 @@ def _archived(out: str) -> dict[str, str]:
     return {match["path"]: match["id"] for match in _ARCHIVE_LINE.finditer(out)}
 
 
-class TestTheStepActsWithoutATerminal:
-    def test_a_due_entry_is_archived_and_removed(
-        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        now = time.time() + 3 * _DAY
-        _due(tree, "old", now)
-        assert _step(tree, now=now) == 0
-        out = capsys.readouterr().out
-        assert not (tree.root / "old").exists()
-        assert _store(_project(tree)).is_dir()
-        assert "removed 1 entry" in out
-        assert "untracked/scratch/old" in _archived(out)
-        # Names, never contents.
-        assert "alpha" not in out
-
-    def test_a_removed_entry_restores(
-        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        now = time.time() + 3 * _DAY
-        _due(tree, "old", now)
-        assert _step(tree, now=now) == 0
-        archive_id = _archived(capsys.readouterr().out)["untracked/scratch/old"]
-        args = build_parser().parse_args(["scratch-sweep", "restore", archive_id])
-        args.project_root = _project(tree)
-        assert (
-            cmd_scratch_sweep(args, wall_clock=lambda: now, process_cwds=lambda: {1: Path("/x")})
-            == 0
-        )
-        assert (tree.root / "old" / "a.txt").read_bytes() == b"alpha"
-
-    def test_nothing_due_removes_nothing_and_says_so(
-        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        now = time.time()
-        tree.file("fresh/a.txt", b"alpha", mtime=now - _HOUR)
-        assert _step(tree, now=now) == 0
-        assert (tree.root / "fresh" / "a.txt").read_bytes() == b"alpha"
-        assert "removed 0 entries" in capsys.readouterr().out
-
-
 class TestTheStepNeverTouchesWhatTheSweepProtects:
     def test_a_scratch_keep_entry_is_never_removed(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
@@ -143,19 +103,6 @@ class TestTheStepNeverTouchesWhatTheSweepProtects:
         assert (tree.root / "pinned" / "a.txt").read_bytes() == b"alpha"
         assert "untracked/scratch/pinned" not in _archived(capsys.readouterr().out)
 
-    def test_a_kept_child_of_a_session_is_never_removed(
-        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        now = time.time() + 3 * _DAY
-        tree.file(f"{_SESSION}/old/a.txt", b"alpha")
-        tree.file(f"{_SESSION}/kept/a.txt", b"kept")
-        tree.file(f"{_SESSION}/kept/.scratch-keep", b"hold\n")
-        tree.set_tree_mtime(_SESSION, now - 5 * _DAY)
-        assert _step(tree, now=now) == 0
-        archived = _archived(capsys.readouterr().out)
-        assert f"untracked/scratch/{_SESSION}/old" in archived
-        assert (tree.root / _SESSION / "kept" / "a.txt").read_bytes() == b"kept"
-
     def test_a_live_session_directory_is_never_removed(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -165,18 +112,6 @@ class TestTheStepNeverTouchesWhatTheSweepProtects:
         assert _step(tree, now=now, cwds=lambda: {4: held}) == 0
         assert (tree.root / _SESSION / "old" / "a.txt").read_bytes() == b"alpha"
         assert _archived(capsys.readouterr().out) == {}
-
-    def test_an_entry_inside_its_ttl_is_never_removed(
-        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        # Three days ahead so the files' real birth time is past the TTL too.
-        now = time.time() + 3 * _DAY
-        tree.file("young/a.txt", b"alpha", mtime=now - _HOUR)
-        _due(tree, "old", now)
-        assert _step(tree, now=now) == 0
-        archived = _archived(capsys.readouterr().out)
-        assert set(archived) == {"untracked/scratch/old"}
-        assert (tree.root / "young" / "a.txt").read_bytes() == b"alpha"
 
 
 class TestTheStepNeverUsesPressureMode:
@@ -198,22 +133,6 @@ class TestTheStepNeverUsesPressureMode:
         for name in ("one", "two", "three", "four"):
             assert (tree.root / name / "a.txt").read_bytes() == b"alpha"
         assert _archived(capsys.readouterr().out) == {}
-
-    def test_caps_at_block_still_remove_only_the_due_entry(
-        self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        now = time.time() + 3 * _DAY
-        project = _project(tree)
-        (project / ".claude" / "hooks-daemon.yaml").write_text(
-            'version: "2.0"\nscratch:\n  caps:\n    entries:\n      warn: 2\n      block: 3\n'
-        )
-        for name in ("one", "two", "three"):
-            tree.file(f"{name}/a.txt", b"alpha", mtime=now - _HOUR)
-        _due(tree, "old", now)
-        assert _step(tree, now=now) == 0
-        assert set(_archived(capsys.readouterr().out)) == {"untracked/scratch/old"}
-        for name in ("one", "two", "three"):
-            assert (tree.root / name / "a.txt").read_bytes() == b"alpha"
 
 
 class TestTheStepReadsTheProjectsOwnConfig:

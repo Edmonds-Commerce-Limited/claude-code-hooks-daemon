@@ -509,6 +509,68 @@ def remove_claimed(
     return _remove(parent_fd, proof, max_depth=max_depth)
 
 
+def delete_unarchived(parent_fd: int, name: str, *, max_depth: int = DEFAULT_MAX_DEPTH) -> int:
+    """Remove top-level entry ``name`` under ``parent_fd`` with no archive; the count removed.
+
+    The size gate and the merged-worktree disposal (Plan 00657) delete a tree that
+    is too large to archive, so nothing is walked into a listing first: each
+    directory is read once through its descriptor, each name is ``lstat``-ed and
+    never followed, directories are opened ``O_NOFOLLOW`` and must stay on the
+    root's mount. The caller holds no store lock and has already decided the entry
+    may go (keep marker, liveness); this proves nothing about it. Raises
+    :class:`RemoveRefused` when a name vanishes, changes kind or cannot be removed.
+    """
+    check_entry_name(name)
+    info = _lstat_at(parent_fd, name)
+    if not stat.S_ISDIR(info.st_mode):
+        _delete(parent_fd, name, directory=False, inside=False)
+        _fsync(parent_fd)
+        return 1
+    mount = _mount_id(parent_fd)
+    removed = 0
+    stack: list[tuple[int, list[tuple[str, bool]], str]] = []
+    try:
+        root_fd = _open_listed_dir(parent_fd, name, info, mount)
+        stack.append((root_fd, _list_children(root_fd), name))
+        while stack:
+            fd, pending, own_name = stack[-1]
+            if not pending:
+                stack.pop()
+                os.close(fd)
+                if stack:
+                    _delete(stack[-1][0], own_name, directory=True, inside=True)
+                else:
+                    _delete(parent_fd, name, directory=True, inside=False)
+                removed += 1
+                continue
+            leaf, is_dir = pending.pop()
+            child = _lstat_at(fd, leaf)
+            if stat.S_ISDIR(child.st_mode) != is_dir:
+                raise RemoveRefused(f"{leaf!r} changed kind while it was removed")
+            if not is_dir:
+                _delete(fd, leaf, directory=False, inside=True)
+                removed += 1
+                continue
+            if len(stack) >= max_depth:
+                raise RemoveRefused(f"{leaf!r} is deeper than {max_depth} (depth cap)")
+            child_fd = _open_listed_dir(fd, leaf, child, mount)
+            stack.append((child_fd, _list_children(child_fd), leaf))
+    finally:
+        for fd, _pending, _own in stack:
+            os.close(fd)
+    _fsync(parent_fd)
+    return removed
+
+
+def _list_children(dir_fd: int) -> list[tuple[str, bool]]:
+    """``(name, is_directory)`` of each child of ``dir_fd``, links counted as non-directories."""
+    try:
+        with os.scandir(dir_fd) as listing:
+            return [(each.name, each.is_dir(follow_symlinks=False)) for each in listing]
+    except OSError as exc:
+        raise RemoveRefused(f"cannot list a directory: {exc}") from exc
+
+
 def resume_claimed(
     parent_fd: int,
     claimed_name: str,

@@ -136,6 +136,7 @@ def facts_for_state(
     unstarted: Callable[[], str | None],
     run_fn: RunGit = run_git,
     foreign_side: bool = False,
+    disposable_fn: Callable[[Path, Sequence[str]], bool] | None = None,
 ) -> WorktreeFacts:
     """The facts for one collected worktree.
 
@@ -170,6 +171,11 @@ def facts_for_state(
         describe_blockers=lambda found: blockers_line(state.path, found),
         unstarted=unstarted,
         unpushed=lambda: not tip_on_a_remote(state.path, run_fn=run_fn),
+        disposable=(
+            (lambda found: disposable_fn(state.path, found))
+            if disposable_fn is not None
+            else (lambda _found: False)
+        ),
         human=human,
         held=held,
         # A state collected from the other side's record is never judged removable here.

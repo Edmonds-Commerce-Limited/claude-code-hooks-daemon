@@ -506,6 +506,7 @@ def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdi
     scratch alone can be archived (restorably) and then lose nothing (Plan 00646
     Task 2.1, 2.3).
     """
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import merged_leftovers_disposable
     from claude_code_hooks_daemon.core.worktree_verdict import WorktreeFacts, judge_worktree
 
     return judge_worktree(
@@ -518,6 +519,7 @@ def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdi
             describe_blockers=lambda found: blockers_line(path, found),
             unstarted=lambda: None,
             unpushed=lambda: False,
+            disposable=lambda found: merged_leftovers_disposable(path, found),
         )
     )
 
@@ -1242,7 +1244,7 @@ def clean_sweep(
         if held_by is not None:
             worktree = worktree_verdict_of(held_by, config.cleanup_after_merge.regenerable)
             archive_first = evacuate is not None and worktree.scratch_first
-            if worktree.blockers and not archive_first:
+            if worktree.blockers and not archive_first and not worktree.dispose_first:
                 skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers)}")
                 continue
             # What the removal rests on, read now and compared again at the removal.
@@ -1268,7 +1270,17 @@ def clean_sweep(
             skipped.append(f"{name}: {verdict.detail}")
             continue
         if dry_run:
-            if archive_first and evacuate is not None and held_by is not None:
+            if (
+                held_by is not None
+                and worktree_verdict_of(
+                    held_by, config.cleanup_after_merge.regenerable
+                ).dispose_first
+            ):
+                commands.append(
+                    f"would delete the untracked leftovers of {held_by} (permanent, "
+                    "never archived; one event line)"
+                )
+            elif archive_first and evacuate is not None and held_by is not None:
                 # The preview asks the same gate the apply will, so it never
                 # promises an archive the gate would refuse.
                 passes, gate_lines = evacuate(name, held_by, True)
@@ -1419,6 +1431,32 @@ def _apply_in_batches(
     )
 
 
+def _dispose_merged_leftovers(
+    plan: _BulkPlan, name: str, held_by: Path
+) -> tuple[WorktreeProof | None, str | None]:
+    """Delete a proven-merged worktree's leftovers; ``(fresh proof, None)`` or ``(None, why not)``.
+
+    The fresh proof keeps the tip of the plan's proof and requires no tracked change:
+    only the untracked set moved, which is what the deletion is for.
+    """
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import dispose_leftovers
+    from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
+    from claude_code_hooks_daemon.core.worktree_verdict import read_proof
+
+    claimed = _owned_now(plan, name)
+    if claimed is not None:
+        return None, claimed
+    untracked = plan.untracked if plan.untracked is not None else get_untracked_dir(plan.repo)
+    disposal = dispose_leftovers(held_by, events_path=untracked / EVENTS_FILE_NAME)
+    if not disposal.deleted:
+        return None, "; ".join(line.strip() for line in disposal.lines)
+    fresh = read_proof(held_by)
+    planned = plan.proofs.get(name)
+    if fresh is None or planned is None or fresh.tip != planned.tip or fresh.changed:
+        return None, f"{held_by} changed while its leftovers were deleted; it was kept"
+    return fresh, None
+
+
 def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None:
     """One batch: worktrees, local deletes, then one push for the remote copies.
 
@@ -1463,7 +1501,14 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 continue
             # The proof ran long ago; work may have landed in the worktree since.
             regenerable = config.cleanup_after_merge.regenerable
-            if (
+            refreshed: WorktreeProof | None = None
+            if worktree_verdict_of(held_by, regenerable).dispose_first:
+                refreshed, why = _dispose_merged_leftovers(plan, name, held_by)
+                if why is not None:
+                    outcome.skipped.append(f"{name}: {why}")
+                    continue
+                outcome.commands.append(f"deleted the untracked leftovers of {held_by} (permanent)")
+            elif (
                 plan.evacuate is not None
                 and worktree_verdict_of(held_by, regenerable).scratch_first
             ):
@@ -1481,7 +1526,7 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             if remaining:
                 outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
                 continue
-            proof = plan.proofs.get(name)
+            proof = refreshed or plan.proofs.get(name)
             if proof is None:
                 # Fail closed: a removal with nothing to compare against is not proven.
                 outcome.skipped.append(

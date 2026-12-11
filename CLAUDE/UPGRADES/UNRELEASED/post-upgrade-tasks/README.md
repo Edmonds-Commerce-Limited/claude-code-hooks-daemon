@@ -87,7 +87,7 @@ This file's lower half should list the tasks currently in this directory, so an 
 
 <!-- BEGIN TASK INDEX — regenerate when adding/removing tasks -->
 
-_No tasks are queued for the next release._
+- `01-purge-the-scratch-archive-store.md` — delete the old scratch archive tars and clear tracked references to scratch entries (recommended)
 
 <!-- END TASK INDEX -->
 
