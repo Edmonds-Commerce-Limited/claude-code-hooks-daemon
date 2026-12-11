@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.config.models import DaemonConfig
+from claude_code_hooks_daemon.constants.protocol import RELAY_DAEMON_ROOT_ENV
 from claude_code_hooks_daemon.daemon import server
 from claude_code_hooks_daemon.daemon.arrival_path import (
     ArrivalCounter,
@@ -34,7 +35,6 @@ from claude_code_hooks_daemon.daemon.arrival_path import (
     forwarder_share_line,
 )
 from claude_code_hooks_daemon.daemon.server import HooksDaemon
-from claude_code_hooks_daemon.install.forwarder_generator import RELAY_DAEMON_ROOT_ENV
 
 
 class TestClassify:

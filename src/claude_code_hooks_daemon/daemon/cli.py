@@ -76,6 +76,7 @@ from claude_code_hooks_daemon.core.release_authorise import (
 )
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.daemon import paths as daemon_paths
+from claude_code_hooks_daemon.daemon.arrival_path import forwarder_share_line
 from claude_code_hooks_daemon.daemon.enforcement import (
     enforce_single_daemon,
     live_discovered_daemon,
@@ -2122,6 +2123,9 @@ def cmd_health(args: argparse.Namespace) -> int:
     print(f"Requests processed: {stats.get('requests_processed', 0)}")
     print(f"Average latency: {stats.get('avg_processing_time_ms', 0):.2f}ms")
     print(f"Errors: {stats.get('errors', 0)}")
+    share_line = forwarder_share_line(result.get("arrival_paths", {}))
+    if share_line is not None:
+        print(share_line)
 
     total_handlers = sum(handlers.values())
     print(f"\nHandlers registered: {total_handlers}")

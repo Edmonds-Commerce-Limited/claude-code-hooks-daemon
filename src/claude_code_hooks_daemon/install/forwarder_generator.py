@@ -37,7 +37,11 @@ from claude_code_hooks_daemon.constants.events import (
     relay_ineligible_bash_keys,
     wired_event_metas,
 )
-from claude_code_hooks_daemon.constants.protocol import HookInputField, RawTextReply
+from claude_code_hooks_daemon.constants.protocol import (
+    RELAY_DAEMON_ROOT_ENV,
+    HookInputField,
+    RawTextReply,
+)
 from claude_code_hooks_daemon.daemon.paths import EVENTS_DIR_LOCATION_SUFFIX, get_untracked_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
@@ -62,10 +66,6 @@ REPAIR_INSTALL_VERB: Final[str] = "repair-install"
 INIT_REPAIR_HINT: Final[str] = (
     f"run .claude/hooks-daemon/bin/hooks-daemon {REPAIR_INSTALL_VERB} from the project root"
 )
-
-#: Carries the daemon root to hooks-relay. Twin of ``DAEMON_ROOT_ENV`` in
-#: relay/hooks_relay.rs.
-RELAY_DAEMON_ROOT_ENV: Final[str] = "HOOKS_DAEMON_RELAY_DAEMON_ROOT"
 
 #: Set by the relay guard when a daemon is listening but the relay binary
 #: cannot run, naming that binary; init.sh captures it into the request so the
