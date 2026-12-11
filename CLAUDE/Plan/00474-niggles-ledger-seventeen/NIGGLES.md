@@ -10887,3 +10887,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: MEDIUM. A release can look blocked when it is not.
 
 **Status**: ⬜ Open. Wanted: count only plans whose status is live, or flag a stale In Progress with its own message rather than counting it as a blocker.
+
+### N944 — a daemon restart auto-commits regenerated CLAUDE.md guidance onto local main during a merge freeze
+
+**Source**: Plan 00650 teammate seat (claude-code-hooks-daemon.4), 2026-12-11, at the coordinator's request.
+
+**Evidence**: `bin/hooks-daemon restart` on a clean local `main` that had been fast-forwarded to `origin/main` created commit `a767edf3e` ("Auto: hooks daemon regenerated CLAUDE.md handler guidance") on local `main`. `batch/v3.79.1` was parked with "main frozen until then" at the time. The commit is left unpushed on that checkout's local `main`, so local `main` now diverges from `origin/main` (ahead 1) and can no longer fast-forward.
+
+**Severity**: LOW. Nothing reached the remote, but an automatic commit on the frozen default branch is a surprise, and the divergence breaks the next `--ff-only` update.
+
+**Status**: ⬜ Open. Wanted: the regeneration does not commit onto the default branch (or not while a release freeze is recorded), or it leaves the change uncommitted with a notice.
