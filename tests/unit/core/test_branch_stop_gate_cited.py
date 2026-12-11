@@ -182,6 +182,25 @@ class TestOverCapExit:
         assert with_unknown.reason is not None
         assert with_unknown.reason == without.reason
 
+    def test_a_failing_reading_keeps_the_stop_blocked(
+        self, repo: Path, untracked: Path, over_cap: None
+    ) -> None:
+        def boom() -> tuple[str, ...]:
+            raise RuntimeError("teamchat down")
+
+        decision = decide_stop(
+            repo,
+            _config(),
+            untracked,
+            session_id=SESSION,
+            agent_id=None,
+            handoff=False,
+            now=1_000_000.0,
+            waiting_headlines=boom,
+        )
+        assert decision.reason is not None
+        assert StopCheck.OVER_CAP.value in decision.reason
+
     def test_the_bus_is_not_consulted_when_nothing_is_over_cap(
         self, repo: Path, untracked: Path
     ) -> None:

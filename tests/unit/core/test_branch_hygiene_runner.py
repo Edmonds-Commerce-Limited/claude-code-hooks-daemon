@@ -174,6 +174,24 @@ class TestTheAutomaticScratchStepIsBoundedAndSessionAware:
         assert calls == []
         assert result == ScratchApplyResult()
 
+    def test_an_unreadable_config_is_logged_and_the_step_stays_enabled(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from claude_code_hooks_daemon.core import branch_hygiene_runner
+
+        def unreadable(_repo: Path) -> object:
+            raise ValueError("bad yaml")
+
+        monkeypatch.setattr(branch_hygiene_runner, "project_config", unreadable)
+        calls = self._capture(monkeypatch)
+        with caplog.at_level("WARNING"):
+            branch_hygiene_runner.apply_expired_scratch_quietly(tmp_path, "sess-1")
+        assert len(calls) == 1
+        assert "config could not be read" in caplog.text
+
     def test_the_switch_defaults_on(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from claude_code_hooks_daemon.core.branch_hygiene_runner import (
             apply_expired_scratch_quietly,

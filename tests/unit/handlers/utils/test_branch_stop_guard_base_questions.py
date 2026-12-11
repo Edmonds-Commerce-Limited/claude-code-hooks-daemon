@@ -141,8 +141,9 @@ class TestWaitingHeadlines:
         assert _stop(resolver, bus)._waiting_headlines(PAYLOAD) is None
         assert bus.asked == []
 
-    def test_a_raising_resolver_is_unknown(self) -> None:
-        assert _stop(_BoomResolver(), _Bus({}))._waiting_headlines(PAYLOAD) is None
+    def test_a_raising_resolver_propagates_to_the_gate_which_keeps_the_block(self) -> None:
+        with pytest.raises(RuntimeError):
+            _stop(_BoomResolver(), _Bus({}))._waiting_headlines(PAYLOAD)
 
 
 class TestHandlePassesTheReading:

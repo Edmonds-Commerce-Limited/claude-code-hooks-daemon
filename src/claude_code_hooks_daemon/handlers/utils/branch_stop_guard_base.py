@@ -108,33 +108,26 @@ class BranchStopGuardBase(StopHandlerBase):
     def _waiting_headlines(self, hook_input: dict[str, Any]) -> tuple[str, ...] | None:
         """Headlines of the waiting human questions of every team this seat holds.
 
-        ``None`` is "unknown" and gives no exit: no team, an unresolved seat, no team
-        whose questions can be read, or any fault. A team that cannot be read (a seat
-        that is only a worker there gets exit 11) is skipped, so it neither blocks
-        nor grants an exit. Only ever consulted for a stop that would be blocked.
+        ``None`` is "unknown" and gives no exit: no team, an unresolved seat, or no team
+        whose questions can be read. A team that cannot be read (a seat that is only a
+        worker there gets exit 11) is skipped, so it neither blocks nor grants an exit.
+        A fault raises; the gate (:func:`core.branch_stop_gate.decide_stop`) catches it
+        and keeps the stop blocked. Only ever consulted for a stop that would be blocked.
         """
-        try:
-            signals = SessionSignals.from_hook_input(hook_input)
-            resolver = (
-                self._resolver if self._resolver is not None else shared_resolver(self._team_seat)
-            )
-            context = resolver.resolve(signals)
-            teams = context.teams_held() if context.state is SeatState.RESOLVED else ()
-            headlines: list[str] = []
-            readable = 0
-            for team in teams:
-                answer = self._bus.waiting_questions(team, signals)
-                if isinstance(answer, BusUnreadable):
-                    continue
-                readable += 1
-                headlines.extend(question.headline for question in answer)
-        except Exception as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason="the waiting questions could not be read, so there is no over-cap exit",
-            )
-            return None
+        signals = SessionSignals.from_hook_input(hook_input)
+        resolver = (
+            self._resolver if self._resolver is not None else shared_resolver(self._team_seat)
+        )
+        context = resolver.resolve(signals)
+        teams = context.teams_held() if context.state is SeatState.RESOLVED else ()
+        headlines: list[str] = []
+        readable = 0
+        for team in teams:
+            answer = self._bus.waiting_questions(team, signals)
+            if isinstance(answer, BusUnreadable):
+                continue
+            readable += 1
+            headlines.extend(question.headline for question in answer)
         return tuple(headlines) if readable else None
 
     def _project_root(self) -> Path:

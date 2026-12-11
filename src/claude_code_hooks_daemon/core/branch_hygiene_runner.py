@@ -69,7 +69,13 @@ def apply_expired_scratch_quietly(repo: Path, session_id: str | None) -> Scratch
     """
     try:
         enabled = project_config(repo).scratch.sweep.auto_apply
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch hygiene: the scratch config could not be read; the step stays "
+            "enabled so the core refuses it by name",
+        )
         enabled = True
     if not enabled:
         return ScratchApplyResult()

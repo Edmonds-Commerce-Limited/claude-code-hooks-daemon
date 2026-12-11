@@ -400,7 +400,16 @@ def _without_cited_over_cap(
     over_cap = [f for f in blocking if f.check == StopCheck.OVER_CAP]
     if waiting_headlines is None or not over_cap:
         return blocking
-    headlines = waiting_headlines()
+    try:
+        headlines = waiting_headlines()
+    except Exception as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="the waiting questions could not be read, so there is no over-cap exit "
+            "and the stop stays blocked",
+        )
+        return blocking
     if headlines is None:
         return blocking
     if not all(any(branch_cited(f.branch, h) for h in headlines) for f in over_cap):
