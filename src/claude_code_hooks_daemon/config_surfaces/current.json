@@ -218,6 +218,13 @@
       "model": "BranchForceRemovalConfig",
       "open": false
      },
+     "holder_namespaces": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
+     },
      "home": {
       "items": {
        "kind": "scalar",

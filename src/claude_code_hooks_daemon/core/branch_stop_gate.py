@@ -5,7 +5,7 @@ what a stop handler returns: a deny reason (at most ``MAX_STOP_BLOCKS`` times
 per stopping identity, after which the guard gives way and records the branches
 (as left unpushed when unpushed commits are a branch's only finding, otherwise as
 abandoned); stops refused only on own harness-directory branches have a second
-budget of the same size) and context lines. The main thread also gets a once-an-hour line
+budget of the same size until Plan 00656 R4 dropped the hand-over) and context lines. The main thread also gets a once-an-hour line
 naming branches idle at the noisy dormancy stage or later. Both handlers share
 this function so the rules cannot drift apart.
 """
@@ -22,8 +22,7 @@ from typing import Any, Final
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
-from claude_code_hooks_daemon.core.agent_ownership import ownership_refusal, running_holds
-from claude_code_hooks_daemon.core.branch_cleanup import linked_worktree_records, sweep_clean_line
+from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventory,
     BranchInventoryError,
@@ -33,7 +32,6 @@ from claude_code_hooks_daemon.core.branch_inventory import (
 from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding, judge_stop
 from claude_code_hooks_daemon.core.branch_sweep import dormant_action
-from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_load import (
     LiveAgent,
@@ -56,10 +54,8 @@ NOISY_INTERVAL_SECONDS: Final[float] = 3600.0
 RELEASE_STATE_FILENAME: Final[str] = "release-state.json"
 
 _MAIN_KEY: Final[str] = "main"
-#: State keys: the main block counter, and the one for stops refused only on newly
-#: judged own harness-directory branches (each capped at ``MAX_STOP_BLOCKS``).
+#: State key: the block counter (capped at ``MAX_STOP_BLOCKS``).
 _BLOCKS_KEY: Final[str] = "blocks"
-_HARNESS_BLOCKS_KEY: Final[str] = "blocks_harness"
 _NOISY_STAGES: Final[frozenset[DormancyStage]] = frozenset(
     {DormancyStage.NOISY, DormancyStage.BLOCK}
 )
@@ -211,84 +207,6 @@ def _worktree_context(
             branches,
             budget_seconds=min(branches.sweep.budget_ms / 1000, Timeout.STOP_WORKTREE_LINE_BUDGET),
         )
-    )
-
-
-@dataclass(frozen=True)
-class HandOver:
-    """Who a coordinator stop hands over, read from ONE worktree listing and queue read.
-
-    ``handed`` is what this stop hands over. ``newly_judged`` maps each branch the
-    stopping thread touched itself whose only hold is the harness ``.claude/worktrees/``
-    directory to that worktree: handed over before Plan 00618 B-2, judged now. Its
-    refusals draw on a separate counter so the main one matches the pre-B-2 gate.
-    """
-
-    handed: frozenset[str]
-    newly_judged: dict[str, Path]
-
-
-def _hand_over(repo: Path, untracked: Path, *, own: frozenset[str]) -> HandOver:
-    """Branches a live agent owns, by :func:`agent_ownership.ownership_refusal`.
-
-    The coordinator cannot finish these. A branch is owned when a ``running``
-    work-queue record names it (or the worktree it is checked out in, in whatever
-    spelling), or when its linked worktree is locked by git or sits under the harness's
-    ``.claude/worktrees/`` directory, where a plain background sub-agent works with no
-    work-queue record. The harness-directory signal is not honoured for a branch in
-    ``own`` (the stopping thread touched it itself): that branch is handed over only on
-    the holds ``worktree-reap`` honours, a queue record or a git lock (Plan 00618 B-2),
-    and is reported in ``newly_judged``. When the worktrees cannot be listed only the
-    queue's branch names apply and nothing is newly judged; an unreadable queue
-    contributes nothing, so every finding stands.
-    """
-    holds = running_holds(untracked, repo)
-    try:
-        records = linked_worktree_records(repo)
-    except RuntimeError as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason="branch_stop_guard: the worktrees cannot be listed, so only branches a "
-            "running work-queue record names are handed over",
-        )
-        return HandOver(holds.branches, {})
-    owned: set[str] = set()
-    newly_judged: dict[str, Path] = {}
-    for name, record in records.items():
-        if ownership_refusal(name, record.path, locked=record.locked, holds=holds) is None:
-            continue
-        held = ownership_refusal(
-            name, record.path, locked=record.locked, holds=holds, harness_directory=False
-        )
-        if name not in own or held is not None:
-            owned.add(name)
-        else:
-            newly_judged[name] = record.path
-    return HandOver(holds.branches | owned, newly_judged)
-
-
-def _hold_remedies(finding: StopFinding, worktree: Path) -> StopFinding:
-    """``finding`` with remedies that never commit inside a live agent's worktree."""
-    queue_add = daemon_cli_command_for_docs(
-        "work-queue",
-        "add",
-        "<agent-name>",
-        "--worktree",
-        str(worktree),
-        "--branch",
-        finding.branch,
-        "--brief",
-        "...",
-    )
-    return replace(
-        finding,
-        commands=(
-            f"if an agent is still working in it, hand it over: git worktree lock {worktree}",
-            f"or give that agent a running work-queue record: {queue_add}",
-            "if no agent works in it, it is this session's own work: finish it from inside "
-            "that worktree like any other branch",
-        ),
     )
 
 
@@ -497,22 +415,10 @@ def decide_stop(
     )
     state_file = state_path(untracked, session_id, STATE_KIND, agent_id or _MAIN_KEY)
     state = read_state(state_file)
-    # N581: the coordinator cannot finish a branch a live agent owns (a running queue
-    # record, or a locked or harness-directory worktree), so it is handed over, not left
-    # behind. A branch it touched itself needs a queue record or a lock (Plan 00618 B-2).
-    # A sub-agent's own stop is still judged in full.
-    over_to = (
-        _hand_over(repo, untracked, own=judgement.own)
-        if agent_id is None
-        else HandOver(frozenset(), {})
-    )
-    handed = over_to.handed
-    newly = over_to.newly_judged
-    findings = [
-        _hold_remedies(f, newly[f.branch]) if f.branch in newly else f
-        for f in judgement.findings
-        if f.branch not in handed
-    ]
+    # Plan 00656 R4: no branch is handed over to a running agent. A work-queue record,
+    # a lock or a harness directory is a claim, and a claim never counts: every branch
+    # is merged, parked or open, read from git.
+    findings = list(judgement.findings)
     blocking = [f for f in findings if not f.advisory]
     advisory = [f for f in findings if f.advisory]
     flying, live = _live_reading(
@@ -526,10 +432,9 @@ def decide_stop(
         now=now,
     )
     # Only the dirty finding is the live agent's; any other finding on its branch (a
-    # push, a merged leftover, a cap) is still owed. A newly judged harness branch
-    # already names only hold remedies; keep them.
+    # push, a merged leftover, a cap) is still owed.
     blocking = [
-        f if f.branch in newly else _shared_tree_remedies(f, live)
+        _shared_tree_remedies(f, live)
         for f in blocking
         if not (f.check == StopCheck.DIRTY and f.branch in flying)
     ]
@@ -538,22 +443,15 @@ def decide_stop(
         + (f" ({f.note})" if f.note else "")
         for f in advisory
     ]
-    over = sorted({f.branch for f in judgement.findings if f.branch in handed})
-    if over:
-        context.append("Branches handed over to running agents (not abandoned): " + ", ".join(over))
     context.extend(_in_flight_line(name, agents) for name, agents in flying.items())
     state_changed = _record_in_flight(state, flying)
     reason: str | None = None
     if blocking and branches.stop_guard.mode == "warn":
         context.extend(f"Branch left behind: {f.branch}: {f.check.value}" for f in blocking)
     elif blocking:
-        # Plan 00618 B-2: a stop refused ONLY on newly judged branches counts on its own
-        # capped counter; any other refusal is one the pre-B-2 gate made too, and counts
-        # on the main counter, which therefore matches that gate stop for stop.
-        key = _HARNESS_BLOCKS_KEY if all(f.branch in newly for f in blocking) else _BLOCKS_KEY
-        blocks = _int(state.get(key))
+        blocks = _int(state.get(_BLOCKS_KEY))
         if blocks < MAX_STOP_BLOCKS:
-            state[key] = blocks + 1
+            state[_BLOCKS_KEY] = blocks + 1
             reason = _deny_reason(blocking, judgement.tips, block=blocks + 1, handoff=handoff)
         else:
             context.extend(_record_given_way(state, blocking))

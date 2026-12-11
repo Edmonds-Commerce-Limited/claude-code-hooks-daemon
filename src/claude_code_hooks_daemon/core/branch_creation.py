@@ -82,6 +82,7 @@ from claude_code_hooks_daemon.core.branch_stacks import (
     stack_line,
 )
 from claude_code_hooks_daemon.core.branch_stacks import open_work_charge as charge_streams
+from claude_code_hooks_daemon.core.holder_refs import local_patterns
 from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, matches_any_glob
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -522,10 +523,13 @@ def _merged_refnames(
     if not targets:
         return set()
     namespaces = [_HEADS.rstrip("/"), f"{_REMOTES}{config.remote}"]
+    # A tip held by a copy of a remote holder ref (refs/archive/* by default, refreshed
+    # by the hygiene run) is handed over too (Plan 00656 R1), so it is not open work.
+    holders = _holder_copies(repo, config)
     result = run_git(
         repo,
         "for-each-ref",
-        *(f"--merged={target}" for target in targets),
+        *(f"--merged={target}" for target in (*targets, *holders)),
         "--format=%(refname)",
         *namespaces,
         timeout=branch_metadata_timeout(),
@@ -536,6 +540,24 @@ def _merged_refnames(
     merged = {line for line in result.stdout.splitlines() if line}
     merged -= _unstarted_refnames(repo, config, refs, default, merged)
     return merged | _proven_refnames(repo, config, refs, targets, merged)
+
+
+def _holder_copies(repo: Path, config: BranchesConfig) -> list[str]:
+    """The local copies of the remote's non-branch holder refs; empty when none or unreadable."""
+    patterns = local_patterns(config)
+    if not patterns:
+        return []
+    listed = run_git(
+        repo,
+        "for-each-ref",
+        "--format=%(refname)",
+        *patterns,
+        timeout=branch_metadata_timeout(),
+    )
+    if listed.returncode != 0:
+        logger.info("branch_creation: holder copies unreadable: %s", listed.stderr.strip())
+        return []
+    return [ref for ref in listed.stdout.splitlines() if ref]
 
 
 def _unstarted_refnames(
@@ -1250,6 +1272,7 @@ def creation_report(
     stacks = _open_stacks(repo, config, refs, default, groups)
     open_count = charge_streams(stacks, config.wip.stack_max_depth)
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
+    open_over_cap = config.wip.mode != "off" and open_count > config.effective_wip_cap()
     duplicates = (
         _duplicates(new_name, all_groups, config.remote)
         if new_name and config.duplicates.mode == "warn"
@@ -1315,8 +1338,9 @@ def creation_report(
         )
     if blocking:
         lines, fixes = _dormancy_deny_lines(blocking, moment, worktrees)
+        # Plan 00656 R3: under the open cap nothing refuses a creation; dormancy is advice.
         sections.append(
-            ReportSection(RuleID.BRANCH_DORMANT, True, True, tuple(lines), tuple(fixes))
+            ReportSection(RuleID.BRANCH_DORMANT, open_over_cap, True, tuple(lines), tuple(fixes))
         )
     elif noisy:
         context = tuple(_dormancy_context_lines(noisy, moment, worktrees))
@@ -1340,8 +1364,10 @@ def creation_report(
         sections.append(
             ReportSection(
                 RuleID.BRANCH_MERGED_POOL,
-                # Same as the parked pool: at the cap it warns, over it or stale it refuses.
-                config.merged.mode == "block"
+                # Same as the parked pool: at the cap it warns, over it or stale it refuses,
+                # but only while the open pool is over its cap (Plan 00656 R3).
+                open_over_cap
+                and config.merged.mode == "block"
                 and (len(merged) > config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)),
                 True,
                 tuple(lines),

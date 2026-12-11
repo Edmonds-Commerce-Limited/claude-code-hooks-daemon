@@ -560,9 +560,8 @@ class TestMergedPool:
         verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
         assert "are over the cap" in "\n".join(verdict.lines)
 
-    def test_a_stale_merged_branch_still_denies_when_the_pool_is_only_at_cap(
-        self, repo: Path
-    ) -> None:
+    def test_a_stale_merged_branch_is_named_when_the_pool_is_only_at_cap(self, repo: Path) -> None:
+        """Under the open cap it warns rather than refuses (Plan 00656 R3)."""
         tip = _merged_distinct(repo, "a")
         labels = {
             "a": {
@@ -576,15 +575,14 @@ class TestMergedPool:
         verdict = creation_verdict(
             repo, _config(merged={"cap": 1}), "fresh", labels=labels, now=NOW
         )
-        assert verdict.decision == "deny"
-        assert verdict.rule_id == RuleID.BRANCH_MERGED_POOL
+        assert verdict.decision == "warn"
+        assert "neither deleted nor kept" in "\n".join(verdict.lines)
 
-    def test_merged_over_cap_denies_with_its_own_rule_and_clean_line(self, repo: Path) -> None:
+    def test_merged_over_cap_warns_under_the_open_cap_with_its_clean_line(self, repo: Path) -> None:
         for name in ("a", "b", "c"):
             _keep(repo, _merged_distinct(repo, name), name, days_ago=1)
         verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
-        assert verdict.decision == "deny"
-        assert verdict.rule_id == RuleID.BRANCH_MERGED_POOL
+        assert verdict.decision == "warn"
         text = "\n".join(verdict.lines)
         assert "Merged branches: 3 (cap 2, branches.merged.cap)" in text
         assert "branch-sweep --clean" in text
@@ -624,11 +622,11 @@ class TestMergedPool:
             "allow"
         )
 
-    def test_a_stale_label_denies_under_the_cap(self, repo: Path) -> None:
+    def test_a_stale_label_is_named_under_the_cap(self, repo: Path) -> None:
         tip = _merged_distinct(repo, "a")
         labels = {"a": {"group": "merged", "stale": "true", "local_tip": tip}}
         verdict = creation_verdict(repo, _config(), "fresh", labels=labels, now=NOW)
-        assert verdict.rule_id == RuleID.BRANCH_MERGED_POOL
+        assert verdict.decision == "warn"
         text = "\n".join(verdict.lines)
         assert "stale" in text.lower() and "branches.merged.max_age_days" in text
         assert "neither deleted nor kept" in text
@@ -652,7 +650,8 @@ class TestMergedPool:
         tip = _merged_distinct(repo, "a")
         labels = {"a": {"group": "merged", "stale": "true", "local_tip": tip, "remote_tip": None}}
         verdict = creation_verdict(repo, _config(), "fresh", labels=labels, now=NOW)
-        assert verdict.rule_id == RuleID.BRANCH_MERGED_POOL
+        assert verdict.decision == "warn"
+        assert "neither deleted nor kept" in "\n".join(verdict.lines)
 
     def test_a_moved_branch_counts_as_open_work(self, repo: Path) -> None:
         old_tip = _unique(repo, "one")

@@ -1,9 +1,8 @@
 """Say how full the branch pools are on tool calls (Plan 00619 Task 1.3).
 
-The warning ladder (:mod:`core.branch_ladder`) for the PreToolUse event. Warn
-and strong pressure is said once per session per pool and level; very strong
-pressure (90 percent of the block point by default) is said on EVERY tool call,
-with no rate limit, until the pool drops below it. Context only: this handler
+The warning ladder (:mod:`core.branch_ladder`) for the PreToolUse event. Each
+level is said once per session and pool, and said again only when the pool's
+count or branch ledger changes (Plan 00656 R5). Context only: this handler
 never denies, never terminates the chain and changes nothing any guard decides.
 
 It reads the project root's pools (it does not follow ``cd``), through a short
