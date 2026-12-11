@@ -16,12 +16,16 @@ import pytest
 
 from claude_code_hooks_daemon.core.release_authorise import (
     AUTHORISATION_FILE,
+    GRANT_USES_FILE,
     LEDGER_FILE,
     MAX_AGE_MS,
+    USED_AUTHORISATION_FILE,
     ReleaseAuthoriseError,
     authorise,
+    consume_authorisation,
     invoke_line,
     main_checkout_root,
+    parse_grant,
     parse_release_args,
     run_teamchat_verify,
 )
@@ -136,14 +140,74 @@ class TestParseReleaseArgs:
             "",
             "release patch",
             " /release patch",
-            "hi\n/release patch",
+            "hi\n  /release patch",
             "/releases patch",
             "/releasepatch",
         ],
     )
-    def test_first_line_must_start_with_release(self, text: str) -> None:
+    def test_a_message_with_no_release_line_refuses(self, text: str) -> None:
         with pytest.raises(ReleaseAuthoriseError, match="/release"):
             parse_release_args(text)
+
+    def test_the_no_release_line_refusal_names_the_line_to_send(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="on a line of its own"):
+            parse_release_args("ok, go ahead")
+
+
+class TestReleaseLineAnywhere:
+    """#646 part A: the first line that parses fully as `/release` authorises."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("hi\n/release patch", ["patch"]),
+            ("Approved, ship it.\n\n/release minor accept-wip\nthanks", ["minor", "accept-wip"]),
+            ("/release the next minor once it lands\n/release minor", ["minor"]),
+            ("/release minor\n/release minor", ["minor"]),
+            ("/release minor accept-wip\r\nmore", ["minor", "accept-wip"]),
+        ],
+    )
+    def test_a_later_line_parses(self, text: str, expected: list[str]) -> None:
+        assert parse_release_args(text) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "> /release major\n/release patch",
+            "  > /release major\n/release patch",
+            "```\n/release major\n```\n/release patch",
+            "~~~text\n/release major\n~~~\n/release patch",
+        ],
+    )
+    def test_quoted_and_fenced_lines_are_ignored(self, text: str) -> None:
+        assert parse_release_args(text) == ["patch"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "> /release patch",
+            "```\n/release patch\n```",
+            "```\n/release patch",
+        ],
+    )
+    def test_only_a_quoted_or_fenced_release_line_refuses(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="on a line of its own"):
+            parse_release_args(text)
+
+    def test_two_parseable_lines_that_disagree_refuse_naming_both(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError) as caught:
+            parse_release_args("/release patch\nactually\n/release minor accept-wip")
+        message = str(caught.value)
+        assert "/release patch" in message
+        assert "/release minor accept-wip" in message
+
+    def test_prose_only_release_lines_report_the_first_lines_reason(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="unrecognised word 'the'"):
+            parse_release_args("/release the next minor\n/release please")
+
+    def test_an_invalid_release_line_refuses_even_when_another_parses(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="hotfix"):
+            parse_release_args("/release minor hotfix\n/release patch")
 
 
 class TestRefusals:
@@ -416,3 +480,356 @@ class TestRunTeamchatVerify:
             with pytest.raises(ReleaseAuthoriseError, match="argument"):
                 run_teamchat_verify(event_id, team)
         run.assert_not_called()
+
+
+class TestConsumeAuthorisation:
+    """#646 part B: the authorisation is used up when Stage 0 passes, not before."""
+
+    def _write(self, root: Path, event_id: str = EVENT_ID) -> Path:
+        path = root / AUTHORISATION_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "event_id": event_id,
+                    "args": ["patch"],
+                    "sent_ms": NOW_MS - 60_000,
+                    "valid_until_ms": NOW_MS + MAX_AGE_MS,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    def test_renames_the_file_to_used(self, tmp_path: Path) -> None:
+        path = self._write(tmp_path)
+        consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+        assert not path.exists()
+        used = tmp_path / USED_AUTHORISATION_FILE
+        assert json.loads(used.read_text(encoding="utf-8"))["event_id"] == EVENT_ID
+
+    def test_accepts_the_teamchat_token_form(self, tmp_path: Path) -> None:
+        self._write(tmp_path)
+        consume_authorisation(tmp_path, f"teamchat:{EVENT_ID}", now_ms=NOW_MS)
+        assert (tmp_path / USED_AUTHORISATION_FILE).exists()
+
+    def test_another_event_refuses_and_keeps_the_file(self, tmp_path: Path) -> None:
+        path = self._write(tmp_path, "$someone-else")
+        with pytest.raises(ReleaseAuthoriseError, match="another event"):
+            consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+        assert path.exists()
+
+    def test_a_missing_file_refuses(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="missing"):
+            consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+
+    def test_an_unreadable_file_refuses_and_keeps_it(self, tmp_path: Path) -> None:
+        path = tmp_path / AUTHORISATION_FILE
+        path.parent.mkdir(parents=True)
+        path.write_text("not json", encoding="utf-8")
+        with pytest.raises(ReleaseAuthoriseError, match="unreadable"):
+            consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+        assert path.exists()
+
+    def test_a_second_consume_refuses(self, tmp_path: Path) -> None:
+        self._write(tmp_path)
+        consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+        with pytest.raises(ReleaseAuthoriseError, match="missing"):
+            consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+
+
+def _stamp(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=UTC).strftime("%Y-%m-%dT%H:%MZ")
+
+
+_HOUR_MS = 3600 * 1000
+#: Minute precision: the grant names its expiry to the minute.
+_UNTIL_MS = (NOW_MS + 48 * _HOUR_MS) // 60_000 * 60_000
+
+
+def _grant_text(spec: str = "minor accept-wip", until_ms: int = _UNTIL_MS) -> str:
+    return f"Standing approval for the weekend.\n/release grant {spec} until {_stamp(until_ms)}"
+
+
+def _authorise_grant(
+    root: Path,
+    args: list[str] | None,
+    *,
+    text: str | None = None,
+    sent_ms: int = NOW_MS - 60_000,
+    now_ms: int = NOW_MS,
+) -> Any:
+    return authorise(
+        event_id=EVENT_ID,
+        team=TEAM,
+        allowed_teams=(TEAM,),
+        root=root,
+        now_ms=now_ms,
+        verify=_runner(_record(text=text or _grant_text(), sent_ms=sent_ms)),
+        requested_args=args,
+    )
+
+
+class TestParseGrant:
+    """#646 part C: the standing-grant line."""
+
+    def test_a_minimal_grant(self) -> None:
+        grant = parse_grant(_grant_text())
+        assert grant is not None
+        assert grant.bumps == frozenset({"minor"})
+        assert grant.accept_wip is True
+        assert grant.until_ms == _UNTIL_MS
+        assert grant.uses == 1
+
+    def test_several_bumps_and_uses(self) -> None:
+        grant = parse_grant(_grant_text("minor,patch uses 3"))
+        assert grant is not None
+        assert grant.bumps == frozenset({"minor", "patch"})
+        assert grant.accept_wip is False
+        assert grant.uses == 3
+
+    def test_a_message_without_a_grant_line(self) -> None:
+        assert parse_grant("/release minor accept-wip") is None
+
+    def test_a_quoted_grant_line_does_not_count(self) -> None:
+        assert parse_grant(f"> /release grant minor until {_stamp(_UNTIL_MS)}") is None
+
+    @pytest.mark.parametrize(
+        ("spec", "reason"),
+        [
+            ("minro accept-wip", "minor, patch"),
+            ("minor acept-wip", "accept-wip"),
+            ("major", "minor, patch"),
+            ("minor hotfix", "accept-wip"),
+            ("3.80.0", "minor, patch"),
+            ("minor uses 0", "uses"),
+            ("minor uses many", "uses"),
+            ("minor uses 11", "uses"),
+        ],
+    )
+    def test_a_misspelt_or_out_of_scope_grant_refuses_naming_the_spellings(
+        self, spec: str, reason: str
+    ) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match=reason):
+            parse_grant(_grant_text(spec))
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "/release grant minor",
+            "/release grant minor until tomorrow",
+            "/release grant minor until 2026-12-13",
+            "/release grant until 2026-12-13T23:59Z",
+        ],
+    )
+    def test_a_grant_without_a_valid_expiry_or_bump_refuses(self, line: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="until"):
+            parse_grant(line)
+
+
+class TestStandingGrant:
+    """#646 part C: each release under a grant names the grant and fits its scope."""
+
+    def test_a_use_writes_the_usual_authorisation_file(self, tmp_path: Path) -> None:
+        accepted = _authorise_grant(tmp_path, ["minor", "accept-wip"])
+        state = json.loads((tmp_path / AUTHORISATION_FILE).read_text(encoding="utf-8"))
+        assert accepted.args == ["minor", "accept-wip"]
+        assert state["event_id"] == EVENT_ID
+        assert state["args"] == ["minor", "accept-wip"]
+        assert state["grant"] is True
+        assert state["authorised_by"] == f"teamchat:{EVENT_ID}"
+        assert state["sent_ms"] == NOW_MS
+        assert state["valid_until_ms"] == min(_UNTIL_MS, NOW_MS + MAX_AGE_MS)
+
+    def test_the_window_ends_at_the_grant_expiry_when_sooner(self, tmp_path: Path) -> None:
+        until = (NOW_MS + 2 * _HOUR_MS) // 60_000 * 60_000
+        _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor", until))
+        state = json.loads((tmp_path / AUTHORISATION_FILE).read_text(encoding="utf-8"))
+        assert state["valid_until_ms"] == until
+
+    def test_a_grant_needs_the_release_args(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="--args"):
+            _authorise_grant(tmp_path, None)
+
+    @pytest.mark.parametrize(
+        "args",
+        [["patch"], ["major"], ["minor", "hotfix"], ["3.80.0"], [], ["accept-wip"]],
+    )
+    def test_args_outside_the_grant_refuse(self, tmp_path: Path, args: list[str]) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="grant"):
+            _authorise_grant(tmp_path, args)
+        assert not (tmp_path / AUTHORISATION_FILE).exists()
+
+    def test_accept_wip_needs_the_grant_to_allow_it(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="accept-wip"):
+            _authorise_grant(tmp_path, ["minor", "accept-wip"], text=_grant_text("minor"))
+
+    def test_an_expired_grant_refuses(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="expired"):
+            _authorise_grant(tmp_path, ["minor"], now_ms=_UNTIL_MS)
+
+    def test_a_grant_older_than_a_day_still_authorises_before_its_expiry(
+        self, tmp_path: Path
+    ) -> None:
+        accepted = _authorise_grant(tmp_path, ["minor"], sent_ms=NOW_MS - 30 * _HOUR_MS)
+        assert accepted.args == ["minor"]
+
+    def test_a_window_longer_than_seven_days_refuses(self, tmp_path: Path) -> None:
+        until = (NOW_MS + 8 * 24 * _HOUR_MS) // 60_000 * 60_000
+        with pytest.raises(ReleaseAuthoriseError, match="7 days"):
+            _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor", until))
+
+    def test_a_stopped_attempt_does_not_use_the_grant(self, tmp_path: Path) -> None:
+        _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor"))
+        again = _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor"))
+        assert again.args == ["minor"]
+
+    def test_a_consumed_use_counts_against_the_grant(self, tmp_path: Path) -> None:
+        _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor"))
+        consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+        with pytest.raises(ReleaseAuthoriseError, match="used"):
+            _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor"))
+
+    def test_a_grant_of_two_uses_allows_a_second_release(self, tmp_path: Path) -> None:
+        text = _grant_text("minor uses 2")
+        _authorise_grant(tmp_path, ["minor"], text=text)
+        consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+        _authorise_grant(tmp_path, ["minor"], text=text)
+        consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+        with pytest.raises(ReleaseAuthoriseError, match="used"):
+            _authorise_grant(tmp_path, ["minor"], text=text)
+
+    def test_a_plain_release_message_refuses_args_it_did_not_ask_for(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="args"):
+            _authorise_grant(tmp_path, ["minor"], text="/release patch")
+
+    def test_a_plain_release_message_accepts_its_own_args(self, tmp_path: Path) -> None:
+        accepted = _authorise_grant(tmp_path, ["patch"], text="/release patch")
+        assert accepted.args == ["patch"]
+
+
+class TestHoldWordsOffLineOne:
+    """#646 review ruling 3: a /release line off line 1 needs a message with no hold words."""
+
+    def test_line_one_is_accepted_even_with_a_hold_word_later(self) -> None:
+        assert parse_release_args("/release patch\nnot the hotfix, the normal one") == ["patch"]
+
+    @pytest.mark.parametrize(
+        "word",
+        [
+            "not",
+            "NOT",
+            "don't",
+            "don\u2019t",
+            "do not",
+            "never",
+            "Hold",
+            "wait",
+            "stop",
+            "cancel",
+            "abort",
+            "later",
+            "shouldn't",
+            "won't",
+            "isn\u2019t",
+        ],
+    )
+    def test_a_later_release_line_with_a_hold_word_elsewhere_refuses(self, word: str) -> None:
+        text = f"the agent suggested:\n/release major\nplease {word} run it"
+        with pytest.raises(ReleaseAuthoriseError, match="line 1"):
+            parse_release_args(text)
+
+    def test_the_refusal_names_the_line_to_send(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="'/release major' as line 1"):
+            parse_release_args("hmm\n/release major\ndo not")
+
+    def test_a_bare_no_is_not_a_hold_word(self) -> None:
+        assert parse_release_args("no rush, whenever you're ready:\n/release minor") == ["minor"]
+
+    def test_a_hold_word_inside_another_word_does_not_count(self) -> None:
+        text = "ok, nothing else is waiting:\n/release minor\nstopwatch notes"
+        assert parse_release_args(text) == ["minor"]
+
+    def test_a_later_grant_line_with_a_hold_word_refuses(self) -> None:
+        text = f"thinking:\n/release grant minor until {_stamp(_UNTIL_MS)}\nwait for me"
+        with pytest.raises(ReleaseAuthoriseError, match="line 1"):
+            parse_grant(text)
+
+    def test_a_question_mark_is_not_a_release(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError):
+            parse_release_args("/release ?")
+
+
+class TestGrantNits:
+    def test_two_grant_lines_refuse(self) -> None:
+        stamp = _stamp(_UNTIL_MS)
+        with pytest.raises(ReleaseAuthoriseError, match="two"):
+            parse_grant(f"/release grant minor until {stamp}\n/release grant patch until {stamp}")
+
+    @pytest.mark.parametrize("extra", ["until 2026-12-20T00:00Z", "uses 2", "accept-wip"])
+    def test_a_repeated_keyword_refuses(self, extra: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="more than once"):
+            parse_grant(_grant_text(f"minor accept-wip uses 1 {extra}"))
+
+    def test_the_grant_record_keeps_the_message_time(self, tmp_path: Path) -> None:
+        _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor"), sent_ms=NOW_MS - 5_000)
+        state = json.loads((tmp_path / AUTHORISATION_FILE).read_text(encoding="utf-8"))
+        assert state["message_sent_ms"] == NOW_MS - 5_000
+        assert state["grant_uses"] == 1
+
+
+class TestConsumeIsAtomic:
+    """#646 review findings 2 and 3: consume re-checks the window and the uses, under one lock."""
+
+    def test_an_expired_file_is_not_consumed(self, tmp_path: Path) -> None:
+        _authorise(tmp_path)
+        state = json.loads((tmp_path / AUTHORISATION_FILE).read_text(encoding="utf-8"))
+        with pytest.raises(ReleaseAuthoriseError, match="window"):
+            consume_authorisation(tmp_path, EVENT_ID, now_ms=state["valid_until_ms"])
+        assert (tmp_path / AUTHORISATION_FILE).exists()
+
+    def test_a_file_stamped_in_the_future_is_not_consumed(self, tmp_path: Path) -> None:
+        _authorise(tmp_path)
+        state = json.loads((tmp_path / AUTHORISATION_FILE).read_text(encoding="utf-8"))
+        with pytest.raises(ReleaseAuthoriseError, match="window"):
+            consume_authorisation(tmp_path, EVENT_ID, now_ms=state["sent_ms"] - 1)
+
+    def test_two_consumes_of_a_one_use_grant_let_exactly_one_win(self, tmp_path: Path) -> None:
+        _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor"))
+        pending = (tmp_path / AUTHORISATION_FILE).read_text(encoding="utf-8")
+        consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+        # A second file written before the first consume landed (the race).
+        (tmp_path / AUTHORISATION_FILE).write_text(pending, encoding="utf-8")
+        with pytest.raises(ReleaseAuthoriseError, match="used up"):
+            consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+        assert (tmp_path / AUTHORISATION_FILE).exists()
+
+    def test_a_corrupt_grant_ledger_fails_closed(self, tmp_path: Path) -> None:
+        _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor"))
+        (tmp_path / GRANT_USES_FILE).write_text("{not json\n", encoding="utf-8")
+        with pytest.raises(ReleaseAuthoriseError, match="corrupt"):
+            consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+
+
+class TestPendingApprovalIsKept:
+    """#646 review finding 5: a live approval for another event is never overwritten."""
+
+    def test_a_grant_use_does_not_overwrite_a_pending_plain_approval(self, tmp_path: Path) -> None:
+        authorise(
+            event_id="$plain",
+            team=TEAM,
+            allowed_teams=(TEAM,),
+            root=tmp_path,
+            now_ms=NOW_MS,
+            verify=_runner(_record(id="$plain", text="/release patch")),
+        )
+        with pytest.raises(ReleaseAuthoriseError, match="pending"):
+            _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor"))
+        state = json.loads((tmp_path / AUTHORISATION_FILE).read_text(encoding="utf-8"))
+        assert state["event_id"] == "$plain"
+
+    def test_an_expired_pending_file_may_be_replaced(self, tmp_path: Path) -> None:
+        stale = {"event_id": "$old", "sent_ms": 1, "valid_until_ms": 2}
+        (tmp_path / AUTHORISATION_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / AUTHORISATION_FILE).write_text(json.dumps(stale), encoding="utf-8")
+        assert _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor")).args == ["minor"]
