@@ -302,7 +302,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "`*-backup`) is told to archive under `refs/archive/<name>` "
             "instead, since pools count only branches; a worktree created inside "
             "another worktree is told the main checkout is where it is created, never "
-            "nested."
+            "nested. With `branches.mode: single-branch` there are no pools: every named "
+            "creation is denied (`R-BRANCH-SINGLE-BRANCH-MODE`) and only an isolated "
+            "Agent dispatch is allowed."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

@@ -402,7 +402,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             raise BranchCapError(
                 f"Branch rule {rule} refused this: {names} passed "
                 f"`branches.ephemeral_ttl_hours` ({self._branches.ephemeral_ttl_hours}) without "
-                f"landing on `{default}`. Land each one (fast-forward or true merge into "
+                f"landing on `{default}`. Land each one (`git merge --no-ff` into "
                 f"`{default}`, then remove its worktree), or evacuate its work with "
                 f"`{daemon_cli_command_for_docs('explain-rule', rule)}` as the guide.",
                 rule,
@@ -750,7 +750,11 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             "`./scripts/setup_worktree.sh` — never symlink `untracked/venv` to "
             "the main checkout's, whose editable install points at main's `src/`: "
             "the tests would then run against main's code, and the suite refuses "
-            "to start against another checkout's source." + self._seeding_guidance()
+            "to start against another checkout's source.\n\n"
+            "With `branches.mode: single-branch` the branch pools are not consulted; a "
+            "new worktree is refused while a sub-agent branch is past "
+            "`branches.ephemeral_ttl_hours` without landing (`git merge --no-ff`) on the "
+            "default branch." + self._seeding_guidance()
         )
 
     def _seeding_guidance(self) -> str:

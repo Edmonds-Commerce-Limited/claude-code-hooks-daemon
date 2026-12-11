@@ -334,6 +334,9 @@ def ladder_notice(
     the pools or the labels yields no lines (silence), never an exception that a
     caller, or the handler chain in strict mode, could turn into a deny.
     """
+    if config.single_branch:
+        # Plan 00654: a single-branch repository has no branch pools to fill.
+        return []
     try:
         labels = read_labels(repo / LABELS_RELATIVE_PATH)
         pressures = (

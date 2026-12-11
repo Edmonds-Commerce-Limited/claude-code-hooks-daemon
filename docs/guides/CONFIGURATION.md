@@ -422,6 +422,22 @@ branches:
     block_days: 10 # optional per-stage override
 ```
 
+### Single-branch repositories (`branches.mode`)
+
+`branches.mode` is `feature-branch` (default, everything above) or `single-branch`. A single-branch repository is worked on its default branch only: commit there and push.
+
+- Pushing the default branch is allowed with no cited approval (`human_approval_check`), and `ancestry_preserving_merge` lets direct commits through as `allow_direct_commits: true` does. Squash routes, fast-forward landings and re-landings stay refused.
+- Every named branch creation is denied under `R-BRANCH-SINGLE-BRANCH-MODE`. An `Agent` dispatch with `isolation: "worktree"` is allowed: its branch is a daemon-made sub-agent branch, which must land on the default branch with `git merge --no-ff` within `branches.ephemeral_ttl_hours` (default `24`, minimum `1`). While one is past that age and not landed, the next worktree is refused and a stop that touched it is held.
+- The pools, their caps and the ladder notices do not apply. The stop guard judges the default branch (as `stop_guard.include_default` does), so unpushed commits on it hold the stop; a sub-agent branch is never told to push. The SessionStart summary lists only branches that should not exist.
+- `git_upstream_checker` defaults to `auto-pull` unless its `mode` is set.
+- Setting the mode is the project owner's decision: the session-start guard-drift report names it like `allow_direct_commits`. It cannot be combined with `worktree.merge_to_main_requires_human_approval: true`.
+
+```yaml
+branches:
+  mode: single-branch
+  ephemeral_ttl_hours: 24
+```
+
 ### Parking a branch
 
 `bin/hooks-daemon branch-park <name> --reason "<text>"` writes an empty commit with `Parked-Reason` and `Parked-By` trailers at the branch tip (no checkout), then pushes the branch with a plain fast-forward `git push`. A parked branch is exempt from the dormancy stages and moves from the open-work count to the parked pool (below). A failed push is reported with the command to retry and exits 3; the local park stands, and a branch only the remote holds is kept in a local branch the same way. Until the push lands the branch counts as parked, not open, though the remote copy is behind it. A later commit on the branch ends the park; the next session start and `branch-sweep` print `Park cleared: <name> (<reason>)` once. And `bin/hooks-daemon branch-park --clear <name>` writes an `Unparked` commit to restart the clock without a code change. Re-parking an already-parked branch needs a new reason: the same reason exits 2.

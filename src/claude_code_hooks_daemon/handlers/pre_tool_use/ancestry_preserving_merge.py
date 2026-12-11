@@ -422,6 +422,17 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
     def _default_for(self, repo: Path) -> str | None:
         return resolve_default_branch(self._branches, repo)
 
+    @property
+    def _direct_commits_allowed(self) -> bool:
+        """``allow_direct_commits``, or ``branches.mode: single-branch`` (Plan 00654).
+
+        Choosing single-branch mode is the owner's decision that work is committed
+        on the default branch and pushed, so it lets direct commits through as the
+        option does, and nothing else: squash routes, fast-forward landings and
+        re-landings stay refused.
+        """
+        return self._allow_direct_commits or self._branches.single_branch
+
     def _plan_dir(self) -> str:
         layout = self._project_layout
         return layout.plan_dir if layout is not None else DEFAULT_PLAN_DIR
@@ -485,7 +496,7 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         is a remote that moved since the last fetch, which ``pre_push_finding``
         refuses whole rather than listing commits against a stale base.
         """
-        if self._allow_direct_commits:
+        if self._direct_commits_allowed:
             return []
         found: dict[str, DirectCommit] = {}
         for _default, local_sha, remote_sha in self._default_updates(repo, lines):
@@ -521,7 +532,7 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         landing leaves behind and which should be rebased before it lands.
         """
         commits: list[DirectCommit] = []
-        if not self._allow_direct_commits:
+        if not self._direct_commits_allowed:
             rule = self._rules_by_id[RuleID.GIT_PUSH_NON_MERGE_DEFAULT]
             for default, _local_sha, remote_sha in self._default_updates(repo, lines):
                 if not self._has_commit(repo, remote_sha):
@@ -585,7 +596,7 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             return (RuleID.GIT_MERGE_FF_DEFAULT, "Would fast-forward: " + "; ".join(landings)), None
         commits: list[DirectCommit] = []
         remote = self._branches.remote
-        if not self._allow_direct_commits:
+        if not self._direct_commits_allowed:
             moved = default_moved_before_push(command, cwd, self._default_for, remote)
             if moved:
                 detail = _MOVED_BEFORE_PUSH + "; ".join(moved)
@@ -593,7 +604,7 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         ranges = pushed_default_ranges(command, cwd, self._default_for, remote)
         if not ranges:
             return None, None
-        if not self._allow_direct_commits:
+        if not self._direct_commits_allowed:
             commits = direct_commits_in_ranges(ranges, self._policy())
         relanded = relandings_in_ranges(ranges, self._policy())
         return self._push_finding(commits, relanded), reland_advisory(relanded, ranges[0].default)
@@ -733,7 +744,8 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             "`options.allow_direct_commits: true`, lets direct commits through the push "
             "guard and nothing else; it is off by default and is switched on "
             "only with the owner's approval for this repository -- never by an "
-            "agent.\n\n"
+            "agent. `branches.mode: single-branch` (also the owner's choice) lets "
+            "direct commits through the same way.\n\n"
             "**Not covered**: a squash or rebase merge pressed in the GitHub web "
             "UI; the daemon sees tool calls, not browser clicks, which is why the "
             "forge settings themselves matter; and a `gh api` body sent with "

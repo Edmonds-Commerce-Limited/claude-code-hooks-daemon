@@ -666,7 +666,9 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
             "the seat and cites the same way. The cite is checked with `teamchat verify "
             "<id> --room questions`. `mode: advise` only reports (it allows every "
             "refusal); `mode: block` denies. A session with no team seat is never affected. "
-            "Disabled by default pending the owner's review; enable it with `enabled: true`."
+            "Disabled by default pending the owner's review; enable it with `enabled: true`. "
+            "With `branches.mode: single-branch`, a plain push of the default branch and a "
+            "true or fast-forward merge of a daemon-made sub-agent branch need no cite."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

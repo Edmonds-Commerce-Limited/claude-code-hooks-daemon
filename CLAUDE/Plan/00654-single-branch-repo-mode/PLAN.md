@@ -151,14 +151,23 @@ evacuation path that exists today.
 
 ### Phase 3: Stop and hygiene
 
-- [ ] ⬜ **Task 3.1**: Stop guards: default branch judged; sub-agent ephemeral branch judged as
-  landed-or-within-TTL, never "push it".
-- [ ] ⬜ **Task 3.2**: `branch_sweep`, pool advisors, `git_upstream_checker` mode default.
+- [x] ✅ **Task 3.1**: Stop guards: default branch judged; sub-agent ephemeral branch judged as
+  landed-or-within-TTL, never "push it". Overdue: `StopCheck.EPHEMERAL_UNLANDED`, fixed by
+  `git merge --no-ff`; pool pressure is not judged (`test_branch_stop_guard_single_branch.py`).
+- [x] ✅ **Task 3.2**: `branch_sweep`, pool advisors, `git_upstream_checker` mode default.
+  `ladder_notice` is silent, so every pool advisor is; the summary is `single_branch_lines`
+  (`test_single_branch_hygiene.py`).
+- [x] ✅ **Task 3.3** (found in Task 3.2): `ancestry_preserving_merge` (Plan 00655, merged
+  while this plan was open) refused every direct push to the default branch. Single-branch mode
+  now lets direct commits through as `allow_direct_commits` does; fast-forward landings stay
+  refused, so every landing fix names `git merge --no-ff`. Setting the mode is reported by the
+  guard-drift check as an owner-only switch.
 
 ### Phase 4: Docs and dogfood
 
-- [ ] ⬜ **Task 4.1**: Document the mode in the branch config docs and `explain-handler` text of
-  each changed handler; example config.
+- [x] ✅ **Task 4.1**: Document the mode in the branch config docs and `explain-handler` text of
+  each changed handler; example config (`docs/guides/CONFIGURATION.md`,
+  `examples/single_branch/hooks-daemon.yaml`, release callout 004, config-changes v3.81.0).
 - [ ] ⬜ **Task 4.2**: Acceptance tests for the push-allowed and branch-refused cases; a client-mode
   test in a scratch single-branch repository.
 

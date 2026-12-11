@@ -56,6 +56,7 @@ from claude_code_hooks_daemon.core.branch_sweep import (
     effective_wip_cap,
     report_json,
     session_summary,
+    single_branch_lines,
 )
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.ownership import OwnershipHint
@@ -238,6 +239,9 @@ class BranchSweepHandler(SessionStartHandlerBase):
     def _branch_lines(self, hook_input: dict[str, Any]) -> list[str]:
         """The branch summary lines, or none."""
         root = self._get_project_root()
+        if self._branches.single_branch:
+            # Plan 00654: no pools to summarise; only branches that should not exist.
+            return single_branch_lines(root, self._branches)
         legacy = self._legacy_options()
         try:
             inventory = build_inventory(root, self._branches)

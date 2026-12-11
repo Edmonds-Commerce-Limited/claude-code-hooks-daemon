@@ -7,7 +7,10 @@ asks a human to approve every merge into it contradicts itself.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from claude_code_hooks_daemon.config.models import (
@@ -68,3 +71,10 @@ class TestMergeApprovalContradiction:
             {"worktree": {"merge_to_main_requires_human_approval": True}}
         )
         assert config.worktree.merge_to_main_requires_human_approval is True
+
+
+class TestShippedExample:
+    def test_the_single_branch_example_config_loads_in_single_branch_mode(self) -> None:
+        example = Path(__file__).parents[3] / "examples" / "single_branch" / "hooks-daemon.yaml"
+        config = Config.model_validate(yaml.safe_load(example.read_text(encoding="utf-8")))
+        assert config.branches.single_branch is True

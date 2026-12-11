@@ -48,6 +48,7 @@ from claude_code_hooks_daemon.core.branch_park import (
 from claude_code_hooks_daemon.core.branch_records import touched_by_session
 from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_reflog, reflog_args
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
+from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -102,6 +103,7 @@ class StopCheck(StrEnum):
     META_UNCOMMITTED = "uncommitted plan work in the meta worktree"
     META_UNPUSHED = "unpushed commits on the meta branch"
     OVERDUE_KEEP = "kept for completion and overdue"
+    EPHEMERAL_UNLANDED = "sub-agent branch past its TTL and not landed"
 
 
 @dataclass(frozen=True)
@@ -222,9 +224,65 @@ def _scope(touches: dict[str, set[str]], agent_id: str | None) -> tuple[set[str]
 
 
 def _judgeable(record: BranchRecord | None, config: BranchesConfig) -> bool:
+    """Whether the stop judges ``record``; single-branch mode judges the default as ``include_default`` does."""
     if record is None or record.local_tip is None or record.state in _NEVER_JUDGED:
         return False
-    return config.stop_guard.include_default or record.state not in _LINES
+    return (
+        config.stop_guard.include_default
+        or config.single_branch
+        or record.state not in _LINES
+    )
+
+
+def _ephemeral_record(repo: Path, name: str) -> bool:
+    """Whether ``name`` is a daemon-made sub-agent branch; an unreadable record is not."""
+    try:
+        return is_ephemeral(repo, name)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_stop_guard: the creator record of {name} is unreadable, so it is "
+            "judged as an ordinary branch",
+        )
+        return False
+
+
+def _ephemeral_findings(
+    repo: Path, record: BranchRecord, inventory: BranchInventory, config: BranchesConfig
+) -> tuple[list[StopFinding], bool]:
+    """Single-branch mode (Plan 00654): a sub-agent branch is landed or inside its TTL.
+
+    It is never told to push: pushing a throwaway branch to a single-branch remote
+    is the branching the mode exists to avoid. Past the TTL and not on the default
+    branch, landing it holds the stop. An unreadable default or record judges nothing.
+    """
+    default = inventory.default_branch
+    if default is None:
+        return [], False
+    try:
+        overdue = expired_unlanded(
+            repo, default, ttl_hours=config.ephemeral_ttl_hours, now=time.time()
+        )
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch_stop_guard: the ephemeral branch records are unreadable, so the "
+            "sub-agent branch is not judged",
+        )
+        return [], False
+    if record.name not in {branch.name for branch in overdue}:
+        return [], True
+    name = shlex.quote(record.name)
+    commands = [f"on {shlex.quote(default)}: git merge --no-ff {name}"]
+    if record.worktree is not None:
+        commands.append(f"git worktree remove {shlex.quote(str(record.worktree))}")
+    commands.append(f"git branch -d {name}")
+    finding = StopFinding(
+        record.name, StopCheck.EPHEMERAL_UNLANDED, record.local_tip or "", tuple(commands)
+    )
+    return [finding], True
 
 
 def _merged_commands(
@@ -741,7 +799,7 @@ def _branch_findings(
         # Judged only for a branch this session or sub-agent touched (or, for the
         # coordinator, owns), so it is the owner's stop that is held.
         findings.append(_expired_park_finding(record, advisory=False))
-    if full and not subagent and not handoff:
+    if full and not subagent and not handoff and not config.single_branch:
         findings.extend(_pressure_findings(record, inventory, config))
     if full:
         dirty = _is_dirty(record, budget)
@@ -789,6 +847,9 @@ def _branch_findings(
         return findings, finished
     if overdue is not None:
         findings.append(_overdue_finding(record, overdue, config))
+    if config.single_branch and _ephemeral_record(repo, record.name):
+        landing, judged = _ephemeral_findings(repo, record, inventory, config)
+        return [*findings, *landing], finished and judged
     mode = config.stop_guard.unpushed_subagent if subagent and full else "block"
     if mode == "off" or _handed_over_by_park(repo, record, config, budget):
         return findings, finished
