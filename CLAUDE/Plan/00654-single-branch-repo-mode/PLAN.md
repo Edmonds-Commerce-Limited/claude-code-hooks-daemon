@@ -126,8 +126,11 @@ evacuation path that exists today.
   `worktree.merge_to_main_requires_human_approval: true`. Tests in
   `tests/unit/config/test_branches_mode.py`; `BranchesConfig.single_branch` is the one check
   every handler reads.
-- [ ] ⬜ **Task 1.2**: Ephemeral-branch record (written by `worktree_create`, read by the guards),
-  beside the existing branch touch records.
+- [x] ✅ **Task 1.2**: Ephemeral-branch record (written by `worktree_create`, read by the guards),
+  beside the existing branch touch records. No new store: the creator record `worktree_create`
+  already writes (`hooksDaemonRoute = worktree_create` plus `hooksDaemonCreated`) is the record.
+  `core/ephemeral_branches.py` reads it (`ephemeral_branches`, `is_ephemeral`, `landed`,
+  `expired_unlanded`); a hand-made branch with an agent-shaped name is not ephemeral.
 
 ### Phase 2: Gates
 
