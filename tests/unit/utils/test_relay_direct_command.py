@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.utils.hook_registration import (
     build_hook_registration,
     canonical_hook_entry,
     daemon_hook_command_bash_key,
+    detect_legacy_hook_commands,
     relay_direct_command_bash_key,
     relay_direct_hook_command,
     validate_hook_commands,
@@ -110,6 +111,27 @@ class TestRecognition:
 
     def test_relay_form_is_not_a_legacy_command(self) -> None:
         assert legacy_command_bash_key(relay_direct_hook_command(_KEY, _SPEC)) is None
+
+
+class TestLegacyCommandCheck:
+    """`detect_legacy_hook_commands` must accept the relay form on purpose.
+
+    It passes today because the form's fallback path holds the wrapper fragment;
+    these tests fail if a change to the check or the builder breaks that.
+    """
+
+    @pytest.mark.parametrize("spec", [_SPEC, _SELF_SPEC])
+    def test_relay_form_is_not_reported_as_legacy(self, spec: RelayDirectSpec) -> None:
+        settings = {"hooks": {"PreToolUse": [_hook_entry(relay_direct_hook_command(_KEY, spec))]}}
+        assert detect_legacy_hook_commands(settings) == []
+
+    def test_a_client_script_is_still_reported(self) -> None:
+        settings = {"hooks": {"PreToolUse": [_hook_entry("python3 my-scan.py")]}}
+        assert len(detect_legacy_hook_commands(settings)) == 1
+
+
+def _hook_entry(command: str) -> dict[str, Any]:
+    return {"matcher": "*", "hooks": [{"type": "command", "command": command}]}
 
 
 class TestEmissionIsOffInThisRelease:

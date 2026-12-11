@@ -126,14 +126,20 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   `CLAUDE/Plan/00658-plugin-system-design/` on branch `plan/plugin-system-design`. Built as a two-release rollout:
   release N recognises both hook command forms (settings merge, validator, migrator, permission surface) and emits
   the bash form; release N+1 flips `EMIT_RELAY_DIRECT_COMMANDS` (`utils/hook_registration.py`) to emit the relay
-  form. Done in release N: relay `--event` mode, both-form recognition, the status share of calls through the
-  forwarder. Measured (local branch `relay-direct`, stub daemon, interleaved n=300, `sh -c`): wall p50 down 5.55 ms
+  form. Done in release N: relay `--event` mode, both-form recognition, the share of calls through the
+  forwarder (printed by `hooks-daemon health` only, not `status`). Measured (local branch `relay-direct`, stub daemon, interleaved n=300, `sh -c`): wall p50 down 5.55 ms
   and CPU p50 down 5.66 ms with `/bin/sh` = dash (bar met); 4.62 ms and 4.65 ms with `/bin/sh` = bash (bar not met
   on bash-as-sh hosts such as Fedora). A host with no relay binary pays 0 ms (dash) to 1.1 ms (bash-as-sh) extra.
   **The bar is missed by about 0.4 ms on this project's own hosts**, which are Fedora, where `/bin/sh` is bash. The
   coordinator ruled that this does not block the N+1 flip: the 5 ms bar was the coordinator's own restatement, and
-  a 4.6 ms saving (about 20%) on every call is worth shipping. Left open: emitting the form (N+1) and the
-  independent review.
+  a 4.6 ms saving (about 20%) on every call is worth shipping. Review fixes done: `--event` mode now derives the
+  daemon root as the untracked dir's parent (matches the forwarder guard), so the PreToolUse timeout deny names a
+  working restart on both a client install and a self-install; a test pins that the legacy-command check accepts the
+  relay form. Left open for N+1: emitting the form. No caller passes a `RelayDirectSpec` yet
+  (`settings_merge.py`, `hook_registration.py`), so flipping `EMIT_RELAY_DIRECT_COMMANDS` alone emits nothing new;
+  the N+1 change must wire a caller. Review suggestions accepted for now: a forwarder re-run on exit 126/127 after
+  the relay already exec'd it ends in a second failure, not a wrong allow; a legacy-socket call with no peer is not
+  counted in the arrival share.
 - [x] ✅ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read
   the peer's environment once per connection. Acceptance: the socket-minus-in-process gap for `read` halved. Done,
   acceptance not met: both steps removed, 0.06 ms CPU saved per `read` (0.14 ms per 16 KB Write) of a gap of about
