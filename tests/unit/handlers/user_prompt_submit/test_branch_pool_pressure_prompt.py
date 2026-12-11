@@ -49,13 +49,13 @@ class TestPromptHandler:
     def test_silent_below_the_warn_level(self, tmp_path: Path) -> None:
         assert _handler(tmp_path, 7).matches(PROMPT) is False
 
-    def test_very_strong_shows_on_every_prompt(self, tmp_path: Path) -> None:
+    def test_very_strong_is_said_once_per_pool_state(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path, 11)
-        for _ in range(4):
-            assert handler.matches(PROMPT) is True
-            result = handler.handle(PROMPT)
-            assert result.decision == Decision.ALLOW
-            assert "11 of 12" in "\n".join(result.context or [])
+        assert handler.matches(PROMPT) is True
+        result = handler.handle(PROMPT)
+        assert result.decision == Decision.ALLOW
+        assert "11 of 12" in "\n".join(result.context or [])
+        assert not any(handler.matches(PROMPT) for _ in range(4))
 
     def test_warn_shows_once_per_session(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path, 8)

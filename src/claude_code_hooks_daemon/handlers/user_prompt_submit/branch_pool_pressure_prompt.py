@@ -1,10 +1,10 @@
 """Say how full the branch pools are on every prompt (Plan 00619 Task 1.3).
 
 The warning ladder (:mod:`core.branch_ladder`) for the UserPromptSubmit event: the
-twin of the PreToolUse advisor. Very strong pressure is said on EVERY prompt, with
-no rate limit, until the pool drops below it; warn and strong once per session per
-pool and level (the throttle is shared with the advisor, so one warning is not said
-twice). Context only: it never denies and never holds a prompt.
+twin of the PreToolUse advisor. Each level is said once per session and pool, and
+again only when the pool's count or branch ledger changes (Plan 00656 R5; the
+throttle is shared with the advisor, so one warning is not said twice). Context
+only: it never denies and never holds a prompt.
 """
 
 from __future__ import annotations
