@@ -24,6 +24,7 @@ means the protected-path check cannot drift between the two routes.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import selectors
@@ -932,6 +933,12 @@ META_SPEC_CACHE_LIMIT: Final[int] = 8
 META_SPEC_RACY_WINDOW_NS: Final[int] = 2_000_000_000
 
 
+#: The errnos ``Path.is_file`` treats as "not there"; every other stat failure is real.
+_ABSENT_ERRNOS: Final[frozenset[int]] = frozenset(
+    {errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP}
+)
+
+
 def _now_ns() -> int:
     """The wall clock in nanoseconds, a seam so tests can inject the time."""
     return time.time_ns()
@@ -993,15 +1000,24 @@ def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
     sharing it between callers is safe. A failure is never cached: it raises again
     on the next call.
 
+    On NFS a client may serve cached attributes for up to ``acregmax``, so an edit
+    made from another host can take that long to be seen here.
+
     Raises:
         ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
+        OSError: The config cannot be stat'ed for any reason other than being absent
+            (permissions, I/O), so a caller fails closed instead of seeing "no spec".
     """
     from claude_code_hooks_daemon.config.models import Config
 
     path = Config.project_config_path(main_checkout)
     try:
         stat = path.stat()
-    except OSError:
+    except OSError as exc:
+        # Only "no such file" shapes mean no config (the contract of ``Path.is_file``);
+        # EACCES, EIO and the rest re-raise so the caller fails closed, not open.
+        if exc.errno not in _ABSENT_ERRNOS:
+            raise
         return None
     if not stat_module.S_ISREG(stat.st_mode):
         return None
