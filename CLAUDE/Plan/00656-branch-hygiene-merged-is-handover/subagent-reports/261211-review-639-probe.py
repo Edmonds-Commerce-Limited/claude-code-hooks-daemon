@@ -56,4 +56,3 @@ print("local refs holding feat-a work:", g(w, "branch", "--contains", work) or "
 g(w, "fetch", "--prune")
 print("after fetch --prune, refs holding it:", g(w, "branch", "-a", "--contains", work) or "NONE")
 print("fresh worktree still exists:", (base / "wt").exists())
-
