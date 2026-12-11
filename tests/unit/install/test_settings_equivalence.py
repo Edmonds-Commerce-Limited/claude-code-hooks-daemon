@@ -127,8 +127,13 @@ class TestEntryPoint:
     def test_runs_as_a_module(self, tmp_path: Path) -> None:
         a, b = self._files(tmp_path, _relay())
         result = subprocess.run(
-            [sys.executable, "-m", "claude_code_hooks_daemon.install.settings_equivalence",
-             str(a), str(b)],
+            [
+                sys.executable,
+                "-m",
+                "claude_code_hooks_daemon.install.settings_equivalence",
+                str(a),
+                str(b),
+            ],
             capture_output=True,
             text=True,
             check=False,

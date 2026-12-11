@@ -144,12 +144,13 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   No specs are built (`{}`, bash form kept, no config loaded) while the flag is off, when the project set
   `relay_enabled: false`, or when it set `transport.relay_binary` (the relay-direct command cannot honour a
   configured binary and its exit-127 fallback runs the forwarder with `--no-relay`).
-  MUST FIX BEFORE the flip: `scripts/install/settings_deploy.sh` (`cmp -s "$source" "$target"`) compares the
-  client file with the shipped template, which stays in the bash form, so after the flip every upgrade prints
-  "Your settings.json differs from the daemon's; merging." and takes a backup. The comparison must treat the two
-  command forms as equivalent (or compare against the merge result); not done here because it is a shell change
-  with its own tests, not a small edit.
-  Left open for N+1: that fix, then flip `EMIT_RELAY_DIRECT_COMMANDS` to True (one line). Review suggestions accepted for now: a forwarder re-run on exit 126/127 after
+  Upgrade comparison done: `scripts/install/settings_deploy.sh` keeps `cmp -s` as the fast path and, when it
+  says "differs", asks `install/settings_equivalence.py` (python, reusing the recognisers that accept both command
+  forms) whether the two files differ only in the form of the daemon's own commands; so the relay form, the bash
+  form and a mix all count as matching the shipped bash-form template (no warning, no backup), while any real
+  difference still warns and backs up. Without an interpreter the check is unavailable and the answer stays
+  "differs", the old verdict.
+  Left open for N+1: flip `EMIT_RELAY_DIRECT_COMMANDS` to True (one line). Review suggestions accepted for now: a forwarder re-run on exit 126/127 after
   the relay already exec'd it ends in a second failure, not a wrong allow; a legacy-socket call with no peer is not
   counted in the arrival share.
 - [x] ✅ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read
