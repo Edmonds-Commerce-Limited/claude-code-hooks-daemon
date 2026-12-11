@@ -86,6 +86,35 @@ class TestHandedOver:
         _push(repo, "twin-b")
         assert _names(repo) == {"twin-a": "refs/remotes/origin/twin-b"}
 
+    def test_a_chain_of_three_keeps_only_the_outermost(self, repo: Path) -> None:
+        """A in B in C, none in the default: C is the last holder and survives."""
+        _commit_on(repo, "a", "main", "a")
+        _commit_on(repo, "b", "a", "b")
+        _commit_on(repo, "c", "b", "c")
+        for name in ("a", "b", "c"):
+            _push(repo, name)
+        assert _names(repo) == {"a": "refs/remotes/origin/c", "b": "refs/remotes/origin/c"}
+
+    def test_a_chain_of_three_held_by_the_default_goes_entirely(self, repo: Path) -> None:
+        _commit_on(repo, "a", "main", "a")
+        _commit_on(repo, "b", "a", "b")
+        _commit_on(repo, "c", "b", "c")
+        for name in ("a", "b", "c"):
+            _push(repo, name)
+        _merge_into_main(repo, "c")
+        assert set(_names(repo).values()) == {"refs/remotes/origin/main"}
+        assert set(_names(repo)) == {"a", "b", "c"}
+
+    def test_removing_twin_tips_leaves_one_holder_on_the_remote(self, repo: Path) -> None:
+        tip = _commit_on(repo, "twin-a", "main", "twin")
+        _git(repo, "update-ref", "refs/heads/twin-b", tip)
+        _push(repo, "twin-a")
+        _push(repo, "twin-b")
+        config = BranchesConfig()
+        removal = remove_handed_over(repo, config, "main", handed_over(repo, config, "main"))
+        assert removal.remote == ("origin/twin-a",)
+        assert _git(repo, "ls-remote", "--heads", "origin", "twin-b") != ""
+
     def test_local_commits_past_the_remote_copy_keep_the_branch(self, repo: Path) -> None:
         _commit_on(repo, "feat", "main", "feat")
         _push(repo, "feat")

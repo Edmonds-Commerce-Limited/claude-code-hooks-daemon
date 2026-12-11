@@ -155,7 +155,7 @@ def handed_over(repo: Path, config: BranchesConfig, default: str) -> tuple[Hando
     local, remote_tips = _listed(repo, config.remote)
     containment = _Containment(repo, config.remote)
     removing: set[str] = set()
-    found: list[Handover] = []
+    candidates: list[tuple[str, set[str]]] = []
     for name in sorted(set(local) | set(remote_tips)):
         if policy_refusal(name, config, default, refuse_lines=True) is not None:
             continue
@@ -166,9 +166,17 @@ def handed_over(repo: Path, config: BranchesConfig, default: str) -> tuple[Hando
             common = usable if common is None else common & usable
         if not common:
             continue
-        # The default first, so the most durable holder is the one named.
-        holder = default if default in common else sorted(common)[0]
         removing.add(name)
+        candidates.append((name, common))
+    # Name a holder that SURVIVES the whole run: never another branch this run removes
+    # (the last-holder trap). Transitivity guarantees one: the chain of holders ends at a
+    # ref outside the deletion set, and that ref contains every tip below it.
+    found: list[Handover] = []
+    for name, common in candidates:
+        survivors = common - removing
+        if not survivors:
+            continue
+        holder = default if default in survivors else sorted(survivors)[0]
         found.append(
             Handover(
                 name,
