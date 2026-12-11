@@ -59,7 +59,8 @@ config_changes:
         MUST_SQUASH_BECAUSE prefix from scripts or instructions; it no longer
         bypasses anything.
     - key: handlers.pre_tool_use.human_approval_check.enabled
-      recommended: false
+      recommended: true
+      recommended_value: false
       description: >-
         Default flipped from true to false. A coordinator team seat's push,
         delete, world-writable chmod or merge into main no longer needs a cited

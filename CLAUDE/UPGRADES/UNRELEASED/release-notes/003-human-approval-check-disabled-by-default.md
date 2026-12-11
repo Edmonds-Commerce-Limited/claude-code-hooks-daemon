@@ -1,6 +1,6 @@
 # Callout: human_approval_check is disabled by default; coordinator notes point at the skill
 
-**Plan**: 00000
+**Plan**: 00634
 **Audience**: operators
 
 Non-plan work: an owner request relayed by the lts-ops coordinator. Ships in v3.80.0.
