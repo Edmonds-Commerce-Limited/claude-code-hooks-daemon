@@ -31,6 +31,7 @@ import signal
 import subprocess  # nosec B404 — only ever runs the trusted system ``git`` binary
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -921,24 +922,44 @@ def meta_worktree_spec_from_config(
     )
 
 
-def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
-    """The meta worktree ``main_checkout``'s config names, or None in ``tree`` storage.
+#: How many config files' parsed specs are remembered. A daemon serves one project
+#: (plus its worktrees' main checkout), so a handful is generous.
+META_SPEC_CACHE_LIMIT: Final[int] = 8
 
-    Only the ``plan_workflow`` block is validated: every branch sweep and worktree
-    listing reads this, so a block of the config this version cannot validate must
-    not stop them (or hide the meta branch from them).
+#: A file's identity as the cache sees it: ``(st_mtime_ns, st_size, st_ino, st_ctime_ns)``.
+#: ``st_ctime_ns`` is the kernel's own change time and cannot be set from user space,
+#: so it catches the same-size edit whose mtime was restored with ``os.utime`` or that
+#: landed inside one mtime tick, which ``(mtime, size, inode)`` alone would miss.
+_FileSignature = tuple[int, int, int, int]
 
-    Raises:
-        ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
-    """
+# A separate cache from ``utils.config_cache``: that one holds the FULL validated
+# ``Config`` (and fails when any block is invalid), whereas this reader deliberately
+# validates only ``plan_workflow`` so an unrelated bad block cannot hide the meta branch.
+_META_SPEC_CACHE: OrderedDict[tuple[Path, Path], tuple[_FileSignature, MetaWorktreeSpec | None]] = (
+    OrderedDict()
+)
+_META_SPEC_LOCK: Final[threading.Lock] = threading.Lock()
+
+
+def reset_meta_worktree_spec_cache() -> None:
+    """Drop every cached spec. For tests and a deliberate in-process reload."""
+    with _META_SPEC_LOCK:
+        _META_SPEC_CACHE.clear()
+
+
+def meta_worktree_spec_cache_size() -> int:
+    """How many config files currently have a cached spec."""
+    with _META_SPEC_LOCK:
+        return len(_META_SPEC_CACHE)
+
+
+def _parse_meta_worktree_spec(main_checkout: Path, path: Path) -> MetaWorktreeSpec | None:
+    """Parse ``path`` and build the spec, validating only the ``plan_workflow`` block."""
     # Imported here: config imports this module's neighbours, so a top-level import cycles.
     import yaml
 
-    from claude_code_hooks_daemon.config.models import Config, PlanWorkflowConfig
+    from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
 
-    path = Config.project_config_path(main_checkout)
-    if not path.is_file():
-        return None
     try:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
@@ -946,6 +967,48 @@ def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
     block = document.get(_PLAN_WORKFLOW_KEY) if isinstance(document, dict) else None
     config = PlanWorkflowConfig() if block is None else PlanWorkflowConfig.model_validate(block)
     return meta_worktree_spec_from_config(main_checkout, config)
+
+
+def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
+    """The meta worktree ``main_checkout``'s config names, or None in ``tree`` storage.
+
+    Only the ``plan_workflow`` block is validated: every branch sweep and worktree
+    listing reads this, so a block of the config this version cannot validate must
+    not stop them (or hide the meta branch from them).
+
+    The parsed result is cached per config file and rebuilt whenever the file's
+    signature changes (see ``_FileSignature``). The spec is a frozen dataclass, so
+    sharing it between callers is safe. A failure is never cached: it raises again
+    on the next call.
+
+    Raises:
+        ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
+    """
+    from claude_code_hooks_daemon.config.models import Config
+
+    path = Config.project_config_path(main_checkout)
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    if not path.is_file():
+        return None
+    signature: _FileSignature = (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns)
+    # The checkout as given is part of the key: the spec's worktree path is built from it,
+    # so two spellings of one config file must not share a spec.
+    key = (main_checkout, path.resolve())
+    # The parse runs under the lock so concurrent first callers parse once, not once each.
+    with _META_SPEC_LOCK:
+        cached = _META_SPEC_CACHE.get(key)
+        if cached is not None and cached[0] == signature:
+            _META_SPEC_CACHE.move_to_end(key)
+            return cached[1]
+        spec = _parse_meta_worktree_spec(main_checkout, path)
+        _META_SPEC_CACHE[key] = (signature, spec)
+        _META_SPEC_CACHE.move_to_end(key)
+        while len(_META_SPEC_CACHE) > META_SPEC_CACHE_LIMIT:
+            _META_SPEC_CACHE.popitem(last=False)
+        return spec
 
 
 def meta_worktree_for_checkout(checkout: Path) -> Path | None:

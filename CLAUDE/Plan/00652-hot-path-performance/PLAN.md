@@ -130,6 +130,11 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
 - [ ] ⬜ **Task 2.6 (H6, H7)**: reuse a dispatch thread instead of starting one per chain if the timeout contract
   holds; cache `_to_snake_case`. Acceptance: `read` request p50 down by at least 1 ms; one config load at least 40%
   cheaper. H7 done: one config load 61.35 to 25.73 ms CPU (MEASUREMENTS.md section 9); H6 open.
+- [x] ✅ **Task 2.7 (hot spot 2)**: cache `load_meta_worktree_spec` per config file, keyed by checkout plus resolved
+  path plus `(st_mtime_ns, st_size, st_ino, st_ctime_ns)`, bounded to 8, locked, frozen spec. A new cache in
+  `utils/git_repo.py`, because `config_cache` holds the fully validated `Config`, which would let an unrelated bad block
+  hide the meta branch. Done: destructive_git deny of a `git reset --hard` payload (200 fresh events, in process) p50
+  141.2 to 1.09 ms, p95 189.7 to 1.18 ms; `load_meta_worktree_spec` cold 139.4 ms, warm 138.5 to 0.054 ms.
 
 ### Phase 3: Re-baseline
 

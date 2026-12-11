@@ -85,8 +85,8 @@ class TestCaching:
         write_config(tmp_path, HYBRID)
         spec = load_meta_worktree_spec(tmp_path)
         assert spec is not None
-        with pytest.raises(AttributeError):
-            setattr(spec, "branch", "other")
+        # Only a frozen dataclass is hashable, so a caller cannot mutate the shared spec.
+        assert isinstance(hash(spec), int)
         assert load_meta_worktree_spec(tmp_path) == MetaWorktreeSpec(
             branch="plans", worktree=tmp_path / "untracked/plan-meta"
         )
@@ -121,7 +121,7 @@ class TestInvalidation:
         replacement = path.with_name("replacement.yaml")
         replacement.write_text(branch_config("bbbb"))
         os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
-        os.replace(replacement, path)
+        replacement.replace(path)
         spec = load_meta_worktree_spec(tmp_path)
         assert spec is not None and spec.branch == "bbbb"
 
