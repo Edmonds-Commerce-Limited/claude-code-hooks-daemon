@@ -109,7 +109,10 @@ environment, is last, because it ties plugins to daemon upgrades. Security, the 
 - [ ] ⬜ **Task 2.1**: Choose an option (A recommended), and confirm that the coordinator advisories of Plan 00630 move
   into the first plugin, while every seat guard stays built-in (DESIGN.md §13).
 - [x] ✅ **Task 2.2**: Where the teamchat plugin's repository lives. **Decided by the coordinator** (2026-12-11
-  15:37Z): agree the repository with teamchat's owners.
+  15:37Z): agree the repository with teamchat's owners. **Working answer** (coordinator, 15:38Z, from lts-ops' view via
+  .2): a hooks-daemon-side repository. Teamchat owns its versioned JSON contract, and the plugin is built on that
+  contract. A new organisation repository is created through lts-infra's `github_org.yml`. The teamchat team still has
+  to confirm this.
 - [x] ✅ **Task 2.3**: Whether `init` and `upgrade` offer the teamchat plugin. **Decided by the coordinator**: offer
   it at install and upgrade to projects with `team_seat.detection: auto`, never auto-subscribe.
 - [x] ✅ **Task 2.4**: Whether plugin `activation` also owns Plan 00515's per-host selector. **Decided by the
