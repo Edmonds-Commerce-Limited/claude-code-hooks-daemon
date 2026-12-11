@@ -15,8 +15,9 @@ anywhere in a message (#646). Lines inside a quote (`>`) or a code fence are
 ignored, the first line that parses fully wins, and two parseable `/release`
 lines that disagree refuse the message, naming both. A `/release` line that is
 NOT the message's first line counts only when no other line says `not`,
-`don't`, `do not`, `never`, `hold`, `wait`, `stop` or `cancel` (any
-case); otherwise the message is refused, naming the line to send as line 1. A
+`do not`, `never`, `hold`, `wait`, `stop`, `cancel`, `abort`, `later` or
+any n't contraction (`don't`, `won't`, `shouldn't`; any case; a bare `no`
+does not count, so "no rush" is fine); otherwise the message is refused, naming the line to send as line 1. A
 false refusal costs the human one message; a pasted command accepted by
 mistake would cost a release. The same rule applies to a grant line. While one
 event's approval is pending (unused and inside its window), no other event's

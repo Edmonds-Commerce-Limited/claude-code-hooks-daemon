@@ -716,7 +716,23 @@ class TestHoldWordsOffLineOne:
 
     @pytest.mark.parametrize(
         "word",
-        ["not", "NOT", "don't", "don\u2019t", "do not", "never", "Hold", "wait", "stop", "cancel"],
+        [
+            "not",
+            "NOT",
+            "don't",
+            "don\u2019t",
+            "do not",
+            "never",
+            "Hold",
+            "wait",
+            "stop",
+            "cancel",
+            "abort",
+            "later",
+            "shouldn't",
+            "won't",
+            "isn\u2019t",
+        ],
     )
     def test_a_later_release_line_with_a_hold_word_elsewhere_refuses(self, word: str) -> None:
         text = f"the agent suggested:\n/release major\nplease {word} run it"
@@ -726,6 +742,9 @@ class TestHoldWordsOffLineOne:
     def test_the_refusal_names_the_line_to_send(self) -> None:
         with pytest.raises(ReleaseAuthoriseError, match="'/release major' as line 1"):
             parse_release_args("hmm\n/release major\ndo not")
+
+    def test_a_bare_no_is_not_a_hold_word(self) -> None:
+        assert parse_release_args("no rush, whenever you're ready:\n/release minor") == ["minor"]
 
     def test_a_hold_word_inside_another_word_does_not_count(self) -> None:
         text = "ok, nothing else is waiting:\n/release minor\nstopwatch notes"

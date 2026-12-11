@@ -42,10 +42,12 @@ _GRANT_KEYWORDS: Final = ("accept-wip", "until", "uses")
 _GRANT_STAMP: Final = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z$")
 _GRANT_STAMP_FORMAT: Final = "%Y-%m-%dT%H:%MZ"
 #: Words that, anywhere else in a message, stop a /release line off line 1 from
-#: counting (#646 review ruling 3): a false refusal costs one message, a false
+#: counting (#646 review ruling 3; any n't contraction counts, a bare "no" does not): a false refusal costs one message, a false
 #: accept costs a release.
 _HOLD_WORDS: Final = re.compile(
-    r"(?<![\w'\u2019])(?:not|don['\u2019]t|do\s+not|never|hold|wait|stop|cancel)(?![\w'\u2019])",
+    r"(?<![\w'\u2019])"
+    r"(?:not|do\s+not|never|hold|wait|stop|cancel|abort|later|\w+n['\u2019]t)"
+    r"(?![\w'\u2019])",
     re.IGNORECASE,
 )
 _GRANT_LINE: Final = (
