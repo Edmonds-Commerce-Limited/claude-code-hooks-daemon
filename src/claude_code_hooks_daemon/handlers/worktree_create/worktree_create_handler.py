@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.config.models import BRANCH_DEFAULT_AUTO, BranchesConfig
 from claude_code_hooks_daemon.constants.handlers import HandlerID
 from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
@@ -42,6 +42,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     identity,
     write_creator,
 )
+from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded
 from claude_code_hooks_daemon.core.handler_bases import WorktreeCreateHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.core.worktree_naming import worktree_dir_name, worktree_path
@@ -63,7 +64,11 @@ from claude_code_hooks_daemon.utils.git_repo import (
     parse_worktree_porcelain,
     run_git,
 )
-from claude_code_hooks_daemon.utils.git_sync import remotes, resolve_default_branch
+from claude_code_hooks_daemon.utils.git_sync import (
+    default_branch,
+    remotes,
+    resolve_default_branch,
+)
 from claude_code_hooks_daemon.utils.load_scaling import describe_load, scaled_timeout
 from claude_code_hooks_daemon.utils.path_predicates import path_exists
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
@@ -466,6 +471,9 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         The event's answer is a path and nothing else, so a refusal is a raise
         (a non-zero exit aborts creation) and a warning can only be logged.
         """
+        if self._branches.single_branch:
+            self._judge_ephemeral_ttl(root)
+            return
         labels = read_labels(root / LABELS_RELATIVE_PATH)
         verdict = creation_verdict(root, self._branches, branch, labels=labels)
         if verdict.decision == "deny":
@@ -477,6 +485,44 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             raise BranchCapError("\n".join([pointer, *verdict.lines]), rule)
         for line in verdict.lines:
             logger.warning("worktree_create: %s", line)
+
+    def _judge_ephemeral_ttl(self, root: Path) -> None:
+        """Single-branch mode (Plan 00654): refuse while an ephemeral branch is overdue.
+
+        The pools do not apply: the only branches here are ephemeral sub-agent
+        branches, and one past ``branches.ephemeral_ttl_hours`` that has not
+        landed on the default branch must be landed or evacuated first. An
+        unreadable record or default branch refuses (fail closed).
+        """
+        rule = RuleID.BRANCH_SINGLE_BRANCH_MODE
+        default = (
+            self._branches.default
+            if self._branches.default != BRANCH_DEFAULT_AUTO
+            else default_branch(root, remote=self._branches.remote)
+        )
+        try:
+            if default is None:
+                raise RuntimeError("the default branch cannot be read")
+            overdue = expired_unlanded(
+                root, default, ttl_hours=self._branches.ephemeral_ttl_hours, now=time.time()
+            )
+        except RuntimeError as exc:
+            raise BranchCapError(
+                f"Branch rule {rule} refused this: the ephemeral branch records cannot be "
+                f"judged ({exc}), so no new sub-agent branch is made.",
+                rule,
+            ) from exc
+        if overdue:
+            names = ", ".join(f"`{branch.name}`" for branch in overdue)
+            raise BranchCapError(
+                f"Branch rule {rule} refused this: {names} passed "
+                f"`branches.ephemeral_ttl_hours` ({self._branches.ephemeral_ttl_hours}) without "
+                f"landing on `{default}`. Land each one (`git merge --no-ff <branch>` on "
+                f"`{default}`, push, then `git worktree remove <path>` and "
+                "`git branch -d <branch>`). A branch whose work should not land goes "
+                f"through `{daemon_cli_command_for_docs('branch-reject', 'request', '<branch>')}`.",
+                rule,
+            )
 
     @staticmethod
     def _repo_root(cwd: str) -> str:
@@ -841,7 +887,11 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             "`./scripts/setup_worktree.sh` — never symlink `untracked/venv` to "
             "the main checkout's, whose editable install points at main's `src/`: "
             "the tests would then run against main's code, and the suite refuses "
-            "to start against another checkout's source." + self._seeding_guidance()
+            "to start against another checkout's source.\n\n"
+            "With `branches.mode: single-branch` the branch pools are not consulted; a "
+            "new worktree is refused while a sub-agent branch is past "
+            "`branches.ephemeral_ttl_hours` without landing (`git merge --no-ff`) on the "
+            "default branch." + self._seeding_guidance()
         )
 
     def _seeding_guidance(self) -> str:

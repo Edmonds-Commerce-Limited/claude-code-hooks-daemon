@@ -112,6 +112,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ### Later
 
+- [00654: single branch repo mode](00654-single-branch-repo-mode/PLAN.md) - In Progress (owner request: `branches.mode: single-branch` for commit-to-main repositories: push to the default branch with no cite, named branches refused, daemon-made sub-agent worktree branches TTL-bound and landed; addresses #616)
+
 - [00629: recovery copy advisory reject route](00629-recovery-copy-advisory-reject-route/PLAN.md) - Not Started (follow-up of 00620 Task 3.1, RULINGS Q6: `recovery_copy_advisory` stops advising `refs/archive/<name>` and says no recovery copy is kept: complete and merge, or the three-vote route of 00637 Phase 4; revised v2 after the owner's no-bundle ruling; advice and docs only, no guard change)
 
 - [00129: Wire llm-friendly-qa-wrappers in as a Major Dependency](00129-llm-qa-wrappers-integration/PLAN.md) - Not Started
