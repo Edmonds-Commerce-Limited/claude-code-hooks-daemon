@@ -896,6 +896,24 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
                 'echo "gh pr merge --merge 123"',
                 "gh pr merge --merge preserves ancestry and must NOT be blocked",
             ),
+            AcceptanceTest(
+                title="a direct push to the default branch is allowed in single-branch mode",
+                command="git push origin main",
+                description=(
+                    "With branches.mode: single-branch a direct commit pushed to the default "
+                    "branch is not refused (Plan 00654); squash routes and fast-forward "
+                    "landings still are"
+                ),
+                expected_decision=Decision.ALLOW,
+                expected_message_patterns=[],
+                safety_notes="Never run: the harness cannot produce it",
+                test_type=TestType.BLOCKING,
+                harness_cannot_produce=(
+                    "This repository runs branches.mode: feature-branch, and a session cannot "
+                    "switch the mode. Covered by test_ancestry_preserving_merge.py and the "
+                    "Plan 00654 client-mode probe in a single-branch fixture"
+                ),
+            ),
         ]
 
 

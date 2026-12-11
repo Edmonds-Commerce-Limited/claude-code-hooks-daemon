@@ -366,4 +366,25 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,
             ),
+            AcceptanceTest(
+                title="a named branch is refused in a single-branch repository",
+                command="git switch -c acceptance-single-branch",
+                description=(
+                    "With branches.mode: single-branch every named creation is denied under "
+                    "R-BRANCH-SINGLE-BRANCH-MODE, pointing at commit-and-push and an isolated "
+                    "Agent dispatch (Plan 00654)"
+                ),
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[
+                    r"R-BRANCH-SINGLE-BRANCH-MODE",
+                    r"commit on the default branch",
+                ],
+                safety_notes="Never run: the harness cannot produce it",
+                test_type=TestType.BLOCKING,
+                harness_cannot_produce=(
+                    "This repository runs branches.mode: feature-branch, and a session cannot "
+                    "switch the mode. Covered by test_branch_creation_single_branch.py and the "
+                    "Plan 00654 client-mode probe in a single-branch fixture"
+                ),
+            ),
         ]
