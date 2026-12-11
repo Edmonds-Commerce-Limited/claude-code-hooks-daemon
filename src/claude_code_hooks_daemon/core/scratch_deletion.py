@@ -122,7 +122,7 @@ def run_scratch_deletion(
         except OSError as exc:
             log_and_continue(_LOG, exc, reason=f"{name}: gone before deletion", level=logging.DEBUG)
             continue
-        held = _held_reason(path, info.st_mode, name, in_use)
+        held = _held_reason(path, info.st_mode, name, in_use, root)
         if held:
             skipped.append((name, held))
             continue
@@ -159,11 +159,16 @@ def run_scratch_deletion(
     return DeletionSummary(len(deleted), freed, tuple(deleted), tuple(skipped), tuple(errors))
 
 
-def _held_reason(path: Path, mode: int, name: str, in_use: Callable[[str], bool]) -> str:
-    """Why ``path`` must not be deleted now; "" when nothing holds it."""
+def _held_reason(
+    path: Path, mode: int, name: str, in_use: Callable[[str], bool], root: Path
+) -> str:
+    """Why ``path`` must not be deleted now; "" when nothing holds it.
+
+    A keep marker counts only from ``path`` itself up to ``root``, the root being swept.
+    """
     if stat.S_ISLNK(mode):
         return "link"
-    if keep_marker_present(path):
+    if keep_marker_present(path, root):
         return "keep marker"
     if in_use(name):
         return "in use"

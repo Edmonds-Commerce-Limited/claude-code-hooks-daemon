@@ -198,9 +198,7 @@ class TestOneKeepMarkerRule:
         plain.write_text("x")
         assert keep_marker_present(plain, root=root) is True
 
-    def test_a_marker_above_the_swept_root_does_not_keep_a_plain_file(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_marker_above_the_swept_root_does_not_keep_a_plain_file(self, tmp_path: Path) -> None:
         (tmp_path / KEEP_MARKER).write_text("hold\n")
         root = tmp_path / "scratch"
         root.mkdir()

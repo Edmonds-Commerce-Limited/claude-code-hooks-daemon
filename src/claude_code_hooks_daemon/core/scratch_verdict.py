@@ -335,8 +335,13 @@ def marker_keeps(kind: NodeKind | None) -> bool:
     return kind is not None
 
 
-def keep_marker_present(directory: Path) -> bool:
+def keep_marker_present(directory: Path, root: Path | None = None) -> bool:
     """True when ``directory`` holds a keep marker now, by :func:`marker_keeps`.
+
+    ``root`` is the scratch root being swept. A directory is kept only by its own
+    marker; a plain file is also kept by a marker in an ancestor up to and including
+    ``root``. A marker above ``root`` has no effect, and with no ``root`` no ancestor
+    is consulted.
 
     Read by ``lstat``, so a link is never followed. ``FileNotFoundError`` means
     absent; any other failure is :attr:`NodeKind.UNREAD`, read as kept. The one
@@ -351,7 +356,7 @@ def keep_marker_present(directory: Path) -> bool:
     except FileNotFoundError:
         return marker_keeps(None)
     except NotADirectoryError as exc:
-        return _plain_entry_keeps(directory, exc)
+        return _plain_entry_keeps(directory, exc, root)
     except OSError as exc:
         log_and_continue(
             _LOG,
@@ -362,11 +367,12 @@ def keep_marker_present(directory: Path) -> bool:
     return marker_keeps(kind)
 
 
-def _plain_entry_keeps(entry: Path, cause: OSError) -> bool:
+def _plain_entry_keeps(entry: Path, cause: OSError, root: Path | None) -> bool:
     """Whether a non-directory ``entry`` is kept, after ``<entry>/.scratch-keep`` gave ENOTDIR.
 
     A file holds no marker inside it, so it is kept only when it is itself named
-    :data:`KEEP_MARKER` or an ancestor directory holds one. When the entry cannot
+    :data:`KEEP_MARKER` or an ancestor directory, up to and including ``root``, holds
+    one. When the entry cannot
     be shown to be a non-directory (it is a directory, a link, or unreadable) the
     ENOTDIR is unexplained and reads as kept, like any other read failure.
     """
@@ -384,7 +390,14 @@ def _plain_entry_keeps(entry: Path, cause: OSError) -> bool:
         return marker_keeps(NodeKind.UNREAD)
     if entry.name == KEEP_MARKER:
         return True
-    return any(keep_marker_present(parent) for parent in entry.parents)
+    if root is None:
+        return False
+    for parent in entry.parents:
+        if keep_marker_present(parent):
+            return True
+        if parent == root:
+            return False
+    return False
 
 
 def has_keep_marker(stats: EntryStats) -> bool:
