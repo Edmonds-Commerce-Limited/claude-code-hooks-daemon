@@ -1,0 +1,106 @@
+# Plan 00656: branch hygiene merged is handover
+
+**Status**: In Progress
+**Created**: 2026-12-11
+**Owner**: dev
+**Priority**: High
+**Recommended Executor**: Sonnet
+**Execution Strategy**: Single-Threaded
+
+## Overview
+
+Owner-approved spec (hooks-daemon question Q14; the owner's go-ahead, lts-ops
+coordinator sign-off). Branch hygiene today is a many-state ledger with a list of
+integration lines, a "handed over to running agents" state, and a pool warning
+said on every tool call and prompt. This plan collapses it to one rule: a branch
+whose tip git proves is inside another remote branch has been handed over, and
+the daemon removes it itself and says so once.
+
+Landings are merge-commit only (Plan 00655), so ancestry is exact: a merged
+branch's tip is always an ancestor of the branch it landed in.
+
+## Requirements
+
+- **R1 MERGED = HANDED OVER.** A branch A is removable, local and remote, as soon
+  as git proves its tip is an ancestor of some OTHER branch B that exists on the
+  remote. Any merge counts; there is no list of integration lines.
+  (a) B must be a remote ref, not local-only.
+  (b) The same rule applies to B: B is removable only when its own tip is in yet
+  another remote branch, so the work always survives somewhere, ending at the
+  default branch. Configured special branches (the default branch, release
+  lines: the existing protected/special-branch config) are never auto-removed.
+- **R2 AUTO-RUN AND INFORM.** The daemon removes R1-proven branches with no
+  question asked: the local branch and its worktree when clean, and the remote
+  copy too (owner ruling). It also runs the expired-scratch sweep. The session's
+  next prompt carries ONE line saying what was removed. Unmerged work, dirty
+  worktrees and anything not proven stay with a person. Remote deletes go
+  through the existing safe-delete proof path with a tip re-check before delete.
+- **R3 SELECTIVE BLOCKING.** Only when the open pool is over its cap, block only
+  starting new work (a new Agent/Task dispatch or a new plan), branch creation,
+  and stop. Every other tool call passes. Under the cap, nothing blocks.
+- **R4 TRUTH FROM GIT.** The pool is recomputed from git on every check; a
+  seat's claim never counts. The "handed over to a running agent" state is
+  dropped: a branch is merged (removable), parked (short, bounded, with a
+  reason) or open.
+- **R5 QUIET.** The pool warning is emitted once when the pool or the branch
+  ledger changes, not on every tool call and prompt.
+- **R6 ONE EXIT.** A stop over the cap is allowed only when every remaining
+  over-cap branch is cited by an OPEN human question in the team's teamchat
+  questions room, verified through teamchat on each stop, never the session's
+  assertion. The exit lapses when the question is answered or closed. Where
+  teamchat is not available there is no exit (block-count fallback as today).
+
+## Non-Goals
+
+- Any other new coordinator gating.
+- Changing how landings happen (Plan 00655 owns merge-commit-only landing).
+
+## Tasks
+
+### Phase 1: Read and map
+
+- [ ] ⬜ **Task 1.1**: Map the pool and caps (Plans 00558, 00571, 00619), the
+  stop and creation guards, the sweep, the safe-delete proof (00206, 00254), the
+  park marker (00617, 00624), the running-agent hand-over and the special-branch
+  config; record the map in this plan's journal.
+
+### Phase 2: Implement, TDD, one requirement at a time
+
+- [ ] ⬜ **Task 2.1**: R1 handover predicate (remote holder, transitive, special
+  branches never removable), reusing the existing ancestry code.
+- [ ] ⬜ **Task 2.2**: R2 auto-removal (local, clean worktree, remote via the
+  proof path with a tip re-check), expired-scratch sweep, one line on the next
+  prompt.
+- [ ] ⬜ **Task 2.3**: R3 selective blocking over the cap (dispatch, new plan,
+  branch creation, stop).
+- [ ] ⬜ **Task 2.4**: R4 drop the running-agent hand-over state from the stop
+  gate.
+- [ ] ⬜ **Task 2.5**: R5 pool warning once per pool or ledger change.
+- [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop.
+
+### Phase 3: Ship
+
+- [ ] ⬜ **Task 3.1**: Targeted tests, ruff, black --check, mypy on touched files.
+- [ ] ⬜ **Task 3.2**: Config-changes entry under v3.81.0 if a default changes;
+  release callout for the behaviour change.
+- [ ] ⬜ **Task 3.3**: PR into main (not merged: main frozen until v3.80.0 ships).
+
+## Success Criteria
+
+- [ ] A branch whose tip is an ancestor of another remote branch is removed
+  (local, clean worktree, remote) without a question, and never when the only
+  holder is local-only or is itself being removed with no surviving holder.
+- [ ] Special branches (default, release lines, protected config) are never
+  removed.
+- [ ] Under the cap nothing blocks; over it only dispatch, new plan, branch
+  creation and stop are blocked.
+- [ ] The pool warning appears once per change, not per call.
+- [ ] An over-cap stop passes only on open teamchat questions citing every
+  remaining branch.
+- [ ] Targeted tests and static checks pass; the change sits in the
+  pending-release holding area (CHANGELOG Unreleased and the v3.81.0 upgrade
+  notes) until v3.81.0 ships.
+
+## Delivery & Milestones
+
+- Plan created.

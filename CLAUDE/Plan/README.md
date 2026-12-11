@@ -8,6 +8,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Now (in flight)
 
+- [00656: branch hygiene merged is handover](00656-branch-hygiene-merged-is-handover/PLAN.md) - In Progress, High (owner-approved Q14 spec: a branch whose tip is in another remote branch is handed over and auto-removed local and remote; selective over-cap blocking; quiet pool warning; one teamchat exit for an over-cap stop)
+
 - [00655: merge commit only landings](00655-merge-commit-only-landings/PLAN.md) - In Progress (owner rule: land on a default branch only by merge commit; landing docs rewritten in PR #633; enforcement guards for #629 being built; this repo's GitHub settings done)
 
 - [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - In Progress (owner request: plans and journals on an orphan `plans` branch mounted at `CLAUDE/Plan`, linked to code commits by trailers, so plan-only commits run no code CI; Phase 1 design written (DESIGN.md, TRIALS.md, INVENTORY.md); next: the owner's review in the hooks-daemon question 3 thread, then the Phase 2 dogfood)
