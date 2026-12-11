@@ -286,12 +286,12 @@ def _dormancy_config(mode: Literal["block", "warn", "off"] = "block") -> Branche
 
 
 class TestDormancy:
-    def test_block_stage_denies_with_rule_and_ways_out(self, repo: Path) -> None:
+    def test_block_stage_warns_under_the_open_cap_with_ways_out(self, repo: Path) -> None:
+        """Plan 00656 R3: under the open cap dormancy is advice, never a refusal."""
         _branch(repo, "stale")
         labels = {"stale": {"group": "dormant", "action": None, "stage": "block"}}
         verdict = creation_verdict(repo, _dormancy_config(), "fresh", labels=labels)
-        assert verdict.decision == "deny"
-        assert verdict.rule_id == RuleID.BRANCH_DORMANT
+        assert verdict.decision == "warn"
         text = "\n".join(verdict.lines)
         assert "stale" in text
         assert "branch-park" in text and "delete-branch" in text

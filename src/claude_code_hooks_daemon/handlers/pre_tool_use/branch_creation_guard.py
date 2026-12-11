@@ -98,7 +98,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         self._dormant_rule = Rule(
             rule_id=RuleID.BRANCH_DORMANT,
             blocked="creating a branch while an unparked, unmerged branch is at the "
-            "`branches.dormancy` block stage",
+            "`branches.dormancy` block stage and the open pool is over `branches.wip.cap` "
+            "(under that cap it only warns)",
             why="A branch nobody has touched for weeks is work that is being forgotten; "
             "new work waits until each one is finished, parked or deleted",
             fix=f"Merge it, {POOL_PARK_CLAUSE} (`hooks-daemon branch-park <name> --reason ...`), "
@@ -125,8 +126,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         )
         self._merged_rule = Rule(
             rule_id=RuleID.BRANCH_MERGED_POOL,
-            blocked="creating a branch while the merged pool is past `branches.merged.cap` "
-            "(at the cap itself it only warns) or holds an unkept merged branch",
+            blocked="creating a branch while the open pool is over `branches.wip.cap` and the "
+            "merged pool is past `branches.merged.cap` or holds an unkept merged branch "
+            "(otherwise it only warns)",
             why="A merged branch is finished work: it is deleted, or kept on purpose with a "
             "reason, so merged branches never pile up unexplained",
             fix="Run the `branch-sweep --clean` line below (it deletes only what its proof shows "

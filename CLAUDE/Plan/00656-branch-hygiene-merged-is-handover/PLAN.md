@@ -68,16 +68,17 @@ branch's tip is always an ancestor of the branch it landed in.
 
 - [x] ✅ **Task 2.1**: R1 handover predicate (remote holder, transitive, special
   branches never removable), reusing the existing ancestry code.
-- [ ] 🔄 **Task 2.2**: R2 auto-removal (local, clean worktree, remote via the
-  proof path with a tip re-check), expired-scratch sweep, one line on the next
-  prompt. Removal and the one line are done; the expired-scratch sweep is not yet
-  wired into the automatic run.
+- [x] ✅ **Task 2.2**: R2 auto-removal (local, clean worktree, remote via the
+  proof path with a tip re-check), expired-scratch sweep (`scratch-sweep-apply`
+  in a child process), one line on the next prompt.
 - [x] ✅ **Task 2.3**: R3 selective blocking over the cap (dispatch, new plan,
-  branch creation, stop).
+  branch creation, stop). Under the cap the dormant and merged pool refusals are
+  advisories; the parked cap is unchanged.
 - [x] ✅ **Task 2.4**: R4 drop the running-agent hand-over state from the stop
-  gate.
+  gate. Out of scope: `branch_block` keeps its own state.
 - [x] ✅ **Task 2.5**: R5 pool warning once per pool or ledger change.
-- [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Blocked:
+- [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Blocked
+  on the teamchat history contract (Plan 00636 Task 1.2):
   the teamchat history adapter (`utils/owner_wait_bus.py`) has no verified
   contract and reports the questions room unreadable, so today there is no exit
   and the block-count fallback applies, which R6 requires where teamchat is

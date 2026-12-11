@@ -1250,6 +1250,7 @@ def creation_report(
     stacks = _open_stacks(repo, config, refs, default, groups)
     open_count = charge_streams(stacks, config.wip.stack_max_depth)
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
+    open_over_cap = config.wip.mode != "off" and open_count > config.effective_wip_cap()
     duplicates = (
         _duplicates(new_name, all_groups, config.remote)
         if new_name and config.duplicates.mode == "warn"
@@ -1315,8 +1316,9 @@ def creation_report(
         )
     if blocking:
         lines, fixes = _dormancy_deny_lines(blocking, moment, worktrees)
+        # Plan 00656 R3: under the open cap nothing refuses a creation; dormancy is advice.
         sections.append(
-            ReportSection(RuleID.BRANCH_DORMANT, True, True, tuple(lines), tuple(fixes))
+            ReportSection(RuleID.BRANCH_DORMANT, open_over_cap, True, tuple(lines), tuple(fixes))
         )
     elif noisy:
         context = tuple(_dormancy_context_lines(noisy, moment, worktrees))
@@ -1340,8 +1342,10 @@ def creation_report(
         sections.append(
             ReportSection(
                 RuleID.BRANCH_MERGED_POOL,
-                # Same as the parked pool: at the cap it warns, over it or stale it refuses.
-                config.merged.mode == "block"
+                # Same as the parked pool: at the cap it warns, over it or stale it refuses,
+                # but only while the open pool is over its cap (Plan 00656 R3).
+                open_over_cap
+                and config.merged.mode == "block"
                 and (len(merged) > config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)),
                 True,
                 tuple(lines),
