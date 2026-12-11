@@ -173,8 +173,11 @@ class TestOverCapExit:
     def test_an_unknown_reading_behaves_exactly_as_today(
         self, repo: Path, untracked: Path, over_cap: None
     ) -> None:
+        # Each decision gets its own state directory: the block count is per state.
+        fresh = untracked.parent / "untracked-fresh"
+        fresh.mkdir()
         with_unknown = _decide(repo, untracked, _Headlines(None))
-        without = _decide(repo, untracked, None)
+        without = _decide(repo, fresh, None)
         assert with_unknown.reason is not None
         assert with_unknown.reason == without.reason
 

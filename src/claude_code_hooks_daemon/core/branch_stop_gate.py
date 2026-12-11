@@ -13,8 +13,10 @@ this function so the rules cannot drift apart.
 from __future__ import annotations
 
 import logging
+import re
 import shlex
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
@@ -370,6 +372,46 @@ def _record_in_flight(state: dict[str, Any], flying: dict[str, tuple[LiveAgent, 
     return state.pop(_IN_FLIGHT_KEY, None) is not None
 
 
+def branch_cited(name: str, headline: str) -> bool:
+    """Whether ``headline`` names ``name`` as a whole token (Plan 00656 R6).
+
+    The name must not touch a word character, ``-``, ``/`` or ``.`` on either side
+    (a ``.`` ending a sentence is fine), so ``plan-1`` is not cited by ``plan-10``,
+    ``origin/plan-1`` or ``plan-1.x``. Whitespace, quotes, backticks and other
+    punctuation bound a name.
+    """
+    if not name:
+        return False
+    pattern = rf"(?<![\w./-]){re.escape(name)}(?![\w/-])(?!\.[\w/-])"
+    return re.search(pattern, headline) is not None
+
+
+def _without_cited_over_cap(
+    blocking: list[StopFinding],
+    waiting_headlines: Callable[[], Sequence[str] | None] | None,
+) -> list[StopFinding]:
+    """Drop the over-cap findings when an open human question cites every one of them.
+
+    R6, all or nothing: a single over-cap branch no waiting question names keeps them
+    all. An unknown reading (``None``) or no reader drops nothing, so this only ever
+    loosens and every other finding is untouched. The reader is called only when there
+    is an over-cap finding to judge.
+    """
+    over_cap = [f for f in blocking if f.check == StopCheck.OVER_CAP]
+    if waiting_headlines is None or not over_cap:
+        return blocking
+    headlines = waiting_headlines()
+    if headlines is None:
+        return blocking
+    if not all(any(branch_cited(f.branch, h) for h in headlines) for f in over_cap):
+        return blocking
+    logger.info(
+        "branch_stop_guard: over-cap branches cited by an open question: %s",
+        ", ".join(f.branch for f in over_cap),
+    )
+    return [f for f in blocking if f.check != StopCheck.OVER_CAP]
+
+
 def decide_stop(
     repo: Path,
     branches: BranchesConfig,
@@ -382,8 +424,12 @@ def decide_stop(
     transcript_path: str = "",
     background_tasks: object = None,
     agent_cwd: Path | None = None,
+    waiting_headlines: Callable[[], Sequence[str] | None] | None = None,
 ) -> StopDecision:
     """Judge a stop; every failure to judge allows the stop rather than holding it.
+
+    ``waiting_headlines`` reads the headlines of the team's waiting human questions
+    (``None`` when unknown); see :func:`_without_cited_over_cap` for the R6 exit.
 
     ``transcript_path`` and ``background_tasks`` come from the stop payload and feed
     :func:`live_session_agents`: a branch a live sub-agent of the session touched is
@@ -438,6 +484,7 @@ def decide_stop(
         for f in blocking
         if not (f.check == StopCheck.DIRTY and f.branch in flying)
     ]
+    blocking = _without_cited_over_cap(blocking, waiting_headlines)
     context: list[str] = [
         f"Branch left behind (advisory): {f.branch}: {f.check.value}"
         + (f" ({f.note})" if f.note else "")

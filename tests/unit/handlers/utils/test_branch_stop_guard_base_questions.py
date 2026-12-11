@@ -5,6 +5,8 @@ The bus and the seat resolver are injected, so no test runs a real teamchat.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -63,7 +65,9 @@ class _Bus:
         return self.answers[team]
 
 
-def _handler(cls: type[BranchStopGuardBase], resolver: Any, bus: _Bus) -> BranchStopGuardBase:
+def _handler(
+    cls: Callable[[], BranchStopGuardBase], resolver: Any, bus: _Bus
+) -> BranchStopGuardBase:
     handler = cls()
     handler._resolver = resolver
     handler._bus = bus
@@ -112,7 +116,10 @@ class TestWaitingHeadlines:
 class TestHandlePassesTheReading:
     @pytest.mark.parametrize("cls", [BranchStopGuardHandler, BranchSubagentStopGuardHandler])
     def test_decide_stop_receives_a_lazy_reading(
-        self, monkeypatch: pytest.MonkeyPatch, cls: type[BranchStopGuardBase]
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        cls: Callable[[], BranchStopGuardBase],
     ) -> None:
         seen: dict[str, Any] = {}
 
@@ -123,6 +130,8 @@ class TestHandlePassesTheReading:
         monkeypatch.setattr(branch_stop_guard_base, "decide_stop", fake_decide)
         bus = _Bus({"alpha": (WaitingQuestion(1, "land work-a"),)})
         handler = _handler(cls, _Resolver(_context("alpha")), bus)
+        handler._project_root_override = tmp_path
+        handler._untracked_override = tmp_path
         handler.handle(PAYLOAD)
         assert bus.asked == []
         assert seen["waiting_headlines"]() == ("land work-a",)

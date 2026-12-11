@@ -97,12 +97,13 @@ branch's tip is always an ancestor of the branch it landed in.
   Done: no config key existed, only the `LivenessInputs` field, and no reader asked
   for `release_finished`. Wired as the opt-in `scratch.finished_quiet_seconds`
   (unset by default, so behaviour is unchanged until a project sets it).
-- [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Blocked
-  on the teamchat history contract (Plan 00636 Task 1.2):
-  the teamchat history adapter (`utils/owner_wait_bus.py`) has no verified
-  contract and reports the questions room unreadable, so today there is no exit
-  and the block-count fallback applies, which R6 requires where teamchat is
-  unavailable.
+- [x] ✅ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Built on
+  `teamchat questions --waiting --team <team>` (`TeamchatOwnerWaitBus.waiting_questions`):
+  `decide_stop` drops the OVER_CAP findings only when every one is named, as a
+  whole token, in a waiting question's headline (`branch_cited`); any failure reads
+  as unknown and changes nothing. A loosening exit, so no flag. It works only for the
+  coordinator seat (`teamchat questions` refuses any other with exit 11); workers
+  keep the block-count fallback.
 
 ### Phase 3: Ship
 

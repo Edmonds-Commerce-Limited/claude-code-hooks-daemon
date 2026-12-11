@@ -8,4 +8,5 @@ The automatic branch-hygiene run (at most once per interval, in the background) 
 - **Expect**: scratch entries past their TTL (24h by default) disappear without a `scratch-sweep-apply` run.
 - **Turn it off**: set `scratch.untracked_ttl` for `scratch` to `"*"` (never cleared). No new on or off key was added.
 - **New, opt-in**: `scratch.finished_quiet_seconds` (unset by default, no change). Set it and a tracked background command that is no longer shown running stops holding its scratch entry once the entry has been unchanged that long; a running process, an open file or a path a live command names still holds it.
+- **Over-cap stop exit (coordinator seat)**: a stop over `branches.wip.cap` is allowed when every over-cap branch is named in the headline of a waiting human question (`teamchat questions --waiting`, checked on each stop). It lapses when the question is answered; other seats and a missing teamchat keep the block-count fallback. No config key.
 - **Root-owned checkout**: a checkout owned by root and swept by a non-root user keeps every entry, because some root process is always unreadable. That fails safe.
