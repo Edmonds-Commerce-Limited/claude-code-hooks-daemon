@@ -3,7 +3,8 @@
 The every-prompt surface calls :meth:`HygieneRunner.kick`; at most once per
 interval per repository it starts a background run of
 :func:`branch_handover.handed_over` and :func:`branch_handover.remove_handed_over`,
-so a prompt never waits on git or the remote. The run's one-line summary is held
+so a prompt never waits on git or the remote. The same run then applies the
+expired-scratch housekeeping step (``scratch-sweep-apply``). The run's one-line summary is held
 until the next prompt takes it with :meth:`HygieneRunner.take_report`. Nothing here
 asks a question and nothing here raises: a failed run is logged and is silence.
 """
@@ -11,6 +12,9 @@ asks a question and nothing here raises: a failed run is logged and is silence.
 from __future__ import annotations
 
 import logging
+import re
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -30,9 +34,66 @@ logger = logging.getLogger(__name__)
 
 #: Seconds between two automatic runs on one repository.
 HYGIENE_INTERVAL_SECONDS: Final[float] = 600.0
+#: Upper bound on the expired-scratch step, which walks and archives entries.
+SCRATCH_STEP_TIMEOUT_SECONDS: Final[float] = 300.0
+#: The housekeeping step's own first line, ``scratch-sweep-apply: removed N entr...``.
+_SCRATCH_REMOVED = re.compile(
+    r"^scratch-sweep-apply: removed (?P<n>[0-9]+) (?P<noun>entry|entries)"
+)
 
 Sweep = Callable[[Path, BranchesConfig], HandoverRemoval]
+Scratch = Callable[[Path], str | None]
 Starter = Callable[[Callable[[], None]], None]
+
+
+def scratch_clause(exit_code: int, output: str) -> str | None:
+    """The report clause for one expired-scratch run, or None when nothing was removed."""
+    first = output.splitlines()[0] if output else ""
+    found = _SCRATCH_REMOVED.match(first)
+    if exit_code != 0 or found is None or found.group("n") == "0":
+        return None
+    return (
+        f"expired scratch: removed {found.group('n')} {found.group('noun')} (archived, restorable)"
+    )
+
+
+def sweep_expired_scratch(repo: Path) -> str | None:
+    """Run the housekeeping ``scratch-sweep-apply`` step (Plan 00627 R13) on ``repo``.
+
+    The owner granted that step alone to act with no confirmation; it is run as the
+    daemon's own CLI in a child process so its printed report never mixes with the
+    daemon's output. A refusal or a timeout removes nothing and reports nothing.
+    """
+    argv = [
+        sys.executable,
+        "-m",
+        "claude_code_hooks_daemon.daemon.cli",
+        "--project-root",
+        str(repo),
+        "housekeeping",
+        "--run",
+        "scratch-sweep-apply",
+    ]
+    try:
+        done = subprocess.run(
+            argv,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=SCRATCH_STEP_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch hygiene: the expired-scratch step did not finish; nothing is reported",
+            level=logging.WARNING,
+        )
+        return None
+    if done.returncode != 0:
+        logger.warning("branch hygiene: scratch-sweep-apply refused: %s", done.stderr.strip())
+    return scratch_clause(done.returncode, done.stdout)
 
 
 def sweep_handed_over(repo: Path, config: BranchesConfig) -> HandoverRemoval:
@@ -41,6 +102,13 @@ def sweep_handed_over(repo: Path, config: BranchesConfig) -> HandoverRemoval:
     if not default:
         return HandoverRemoval()
     return remove_handed_over(repo, config, default, handed_over(repo, config, default))
+
+
+def _one_line(branches: str | None, scratch: str | None) -> str | None:
+    """Both reports in ONE line: the branch summary, then the scratch clause."""
+    if branches is None:
+        return None if scratch is None else f"Branch hygiene: {scratch}"
+    return branches if scratch is None else f"{branches} Also {scratch}."
 
 
 def _background(job: Callable[[], None]) -> None:
@@ -54,11 +122,13 @@ class HygieneRunner:
         self,
         *,
         sweep: Sweep = sweep_handed_over,
+        scratch: Scratch = sweep_expired_scratch,
         start: Starter = _background,
         clock: Callable[[], float] = time.monotonic,
         interval: float = HYGIENE_INTERVAL_SECONDS,
     ) -> None:
         self._sweep = sweep
+        self._scratch = scratch
         self._start = start
         self._clock = clock
         self._interval = interval
@@ -80,7 +150,7 @@ class HygieneRunner:
 
         def job() -> None:
             try:
-                line = self._sweep(repo, config).summary()
+                line = _one_line(self._sweep(repo, config).summary(), self._scratch(repo))
             except Exception as exc:  # a background run must never escape its thread
                 log_and_continue(
                     logger,

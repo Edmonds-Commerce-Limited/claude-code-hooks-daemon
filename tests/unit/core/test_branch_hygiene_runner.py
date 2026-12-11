@@ -7,7 +7,7 @@ from pathlib import Path
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
-from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner
+from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner, scratch_clause
 
 CONFIG = BranchesConfig()
 
@@ -16,12 +16,23 @@ def _inline(job: Callable[[], None]) -> None:
     job()
 
 
-def _runner(removal: HandoverRemoval, calls: list[Path], clock: list[float]) -> HygieneRunner:
+def _no_scratch(repo: Path) -> str | None:
+    return None
+
+
+def _runner(
+    removal: HandoverRemoval,
+    calls: list[Path],
+    clock: list[float],
+    scratch: Callable[[Path], str | None] = _no_scratch,
+) -> HygieneRunner:
     def sweep(repo: Path, config: BranchesConfig) -> HandoverRemoval:
         calls.append(repo)
         return removal
 
-    return HygieneRunner(sweep=sweep, start=_inline, clock=lambda: clock[0], interval=600.0)
+    return HygieneRunner(
+        sweep=sweep, scratch=scratch, start=_inline, clock=lambda: clock[0], interval=600.0
+    )
 
 
 class TestHygieneRunner:
@@ -46,6 +57,26 @@ class TestHygieneRunner:
         assert "\n" not in line
         assert runner.take_report(tmp_path) is None
 
+    def test_the_expired_scratch_sweep_rides_in_the_same_one_line(self, tmp_path: Path) -> None:
+        removal = HandoverRemoval(local=("feat",))
+        runner = _runner(removal, [], [1000.0], scratch=lambda repo: "expired scratch: 2 removed")
+        runner.kick(tmp_path, CONFIG)
+        line = runner.take_report(tmp_path)
+        assert line is not None
+        assert "\n" not in line
+        assert "feat" in line and "expired scratch: 2 removed" in line
+
+    def test_scratch_alone_is_reported(self, tmp_path: Path) -> None:
+        runner = _runner(HandoverRemoval(), [], [1000.0], scratch=lambda repo: "expired scratch: 1")
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) == "Branch hygiene: expired scratch: 1"
+
+    def test_the_scratch_step_summary_is_read_from_its_first_line(self) -> None:
+        out = "scratch-sweep-apply: removed 3 entries, each archived and restorable\n  - x"
+        assert scratch_clause(0, out) == "expired scratch: removed 3 entries (archived, restorable)"
+        assert scratch_clause(0, "scratch-sweep-apply: removed 0 entries, each archived") is None
+        assert scratch_clause(1, "refused") is None
+
     def test_nothing_removed_says_nothing(self, tmp_path: Path) -> None:
         runner = _runner(HandoverRemoval(), [], [1000.0])
         runner.kick(tmp_path, CONFIG)
@@ -55,6 +86,8 @@ class TestHygieneRunner:
         def sweep(repo: Path, config: BranchesConfig) -> HandoverRemoval:
             raise RuntimeError("git broke")
 
-        runner = HygieneRunner(sweep=sweep, start=_inline, clock=lambda: 0.0, interval=600.0)
+        runner = HygieneRunner(
+            sweep=sweep, scratch=_no_scratch, start=_inline, clock=lambda: 0.0, interval=600.0
+        )
         runner.kick(tmp_path, CONFIG)
         assert runner.take_report(tmp_path) is None
