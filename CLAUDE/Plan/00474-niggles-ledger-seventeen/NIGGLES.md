@@ -10977,3 +10977,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A known-red pair in a targeted local run teaches readers to discount real failures, and each new investigator re-derives that it is environmental.
 
 **Status**: ⬜ Open. Wanted: find what the child coverage run lacks on this host (interpreter, plugin or coverage config) and either fix it or skip with a stated reason that names the missing piece.
+
+### N962 — two niggles carry the number N944
+
+**Source**: agent-branch review for the v3.80.0 slate, 11 December 2026 (Plan 00474).
+
+**Evidence**: Main's ledger has N944 for the apply pass's per-entry liveness re-check. An unmerged agent branch from 9 December, which carries the release-command work now tracked in #658, adds a different N944 (the release command found anywhere in a message). Each branch took the next number from its own copy of the ledger, so neither saw the other's entry.
+
+**Severity**: LOW. A link or STATUS-INDEX row naming N944 is ambiguous, and a merge of that branch would put two headings with one anchor in the file.
+
+**Status**: ⬜ Open. Wanted: a ledger number taken from one shared counter (as plan numbers are), or a commit-time check that refuses a duplicate N heading. The branch's own N944 is not to be merged: its work moves to #658.
