@@ -11,7 +11,8 @@
 ## Owner direction (2026-12-11)
 
 The owner's words, quoted verbatim as relayed by the team coordinator, spelling included. Where only the coordinator's
-summary reached this plan, it is marked as a summary and not quoted.
+summary reached this plan, it is marked as a summary and not quoted. The source is the team's teamchat questions room
+(Q15, Q16) and the coordinator's brief of 2026-12-11 19:11Z; none of it is stored in this repository.
 
 - **15:45Z.** Summary: plugins allow breaking up the monolith; they are phase 2; bundle them with the Rust conversion.
   Verbatim: "remove python from core and release rust plugins".
@@ -64,8 +65,9 @@ a rewrite: every phase leaves a working daemon behind it.
 **The rule this replaces.** `CLAUDE/Performance/README.md` Rule 1 reads: "**Rule 1 — never compile policy.**
 Handlers/strategies stay readable Python, unconditionally. Client-side introspectability is the product." The owner
 narrowed it on 2026-12-07 (GitHub #457): "Handler decisions stay in Python. Pure, side-effect-free primitives may be Rust
-when measurements show a budget broken." Both are superseded by the owner's rule **"Rust where it pays, with an honest
-roadmap"**, and this plan is that roadmap.
+when measurements show a budget broken." Both are superseded by the owner's rule, in the coordinator's words **"Rust where
+it pays, with an honest roadmap"** (a summary of the 15:28Z and 15:33Z messages above, not a quote), and this plan is that
+roadmap.
 
 ## Phases
 
@@ -103,7 +105,8 @@ scripts come from Plan 00659, now folded in here:
 - the relay's own idle and per-call memory, which is the baseline for Phase 4;
 - the lifecycle chains that hit the dispatch budget (SessionStart after a compaction, PostToolUse after a merge; #457).
 
-**Worked example of measure-first: the scratch sweep (Plan 00656 Task 2.11).** A dry `scratch-sweep` took 64.3 s.
+**Worked example of measure-first: the scratch sweep (Plan 00656 Task 2.11, on branch `plan-00656-wrapup` until that
+lands; its PLAN.md records these timings).** A dry `scratch-sweep` took 64.3 s.
 Profiling showed the time went on repeated `git grep` calls, one per scratch root, session sub-root and worktree, plus
 `ls-remote`. A shared scan cache, asking git once per run, brought it to 24.4 s; a review follow-up later measured
 15.7 s. The fix was algorithmic, not a language change. Rust would have run the same redundant git calls faster and
@@ -158,7 +161,8 @@ chain, yields to a stricter built-in verdict and never approves a permission req
 Phase 2 comes before the Rust core because it draws the boundary the later phases need. Idle memory is set at start by
 imports and handler build (about 84 MB of the 101 MB); only loading less shrinks it, and plugins are how the daemon
 loads less. Plan 00659's verdict task also required that a plugin reach Rust only through `plugin_api`, so the plugin API
-is designed with a Rust offload seam from the start (Task 2.6), bundling the two as the owner asked.
+leaves room for a Rust offload seam (Task 2.6), bundling the two as the owner asked. Room only: the seam's shape is
+settled when Phase 3 has a measured function to put behind it, not before.
 
 **Done so far (design):** a dedupe check and a survey of today's plugin machinery; DESIGN-v1; an independent review (2
 blockers, 11 should-fix, 5 nits) and a fact-check (43 claims, none refuted); DESIGN.md v2 from the owner's Q15 steer;
@@ -205,7 +209,8 @@ plan describes: one crate built as a Python extension (PyO3 and maturin), prebui
 existing native-build CI, and golden-decision parity tests against a recorded corpus before each switch-over. The first
 candidate is the content scan in `block-secret-file-read`, the one cost that grows with content (Plan 00652 H2, niggle
 N467). The scratch-sweep lesson applies first: profile it, fix the algorithm in Python, and port it only if it still
-breaks the budget. This phase needs only Phase 1's numbers, so it may run alongside Phase 2.
+breaks the budget. The first ported function needs only Phase 1's numbers and is called from built-in handlers, so it
+may run alongside Phase 2; calling it through `plugin_api` waits for Phase 2's Task 2.6.
 
 - [ ] ⬜ **Task 3.1**: Profile the content scan and land the algorithmic fix, measured.
 - [ ] ⬜ **Task 3.2**: If the budget is still broken: the Rust crate, the wheels, the parity corpus and the first function
@@ -240,7 +245,8 @@ it moves; no removal of the Python host.
 
 The built-in handlers move out of the core into first-party plugins, and a plugin can ship as Rust: "remove python from
 core and release rust plugins". The Python host becomes a plugin runtime for Python plugins and project handlers,
-started only when a project uses one.
+started only when a project uses one. This is the owner's stated destination, not a design commitment: the Rust build
+target's shape is decided only after Phase 4 has shown a Rust-answered event beating the Phase 1 baseline.
 
 - [ ] ⬜ **Task 5.1**: The plugin manifest gains a Rust build target, with the same pinning, lock and compatibility rules
   as Phase 2.
