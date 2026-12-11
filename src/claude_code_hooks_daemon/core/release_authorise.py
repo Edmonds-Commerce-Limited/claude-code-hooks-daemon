@@ -507,9 +507,12 @@ def _refuse_pending_other(root: Path, event_id: str, now_ms: int) -> None:
 
     An expired or unreadable file is replaced: it can authorise nothing.
     """
+    path = root / AUTHORISATION_FILE
+    if not path.exists():
+        return
     pending: object = None
     try:
-        pending = json.loads((root / AUTHORISATION_FILE).read_text(encoding="utf-8"))
+        pending = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         log_and_continue(
             _LOG,
