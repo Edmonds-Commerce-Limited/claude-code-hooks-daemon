@@ -51,6 +51,14 @@ class DriftKind(StrEnum):
     DISABLED = "disabled"
     REMOVED = "removed"
     EXCLUSIONS_WIDENED = "exclusions-widened"
+    HUMAN_ONLY_OPTION_ON = "human-only-option-on"
+
+
+#: Handler options only the project owner may switch on (issue #629), keyed by
+#: handler config key. Turning one on is reported like a guard turned off.
+HUMAN_ONLY_OPTIONS: Final[dict[str, frozenset[str]]] = {
+    "ancestry_preserving_merge": frozenset({"allow_direct_commits"}),
+}
 
 
 @dataclass(frozen=True)
@@ -231,6 +239,15 @@ def compare_guard_config(
                     detail=f"exempts {', '.join(added)}, which the committed config does not",
                 )
             )
+        switched_on = _human_only_options_switched_on(name, before_spec, after_spec)
+        changes.extend(
+            GuardChange(
+                handler=name,
+                kind=DriftKind.HUMAN_ONLY_OPTION_ON,
+                detail=f"`{option}` is now on; only the project owner may switch it on",
+            )
+            for option in switched_on
+        )
         # Only a difference that actually PRODUCED a finding is excused. Turning a
         # guard back ON is drift in the safe direction: it earns no weakening, but
         # it is still an uncommitted change to what the guards do, and counting it
@@ -241,6 +258,7 @@ def compare_guard_config(
             after_spec,
             reported_disable=reported_disable,
             reported_exclusions=bool(added),
+            reported_options=frozenset(switched_on),
         ):
             other += 1
 
@@ -269,6 +287,7 @@ def _accounted_for(
     *,
     reported_disable: bool,
     reported_exclusions: bool,
+    reported_options: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether every difference between two handler specs was already reported.
 
@@ -289,10 +308,28 @@ def _accounted_for(
     if not (isinstance(before_options, dict) and isinstance(after_options, dict)):
         return before_options == after_options
 
-    ignored_options = {_EXCLUDE_PATHS_KEY} if reported_exclusions else set()
+    ignored_options = ({_EXCLUDE_PATHS_KEY} if reported_exclusions else set()) | reported_options
     return all(
         before_options.get(key) == after_options.get(key)
         for key in (set(before_options) | set(after_options)) - ignored_options
+    )
+
+
+def _human_only_options_switched_on(
+    name: str, before_spec: dict[str, Any], after_spec: dict[str, Any]
+) -> list[str]:
+    """The owner-only options of handler ``name`` that are on now and were not before."""
+    guarded = HUMAN_ONLY_OPTIONS.get(name.split(".", 1)[-1])
+    if not guarded:
+        return []
+    before_options = before_spec.get(_OPTIONS_KEY) or {}
+    after_options = after_spec.get(_OPTIONS_KEY) or {}
+    if not (isinstance(before_options, dict) and isinstance(after_options, dict)):
+        return []
+    return sorted(
+        option
+        for option in guarded
+        if after_options.get(option) is True and before_options.get(option) is not True
     )
 
 

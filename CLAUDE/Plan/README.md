@@ -14,7 +14,7 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00623: secret guard structural fail closed walks and link index](00623-secret-guard-structural-fail-closed-walks-and-link-index/PLAN.md) - In Progress (one shared finished-or-not result and fail-closed handler for every bounded walk in the secret and flaggable guards, plus an off-hot-path link index so the 512 directory cap stops over-denying; Plan 00614's branch is merged and shipped in v3.76.0; open: re-measure usability here and ledger the final review's escapes; no loosening)
 
-- [00650: code mode dogfood research](00650-code-mode-dogfood-research/PLAN.md) - In Progress (owner request: move this repo into Claude Code Code Mode to dogfood it; research done in RESEARCH-code-mode.md; implementation starts after v3.77.1; first gap: `onFailure: "block"` on the PreToolUse registration, then `Grep`/`Glob` coverage for search guards)
+- [00650: code mode dogfood research](00650-code-mode-dogfood-research/PLAN.md) - Blocked (on the owner: Q11 asks for a non-Code-Mode teammate seat, which the four open tasks need; owner request: move this repo into Claude Code Code Mode to dogfood it; research done in RESEARCH-code-mode.md; implementation starts after v3.77.1; first gap: `onFailure: "block"` on the PreToolUse registration, then `Grep`/`Glob` coverage for search guards)
 
 - [00651: word roles quoted message data in bash guards](00651-word-roles-quoted-message-data-in-bash-guards/PLAN.md) - In Progress (#478 and #486: one shared word-role classifier, so text in a quoted message argument is no longer judged as a path, a move or a git sub-command; executed and file-operand words judged as before; design in DESIGN.md, phases shipped one guard at a time)
 
@@ -202,6 +202,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00655: merge commit only landings](Completed/00655-merge-commit-only-landings/PLAN.md) - Complete at merges of PR 633 (`e855dcd9b`), 634 (`a24c93147`), 635 (`bfacf971f`) and 636 (`7eff0f24a`) + the archiving commit (GitHub #629: guards block squash, ff-only and cherry-pick landings, non-merge pushes and re-landed topics)
+
 - [00648: daemon memory trim](Completed/00648-daemon-memory-trim/PLAN.md) - Complete at merges of PR 427-429, 431, 433-435, 438, 440-442 and 445 + the archiving commit (GitHub #401: measured, then trimmed transcript reads, caches, the git scan and three whole-tree jobs, plus a recycling RSS ceiling; live daemon 371 MiB at 14 minutes before, 139 MiB after)
 
 - [00647: start never kills a healthy daemon](Completed/00647-start-never-kills-a-healthy-daemon/PLAN.md) - Complete at merge `b0ed9c487` (PR 390) + the archiving commit (GitHub #382, closed: `start` reuses a live daemon of this project found through the discovery file instead of enforcing over it, and an env override that cannot be the current uid's is ignored with a loud warning; reproduction checked live after merge; release note 165)
@@ -260,8 +262,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00608: provision sh provisions the relay binary](Completed/00608-provision-sh-provisions-the-relay-binary/PLAN.md) - Complete at merge `71bc70cfd` (main CI run 43780371862 green) + the archiving commit (a foreground `provision.sh` provisions the relay binary through `relay_deploy --check`, a background run reports it; review fixes `a3707d629`; release note 078; follow-ups: repair at daemon startup, log the silent branch, repair state in `status`)
 
-- [00607: unblock the Dependabot-held packages](Completed/00607-dependabot-held-packages-unblock/PLAN.md) - Complete at `3076e216c` + fixes `8d82b3069` (anyio declared) and `55d78799c` (coverage held at 7.13.5) (main CI run 43766285856 green) + the archiving commit (open Dependabot alerts 19 to 0: the unused `safety` is dropped so `filelock` reaches 4.2.10; semgrep runs from a pinned `uv tool run` environment, so `mcp` and OpenTelemetry leave `uv.lock`; dev-only, no release note)
-
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
 ## Blocked / On Hold Plans
@@ -318,7 +318,7 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Total Plans Created**: 652 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 547 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 548 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
 - **Active**: 80 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
@@ -326,7 +326,7 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 80 + 547 + 14 = **641 folders**, spanning
+- **Folder-to-number reconciliation**: 80 + 548 + 14 = **642 folders**, spanning
   **638 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names

@@ -142,7 +142,14 @@ class TestControllerDefersNonessentialStartup:
             "agent-asset sync",
             "directory-role-rules sync",
             "relay repair",
+            "pre-push hook install",
         ]
+
+    def test_deferred_steps_install_the_pre_push_hook(self, project: Path) -> None:
+        """Plan 00655 Task 2.6: the landing hook is installed, on by default."""
+        _initialise(project, defer=True)
+        hook = project / ".git" / "hooks" / "pre-push"
+        assert "hooks-daemon pre-push" in hook.read_text()
 
 
 class TestBuilderPassesTheFlag:

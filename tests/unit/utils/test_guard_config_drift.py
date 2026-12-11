@@ -338,3 +338,44 @@ class TestReasonedExclusionsCompareByPattern:
 
         assert [c.kind for c in report.guard_changes] == [DriftKind.EXCLUSIONS_WIDENED]
         assert "src/**" in report.guard_changes[0].detail
+
+
+_MERGE_RULE = """
+handlers:
+  pre_tool_use:
+    ancestry_preserving_merge:
+      enabled: true
+      options:
+        mode: block
+        allow_direct_commits: false
+"""
+
+
+class TestAHumanOnlyOptionSwitchedOn:
+    """Issue #629: `allow_direct_commits` is the owner's switch, never an agent's."""
+
+    def test_turning_allow_direct_commits_on_is_reported(self) -> None:
+        working = _MERGE_RULE.replace("allow_direct_commits: false", "allow_direct_commits: true")
+
+        report = compare_guard_config(_MERGE_RULE, working)
+
+        assert [c.kind for c in report.guard_changes] == [DriftKind.HUMAN_ONLY_OPTION_ON]
+        assert report.guard_changes[0].handler == "pre_tool_use.ancestry_preserving_merge"
+        assert "allow_direct_commits" in report.guard_changes[0].detail
+        assert report.other_changes == 0
+
+    def test_adding_the_option_already_on_is_reported(self) -> None:
+        committed = _MERGE_RULE.replace("        allow_direct_commits: false\n", "")
+        working = _MERGE_RULE.replace("allow_direct_commits: false", "allow_direct_commits: true")
+
+        report = compare_guard_config(committed, working)
+
+        assert [c.kind for c in report.guard_changes] == [DriftKind.HUMAN_ONLY_OPTION_ON]
+
+    def test_turning_it_off_is_not_a_weakening(self) -> None:
+        committed = _MERGE_RULE.replace("allow_direct_commits: false", "allow_direct_commits: true")
+
+        report = compare_guard_config(committed, _MERGE_RULE)
+
+        assert report.guard_changes == ()
+        assert report.other_changes == 1

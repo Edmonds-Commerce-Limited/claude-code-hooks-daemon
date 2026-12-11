@@ -1,6 +1,6 @@
 """Shared hygiene for the daemon's ``MUST_*_BECAUSE`` escape hatches.
 
-Every hatch (``MUST_STASH_BECAUSE``, ``MUST_SQUASH_BECAUSE``,
+Every hatch (``MUST_STASH_BECAUSE``,
 ``MUST_SCAN_ROOT_BECAUSE``, ``MUST_SKIP_SAFE_MODE_BECAUSE``,
 ``MUST_EXCEED_COMMENT_SIZE_BECAUSE``, ``MUST_EXCEED_PLAN_SIZE_BECAUSE``) is an
 ESCAPE from a guard (owner ruling B1, Plan 00483). A reason that is empty, is

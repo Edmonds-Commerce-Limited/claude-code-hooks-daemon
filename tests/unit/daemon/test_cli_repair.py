@@ -54,6 +54,42 @@ def _resolver_names_the_target(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def pre_push_repair(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """The pre-push hook repair runs real git; it is tested in test_pre_push_guard.py."""
+    spy = MagicMock()
+    monkeypatch.setattr("claude_code_hooks_daemon.daemon.cli._repair_pre_push_hook", spy)
+    return spy
+
+
+class TestRepairReinstallsThePrePushHook:
+    """Plan 00655 Task 2.6: ``repair`` puts the landing hook back after a good repair."""
+
+    def test_successful_repair_repairs_the_hook(
+        self, tmp_path: Path, pre_push_repair: MagicMock
+    ) -> None:
+        ok = MagicMock(returncode=0, stderr="", stdout="OK\n")
+        with (
+            patch("claude_code_hooks_daemon.daemon.cli.get_project_path", return_value=tmp_path),
+            patch("claude_code_hooks_daemon.daemon.cli.read_pid_file", return_value=None),
+            patch("subprocess.run", side_effect=[ok, ok]),
+        ):
+            assert cmd_repair(argparse.Namespace(project_root=tmp_path)) == 0
+        pre_push_repair.assert_called_once_with(tmp_path)
+
+    def test_failed_repair_leaves_the_hook(
+        self, tmp_path: Path, pre_push_repair: MagicMock
+    ) -> None:
+        failed = MagicMock(returncode=1, stderr="boom", stdout="")
+        with (
+            patch("claude_code_hooks_daemon.daemon.cli.get_project_path", return_value=tmp_path),
+            patch("claude_code_hooks_daemon.daemon.cli.read_pid_file", return_value=None),
+            patch("subprocess.run", side_effect=[failed]),
+        ):
+            assert cmd_repair(argparse.Namespace(project_root=tmp_path)) == 1
+        pre_push_repair.assert_not_called()
+
+
 class TestRepairIsJudgedByTheResolver:
     """Plan 00555 Task 2.1: a repair that the resolver does not pick is not a repair."""
 

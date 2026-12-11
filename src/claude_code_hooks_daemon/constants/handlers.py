@@ -1238,6 +1238,13 @@ class HandlerID:
     # Workflow linter advisor (SessionStart handler) -- Plan 00621 Task 2.2: the
     # one place actions-qa-ci is suggested, since lint_on_edit is silent when the
     # optional linter is missing.
+    # Forge settings advisor (SessionStart handler) -- issue #629: names GitHub
+    # settings that let the forge land work without a merge commit.
+    FORGE_SETTINGS_ADVISOR = HandlerIDMeta(
+        class_name="ForgeSettingsAdvisorHandler",
+        config_key="forge_settings_advisor",
+        display_name="forge-settings-advisor",
+    )
     WORKFLOW_LINTER_ADVISOR = HandlerIDMeta(
         class_name="WorkflowLinterAdvisorHandler",
         config_key="workflow_linter_advisor",

@@ -665,6 +665,11 @@ _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
         "instructions and the agent clears it in one command per venv, so nothing "
         "needs to stay resident once it has been read"
     ),
+    "ForgeSettingsAdvisorHandler": (
+        "T4 fires once at a new session naming each forge setting that undoes "
+        "merge-commit landings; it never denies anything, and the owner changes "
+        "the settings, so nothing needs to stay resident once it has been read"
+    ),
     "WorkflowLinterAdvisorHandler": (
         "T4 fires once at a new session naming the workflow linter, what it checks "
         "and its release page; it never denies anything, so there is no block to "
@@ -696,14 +701,16 @@ _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
     "VersionCheckHandler": "T4 fires once at session start with the full remedy",
     "ContractStalenessHandler": "T4 fires once at session start with the full remedy",
     "CoordinatorBoardHandler": (
-        "T4 the session-start note IS the content, repeated on every new, resumed "
-        "or compacted session of a coordinator seat; resident text would reach "
-        "every non-team project for nothing"
+        "T4 the session-start pointer at the teamchat:coordinator skill (the source "
+        "of truth) IS the content, repeated on every new, resumed or compacted "
+        "session of a coordinator seat; resident text would reach every "
+        "non-team project for nothing"
     ),
     "CoordinatorConductHandler": (
-        "T4 the session-start conduct and return notes ARE the content, given on "
-        "every new, resumed or compacted session of a coordinator seat; resident "
-        "text would reach every non-team project for nothing"
+        "T4 the session-start conduct and return pointers at the teamchat:coordinator "
+        "skill (the source of truth) ARE the content, given on every new, resumed "
+        "or compacted session of a coordinator seat; resident text would reach "
+        "every non-team project for nothing"
     ),
     "RemoteDocsCommitGateHandler": (
         "T4 the deny names every offending staged file, its specific problem "
