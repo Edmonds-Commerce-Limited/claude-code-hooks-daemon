@@ -80,6 +80,9 @@ class RuleID:
     #: ``wip.creation_grace`` (at the cap itself it only warns).
     BRANCH_WIP_CAP: str = "R-BRANCH-WIP-CAP"
 
+    #: creating a named branch in a ``branches.mode: single-branch`` repository.
+    BRANCH_SINGLE_BRANCH_MODE: str = "R-BRANCH-SINGLE-BRANCH-MODE"
+
     #: creating a branch while an unmerged, unparked branch is at the dormancy block stage.
     BRANCH_DORMANT: str = "R-BRANCH-DORMANT"
 

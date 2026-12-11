@@ -4800,11 +4800,10 @@ def _build_initialised_controller(
     Args:
         config: Loaded daemon configuration.
         project_path: Project root (workspace) the controller serves.
-        claude_md_on_request: Write the block even in a linked git worktree or off
-            a home branch. Startup leaves it False so a worktree's branch never
-            carries an auto-committed block that conflicts with main's on merge,
-            and a non-home checkout is left alone; the explicit
-            ``regenerate-docs`` passes True. It never commits off a home branch.
+        claude_md_on_request: Write the block even in a linked git worktree.
+            Startup leaves it False so a worktree's branch carries only its own
+            work; the explicit ``regenerate-docs`` passes True. The daemon never
+            commits the block: it is written uncommitted.
         defer_nonessential_startup: Leave the CLAUDE.md regeneration, the asset
             syncs and the index pre-warm for ``controller.take_deferred_startup``.
             Only the serving daemon passes True, so it can bind its socket first.
@@ -4870,7 +4869,8 @@ def claude_md_block_is_stale(config: Config, project_path: Path) -> bool:
 
 
 def _regenerate_docs_refusal(project_path: Path) -> str | None:
-    """Why ``regenerate-docs`` must not write here (``home_commit: false`` on a home branch).
+    """Why ``regenerate-docs`` must not write here (a home branch in feature-branch mode,
+    a detached HEAD, or no resolvable home branch).
 
     A project with no config yields ``None``: the generation steps report that
     themselves, with their own message. An unreadable config raises.
@@ -4927,8 +4927,8 @@ def cmd_regenerate_docs(args: argparse.Namespace) -> int:
     config_path = project_path / ".claude" / "hooks-daemon.yaml"
     try:
         config = Config.load(config_path)
-        # Explicit request: write even in a linked worktree or off a home branch,
-        # which daemon startup deliberately leaves alone (see ClaudeMdInjector).
+        # Explicit request: write even in a linked worktree, which daemon startup
+        # deliberately leaves alone (see ClaudeMdInjector). Uncommitted.
         _build_initialised_controller(config, project_path, claude_md_on_request=True)
         print(f"Regenerated <hooksdaemon> block in: {project_path / 'CLAUDE.md'}")
         return 0

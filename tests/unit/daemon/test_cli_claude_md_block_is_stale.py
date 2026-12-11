@@ -55,11 +55,11 @@ def project(tmp_path: Path) -> Path:
 def test_an_over_budget_block_with_nothing_to_refresh_is_not_stale(project: Path) -> None:
     """Plan 00644: the size advice is a SessionStart notice, not a staleness signal.
 
-    With ``home_commit: true`` on the home branch the daemon writes the block
+    In ``single-branch`` mode the daemon writes the block on the home branch
     itself, so nothing is stale; a 1-token budget makes every block over it.
     """
     (project / ".claude" / "hooks-daemon.yaml").write_text(
-        'version: "2.0"\nbranches:\n  home_commit: true\nclaude_md:\n  max_block_tokens: 1\n',
+        'version: "2.0"\nbranches:\n  mode: single-branch\nclaude_md:\n  max_block_tokens: 1\n',
         encoding="utf-8",
     )
     config = Config.load(project / ".claude" / "hooks-daemon.yaml")

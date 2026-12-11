@@ -129,7 +129,7 @@ def exploding_verifier(_signals: SessionSignals, _cite: ApprovalCite) -> Verifie
     raise RuntimeError("verifier crashed")
 
 
-def _exploding_classify(_command: str, _cwd: Path) -> frozenset[ActClass]:
+def _exploding_classify(_command: str, _cwd: Path, **_: Any) -> frozenset[ActClass]:
     raise RuntimeError("classifier crashed")
 
 

@@ -898,10 +898,10 @@ is pushed to `main`.
 step can modify `src/`, `scripts/` or `tests/` (a review fix in Step 10, a
 `get_claude_md()` fix in Step 11, a FAIL-FAST fix in Step 12). The `git add`
 list below names only version/doc artifacts, so such a fix is silently left
-uncommitted unless you stage it explicitly. The daemon's own auto-commit hook
-commits the *regenerated* `CLAUDE.md` on restart, so the GENERATED artifact
-lands in git while its SOURCE handler does not, and the tagged tree ships
-guidance no handler in it produces (caught by the Opus gate during v3.49.1).
+uncommitted unless you stage it explicitly. A restart regenerates `CLAUDE.md`
+(the daemon never commits it), so if you commit that file but not the SOURCE
+handler, the tagged tree ships guidance no handler in it produces (caught by
+the Opus gate during v3.49.1).
 
 **Always run this before staging** and add anything it reports:
 
@@ -1124,9 +1124,9 @@ tests in `CLAUDE/HANDLER_DEVELOPMENT.md`, then either implement
 `get_claude_md()` or record the exemption with its reason. If you change
 `src/`: run targeted QA, restart the daemon, update the changelog, and commit
 the source file on the release branch (Step 7.1), then push and wait for the
-new CI run (Step 8c) — the daemon auto-commits the regenerated `CLAUDE.md`,
-so a guidance fix can otherwise ship as a generated artifact with no source
-behind it.
+new CI run (Step 8c) — a restart regenerates `CLAUDE.md` (uncommitted; commit
+it with the source), so a guidance fix can otherwise ship as a generated
+artifact with no source behind it.
 
 ---
 
