@@ -128,10 +128,28 @@ def test_configured_remote_is_used(repo: Path, tmp_path: Path) -> None:
     assert _git(repo, "log", "up/main.." + _branch_of(result)) == ""
 
 
-def test_offline_fetch_falls_back_to_local_head_and_warns(
+def test_failed_fetch_seeds_from_the_last_fetched_tracking_ref_and_warns(
+    repo: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    base = _git(repo, "rev-parse", "origin/main")
+    _commit(repo, "unpushed.txt")
+    _git(repo, "remote", "set-url", "origin", str(repo / "no-such-remote.git"))
+    with caplog.at_level(logging.WARNING):
+        result = WorktreeCreateHandler().handle(_input(repo))
+    assert result.worktree_path is not None
+    assert _git(repo, "rev-parse", _branch_of(result)) == base
+    assert not (Path(result.worktree_path) / "unpushed.txt").exists()
+    assert result.guidance is not None
+    assert "last-fetched" in result.guidance
+    assert "fetch" in result.guidance
+    assert any("last-fetched" in record.getMessage() for record in caplog.records)
+
+
+def test_failed_fetch_without_a_tracking_ref_falls_back_to_local_head_and_warns(
     repo: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     local = _commit(repo, "unpushed.txt")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
     _git(repo, "remote", "set-url", "origin", str(repo / "no-such-remote.git"))
     with caplog.at_level(logging.WARNING):
         result = WorktreeCreateHandler().handle(_input(repo))
@@ -141,6 +159,42 @@ def test_offline_fetch_falls_back_to_local_head_and_warns(
     assert "local HEAD" in result.guidance
     assert "fetch" in result.guidance
     assert any("local HEAD" in record.getMessage() for record in caplog.records)
+
+
+def test_seed_from_head_keeps_the_local_head_and_never_fetches(repo: Path) -> None:
+    local = _commit(repo, "unpushed.txt")
+    handler = WorktreeCreateHandler()
+    handler._seed_from = "head"
+    seen: list[tuple[str, ...]] = []
+    real = wch.run_git
+
+    def spy(cwd: Path, *args: str, **kwargs: Any) -> Any:
+        seen.append(args)
+        return real(cwd, *args, **kwargs)
+
+    with patch.object(wch, "run_git", spy):
+        result = handler.handle(_input(repo))
+    assert _git(repo, "rev-parse", _branch_of(result)) == local
+    assert not any(args and args[0] == "fetch" for args in seen)
+    assert not result.guidance
+
+
+def test_seed_from_remote_is_the_default(repo: Path) -> None:
+    assert WorktreeCreateHandler()._seed_from == "remote"
+
+
+@pytest.mark.parametrize(
+    ("options", "flagged"),
+    [
+        ({"seed_from": "remote"}, set()),
+        ({"seed_from": "head"}, set()),
+        ({"seed_from": "origin"}, {"seed_from"}),
+        ({"seed_from": True}, {"seed_from"}),
+        ({}, set()),
+    ],
+)
+def test_seed_from_option_is_validated(options: dict[str, Any], flagged: set[str]) -> None:
+    assert set(WorktreeCreateHandler.validate_options(options)) == flagged
 
 
 def test_no_remote_falls_back_to_local_head_and_warns(tmp_path: Path) -> None:
