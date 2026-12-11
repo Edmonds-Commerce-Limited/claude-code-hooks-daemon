@@ -139,24 +139,24 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
     except (OSError, ValueError) as exc:
         print(f"hooks-daemon pre-push: cannot read the config: {exc}", file=sys.stderr)
         return PRE_PUSH_CANNOT_JUDGE_EXIT
-    _publish_stamped_plans(project_root, config, lines)
     handler = AncestryPreservingMergeHandler()
     block = config.handlers.pre_tool_use.get(handler.config_key)
-    if isinstance(block, HandlerConfig) and not block.enabled:
-        return 0
-    apply_handler_options(handler, handler_options(block))
-    handler._branches = config.branches
-    handler._project_layout = ProjectLayout.from_config(config)
-    report, advisory = handler.pre_push_judgement(project_root, lines)
-    if advisory is not None:
-        print(f"hooks-daemon pre-push: WARNING: {advisory}", file=sys.stderr)
-    if report is None:
-        return 0
-    if handler.warns_only:
-        print(f"hooks-daemon pre-push: WARNING (mode: warn): {report}", file=sys.stderr)
-        return 0
-    print(f"hooks-daemon pre-push: push refused. {report}", file=sys.stderr)
-    return PRE_PUSH_REFUSED_EXIT
+    if not (isinstance(block, HandlerConfig) and not block.enabled):
+        apply_handler_options(handler, handler_options(block))
+        handler._branches = config.branches
+        handler._project_layout = ProjectLayout.from_config(config)
+        report, advisory = handler.pre_push_judgement(project_root, lines)
+        if advisory is not None:
+            print(f"hooks-daemon pre-push: WARNING: {advisory}", file=sys.stderr)
+        if report is not None and not handler.warns_only:
+            print(f"hooks-daemon pre-push: push refused. {report}", file=sys.stderr)
+            return PRE_PUSH_REFUSED_EXIT
+        if report is not None:
+            print(f"hooks-daemon pre-push: WARNING (mode: warn): {report}", file=sys.stderr)
+    # Last, and only for a push that goes ahead: the landing verdict above is
+    # already given whatever happens here, and a refused push publishes nothing.
+    _publish_stamped_plans(project_root, config, lines)
+    return 0
 
 
 def cmd_pre_push_guard(args: argparse.Namespace) -> int:

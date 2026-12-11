@@ -78,6 +78,49 @@ def _merge_topic(root: Path) -> None:
     _git(root, "merge", "--quiet", "--no-ff", "-m", "Merge topic", "topic")
 
 
+class TestPublishStampedPlansOrdering:
+    """Plan 00649: publishing the plans branch never displaces the landing verdict."""
+
+    def test_a_crash_while_publishing_cannot_skip_a_refusal(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def crash(*_args: object) -> None:
+            raise RuntimeError("publishing crashed")
+
+        monkeypatch.setattr(pre_push_guard, "_publish_stamped_plans", crash)
+        base = _remote_main(project)
+        tip = _commit(project, "src/direct.py", "direct")
+        code = pre_push_guard.run_pre_push_guard(project, [_line(tip, "refs/heads/main", base)])
+        assert code == PRE_PUSH_REFUSED_EXIT
+
+    def test_a_refused_push_publishes_nothing(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        published: list[object] = []
+        monkeypatch.setattr(
+            pre_push_guard, "_publish_stamped_plans", lambda *args: published.append(args)
+        )
+        base = _remote_main(project)
+        tip = _commit(project, "src/direct.py", "direct")
+        pre_push_guard.run_pre_push_guard(project, [_line(tip, "refs/heads/main", base)])
+        assert published == []
+
+    def test_an_allowed_push_publishes(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        published: list[object] = []
+        monkeypatch.setattr(
+            pre_push_guard, "_publish_stamped_plans", lambda *args: published.append(args)
+        )
+        _merge_topic(project)
+        tip = _git(project, "rev-parse", "HEAD").stdout.strip()
+        code = pre_push_guard.run_pre_push_guard(
+            project, [_line(tip, "refs/heads/main", _remote_main(project))]
+        )
+        assert code == 0
+        assert len(published) == 1
+
+
 class TestPrePushCommits:
     def test_direct_commit_to_default_is_found(self, project: Path) -> None:
         base = _remote_main(project)

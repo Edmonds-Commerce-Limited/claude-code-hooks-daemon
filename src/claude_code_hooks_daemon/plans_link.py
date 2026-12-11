@@ -42,6 +42,8 @@ _ARCHIVE_FOLDERS: Final[tuple[str, ...]] = ("", "Completed/", "Cancelled/")
 _PLAN_DOC: Final[str] = "PLAN.md"
 _NUMBER_WIDTH: Final[int] = 5
 _PUSH_LINE_FIELDS: Final[int] = 4
+_RECORD_SEPARATOR: Final[str] = "\x1e"
+_SCISSORS: Final[str] ="------------------------ >8 ------------------------"
 
 
 @dataclass(frozen=True)
@@ -101,10 +103,35 @@ def _warn_if_plan_uncommitted(meta: PlansMeta, number: int) -> None:
             )
 
 
-def stamp_message(meta: PlansMeta, message_file: Path) -> None:
-    """Write the plan trailers into a commit message file, replacing any already there.
+def _comment_char(cwd: Path) -> str:
+    configured = (_git_out(cwd, "config", "--get", "core.commentChar") or "").strip()
+    return configured if configured and configured != "auto" else "#"
 
-    Does nothing in ``tree`` storage or before the plans branch exists.
+
+def _is_aborted(cwd: Path, text: str) -> bool:
+    """True when git will abort this message as empty once comments are stripped.
+
+    ``commit-msg`` runs BEFORE that check, so a trailer added to an emptied
+    message would turn the user's abort into a commit. Text below the
+    ``commit -v`` scissors line is the diff, never the message.
+    """
+    comment = _comment_char(cwd)
+    for line in text.splitlines():
+        if line.startswith(comment):
+            if _SCISSORS in line:
+                break
+            continue
+        if line.strip():
+            return False
+    return True
+
+
+def stamp_message(meta: PlansMeta, message_file: Path) -> None:
+    """Write the plan trailers into a commit message file.
+
+    An existing stamp is kept, so a reword or amend that reruns the hook does
+    not move the link the commit was first made with. Does nothing in ``tree``
+    storage, before the plans branch exists, or on a message git will abort.
 
     Raises:
         PlansError: git could not rewrite the message file.
@@ -114,11 +141,13 @@ def stamp_message(meta: PlansMeta, message_file: Path) -> None:
     tip = _plans_tip(meta)
     if tip is None:
         return
+    if _is_aborted(meta.project_root, message_file.read_text(errors="replace")):
+        return
     number = branch_plan_number(_current_branch(meta.project_root))
     trailers = [f"{PLAN_COMMIT_KEY}: {tip}"]
     if number is not None:
         trailers.insert(0, f"{PLAN_NUMBER_KEY}: {number:0{_NUMBER_WIDTH}d}")
-    args = ["interpret-trailers", "--in-place", "--if-exists", "replace"]
+    args = ["interpret-trailers", "--in-place", "--if-exists", "doNothing"]
     for trailer in trailers:
         args += ["--trailer", trailer]
     result = run_git(meta.project_root, *args, str(message_file), timeout=_TIMEOUT)
@@ -206,19 +235,30 @@ def plan_state(meta: PlansMeta, commit: str, number: int | None = None) -> PlanS
     return PlanState(code_commit, number, plan_commit, path, text, since)
 
 
-def _pushed_commits(cwd: Path, local_sha: str, remote_sha: str) -> list[str]:
-    """The commits one pushed ref publishes: new to the remote ref, or to every remote."""
+def _pushed_stamps(cwd: Path, local_sha: str, remote_sha: str) -> set[str]:
+    """The ``Plan-Commit`` values of the commits one pushed ref publishes.
+
+    One ``git log`` reads every message in the range, so a long first push costs
+    one process, not one per commit. The range is what is new to the remote ref,
+    or to every remote-tracking ref when the remote ref is being created.
+    """
     if set(remote_sha) == {"0"}:
-        out = _git_out(cwd, "rev-list", local_sha, "--not", "--remotes")
+        range_args = [local_sha, "--not", "--remotes"]
     else:
-        out = _git_out(cwd, "rev-list", f"{remote_sha}..{local_sha}")
-    return [line for line in (out or "").splitlines() if line]
+        range_args = [f"{remote_sha}..{local_sha}"]
+    out = _git_out(cwd, "log", f"--format={_RECORD_SEPARATOR}%B", *range_args, "--")
+    stamps: set[str] = set()
+    for message in (out or "").split(_RECORD_SEPARATOR):
+        found = _BODY_PLAN_COMMIT.findall(message)
+        if found:
+            stamps.add(found[-1])
+    return stamps
 
 
 def _unpublished_stamps(meta: PlansMeta, lines: Sequence[str], published_ref: str) -> set[str]:
     cwd = meta.main_checkout
     has_published = _git_out(cwd, "rev-parse", "--verify", "--quiet", published_ref) is not None
-    unpublished: set[str] = set()
+    stamps: set[str] = set()
     for line in lines:
         fields = line.split()
         if len(fields) != _PUSH_LINE_FIELDS:
@@ -226,19 +266,17 @@ def _unpublished_stamps(meta: PlansMeta, lines: Sequence[str], published_ref: st
         _local_ref, local_sha, remote_ref, remote_sha = fields
         if set(local_sha) == {"0"} or remote_ref == f"refs/heads/{meta.branch}":
             continue
-        for commit in _pushed_commits(cwd, local_sha, remote_sha):
-            stamp = _stamped_commit(cwd, commit)
-            if stamp is None or stamp in unpublished:
-                continue
-            reachable = has_published and (
-                run_git(
-                    cwd, "merge-base", "--is-ancestor", stamp, published_ref, timeout=_TIMEOUT
-                ).returncode
-                == 0
-            )
-            if not reachable:
-                unpublished.add(stamp)
-    return unpublished
+        stamps |= _pushed_stamps(cwd, local_sha, remote_sha)
+    if not has_published:
+        return stamps
+    return {
+        stamp
+        for stamp in stamps
+        if run_git(
+            cwd, "merge-base", "--is-ancestor", stamp, published_ref, timeout=_TIMEOUT
+        ).returncode
+        != 0
+    }
 
 
 def publish_stamped_plans(meta: PlansMeta, lines: Sequence[str]) -> str | None:

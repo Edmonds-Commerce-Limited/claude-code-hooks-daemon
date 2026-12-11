@@ -9,11 +9,13 @@ scratch repositories; DESIGN.md "Link mechanism" and trials T2b to T2h.
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon import plans_meta
+from claude_code_hooks_daemon import plans_link, plans_meta
 from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
 from claude_code_hooks_daemon.plans_link import (
     PlanState,
@@ -93,15 +95,37 @@ class TestStamp:
         stamp_message(meta, message)
         assert _trailers(message.read_text())["Plan-Number"] == "00702"
 
-    def test_restamping_replaces_rather_than_repeats(self, meta: PlansMeta, tmp_path: Path) -> None:
+    def test_restamping_keeps_the_first_stamp(self, meta: PlansMeta, tmp_path: Path) -> None:
+        """A reword or amend reruns the hook; the link it made first must survive."""
         message = tmp_path / "msg"
         message.write_text("Change\n")
         stamp_message(meta, message)
+        first = _plans_tip(meta)
         _plan(meta, "00700-later")
         stamp_message(meta, message)
         text = message.read_text()
         assert text.count("Plan-Commit:") == 1
-        assert _trailers(text)["Plan-Commit"] == _plans_tip(meta)
+        assert _trailers(text)["Plan-Commit"] == first
+
+    @pytest.mark.parametrize(
+        "aborted",
+        [
+            "",
+            "\n\n",
+            "# Please enter the commit message.\n#\n# On branch main\n",
+            "\n# ------------------------ >8 ------------------------\n"
+            "# Do not modify or remove the line above.\ndiff --git a/x b/x\n+added\n",
+        ],
+        ids=["empty", "blank", "comments-only", "verbose-diff-below-scissors"],
+    )
+    def test_an_aborted_message_is_left_empty(
+        self, meta: PlansMeta, tmp_path: Path, aborted: str
+    ) -> None:
+        """git aborts an empty message only AFTER commit-msg; a trailer would commit it."""
+        message = tmp_path / "msg"
+        message.write_text(aborted)
+        stamp_message(meta, message)
+        assert message.read_text() == aborted
 
     def test_existing_trailers_stay_in_one_block(self, meta: PlansMeta, tmp_path: Path) -> None:
         message = tmp_path / "msg"
@@ -152,6 +176,62 @@ class TestHook:
         chained = existing.parent / "commit-msg.local"
         assert chained.read_text() == "#!/bin/sh\nexit 0\n"
         assert "plans stamp" in existing.read_text()
+
+
+def _launcher(meta: PlansMeta) -> None:
+    """A ``bin/hooks-daemon`` in the project that runs the code under test."""
+    launcher = meta.project_root / "bin" / "hooks-daemon"
+    launcher.parent.mkdir(exist_ok=True)
+    # git runs the hook in the scratch repository, so the package under test is
+    # named by an absolute path: a relative PYTHONPATH (or an editable install of
+    # another checkout) would run some other copy of the daemon.
+    source = Path(plans_meta.__file__).resolve().parents[1]
+    launcher.write_text(
+        f'#!/bin/sh\nPYTHONPATH="{source}" exec "{sys.executable}" '
+        '-m claude_code_hooks_daemon.daemon.cli "$@"\n'
+    )
+    launcher.chmod(0o755)
+
+
+def _head_message(meta: PlansMeta) -> str:
+    return _git(meta.project_root, "log", "-1", "--format=%B").stdout
+
+
+class TestHookRunsInRealCommits:
+    """The installed hook text, run by git itself rather than read as a string."""
+
+    def test_a_commit_is_stamped(self, meta: PlansMeta) -> None:
+        _launcher(meta)
+        _git(meta.project_root, "commit", "--quiet", "--allow-empty", "-m", "Real commit")
+        assert _trailers(_head_message(meta))["Plan-Commit"] == _plans_tip(meta)
+
+    def test_an_aborted_commit_stays_aborted(self, meta: PlansMeta) -> None:
+        _launcher(meta)
+        before = _git(meta.project_root, "rev-parse", "HEAD").stdout
+        result = _git(
+            meta.project_root, "commit", "--quiet", "--allow-empty", "-m", "", check=False
+        )
+        assert result.returncode != 0
+        assert _git(meta.project_root, "rev-parse", "HEAD").stdout == before
+
+    def test_a_refusing_chained_hook_refuses_the_commit(self, tmp_path: Path) -> None:
+        project = _project(tmp_path / "refusing")
+        hooks = project.project_root / ".git" / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        (hooks / "commit-msg").write_text("#!/bin/sh\necho no >&2\nexit 3\n")
+        (hooks / "commit-msg").chmod(0o755)
+        mount(project)
+        _launcher(project)
+        before = _git(project.project_root, "rev-parse", "HEAD").stdout
+        result = _git(
+            project.project_root, "commit", "--quiet", "--allow-empty", "-m", "x", check=False
+        )
+        assert result.returncode != 0
+        assert _git(project.project_root, "rev-parse", "HEAD").stdout == before
+
+    def test_with_no_launcher_the_commit_goes_ahead_unstamped(self, meta: PlansMeta) -> None:
+        _git(meta.project_root, "commit", "--quiet", "--allow-empty", "-m", "No daemon")
+        assert "Plan-Commit" not in _head_message(meta)
 
 
 _ZERO = "0" * 40
@@ -235,6 +315,25 @@ class TestPublishBeforeCodePush:
         monkeypatch.setattr("claude_code_hooks_daemon.plans_link.push_plans", offline)
         note = publish_stamped_plans(meta, [_push_line(meta, head)])
         assert note is not None and "network down" in note
+
+    def test_a_long_push_costs_a_fixed_number_of_git_calls(
+        self, meta: PlansMeta, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The git calls do not grow with the number of commits pushed."""
+        _with_origin(meta, tmp_path)
+        plans_meta.push_plans(meta)
+        for index in range(12):
+            head = _stamped_code_commit(meta, tmp_path, f"commit {index}")
+        calls: list[tuple[str, ...]] = []
+        real = plans_link.run_git
+
+        def counting(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            calls.append(args)
+            return real(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(plans_link, "run_git", counting)
+        assert publish_stamped_plans(meta, [_push_line(meta, head)]) is None
+        assert len(calls) <= 6, calls
 
     def test_tree_storage_does_nothing(self, tmp_path: Path) -> None:
         tree_meta = _project(tmp_path / "tree", storage="tree")
