@@ -41,5 +41,26 @@ failed on behaviour and 12 flag-off tests passed, so the wiring tests fail for t
 Red commit `740d3270a`: 5 tests failed on behaviour, none on an import error, and 34 passed. Targeted tests at HEAD:
 69 passed (wiring, specs, settings merge); the author's wider targeted run was 194 passed.
 
-Still open before the flip: the `settings_deploy.sh` comparison. A `HOOKS_DAEMON_RELAY_BINARY` env override reaches
-only the relay-direct command, by design.
+A `HOOKS_DAEMON_RELAY_BINARY` env override reaches only the relay-direct command, by design.
+
+## Round 3: `fd2ce9854` (red) and `db97eb1ba` (green). Verdict: APPROVE
+
+These fix finding 4 by the coordinator's direction, so the flip is now one line. `settings_deploy.sh` keeps `cmp -s`
+as its fast path. When that says "differs", it asks `install/settings_equivalence.py`, which rewrites each relay-form
+command for its own event to the bash form and compares the whole documents.
+
+- **No real difference is judged a match.** These all still differ: a relay command for the wrong event, a relay
+  command with extra arguments, a foreign command containing the forwarder path, a different matcher, and reordered
+  hooks. The recogniser (`hook_registration.py:462-476`) accepts only a whole command in the exact relay shape.
+- **Two harmless matches.** A relay command with a different `--untracked` or timeout matches; those values belong
+  to the daemon, and the merge rebuilds them. Reordered JSON keys also match; the merge does not write an unchanged
+  file.
+- **It fails closed.** Every argument is quoted (`settings_deploy.sh:91-102`), and the interpreter is the caller's
+  `venv_python`. With no interpreter, an error, a traceback or an ImportError, the answer is "differs", which leads
+  to the backup and merge, as before.
+- **Both layouts** are covered by the integration tests.
+- **TDD:** the shell integration test failed 4 times on behaviour at the red commit (the relay and mixed forms were
+  reported as differing, in both layouts).
+- **Tests at HEAD:** 99 passed (equivalence, deploy library, wiring, specs).
+
+Nothing is left open before the flip except the one-line change to `EMIT_RELAY_DIRECT_COMMANDS`.
