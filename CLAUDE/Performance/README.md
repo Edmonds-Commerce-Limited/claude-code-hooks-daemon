@@ -29,6 +29,8 @@ is only a problem when it crosses a budget:
   exceeds ~10% of one core. Measure on the *complaining* hardware.
 - **Rule 1 — never compile policy.** Handlers/strategies stay readable Python,
   unconditionally. Client-side introspectability is the product.
+  *Superseded* (kept as history) by the owner's rule "Rust where it pays, with
+  an honest roadmap": see [Plan 00658](../Plan/00658-plugin-system-design/PLAN.md).
 - **Rule 2 — compile only policy-free layers, only on evidence** (transport
   forwarder; at most a regex engine behind declarative pattern tables), and only
   after the free Python/bash win has landed and re-measurement still shows a

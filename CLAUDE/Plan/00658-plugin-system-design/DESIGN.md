@@ -1,6 +1,6 @@
 # Plan 00658 design (v2): daemon plugins
 
-This is the design behind [PLAN.md](PLAN.md). It supersedes [DESIGN-v1.md](DESIGN-v1.md). Three things changed it:
+This is the design behind Phase 2 of [PLAN.md](PLAN.md), the architecture roadmap. It supersedes [DESIGN-v1.md](DESIGN-v1.md). Three things changed it:
 
 - the owner's steer (§1);
 - the independent review of v1 ([261211-design-review-opus.md](subagent-reports/261211-design-review-opus.md));
@@ -12,7 +12,7 @@ the design now answers it.
 
 Facts about today's code are cited `path:line`, where `src/` means `src/claude_code_hooks_daemon/`. They come from a
 read-only survey of `origin/main` ([survey](subagent-reports/261211-plugin-machinery-survey-opus.md)) and from the two
-reviews. Anything this design adds is marked as new work and points to its Phase 3 task.
+reviews. Anything this design adds is marked as new work and points to its Phase 2 task (Tasks 2.6 to 2.11).
 
 ## 1. The brief
 
@@ -113,7 +113,7 @@ hooks-daemon-plugin-teamchat/
 and `.claude/rules` assets, which the daemon syncs for its own core through `_sync_agent_assets`, are left out of v1.
 Adding them is a later plan.
 
-**The plugin API (new work, Task 3.1).** A plugin imports only from `claude_code_hooks_daemon.plugin_api`, a
+**The plugin API (new work, Task 2.6).** A plugin imports only from `claude_code_hooks_daemon.plugin_api`, a
 re-export of the supported surface:
 
 - `Handler`, `HookResult`, `Decision` and `Priority`;
@@ -213,7 +213,7 @@ With both in place, the upgrade path leaves the directory alone:
 - `reset --hard` (`:1631`) leaves ignored files alone.
 - Self-install upgrades use `checkout`, not `reset` (`:1627-1629`), and refuse unattended mode (`:1183-1184`).
 
-Task 3.4 adds an upgrade test for both modes and for the rollback case.
+Task 2.9 adds an upgrade test for both modes and for the rollback case.
 
 ## 5. Config precedence and loading
 
@@ -221,13 +221,13 @@ Task 3.4 adds an upgrade test for both modes and for the rollback case.
   `plugins.require.<name>.options` and `.handlers`. The project's `hooks-daemon.yaml` has the last word.
 - The lock is read once, at daemon start, by the plugin loader, right after the single `Config` load and outside it. A
   missing or malformed lock degrades plugins (§8) and never fails the `Config` load (R5). The loader adds the lock's
-  hash to the config fingerprint, so a lock edit without a restart shows as stale. This is new work, Task 3.4. Today
+  hash to the config fingerprint, so a lock edit without a restart shows as stale. This is new work, Task 2.9. Today
   the fingerprint covers only the `Config` model dump.
 - Each plugin directory is added to the source fingerprint, so an edited vendor clone shows as stale. That is new work
-  too (Task 3.4).
+  too (Task 2.9).
 - Plugin handlers are registered through a per-handler config pass taken out of `register_all`. Today that pass walks
   only the built-in directory and derives config keys from `HandlerID` constants (`src/handlers/registry.py:690-697`,
-  `:1082-1109`), so this is a refactor (Task 3.2). It gives plugin handlers options, `enabled`, priority, scope, tags,
+  `:1082-1109`), so this is a refactor (Task 2.7). It gives plugin handlers options, `enabled`, priority, scope, tags,
   and injection of `_team_seat`, `_branches` and the rest. Namespaced names (`<plugin>:<handler>`) must pass through
   `depends_on`, `shares_options_with`, CLI arguments and config-key derivation.
 
@@ -250,7 +250,7 @@ It follows the existing "any held team" helpers: `coordinator_advisory_armed` fo
 duty (`src/utils/team_role_gate.py:105-153`). It does not use the per-action `role_gate`, which needs the team the
 action concerns and returns ROLE_UNKNOWN on the main thread without one (`:94-95`).
 
-**A new helper is needed (Task 3.3).** `coordinator_advisory_armed` hard-codes the coordinator role and has no
+**A new helper is needed (Task 2.8).** `coordinator_advisory_armed` hard-codes the coordinator role and has no
 sub-agent option (`:137-152`). A generic `any_team_role_armed(role, include_subagents)` is built on the same pattern,
 and `coordinator_advisory_armed` becomes a call to it.
 
@@ -295,9 +295,9 @@ one. The design proposes that `activation` grow a `host:` key instead. Task 2.4 
   - Step 15 (the daemon starts) cannot fail on a plugin, because no plugin problem fails the `Config` load or the
     start (§4, §5, §8).
   - Step 16.5 rolls back an unattended upgrade when project handlers fail validation (`scripts/upgrade_version.sh:1913-1939`).
-    It never validates plugins, and Task 3.4 adds no parallel check. This is a deliberate difference from project
+    It never validates plugins, and Task 2.9 adds no parallel check. This is a deliberate difference from project
     handlers: a project handler is the project's own code, while a plugin's breakage is the plugin's to fix (R5).
-  - Task 3.4 adds a test: an upgrade that breaks a plugin's import completes, in both modes, and the plugin shows as
+  - Task 2.9 adds a test: an upgrade that breaks a plugin's import completes, in both modes, and the plugin shows as
     degraded.
 - After the upgrade, the post-upgrade step runs `plugins status` and reports each plugin's compatibility. It is
   information, never a gate.
@@ -327,7 +327,7 @@ options that fail the plugin's schema.
 **Run order stays priority-based** (`src/core/chain.py:71-76`). An origin tier would make a plugin's guard wait behind
 every built-in advisory, which is not what a guard author means.
 
-**A plugin can never relax a built-in's verdict (new work, Task 3.2).** Today the chain behaves like this:
+**A plugin can never relax a built-in's verdict (new work, Task 2.7).** Today the chain behaves like this:
 
 - A terminal DENY, ASK or DEFER ends the chain (`src/core/chain.py:1170-1177`). On PermissionRequest a terminal ALLOW
   ends it too (`src/core/router.py:24`).
@@ -348,7 +348,7 @@ covers both which handlers run and which result wins.
 3. **A plugin cannot approve.** On PermissionRequest, a plugin ALLOW counts as no decision, so a plugin can never
    auto-approve a permission request.
 
-Task 3.2's tests include a plugin ASK at priority 1 followed by a built-in DENY (the DENY must win and be named
+Task 2.7's tests include a plugin ASK at priority 1 followed by a built-in DENY (the DENY must win and be named
 `decided_by`), the same case through the timeout path, and a plugin ALLOW on PermissionRequest (no approval).
 
 **Names cannot collide.** Plugin handler names are `<plugin>:<handler>`. Rule-ID prefixes are unique (§3).
@@ -370,11 +370,11 @@ decides.
   - the seat pre-filter, only on events whose chain holds a seat-scoped plugin handler. On a cache hit this is one
     lookup on the cached `SeatContextResolver`. On a miss, once every `resolve_ttl_seconds`, `resolve()` runs the
     `teamchat whoami` subprocess (`src/utils/teamchat_seat.py:793-808`). Seat-gated built-ins already pay that cost
-    today, but the Task 3.6 budget line counts it;
+    today, but the Task 2.11 budget line counts it;
   - each active handler's own `matches()`.
 - Plugin handlers get their config by injection (§5), so the plugin guidance tells them not to call
   `load_config_cached` per event. `plugins install` flags any plugin that does.
-- Task 3.6 adds a line to the Plan 00652 hot-path budget (`CLAUDE/Performance/hot-path-budget.json`). It measures
+- Task 2.11 adds a line to the Plan 00652 hot-path budget (`CLAUDE/Performance/hot-path-budget.json`). It measures
   dispatch with the teamchat plugin loaded, compared with today's built-in handlers.
 
 ## 11. Security
@@ -478,16 +478,16 @@ daemon advice release together.
 | S2: `rule_prefix` against kept rule IDs                                                                         | §3: `moved_rule_ids` backed by a core table; prefixes are unique                              |
 | S3: `owner_wait_stop_guard` is protection too                                                                   | §13: kept built-in; the plugin is advisory only                                               |
 | S4: the cache inside the clone breaks unattended upgrade                                                        | §4: a root-anchored, gitignored `/plugins/`, with an upgrade test                             |
-| S5: the fingerprint claims were stated as fact                                                                  | §5: marked new work (Task 3.4)                                                                |
+| S5: the fingerprint claims were stated as fact                                                                  | §5: marked new work (Task 2.9)                                                                |
 | S6: where first-party plugins live was ambiguous                                                                | Gone: every plugin is a repository in the vendor directory (R1, R3)                           |
 | S7: config collisions under `extra="allow"`                                                                     | §4: `plugins.require.<name>` with `extra="forbid"`                                            |
 | S8: no plugin API contract                                                                                      | §3: `plugin_api`, pinned by a test                                                            |
-| S9: register-time plumbing was understated                                                                      | §5: a refactor, Task 3.2                                                                      |
+| S9: register-time plumbing was understated                                                                      | §5: a refactor, Task 2.7                                                                      |
 | S10: fail-fast took down every guard                                                                            | §8: no plugin failure stops the daemon; a per-plugin `deny` stand-in instead                  |
 | S11, fact-check: Plan 00625 Phase 9 is stale                                                                    | #586 throughout                                                                               |
 | Fact-check: the `get_claude_md()` citation                                                                      | §2 cites `src/core/claude_md_injector.py`                                                     |
 | N1: reuse `TeamOnlyGuidance`                                                                                    | §6                                                                                            |
-| N2: explain-rule needs a package lookup                                                                         | Task 3.1 includes it                                                                          |
+| N2: explain-rule needs a package lookup                                                                         | Task 2.6 includes it                                                                          |
 | N3: the Option B critique was uneven                                                                            | §15                                                                                           |
 | N4: docs and assets coverage was thin                                                                           | §3: v1 scope stated                                                                           |
 | N5: the default subscription reopened a decision                                                                | §13 step 4 is conditional on Task 2.3                                                         |

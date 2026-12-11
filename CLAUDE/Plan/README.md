@@ -8,7 +8,7 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Now (in flight)
 
-- [00658: plugin system design](00658-plugin-system-design/PLAN.md) - In Progress, Medium (owner idea via coordinator W8: subscribable daemon plugin packages between built-in and project handlers; design proposal only, v2 after review and the owner's Q15 steer: Composer-model plugin repositories cloned into a vendor dir and pinned by a lock, min_version required and tested_up_to advisory, never blocking a daemon upgrade; awaits owner rulings)
+- [00658: Architecture roadmap: plugins and a Rust core](00658-plugin-system-design/PLAN.md) - In Progress, Medium (the owner's single architecture roadmap, GitHub #457, folding in Plan 00659: Phase 1 measure first, Phase 2 first-party plugins on the Composer-model design (DESIGN.md v2), Phase 3 Rust pure functions that Python handlers offload to, Phase 4 a Rust core grown from the relay, Phase 5 Python leaves the core and plugins ship as Rust; awaits the owner's Q15 rulings on Tasks 2.1 and 2.5)
 
 - [00657: scratch and worktree size gate](00657-scratch-and-worktree-size-gate/PLAN.md) - In Progress (issue #632: scratch deleted outright when due, merged worktree leftovers deleted with the worktree, scratch-reference docs QA check, purge-archives)
 
