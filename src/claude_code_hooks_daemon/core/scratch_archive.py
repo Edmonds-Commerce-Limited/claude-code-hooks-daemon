@@ -79,8 +79,6 @@ class StoreBusy(Exception):
     """Another sweep holds the store's lock."""
 
 
-
-
 def check_archive_id(archive_id: str) -> str:
     """Return ``archive_id`` if it has the store's shape; raise ``ValueError`` otherwise."""
     if not _ID_PATTERN.fullmatch(archive_id):

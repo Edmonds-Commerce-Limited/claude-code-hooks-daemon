@@ -72,7 +72,7 @@ _RULE = Rule(
     fix=(
         "Run `hooks-daemon housekeeping --run scratch-sweep-apply` (deletes due "
         "entries), then retry; "
-                "writing a file is never denied"
+        "writing a file is never denied"
     ),
     verbose=(
         "WHY BLOCKED:\n"

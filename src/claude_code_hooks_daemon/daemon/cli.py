@@ -7119,6 +7119,8 @@ def cmd_scratch_sweep(
         budget_clock=budget_clock,
         process_cwds=process_cwds,
         git_runner=git_runner,
+        progress=_scratch_progress(),
+        walk_cursor=_scratch_walk_cursor(repo),
     )
     if action == "status":
         return _scratch_status(args, sources)
@@ -7231,6 +7233,23 @@ def _scratch_purge_archives(repo: Path, *, apply: bool) -> int:
     return 0
 
 
+def _scratch_walk_cursor(repo: Path) -> Any:
+    """This run's walk cursor for ``repo``, in the daemon's untracked directory (issue #617)."""
+    from claude_code_hooks_daemon.core.scratch_walk_cursor import CURSOR_FILE_NAME, WalkCursor
+
+    return WalkCursor(_daemon_untracked_dir(repo) / CURSOR_FILE_NAME)
+
+
+def _scratch_progress() -> Any:
+    """Progress lines on stderr, so stdout keeps only the report (issue #617)."""
+    from claude_code_hooks_daemon.core.scratch_progress import SweepProgress
+
+    def write(line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+
+    return SweepProgress(write)
+
+
 def run_scratch_sweep_apply_step(
     repo: Path,
     *,
@@ -7299,6 +7318,8 @@ def run_scratch_sweep_apply_step(
         process_cwds=process_cwds,
         git_runner=git_runner,
         store_checkout=_scratch_checkout(repo, repo)[1],
+        progress=_scratch_progress(),
+        walk_cursor=_scratch_walk_cursor(repo),
     )
     fresh = sources.classify(sweep_root)
     blocking = scratch_sweep.blocking_reasons(fresh)
@@ -7306,6 +7327,9 @@ def run_scratch_sweep_apply_step(
         return refused("the classification is incomplete: " + "; ".join(blocking))
     # Due entries only, never the in-TTL ones. Scratch is deleted outright (Plan 00657).
     _delete_due_scratch(sources, sweep_root, fresh)
+    # Only this pass moves the walk cursor, so a walk the deadline cut short resumes (issue #617).
+    if sources.walk_cursor is not None:
+        sources.walk_cursor.record(str(sweep_root.path), fresh.resume_from)
     _remove_empty_sessions(sweep_root)
     _record_scratch_inventory(sources, sources.classify(sweep_root))
     return 0
@@ -7716,6 +7740,13 @@ class _ScratchSources:
     evacuating: bool = False
     #: When set, ``cwds`` reads the process table through it, so a run reads it once.
     shared_reading: Any = None
+    #: A :class:`~claude_code_hooks_daemon.core.scratch_progress.SweepProgress`: each
+    #: classification writes progress lines through it (issue #617). None: silent.
+    progress: Any = None
+    #: A :class:`~claude_code_hooks_daemon.core.scratch_walk_cursor.WalkCursor`: every
+    #: classification of the run starts its walk where the last APPLY pass was cut short
+    #: (issue #617). Only the apply core records the next start. None: start at the beginning.
+    walk_cursor: Any = None
 
     def with_shared_reading(self) -> "_ScratchSources":
         """These sources, reading the process table once per run (:class:`SharedReading`)."""
@@ -7816,6 +7847,15 @@ class _ScratchSources:
 
         now = self.wall_clock()
         reading = self.cwds()
+        if self.progress is not None:
+            self.progress.note(
+                f"read {len(reading.cwds)} process working directories "
+                f"({len(reading.unreadable)} unreadable, "
+                f"{reading.skipped_other_users} of other users skipped)"
+            )
+        resume_from = (
+            None if self.walk_cursor is None else self.walk_cursor.start(str(sweep_root.path))
+        )
         inputs = LivenessInputs(
             cwds=reading.cwds,
             background=self.background(),
@@ -7824,6 +7864,7 @@ class _ScratchSources:
             unreadable_pids=reading.unreadable,
             open_paths=reading.open_paths,
             process_texts=reading.texts,
+            skipped_other_users=reading.skipped_other_users,
             finished_quiet_seconds=(
                 None
                 if self.release_finished_after_minutes is None
@@ -7847,6 +7888,8 @@ class _ScratchSources:
             plan_dir=self.config.plan_workflow.directory,
             classify_young_repos=self.classify_young_repos,
             evacuating=self.evacuating,
+            resume_from=resume_from,
+            progress=self.progress,
         )
 
 
@@ -12087,6 +12130,7 @@ def cmd_worktree_reap(
         judge_worktree,
         read_proof,
     )
+
     repo_root = Path(getattr(args, "project_root", None) or get_project_path(None))
     reap_config = _branches_config(repo_root)
     resolved_default = git_sync.resolve_default_branch(reap_config, repo_root)

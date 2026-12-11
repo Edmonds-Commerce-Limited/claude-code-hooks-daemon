@@ -90,8 +90,6 @@ class Removed:
     partial: bool
 
 
-
-
 @dataclass(frozen=True)
 class _Proof:
     claimed_name: str
@@ -100,24 +98,12 @@ class _Proof:
     partial: bool
 
 
-
-
 def _index(store: ArchiveStore) -> tuple[ArchiveRecord, ...]:
     try:
         store.require_lock("remove")
         return store.read_index().records
     except StoreRefused as exc:
         raise RemoveRefused(str(exc)) from exc
-
-
-
-
-
-
-
-
-
-
 
 
 def _walk(parent_fd: int, claimed_name: str, max_inodes: int, max_depth: int) -> TreeListing:
@@ -322,8 +308,6 @@ def _remove(parent_fd: int, proof: _Proof, *, max_depth: int) -> Removed:
     return Removed(name, proof.record.archive_id, removed, None, proof.partial)
 
 
-
-
 def delete_unarchived(parent_fd: int, name: str, *, max_depth: int = DEFAULT_MAX_DEPTH) -> int:
     """Remove top-level entry ``name`` under ``parent_fd`` with no archive; the count removed.
 
@@ -384,5 +368,3 @@ def _list_children(dir_fd: int) -> list[tuple[str, bool]]:
             return [(each.name, each.is_dir(follow_symlinks=False)) for each in listing]
     except OSError as exc:
         raise RemoveRefused(f"cannot list a directory: {exc}") from exc
-
-

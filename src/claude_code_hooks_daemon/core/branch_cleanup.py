@@ -487,6 +487,7 @@ def _subdirectories(directory: Path) -> list[str]:
 #: The shape of :func:`worktree_blockers`, for a caller that takes it as a seam.
 WorktreeBlockersFn = Callable[[Path, Sequence[str]], tuple[str, ...]]
 
+
 def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdict:
     """The verdict on a worktree whose branch the sweep has already proven merged.
 

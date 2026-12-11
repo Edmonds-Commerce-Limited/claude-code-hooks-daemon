@@ -519,7 +519,9 @@ class TestCleanSweep:
         assert not path.exists()
         assert report.deleted == ("feat",)
 
-    def test_disposes_the_untracked_leftovers_of_a_merged_worktree(self, repo: Path, tmp_path: Path) -> None:
+    def test_disposes_the_untracked_leftovers_of_a_merged_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
         _merged(repo, "feat")
         path = _worktree(repo, "feat")
         (path / "untracked").mkdir()

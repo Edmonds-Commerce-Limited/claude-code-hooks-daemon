@@ -46,7 +46,6 @@ _LOG = logging.getLogger(__name__)
 MAX_KEEP_REASON_CHARS = 500
 
 
-
 class Incomplete(Exception):
     """The id is not complete; nothing may act on it."""
 
@@ -55,16 +54,12 @@ class KeepRefused(Exception):
     """The keep was not recorded."""
 
 
-
-
 class Due(Exception):
     """The archive's effective expiry has passed; it belongs to expiry now."""
 
 
 class _Hold(Exception):
     """This archive does not expire now."""
-
-
 
 
 def records_of(index: IndexRead, archive_id: str) -> tuple[ArchiveRecord, ...]:
@@ -255,10 +250,6 @@ def _select(records: tuple[ArchiveRecord, ...], entry: str | None) -> ArchiveRec
     raise KeepRefused(f"the archive holds no entry {entry!r}")
 
 
-
-
-
-
 def _decide(
     records: tuple[ArchiveRecord, ...],
     keeps: list[KeepEvent],
@@ -275,7 +266,3 @@ def _decide(
     if still_referenced(records):
         raise _Hold("referenced")
     return now
-
-
-
-

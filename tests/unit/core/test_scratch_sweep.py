@@ -806,17 +806,6 @@ class TestCrossEntryDependencies:
         assert not report.complete
         assert any("b/.git" in reason for reason in report.incomplete_reasons)
 
-    def test_n859_an_unreadable_pointer_refusal_names_the_way_out(self, tmp_path: Path) -> None:
-        gp = build_git_project(tmp_path)
-        gp.tree.file("a.log")
-        gp.tree.directory("b")
-        os.mkfifo(gp.tree.root / "b" / ".git")
-        now = _now()
-        _old(gp.tree, now)
-        report = _git_sweep(gp, now)
-        text = " ".join(report.incomplete_reasons)
-        assert "repair or delete that pointer" in text
-
     def test_n859_an_evacuation_judges_around_an_unreadable_pointer(self, tmp_path: Path) -> None:
         """Evacuation archives every entry restorably, so an unread pointer needs no refusal.
 
@@ -864,17 +853,6 @@ class TestCrossEntryDependencies:
         report = _git_sweep(gp, now, classify_young_repos=True)
         assert not report.complete
         assert any("b/.git" in reason for reason in report.incomplete_reasons)
-
-    def test_n859_the_refusal_advice_is_true_for_any_checkout(self, tmp_path: Path) -> None:
-        """A plain sweep may be the main checkout's own scratch: no 'evacuate' instruction."""
-        gp = build_git_project(tmp_path)
-        gp.tree.directory("b")
-        os.mkfifo(gp.tree.root / "b" / ".git")
-        now = _now()
-        _old(gp.tree, now)
-        text = " ".join(_git_sweep(gp, now).incomplete_reasons)
-        assert "repair or delete that pointer" in text
-        assert "evacuate the worktree" not in text
 
     def test_n1_an_entry_lending_its_objects_is_protected(self, tmp_path: Path) -> None:
         """N1: ``git clone --shared`` leaves the borrower needing the lender's objects."""

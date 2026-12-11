@@ -102,7 +102,6 @@ _RULE: Final[Rule] = Rule(
 )
 
 
-
 def _text(tool_input: dict[str, Any], field: str) -> str:
     value = tool_input.get(field)
     return value if isinstance(value, str) else ""
@@ -153,7 +152,6 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         prompt = _text(tool_input, _PROMPT_FIELD)
         return is_reviewer_dispatch(subagent_type, prompt)
 
-
     def get_rules(self) -> list[Rule]:
         """The single Rule backing this handler's deny."""
         return [_RULE]
@@ -199,7 +197,6 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         shipped = {
             REVIEWER_AGENT_TYPE: BRANCH_REJECT_REVIEWER_AGENT_NAME,
             DECIDER_AGENT_TYPE: BRANCH_REJECT_DECIDER_AGENT_NAME,
-
         }.get(subagent_type)
         definition_current = (
             shipped is not None

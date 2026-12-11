@@ -210,6 +210,7 @@ class TestDeadlineInsideTheRead:
         assert reading.incomplete is True
         assert len(reading.verdicts) < 2
 
+
 class TestBudget:
     def test_a_spent_budget_is_reported_not_guessed(self, main: Path) -> None:
         _add_worktree(main, "agent-old")
