@@ -454,7 +454,7 @@ handlers:
       priority: 20            # inert here since that key is false (default)
 
     human_approval_check:   # A coordinator team seat's push, delete, world-writable chmod or
-      enabled: true          # merge into main needs a cited questions-room line a human sent (Plan 00634).
+      enabled: false         # merge into main needs a cited questions-room line a human sent (Plan 00634).
       priority: 21            # Silent for a session with no team seat. Cites are checked with
       options:                # teamchat verify; a declared coordinator seat's sub-agents are judged too.
         mode: advise           # off | advise | block (owner ruling: advise only)

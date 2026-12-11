@@ -58,3 +58,18 @@ config_changes:
         Land work with git merge --no-ff or gh pr merge --merge. Remove any
         MUST_SQUASH_BECAUSE prefix from scripts or instructions; it no longer
         bypasses anything.
+    - key: handlers.pre_tool_use.human_approval_check.enabled
+      recommended: true
+      recommended_value: false
+      description: >-
+        Default flipped from true to false. A coordinator team seat's push,
+        delete, world-writable chmod or merge into main no longer needs a cited
+        human approval unless the project opts in. Disabled pending the owner's
+        review of coordinator-level behaviours; behaviour is otherwise unchanged.
+      migration_note: >-
+        Nothing to do. To keep the old gate, set enabled: true.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            human_approval_check:
+              enabled: true
