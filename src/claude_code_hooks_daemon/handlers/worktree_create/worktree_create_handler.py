@@ -297,11 +297,11 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         # directory that is not a registered worktree is accepted and echoed
         # back as valid. Tightening it means reconciling against
         # ``git worktree list``, which is out of scope here (Plan 00267 T1.4).
-        # eacces-safe-exempt: built by `worktree_path()` from a slugified name
-        # under a fixed `.claude/worktrees/` prefix, never from the payload
-        # directly -- unlike WorktreeRemove, which does take a payload path.
+        # An unreadable path counts as absent: creation then runs and git itself
+        # refuses a directory it cannot use, loudly, rather than this handler
+        # echoing back a path it could not stat as a valid worktree.
         guidance: str | None = None
-        if not path.exists():
+        if not path_exists(path, unreadable_means=False):
             branch = worktree_dir_name(name, prompt_id, session_id)
             self._judge_branch_cap(Path(root), branch)
             entries = self._seed_entries()
@@ -410,7 +410,11 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 "--quiet",
                 remote,
                 f"+refs/heads/{default}:{tracking}",
-                timeout=Timeout.GIT_WORKTREE_SEED_FETCH,
+                # Load-scaled, but the surrounding git_deadline caps the whole step at
+                # GIT_WORKTREE_SEED_BASE, so the event budget is unchanged.
+                timeout=scaled_timeout(
+                    Timeout.GIT_WORKTREE_SEED_FETCH, Timeout.GIT_WORKTREE_SEED_BASE
+                ),
                 env=remote_git_env(),
             )
             verified = run_git(

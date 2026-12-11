@@ -70,6 +70,7 @@ def test_unpushed_local_commit_does_not_ride_into_the_new_branch(repo: Path) -> 
     result = WorktreeCreateHandler().handle(_input(repo))
     branch = _branch_of(result)
     assert _git(repo, "log", "origin/main.." + branch) == ""
+    assert result.worktree_path is not None
     assert not (Path(result.worktree_path) / "unpushed.txt").exists()
     assert not result.guidance
 

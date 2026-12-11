@@ -160,7 +160,11 @@ class _AddScript:
 
 
 def _add_with(
-    repo: Path, script: _AddScript, **options: float
+    repo: Path,
+    script: _AddScript,
+    *,
+    base: float = Timeout.GIT_WORKTREE,
+    ceiling: float = Timeout.GIT_WORKTREE_ADD_MAX,
 ) -> tuple[Path, subprocess.CalledProcessError | None]:
     path = repo / ".claude" / "worktrees" / "w"
     path.parent.mkdir(parents=True)
@@ -170,7 +174,9 @@ def _add_with(
         patch(_LOADAVG, side_effect=script.loadavg),
     ):
         try:
-            WorktreeCreateHandler._git_worktree_add(str(repo), path, "wb", **options)
+            WorktreeCreateHandler._git_worktree_add(
+                str(repo), path, "wb", base=base, ceiling=ceiling
+            )
         except subprocess.CalledProcessError as exc:
             raised = exc
     return path, raised

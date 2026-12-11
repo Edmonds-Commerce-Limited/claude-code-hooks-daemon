@@ -47,6 +47,7 @@ default), with a warning in the result guidance and the log that names the fallb
 
 - [x] ✅ **Task 3.1**: Review r1 fixes: a failed fetch seeds from the last-fetched tracking ref (local HEAD only without one); the warning travels as `systemMessage` and the forwarder prints it on stderr (no SubagentStart channel exists); `seed_from: remote | head` option; release note 010 corrected with its own behaviour-change callout
 - [x] ✅ **Task 3.2**: Review r2 (`subagent-reports/261211-review-r2-opus.md`) approved; its release-note nit fixed (the warning is found in the daemon log, and stderr reaches only Claude Code's `--debug` log)
+- [x] ✅ **Task 3.3**: CI QA fixes: the fetch timeout is `scaled_timeout(GIT_WORKTREE_SEED_FETCH, GIT_WORKTREE_SEED_BASE)`; the existence check uses `path_exists(unreadable_means=False)`; two test typing fixes. Budget arithmetic unchanged: the scaled fetch is capped at the 20 s seed-base ceiling and the surrounding `git_deadline` still bounds the whole step at `GIT_WORKTREE_SEED_BASE`, so the event (560 s) and init.sh wait (570 s) terms hold
 
 ### Accepted Nits
 
