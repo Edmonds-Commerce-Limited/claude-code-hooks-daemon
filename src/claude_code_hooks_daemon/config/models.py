@@ -2885,6 +2885,14 @@ class ScratchSweepConfig(BaseModel):
 
     max_listed: Annotated[int, Field(ge=1)] = Field(default=50)
     unowned_entry: Literal["advise", "block", "off"] = Field(default="advise")
+    auto_apply: bool = Field(
+        default=True,
+        description=(
+            "Whether the automatic branch-hygiene run also deletes expired scratch "
+            "(Plan 00656 Task 2.8). False leaves it to `housekeeping --run "
+            "scratch-sweep-apply`; branch hygiene itself is not affected."
+        ),
+    )
 
 
 class ScratchArchiveConfig(BaseModel):

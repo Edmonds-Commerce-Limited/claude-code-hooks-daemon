@@ -37,6 +37,10 @@ logger = logging.getLogger(__name__)
 #: ``scratch-sweep``'s default budget: the whole run, not one entry (Plan 00627 Task 1.7).
 SCRATCH_SWEEP_DEFAULT_SECONDS: Final[float] = 300.0
 SCRATCH_SWEEP_DEFAULT_MAX_INODES: Final[int] = 5_000_000
+#: The automatic branch-hygiene run's budget: a daemon thread every few minutes, so seconds
+#: and a bounded inode count, not the CLI's. A walk cut short resumes from the walk cursor.
+SCRATCH_AUTO_APPLY_SECONDS: Final[float] = 5.0
+SCRATCH_AUTO_APPLY_MAX_INODES: Final[int] = 100_000
 #: The label the apply's own lines carry.
 APPLY_LABEL: Final[str] = "scratch-sweep-apply"
 
@@ -318,12 +322,14 @@ def _delete_due_scratch(
     sweep_root: Any,
     report: Any,
     emit: Callable[[str], None],
+    own_session: str | None,
 ) -> ScratchApplyResult:
     """Delete every due top-level entry and session child of ``report``, permanently.
 
     An entry that holds a ``.scratch-keep`` marker, is in use (read fresh just before its
-    deletion), sits in the session directory this session owns, or whose session directory
-    is kept or in use, is left. A REFERENCED verdict does not hold an entry (Plan 00657).
+    deletion), sits in the session directory ``own_session`` owns, or whose session directory
+    is kept or in use, is left. ``own_session`` None means the owner is unknown: every
+    session directory is then left. A REFERENCED verdict does not hold an entry (Plan 00657).
     No archive store is opened and no lock is taken.
     """
     from claude_code_hooks_daemon.core.scratch_archive_facts import entry_in_use
@@ -331,14 +337,13 @@ def _delete_due_scratch(
         EVENTS_FILE_NAME,
         run_scratch_deletion,
     )
-    from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
+    from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name, is_session_dir_of
     from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
 
     sources = sources.with_shared_reading()
     resolved, relative = scratch_relative_root(sources, sweep_root)
     events = (sources.store_checkout or sources.repo) / "untracked" / EVENTS_FILE_NAME
     deletable = {Verdict.DISPOSABLE, Verdict.UNCERTAIN, Verdict.REFERENCED}
-    own_session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
 
     def live_in(root: Path, relative_root: str) -> Callable[[str], bool]:
         def entry_live(name: str) -> bool:
@@ -368,8 +373,9 @@ def _delete_due_scratch(
     for sub in report.sessions:
         name = Path(sub.root).name
         if (
-            keep_marker_present(Path(sub.root))
-            or (own_session and name.endswith(f"-{own_session}"))
+            own_session is None
+            or keep_marker_present(Path(sub.root))
+            or (own_session and is_session_dir_of(name, own_session))
             or sources.container_live(resolved, relative, name)
         ):
             continue
@@ -399,8 +405,11 @@ def _delete_due_scratch(
 def apply_expired_scratch(
     repo: Path,
     *,
+    own_session: str | None = None,
     emit: Callable[[str], None] | None = None,
     progress: Any = None,
+    budget_seconds: float = SCRATCH_SWEEP_DEFAULT_SECONDS,
+    max_inodes: int = SCRATCH_SWEEP_DEFAULT_MAX_INODES,
     scandir: Callable[[str], Any] = os.scandir,
     wall_clock: Callable[[], float] = time.time,
     budget_clock: Callable[[], float] = time.monotonic,
@@ -422,8 +431,14 @@ def apply_expired_scratch(
 
     Args:
         repo: The project root.
+        own_session: The calling session's id; its session directory is never touched. ""
+            means no session owns one (every session directory is judged); None means the
+            owner is unknown, so every session directory is left (fail safe). Never read
+            from the environment here: the caller names it.
         emit: Receives one line per entry deleted or refused; None drops them.
         progress: A ``SweepProgress`` for the walk's progress lines; None is silent.
+        budget_seconds: The classification walk's time budget (the CLI's by default).
+        max_inodes: The classification walk's inode budget (the CLI's by default).
         scandir: The directory lister (tests).
         wall_clock: Wall clock, seconds (tests).
         budget_clock: Monotonic clock for the walk budget (tests).
@@ -457,8 +472,8 @@ def apply_expired_scratch(
     sources = ScratchSources(
         repo=repo,
         config=config,
-        budget_seconds=SCRATCH_SWEEP_DEFAULT_SECONDS,
-        max_inodes=SCRATCH_SWEEP_DEFAULT_MAX_INODES,
+        budget_seconds=budget_seconds,
+        max_inodes=max_inodes,
         scandir=scandir,
         wall_clock=wall_clock,
         budget_clock=budget_clock,
@@ -475,18 +490,20 @@ def apply_expired_scratch(
             refusal="the classification is incomplete: " + "; ".join(blocking)
         )
     # Due entries only, never the in-TTL ones. Scratch is deleted outright (Plan 00657).
-    result = _delete_due_scratch(sources, sweep_root, fresh, say)
+    result = _delete_due_scratch(sources, sweep_root, fresh, say, own_session)
     # Only this pass moves the walk cursor, so a walk the deadline cut short resumes (issue #617).
     if sources.walk_cursor is not None:
         sources.walk_cursor.record(str(sweep_root.path), fresh.resume_from)
     ttl_hours = sweep_root.ttl_hours
-    # A root that is never cleared has no TTL to age an empty session against.
+    # A root that is never cleared has no TTL to age an empty session against, and an unknown
+    # owner means no session directory is touched at all.
     empty = (
         ()
-        if ttl_hours is None
+        if ttl_hours is None or own_session is None
         else tuple(remove_empty_sessions(Path(sweep_root.path), ttl_hours, time.time()))
     )
-    record_scratch_inventory(sources, sources.classify(sweep_root))
+    # The report this run already made: a second classification would walk the tree again.
+    record_scratch_inventory(sources, fresh)
     return ScratchApplyResult(
         removed=result.removed,
         deleted=result.deleted,

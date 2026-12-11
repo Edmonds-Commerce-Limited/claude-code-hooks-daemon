@@ -90,6 +90,11 @@ branch's tip is always an ancestor of the branch it landed in.
   Done: `core/scratch_apply.py` (`apply_expired_scratch`, typed `ScratchApplyResult`,
   prints nothing); the CLI step prints from it unchanged; the runner calls it
   in-process, no new config key (`scratch.untracked_ttl` `"*"` is the off switch).
+  Review r1 (`subagent-reports/261211-review-r1-2.8-2.9-opus.md`) fixed: the prompting
+  session id is passed in from the hook event (core no longer reads the environment;
+  unknown session skips session directories); the automatic run has its own small
+  budget and classifies once; `scratch.sweep.auto_apply` (default true) turns the
+  automatic delete off; a test for the `"*"` root skipping empty-session removal.
 - [x] ✅ **Task 2.9**: `scratch_liveness.finished_quiet_seconds` is read by nothing.
   Either wire it into the liveness classification it was added for (a finished
   background command's directory stays live until this long after it ends) or

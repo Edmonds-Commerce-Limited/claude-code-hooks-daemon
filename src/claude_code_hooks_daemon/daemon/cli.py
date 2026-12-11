@@ -7304,6 +7304,7 @@ def run_scratch_sweep_apply_step(
 
     result = apply_expired_scratch(
         repo,
+        own_session=os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
         emit=print,
         progress=_scratch_progress(),
         scandir=scandir,

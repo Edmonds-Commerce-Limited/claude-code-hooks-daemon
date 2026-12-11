@@ -191,7 +191,7 @@ class TestScratchInTheSameRun:
         removal = HandoverRemoval(local=("feat",), remote=("origin/feat",))
         runner = HygieneRunner(
             sweep=lambda _r, _c: removal,
-            scratch=lambda _r: _scratch_result("a", "b", "c"),
+            scratch=lambda _r, _s: _scratch_result("a", "b", "c"),
             start=_inline,
             clock=lambda: 0.0,
         )
@@ -206,7 +206,7 @@ class TestScratchInTheSameRun:
     def test_scratch_alone_still_reports_one_line(self, tmp_path: Path) -> None:
         runner = HygieneRunner(
             sweep=lambda _r, _c: HandoverRemoval(),
-            scratch=lambda _r: _scratch_result("a"),
+            scratch=lambda _r, _s: _scratch_result("a"),
             start=_inline,
             clock=lambda: 0.0,
         )
@@ -218,7 +218,7 @@ class TestScratchInTheSameRun:
     def test_no_scratch_removed_adds_nothing(self, tmp_path: Path) -> None:
         runner = HygieneRunner(
             sweep=lambda _r, _c: HandoverRemoval(),
-            scratch=lambda _r: _scratch_result(),
+            scratch=lambda _r, _s: _scratch_result(),
             start=_inline,
             clock=lambda: 0.0,
         )
@@ -226,7 +226,7 @@ class TestScratchInTheSameRun:
         assert runner.take_report(tmp_path) is None
 
     def test_a_scratch_failure_does_not_stop_the_branch_part(self, tmp_path: Path) -> None:
-        def broken(_repo: Path) -> ScratchApplyResult:
+        def broken(_repo: Path, _session: str | None) -> ScratchApplyResult:
             raise RuntimeError("scratch broke")
 
         removal = HandoverRemoval(local=("feat",), remote=("origin/feat",))
@@ -246,7 +246,7 @@ class TestScratchInTheSameRun:
         removal = HandoverRemoval(local=("feat",), remote=("origin/feat",))
         runner = HygieneRunner(
             sweep=lambda _r, _c: removal,
-            scratch=lambda _r: refused,
+            scratch=lambda _r, _s: refused,
             start=_inline,
             clock=lambda: 0.0,
         )
@@ -260,7 +260,7 @@ class TestScratchInTheSameRun:
     ) -> None:
         runner = HygieneRunner(
             sweep=lambda _r, _c: HandoverRemoval(),
-            scratch=lambda _r: _scratch_result("a"),
+            scratch=lambda _r, _s: _scratch_result("a"),
             start=_inline,
             clock=lambda: 0.0,
         )

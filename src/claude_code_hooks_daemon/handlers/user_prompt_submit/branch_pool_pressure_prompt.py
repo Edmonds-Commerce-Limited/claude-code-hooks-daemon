@@ -48,7 +48,10 @@ class BranchPoolPressurePromptHandler(BranchLadderSurface, UserPromptSubmitHandl
         root = self._hygiene_root()
         if root is None:
             return due
-        self._hygiene.kick(root, self._branches)
+        session_id = hook_input.get("session_id")
+        self._hygiene.kick(
+            root, self._branches, session_id if isinstance(session_id, str) else None
+        )
         report = self._hygiene.take_report(root)
         if report is not None:
             self._due = [report, *self._due]

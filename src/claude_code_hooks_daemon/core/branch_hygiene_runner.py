@@ -5,7 +5,10 @@ interval per repository it starts a background run of
 :func:`branch_handover.handed_over` and :func:`branch_handover.remove_handed_over`,
 so a prompt never waits on git or the remote. The same run applies the expired-scratch
 sweep in this process (:func:`scratch_apply.apply_expired_scratch`, Plan 00656 Task 2.8)
-and adds its removed count to the one line. The run's one-line summary is held
+and adds its removed count to the one line. That step is told which session is
+prompting (it never reads the environment: the daemon's own is not a session's),
+runs on a small walk budget, and ``scratch.sweep.auto_apply: false`` turns it off. The
+run's one-line summary is held
 until the next prompt takes it with :meth:`HygieneRunner.take_report`. Nothing here
 asks a question and nothing here raises: a failed run is logged and is silence.
 """
@@ -28,7 +31,13 @@ from claude_code_hooks_daemon.core.branch_handover import (
     remove_handed_over,
 )
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
-from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult, apply_expired_scratch
+from claude_code_hooks_daemon.core.scratch_apply import (
+    SCRATCH_AUTO_APPLY_MAX_INODES,
+    SCRATCH_AUTO_APPLY_SECONDS,
+    ScratchApplyResult,
+    apply_expired_scratch,
+    project_config,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
@@ -39,28 +48,46 @@ logger = logging.getLogger(__name__)
 #: Seconds between two automatic runs on one repository.
 HYGIENE_INTERVAL_SECONDS: Final[float] = 600.0
 Sweep = Callable[[Path, BranchesConfig], HandoverRemoval]
-ScratchStep = Callable[[Path], ScratchApplyResult]
+#: ``(repo, prompting session id or None)``.
+ScratchStep = Callable[[Path, str | None], ScratchApplyResult]
 Starter = Callable[[Callable[[], None]], None]
 
 
-def apply_expired_scratch_quietly(repo: Path) -> ScratchApplyResult:
+def apply_expired_scratch_quietly(repo: Path, session_id: str | None) -> ScratchApplyResult:
     """The expired-scratch apply, in this process, printing nothing (Plan 00656 Task 2.8).
 
     It is the same core as ``housekeeping --run scratch-sweep-apply`` and keeps every
     guard of it (TTL, ``.scratch-keep``, in-use liveness, the ``scratch`` config: a root
     whose TTL is ``"*"`` is never cleared). With no ``emit`` and no progress it writes
     nothing to the daemon's output.
+
+    ``session_id`` is the prompting session, from the hook event: its own session
+    directory is never touched, and None (unknown) leaves every session directory alone.
+    The walk gets the small automatic budget, not the CLI's. ``scratch.sweep.auto_apply:
+    false`` turns the step off; a config that cannot be read falls through so the core
+    refuses it by name.
     """
-    return apply_expired_scratch(repo)
+    try:
+        enabled = project_config(repo).scratch.sweep.auto_apply
+    except (OSError, ValueError):
+        enabled = True
+    if not enabled:
+        return ScratchApplyResult()
+    return apply_expired_scratch(
+        repo,
+        own_session=session_id,
+        budget_seconds=SCRATCH_AUTO_APPLY_SECONDS,
+        max_inodes=SCRATCH_AUTO_APPLY_MAX_INODES,
+    )
 
 
-def _scratch_removed(step: ScratchStep, repo: Path) -> int:
+def _scratch_removed(step: ScratchStep, repo: Path, session_id: str | None) -> int:
     """How many expired scratch entries ``step`` removed; 0 when it refuses or fails.
 
     A failure here is logged and never stops the branch-hygiene part of the run.
     """
     try:
-        result = step(repo)
+        result = step(repo, session_id)
     except Exception as exc:  # the scratch part must never stop the branch part
         log_and_continue(
             logger,
@@ -145,8 +172,12 @@ class HygieneRunner:
         self._reports: dict[str, str] = {}
         self._keys: dict[str, str] = {}
 
-    def kick(self, repo: Path, config: BranchesConfig) -> None:
-        """Start a run on ``repo`` when none is running and the interval has passed."""
+    def kick(self, repo: Path, config: BranchesConfig, session_id: str | None = None) -> None:
+        """Start a run on ``repo`` when none is running and the interval has passed.
+
+        ``session_id`` is the prompting session (None when the event carries none); the
+        automatic scratch delete leaves that session's own directory alone.
+        """
         key = self._key(repo)
         with self._lock:
             now = self._clock()
@@ -168,7 +199,7 @@ class HygieneRunner:
                     "the next interval tries again",
                     level=logging.WARNING,
                 )
-            line = run_summary(removal, _scratch_removed(self._scratch, repo))
+            line = run_summary(removal, _scratch_removed(self._scratch, repo, session_id))
             with self._lock:
                 self._running.discard(key)
                 if line is not None:
