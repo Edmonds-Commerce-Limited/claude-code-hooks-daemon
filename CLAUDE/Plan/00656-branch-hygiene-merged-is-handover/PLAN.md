@@ -109,6 +109,17 @@ branch's tip is always an ancestor of the branch it landed in.
   as unknown and changes nothing. A loosening exit, so no flag. It works only for the
   coordinator seat (`teamchat questions` refuses any other with exit 11); workers
   keep the block-count fallback.
+  Review: `subagent-reports/261211-review-2.6-opus.md` (approve with fixes). Fixed:
+  answered/closed questions are not waiting (the real Q18 record keeps a non-null
+  `waiting_since_ms`); the base passes the project `team_seat` config to the shared
+  resolver; an unreadable team is skipped (unknown only when none can be read); the
+  reader runs only when a block would be issued (not in warn mode, not after the
+  guard gave way); a redacted or null-headline record is skipped.
+- [x] ✅ **Task 2.10**: GitHub #654: `scratch-sweep-apply` never deleted a due plain
+  file at the scratch root (the keep-marker `lstat` gave ENOTDIR, read as kept, with a
+  traceback). `keep_marker_present` now treats ENOTDIR for a non-directory entry as
+  no marker inside and checks only its own name and its ancestors; other errors still
+  keep. `pre_push_guard` imports `project_config` from `core/scratch_apply`.
 
 ### Phase 3: Ship
 
