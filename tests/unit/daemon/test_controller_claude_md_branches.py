@@ -1,8 +1,8 @@
 """The controller passes ``branches:`` to the CLAUDE.md injector (Plan 00594 M-1).
 
 Every injector test builds ``ClaudeMdInjector`` directly, so a controller that
-stopped passing ``branches=`` would silently turn ``home_commit: false`` back
-into committing on a protected home branch with no test failing.
+stopped passing ``branches=`` would silently lose ``branches.mode`` (and write a
+feature-branch home) with no test failing.
 """
 
 from __future__ import annotations
@@ -55,21 +55,22 @@ def _initialise(repo: Path, branches: BranchesConfig) -> DaemonController:
     return controller
 
 
-def test_branches_reach_the_injector_so_home_commit_false_does_not_write_or_commit(
+def test_branches_reach_the_injector_so_a_feature_branch_home_is_not_written(
     repo: Path,
 ) -> None:
     head = _git(repo, "rev-parse", "HEAD")
-    _initialise(repo, BranchesConfig(home_commit=False))
+    _initialise(repo, BranchesConfig())
     assert "<hooksdaemon>" not in (repo / "CLAUDE.md").read_text(encoding="utf-8")
     assert _git(repo, "status", "--porcelain", "CLAUDE.md") == ""
     assert _git(repo, "rev-parse", "HEAD") == head
 
 
-def test_the_default_branches_config_still_writes_and_commits(repo: Path) -> None:
+def test_a_single_branch_config_writes_the_home_branch_uncommitted(repo: Path) -> None:
     head = _git(repo, "rev-parse", "HEAD")
-    _initialise(repo, BranchesConfig())
+    _initialise(repo, BranchesConfig(mode="single-branch"))
     assert "<hooksdaemon>" in (repo / "CLAUDE.md").read_text(encoding="utf-8")
-    assert _git(repo, "rev-parse", "HEAD") != head
+    assert _git(repo, "status", "--porcelain", "CLAUDE.md") != ""
+    assert _git(repo, "rev-parse", "HEAD") == head
 
 
 def _sweep_handlers(controller: DaemonController) -> list[BranchSweepHandler]:
@@ -107,9 +108,24 @@ def test_the_notice_clears_when_the_block_is_made_current(repo: Path) -> None:
     controller = _initialise(repo, BranchesConfig(home_commit=False))
     provider = _sweep_handlers(controller)[0].claude_md_notices
     assert provider is not None
-    assert provider()
-    _initialise(repo, BranchesConfig())  # a default-config start-up writes and commits it
-    assert provider() == []
+    assert any("stale on main" in notice for notice in provider())
+    # A single-branch start-up writes it into the working tree: the block is
+    # current, and the only notice is the one about the uncommitted block (the
+    # provider still holds the feature-mode injector, so it speaks of home).
+    _initialise(repo, BranchesConfig(mode="single-branch"))
+    notices = provider()
+    assert not any("stale" in notice for notice in notices)
+    assert len(notices) == 1
+    assert "uncommitted" in notices[0]
+    assert "restore" not in notices[0]
+
+
+def test_the_uncommitted_notice_reaches_the_session_start_handler(repo: Path) -> None:
+    """Plan 00660: a block the daemon wrote and left uncommitted is told to the session."""
+    controller = _initialise(repo, BranchesConfig(mode="single-branch"))
+    provider = _sweep_handlers(controller)[0].claude_md_notices
+    assert provider is not None
+    assert any("left uncommitted" in notice and "commit it" in notice for notice in provider())
 
 
 def test_the_controller_answers_the_upgrade_script_with_the_current_notices(repo: Path) -> None:

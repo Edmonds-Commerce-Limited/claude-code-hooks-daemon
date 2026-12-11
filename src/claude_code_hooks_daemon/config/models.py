@@ -65,6 +65,10 @@ from claude_code_hooks_daemon.utils.repo_relative_path import (
 
 logger = logging.getLogger(__name__)
 
+# The ``branches.home_commit`` deprecation is logged once per process: Config.load
+# runs at every SessionStart and worktree creation, and repeating it is noise.
+_HOME_COMMIT_WARNED = False
+
 #: A ``branches`` key that no longer does anything but is still accepted (with a warning).
 _REMOVED_EVACUATION_QUIET_KEY = "evacuation_quiet_minutes"
 
@@ -2660,17 +2664,17 @@ class BranchesConfig(BaseModel):
             ``exempt`` so a project's own exempt list does not drop the default
         protected_names: Branch names no delete command will remove
         home: Exact names (not globs) of the branches a main checkout lives on.
-            The daemon writes and commits the CLAUDE.md block only while HEAD
-            is attached to one of them. Empty means the default branch; a
-            configured list REPLACES that default (a checkout that sits on an
-            environment or release branch declares it here)
-        home_commit: Whether the daemon writes and commits the CLAUDE.md block
-            on a home branch. ``false`` for a home branch that only accepts
-            changes by pull request: the daemon never writes the block there
-            (an uncommitted CLAUDE.md would make the next ``git pull`` that
-            touches the file fail). It reports a stale block once, in the log
-            and at SessionStart; ``regenerate-docs`` on a pull-request branch
-            writes it, and it is committed there
+            In ``feature-branch`` mode the daemon never writes the CLAUDE.md
+            block while HEAD is on one of them (a stale block is reported at
+            SessionStart; ``regenerate-docs`` on a work branch writes it); in
+            ``single-branch`` mode it writes it there, uncommitted. Empty means
+            the default branch; a configured list REPLACES that default (a
+            checkout that sits on an environment or release branch declares it
+            here)
+        home_commit: DEPRECATED, with no effect (Plan 00660). The daemon never
+            commits CLAUDE.md on any branch, so there is nothing left for this
+            to switch. The key stays valid so existing configs load; setting
+            it logs a deprecation notice. Remove it from your config
         unstarted_grace_hours: How long a branch sitting at the default (or an
             integration line) tip that has made no commit of its own stays OPEN work
             instead of reading as merged. Without it a branch made for a sub-agent is
@@ -2780,6 +2784,18 @@ class BranchesConfig(BaseModel):
                 "branch names (unlike integration_lines, exempt and bot_owned, which take globs)"
             )
         return value
+
+    @model_validator(mode="after")
+    def warn_home_commit_deprecated(self) -> "BranchesConfig":
+        """``home_commit`` has no effect; setting it explicitly earns a deprecation notice."""
+        global _HOME_COMMIT_WARNED
+        if "home_commit" in self.model_fields_set and not _HOME_COMMIT_WARNED:
+            _HOME_COMMIT_WARNED = True
+            logger.warning(
+                "branches.home_commit is deprecated and has no effect: the daemon never commits "
+                "CLAUDE.md (Plan 00660). Remove it from .claude/hooks-daemon.yaml."
+            )
+        return self
 
     @property
     def single_branch(self) -> bool:
