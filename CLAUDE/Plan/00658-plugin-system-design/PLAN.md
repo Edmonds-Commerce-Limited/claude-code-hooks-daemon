@@ -41,15 +41,17 @@ step becomes its own child plan.
 - **Subscribing:** a project names the plugin under `plugins.require`, with a version constraint (a tag range or
   `dev-<branch>`).
 - **Pinning and install:** a committed lock file pins each plugin to a commit. `hooks-daemon plugins install` clones it
-  into `.claude/hooks-daemon/plugins/<name>/`, which is gitignored so daemon upgrades never touch it.
+  into `plugins/<name>/` inside the daemon install (`.claude/hooks-daemon/plugins/` in a client project), which is
+  ignored by git so daemon upgrades never touch it. Only pins committed to the lock are loaded.
 - **Updating:** only `plugins update` moves a pin. It shows the commit log for review and rewrites the lock, which is
   then reviewed like any other change.
 - **Version compatibility:** a required `daemon.min_version` and an advisory `daemon.tested_up_to`. Nothing about a
   plugin ever blocks a daemon upgrade or stops the daemon.
 - **Loading and seat scope:** everything is loaded once, at daemon start. Seat scope is a per-session pre-filter from
   the cached seat probe, so there is no extra config load per event.
-- **Protection stays built-in:** a plugin can end a hook chain only with a deny, and all seat guards stay in the daemon.
-  The teamchat plugin therefore carries coordinator advisories only.
+- **Protection stays built-in:** a plugin's result never ends a hook chain, always yields to a stricter built-in
+  verdict, and can never approve a permission request. All seat guards stay in the daemon, so the teamchat plugin
+  carries coordinator advisories only.
 
 Option C, vendored project handlers, is the smaller fallback. Option B, Python packages in the daemon's virtual
 environment, is last, because it ties plugins to daemon upgrades. Security, the honest threat model and prior art
@@ -97,7 +99,10 @@ environment, is last, because it ties plugins to daemon upgrades. Security, the 
   refuted).
 - [x] ✅ **Task 1.5**: [DESIGN.md](DESIGN.md) v2: the owner's steer, the Composer model, security, prior art, and every
   review finding answered (DESIGN.md §14).
-- [ ] ⬜ **Task 1.6**: A re-review of v2 by an independent reviewer.
+- [x] ✅ **Task 1.6**: A re-review of v2 by an independent reviewer
+  ([report](subagent-reports/261211-design-v2-review-opus.md)): 1 blocker, 9 should-fix and 4 nits.
+- [x] ✅ **Task 1.7**: Every re-review finding corrected in DESIGN.md (§14). The blocker: the chain keeps the first
+  restrictive result, so the clamp now also decides which result wins.
 
 ### Phase 2: Owner decisions
 
@@ -109,7 +114,10 @@ environment, is last, because it ties plugins to daemon upgrades. Security, the 
   `team_seat.detection: auto`, or subscribing stays manual.
 - [ ] ⬜ **Task 2.4**: Whether plugin `activation` also owns Plan 00515's per-host selector.
 - [ ] ⬜ **Task 2.5**: Whether third-party plugins may run in-process in v1, trusted like project handlers, or must
-  wait for out-of-process execution (DESIGN.md §11). Also, the trust default: `pinned`, or `signed`, which needs #586.
+  wait for out-of-process execution (DESIGN.md §11). Also:
+  - the trust default: `pinned`, or `signed`, which needs #586;
+  - whether adding a plugin, or changing a plugin's source, needs a cited human approval beyond committed-only
+    loading. An agent that may commit can otherwise add a plugin itself.
 
 ### Phase 3: Build (child plans, created after Phase 2)
 
@@ -117,17 +125,18 @@ environment, is last, because it ties plugins to daemon upgrades. Security, the 
   version compatibility, the degraded load failure and the `deny` stand-in, and the explain-rule lookup. Built
   test-first with a fixture plugin repository.
 - [ ] ⬜ **Task 3.2**: A reusable per-handler config and injection pass taken out of `register_all`, for plugin
-  handlers. Plus the chain clamp: a plugin handler ends a chain only with DENY.
-- [ ] ⬜ **Task 3.3**: Seat activation as a per-session pre-filter, with guidance through `TeamOnlyGuidance` and
-  SessionStart.
+  handlers. Plus the chain clamp (DESIGN.md §9): plugin results never end a chain, yield to a stricter later result
+  in the loop and the timeout path, and never approve a permission request.
+- [ ] ⬜ **Task 3.3**: Seat activation as a per-session pre-filter on a new generic `any_team_role_armed` helper,
+  with guidance through `TeamOnlyGuidance` and SessionStart.
 - [ ] ⬜ **Task 3.4**: The `plugins` CLI (`require`, `remove`, `install`, `update`, `status`, `test`), covering:
   - the lock and its staleness hash;
-  - the vendor clones, verified against the lock at start;
-  - the `/plugins/` gitignore, with an upgrade test;
+  - the vendor clones under `$DAEMON_DIR/plugins/`, checked against the lock at start, with committed-only loading;
+  - the `/plugins/` gitignore and `.git/info/exclude` entry;
+  - upgrade tests in both modes: across a rollback, and over a broken plugin (the upgrade completes);
   - the config and source fingerprints;
-  - `write_protected_paths` for the lock and the vendor directory;
   - the source-change refusal;
-  - `install` called from install, upgrade and provision.
+  - `install` called from install, upgrade and provision, where a failure is a warning.
 - [ ] ⬜ **Task 3.5**: The teamchat coordination plugin. Handlers move one at a time, each with a `config-changes`
   manifest and an alias for one release.
 - [ ] ⬜ **Task 3.6**: A hot-path budget line (Plan 00652) for dispatch with the teamchat plugin loaded.
@@ -138,7 +147,7 @@ environment, is last, because it ties plugins to daemon upgrades. Security, the 
   today's code.
 - [x] Three options are ranked, with a recommendation and its reasons.
 - [x] Every finding from the review and the fact-check is answered (DESIGN.md §14).
-- [ ] The re-review in Task 1.6 finds no blocker.
+- [x] Every finding of the re-review in Task 1.6 is corrected, its blocker included (DESIGN.md §14).
 - [ ] The owner has ruled on Tasks 2.1 to 2.5, and each ruling is recorded in this plan.
 - [ ] This design changes no config, so nothing goes to the pending-release holding area
   (`CLAUDE/UPGRADES/UNRELEASED/config-changes/`). Each Phase 3 child plan that changes config records its own manifest
@@ -147,4 +156,4 @@ environment, is last, because it ties plugins to daemon upgrades. Security, the 
 ## Delivery & Milestones
 
 - Design v1: `c140269d5`. Review `bc21cf243` and fact-check `9e3c4bfeb`.
-- Design v2: DESIGN.md on branch `plan/plugin-system-design`.
+- Design v2: `e6de8aa06`. Re-review `6bfbe5f91`. Corrections: DESIGN.md on branch `plan/plugin-system-design`.

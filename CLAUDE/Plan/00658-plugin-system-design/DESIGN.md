@@ -6,7 +6,9 @@ This is the design behind [PLAN.md](PLAN.md). It supersedes [DESIGN-v1.md](DESIG
 - the independent review of v1 ([261211-design-review-opus.md](subagent-reports/261211-design-review-opus.md));
 - the fact-check ([261211-hooks-daemon-plan-fact-checker.md](subagent-reports/261211-hooks-daemon-plan-fact-checker.md)).
 
-§14 maps each finding to where v2 answers it.
+A re-review of v2 ([261211-design-v2-review-opus.md](subagent-reports/261211-design-v2-review-opus.md)) found one
+blocker, nine should-fix and four nits, all corrected in place. §14 maps every finding from both reviews to where
+the design now answers it.
 
 Facts about today's code are cited `path:line`, where `src/` means `src/claude_code_hooks_daemon/`. They come from a
 read-only survey of `origin/main` ([survey](subagent-reports/261211-plugin-machinery-survey-opus.md)) and from the two
@@ -101,10 +103,11 @@ hooks-daemon-plugin-teamchat/
 - **moved_rule_ids**: rule IDs this plugin took over from the daemon. The daemon keeps a table of the IDs it has handed
   to a named plugin. Only that plugin can claim them, so a migrated rule keeps its ID and no third party can take it.
 - **events**: the events the plugin's handlers subscribe to. The loader checks it against the handler directories.
-  It is also the scope of a per-plugin fail-closed stand-in (§8).
+- **guards_tools**: for a `guard` plugin, the tool names its guards judge, for example `[Bash]`. This is the scope of
+  the per-plugin fail-closed stand-in (§8).
 - **activation**: optional, a seat pre-filter (§6).
-- **kind**: `advisory` or `guard`. A `guard` plugin has at least one handler that can deny. This changes the load-failure
-  default (§8) and the seat-filter default (§6).
+- **kind**: `advisory` or `guard`. A `guard` plugin has at least one handler that can deny. Only a `guard` plugin may
+  choose the `deny` load-failure stand-in (§8). `kind` does not change seat activation (§6).
 
 **What a plugin may ship, in v1:** handlers, rules, CLAUDE.md guidance, an options schema, docs and tests. Skills, agents
 and `.claude/rules` assets, which the daemon syncs for its own core through `_sync_agent_assets`, are left out of v1.
@@ -125,18 +128,18 @@ that it was written against the surface as of that version.
 
 Each part maps onto its Composer counterpart.
 
-| Composer                                           | Daemon plugins                                                                                           |
-| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `composer.json` `require`                          | `plugins.require` in `.claude/hooks-daemon.yaml`                                                         |
-| `composer.lock` (exact `reference` per package)    | `.claude/hooks-daemon-plugins.lock` (exact commit per plugin), committed                                 |
-| `vendor/`                                          | `.claude/hooks-daemon/plugins/<name>/`, a full clone checked out at the locked commit (R3)               |
-| `composer install` (from the lock)                 | `hooks-daemon plugins install`                                                                           |
-| `composer update [pkg]` (re-resolve, rewrite lock) | `hooks-daemon plugins update [<name>]`                                                                   |
-| `composer require` / `remove`                      | `hooks-daemon plugins require <name> <source> <constraint>` / `plugins remove <name>`                    |
-| `composer outdated`                                | `hooks-daemon plugins status` (lock against constraint, newer tags, and daemon compatibility per plugin) |
-| `dev-<branch>`                                     | `version: dev-<branch>` tracks a branch; the lock still records the commit                               |
-| lock `content-hash`                                | The lock records a hash of `plugins.require`. A mismatch shows "lock out of date: run `plugins update`"  |
-| `config.allow-plugins` (Composer 2.2)              | A plugin runs only when it is named in `plugins.require`. There is no discovery and no transitive plugin |
+| Composer                                           | Daemon plugins                                                                                                                                                                                                                                  |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `composer.json` `require`                          | `plugins.require` in `.claude/hooks-daemon.yaml`                                                                                                                                                                                                |
+| `composer.lock` (exact `reference` per package)    | `.claude/hooks-daemon-plugins.lock` (exact commit per plugin), committed                                                                                                                                                                        |
+| `vendor/`                                          | `$DAEMON_DIR/plugins/<name>/`, a full clone checked out at the locked commit (R3)                                                                                                                                                               |
+| `composer install` (from the lock)                 | `hooks-daemon plugins install`                                                                                                                                                                                                                  |
+| `composer update [pkg]` (re-resolve, rewrite lock) | `hooks-daemon plugins update [<name>]`                                                                                                                                                                                                          |
+| `composer require` / `remove`                      | `hooks-daemon plugins require <name> <source> [<constraint>]` / `plugins remove <name>`; with no constraint, `require` writes `^<latest tag>`, as Composer does                                                                                 |
+| `composer outdated`                                | `hooks-daemon plugins status` (lock against constraint, newer tags, and daemon compatibility per plugin)                                                                                                                                        |
+| `dev-<branch>`                                     | `version: dev-<branch>` tracks a branch; the lock still records the commit                                                                                                                                                                      |
+| lock `content-hash`                                | The lock records a hash of `plugins.require`. A mismatch shows "lock out of date: run `plugins update`"                                                                                                                                         |
+| `config.allow-plugins` (Composer 2.2)              | By analogy only: Composer's list is a second allowlist beyond `require`, for packages that run code inside Composer. Every daemon plugin runs code, so the `require` entry itself is the explicit allowing. No discovery, no transitive plugins |
 
 **The config:**
 
@@ -156,15 +159,21 @@ plugins:
   plugins: []
 ```
 
-Each `require` entry is its own model with `extra="forbid"`. Package names are keys under `require`, so no package can
-collide with `paths`, `plugins` or a future top-level key, and a misspelt option is refused at config load.
+Each `require` entry is its own model with `extra="forbid"` for its own keys (`source`, `version`, `options`,
+`handlers`, `on_load_failure`). Package names are keys under `require`, so no package can collide with `paths`,
+`plugins` or a future top-level key. `options` is kept as a raw mapping in `Config`. The plugin loader validates it
+against the plugin's `config_schema.py` at daemon start, and a misspelt option degrades that plugin only (§8). Plugin
+code is therefore never imported by a `Config` load, which every CLI command performs, and no plugin problem can fail
+one.
 
 **What the commands do:**
 
 - `install` reads the lock and, for each plugin, clones the source if needed. It then checks out the locked commit
-  (detached) and verifies the tree hash.
+  (detached).
   - The daemon's `install`, `upgrade` and `provision` run it, so a fresh checkout or machine gets the plugins the lock
     names.
+  - **Inside them, a failure is a warning, never a failed step (R5).** That covers a network fault, a deleted
+    repository, or a force-pushed branch whose locked commit is gone. The plugin then degrades at start (§8).
   - It never changes the lock.
 - `update` re-resolves within each constraint.
   - A tag constraint picks the highest matching tag, and only among tags whose manifest `daemon.min_version` is no newer
@@ -182,23 +191,38 @@ collide with `paths`, `plugins` or a future top-level key, and a misspelt option
 - dist archives (only git clones);
 - install scripts.
 
-**The vendor directory sits inside the daemon install (R3) without breaking upgrade.** The daemon repository's
-`.gitignore` gains a root-anchored `/plugins/`. The upgrade path ignores the directory, because:
+**The vendor directory sits inside the daemon install (R3) without breaking upgrade.** It is `$DAEMON_DIR/plugins/`,
+the one rule the loader and the CLI use:
 
-- git ignores it, so `status --porcelain --untracked-files=normal` does not list it, and the unattended-upgrade
-  clean-tree check (`scripts/upgrade.sh:1116-1123`) passes;
+- **Client mode:** `.claude/hooks-daemon/plugins/`.
+- **Self-install mode:** `$DAEMON_DIR` is the project root (`scripts/upgrade.sh:1177-1179`), so the directory is
+  `<repo>/plugins/`.
+
+Two ignore rules keep git from seeing it:
+
+- The daemon repository's `.gitignore` gains a root-anchored `/plugins/`. The root anchor keeps it clear of
+  `src/claude_code_hooks_daemon/plugins/`, the legacy loader's Python package.
+- `plugins install` also writes `/plugins/` to the clone's `.git/info/exclude`. A `.gitignore` entry exists only at
+  tags that carry it. Without the second rule, a rollback or downgrade to an older tag would make `plugins/`
+  untracked, and the next unattended upgrade would refuse the dirty clone.
+
+With both in place, the upgrade path leaves the directory alone:
+
+- `status --porcelain --untracked-files=normal` does not list ignored files, so the unattended clean-tree check
+  (`scripts/upgrade.sh:1116-1123`) passes.
 - `reset --hard` (`:1631`) leaves ignored files alone.
+- Self-install upgrades use `checkout`, not `reset` (`:1627-1629`), and refuse unattended mode (`:1183-1184`).
 
-Task 3.4 adds an upgrade test that proves both. The root anchor keeps it clear of `src/claude_code_hooks_daemon/plugins/`,
-which is the legacy loader's Python package.
+Task 3.4 adds an upgrade test for both modes and for the rollback case.
 
 ## 5. Config precedence and loading
 
 - Config precedence is built-in defaults, then the plugin's `config_schema.py` defaults, then
   `plugins.require.<name>.options` and `.handlers`. The project's `hooks-daemon.yaml` has the last word.
-- The lock is read as part of the single `Config` load at daemon start. That folds it into the config fingerprint, so a
-  lock edit without a restart shows as stale. This is new work, Task 3.4. Today the fingerprint covers only the
-  `Config` model dump.
+- The lock is read once, at daemon start, by the plugin loader, right after the single `Config` load and outside it. A
+  missing or malformed lock degrades plugins (§8) and never fails the `Config` load (R5). The loader adds the lock's
+  hash to the config fingerprint, so a lock edit without a restart shows as stale. This is new work, Task 3.4. Today
+  the fingerprint covers only the `Config` model dump.
 - Each plugin directory is added to the source fingerprint, so an edited vendor clone shows as stale. That is new work
   too (Task 3.4).
 - Plugin handlers are registered through a per-handler config pass taken out of `register_all`. Today that pass walks
@@ -222,18 +246,26 @@ activation:
   subagents: exclude         # exclude (the default) or include
 ```
 
-It is built on the existing "any held team" helpers: `coordinator_advisory_armed` for the role and `duty_gate` for the
-duty (`src/utils/team_role_gate.py:105-153`). It is not built on the per-action `role_gate`, which needs the team the
+It follows the existing "any held team" helpers: `coordinator_advisory_armed` for the role and `duty_gate` for the
+duty (`src/utils/team_role_gate.py:105-153`). It does not use the per-action `role_gate`, which needs the team the
 action concerns and returns ROLE_UNKNOWN on the main thread without one (`:94-95`).
 
-| Seat state                             | Advisory plugin                                             | Guard plugin   |
-| -------------------------------------- | ----------------------------------------------------------- | -------------- |
-| No team (ABSENT)                       | inactive                                                    | inactive       |
-| Matches in some held team              | active                                                      | active         |
-| Resolved, matches in no held team      | inactive                                                    | inactive       |
-| Unreadable role or duty, or UNRESOLVED | active (as `coordinator_advisory_armed` arms today)         | active (armed) |
-| Sub-agent, `subagents: exclude`        | inactive                                                    | inactive       |
-| Sub-agent, `subagents: include`        | judged on a declared role or duty only, as `duty_gate` does | same           |
+**A new helper is needed (Task 3.3).** `coordinator_advisory_armed` hard-codes the coordinator role and has no
+sub-agent option (`:137-152`). A generic `any_team_role_armed(role, include_subagents)` is built on the same pattern,
+and `coordinator_advisory_armed` becomes a call to it.
+
+The same table applies to advisory and guard plugins. `kind` changes only the load-failure choice (§8):
+
+| Seat state                                                                                                                   | Plugin                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| No team (ABSENT), including a probe that gave no answer for a session never confirmed (`src/utils/teamchat_seat.py:822-844`) | inactive                                                             |
+| RESOLVED, and the role or duty is declared in some held team                                                                 | active                                                               |
+| RESOLVED, and no held team declares it                                                                                       | inactive                                                             |
+| RESOLVED with an unreadable role in a held team                                                                              | active (as `coordinator_advisory_armed` arms today)                  |
+| RESOLVED with an undeclared or unreadable duty                                                                               | inactive (duty is optional, owner ruling D1; `duty_gate` `:128-130`) |
+| UNRESOLVED (a session already confirmed whose probe now fails)                                                               | active                                                               |
+| Sub-agent, `subagents: exclude` (the default)                                                                                | inactive                                                             |
+| Sub-agent, `subagents: include`                                                                                              | judged on a declared role or duty only, as `duty_gate` does          |
 
 **Each handler keeps its own per-action gate as the authority.** The handlers that would move already gate themselves
 (`src/handlers/session_start/coordinator_conduct.py:90`). The pre-filter only spares an inactive seat the cost of
@@ -259,6 +291,14 @@ one. The design proposes that `activation` grow a `host:` key instead. Task 2.4 
 **Nothing blocks a daemon upgrade (R5):**
 
 - `scripts/upgrade.sh` never consults plugin manifests to refuse.
+- No upgrade step treats a plugin as a failure, attended or unattended:
+  - Step 15 (the daemon starts) cannot fail on a plugin, because no plugin problem fails the `Config` load or the
+    start (§4, §5, §8).
+  - Step 16.5 rolls back an unattended upgrade when project handlers fail validation (`scripts/upgrade_version.sh:1913-1939`).
+    It never validates plugins, and Task 3.4 adds no parallel check. This is a deliberate difference from project
+    handlers: a project handler is the project's own code, while a plugin's breakage is the plugin's to fix (R5).
+  - Task 3.4 adds a test: an upgrade that breaks a plugin's import completes, in both modes, and the plugin shows as
+    degraded.
 - After the upgrade, the post-upgrade step runs `plugins status` and reports each plugin's compatibility. It is
   information, never a gate.
 - If an upgrade removes something a plugin imports from outside the plugin API, that plugin fails to load (§8). The
@@ -267,14 +307,15 @@ one. The design proposes that `activation` grow a `host:` key instead. Task 2.4 
 ## 8. Failure isolation
 
 **No plugin failure stops the daemon (R5).** That covers a bad manifest, an import error, a daemon below `min_version`,
-a lock mismatch, a dirty vendor clone and a clone that is missing on a fresh machine.
+a missing or malformed lock, a lock mismatch, a dirty vendor clone, a clone that is missing on a fresh machine, and
+options that fail the plugin's schema.
 
-| Failure                                                        | Behaviour                                                                                                                                                                                                                                                                |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Any plugin fails to load, `on_load_failure: degrade` (default) | It is skipped and recorded like a broken project handler: health is degraded, with a SessionStart alert naming the plugin, the reason and the fix (`src/daemon/controller.py:947-979` is the model).                                                                     |
-| A `guard` plugin fails to load, `on_load_failure: deny`        | The loader registers a stand-in on the manifest's `events`. The stand-in denies tool use with the reason "guard plugin X failed to load: <cause>; run `hooks-daemon plugins install` or remove it". Only that plugin's scope fails closed; every built-in keeps running. |
-| A handler raises during dispatch                               | The chain's existing handling (`src/core/chain.py:647-685`): fail open by default, fail closed in strict mode, always deny for a SAFETY+BLOCKING handler. Logs and health name the plugin.                                                                               |
-| A handler is repeatedly slow                                   | Counted per plugin in health. Nothing is disabled automatically, because silently disabling a guard is the failure Plan 00482 forbids.                                                                                                                                   |
+| Failure                                                        | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Any plugin fails to load, `on_load_failure: degrade` (default) | It is skipped and recorded like a broken project handler: health is degraded, with a SessionStart alert naming the plugin, the reason and the fix (`src/daemon/controller.py:947-979` is the model).                                                                                                                                                                                                                                    |
+| A `guard` plugin fails to load, `on_load_failure: deny`        | The loader registers a PreToolUse stand-in limited to the manifest's `guards_tools`. It denies those tools with the reason "guard plugin X failed to load: <cause>; run `hooks-daemon plugins install` or remove it". So that the fix stays reachable, it never denies a `hooks-daemon` CLI command or an edit of `.claude/hooks-daemon.yaml` or the plugins lock. Only that plugin's scope fails closed; every built-in keeps running. |
+| A handler raises during dispatch                               | The chain's existing handling (`src/core/chain.py:647-685`): fail open by default, fail closed in strict mode, always deny for a SAFETY+BLOCKING handler. Logs and health name the plugin.                                                                                                                                                                                                                                              |
+| A handler is repeatedly slow                                   | Counted per plugin in health. Nothing is disabled automatically, because silently disabling a guard is the failure Plan 00482 forbids.                                                                                                                                                                                                                                                                                                  |
 
 **What Plan 00482 asks** is that a crash must not *silently* turn a guard off. A loud degraded alert meets that. The
 `deny` stand-in is there for a project that wants the guard's scope closed instead.
@@ -286,21 +327,37 @@ a lock mismatch, a dirty vendor clone and a clone that is missing on a fresh mac
 **Run order stays priority-based** (`src/core/chain.py:71-76`). An origin tier would make a plugin's guard wait behind
 every built-in advisory, which is not what a guard author means.
 
-**A plugin can end the chain only with DENY (new work, Task 3.2).** Today a terminal DENY, ASK or DEFER ends the chain
-(`src/core/chain.py:1170-1177`), and on PermissionRequest so does a terminal ALLOW (`src/core/router.py:24`). Because a
-plugin picks its own priority, an early terminal ASK from a plugin would end the chain before a built-in DENY ran,
-turning that deny into an ask. To prevent this:
+**A plugin can never relax a built-in's verdict (new work, Task 3.2).** Today the chain behaves like this:
 
-- For a plugin-origin handler, the chain treats a terminal ALLOW, ASK or DEFER as non-terminal, so the chain carries on
-  and the built-ins still judge.
-- A plugin's DENY may end the chain. It is never less strict than what follows.
+- A terminal DENY, ASK or DEFER ends the chain (`src/core/chain.py:1170-1177`). On PermissionRequest a terminal ALLOW
+  ends it too (`src/core/router.py:24`).
+- The chain also keeps the **first** restrictive result, not the strictest. `final_result` is replaced only when the
+  held result is not restrictive (`:1163-1164`), and `decided_by` follows the first restrictive handler (`:1160-1161`).
+  The timeout path keeps the first result the same way (`:916-922`).
+
+Because a plugin picks its own priority, a plugin ASK at priority 1 would beat a later built-in DENY on both counts.
+Making it non-terminal alone does not help: the chain runs on, but the ASK is still the result kept. So the clamp
+covers both which handlers run and which result wins.
+
+1. **Nothing a plugin returns ends the chain.** Every plugin-origin result is non-terminal, DENY included, so every
+   built-in still runs, side-effect handlers and recorders among them (`commit_side_effects`, `:1350`).
+2. **A plugin-held result yields to a stricter one.** While the held `final_result` is plugin-origin, a later result
+   replaces it if it is stricter (DENY over ASK over DEFER), and `decided_by` follows. This applies in both the
+   main loop and the timeout path. Built-in results keep today's first-restrictive rule, so built-in behaviour does
+   not change.
+3. **A plugin cannot approve.** On PermissionRequest, a plugin ALLOW counts as no decision, so a plugin can never
+   auto-approve a permission request.
+
+Task 3.2's tests include a plugin ASK at priority 1 followed by a built-in DENY (the DENY must win and be named
+`decided_by`), the same case through the timeout path, and a plugin ALLOW on PermissionRequest (no approval).
 
 **Names cannot collide.** Plugin handler names are `<plugin>:<handler>`. Rule-ID prefixes are unique (§3).
 
 **Config:** see §5. The project can disable any plugin handler.
 
 **What a plugin cannot do through the daemon's interfaces:** disable, replace or reconfigure a built-in handler; end a
-chain with anything but DENY; or claim another plugin's names or rule IDs. **These limits bind well-behaved code
+chain; have its result beat a stricter later one; approve a permission request; or claim another plugin's names or rule
+IDs. **These limits bind well-behaved code
 only.** A plugin runs in the daemon's Python process and could monkeypatch any of it (§11).
 
 That gives the order the owner described: the daemon sets the floor, plugins add shared behaviour, and the project
@@ -308,10 +365,12 @@ decides.
 
 ## 10. Hot-path cost (R7)
 
-- Manifests, option defaults and the lock are read once, at daemon start, inside the single `Config` load.
+- Manifests, option schemas and the lock are read once, at daemon start, by the plugin loader.
 - Per event, the only added work is:
-  - the seat pre-filter: one dictionary lookup on the cached `SeatContextResolver`, and only on events whose chain holds
-    a seat-scoped plugin handler;
+  - the seat pre-filter, only on events whose chain holds a seat-scoped plugin handler. On a cache hit this is one
+    lookup on the cached `SeatContextResolver`. On a miss, once every `resolve_ttl_seconds`, `resolve()` runs the
+    `teamchat whoami` subprocess (`src/utils/teamchat_seat.py:793-808`). Seat-gated built-ins already pay that cost
+    today, but the Task 3.6 budget line counts it;
   - each active handler's own `matches()`.
 - Plugin handlers get their config by injection (§5), so the plugin guidance tells them not to call
   `load_config_cached` per event. `plugins install` flags any plugin that does.
@@ -335,18 +394,18 @@ daemon is.
 source, an agent swapping a pin, and a broken plugin taking the daemon down. **What they don't protect against:** a
 malicious author whose release you reviewed and accepted. Only the out-of-process option below addresses that.
 
-| Control                        | Mechanism                                                                                                                                                                                                                                                                                                                 |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Explicit subscription          | Only plugins named in `plugins.require` load: no discovery, no transitive plugins, no auto-install (Composer's `allow-plugins` lesson).                                                                                                                                                                                   |
-| Pinning                        | The lock records source URL, constraint, resolved tag or branch, commit SHA and tree hash. At start the daemon checks that each clone's HEAD and tree match the lock and that the clone is clean. A mismatch is a load failure (§8).                                                                                      |
-| Review on update               | `update` is the only thing that moves a pin. It prints the commit log and diffstat between the old and new commits. The lock diff is committed and goes through the project's normal review.                                                                                                                              |
-| Never ad hoc, never unattended | Pins move only through `update`, never on an event or at start. Unattended plugin updates are refused while the daemon's own signed-tag check is unbuilt (#586), the same as unattended daemon upgrades today.                                                                                                            |
-| Pin tampering by an agent      | The lock and the vendor directory are agent-writable working-tree files, and the daemon loads the working-tree lock on restart, before any human sees the diff. That is the same exposure project handlers have today. Task 3.4 adds both paths to `write_protected_paths`, so only the `plugins` CLI changes them.       |
-| Provenance                     | A changed `source` for a plugin already in the lock is a new trust decision: `update` refuses it without `--accept-source-change`. Optional `plugins.trust: signed` with `plugins.trusted_keys` requires a signed tag, verified with the #586 verifier the daemon will use for its own tags. It is built once and shared. |
-| No install-time code           | A plugin has no install scripts and no Python dependencies in v1, so `install` is a git clone and checkout only. That removes npm-style `postinstall` and dependency-confusion attacks.                                                                                                                                   |
-| Least config                   | A plugin receives only its own `options` and the injected context its handlers declare. The daemon never passes it another section's config.                                                                                                                                                                              |
-| Chain clamps                   | A plugin ends a chain only with DENY (§9), so a well-behaved but buggy plugin cannot relax a built-in guard.                                                                                                                                                                                                              |
-| Failure isolation              | §8. A broken plugin never stops the daemon or the built-in guards.                                                                                                                                                                                                                                                        |
+| Control                        | Mechanism                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Explicit subscription          | Only plugins named in `plugins.require` load: no discovery, no transitive plugins, no auto-install (Composer's `allow-plugins` lesson).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Pinning                        | The lock records source URL, constraint, resolved tag or branch and commit SHA. The commit SHA already fixes the tree, so no separate tree hash is kept. At start the daemon checks that each clone's HEAD is the locked commit and that the clone is clean. A mismatch is a load failure (§8).                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Review on update               | `update` is the only thing that moves a pin. It prints the commit log and diffstat between the old and new commits. The lock diff is committed and goes through the project's normal review.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Never ad hoc, never unattended | Pins move only through `update`, never on an event or at start. Unattended plugin updates are refused while the daemon's own signed-tag check is unbuilt (#586), the same as unattended daemon upgrades today.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Pin tampering by an agent      | An agent can run `plugins require` with any source, `plugins update`, or edit `plugins.require` and the lock directly. `write_protected_paths` cannot stop that: it is off by default and guards against mistakes, not against a process (`src/handlers/pre_tool_use/write_protected_paths.py:17-18`, `:802-804`). The control is **committed-only loading**: at start, the daemon loads a plugin only if its lock entry matches the lock in `HEAD`. An uncommitted pin degrades the plugin with the reason "uncommitted plugin pin". Every pin that runs is therefore in history before it runs, but an agent that may commit can still add one. Whether adding a plugin, or changing a source, also needs a cited human approval is Task 2.5. |
+| Provenance                     | A changed `source` for a plugin already in the lock is a new trust decision: `update` refuses it without `--accept-source-change`. Optional `plugins.trust: signed` with `plugins.trusted_keys` requires a signed tag, verified with the #586 verifier the daemon will use for its own tags. It is built once and shared.                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| No install-time code           | A plugin has no install scripts and no Python dependencies in v1, so `install` is a git clone and checkout only. That removes npm-style `postinstall` and dependency-confusion attacks.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Least config                   | A plugin receives only its own `options` and the injected context its handlers declare. The daemon never passes it another section's config.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Chain clamps                   | A plugin never ends a chain, its result yields to any stricter later one, and it cannot approve a permission request (§9). So a well-behaved but buggy plugin cannot relax a built-in guard.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Failure isolation              | §8. A broken plugin never stops the daemon or the built-in guards.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 **Out-of-process execution: the one real isolation, offered as a later stage.** Third-party plugins could run in a
 per-plugin subprocess that gets the event as JSON on a pipe, with a scrubbed environment and, on Linux, a read-only
@@ -356,16 +415,16 @@ handlers today. Task 2.5 asks the owner whether third-party plugins must wait fo
 
 ## 12. Prior art
 
-| System                                                        | What it does                                                                                                                                                                                                                                                                       | Take                                                                                                                                | Leave                                                                                                                                |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **PHP Composer** (the owner's model)                          | `composer.json` constraints (`^`, `~`, `dev-<branch>`); `composer.lock` pins an exact commit per package; `install` follows the lock, `update` re-resolves; a lock `content-hash` detects staleness; since 2.2, `allow-plugins` must list each package allowed to run plugin code. | The require/lock split, `install` versus `update`, branch tracking with a pinned commit, the staleness hash, and explicit allowing. | The dependency solver, Packagist, dist archives and scripts.                                                                         |
-| **pre-commit**                                                | `.pre-commit-config.yaml` names `repo` plus `rev`. `autoupdate` moves each `rev` to the latest tag, and `--freeze` writes the SHA. Repositories are cloned into a per-user cache and it warns on a mutable `rev`.                                                                  | A git repository plus a ref as the whole unit; "latest tag" as the default; freezing to a SHA.                                      | Keeping the pin in the same file as the request; Composer's separate lock reviews better.                                            |
-| **asdf plugins**                                              | Plugins are git repositories cloned into `~/.asdf/plugins`. `asdf plugin update` pulls the default branch unless given a ref, and there is no lock.                                                                                                                                | Nothing new.                                                                                                                        | Exactly the "ad hoc" updating the owner rules out: without a lock, two machines run different plugin code.                           |
-| **Go modules**                                                | `go.mod` states minimum versions, and minimal version selection takes the lowest that satisfies everything. `go.sum` records hashes, checked against a public checksum database for provenance.                                                                                    | Hash-verifying what was fetched. A minimum version as the compatibility statement.                                                  | Version selection is only needed for plugin-to-plugin dependencies, which v1 leaves out. A public checksum database is out of scope. |
-| **Terraform providers**                                       | `required_providers` constraints; `.terraform.lock.hcl` records the chosen version and hashes; providers are signed and verified at install.                                                                                                                                       | Verifying signatures at install, not on every run; a lock carrying hashes.                                                          | Per-platform builds.                                                                                                                 |
-| **VS Code `engines.vscode`** and **WordPress "Tested up to"** | An extension declares a minimum editor version and is skipped below it. A WordPress plugin declares the version it was tested up to, and WordPress warns, but never blocks, when running past it.                                                                                  | The exact `min_version` and `tested_up_to` pairing of R4 and R5.                                                                    | Marketplace ranking.                                                                                                                 |
-| **Claude Code plugin marketplaces** (Plan 00468)              | A marketplace is a git repository listing plugins and their sources. A user adds the marketplace, then installs and enables plugins per scope.                                                                                                                                     | A shared listing could later become a `plugins search`.                                                                             | A marketplace in v1; the owner asked for subscription, not discovery.                                                                |
-| **The daemon itself**                                         | A git clone checked out at a release tag, upgraded by a script with a lock, a snapshot and a rollback.                                                                                                                                                                             | The formal process R1 asks for: `plugins update` is to plugins what `upgrade` is to the daemon.                                     | Nothing.                                                                                                                             |
+| System                                                      | What it does                                                                                                                                                                                                                                                                       | Take                                                                                                                                | Leave                                                                                                                                |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **PHP Composer** (the owner's model)                        | `composer.json` constraints (`^`, `~`, `dev-<branch>`); `composer.lock` pins an exact commit per package; `install` follows the lock, `update` re-resolves; a lock `content-hash` detects staleness; since 2.2, `allow-plugins` must list each package allowed to run plugin code. | The require/lock split, `install` versus `update`, branch tracking with a pinned commit, the staleness hash, and explicit allowing. | The dependency solver, Packagist, dist archives and scripts.                                                                         |
+| **pre-commit**                                              | `.pre-commit-config.yaml` names `repo` plus `rev`. `autoupdate` moves each `rev` to the latest tag, and `--freeze` writes the SHA. Repositories are cloned into a per-user cache and it warns on a mutable `rev`.                                                                  | A git repository plus a ref as the whole unit; "latest tag" as the default; freezing to a SHA.                                      | Keeping the pin in the same file as the request; Composer's separate lock reviews better.                                            |
+| **asdf plugins**                                            | Plugins are git repositories cloned into `~/.asdf/plugins`. `asdf plugin update` pulls the default branch unless given a ref, and there is no lock.                                                                                                                                | Nothing new.                                                                                                                        | Exactly the "ad hoc" updating the owner rules out: without a lock, two machines run different plugin code.                           |
+| **Go modules**                                              | `go.mod` states minimum versions, and minimal version selection takes the maximum of the stated minimums. `go.sum` records hashes, checked against a public checksum database for provenance.                                                                                      | Hash-verifying what was fetched. A minimum version as the compatibility statement.                                                  | Version selection is only needed for plugin-to-plugin dependencies, which v1 leaves out. A public checksum database is out of scope. |
+| **Terraform providers**                                     | `required_providers` constraints; `.terraform.lock.hcl` records the chosen version and hashes; providers are signed and verified at install.                                                                                                                                       | Verifying signatures at install, not on every run; a lock carrying hashes.                                                          | Per-platform builds.                                                                                                                 |
+| **WordPress plugin headers** (and VS Code `engines.vscode`) | WordPress alone has the full pairing: "Requires at least" stops activation below that version, and "Tested up to" only warns when running past it. VS Code's `engines.vscode` is the minimum half on its own.                                                                      | The exact `min_version` and `tested_up_to` pairing of R4 and R5.                                                                    | Marketplace ranking.                                                                                                                 |
+| **Claude Code plugin marketplaces** (Plan 00468)            | A marketplace is a git repository listing plugins and their sources. A user adds the marketplace, then installs and enables plugins per scope.                                                                                                                                     | A shared listing could later become a `plugins search`.                                                                             | A marketplace in v1; the owner asked for subscription, not discovery.                                                                |
+| **The daemon itself**                                       | A git clone checked out at a release tag, upgraded by a script with a lock, a snapshot and a rollback.                                                                                                                                                                             | The formal process R1 asks for: `plugins update` is to plugins what `upgrade` is to the daemon.                                     | Nothing.                                                                                                                             |
 
 ## 13. The teamchat coordination plugin
 
@@ -407,11 +466,13 @@ daemon advice release together.
 4. **Only if the owner rules for it (Task 2.3):** `init` and `upgrade` offer to add the plugin to `plugins.require`
    for projects with `team_seat.detection: auto`. Otherwise subscribing stays a manual step.
 
-## 14. Review findings and where v2 answers them
+## 14. Review findings and where the design answers them
+
+**The review of v1:**
 
 | Finding                                                                                                         | Answer                                                                                        |
 | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| B1: a plugin can relax a built-in deny through an early terminal ASK or DEFER, or an ALLOW on PermissionRequest | §9: a plugin ends the chain only with DENY; the limit is stated honestly                      |
+| B1: a plugin can relax a built-in deny through an early terminal ASK or DEFER, or an ALLOW on PermissionRequest | §9, completed by X1 below                                                                     |
 | B2: the seat wrapper can't use the per-action `role_gate`                                                       | §6: activation is a per-session pre-filter on the any-held-team helpers, with the state table |
 | S1: the threat model was unstated; the lock was agent-writable                                                  | §11 in full                                                                                   |
 | S2: `rule_prefix` against kept rule IDs                                                                         | §3: `moved_rule_ids` backed by a core table; prefixes are unique                              |
@@ -430,6 +491,25 @@ daemon advice release together.
 | N3: the Option B critique was uneven                                                                            | §15                                                                                           |
 | N4: docs and assets coverage was thin                                                                           | §3: v1 scope stated                                                                           |
 | N5: the default subscription reopened a decision                                                                | §13 step 4 is conditional on Task 2.3                                                         |
+
+**The re-review of v2:**
+
+| Finding                                                                                                          | Answer                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| X1: the chain keeps the first restrictive result, so a non-terminal plugin ASK still beats a later built-in DENY | §9: plugin results never end a chain and yield to any stricter later result, in the loop and the timeout path, with tests                                  |
+| S1: Step 16.5 would roll back an upgrade on a plugin failure                                                     | §7: no upgrade step validates plugins; a test proves an upgrade completes over a broken plugin                                                             |
+| S2: plugin schema or lock failures inside the `Config` load could stop the daemon                                | §4, §5: options stay raw in `Config`; the loader validates them and reads the lock after the load; failures degrade one plugin                             |
+| S3: the `deny` stand-in blocked its own fix                                                                      | §8: scoped to `guards_tools`; the `hooks-daemon` CLI, the daemon config and the lock are never denied                                                      |
+| S4: a plugin ALLOW could still approve a permission request                                                      | §9: a plugin ALLOW on PermissionRequest counts as no decision                                                                                              |
+| S5: `write_protected_paths` overstated                                                                           | §11: replaced by committed-only loading, stated honestly; the human step is Task 2.5                                                                       |
+| S6: the seat table did not match the helpers                                                                     | §6: a new generic helper, a corrected table, one table for both kinds; §3 no longer claims `kind` changes activation; §10 counts the cache-miss subprocess |
+| S7: the self-install vendor path was undefined                                                                   | §4: `$DAEMON_DIR/plugins/` in both modes, tested                                                                                                           |
+| S8: a rollback to a pre-plugin tag made `plugins/` untracked                                                     | §4: `plugins install` also writes `.git/info/exclude`                                                                                                      |
+| S9: no failure mode for `plugins install` inside install, upgrade and provision                                  | §4: a warning, never a failed step                                                                                                                         |
+| N1: the tree hash duplicated the commit SHA                                                                      | §11: dropped                                                                                                                                               |
+| N2: `require` without a constraint                                                                               | §4: writes `^<latest tag>`                                                                                                                                 |
+| N3: prior-art refinements                                                                                        | §4 and §12: `allow-plugins` called an analogy; WordPress named as the full precedent                                                                       |
+| N4: the Go selection wording                                                                                     | §12: "the maximum of the stated minimums"                                                                                                                  |
 
 ## 15. Options, ranked
 
