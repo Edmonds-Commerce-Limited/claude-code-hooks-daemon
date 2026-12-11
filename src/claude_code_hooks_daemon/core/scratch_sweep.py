@@ -31,7 +31,7 @@ import os
 import re
 import stat
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -90,6 +90,7 @@ from claude_code_hooks_daemon.core.scratch_walk import (
     list_entries,
     walk_entry,
 )
+from claude_code_hooks_daemon.core.scratch_walk_cursor import rotate
 from claude_code_hooks_daemon.core.scratch_worktree_release import RELEASE_REASON
 from claude_code_hooks_daemon.core.untracked_roots import SweepRoot
 from claude_code_hooks_daemon.utils.birth_time import birth_stamp
@@ -242,6 +243,9 @@ class SweepReport:
     #: the entries whose walk did not finish, which are never actionable anyway. None:
     #: every reason blocks (fail closed for a report built without the split).
     blocking: tuple[str, ...] | None = None
+    #: The entry the next walk should start at, when this walk was cut short by its
+    #: budget (issue #617): the first entry it never started. None: start at the beginning.
+    resume_from: str | None = None
 
 
 def blocking_reasons(report: SweepReport) -> tuple[str, ...]:
@@ -316,6 +320,8 @@ def run_sweep(
     plan_dir: str | None = None,
     classify_young_repos: bool = False,
     evacuating: bool = False,
+    resume_from: str | None = None,
+    progress: SweepProgressFn | None = None,
 ) -> SweepReport:
     """Judge every entry of a resolved sweep root; read only.
 
@@ -336,6 +342,12 @@ def run_sweep(
     Each real session directory that is not itself a repository is judged again
     as a sub-root of its own (``SweepReport.sessions``): its children are the
     entries, one level only (Task 4.3).
+
+    The root's entries are walked from ``resume_from`` round to the one before
+    it (issue #617), so a walk the budget cuts short is continued by the next
+    run (``SweepReport.resume_from``); rows are reported in name order either
+    way. ``progress`` is called as ``(root, done, total)`` before the first
+    entry of the root and after each one.
     """
     return _run(
         sweep_root,
@@ -350,9 +362,11 @@ def run_sweep(
             plan_dir,
             classify_young_repos,
             evacuating,
+            progress,
         ),
         hash_budget or HashBudget(),
         None,
+        resume_from,
     )
 
 
@@ -370,6 +384,11 @@ class _Context:
     plan_dir: str | None
     classify_young_repos: bool = False
     evacuating: bool = False
+    progress: SweepProgressFn | None = None
+
+
+#: ``(root, entries judged, entries in all)``: see :class:`~.scratch_progress.SweepProgress`.
+SweepProgressFn = Callable[[str, int, int], None]
 
 
 def _run(
@@ -377,6 +396,7 @@ def _run(
     ctx: _Context,
     hashing: HashBudget,
     container: _Container | None,
+    resume_from: str | None = None,
 ) -> SweepReport:
     """One root's report; ``container`` is set when the root is a session directory."""
     config, now, budget, inputs = ctx.config, ctx.now, ctx.budget, ctx.inputs
@@ -420,8 +440,16 @@ def _run(
         if name not in sweep_root.skip and not (container and container_file(name))
     ]
     births = _entry_births(root, names, notes)
-    judged = [
-        _judge_entry(
+    # Only the top-level root reports progress: a line per session directory is noise.
+    progress = ctx.progress if container is None else None
+    order = rotate(names, resume_from if container is None else None)
+    if progress is not None:
+        progress(str(root), 0, len(order))
+    judged_by_name: dict[str, tuple[EntryRow, _Pointers]] = {}
+    next_start: str | None = None
+    for index, name in enumerate(order):
+        already_spent = bool(budget.spent_reason)
+        judged_by_name[name] = _judge_entry(
             root,
             resolved_root,
             relative_root,
@@ -439,8 +467,13 @@ def _run(
             ),
             filing,
         )
-        for name in names
-    ]
+        if not already_spent and budget.spent_reason and index + 1 < len(order):
+            # The entry that spent the budget is retried only once the walk wraps
+            # round, so one entry too large for a run cannot stall the cursor.
+            next_start = order[index + 1]
+        if progress is not None:
+            progress(str(root), index + 1, len(order))
+    judged = [judged_by_name[name] for name in names]
     dependencies = _with_dependencies(judged)
     rows, dependency_unknown = dependencies.rows, dependencies.unknown
     sessions: list[SweepReport] = []
@@ -464,6 +497,12 @@ def _run(
         rows = [_carried_down(row, container) for row in rows]
     if hashing.spent:
         notes.append(P3_BUDGET_NOTE)
+    if container is None and inputs.skipped_other_users:
+        notes.append(
+            f"{inputs.skipped_other_users} process(es) of other users could not be read and "
+            "were skipped: packing is restorable, and only our own user's unreadable "
+            "processes leave liveness unknown"
+        )
     if any(birth is None for birth in births.values()):
         # The filesystem reports no birth time for some entry: said once for all of them.
         notes.append(NO_BIRTH_NOTE)
@@ -517,6 +556,7 @@ def _run(
         sessions=tuple(sessions),
         identity=None if container is None else container.identity,
         blocking=tuple(blocking),
+        resume_from=next_start,
     )
 
 
@@ -719,8 +759,7 @@ def _with_dependencies(judged: list[tuple[EntryRow, _Pointers]]) -> _Dependencie
     if unknown:
         reason = (
             f"{len(unknown)} git pointer(s) unknown (first: {unknown[0]}), so which "
-            "entries other entries depend on is unknown; repair or delete that pointer "
-            "file by hand (a worktree evacuation instead archives it restorably)"
+            "entries other entries depend on is unknown"
         )
     rows: list[EntryRow] = []
     for row, _pointers in judged:

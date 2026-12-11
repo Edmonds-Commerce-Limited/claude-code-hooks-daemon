@@ -1,19 +1,26 @@
 """Say how full the branch pools are on every prompt (Plan 00619 Task 1.3).
 
 The warning ladder (:mod:`core.branch_ladder`) for the UserPromptSubmit event: the
-twin of the PreToolUse advisor. Very strong pressure is said on EVERY prompt, with
-no rate limit, until the pool drops below it; warn and strong once per session per
-pool and level (the throttle is shared with the advisor, so one warning is not said
-twice). Context only: it never denies and never holds a prompt.
+twin of the PreToolUse advisor. Each level is said once per session and pool, and
+again only when the pool's count or branch ledger changes (Plan 00656 R5; the
+throttle is shared with the advisor, so one warning is not said twice). Context
+only: it never denies and never holds a prompt.
+
+It also starts the automatic branch hygiene run (Plan 00656 R2,
+:mod:`core.branch_hygiene_runner`) in the background and carries the ONE line
+the last run left saying what it removed.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, Priority
 from claude_code_hooks_daemon.core import BlockingResult, Decision
+from claude_code_hooks_daemon.core.branch_hygiene_runner import HYGIENE_RUNNER, HygieneRunner
 from claude_code_hooks_daemon.core.handler_bases import UserPromptSubmitHandlerBase
+from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.handlers.utils.branch_ladder_surface import BranchLadderSurface
 
 
@@ -33,9 +40,27 @@ class BranchPoolPressurePromptHandler(BranchLadderSurface, UserPromptSubmitHandl
             ],
         )
 
+    _hygiene: HygieneRunner = HYGIENE_RUNNER
+
     def matches(self, hook_input: dict[str, Any]) -> bool:
-        """True when a pool is at or above its warn level and the notice is due now."""
-        return self.ladder_matches(hook_input)
+        """True when a ladder notice or a hygiene report is due now."""
+        due = self.ladder_matches(hook_input)
+        root = self._hygiene_root()
+        if root is None:
+            return due
+        self._hygiene.kick(root, self._branches)
+        report = self._hygiene.take_report(root)
+        if report is not None:
+            self._due = [report, *self._due]
+        return due or report is not None
+
+    def _hygiene_root(self) -> Path | None:
+        """The project root removal may act on; never a guessed working directory."""
+        if self._project_root_override is not None:
+            return self._project_root_override
+        if not ProjectContext.is_initialized():
+            return None
+        return ProjectContext.project_root()
 
     def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
         """Allow the prompt, with the due ladder lines as context."""

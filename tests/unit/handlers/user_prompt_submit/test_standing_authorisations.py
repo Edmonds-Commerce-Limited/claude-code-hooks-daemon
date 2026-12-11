@@ -145,9 +145,11 @@ class TestEnablingAnAuthorisation:
         assert "`rm`" in text
         assert ".scratch-keep" in text
         assert "next message" in text
-        assert "scratch-sweep restore" in text
-        # Second review of PR 296: "in use" is a working directory, not an owner still running,
-        # and the step's expiry deletes archives for good.
+        # Issue #632: the step keeps no archive, so the text must not promise a restore.
+        assert "scratch-sweep restore" not in text
+        assert "archive" not in text.replace("no archive", "")
+        assert "scratch-disposal-events.jsonl" in text
+        # Second review of PR 296: "in use" is a working directory, not an owner still running.
         assert "working directory" in text
         assert "owner is still running" in text
         assert "permanently deletes" in text.lower()
@@ -161,6 +163,7 @@ class TestEnablingAnAuthorisation:
         assert "`rm`" in short
         assert "working directory" in short
         assert "permanently deletes" in short.lower()
+        assert "archive" not in short.replace("no archive", "")
 
     def test_unknown_entry_id_is_ignored_not_crashed(self) -> None:
         handler = StandingAuthorisationsHandler()

@@ -97,10 +97,8 @@ config_changes:
         --apply still honours the TTL.
       migration_note: >-
         Nothing to do. Raise it if a merged worktree's scratch is routinely
-        written to again after a pause of more than an hour.
-      example_yaml: |
-        branches:
-          evacuation_quiet_minutes: 60
+        written to again after a pause of more than an hour. (The option was
+        removed in v3.80.0, so it has no example here any more.)
     - key: branches.unstarted_grace_hours
       recommended: false
       dormant: false

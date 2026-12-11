@@ -74,7 +74,8 @@ DIRTY_HOLD: Final[str] = (
 )
 GITLINK_HOLD: Final[str] = (
     "is detached but holds {count} gitlink(s) whose state is not proved, first {first}: "
-    "remove it by hand once checked"
+    "`hooks-daemon scratch-sweep worktrees --apply` sends it to the reviewed route, which "
+    "archives it restorably"
 )
 #: Added to the reasons of an actionable entry that holds a releasable worktree.
 RELEASE_REASON: Final[str] = (

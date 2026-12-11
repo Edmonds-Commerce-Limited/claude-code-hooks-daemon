@@ -153,3 +153,70 @@ class TestIntegrationLinesAreUnchanged:
         proof = prove_remote_merged(repo, "origin", ["release/1"], "main", _CONFIG)
         assert proof.tips == {}
         assert "integration line" in proof.problems["release/1"]
+
+
+_LINE_CONFIG = BranchesConfig(default="main", integration_lines=["develop"])
+
+
+def _feature_off_main(repo: Path, name: str) -> str:
+    _git(repo, "checkout", "-q", "-b", name, "main")
+    _commit(repo, name)
+    _git(repo, "push", "--quiet", "origin", name)
+    tip = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "main")
+    return tip
+
+
+class TestANonMainIntegrationLineProvesTheRemoteCopy:
+    """fedora-desktop: the same proof as the local sweep, against a line that is not main."""
+
+    def test_a_feature_merged_into_the_line_is_proven(self, repo: Path) -> None:
+        _feature_off_main(repo, "feat")
+        _git(repo, "checkout", "-q", "-b", "develop", "main")
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+        _git(repo, "push", "--quiet", "origin", "develop")
+        _git(repo, "checkout", "-q", "main")
+        proof = prove_remote_merged(repo, "origin", ["feat"], "main", _LINE_CONFIG)
+        assert proof.problems == {}
+        assert "feat" in proof.tips
+
+    def test_a_feature_patch_equivalent_on_the_line_is_proven(self, repo: Path) -> None:
+        tip = _feature_off_main(repo, "feat")
+        _git(repo, "checkout", "-q", "-b", "develop", "main")
+        _commit(repo, "develop-own")
+        _git(repo, "cherry-pick", tip)
+        _git(repo, "push", "--quiet", "origin", "develop")
+        _git(repo, "checkout", "-q", "main")
+        proof = prove_remote_merged(repo, "origin", ["feat"], "main", _LINE_CONFIG)
+        assert proof.problems == {}
+        assert proof.tips == {"feat": tip}
+
+    def test_a_patch_equivalent_feature_whose_file_the_line_later_changed_is_proven(
+        self, repo: Path
+    ) -> None:
+        """The patch-id tier, not only the content tier: the line moved the file on."""
+        tip = _feature_off_main(repo, "feat")
+        _git(repo, "checkout", "-q", "-b", "develop", "main")
+        _commit(repo, "develop-own")
+        _git(repo, "cherry-pick", tip)
+        (repo / "feat.txt").write_text("feat\nlater work on the line\n", encoding="utf-8")
+        _git(repo, "commit", "-q", "-am", "line moves the file on")
+        _git(repo, "push", "--quiet", "origin", "develop")
+        _git(repo, "checkout", "-q", "main")
+        proof = prove_remote_merged(repo, "origin", ["feat"], "main", _LINE_CONFIG)
+        assert proof.problems == {}
+        assert proof.tips == {"feat": tip}
+
+    def test_a_line_rewritten_on_the_live_remote_refuses(self, repo: Path, tmp_path: Path) -> None:
+        tip = _feature_off_main(repo, "feat")
+        _git(repo, "checkout", "-q", "-b", "develop", "main")
+        _commit(repo, "develop-own")
+        _git(repo, "cherry-pick", tip)
+        _git(repo, "push", "--quiet", "origin", "develop")
+        _git(repo, "checkout", "-q", "main")
+        other = tmp_path / "other"
+        _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(other))
+        _git(other, "push", "--quiet", "-f", "origin", "origin/main:refs/heads/develop")
+        proof = prove_remote_merged(repo, "origin", ["feat"], "main", _LINE_CONFIG)
+        assert proof.tips == {}
+        assert "feat" in proof.problems

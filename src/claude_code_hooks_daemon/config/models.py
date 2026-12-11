@@ -65,6 +65,9 @@ from claude_code_hooks_daemon.utils.repo_relative_path import (
 
 logger = logging.getLogger(__name__)
 
+#: A ``branches`` key that no longer does anything but is still accepted (with a warning).
+_REMOVED_EVACUATION_QUIET_KEY = "evacuation_quiet_minutes"
+
 # Single source of truth for the hook event-type config keys handled by the
 # daemon, derived from the WIRED EventID entries (constants/events.py). Used by
 # HandlersConfig's dependency-validation loop so the iterated event list cannot
@@ -2620,6 +2623,12 @@ class BranchRejectConfig(BaseModel):
         return normalised
 
 
+#: A holder namespace: ``refs/``, one or more plain components, then ``/*``.
+_HOLDER_NAMESPACE: Final[re.Pattern[str]] = re.compile(
+    r"refs(?:/(?!\.\.?/)[A-Za-z0-9_][A-Za-z0-9._-]*)+/\*"
+)
+
+
 class BranchesConfig(BaseModel):
     """Branch WIP limit and hygiene policy (Plan 00558, DESIGN.md section 1).
 
@@ -2635,6 +2644,11 @@ class BranchesConfig(BaseModel):
             never counted. A line is deletable, locally and on the remote, only once
             the DEFAULT branch holds every commit; being merged into another line
             is no proof, and an unmerged line is refused
+        holder_namespaces: Remote ref namespaces (``refs/<path>/*``) whose refs hold a
+            branch's work: a branch whose tip one of them contains is handed over.
+            ``refs/heads/*`` is read through the remote-tracking refs; any other
+            (default ``refs/archive/*``) is mirrored by the hygiene run, and every
+            delete re-reads the holder live from the remote
         exempt: Globs naming branches never counted, judged or deleted
         bot_owned: Globs naming branches a bot owns (``dependabot/*``): in no
             pool, never cleaned, listed in their own sweep group. Separate from
@@ -2663,25 +2677,18 @@ class BranchesConfig(BaseModel):
             the loose ref file's time, else the tip commit's date. Older than this the
             branch is merged
             again.
-        evacuation_quiet_minutes: How long an entry in a MERGED worktree's
-            ``untracked/scratch/`` must have been unchanged before its age
-            alone stops holding the worktree. ``branch-sweep --clean --apply``
-            and ``worktree-reap --reap`` archive such an entry (restorable) and
-            then remove the worktree, instead of waiting for its scratch TTL.
-            An entry something is using, and a kept, protected or stuck one,
-            still holds it. ``0`` archives a young entry at once. Plain
-            ``scratch-sweep --apply`` keeps honouring the TTL
     """
 
     model_config = ConfigDict(extra="forbid")
 
     default: str = Field(default=BRANCH_DEFAULT_AUTO, min_length=1)
     unstarted_grace_hours: int = Field(default=24, ge=1)
-    evacuation_quiet_minutes: int = Field(default=60, ge=0)
     home: list[str] = Field(default_factory=list)
     home_commit: bool = True
     remote: str = Field(default="origin", min_length=1)
     integration_lines: list[str] = Field(default_factory=list)
+    #: Remote ref namespaces whose refs HOLD a branch's work (Plan 00656 R1).
+    holder_namespaces: list[str] = Field(default_factory=lambda: ["refs/heads/*", "refs/archive/*"])
     exempt: list[str] = Field(default_factory=list)
     bot_owned: list[str] = Field(default_factory=lambda: ["dependabot/*"])
     protected_names: list[str] = Field(
@@ -2704,6 +2711,34 @@ class BranchesConfig(BaseModel):
 
     #: The retired ``branch_sweep`` option ``max_open_branches``, set by ``Config``.
     _legacy_wip_cap: int | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_removed_evacuation_quiet_minutes(cls, data: object) -> object:
+        """Accept the removed ``evacuation_quiet_minutes`` key, ignore it and warn once.
+
+        A config written before the option was removed must still load: failing
+        here would take every guard down. Any other unknown key is still refused.
+        """
+        if not isinstance(data, dict) or _REMOVED_EVACUATION_QUIET_KEY not in data:
+            return data
+        logger.warning(
+            "branches.%s was removed and is ignored; delete it from your hooks-daemon.yaml",
+            _REMOVED_EVACUATION_QUIET_KEY,
+        )
+        return {k: v for k, v in data.items() if k != _REMOVED_EVACUATION_QUIET_KEY}
+
+    @field_validator("holder_namespaces")
+    @classmethod
+    def _holder_namespaces_are_ref_globs(cls, value: list[str]) -> list[str]:
+        """Each entry is ``refs/<path>/*``: a plain path of ref components, then ``/*``."""
+        for entry in value:
+            if not _HOLDER_NAMESPACE.fullmatch(entry):
+                raise ValueError(
+                    f"holder_namespaces entry {entry!r} must be refs/<path>/* "
+                    "(letters, digits, '.', '_', '-' and '/' in the path, no '..')"
+                )
+        return value
 
     @field_validator("default", "remote")
     @classmethod
@@ -2940,9 +2975,7 @@ class ScratchConfig(BaseModel):
         default=24,
         description=(
             "Upper limit on how long a tracked background command keeps the scratch "
-            "entries it names LIVE in scratch-sweep; a merged worktree's evacuation "
-            "releases one with no running process recorded once the entry is quiet "
-            "(branches.evacuation_quiet_minutes); a recorded pid that still runs also "
+            "entries it names LIVE in scratch-sweep; a recorded pid that still runs "
             "holds past it"
         ),
     )
