@@ -10,11 +10,11 @@ import time
 from pathlib import Path
 
 import pytest
-from tests.support.scratch_tree import ScratchTree, build_git_project
 
 from claude_code_hooks_daemon.core import scratch_archive_facts
 from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult, apply_expired_scratch
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused
+from tests.support.scratch_tree import ScratchTree, build_git_project
 
 _DAY = 86400.0
 

@@ -56,6 +56,10 @@ class DeletionSummary:
     deleted: int
     freed_bytes: int
     names: tuple[str, ...]
+    #: ``(name, reason)`` for each due entry left alone at the last moment.
+    skipped: tuple[tuple[str, str], ...] = ()
+    #: ``"<name>: <why>"`` for each entry whose removal was refused.
+    errors: tuple[str, ...] = ()
 
 
 def tally(path: Path) -> Tally:
@@ -107,6 +111,8 @@ def run_scratch_deletion(
     ``in_use`` (read just before the deletion) says so. No store lock is taken.
     """
     deleted: list[str] = []
+    skipped: list[tuple[str, str]] = []
+    errors: list[str] = []
     freed = 0
     for name in names:
         path = root / name
@@ -115,13 +121,16 @@ def run_scratch_deletion(
         except OSError as exc:
             log_and_continue(_LOG, exc, reason=f"{name}: gone before deletion", level=logging.DEBUG)
             continue
-        if stat.S_ISLNK(info.st_mode) or keep_marker_present(path) or in_use(name):
+        held = _held_reason(path, info.st_mode, name, in_use)
+        if held:
+            skipped.append((name, held))
             continue
         found = tally(path)
         fd = open_dir(root)
         try:
             delete_unarchived(fd, name)
         except (RemoveRefused, ClaimRefused, OSError, ValueError) as exc:
+            errors.append(f"{name}: {exc}")
             emit(f"scratch-sweep-apply: {name} NOT deleted: {exc}")
             log_and_continue(
                 _LOG, exc, reason=f"{name}: not deleted, kept as it was", level=logging.WARNING
@@ -146,7 +155,18 @@ def run_scratch_deletion(
             f"scratch-sweep-apply: deleted {name} ({found.files} files, "
             f"{found.bytes / BYTES_PER_MB:.1f} MB, permanent, {reason})"
         )
-    return DeletionSummary(len(deleted), freed, tuple(deleted))
+    return DeletionSummary(len(deleted), freed, tuple(deleted), tuple(skipped), tuple(errors))
+
+
+def _held_reason(path: Path, mode: int, name: str, in_use: Callable[[str], bool]) -> str:
+    """Why ``path`` must not be deleted now; "" when nothing holds it."""
+    if stat.S_ISLNK(mode):
+        return "link"
+    if keep_marker_present(path):
+        return "keep marker"
+    if in_use(name):
+        return "in use"
+    return ""
 
 
 def remove_empty_sessions(root: Path, ttl_hours: float, now: float) -> list[str]:
