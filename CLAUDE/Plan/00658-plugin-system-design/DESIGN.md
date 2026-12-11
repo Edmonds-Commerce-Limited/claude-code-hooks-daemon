@@ -1,275 +1,474 @@
-# Plan 00658 design: daemon plugin packages
+# Plan 00658 design (v2): daemon plugins
 
-The design detail behind [PLAN.md](PLAN.md). Facts about today's code are cited `path:line`, with `src/` meaning
-`src/claude_code_hooks_daemon/`. They come from a read-only survey of the tree at `origin/main`
-([survey](subagent-reports/261211-plugin-machinery-survey-opus.md)), and the dedupe check is in
-[subagent-reports/261211-hooks-daemon-plan-dedupe-scout.md](subagent-reports/261211-hooks-daemon-plan-dedupe-scout.md).
+This is the design behind [PLAN.md](PLAN.md). It supersedes [DESIGN-v1.md](DESIGN-v1.md). Three things changed it:
 
-## 1. The owner's idea
+- the owner's steer (§1);
+- the independent review of v1 ([261211-design-review-opus.md](subagent-reports/261211-design-review-opus.md));
+- the fact-check ([261211-hooks-daemon-plan-fact-checker.md](subagent-reports/261211-hooks-daemon-plan-fact-checker.md)).
 
-Projects can subscribe to one or more first-party or third-party **plugins**. A plugin is a packaged set of handlers,
-config and the rest. Plugins sit between the daemon's built-in handlers and a project's own handlers. The teamchat
-coordination handlers are the model case: only some seats need them, but every seat of that kind needs the same ones. So
-one central version beats both bloating the daemon and hand-syncing project handlers between repositories.
+§14 maps each finding to where v2 answers it.
+
+Facts about today's code are cited `path:line`, where `src/` means `src/claude_code_hooks_daemon/`. They come from a
+read-only survey of `origin/main` ([survey](subagent-reports/261211-plugin-machinery-survey-opus.md)) and from the two
+reviews. Anything this design adds is marked as new work and points to its Phase 3 task.
+
+## 1. The brief
+
+**The owner's idea**, relayed by the team coordinator as job W8:
+
+> a plugin system - whereby projects who use hooks daemon can also load one ore more first or third party "plugins"
+> these are sets of handlers and config etc which are packaged up and can be subscribed to. They are between project
+> level custom handlers and hooks daemon built in handlers the teamchat coordination is a perfect examlpe of a plugin
+> candiate - only relevant to certain seats but generically relevant to all of those - so a single centralised version
+> makes sense instead ogf bloating hooks daemon or having manual project level handlers kept in sync somehow. think
+> about this and consider how it could be done and how it would work
+
+**The owner's steer** (hooks-daemon Q15, 2026-12-11 15:24Z, relayed verbatim by the coordinator, who asked that it be
+treated as the requirements):
+
+> so the idea here would be a bit like hooks daemon itself - the repo is third party, versioned, pulled and upgraded
+> via a formal process never ad hoc, with an upgrade system. We would need to confirm that plugins have a hooks daemon
+> version compatibility, I'd suggest min version is required, max tested version which shows where it was tested and
+> shown ok but it does not block hooks daemon being upgrade - you just know what if you go beyond max tested AND you
+> find bugs then chances are its because the plugin needs a fix -never block hooks daemon upgrades though
+>
+> plugins subscription should be very muh like php composer - model on this, but no need for too much gfancy
+> features, sohuld be able to track a custom branch or a tag though - but a vendor /plugins/ dir within hooks daemon
+> install where the plguin repos get cloned normaly to the latest tag
+>
+> these are just ideas - think it all through, look for prior art etc, think about security
+
+**The requirements this design takes from that:**
+
+| #   | Requirement                                                                                                                                                                          |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| R1  | A plugin is its own versioned git repository, first party or third party alike, pulled and updated only through a formal process.                                                    |
+| R2  | A subscription works like Composer: a version constraint in config, an exact pin in a lock file, explicit `install` and `update`. It tracks a tag or a custom branch. Nothing fancy. |
+| R3  | Plugin repositories are cloned into a vendor `plugins/` directory inside the daemon install, by default at the latest tag that fits the constraint.                                  |
+| R4  | A plugin declares a **required** minimum daemon version and an **advisory** maximum tested version.                                                                                  |
+| R5  | **Nothing about a plugin ever blocks a daemon upgrade**, or stops the daemon from running.                                                                                           |
+| R6  | Seat-scoped plugins (teamchat coordination) act only on the seats they are for.                                                                                                      |
+| R7  | No extra config loads per event (the owner's hot-path priority).                                                                                                                     |
+| R8  | Prior art is surveyed (§12) and security is thought through (§11).                                                                                                                   |
 
 ## 2. What exists today
 
-The daemon already has a `plugins:` section and a loader. Both are thin, and they work for a single file, not for a
-package.
+| Area             | Today                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Unit             | One `.py` file, one Handler class, one event (`src/plugins/loader.py:135-159`, `:323`). No package, manifest or version.                                                                                                                                                                                                                                                                                                                                                                         |
+| Config           | `PluginsConfig{paths, plugins}` with `extra="allow"` (`src/config/models.py:626-640`). `PluginConfig{path, event_type, handlers, enabled}` (`:570-623`); nothing reads `handlers`.                                                                                                                                                                                                                                                                                                               |
+| Loading          | Once, at daemon start, after the built-ins (`src/daemon/controller.py:378-404`). Never per event.                                                                                                                                                                                                                                                                                                                                                                                                |
+| Load failure     | Raises `RuntimeError`, so the daemon refuses to start (`src/plugins/loader.py:337-344`, Plan 00063).                                                                                                                                                                                                                                                                                                                                                                                             |
+| Handler config   | `apply_handler_config` and the injection of `_branches`, `_team_seat`, `_scratch` and the rest run only inside `register_all`, which walks only the built-in handler directory (`src/handlers/registry.py:632-934`, `:690-697`).                                                                                                                                                                                                                                                                 |
+| Names            | A duplicate name logs an error and both copies stay registered; plugins get no name check (`src/core/chain.py:542-564`).                                                                                                                                                                                                                                                                                                                                                                         |
+| Chain            | Sorted by (slow-sweep tag, priority, name) (`src/core/chain.py:71-76`). A terminal DENY, ASK or DEFER ends the chain (`:1170-1177`). On PermissionRequest a terminal ALLOW also ends it (`src/core/router.py:24`).                                                                                                                                                                                                                                                                               |
+| Rules and docs   | `explain-rule` and `explain-handler` load plugin handlers, and a plugin that fails contributes nothing (`src/rule_explain/lookup.py:116-224`, Plan 00589). The `<hooksdaemon>` block is built by `ClaudeMdInjector` (`src/core/claude_md_injector.py`) from every handler the controller collects (`src/daemon/controller.py:451-480`).                                                                                                                                                          |
+| Project handlers | Found in directories. A broken file is skipped and shown as degraded health (`src/handlers/project_loader.py:377-392`; `src/daemon/controller.py:947-979`). A built-in wins a name clash (`:906-917`).                                                                                                                                                                                                                                                                                           |
+| Fingerprints     | The config fingerprint hashes the `Config` model dump (`src/daemon/source_fingerprint.py:122-137`). The source fingerprint covers the daemon package and the project-handlers directory (`:112-119`).                                                                                                                                                                                                                                                                                            |
+| Upgrade          | The daemon install is a git clone at `.claude/hooks-daemon`, checked out at a release tag by `scripts/upgrade.sh`. Its Step 7 `ensure_venv` rebuilds the virtual environment when the version stamp is stale (`scripts/upgrade_version.sh`). Unattended upgrade refuses a clone with untracked files (`scripts/upgrade.sh:1116-1123`) and resets the clone hard (`:1631`). Signed-tag verification is not built (`UNATTENDED_SIGNATURE_GATE_WIRED = False`); its live home is GitHub issue #586. |
+| Seat detection   | `src/utils/teamchat_seat.py` (`teamchat whoami --json`, cached by `SeatContextResolver` for `team_seat.resolve_ttl_seconds`, 60 by default). `src/utils/team_role_gate.py` provides a per-action `role_gate` that needs the action's team, a `duty_gate` that covers any team the seat holds, and `coordinator_advisory_armed`, which also covers any held team (`:105-153`). Team-only guidance: `TeamOnlyGuidance` (`src/utils/teamchat_seat.py:919`).                                         |
 
-| Area             | Today                                                                                                                                                                                                                                                                        | Gap for the idea                                                                                                                        |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Unit             | One `.py` file with one Handler class for one event (`src/plugins/loader.py:135-159`, `:323`)                                                                                                                                                                                | No package; no manifest; one event per entry                                                                                            |
-| Config           | `PluginConfig{path, event_type, handlers, enabled}` (`src/config/models.py:570-623`); nothing reads `handlers`                                                                                                                                                               | No version, source, options or activation                                                                                               |
-| Loading          | Once, at daemon start, after the built-ins (`src/daemon/controller.py:378-404`)                                                                                                                                                                                              | Already off the hot path: keep it that way                                                                                              |
-| Load failure     | Raises `RuntimeError`, so the daemon refuses to start (`src/plugins/loader.py:337-344`, Plan 00063)                                                                                                                                                                          | Too strict for an optional plugin                                                                                                       |
-| Handler config   | `apply_handler_config` and the injection of `_branches`, `_team_seat`, `_scratch` and the rest run only for built-ins (`src/handlers/registry.py:632-934`)                                                                                                                   | Plugin handlers get no options, priority, scope, tags or injection                                                                      |
-| Names            | A duplicate name logs an error and both handlers stay registered; plugins are not name-checked (`src/core/chain.py:542-564`)                                                                                                                                                 | No namespace, so collisions are possible                                                                                                |
-| Order            | One sort by (slow-sweep tag, priority, name), with no origin tier (`src/core/chain.py:71-76`)                                                                                                                                                                                | Fine: see §7                                                                                                                            |
-| Rules and docs   | `explain-rule` and `explain-handler` load plugin handlers, and a plugin that fails contributes nothing (`src/rule_explain/lookup.py:116-224`, Plan 00589); the `<hooksdaemon>` block takes every registered handler's `get_claude_md()` (`src/daemon/controller.py:451-480`) | Works; needs a rule-ID prefix per plugin                                                                                                |
-| Project handlers | Directory-discovered; a broken file is skipped and shown as degraded health (`src/handlers/project_loader.py:377-392`; `src/daemon/controller.py:947-979`); a built-in wins a name clash (`:906-917`)                                                                        | The isolation model plugins should copy                                                                                                 |
-| Upgrade          | The daemon is a git clone checked out at a release tag (`scripts/upgrade.sh`); `daemon.expected_version` pins it; an exclusive upgrade lock exists                                                                                                                           | Unattended upgrade is refused until release-tag signatures are verified (`UNATTENDED_SIGNATURE_GATE_WIRED = False`, Plan 00625 Phase 9) |
-| Seat detection   | `src/utils/teamchat_seat.py` asks `teamchat whoami --json`; `SeatContextResolver` caches the answer for `team_seat.resolve_ttl_seconds` (60 by default); `src/utils/team_role_gate.py` gives APPLIES, ROLE_UNKNOWN or NOT_APPLICABLE                                         | Already per event and cached: the activation hook                                                                                       |
+**"Plugin" already has two other meanings here.** The ccy supervisor has worker plugins (Plan 00487,
+`--plugin NAME=WORKER.PY`). Claude Code has marketplace plugins (Plan 00468, `CLAUDE/ClaudeCodePlugins.md`). This design
+says **daemon plugin** wherever the bare word could be misread. The existing single-file `plugins.plugins` entries are
+called **legacy plugin entries**. They keep working unchanged.
 
-**The word "plugin" already has two other meanings here.** The ccy supervisor has worker plugins (Plan 00487,
-`--plugin NAME=WORKER.PY`), and Claude Code has marketplace plugins (Plan 00468, `CLAUDE/ClaudeCodePlugins.md`). This
-design keeps the owner's word, extends the existing daemon `plugins:` section, and calls the unit a **plugin package**
-wherever the bare word could be read as either of the others.
+## 3. What a daemon plugin is
 
-## 3. What a plugin package is
-
-A plugin package is a directory with a manifest at its root:
+A daemon plugin is a git repository with a manifest, `hooks-daemon-plugin.yaml`, at its root:
 
 ```
-teamchat-coordination/
-  plugin.yaml             # the manifest
+hooks-daemon-plugin-teamchat/
+  hooks-daemon-plugin.yaml
   handlers/
-    pre_tool_use/human_approval_check.py
     session_start/coordinator_conduct.py
-    ...
-  config_schema.py        # optional pydantic model for the plugin's own options
-  docs/                   # optional: agent-facing docs explain-handler can point at
-  tests/                  # the package's own tests
+    session_start/coordinator_board.py
+    user_prompt_submit/owner_directives_register.py
+  config_schema.py        # optional: a pydantic model for the plugin's options, extra="forbid"
+  docs/                   # optional: agent docs that explain-handler links to
+  tests/                  # the plugin's own tests, run by `hooks-daemon plugins test <name>`
 ```
 
-The manifest (`plugin.yaml`) declares:
+**The manifest's fields:**
 
-- **name**: a short slug. It namespaces everything the package adds: handler names become `<name>:<handler>`, and its
-  config sits under `plugins.<name>.options`.
-- **version**: a semantic version.
-- **requires_daemon**: a version range, for example `>=3.82,<4`. A package outside its range is not loaded, and health
-  says why.
-- **rule_prefix**: the prefix every one of its rule IDs must carry, for example `R-TC-`. The loader refuses a handler
-  whose `get_rules()` returns an ID without it. That keeps `explain-rule` unambiguous.
-- **handlers**: optional. By default every handler file under `handlers/<event>/` is loaded, the same discovery project
-  handlers use (`src/handlers/project_loader.py:326-410`). Listing them pins the set.
-- **activation**: optional. When the package's handlers act at all (§6).
-- **defaults**: the option defaults, validated by `config_schema.py` when present.
-- **safety**: `advisory` or `guard`. `guard` means at least one handler can deny, which changes how a load failure is
-  treated (§8).
+- **name**: a slug. It namespaces the plugin's handlers (`<name>:<handler>`) and its config (§5).
+- **daemon.min_version** (required): the oldest daemon this plugin runs on (R4). The plugin is not loaded on an older
+  daemon (§7).
+- **daemon.tested_up_to** (optional, advisory): the newest daemon this release was tested on. Running past it is
+  allowed and reported (§7).
+- **rule_prefix**: the prefix every new rule ID must carry, for example `R-TC-`. The loader refuses an ID without it.
+  It also refuses a prefix that a built-in or another loaded plugin already uses.
+- **moved_rule_ids**: rule IDs this plugin took over from the daemon. The daemon keeps a table of the IDs it has handed
+  to a named plugin. Only that plugin can claim them, so a migrated rule keeps its ID and no third party can take it.
+- **events**: the events the plugin's handlers subscribe to. The loader checks it against the handler directories.
+  It is also the scope of a per-plugin fail-closed stand-in (§8).
+- **activation**: optional, a seat pre-filter (§6).
+- **kind**: `advisory` or `guard`. A `guard` plugin has at least one handler that can deny. This changes the load-failure
+  default (§8) and the seat-filter default (§6).
 
-Rules and CLAUDE.md guidance need no new surface. A plugin handler is a normal `Handler`, so its `get_rules()` and
-`get_claude_md()` already reach `explain-rule` and the `<hooksdaemon>` block. One caveat: that block is shared by the
-whole project, but a seat-scoped package's guidance is only for some seats. Section 6 covers this.
+**What a plugin may ship, in v1:** handlers, rules, CLAUDE.md guidance, an options schema, docs and tests. Skills, agents
+and `.claude/rules` assets, which the daemon syncs for its own core through `_sync_agent_assets`, are left out of v1.
+Adding them is a later plan.
 
-## 4. Distribution, pinning and updates
+**The plugin API (new work, Task 3.1).** A plugin imports only from `claude_code_hooks_daemon.plugin_api`, a
+re-export of the supported surface:
 
-**First-party packages ship inside the daemon repository**, under `plugins/<name>/`. They are versioned with the
-daemon, installed and upgraded with it, and need no trust decision. This matches the owner's earlier ruling on the
-hooks-daemon mod (Plan 00497: "deployed by the daemon… its version always matches the daemon"). It also covers the
-teamchat case completely.
+- `Handler`, `HookResult`, `Decision` and `Priority`;
+- the seat context and the `team_role_gate` helpers;
+- the rule types.
 
-**Third-party packages come from a git source, pinned in a lock file.**
+A test pins that surface, so the daemon cannot break it without noticing. `plugins install` warns about any import from
+outside it, because that is where a daemon upgrade can break a plugin. `daemon.min_version` is the plugin's statement
+that it was written against the surface as of that version.
 
-- A subscription names a `source` (a git URL) and a `version` (a tag or a range).
-- `hooks-daemon plugins sync` resolves the version to a commit, fetches it into
-  `.claude/hooks-daemon/plugins-cache/<name>/<sha>/`, and records the result in `.claude/hooks-daemon-plugins.lock`:
-  name, source, requested version, resolved tag, commit SHA and a tree hash.
-- The daemon loads only what the lock names and verifies the tree hash at start. A cache that doesn't match the lock is
-  not loaded, and health says why.
-- `sync` never runs at daemon start or on an event. It runs from `install`, `upgrade` and the command itself, so a
-  network fault can never break a hook.
-- **Updates** are `hooks-daemon plugins update [<name>]`: re-resolve within the declared range, then rewrite the lock.
-  The lock change is committed like any other change, so the update is reviewed.
+## 4. Subscription, install and update: the Composer model
 
-**Trust and signing for third-party packages.**
+Each part maps onto its Composer counterpart.
 
-- A third-party package is code that runs inside the daemon process with the daemon's rights.
-- Default policy: `plugins.trust: pinned`. Only commits named in the committed lock load, so trust is the review of the
-  lock diff.
-- Stricter policy: `plugins.trust: signed`. The resolved tag must carry a signature from a key in
-  `plugins.trusted_keys`.
-- That is the same check Plan 00625 Phase 9 needs for the daemon's own release tags. **Build it once and use it for
-  both.** Until it exists, `signed` refuses to load, which matches how `--unattended` refuses today.
-- Unattended plugin updates follow the daemon's auto-upgrade gate and are refused while the signature gate is unwired.
+| Composer                                           | Daemon plugins                                                                                           |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `composer.json` `require`                          | `plugins.require` in `.claude/hooks-daemon.yaml`                                                         |
+| `composer.lock` (exact `reference` per package)    | `.claude/hooks-daemon-plugins.lock` (exact commit per plugin), committed                                 |
+| `vendor/`                                          | `.claude/hooks-daemon/plugins/<name>/`, a full clone checked out at the locked commit (R3)               |
+| `composer install` (from the lock)                 | `hooks-daemon plugins install`                                                                           |
+| `composer update [pkg]` (re-resolve, rewrite lock) | `hooks-daemon plugins update [<name>]`                                                                   |
+| `composer require` / `remove`                      | `hooks-daemon plugins require <name> <source> <constraint>` / `plugins remove <name>`                    |
+| `composer outdated`                                | `hooks-daemon plugins status` (lock against constraint, newer tags, and daemon compatibility per plugin) |
+| `dev-<branch>`                                     | `version: dev-<branch>` tracks a branch; the lock still records the commit                               |
+| lock `content-hash`                                | The lock records a hash of `plugins.require`. A mismatch shows "lock out of date: run `plugins update`"  |
+| `config.allow-plugins` (Composer 2.2)              | A plugin runs only when it is named in `plugins.require`. There is no discovery and no transitive plugin |
 
-## 5. How a project subscribes
-
-Subscribing extends the existing `plugins:` section, keeping the single-file entries for compatibility:
+**The config:**
 
 ```yaml
 plugins:
-  packages:
-    - name: teamchat-coordination          # first party: no source
-    - name: acme-php-guards                # third party
-      source: https://github.com/acme/hooks-daemon-php-guards.git
-      version: "^1.4"
-      required: true                       # §8
-  teamchat-coordination:
-    options:
-      ci_state_reading_window: 20
-    handlers:
-      coordinator_board: {enabled: false}  # per-handler override
-  paths: []                                # existing
-  plugins: []                              # existing single-file entries
+  require:
+    teamchat-coordination:
+      source: https://github.com/Edmonds-Commerce-Limited/hooks-daemon-plugin-teamchat.git
+      version: "^1.2"            # or "1.2.4", "~1.2", ">=1.2 <2", or "dev-main"
+      options:                   # validated against the plugin's config_schema.py
+        board_window: 20
+      handlers:
+        coordinator_board: {enabled: false}
+      on_load_failure: degrade   # or "deny" (§8)
+  # legacy single-file entries, unchanged:
+  paths: []
+  plugins: []
 ```
 
-- Per-handler overrides use the same shape as `handlers.<event>.<key>`, and they go through the same
-  `apply_handler_config` and injection pass as built-ins (§9). That closes today's gap, where plugin handlers get none
-  of it.
-- The plugin's option defaults merge under the project's values. The result is validated once, when the config loads.
+Each `require` entry is its own model with `extra="forbid"`. Package names are keys under `require`, so no package can
+collide with `paths`, `plugins` or a future top-level key, and a misspelt option is refused at config load.
+
+**What the commands do:**
+
+- `install` reads the lock and, for each plugin, clones the source if needed. It then checks out the locked commit
+  (detached) and verifies the tree hash.
+  - The daemon's `install`, `upgrade` and `provision` run it, so a fresh checkout or machine gets the plugins the lock
+    names.
+  - It never changes the lock.
+- `update` re-resolves within each constraint.
+  - A tag constraint picks the highest matching tag, and only among tags whose manifest `daemon.min_version` is no newer
+    than the running daemon, as Composer checks platform requirements. A branch constraint picks the branch's tip.
+  - For each plugin that moved, it prints the source, the old and new commits, `git log --oneline old..new` and a
+    diffstat, then rewrites the lock.
+  - The lock change is committed and reviewed like any code change. That is the formal update process R1 asks for.
+- Neither command ever runs on an event or at daemon start, so a network fault can never break a hook.
+
+**What v1 leaves out, per "no need for too much fancy features":**
+
+- plugin-to-plugin dependencies, so no solver;
+- Python dependencies (a plugin uses the standard library and the plugin API only);
+- a package index (a source is a git URL);
+- dist archives (only git clones);
+- install scripts.
+
+**The vendor directory sits inside the daemon install (R3) without breaking upgrade.** The daemon repository's
+`.gitignore` gains a root-anchored `/plugins/`. The upgrade path ignores the directory, because:
+
+- git ignores it, so `status --porcelain --untracked-files=normal` does not list it, and the unattended-upgrade
+  clean-tree check (`scripts/upgrade.sh:1116-1123`) passes;
+- `reset --hard` (`:1631`) leaves ignored files alone.
+
+Task 3.4 adds an upgrade test that proves both. The root anchor keeps it clear of `src/claude_code_hooks_daemon/plugins/`,
+which is the legacy loader's Python package.
+
+## 5. Config precedence and loading
+
+- Config precedence is built-in defaults, then the plugin's `config_schema.py` defaults, then
+  `plugins.require.<name>.options` and `.handlers`. The project's `hooks-daemon.yaml` has the last word.
+- The lock is read as part of the single `Config` load at daemon start. That folds it into the config fingerprint, so a
+  lock edit without a restart shows as stale. This is new work, Task 3.4. Today the fingerprint covers only the
+  `Config` model dump.
+- Each plugin directory is added to the source fingerprint, so an edited vendor clone shows as stale. That is new work
+  too (Task 3.4).
+- Plugin handlers are registered through a per-handler config pass taken out of `register_all`. Today that pass walks
+  only the built-in directory and derives config keys from `HandlerID` constants (`src/handlers/registry.py:690-697`,
+  `:1082-1109`), so this is a refactor (Task 3.2). It gives plugin handlers options, `enabled`, priority, scope, tags,
+  and injection of `_team_seat`, `_branches` and the rest. Namespaced names (`<plugin>:<handler>`) must pass through
+  `depends_on`, `shares_options_with`, CLI arguments and config-key derivation.
 
 ## 6. Seat-scoped activation
 
-**Seat scope has to be judged per event, not at load time.** One daemon serves every session in a project, and the
-seat belongs to the session. The payload carries `TEAMCHAT_RUNTIME` (`src/constants/protocol.py:61-68`), so a
-coordinator session and a worker session in the same project share one daemon.
+**One daemon serves every session in a project, and the seat belongs to the session.** The payload carries
+`TEAMCHAT_RUNTIME` (`src/constants/protocol.py:61-68`). Activation is therefore judged per event, from the cached
+`SeatContextResolver`. No config is read for it.
 
-- The manifest's `activation` names a predicate, for example `team_role: coordinator`, or `team_duty: host`, or both
-  with `any_team: true`.
-- The router wraps each handler of a seat-scoped package in the existing `team_role_gate`. That gate already answers
-  APPLIES, ROLE_UNKNOWN or NOT_APPLICABLE from the cached `SeatContextResolver`, so the check costs one dictionary
-  lookup on a cache hit.
-- For a `guard` package, ROLE_UNKNOWN means armed. A detected role can only add guards, never relax one: today's rule
-  in `team_role_gate`, kept as is.
-- **Guidance stays per seat.** A seat-scoped package should not add prose to the project-wide `<hooksdaemon>` block,
-  which every seat loads. Its guidance goes out through SessionStart context, only to the sessions it activates for.
-  `coordinator_conduct` already works this way. The loader enforces this: a seat-scoped package's `get_claude_md()`
-  output is routed to SessionStart, not to the shared block.
+**Activation is a coarse, per-session pre-filter, not the gate.** The manifest says:
 
-**Seat scope and Plan 00515 overlap.** Plan 00515 (per-host handler overlays) would be a second selector beside seat
-scope. One mechanism should own activation. This design proposes that `activation` grow a `host:` key rather than
-00515 adding a separate overlay. That is for 00515's owner to rule on (Task 2.3).
+```yaml
+activation:
+  team_role: coordinator     # true when the seat is a coordinator in ANY team it holds
+  team_duty: host            # or: true when ANY held team gives the seat this duty
+  subagents: exclude         # exclude (the default) or include
+```
 
-## 7. Precedence between built-in, plugin and project handlers
+It is built on the existing "any held team" helpers: `coordinator_advisory_armed` for the role and `duty_gate` for the
+duty (`src/utils/team_role_gate.py:105-153`). It is not built on the per-action `role_gate`, which needs the team the
+action concerns and returns ROLE_UNKNOWN on the main thread without one (`:94-95`).
 
-There are two separate questions: what runs first, and whose config wins.
+| Seat state                             | Advisory plugin                                             | Guard plugin   |
+| -------------------------------------- | ----------------------------------------------------------- | -------------- |
+| No team (ABSENT)                       | inactive                                                    | inactive       |
+| Matches in some held team              | active                                                      | active         |
+| Resolved, matches in no held team      | inactive                                                    | inactive       |
+| Unreadable role or duty, or UNRESOLVED | active (as `coordinator_advisory_armed` arms today)         | active (armed) |
+| Sub-agent, `subagents: exclude`        | inactive                                                    | inactive       |
+| Sub-agent, `subagents: include`        | judged on a declared role or duty only, as `duty_gate` does | same           |
 
-**What runs first:** priority alone, unchanged (`src/core/chain.py:71-76`). An origin tier would make a plugin's guard
-run after every built-in advisory whatever its priority, which is not what a guard author means. Priorities stay
-author-chosen, and a collision warns as it does today.
+**Each handler keeps its own per-action gate as the authority.** The handlers that would move already gate themselves
+(`src/handlers/session_start/coordinator_conduct.py:90`). The pre-filter only spares an inactive seat the cost of
+running them.
 
-**Names cannot collide.** Plugin handler names are namespaced `<package>:<handler>`, so a plugin can never replace a
-built-in or a project handler by name. Today a plugin with a built-in's name is registered twice
-(`src/core/chain.py:542-564`); namespacing removes that case.
+**Guidance.** Team-scoped guidance reuses the existing `TeamOnlyGuidance` (`src/utils/teamchat_seat.py:919`): it is in
+the project-wide block, shown only where teams are declared. Situational per-seat guidance comes from SessionStart
+handlers, as `coordinator_conduct` does. Either way the plugin's rule IDs still reach `explain-rule` and the
+hot-rules and enforced lists.
 
-**Whose config wins:** built-in defaults, then plugin defaults, then project config. The project's
-`hooks-daemon.yaml` has the last word on everything it is allowed to change.
+**One selector, not two.** Plan 00515 proposes per-host handler overlays, which would be a second selector beside this
+one. The design proposes that `activation` grow a `host:` key instead. Task 2.4 asks for a ruling.
 
-**What a plugin cannot do:**
+## 7. Daemon version compatibility (R4, R5)
 
-- disable, replace or reconfigure a built-in handler;
-- relax a built-in guard's verdict, since chain semantics already let any deny win;
-- inject into another package's namespace.
+| Running daemon                         | What happens                                                                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| older than `daemon.min_version`        | The plugin is not loaded. Health is degraded, and the SessionStart alert names the plugin and both versions. The fix: upgrade the daemon, or pin an older plugin release.       |
+| between the minimum and `tested_up_to` | Loaded, silently.                                                                                                                                                               |
+| newer than `tested_up_to`              | Loaded. `plugins status` and a once-per-session SessionStart note say: "plugin X was tested up to 3.85.0, running 3.90.1; if its handlers misbehave, suspect the plugin first". |
+| no `tested_up_to`                      | Loaded, with the same note.                                                                                                                                                     |
 
-A project can turn off any plugin handler, the same way it turns off a built-in.
+**Nothing blocks a daemon upgrade (R5):**
 
-This order puts plugins between the two layers, as the owner described. The daemon supplies the floor, plugins add
-shared behaviour, and the project decides.
+- `scripts/upgrade.sh` never consults plugin manifests to refuse.
+- After the upgrade, the post-upgrade step runs `plugins status` and reports each plugin's compatibility. It is
+  information, never a gate.
+- If an upgrade removes something a plugin imports from outside the plugin API, that plugin fails to load (§8). The
+  daemon and every other handler carry on.
 
 ## 8. Failure isolation
 
-| Failure                                                                                 | Behaviour                                                                                                                                                                             |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A package fails to load (bad manifest, import error, wrong daemon range, lock mismatch) | Skipped and recorded like a broken project handler: health is degraded, with a SessionStart alert naming the package and the reason (`src/daemon/controller.py:947-979` as the model) |
-| The same, but the subscription says `required: true`, or the package is a `guard`       | The daemon refuses to start, keeping the Plan 00063 fail-fast rule for configured guards and Plan 00482's rule that a crash must not silently turn a safety guard off                 |
-| A handler raises during dispatch                                                        | Today's chain handling (`src/core/chain.py:647-685`): fail open by default, fail closed in strict mode, always deny for a SAFETY+BLOCKING handler. Logs and health name the package   |
-| A handler repeatedly exceeds its time budget                                            | Counted per package in health. No automatic disable, because disabling a guard silently is the failure 00482 forbids                                                                  |
+**No plugin failure stops the daemon (R5).** That covers a bad manifest, an import error, a daemon below `min_version`,
+a lock mismatch, a dirty vendor clone and a clone that is missing on a fresh machine.
 
-The single-file `plugins.plugins` entries keep their current fail-fast behaviour, so nothing about an existing
-install changes.
+| Failure                                                        | Behaviour                                                                                                                                                                                                                                                                |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Any plugin fails to load, `on_load_failure: degrade` (default) | It is skipped and recorded like a broken project handler: health is degraded, with a SessionStart alert naming the plugin, the reason and the fix (`src/daemon/controller.py:947-979` is the model).                                                                     |
+| A `guard` plugin fails to load, `on_load_failure: deny`        | The loader registers a stand-in on the manifest's `events`. The stand-in denies tool use with the reason "guard plugin X failed to load: <cause>; run `hooks-daemon plugins install` or remove it". Only that plugin's scope fails closed; every built-in keeps running. |
+| A handler raises during dispatch                               | The chain's existing handling (`src/core/chain.py:647-685`): fail open by default, fail closed in strict mode, always deny for a SAFETY+BLOCKING handler. Logs and health name the plugin.                                                                               |
+| A handler is repeatedly slow                                   | Counted per plugin in health. Nothing is disabled automatically, because silently disabling a guard is the failure Plan 00482 forbids.                                                                                                                                   |
 
-## 9. Hot-path cost (the owner's priority)
+**What Plan 00482 asks** is that a crash must not *silently* turn a guard off. A loud degraded alert meets that. The
+`deny` stand-in is there for a project that wants the guard's scope closed instead.
 
-The rule is **no extra config loads per event**, and the design keeps it.
+**Legacy plugin entries keep Plan 00063's fail-fast,** so no existing install changes behaviour.
 
-- Manifests, option defaults and the lock are read once, at daemon start, as part of the single `Config` load. The
-  daemon's config fingerprint (Plan 00415) also covers the lock, so a lock edit without a restart shows as stale.
-- Plugin handlers are registered through `register_all`'s config pass, so they get `_branches`, `_team_seat` and the
-  rest by injection. They have no reason to call `load_config_cached` per event, and the package guidance says so.
-- Per event, the only added work is the seat gate (one cache lookup) on seat-scoped handlers, plus each handler's own
-  `matches()`.
-- The package loader joins the hot-path budget of Plan 00652 (`CLAUDE/Performance/hot-path-budget.json`). Task 3.6
-  adds a budget line measuring dispatch with the teamchat package loaded, compared with today's built-ins.
+## 9. Precedence between built-in, plugin and project handlers
 
-## 10. Migrating the teamchat coordination handlers as the first package
+**Run order stays priority-based** (`src/core/chain.py:71-76`). An origin tier would make a plugin's guard wait behind
+every built-in advisory, which is not what a guard author means.
 
-**Relationship to Plan 00630.** Plan 00630 is the owner's order to build these behaviours into the daemon core. Its
-design does not reject a plugin route; there wasn't one. Moving them is the owner's new direction, so it needs the
-owner's ruling (Task 2.1). It should wait until 00630's open children (00632, 00633, 00636) land, so nothing moves while
-it is being built.
+**A plugin can end the chain only with DENY (new work, Task 3.2).** Today a terminal DENY, ASK or DEFER ends the chain
+(`src/core/chain.py:1170-1177`), and on PermissionRequest so does a terminal ALLOW (`src/core/router.py:24`). Because a
+plugin picks its own priority, an early terminal ASK from a plugin would end the chain before a built-in DENY ran,
+turning that deny into an ask. To prevent this:
 
-There are eight seat-gated handlers today. They split into three groups:
+- For a plugin-origin handler, the chain treats a terminal ALLOW, ASK or DEFER as non-terminal, so the chain carries on
+  and the built-ins still judge.
+- A plugin's DENY may end the chain. It is never less strict than what follows.
 
-| Handler                                                                 | Kind                                                                          | Proposal                                                                                  |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `coordinator_conduct`, `coordinator_board`, `owner_directives_register` | Coordinator-only advisories                                                   | Move into the package                                                                     |
-| `owner_wait_stop_guard`                                                 | Coordinator-only stop guard                                                   | Move; the package is then a `guard` package                                               |
-| `human_approval_check`                                                  | Coordinator safety guard (denies destructive acts without a cited human line) | **Keep built-in**, recommended: see below                                                 |
-| `host_seat_lane_guard`                                                  | Duty `host` guard                                                             | **Keep built-in**, recommended: see below                                                 |
-| `ci_state_reading`, `auto_continue_stop`                                | General handlers with a coordinator branch                                    | Keep built-in; move only the coordinator wind-down and advice parts into package handlers |
+**Names cannot collide.** Plugin handler names are `<plugin>:<handler>`. Rule-ID prefixes are unique (§3).
 
-**Why keep the two safety guards built-in.** A plugin is opt-in. If `human_approval_check` moved, a project that hadn't
-subscribed would lose a protection that today switches on for any coordinator seat. That is a silent weakening, which
-the owner's earlier mod ruling forbids for a mod ("Not protection", Plan 00497). The seat probe (`teamchat_seat.py`,
-`team_role_gate.py`) and `TeamSeatConfig` also stay in core, as the API packages build on.
+**Config:** see §5. The project can disable any plugin handler.
 
-The alternative is to move them too and make the package a default subscription for any project with
-`team_seat.detection: auto`. That is cleaner packaging, but it rests on a default the owner has to accept (Task 2.2).
+**What a plugin cannot do through the daemon's interfaces:** disable, replace or reconfigure a built-in handler; end a
+chain with anything but DENY; or claim another plugin's names or rule IDs. **These limits bind well-behaved code
+only.** A plugin runs in the daemon's Python process and could monkeypatch any of it (§11).
 
-Migration steps, each its own child plan, done test-first:
+That gives the order the owner described: the daemon sets the floor, plugins add shared behaviour, and the project
+decides.
 
-1. Build the package loader (§3 to §9) with a fixture package.
-2. Create `plugins/teamchat-coordination/` and move the first handler. The handler keeps its rule IDs; the old name
-   stays as an alias for one release, so `explain-rule` and existing config keep working.
-3. Move the rest. A `config-changes` manifest records the moved handler keys, so `upgrade` rewrites
-   `handlers.<event>.<key>` entries to `plugins.teamchat-coordination.handlers.<key>`.
-4. Make the package a default subscription for seats with `team_seat.detection: auto`. Leaving it out of the default
-   is the owner's choice (Task 2.2).
+## 10. Hot-path cost (R7)
 
-## 11. Options, ranked
+- Manifests, option defaults and the lock are read once, at daemon start, inside the single `Config` load.
+- Per event, the only added work is:
+  - the seat pre-filter: one dictionary lookup on the cached `SeatContextResolver`, and only on events whose chain holds
+    a seat-scoped plugin handler;
+  - each active handler's own `matches()`.
+- Plugin handlers get their config by injection (§5), so the plugin guidance tells them not to call
+  `load_config_cached` per event. `plugins install` flags any plugin that does.
+- Task 3.6 adds a line to the Plan 00652 hot-path budget (`CLAUDE/Performance/hot-path-budget.json`). It measures
+  dispatch with the teamchat plugin loaded, compared with today's built-in handlers.
 
-**Option A (recommended): manifest packages loaded by the daemon, first party in the repository, third party pinned
-by a git lock.** This is §3 to §10.
+## 11. Security
 
-- **For:** it builds on the existing `plugins:` section, loader and project-handler isolation; first-party packages need
-  no trust story; one signature mechanism serves daemon and plugins; loading stays at start; seat scope uses the cached
-  gate.
-- **Against:** a new lock file and cache to maintain; `sync` is new code with a network path, kept out of hooks.
+**The threat, stated plainly.** A plugin is Python running inside the daemon process on every event, with the daemon's
+rights. It sees every tool input, which can include file contents, commands and secrets typed into them. It can:
 
-**Option B: Python distributions in the daemon's virtual environment**, found through entry points
-(`pip install hooks-daemon-teamchat`).
+- read any file the daemon user can, including files `secret_file_guard` protects, because that guard judges tool calls,
+  not the daemon's own code;
+- open network connections;
+- monkeypatch the router or any built-in guard.
 
-- **For:** standard versioning and dependency resolution; plugins can have their own dependencies.
+In-process Python is not a security boundary. Installing a plugin is trusting its author, exactly as installing the
+daemon is.
+
+**What the controls protect against:** an upstream repository changing under you, an unreviewed update, a hijacked
+source, an agent swapping a pin, and a broken plugin taking the daemon down. **What they don't protect against:** a
+malicious author whose release you reviewed and accepted. Only the out-of-process option below addresses that.
+
+| Control                        | Mechanism                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Explicit subscription          | Only plugins named in `plugins.require` load: no discovery, no transitive plugins, no auto-install (Composer's `allow-plugins` lesson).                                                                                                                                                                                   |
+| Pinning                        | The lock records source URL, constraint, resolved tag or branch, commit SHA and tree hash. At start the daemon checks that each clone's HEAD and tree match the lock and that the clone is clean. A mismatch is a load failure (§8).                                                                                      |
+| Review on update               | `update` is the only thing that moves a pin. It prints the commit log and diffstat between the old and new commits. The lock diff is committed and goes through the project's normal review.                                                                                                                              |
+| Never ad hoc, never unattended | Pins move only through `update`, never on an event or at start. Unattended plugin updates are refused while the daemon's own signed-tag check is unbuilt (#586), the same as unattended daemon upgrades today.                                                                                                            |
+| Pin tampering by an agent      | The lock and the vendor directory are agent-writable working-tree files, and the daemon loads the working-tree lock on restart, before any human sees the diff. That is the same exposure project handlers have today. Task 3.4 adds both paths to `write_protected_paths`, so only the `plugins` CLI changes them.       |
+| Provenance                     | A changed `source` for a plugin already in the lock is a new trust decision: `update` refuses it without `--accept-source-change`. Optional `plugins.trust: signed` with `plugins.trusted_keys` requires a signed tag, verified with the #586 verifier the daemon will use for its own tags. It is built once and shared. |
+| No install-time code           | A plugin has no install scripts and no Python dependencies in v1, so `install` is a git clone and checkout only. That removes npm-style `postinstall` and dependency-confusion attacks.                                                                                                                                   |
+| Least config                   | A plugin receives only its own `options` and the injected context its handlers declare. The daemon never passes it another section's config.                                                                                                                                                                              |
+| Chain clamps                   | A plugin ends a chain only with DENY (§9), so a well-behaved but buggy plugin cannot relax a built-in guard.                                                                                                                                                                                                              |
+| Failure isolation              | §8. A broken plugin never stops the daemon or the built-in guards.                                                                                                                                                                                                                                                        |
+
+**Out-of-process execution: the one real isolation, offered as a later stage.** Third-party plugins could run in a
+per-plugin subprocess that gets the event as JSON on a pipe, with a scrubbed environment and, on Linux, a read-only
+filesystem view. That makes the threat bounded rather than trusted. It costs a process round-trip per event per active
+plugin, which the hot-path budget has to absorb. This design keeps v1 in-process, matching how the daemon trusts project
+handlers today. Task 2.5 asks the owner whether third-party plugins must wait for this stage.
+
+## 12. Prior art
+
+| System                                                        | What it does                                                                                                                                                                                                                                                                       | Take                                                                                                                                | Leave                                                                                                                                |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **PHP Composer** (the owner's model)                          | `composer.json` constraints (`^`, `~`, `dev-<branch>`); `composer.lock` pins an exact commit per package; `install` follows the lock, `update` re-resolves; a lock `content-hash` detects staleness; since 2.2, `allow-plugins` must list each package allowed to run plugin code. | The require/lock split, `install` versus `update`, branch tracking with a pinned commit, the staleness hash, and explicit allowing. | The dependency solver, Packagist, dist archives and scripts.                                                                         |
+| **pre-commit**                                                | `.pre-commit-config.yaml` names `repo` plus `rev`. `autoupdate` moves each `rev` to the latest tag, and `--freeze` writes the SHA. Repositories are cloned into a per-user cache and it warns on a mutable `rev`.                                                                  | A git repository plus a ref as the whole unit; "latest tag" as the default; freezing to a SHA.                                      | Keeping the pin in the same file as the request; Composer's separate lock reviews better.                                            |
+| **asdf plugins**                                              | Plugins are git repositories cloned into `~/.asdf/plugins`. `asdf plugin update` pulls the default branch unless given a ref, and there is no lock.                                                                                                                                | Nothing new.                                                                                                                        | Exactly the "ad hoc" updating the owner rules out: without a lock, two machines run different plugin code.                           |
+| **Go modules**                                                | `go.mod` states minimum versions, and minimal version selection takes the lowest that satisfies everything. `go.sum` records hashes, checked against a public checksum database for provenance.                                                                                    | Hash-verifying what was fetched. A minimum version as the compatibility statement.                                                  | Version selection is only needed for plugin-to-plugin dependencies, which v1 leaves out. A public checksum database is out of scope. |
+| **Terraform providers**                                       | `required_providers` constraints; `.terraform.lock.hcl` records the chosen version and hashes; providers are signed and verified at install.                                                                                                                                       | Verifying signatures at install, not on every run; a lock carrying hashes.                                                          | Per-platform builds.                                                                                                                 |
+| **VS Code `engines.vscode`** and **WordPress "Tested up to"** | An extension declares a minimum editor version and is skipped below it. A WordPress plugin declares the version it was tested up to, and WordPress warns, but never blocks, when running past it.                                                                                  | The exact `min_version` and `tested_up_to` pairing of R4 and R5.                                                                    | Marketplace ranking.                                                                                                                 |
+| **Claude Code plugin marketplaces** (Plan 00468)              | A marketplace is a git repository listing plugins and their sources. A user adds the marketplace, then installs and enables plugins per scope.                                                                                                                                     | A shared listing could later become a `plugins search`.                                                                             | A marketplace in v1; the owner asked for subscription, not discovery.                                                                |
+| **The daemon itself**                                         | A git clone checked out at a release tag, upgraded by a script with a lock, a snapshot and a rollback.                                                                                                                                                                             | The formal process R1 asks for: `plugins update` is to plugins what `upgrade` is to the daemon.                                     | Nothing.                                                                                                                             |
+
+## 13. The teamchat coordination plugin
+
+**Relationship to Plan 00630.** Plan 00630 is the owner's order to build the coordinator behaviours into the daemon
+core. Its design doesn't reject a plugin route; there wasn't one. The owner's new idea names teamchat as the model
+plugin, so the move is the owner's new direction, and Task 2.1 confirms it. It should wait until 00630's open children
+(00632, 00633, 00636) land, so nothing moves while it is being built.
+
+**Protection stays built-in.** A plugin is opt-in, so a guard that moved into one would vanish silently from any project
+that didn't subscribe. That is the same reasoning as the owner's "Not protection" rule for the hooks-daemon mod (Plan
+00497). It applies to every seat guard, so the plugin carries advisories only:
+
+| Handler                                    | Kind                                                                                                                                                                                                                                                                                | Proposal                                                                   |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `coordinator_conduct`, `coordinator_board` | Coordinator advisories (SessionStart)                                                                                                                                                                                                                                               | Move                                                                       |
+| `owner_directives_register`                | Coordinator advisory (UserPromptSubmit)                                                                                                                                                                                                                                             | Move                                                                       |
+| `ci_state_reading`, `auto_continue_stop`   | General handlers with a coordinator branch                                                                                                                                                                                                                                          | The coordinator parts move into plugin handlers; the general handlers stay |
+| `human_approval_check`                     | Coordinator safety guard                                                                                                                                                                                                                                                            | Built-in                                                                   |
+| `owner_wait_stop_guard`                    | Coordinator stop guard that denies (`src/handlers/stop/owner_wait_stop_guard.py:295`, `:743-745`), and coupled to core (`auto_continue_stop.py:107-108`, `:844-853`; `utils/owner_wait_check.py`, `utils/owner_wait_bus.py`, `utils/stand_in_cron.py:227`, `utils/wind_down.py:23`) | Built-in                                                                   |
+| `host_seat_lane_guard`                     | Duty `host` guard                                                                                                                                                                                                                                                                   | Built-in                                                                   |
+
+So the teamchat plugin is an `advisory` plugin. The seat probe (`teamchat_seat.py`, `team_role_gate.py`) and
+`TeamSeatConfig` stay in core and are exported through the plugin API.
+
+**Where its repository lives** is the owner's call (Task 2.2). The options are a new
+`hooks-daemon-plugin-teamchat` repository, or a directory in the teamchat kit's own repository, so the kit and its
+daemon advice release together.
+
+**Migration steps**, each a child plan, done test-first:
+
+1. Build the loader, the plugin API and the `plugins` CLI (Tasks 3.1 to 3.4), with a fixture plugin repository.
+2. Create the plugin repository and move `coordinator_conduct` first.
+   - Its rule IDs move through `moved_rule_ids`.
+   - Its old config key stays as an alias for one release.
+   - A `config-changes` manifest records the move, so `upgrade` rewrites `handlers.session_start.coordinator_conduct`
+     into `plugins.require.teamchat-coordination.handlers.coordinator_conduct`.
+3. Move the rest of the advisories, and split out the coordinator parts of `ci_state_reading` and
+   `auto_continue_stop`.
+4. **Only if the owner rules for it (Task 2.3):** `init` and `upgrade` offer to add the plugin to `plugins.require`
+   for projects with `team_seat.detection: auto`. Otherwise subscribing stays a manual step.
+
+## 14. Review findings and where v2 answers them
+
+| Finding                                                                                                         | Answer                                                                                        |
+| --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| B1: a plugin can relax a built-in deny through an early terminal ASK or DEFER, or an ALLOW on PermissionRequest | §9: a plugin ends the chain only with DENY; the limit is stated honestly                      |
+| B2: the seat wrapper can't use the per-action `role_gate`                                                       | §6: activation is a per-session pre-filter on the any-held-team helpers, with the state table |
+| S1: the threat model was unstated; the lock was agent-writable                                                  | §11 in full                                                                                   |
+| S2: `rule_prefix` against kept rule IDs                                                                         | §3: `moved_rule_ids` backed by a core table; prefixes are unique                              |
+| S3: `owner_wait_stop_guard` is protection too                                                                   | §13: kept built-in; the plugin is advisory only                                               |
+| S4: the cache inside the clone breaks unattended upgrade                                                        | §4: a root-anchored, gitignored `/plugins/`, with an upgrade test                             |
+| S5: the fingerprint claims were stated as fact                                                                  | §5: marked new work (Task 3.4)                                                                |
+| S6: where first-party plugins live was ambiguous                                                                | Gone: every plugin is a repository in the vendor directory (R1, R3)                           |
+| S7: config collisions under `extra="allow"`                                                                     | §4: `plugins.require.<name>` with `extra="forbid"`                                            |
+| S8: no plugin API contract                                                                                      | §3: `plugin_api`, pinned by a test                                                            |
+| S9: register-time plumbing was understated                                                                      | §5: a refactor, Task 3.2                                                                      |
+| S10: fail-fast took down every guard                                                                            | §8: no plugin failure stops the daemon; a per-plugin `deny` stand-in instead                  |
+| S11, fact-check: Plan 00625 Phase 9 is stale                                                                    | #586 throughout                                                                               |
+| Fact-check: the `get_claude_md()` citation                                                                      | §2 cites `src/core/claude_md_injector.py`                                                     |
+| N1: reuse `TeamOnlyGuidance`                                                                                    | §6                                                                                            |
+| N2: explain-rule needs a package lookup                                                                         | Task 3.1 includes it                                                                          |
+| N3: the Option B critique was uneven                                                                            | §15                                                                                           |
+| N4: docs and assets coverage was thin                                                                           | §3: v1 scope stated                                                                           |
+| N5: the default subscription reopened a decision                                                                | §13 step 4 is conditional on Task 2.3                                                         |
+
+## 15. Options, ranked
+
+**Option A (recommended): the Composer model, with vendor clones run in-process.** This is §3 to §13.
+
+- **For:**
+  - It is what the owner described.
+  - Plugins upgrade through a formal process with a reviewed lock.
+  - A plugin never blocks the daemon.
+  - It reuses the existing `plugins:` section, project-handler isolation, the seat helpers and the #586 signature work.
 - **Against:**
-  - Third-party code and its dependencies share the daemon's environment, so a plugin's pin can break the daemon.
-  - `upgrade` rebuilds the virtual environment, so every upgrade must reinstall plugins.
-  - Entry-point scanning adds start-up cost.
-  - Trust falls to the package index, which the project's own guards already distrust
-    (`R-PIP-NON-PYPI-INDEX`).
-  - Nothing in seat scope or precedence gets easier.
+  - New code: the CLI, the lock, the vendor clones and the plugin API.
+  - In-process code is trusted, not contained.
 
-**Option C: vendored project handlers.** `hooks-daemon plugins sync` copies a pinned source's handler files into
-`.claude/project-handlers/<package>/` and records the lock.
+**Option B: Python distributions in the daemon's virtual environment,** found through entry points.
 
-- **For:** the smallest build. It reuses project handlers' discovery, isolation and test runner unchanged.
+- **For:**
+  - Standard versioning.
+  - Pinning can match A's (`git+URL@sha` with `--require-hashes`).
+  - Plugins could carry dependencies.
 - **Against:**
-  - The files are copied into every subscribing repository, which is the bloat and syncing the owner wants to avoid,
-    now automated but still present.
-  - Project handlers get no config pass, no injection and no namespace, so seat scope and options would have to be
-    hand-built in every handler.
-  - A project can edit the vendored copy and drift from upstream.
+  - Upgrade rebuilds the virtual environment (`scripts/upgrade_version.sh` Step 7), so every daemon upgrade must
+    reinstall every plugin. That couples plugins to the upgrade the owner said they must never block.
+  - A plugin's dependency pin can conflict with the daemon's own.
+  - Isolation is otherwise the same as A: both share the interpreter.
+  - It is far from the Composer model the owner asked for.
 
-**Ranking:** A, then C, then B. C is the fallback if the owner wants something sooner: it fixes the hand-syncing but not
-the config or precedence gaps. B is ranked last because the shared virtual environment is the opposite of the failure
-isolation the owner asked for.
+**Option C: vendored project handlers.** `plugins sync` copies a pinned repository's handler files into
+`.claude/project-handlers/<plugin>/`.
+
+- **For:** the smallest build, reusing project-handler discovery, isolation and tests.
+- **Against:**
+  - The files are copied into every subscribing repository, which is the bloat the owner wants to avoid.
+  - Project handlers get no config pass, injection or namespace, so seat scope and options are hand-built in every
+    handler.
+  - A project can edit the copy and drift from upstream.
+
+**Later stage for A: out-of-process third-party plugins** (§11). This is the only option that contains a malicious
+plugin. Its cost is per-event latency.
+
+**Ranking:** A, then C, then B. C is the fallback if something is wanted sooner. B is last because it ties plugins to
+the daemon's virtual environment, and so to daemon upgrades.
