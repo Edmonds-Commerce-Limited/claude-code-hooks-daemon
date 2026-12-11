@@ -19,6 +19,7 @@ from claude_code_hooks_daemon.core.claude_md_injector import (
     block_not_refreshed_reason,
     regenerate_refusal,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
 
 _OPEN_TAG = "<hooksdaemon>"
 _SINGLE = BranchesConfig(mode="single-branch")
@@ -355,7 +356,7 @@ class TestTheCommitPlumbingIsGone:
         repo = _repo(tmp_path)
         _git(repo, "checkout", "-q", "-b", "feature/x")
         calls: list[tuple[str, ...]] = []
-        real = module.run_git
+        real = run_git
 
         def spy(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
             calls.append(args)

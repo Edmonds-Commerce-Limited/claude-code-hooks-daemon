@@ -46,10 +46,10 @@ The code already refuses an off-home commit and skips a linked worktree. The def
 
 ### Phase 1: TDD
 
-- [ ] ⬜ **Task 1.1**: Failing tests for each row of the table, plus "no commit is ever made" on every path (assert the commit count and `HEAD` are unchanged).
-- [ ] ⬜ **Task 1.2**: Remove `_auto_commit_if_dirty` and its commit plumbing. Rework `_run_inject`, `regenerate_refusal` and `block_not_refreshed_reason` to follow the table. Add the uncommitted-write notice.
-- [ ] ⬜ **Task 1.3**: Deprecate `branches.home_commit` (config model docstring, a deprecation log, HANDLER_REFERENCE/CONFIGURATION docs, the `branch_sweep` message).
-- [ ] ⬜ **Task 1.4**: Release note, and an upgrade note that the auto-commit is gone.
+- [x] ✅ **Task 1.1**: Failing tests for each row of the table, plus "no commit is ever made" on every path (assert the commit count and `HEAD` are unchanged).
+- [x] ✅ **Task 1.2**: Remove `_auto_commit_if_dirty` and its commit plumbing. Rework `_run_inject`, `regenerate_refusal` and `block_not_refreshed_reason` to follow the table. Add the uncommitted-write notice.
+- [x] ✅ **Task 1.3**: Deprecate `branches.home_commit` (config model docstring, a deprecation log, HANDLER_REFERENCE/CONFIGURATION docs, the `branch_sweep` message).
+- [x] ✅ **Task 1.4**: Release note, and an upgrade note that the auto-commit is gone.
 
 ### Phase 2: Review and land
 

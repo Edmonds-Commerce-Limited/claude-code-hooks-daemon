@@ -208,9 +208,9 @@ A not-installed answer names the checkout it is answering for, so an answer
 about another checkout is visible in the response itself.
 
 **The worktree's daemon does not regenerate `CLAUDE.md` on restart.** In the
-main checkout every restart rewrites the `<hooksdaemon>` block and
-auto-commits it. In a linked worktree that commit would land on the worktree's
-branch while main's restarts land theirs on main, so the two generated blocks
+main checkout a restart rewrites the `<hooksdaemon>` block (uncommitted;
+the daemon never commits it). In a linked worktree that write would land on the
+worktree's branch while main's land on main, so the two generated blocks
 conflicted on every merge back. The startup injection therefore skips a linked
 worktree (it logs why), and the branch carries only the work done there; the
 block is regenerated on main, for the merged code, on the first restart after
