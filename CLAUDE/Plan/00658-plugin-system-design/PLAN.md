@@ -129,6 +129,7 @@ a language change still pays.
   So the forwarder costs about 7.7 ms wall and 6.9 ms CPU per hook event, and about 15 ms wall and 14 ms CPU per tool
   call, because PreToolUse and PostToolUse each run it. For a Read that is more than half the hook latency. It is
   wiring, not a rewrite, and it is already Plan 00652 Task 2.3 (H3); it ships there, and this roadmap tracks it.
+  Design: [DESIGN-relay-direct.md](DESIGN-relay-direct.md).
 
 - [ ] ⬜ **Task 1.2**: A valid live per-call run, with real session fields and each response checked.
 
