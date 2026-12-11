@@ -14,7 +14,7 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00623: secret guard structural fail closed walks and link index](00623-secret-guard-structural-fail-closed-walks-and-link-index/PLAN.md) - In Progress (one shared finished-or-not result and fail-closed handler for every bounded walk in the secret and flaggable guards, plus an off-hot-path link index so the 512 directory cap stops over-denying; Plan 00614's branch is merged and shipped in v3.76.0; open: re-measure usability here and ledger the final review's escapes; no loosening)
 
-- [00650: code mode dogfood research](00650-code-mode-dogfood-research/PLAN.md) - In Progress (owner request: move this repo into Claude Code Code Mode to dogfood it; research done in RESEARCH-code-mode.md; implementation starts after v3.77.1; first gap: `onFailure: "block"` on the PreToolUse registration, then `Grep`/`Glob` coverage for search guards)
+- [00650: code mode dogfood research](00650-code-mode-dogfood-research/PLAN.md) - Blocked (on the owner: Q11 asks for a non-Code-Mode teammate seat, which the four open tasks need; owner request: move this repo into Claude Code Code Mode to dogfood it; research done in RESEARCH-code-mode.md; implementation starts after v3.77.1; first gap: `onFailure: "block"` on the PreToolUse registration, then `Grep`/`Glob` coverage for search guards)
 
 - [00651: word roles quoted message data in bash guards](00651-word-roles-quoted-message-data-in-bash-guards/PLAN.md) - In Progress (#478 and #486: one shared word-role classifier, so text in a quoted message argument is no longer judged as a path, a move or a git sub-command; executed and file-operand words judged as before; design in DESIGN.md, phases shipped one guard at a time)
 
