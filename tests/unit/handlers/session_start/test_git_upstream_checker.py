@@ -67,7 +67,7 @@ class TestInit:
         assert GitUpstreamCheckerHandler().priority == 56
 
     def test_default_mode_is_warn(self) -> None:
-        assert GitUpstreamCheckerHandler()._mode == "warn"
+        assert GitUpstreamCheckerHandler()._resolve_mode() == "warn"
 
     def test_auto_fetch_defaults_true(self) -> None:
         assert GitUpstreamCheckerHandler()._auto_fetch is True
