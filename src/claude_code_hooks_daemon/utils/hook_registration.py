@@ -662,16 +662,29 @@ def canonical_hook_entry(
 
 
 def build_hook_registration(
-    bash_key: str, *, on_failure_supported: bool = False
+    bash_key: str,
+    *,
+    on_failure_supported: bool = False,
+    relay_direct: Mapping[str, RelayDirectSpec] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build the settings.json ``hooks[event]`` value for a single forwarder."""
-    return [{"hooks": [canonical_hook_entry(bash_key, on_failure_supported=on_failure_supported)]}]
+    """Build the settings.json ``hooks[event]`` value for a single forwarder.
+
+    ``relay_direct`` maps a forwarder's ``bash_key`` to the install's spec for
+    it (see :func:`canonical_hook_entry`); the writers pass the same mapping.
+    """
+    entry = canonical_hook_entry(
+        bash_key,
+        on_failure_supported=on_failure_supported,
+        relay_direct=relay_direct.get(bash_key) if relay_direct is not None else None,
+    )
+    return [{"hooks": [entry]}]
 
 
 def reconcile_settings_hooks(
     settings: dict[str, Any],
     *,
     omit_permission_surface: bool = False,
+    relay_direct: Mapping[str, RelayDirectSpec] | None = None,
 ) -> tuple[dict[str, Any], ReconcileResult]:
     """Return a new settings dict with every missing wired hook registered.
 
@@ -687,6 +700,9 @@ def reconcile_settings_hooks(
         settings: Parsed contents of a settings.json (may be empty/partial).
         omit_permission_surface: The project opted out of the PermissionRequest
             forwarder, so it is not re-added.
+        relay_direct: The install's per-forwarder relay-direct specs; used for
+            the registrations added here, only while
+            :data:`EMIT_RELAY_DIRECT_COMMANDS` is on.
 
     Returns:
         ``(new_settings, ReconcileResult)`` where ``new_settings`` is a shallow
@@ -702,7 +718,7 @@ def reconcile_settings_hooks(
     for json_key in sorted(expected):
         if json_key in new_hooks:
             continue
-        new_hooks[json_key] = build_hook_registration(expected[json_key])
+        new_hooks[json_key] = build_hook_registration(expected[json_key], relay_direct=relay_direct)
         events_added.append(json_key)
 
     new_settings["hooks"] = new_hooks

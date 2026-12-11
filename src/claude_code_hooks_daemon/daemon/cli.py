@@ -5009,6 +5009,9 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.handlers.session_start.contract_staleness import (
         ContractStalenessHandler,
     )
+    from claude_code_hooks_daemon.install.relay_direct_specs import (
+        relay_direct_specs_for_settings,
+    )
     from claude_code_hooks_daemon.install.settings_merge import (
         ESCALATION_EXIT_CODE,
         MergeStatus,
@@ -5045,6 +5048,7 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         omit_permission_surface=switch is SwitchSetting.ON,
         restore_permission_surface=switch is SwitchSetting.OFF,
         on_failure_supported=on_failure_support(reader()),
+        relay_direct=relay_direct_specs_for_settings(Path(args.client)),
     )
 
     if outcome.escalated:
@@ -10618,8 +10622,14 @@ def cmd_reconcile_settings(args: argparse.Namespace) -> int:
     else:
         settings = {}
 
+    from claude_code_hooks_daemon.install.relay_direct_specs import (
+        relay_direct_specs_for_settings,
+    )
+
     new_settings, result = reconcile_settings_hooks(
-        settings, omit_permission_surface=read_omit_permission_surface(path)
+        settings,
+        omit_permission_surface=read_omit_permission_surface(path),
+        relay_direct=relay_direct_specs_for_settings(path),
     )
 
     if check:

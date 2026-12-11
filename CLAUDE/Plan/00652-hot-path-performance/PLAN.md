@@ -135,9 +135,12 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   a 4.6 ms saving (about 20%) on every call is worth shipping. Review fixes done: `--event` mode now derives the
   daemon root as the untracked dir's parent (matches the forwarder guard), so the PreToolUse timeout deny names a
   working restart on both a client install and a self-install; a test pins that the legacy-command check accepts the
-  relay form. Left open for N+1: emitting the form. No caller passes a `RelayDirectSpec` yet
-  (`settings_merge.py`, `hook_registration.py`), so flipping `EMIT_RELAY_DIRECT_COMMANDS` alone emits nothing new;
-  the N+1 change must wire a caller. Review suggestions accepted for now: a forwarder re-run on exit 126/127 after
+  relay form. Release N+1 wiring done: every settings writer now builds and passes a per-event
+  `RelayDirectSpec` (`install/relay_direct_specs.py`: untracked dir relative from the install layout, timeout from
+  `forwarder_generator.client_timeout_ms`): `cmd_settings_merge` (`run_settings_merge`, fresh install and merge),
+  `cmd_reconcile_settings`, and `repair_settings_registrations` (also used by the SessionStart registration
+  checker). `install.py` stays stdlib-only and writes the bash form; the settings merge that follows rewrites it.
+  Left open for N+1: flip `EMIT_RELAY_DIRECT_COMMANDS` to True (one line). Review suggestions accepted for now: a forwarder re-run on exit 126/127 after
   the relay already exec'd it ends in a second failure, not a wrong allow; a legacy-socket call with no peer is not
   counted in the arrival share.
 - [x] ✅ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read

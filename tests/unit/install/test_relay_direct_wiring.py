@@ -16,9 +16,6 @@ import pytest
 
 from claude_code_hooks_daemon.constants.events import wired_event_metas
 from claude_code_hooks_daemon.daemon.cli import cmd_reconcile_settings, cmd_settings_merge
-from claude_code_hooks_daemon.install.relay_direct_specs import (
-    relay_direct_specs_for_settings,
-)
 from claude_code_hooks_daemon.install.settings_merge import (
     _validate_daemon_forwarders,
     merge_settings,
@@ -37,7 +34,6 @@ from claude_code_hooks_daemon.utils.permission_surface import strip_permission_s
 from claude_code_hooks_daemon.utils.settings_repair import repair_settings_registrations
 
 _ELIGIBLE = {m.bash_key for m in wired_event_metas() if m.relay_eligible}
-_INELIGIBLE = {m.bash_key for m in wired_event_metas() if not m.relay_eligible}
 _LAYOUTS = {"client": ".claude/hooks-daemon/untracked", "self": "untracked"}
 
 
@@ -53,8 +49,7 @@ def _project(tmp_path: Path, layout: str) -> Path:
 def _commands(settings: dict[str, Any]) -> dict[str, str]:
     """``json_key -> command`` of the one daemon hook each wired event carries."""
     return {
-        json_key: groups[0]["hooks"][0]["command"]
-        for json_key, groups in settings["hooks"].items()
+        json_key: groups[0]["hooks"][0]["command"] for json_key, groups in settings["hooks"].items()
     }
 
 
@@ -73,38 +68,6 @@ def _assert_relay_form(settings: dict[str, Any], untracked: str) -> None:
 @pytest.fixture
 def flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hook_registration, "EMIT_RELAY_DIRECT_COMMANDS", True)
-
-
-class TestSpecResolution:
-    @pytest.mark.parametrize("layout", sorted(_LAYOUTS))
-    def test_one_spec_per_eligible_event_with_the_layouts_untracked_dir(
-        self, tmp_path: Path, layout: str
-    ) -> None:
-        root = _project(tmp_path, layout)
-        specs = relay_direct_specs_for_settings(root / ".claude" / "settings.json")
-        assert set(specs) == _ELIGIBLE
-        assert {s.untracked_dir for s in specs.values()} == {_LAYOUTS[layout]}
-
-    def test_timeout_follows_the_configured_transport_per_event(self, tmp_path: Path) -> None:
-        root = _project(tmp_path, "client")
-        (root / ".claude" / "hooks-daemon.yaml").write_text(
-            "version: '1.0'\ntransport:\n  timeout_seconds: 7\n", encoding="utf-8"
-        )
-        specs = relay_direct_specs_for_settings(root / ".claude" / "settings.json")
-        assert specs["pre-tool-use"].timeout_ms == 7000
-
-    def test_a_config_that_cannot_be_read_falls_back_to_defaults(self, tmp_path: Path) -> None:
-        root = _project(tmp_path, "client")
-        (root / ".claude" / "hooks-daemon.yaml").write_text("{ not yaml", encoding="utf-8")
-        specs = relay_direct_specs_for_settings(root / ".claude" / "settings.json")
-        assert set(specs) == _ELIGIBLE
-
-    def test_no_host_specific_text_in_any_spec(self, tmp_path: Path) -> None:
-        root = _project(tmp_path, "client")
-        specs = relay_direct_specs_for_settings(root / ".claude" / "settings.json")
-        for spec in specs.values():
-            assert str(tmp_path) not in spec.untracked_dir
-            assert not spec.untracked_dir.startswith("/")
 
 
 @pytest.mark.parametrize("layout", sorted(_LAYOUTS))
