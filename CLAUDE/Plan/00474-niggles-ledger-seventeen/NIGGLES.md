@@ -10927,3 +10927,23 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. The refusal fails safe, but it pushes an accurate report towards a less exact one.
 
 **Status**: ⬜ Open. Wanted: treat a single-segment token that matches a known slash-command, or has no further path separator and does not exist on disk, as not a path. Or name the exception in the refusal.
+
+### N948 — a full branch pool can block cutting a release the owner has authorised
+
+**Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
+
+**Evidence**: with 12 open work branches against a cap of 10 plus grace, R-BRANCH-WIP-CAP refused starting new work. `release/*` is not exempt: `branches.protected_names` defaults to main, master, develop and trunk, and `integration_lines` and `exempt` default empty. So `release/<version>`, which RELEASING.md Step 1b requires, would have been refused after the human had authorised the release. It was avoided only by parking an unrelated branch.
+
+**Severity**: HIGH. A human-authorised release can be stopped by unrelated open work.
+
+**Status**: ⬜ Open. Wanted: exempt the release branch pattern from the creation cap (a default `exempt` or `integration_lines` entry, or a release-state-aware allowance while `untracked/release-state.json` names that branch). Add a regression test that a release branch can be created with a full pool.
+
+### N949 — branches already merged into main still count as open work under the "unstarted" rule
+
+**Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
+
+**Evidence**: `core/branch_creation.py` `_unstarted_refnames` holds a local branch open when it has no commit of its own, sits at a default-branch commit and is younger than `unstarted_grace_hours` (24). Four local branches of finished agents' worktrees sat at main commits that were already merged. They counted as open and helped fill the pool to its refusal point. One was a finished sub-agent's branch whose worktree outlived it.
+
+**Severity**: MEDIUM. The rule exists to protect just-created work, but a branch whose worktree's agent has finished is not new work, and it crowds out real work.
+
+**Status**: ⬜ Open. Wanted: age the grace from the worktree's last activity or its agent's end rather than branch creation; or count an unstarted branch in a separate pool that does not block creation; or let the merged-worktree disposal reap a finished agent's worktree with only regenerable leftovers.
