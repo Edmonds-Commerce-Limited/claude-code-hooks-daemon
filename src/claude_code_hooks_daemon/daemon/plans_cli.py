@@ -2,7 +2,7 @@
 
 ``mount`` ensures the branch, worktree, links and hook; ``commit`` and ``push``
 take the plans lock; ``index-add`` writes a new plan's index row for the commit
-that creates it; ``stamp`` (the ``commit-msg`` hook) and ``state`` write and read
+that creates it, and ``index-check`` says, before anything is made, when it could not; ``stamp`` (the ``commit-msg`` hook) and ``state`` write and read
 the code commit's plan trailers (Task 2.4); ``query`` prints one value for
 ``mkplan.bash`` to read.
 All of them refuse to act in ``tree`` mode except ``query`` and
@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.plans_meta import (
     PlansError,
     PlansMeta,
     add_index_row,
+    check_index,
     commit_plans,
     load_plans_meta,
     meta_highest_number,
@@ -119,6 +120,9 @@ def cmd_plans(args: argparse.Namespace) -> int:
             added = add_index_row(meta, args.folder)
             print(f"indexed {args.folder}" if added else f"{args.folder} is already indexed")
             return 0
+        if verb == "index-check":
+            check_index(meta)
+            return 0
         if verb == "stamp":
             if args.if_enabled and not meta.enabled:
                 return 0
@@ -155,6 +159,9 @@ def register_plans_parser(subparsers: _SubParsersAction[argparse.ArgumentParser]
         "index-add", help="Add a new plan's row to the meta index (uncommitted)"
     )
     index_parser.add_argument("folder", help="The plan folder name, NNNNN-name")
+    verbs.add_parser(
+        "index-check", help="Exit 1, saying why, when the meta index cannot take a new row"
+    )
 
     stamp_parser = verbs.add_parser(
         "stamp", help="Write Plan-Commit/Plan-Number trailers into a commit message (git hook)"

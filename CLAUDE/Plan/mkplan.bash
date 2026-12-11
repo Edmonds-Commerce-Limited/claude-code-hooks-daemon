@@ -1085,6 +1085,8 @@ meta_highest=0
 resolve_meta_dir "$repo_root"
 if [[ -n "$meta_dir" ]]; then
     plans_cli mount --quiet >&2 || die "plans mount failed"
+    # Refuse an index the new row cannot go into while nothing is made yet.
+    plans_cli index-check >&2 || die "the plans index cannot take a new row; fix the reason above, then run mkplan again"
     fetch_meta_branch
     meta_highest="$(plans_cli query highest)" || die "could not read the plans branch's highest plan number"
 fi

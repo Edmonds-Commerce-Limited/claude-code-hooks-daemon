@@ -156,6 +156,23 @@ class TestPlansVerbs:
         assert "](00700-new-thing/PLAN.md)" in (meta / INDEX_NAME).read_text()
         assert _git(meta, "status", "--porcelain").strip() == f"M {INDEX_NAME}"
 
+    def test_index_check_passes_a_mounted_index(self, hybrid: Path) -> None:
+        _plans(hybrid, "mount")
+        assert _plans(hybrid, "index-check") == 0
+
+    def test_index_check_refuses_an_old_table_with_rows_and_writes_nothing(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _plans(hybrid, "mount")
+        meta = hybrid / "untracked" / "plan-meta"
+        index = meta / INDEX_NAME
+        table = "| Plan | Status | Description |\n| ---- | ------ | ----------- |\n"
+        index.write_text(index.read_text() + table + "| 00002 | Not Started | early |\n")
+        before = index.read_text()
+        assert _plans(hybrid, "index-check") == 1
+        assert "table" in capsys.readouterr().err
+        assert index.read_text() == before
+
     def test_index_add_refuses_a_bad_folder_name(
         self, hybrid: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

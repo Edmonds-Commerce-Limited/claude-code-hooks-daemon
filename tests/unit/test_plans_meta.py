@@ -235,6 +235,36 @@ class TestSeedUpgrade:
         assert index.read_text().endswith("work in progress\n")
         assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "1"
 
+    def test_an_interrupted_upgrade_is_finished_by_the_next_mount(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review r2: files written but never committed must not read as current."""
+        meta = _meta_for(project)
+        real_git = plans_meta._git
+
+        def refuse_commit(cwd: Path, *args: str, **kwargs: Any) -> str:
+            if args and args[0] == "commit":
+                raise PlansError("git commit failed: interrupted")
+            return real_git(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(plans_meta, "_git", refuse_commit)
+        report = mount(meta)
+        assert report.seed.startswith("manual")
+        assert report.stamp_hook != ""
+        monkeypatch.setattr(plans_meta, "_git", real_git)
+        assert mount(meta).seed == "upgraded"
+        assert _git(meta.worktree, "status", "--porcelain").stdout == ""
+        committed = _git(meta.worktree, "show", "HEAD:.gitattributes").stdout
+        assert committed == plans_meta._ATTRIBUTES_TEXT
+        assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "2"
+
+    def test_index_add_on_a_branch_not_yet_upgraded_says_to_mount(self, project: Path) -> None:
+        meta = _meta_for(project)
+        _old_branch(meta)
+        with pytest.raises(PlansError, match="plans mount") as caught:
+            add_index_row(meta, "00003-next")
+        assert "rewrite each row" not in str(caught.value)
+
 
 class TestIndexRow:
     """A new plan's index row on plans, written for ``mkplan.bash`` (Plan 00649).

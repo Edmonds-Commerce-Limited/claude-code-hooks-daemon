@@ -597,50 +597,72 @@ def _upgrade_seed(meta: PlansMeta) -> str:
     """Bring the branch's seed files up to the current seed. Returns current, upgraded or manual.
 
     Only the seed files change, in one commit with the root's fixed identity, so two
-    clones upgrading the same history make the same commit. An uncommitted edit to a
-    seed file is never overwritten, and a v3.79.0 table that holds rows is left for a
-    person to rewrite: both answer ``manual: <why>``.
+    clones upgrading the same history make the same commit. What to change is read
+    from ``HEAD``, not the work tree, so an upgrade whose files were written but never
+    committed is finished by the next mount. An uncommitted edit to a seed file is
+    never overwritten, a v3.79.0 table that holds rows is left for a person to
+    rewrite, and a commit that fails is reported: all three answer ``manual: <why>``.
     """
     wanted: dict[str, str] = {}
-    index_path = meta.worktree / INDEX_NAME
-    index_text = index_path.read_text() if index_path.is_file() else _INDEX_TEXT
-    new_index, table_rows = _upgraded_index(index_text)
-    if new_index != index_text:
-        wanted[INDEX_NAME] = new_index
-    attributes_path = meta.worktree / _ATTRIBUTES_NAME
-    attributes = attributes_path.read_text() if attributes_path.is_file() else ""
+    committed: dict[str, str | None] = {
+        name: _committed_text(meta, name)
+        for name in (INDEX_NAME, _ATTRIBUTES_NAME, _COMPLETED_INDEX_NAME)
+    }
+    index_text = committed[INDEX_NAME]
+    table_rows = False
+    if index_text is not None:
+        new_index, table_rows = _upgraded_index(index_text)
+        if new_index != index_text:
+            wanted[INDEX_NAME] = new_index
+    attributes = committed[_ATTRIBUTES_NAME] or ""
     missing = [
         line for line in _ATTRIBUTES_TEXT.splitlines() if line not in attributes.splitlines()
     ]
     if missing:
         separator = "" if not attributes or attributes.endswith("\n") else "\n"
         wanted[_ATTRIBUTES_NAME] = attributes + separator + "".join(f"{line}\n" for line in missing)
-    if not (meta.worktree / _COMPLETED_INDEX_NAME).is_file():
+    if committed[_COMPLETED_INDEX_NAME] is None:
         wanted[_COMPLETED_INDEX_NAME] = _COMPLETED_INDEX_TEXT
     note = f"manual: {_TABLE_ROWS_NOTE}" if table_rows else _SEED_CURRENT
     if not wanted:
         return note
+    for name, text in wanted.items():
+        on_disk = _worktree_text(meta, name)
+        if on_disk not in (committed[name], text):
+            return f"manual: {name} has uncommitted edits; commit them, then mount again"
     paths = sorted(wanted)
-    if _git(meta.worktree, "status", "--porcelain", "--", *paths).strip():
-        return "manual: a seed file has uncommitted edits; commit them, then mount again"
     for name, text in wanted.items():
         target = meta.worktree / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text)
-    _git(meta.worktree, "add", "--", *paths)
-    _git(
-        meta.worktree,
-        "commit",
-        "--quiet",
-        "--no-verify",
-        "--no-gpg-sign",
-        "-m",
-        _UPGRADE_MESSAGE,
-        "--",
-        *paths,
-        env=_ROOT_ENV,
-    )
+        target.write_text(text, encoding="utf-8")
+    try:
+        _git(meta.worktree, "add", "--", *paths)
+        _git(
+            meta.worktree,
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--no-gpg-sign",
+            "-m",
+            _UPGRADE_MESSAGE,
+            "--",
+            *paths,
+            env=_ROOT_ENV,
+        )
+    except PlansError as exc:
+        return f"manual: the seed upgrade was written but not committed ({exc}); mount again"
     return note if table_rows else _SEED_UPGRADED
+
+
+def _committed_text(meta: PlansMeta, name: str) -> str | None:
+    """``name`` as ``HEAD`` of the meta worktree holds it; None when HEAD has no such file."""
+    result = run_git(meta.worktree, "show", f"HEAD:{name}", timeout=_LOCAL_TIMEOUT)
+    return result.stdout if result.returncode == 0 else None
+
+
+def _worktree_text(meta: PlansMeta, name: str) -> str | None:
+    path = meta.worktree / name
+    return path.read_text(encoding="utf-8") if path.is_file() else None
 
 
 def _active_rows_end(lines: list[str]) -> int | None:
@@ -658,6 +680,28 @@ def _active_rows_end(lines: list[str]) -> int | None:
     if end == heading + 1 and end < len(lines) and not lines[end]:
         end += 1
     return end
+
+
+def _check_index_text(text: str) -> None:
+    """Raise when a new row cannot go into this index: it is still a v3.79.0 table."""
+    if _V1_TABLE not in text:
+        return
+    if _upgraded_index(text)[1]:
+        raise PlansError(_TABLE_ROWS_NOTE)
+    raise PlansError(
+        "the index still has the empty v3.79.0 table; run `hooks-daemon plans mount` to "
+        f"upgrade the plans branch (commit any edits to {INDEX_NAME} on it first)"
+    )
+
+
+def check_index(meta: PlansMeta) -> None:
+    """Raise :class:`PlansError`, saying why, when :func:`add_index_row` would refuse the index.
+
+    ``mkplan.bash`` asks before it takes a number, so a refusal leaves nothing behind.
+    """
+    _require_enabled(meta)
+    index = meta.worktree / INDEX_NAME
+    _check_index_text(index.read_text(encoding="utf-8") if index.is_file() else "")
 
 
 def add_index_row(meta: PlansMeta, folder_name: str) -> bool:
@@ -679,8 +723,10 @@ def add_index_row(meta: PlansMeta, folder_name: str) -> bool:
     text = index.read_text(encoding="utf-8") if index.is_file() else ""
     if f"]({folder_name}/PLAN.md)" in text:
         return False
-    if _V1_TABLE in text:
-        raise PlansError(f"cannot add {folder_name}: {_TABLE_ROWS_NOTE}")
+    try:
+        _check_index_text(text)
+    except PlansError as exc:
+        raise PlansError(f"cannot add {folder_name}: {exc}") from exc
     number, slug = match.groups()
     # The row grammar plan QA reads (`plan_qa.readme_index`); a table row is not one.
     row = f"- [{number}: {slug.replace('-', ' ')}]({folder_name}/PLAN.md) - {_NEW_ROW_STATUS}"

@@ -285,6 +285,36 @@ class TestHybridLockAndFailures:
         assert retried.returncode == 0, retried.stderr
         assert _git(meta, "status", "--porcelain") == ""
 
+    def test_an_index_it_cannot_add_to_fails_before_a_number_is_taken(
+        self, hybrid: Path, cli: Path
+    ) -> None:
+        """Review r2: refuse while nothing exists yet, not after the folder is made."""
+        mounted = subprocess.run(
+            [str(cli), "plans", "mount", "--quiet", "--project-root", str(hybrid)],
+            cwd=hybrid,
+            env=_env(cli),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert mounted.returncode == 0
+        meta = hybrid / "untracked" / "plan-meta"
+        index = meta / "README.md"
+        table = "| Plan | Status | Description |\n| ---- | ------ | ----------- |\n"
+        index.write_text(index.read_text() + table + "| 00002 | Not Started | early |\n")
+        _git(meta, "commit", "-q", "--no-verify", "-am", "a v3.79.0 table row")
+        counter = _git(hybrid, "config", "--local", "--default", "", "hooksdaemon.latestPlanNumber")
+
+        result = _mkplan(hybrid, cli, "new-thing")
+
+        assert result.returncode != 0
+        assert "table" in result.stderr
+        assert not (meta / "00209-new-thing").exists()
+        assert _git(meta, "status", "--porcelain") == ""
+        after = _git(hybrid, "config", "--local", "--default", "", "hooksdaemon.latestPlanNumber")
+        assert after == counter
+
     def test_push_failure_only_warns(self, hybrid: Path, tmp_path: Path) -> None:
         spy = _verb_wrapper(tmp_path, "push", "exit 1")
 
