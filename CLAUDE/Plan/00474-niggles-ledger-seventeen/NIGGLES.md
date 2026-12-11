@@ -11001,3 +11001,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. Every agent following the instruction hits an error first.
 
 **Status**: ⬜ Open. Wanted: track it as 100755, or have the guidance say `bash CLAUDE/Plan/mkplan.bash`.
+
+### N961 — `issue-report` refuses a git ref name in the reproduction as a client-tree path
+
+**Source**: filing issue #666, 2026-12-11.
+
+**Evidence**: `bin/hooks-daemon issue-report --fields ...` refused a reproduction step naming the ref of the main branch in full (`refs/` + `heads/main`). It said "this path is the client's own code, not the daemon's, so it cannot be published", and gave the ref as the offending path. It is a git ref name, not a file in the user's tree, and it carries nothing private. Rewording the step to "the main branch's full ref name" let the report generate.
+
+**Severity**: LOW. A reporter has to reword an accurate reproduction, and the refusal names a "path" that is not one.
+
+**Status**: ⬜ Open. Wanted: the reproduction's path check skips git ref names (`refs/heads/`, `refs/remotes/`, `refs/tags/`).
