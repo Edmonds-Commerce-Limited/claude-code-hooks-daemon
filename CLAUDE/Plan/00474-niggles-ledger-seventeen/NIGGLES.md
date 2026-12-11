@@ -10917,3 +10917,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. Each N621 write-up is still readable, but a reference to "N621" is ambiguous.
 
 **Status**: ⬜ Open. Wanted: renumber the second N621 write-up with the next free number. Then extend the check to `### N<n> —` headings, exempting headings marked as a reopen.
+
+### N955 — the settings-deploy integration test gives a whole shell deploy five seconds, and times out under load
+
+**Source**: the local full QA gate for Plan 00654, 11 December 2026 (the py3.11 shard), and a rerun of the file on its own.
+
+**Evidence**: `tests/integration/test_settings_deploy_on_failure.py` runs the shell deploy against a stub `claude` with `timeout=Timeout.VALIDATION_CHECK` (5 seconds). In the gate, `test_a_supporting_version_gains_on_failure[first-install]` raised `subprocess.TimeoutExpired`. Run alone on the same loaded machine, the file failed 2 of 6, on two different cases (`test_an_unknown_version_gains_nothing[first-install]` and `[identical-file]`). Plan 00654 touches neither the test nor the scripts it runs. The same shard's 24 acceptance setup errors were all `STALE DAEMON`: the checkout's tree moved under its running daemon during the six-hour run. That is environmental, not a defect.
+
+**Severity**: LOW. A false red in a local or CI run on a busy host; the deploy itself is not shown to be slow.
+
+**Status**: ⬜ Open. Wanted: give the deploy its own timeout constant sized for a whole install step, rather than reusing the 5-second validation-probe budget.
