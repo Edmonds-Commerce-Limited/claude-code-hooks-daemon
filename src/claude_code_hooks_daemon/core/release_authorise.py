@@ -27,6 +27,9 @@ from claude_code_hooks_daemon.utils.git_repo import run_git
 LEDGER_FILE: Final = "untracked/release-authorisations.jsonl"
 #: Untracked record of the latest accepted authorisation.
 AUTHORISATION_FILE: Final = "untracked/release-authorisation.json"
+#: Where a consumed authorisation is moved, so it can never authorise again.
+USED_AUTHORISATION_FILE: Final = "untracked/release-authorisation.used.json"
+_TOKEN_PREFIX: Final = "teamchat:"
 
 VERIFY_TIMEOUT_SECONDS: Final = 30
 MAX_AGE_MS: Final = 24 * 3600 * 1000
@@ -362,3 +365,36 @@ def _write_atomically(target: Path, content: str) -> None:
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
+
+
+def consume_authorisation(root: Path, event: str) -> None:
+    """Use the teamchat authorisation up, once Stage 0 has passed (#646 part B).
+
+    ``invoke.sh`` only checks the file; the release's slate gate calls this when
+    it is about to return 0, so an attempt that stops at Stage 0 (or never
+    reaches it) leaves the human's authorisation usable within its window. The
+    file is renamed, not deleted, so the record of what was used survives.
+
+    Args:
+        root: The main checkout's root.
+        event: The event id, bare or as the ``teamchat:<event-id>`` token.
+
+    Raises:
+        ReleaseAuthoriseError: When the file is missing, unreadable, or names
+            another event; the file is left as it was.
+    """
+    event_id = event.removeprefix(_TOKEN_PREFIX)
+    path = root / AUTHORISATION_FILE
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ReleaseAuthoriseError(
+            f"refused: {AUTHORISATION_FILE} is missing (already used, or never written)"
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise ReleaseAuthoriseError(f"refused: {AUTHORISATION_FILE} is unreadable: {exc}") from exc
+    if not isinstance(state, dict) or state.get("event_id") != event_id:
+        raise ReleaseAuthoriseError(
+            f"refused: {AUTHORISATION_FILE} is for another event, not {event_id}"
+        )
+    path.replace(root / USED_AUTHORISATION_FILE)

@@ -38,9 +38,17 @@ event id, other args, unreadable) is REFUSED: one reason line on stderr, exit
 code 3, no prompt, so re-running a printed line after use starts nothing. The
 one exception is a release already in flight (`untracked/release-state.json`
 present): the token is ignored with a stderr note, the file is left untouched
-and the prompt prints with `authorised_by: terminal`. A consumed file is
-renamed `release-authorisation.used.json`, so it never authorises a second
-release.
+and the prompt prints with `authorised_by: terminal`.
+
+`invoke.sh` only CHECKS the file. It is used up at Stage 0: the prompt's
+slate command carries `--consume 'teamchat:<event-id>'`, and
+`release-slate-check` renames the file `release-authorisation.used.json`
+only when it is about to exit `0` (#646). An attempt that stops at Stage 0,
+or never reaches it, leaves the authorisation usable inside its window, so
+the human is not asked again for a release that never started. Once used, the
+file never authorises a second release. A consume that refuses (file
+missing, unreadable or for another event) makes the check exit `1`, which
+ABORTS.
 
 `authorised_by: terminal` means only that no teamchat authorisation was used. It
 is not a verified check that a human typed the command in a terminal.

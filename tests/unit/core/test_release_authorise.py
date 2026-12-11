@@ -18,8 +18,10 @@ from claude_code_hooks_daemon.core.release_authorise import (
     AUTHORISATION_FILE,
     LEDGER_FILE,
     MAX_AGE_MS,
+    USED_AUTHORISATION_FILE,
     ReleaseAuthoriseError,
     authorise,
+    consume_authorisation,
     invoke_line,
     main_checkout_root,
     parse_release_args,
@@ -476,3 +478,49 @@ class TestRunTeamchatVerify:
             with pytest.raises(ReleaseAuthoriseError, match="argument"):
                 run_teamchat_verify(event_id, team)
         run.assert_not_called()
+
+
+class TestConsumeAuthorisation:
+    """#646 part B: the authorisation is used up when Stage 0 passes, not before."""
+
+    def _write(self, root: Path, event_id: str = EVENT_ID) -> Path:
+        path = root / AUTHORISATION_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"event_id": event_id, "args": ["patch"]}), encoding="utf-8")
+        return path
+
+    def test_renames_the_file_to_used(self, tmp_path: Path) -> None:
+        path = self._write(tmp_path)
+        consume_authorisation(tmp_path, EVENT_ID)
+        assert not path.exists()
+        used = tmp_path / USED_AUTHORISATION_FILE
+        assert json.loads(used.read_text(encoding="utf-8"))["event_id"] == EVENT_ID
+
+    def test_accepts_the_teamchat_token_form(self, tmp_path: Path) -> None:
+        self._write(tmp_path)
+        consume_authorisation(tmp_path, f"teamchat:{EVENT_ID}")
+        assert (tmp_path / USED_AUTHORISATION_FILE).exists()
+
+    def test_another_event_refuses_and_keeps_the_file(self, tmp_path: Path) -> None:
+        path = self._write(tmp_path, "$someone-else")
+        with pytest.raises(ReleaseAuthoriseError, match="another event"):
+            consume_authorisation(tmp_path, EVENT_ID)
+        assert path.exists()
+
+    def test_a_missing_file_refuses(self, tmp_path: Path) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="missing"):
+            consume_authorisation(tmp_path, EVENT_ID)
+
+    def test_an_unreadable_file_refuses_and_keeps_it(self, tmp_path: Path) -> None:
+        path = tmp_path / AUTHORISATION_FILE
+        path.parent.mkdir(parents=True)
+        path.write_text("not json", encoding="utf-8")
+        with pytest.raises(ReleaseAuthoriseError, match="unreadable"):
+            consume_authorisation(tmp_path, EVENT_ID)
+        assert path.exists()
+
+    def test_a_second_consume_refuses(self, tmp_path: Path) -> None:
+        self._write(tmp_path)
+        consume_authorisation(tmp_path, EVENT_ID)
+        with pytest.raises(ReleaseAuthoriseError, match="missing"):
+            consume_authorisation(tmp_path, EVENT_ID)

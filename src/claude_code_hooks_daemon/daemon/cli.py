@@ -71,6 +71,7 @@ from claude_code_hooks_daemon.core.project_context import GitContextError, Proje
 from claude_code_hooks_daemon.core.release_authorise import (
     ReleaseAuthoriseError,
     authorise,
+    consume_authorisation,
     invoke_line,
     main_checkout_root,
 )
@@ -5240,8 +5241,13 @@ def cmd_release_slate_check(
     args: argparse.Namespace,
     *,
     collect: "Callable[[], SlateReport] | None" = None,
+    consume: "Callable[[str], None] | None" = None,
 ) -> int:
     """Report everything in flight before a release begins (Plan 00359).
+
+    With ``--consume teamchat:<event-id>``, a run about to return 0 first uses the
+    human's teamchat authorisation up (#646 part B), so only a release that
+    passed Stage 0 spends it; a consume that refuses aborts the release.
 
     Returns ``RELEASE_SLATE_CLEAN`` when nothing needs a decision,
     ``RELEASE_SLATE_IN_FLIGHT`` when something does (``--accept`` turns this
@@ -5272,12 +5278,24 @@ def cmd_release_slate_check(
             file=sys.stderr,
         )
         return RELEASE_SLATE_UNDETERMINED
-    if report.is_clean:
-        return RELEASE_SLATE_CLEAN
-    if getattr(args, "accept", False):
+    if not report.is_clean and not getattr(args, "accept", False):
+        return RELEASE_SLATE_IN_FLIGHT
+    if not report.is_clean:
         print("\nIn-flight work ACCEPTED by explicit --accept; proceeding.")
-        return RELEASE_SLATE_CLEAN
-    return RELEASE_SLATE_IN_FLIGHT
+    token = getattr(args, "consume", None)
+    if token:
+        try:
+            (consume or _consume_release_authorisation)(token)
+        except ReleaseAuthoriseError as exc:
+            print(f"release-slate-check: {exc}", file=sys.stderr)
+            return RELEASE_SLATE_UNDETERMINED
+        print(f"Teamchat authorisation {token} used: this release has passed Stage 0.")
+    return RELEASE_SLATE_CLEAN
+
+
+def _consume_release_authorisation(token: str) -> None:
+    """Use up the teamchat authorisation at the main checkout (#646 part B)."""
+    consume_authorisation(main_checkout_root(Path.cwd()), token)
 
 
 def _slate_as_json(report: "SlateReport") -> dict[str, Any]:
@@ -14658,6 +14676,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_release_slate.add_argument(
         "--json", action="store_true", help="Emit the report as JSON instead of text"
+    )
+    parser_release_slate.add_argument(
+        "--consume",
+        metavar="TEAMCHAT_TOKEN",
+        help=(
+            "Use up the teamchat release authorisation (teamchat:<event-id>) when the "
+            "check exits 0; a refusal to consume exits 1 (#646)"
+        ),
     )
     parser_release_slate.set_defaults(func=cmd_release_slate_check)
 
