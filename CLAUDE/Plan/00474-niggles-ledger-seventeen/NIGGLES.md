@@ -10897,3 +10897,33 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. The re-check runs only for entries about to be packed, and is no slower than before #617.
 
 **Status**: ⬜ Open. Wanted: cache the index on the `ProcessCwdReading` that `SharedReading` holds, so one reading is indexed once.
+
+### N945 — #639 merged green although it broke the creation-verdict git-call budget
+
+**Source**: #642 review, 11 December 2026 (Plan 00474).
+
+**Evidence**: after #639 landed, main's CI was red. `test_event_budgets` and the load-scaling test saw 4 git calls for the creation verdict against a budget of 3 (and [10, 10] where [10] was expected). The cause was #639's separate holder-copy ref read in `core/branch_creation.py`. It reproduced on a clean checkout of main; #642 fixed it by folding the holder refs into the single for-each-ref read. #639's own CI did not report the failure.
+
+**Severity**: MEDIUM. A budget gate that a merge can pass while main goes red is not a gate.
+
+**Status**: ⬜ Open. Wanted: find why #639's CI run did not fail. Candidates: the base moved between its CI and its merge; the budget tests sit in a leg #639's run skipped; or the run was green on a stale merge ref. Then close that gap, for example by requiring an up-to-date branch or re-running the budget leg on the merge commit.
+
+### N946 — 28 unit tests fail locally on a clean main checkout and pass in CI
+
+**Source**: #642 pre-push runs, 11 December 2026 (Plan 00474).
+
+**Evidence**: on a clean worktree of main, 27 tests under `tests/unit/qa` fail (llm_qa venv resolution, the main-moved check, the run_test_matrix child pytest), plus the project_containment polluter pair. The same tests pass in CI. Each local full run has to be diffed against clean main by hand to separate these from real failures.
+
+**Severity**: MEDIUM. Known-red local tests hide new failures and cost every pre-push run a manual comparison.
+
+**Status**: ⬜ Open. Wanted: find which environmental assumption each one makes (venv path, a main ref, a child interpreter) and make it hold locally or skip with a stated reason.
+
+### N947 — issue-report refuses a reproduction that mentions a slash-command as if it were an absolute path
+
+**Source**: filing #646, 11 December 2026 (Plan 00474).
+
+**Evidence**: a reproduction naming the release slash-command (a slash followed by "release") was refused with "an absolute path carries the project root ... (offending: '/release')". The token is a command word, not a path, and naming the command is the whole subject of that report. The workaround was to describe it in prose.
+
+**Severity**: LOW. The refusal fails safe, but it pushes an accurate report towards a less exact one.
+
+**Status**: ⬜ Open. Wanted: treat a single-segment token that matches a known slash-command, or has no further path separator and does not exist on disk, as not a path. Or name the exception in the refusal.
