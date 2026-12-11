@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -173,20 +174,6 @@ class TestRacyWindow:
         load_meta_worktree_spec(tmp_path)
         assert parse_count[0] == 1
 
-    def test_a_racy_parse_leaves_no_stale_entry_behind(
-        self, tmp_path: Path, clock: Clock, parse_count: list[int]
-    ) -> None:
-        path = write_config(tmp_path, branch_config("aaaa"))
-        load_meta_worktree_spec(tmp_path)  # settled: cached
-        stat = path.stat()
-        path.write_text(branch_config("bbbb"))
-        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        clock.at(stat.st_mtime_ns)  # now racy
-        load_meta_worktree_spec(tmp_path)
-        clock.settled()
-        spec = load_meta_worktree_spec(tmp_path)
-        assert spec is not None and spec.branch == "bbbb"
-
 
 class TestInvalidation:
     """Any change to the file is seen on the next call."""
@@ -198,20 +185,6 @@ class TestInvalidation:
         stat = path.stat()
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
         assert load_meta_worktree_spec(tmp_path) is None
-
-    def test_same_size_edit_in_the_same_tick_is_seen_while_racy(
-        self, tmp_path: Path, clock: Clock
-    ) -> None:
-        path = write_config(tmp_path, branch_config("aaaa"))
-        before = path.stat()
-        clock.at(max(before.st_mtime_ns, before.st_ctime_ns))
-        first = load_meta_worktree_spec(tmp_path)
-        assert first is not None and first.branch == "aaaa"
-        path.write_text(branch_config("bbbb"))
-        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
-        assert path.stat().st_size == before.st_size
-        second = load_meta_worktree_spec(tmp_path)
-        assert second is not None and second.branch == "bbbb"
 
     def test_replaced_file_with_new_inode_is_seen(self, tmp_path: Path) -> None:
         path = write_config(tmp_path, branch_config("aaaa"))
@@ -290,6 +263,62 @@ class TestStatFailures:
         write_config(tmp_path, HYBRID)
         self._fail_stat(monkeypatch, error)
         assert load_meta_worktree_spec(tmp_path) is None
+
+
+class TestCoarseFilesystem:
+    """On a filesystem with 1 s timestamps and no usable ctime only the racy window saves us."""
+
+    @staticmethod
+    def _coarse(monkeypatch: pytest.MonkeyPatch) -> None:
+        real = git_repo._stat_config
+
+        def coarse(path: Path) -> SimpleNamespace:
+            stat = real(path)
+            tick = stat.st_mtime_ns // 1_000_000_000 * 1_000_000_000
+            return SimpleNamespace(
+                st_mode=stat.st_mode,
+                st_size=stat.st_size,
+                st_ino=stat.st_ino,
+                st_mtime_ns=tick,
+                st_ctime_ns=tick,
+            )
+
+        monkeypatch.setattr(git_repo, "_stat_config", coarse)
+
+    def _edit_in_the_same_tick(
+        self, tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ) -> str:
+        """Cache branch ``aaaa``, edit it to ``bbbb`` inside the tick, return the branch read."""
+        self._coarse(monkeypatch)
+        path = write_config(tmp_path, branch_config("aaaa"))
+        tick = path.stat().st_mtime_ns // 1_000_000_000 * 1_000_000_000
+        clock.at(tick + 500_000_000)
+        first = load_meta_worktree_spec(tmp_path)
+        assert first is not None and first.branch == "aaaa"
+        path.write_text(branch_config("bbbb"))
+        assert path.stat().st_mtime_ns // 1_000_000_000 == tick // 1_000_000_000
+        second = load_meta_worktree_spec(tmp_path)
+        assert second is not None
+        return second.branch
+
+    def test_same_size_edit_in_the_same_tick_is_seen_with_the_window(
+        self, tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert self._edit_in_the_same_tick(tmp_path, clock, monkeypatch) == "bbbb"
+
+    def test_the_same_edit_is_served_stale_without_the_window(
+        self, tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(git_repo, "META_SPEC_RACY_WINDOW_NS", 0)
+        assert self._edit_in_the_same_tick(tmp_path, clock, monkeypatch) == "aaaa"
+
+    def test_a_racy_parse_leaves_no_stale_entry_behind(
+        self, tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert self._edit_in_the_same_tick(tmp_path, clock, monkeypatch) == "bbbb"
+        clock.settled()
+        spec = load_meta_worktree_spec(tmp_path)
+        assert spec is not None and spec.branch == "bbbb"
 
 
 class TestKeying:

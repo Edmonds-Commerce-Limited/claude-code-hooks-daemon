@@ -939,6 +939,11 @@ _ABSENT_ERRNOS: Final[frozenset[int]] = frozenset(
 )
 
 
+def _stat_config(path: Path) -> os.stat_result:
+    """Stat the config file; a seam so tests can simulate a coarse-timestamp filesystem."""
+    return path.stat()
+
+
 def _now_ns() -> int:
     """The wall clock in nanoseconds, a seam so tests can inject the time."""
     return time.time_ns()
@@ -1012,7 +1017,7 @@ def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
 
     path = Config.project_config_path(main_checkout)
     try:
-        stat = path.stat()
+        stat = _stat_config(path)
     except OSError as exc:
         # Only "no such file" shapes mean no config (the contract of ``Path.is_file``);
         # EACCES, EIO and the rest re-raise so the caller fails closed, not open.
