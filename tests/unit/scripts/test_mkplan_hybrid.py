@@ -202,7 +202,7 @@ class TestHybridJournal:
         _git(meta, "mv", "00209-archived", "Completed/00209-archived")
         _git(meta, "commit", "--quiet", "-m", "archive 00209")
         (hybrid / "CLAUDE" / "Plan" / "00209-archived").unlink()
-        body = hybrid / "body.txt"
+        body = hybrid.parent / "archived-body.txt"
         body.write_text("Late note on an archived plan.\n")
         before = int(_git(hybrid, "rev-list", "--count", "plans"))
 
