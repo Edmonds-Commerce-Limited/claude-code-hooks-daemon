@@ -19,6 +19,7 @@ _PACKAGE = Path(claude_code_hooks_daemon.__file__).parent
 #: Every module outside ``core/scratch_archive*`` allowed to import or name them.
 ALLOWED = [
     "core/merged_worktree_disposal.py",
+    "core/scratch_apply.py",
     "core/scratch_deletion.py",
     "daemon/cli.py",
 ]

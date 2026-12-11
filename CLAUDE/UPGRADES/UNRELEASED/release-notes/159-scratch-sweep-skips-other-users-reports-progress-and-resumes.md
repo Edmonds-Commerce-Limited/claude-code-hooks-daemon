@@ -9,10 +9,13 @@ other users' processes (pid 1 included) never let an unprivileged user read thei
 be packed, so the scratch cap could not be relieved.
 
 - A process whose `cwd`, `fd` or `maps` cannot be read, and none of whose uids (from the world-readable
-  `/proc/<pid>/status`) is the sweeping user's, is now skipped and counted. The report carries a note with the
-  count. An unreadable process of the sweeping user still makes liveness unknown, a readable process of another user
-  is still checked as before, and run as root nothing is skipped. An entry that only a skipped process might use is
-  deleted when due like any other, so a process of another user holding one open is the residual risk.
+  `/proc/<pid>/status`) is the sweeping user's or the owner's of the project root or its scratch directory, is now
+  skipped and counted. The report carries a note with the count. Because removal is permanent, the checkout's owner is
+  never skipped: across a bind mount (a host user and a container's root) that user's unreadable process makes liveness
+  unknown and keeps every entry, as does one of the sweeping user. Root's daemons and unrelated users are still
+  skipped, a readable process of another user is still checked as before, and run as root nothing is skipped. An entry
+  that only a skipped process might use is deleted when due like any other. Inside a container the host's processes
+  are not visible at all, so only the entry's expiry age protects one a host process uses (#652).
 - The per-entry liveness check no longer compares every held path of every process against every entry; the paths
   are indexed once per process-table reading. Measured with 600 processes and 3,450 entries, the liveness checks
   took about 4.4 seconds, against an extrapolated 17 minutes before. The process table was, and is, read once per

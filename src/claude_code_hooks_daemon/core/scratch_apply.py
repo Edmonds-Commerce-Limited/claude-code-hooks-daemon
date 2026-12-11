@@ -169,6 +169,7 @@ class ScratchSources:
         """The process table's working directories, read fresh (or through the shared reading)."""
         from claude_code_hooks_daemon.core.scratch_liveness import (
             ProcessCwdReading,
+            checkout_owner_uids,
             read_process_cwds,
         )
 
@@ -176,7 +177,8 @@ class ScratchSources:
             return self.shared_reading()
         if self.process_cwds is not None:
             return ProcessCwdReading(self.process_cwds(), ())
-        return read_process_cwds()
+        owners = checkout_owner_uids(self.repo, self.repo / "untracked" / "scratch")
+        return read_process_cwds(checkout_owners=owners)
 
     def project_git(self, scan_cache: Any = None) -> Any:
         """The project's git view the sweep judges repositories against.

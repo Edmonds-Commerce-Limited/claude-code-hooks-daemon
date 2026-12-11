@@ -179,7 +179,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
                 *_largest(pinned),
                 "Release a KEPT entry, or end what holds a LIVE one: a process working in it "
                 f"or a background command naming it (`{_harvest_command()}` lists them). "
-                "The next sweep then archives it, restorably.",
+                "The next sweep then deletes it, permanently.",
             ]
             return GatingResult(decision=Decision.ALLOW, context=["\n".join(lines)])
         largest = "\n".join(_largest(entries))

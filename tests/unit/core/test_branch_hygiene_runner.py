@@ -279,3 +279,26 @@ class TestScratchInTheSameRun:
         captured = capsys.readouterr()
         assert (captured.out, captured.err) == ("", "")
         assert runner.take_report(tmp_path) is None
+
+    def test_the_automatic_path_reads_processes_with_the_checkout_owners(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#647: removal is permanent, so a checkout owner's process is never skipped."""
+        from claude_code_hooks_daemon.core import scratch_liveness
+
+        (tmp_path / "untracked" / "scratch").mkdir(parents=True)
+        seen: list[frozenset[int]] = []
+
+        def spy(**kwargs: object) -> scratch_liveness.ProcessCwdReading:
+            owners = kwargs["checkout_owners"]
+            assert isinstance(owners, frozenset)
+            seen.append(owners)
+            return scratch_liveness.ProcessCwdReading({}, ())
+
+        monkeypatch.setattr(scratch_liveness, "read_process_cwds", spy)
+        runner = HygieneRunner(
+            sweep=lambda _r, _c: HandoverRemoval(), start=_inline, clock=lambda: 0.0
+        )
+        runner.kick(tmp_path, CONFIG)
+        assert seen
+        assert seen[0] == frozenset({tmp_path.stat().st_uid})
